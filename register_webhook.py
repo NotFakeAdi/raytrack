@@ -4,7 +4,8 @@ Run after deploying, whenever PUBLIC_URL or wallets.json changes:
     python register_webhook.py
 """
 import json, sys, httpx
-from config import HELIUS_KEY, PUBLIC_URL, WEBHOOK_SECRET, WALLETS
+import store
+from config import HELIUS_KEY, PUBLIC_URL, WEBHOOK_SECRET
 
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                     "(KHTML, like Gecko) Chrome/126.0 Safari/537.36",
@@ -19,7 +20,7 @@ def main() -> int:
         sys.exit("PUBLIC_URL missing (e.g. https://raytrack.up.railway.app)")
 
     url = f"{PUBLIC_URL}/helius"
-    addrs = sorted(WALLETS)
+    addrs = sorted(store.all())
     payload = {
         "webhookURL": url,
         "transactionTypes": ["SWAP"],

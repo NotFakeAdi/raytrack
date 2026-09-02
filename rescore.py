@@ -6,7 +6,7 @@ rewrite wallets.json, refresh the Helius webhook, and Telegram a diff.
 """
 import json, sys, time, pathlib, collections, subprocess
 import httpx
-from config import HELIUS_KEY, TELEGRAM_TOKEN, TELEGRAM_CHAT, QUOTE_MINTS
+from config import HELIUS_KEY, TELEGRAM_TOKEN, CHAT_IDS, QUOTE_MINTS, WALLETS_FILE
 
 ROOT = pathlib.Path(__file__).parent
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -164,21 +164,24 @@ def value(c, a):
 
 
 def notify(text):
-    if not (TELEGRAM_TOKEN and TELEGRAM_CHAT):
+    """Report to every configured chat."""
+    if not (TELEGRAM_TOKEN and CHAT_IDS):
         print(text)
         return
-    try:
-        httpx.post(f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage", timeout=20,
-                   json={"chat_id": TELEGRAM_CHAT, "text": text, "parse_mode": "HTML",
-                         "disable_web_page_preview": True})
-    except Exception as ex:
-        print("notify failed:", ex)
+    for chat_id in CHAT_IDS:
+        try:
+            httpx.post(f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
+                       timeout=20,
+                       json={"chat_id": chat_id, "text": text, "parse_mode": "HTML",
+                             "disable_web_page_preview": True})
+        except Exception as ex:
+            print(f"notify {chat_id} failed:", ex)
 
 
 def main():
     dry = "--dry-run" in sys.argv
     universe = json.load(open(ROOT / "universe.json", encoding="utf8"))
-    old = {w["address"]: w for w in json.load(open(ROOT / "wallets.json", encoding="utf8"))}
+    old = {w["address"]: w for w in json.load(open(WALLETS_FILE, encoding="utf8"))}
     print(f"re-scoring {len(universe)} wallets...")
 
     graded = []
@@ -239,9 +242,17 @@ def main():
             "airdrop_share": e["airdrop_share"],
             "days_since_last": e["days_since_last"]} for e in keep]
     out.sort(key=lambda x: (x["tier"], -(x["realized_sol_pnl"] or 0)))
-    json.dump(out, open(ROOT / "wallets.json", "w", encoding="utf8"), indent=1)
-    json.dump(graded, open(ROOT / "last_rescore.json", "w", encoding="utf8"), indent=1)
-    print(f"wrote wallets.json ({len(out)})")
+    tmp = WALLETS_FILE.with_suffix(".tmp")
+    json.dump(out, open(tmp, "w", encoding="utf8"), indent=1)
+    tmp.replace(WALLETS_FILE)                       # atomic swap
+    json.dump(graded, open(WALLETS_FILE.parent / "last_rescore.json", "w",
+                           encoding="utf8"), indent=1)
+    print(f"wrote {WALLETS_FILE} ({len(out)})")
+    try:
+        import store
+        store.reload()                              # drop the in-process cache
+    except Exception:
+        pass
 
     try:
         subprocess.run([sys.executable, str(ROOT / "register_webhook.py")], check=True)

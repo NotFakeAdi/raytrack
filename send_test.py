@@ -6,16 +6,16 @@ bot will send in production.
 import asyncio, json, os, time, httpx
 from dotenv import load_dotenv
 load_dotenv()
-import alerts, enrich
-from config import WALLETS, HELIUS_KEY
+import alerts, enrich, store
+from config import HELIUS_KEY
 
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                     "(KHTML, like Gecko) Chrome/126.0 Safari/537.36"}
 
 
 async def main():
-    A = [a for a, w in WALLETS.items() if w["tier"] == "A"]
-    B = [a for a, w in WALLETS.items() if w["tier"] == "B"]
+    A = [a for a, w in store.all().items() if w["tier"] == "A"]
+    B = [a for a, w in store.all().items() if w["tier"] == "B"]
     async with httpx.AsyncClient() as c:
         # find a real recent buy from an A-tier wallet
         mint = sol = wallet = None

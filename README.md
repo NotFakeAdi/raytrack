@@ -161,6 +161,12 @@ uvicorn app:app --reload --port 8000
 Tests (no Telegram or public endpoint needed):
 
 ```bash
+python run_tests.py
+```
+
+Or individually:
+
+```bash
 python test_parse.py     # parser vs. real Helius payloads
 python test_policy.py    # cooldown, escalation, tier gating, dust filter
 python test_commands.py  # commands, auth, persistence, mute
@@ -183,6 +189,7 @@ python test_e2e.py       # full webhook -> alert path, prints messages
 | `store.py` | wallet CRUD, persisted to `DATA_DIR` |
 | `commands.py` | Telegram command handling |
 | `setup_telegram.py` | Telegram webhook + command menu |
+| `run_tests.py` | runs every suite |
 | `wallets.json` | seed list of tracked wallets |
 | `universe.json` | all 1,524 candidates, re-scanned weekly |
 

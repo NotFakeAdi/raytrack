@@ -6,7 +6,7 @@ Policy (set in config / env):
   Cluster : CLUSTER_MIN_WALLETS distinct wallets buying one mint inside
             CLUSTER_WINDOW_MIN, re-alerting once at CLUSTER_ESCALATE_AT.
 """
-import time, httpx
+import os, time, httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response
 
@@ -160,9 +160,31 @@ async def telegram(req: Request):
 
 @app.get("/health")
 async def health():
+    """Liveness plus a config audit -- booleans only, never values."""
     a, b = store.counts()
-    return {"ok": True, "wallets": a + b, "a_tier": a, "b_tier": b,
-            "chats": len(CHAT_IDS), "muted_min": store.muted()}
+    cfg = {
+        "helius_key":      bool(config.HELIUS_KEY),
+        "telegram_token":  bool(config.TELEGRAM_TOKEN),
+        "chat_ids":        len(CHAT_IDS),
+        "admin_ids":       len(config.ADMIN_IDS),
+        "public_url":      config.PUBLIC_URL or None,
+        "helius_auth":     bool(WEBHOOK_SECRET),
+        "telegram_secret": bool(TG_SECRET),
+        "data_dir":        str(config.DATA_DIR),
+        "data_dir_writable": os.access(config.DATA_DIR, os.W_OK),
+        "persistent":      str(config.DATA_DIR) not in (".", str(config.ROOT)),
+    }
+    missing = [k for k, v in (("HELIUS_API_KEY", cfg["helius_key"]),
+                              ("TELEGRAM_BOT_TOKEN", cfg["telegram_token"]),
+                              ("TELEGRAM_CHAT_IDS", cfg["chat_ids"]),
+                              ("TELEGRAM_ADMIN_IDS", cfg["admin_ids"]),
+                              ("PUBLIC_URL", cfg["public_url"]),
+                              ("WEBHOOK_AUTH", cfg["helius_auth"]),
+                              ("TELEGRAM_WEBHOOK_SECRET", cfg["telegram_secret"])) if not v]
+    if not cfg["persistent"]:
+        missing.append("DATA_DIR (edits lost on redeploy)")
+    return {"ok": not missing, "wallets": a + b, "a_tier": a, "b_tier": b,
+            "muted_min": store.muted(), "config": cfg, "missing": missing}
 
 
 @app.get("/stats")

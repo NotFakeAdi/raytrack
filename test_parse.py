@@ -3,7 +3,8 @@ import os
 import json, os
 os.environ.setdefault("HELIUS_API_KEY", os.environ.get("HELIUS_API_KEY") or open("../.helius_key").read().strip())
 from app import parse
-from config import WALLETS, A_TIER
+import store
+WALLETS = store.all()
 
 fx = json.load(open("fixture.json", encoding="utf8"))
 print(f"fixture: {len(fx)} real SWAP txs\n")

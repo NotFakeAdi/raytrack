@@ -2,13 +2,16 @@
 import os, json, copy, time, pathlib, asyncio
 os.environ["HELIUS_API_KEY"] = os.environ.get("HELIUS_API_KEY") or open("../.helius_key").read().strip()
 os.environ["DB_PATH"] = "test_policy.db"
-for k in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "WEBHOOK_AUTH"):
-    os.environ.pop(k, None)
+# set empty (not pop): load_dotenv() would otherwise refill these from .env
+for k in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "TELEGRAM_CHAT_IDS",
+          "TELEGRAM_ADMIN_IDS", "WEBHOOK_AUTH", "TELEGRAM_WEBHOOK_SECRET"):
+    os.environ[k] = ""
 pathlib.Path("test_policy.db").unlink(missing_ok=True)
 
 from fastapi.testclient import TestClient
 import app as appmod, alerts, db
-from config import WALLETS
+import store
+WALLETS = store.all()
 
 sent = []
 async def fake_send(client, text, mint):

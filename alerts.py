@@ -1,7 +1,7 @@
 """Telegram message formatting and delivery."""
 import html, sys, time, httpx
-from config import TELEGRAM_TOKEN, TELEGRAM_CHAT, WALLETS, short
-import enrich
+from config import TELEGRAM_TOKEN, CHAT_IDS, short
+import enrich, store
 
 API = "https://api.telegram.org/bot{}/sendMessage"
 
@@ -30,31 +30,39 @@ def _ago(ts: int) -> str:
     return "now" if m < 1 else f"{m}m ago"
 
 def _wline(addr: str, sol: float | None = None, ts: int | None = None) -> str:
-    w = WALLETS.get(addr, {})
+    w = store.get(addr) or {}
     bits = [f"<code>{short(addr, 5)}</code>", f"<b>{w.get('tier','?')}</b>"]
     if sol is not None: bits.append(f"{sol:.2f} SOL")
     if ts is not None:  bits.append(_ago(ts))
     return "  " + " · ".join(bits)
 
 async def send(client: httpx.AsyncClient, text: str, mint: str) -> bool:
-    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT:
-        print("[alert] telegram not configured:\n" + text)
+    """Broadcast to every configured chat. True if at least one delivered."""
+    left = store.muted()
+    if left:
+        print(f"[alert] muted {left}m, dropped")
         return False
-    try:
-        r = await client.post(API.format(TELEGRAM_TOKEN), timeout=20, json={
-            "chat_id": TELEGRAM_CHAT, "text": text, "parse_mode": "HTML",
-            "disable_web_page_preview": True,
-            "reply_markup": {"inline_keyboard": enrich.links(mint)}})
-        if r.status_code != 200:
-            print("[alert] telegram error", r.status_code, r.text[:200])
-            return False
-        return True
-    except Exception as e:
-        print("[alert] telegram exception", type(e).__name__, e)
+    if not TELEGRAM_TOKEN or not CHAT_IDS:
+        _safe_print("[alert] telegram not configured:" + chr(10) + text)
         return False
+    kb = {"inline_keyboard": enrich.links(mint)}
+    delivered = 0
+    for chat_id in CHAT_IDS:
+        try:
+            r = await client.post(API.format(TELEGRAM_TOKEN), timeout=20, json={
+                "chat_id": chat_id, "text": text, "parse_mode": "HTML",
+                "disable_web_page_preview": True, "reply_markup": kb})
+            if r.status_code == 200:
+                delivered += 1
+            else:
+                print(f"[alert] chat {chat_id} -> {r.status_code} {r.text[:160]}")
+        except Exception as e:
+            print(f"[alert] chat {chat_id} exception", type(e).__name__, e)
+    return delivered > 0
+
 
 def single_buy(wallet: str, tok: dict, sol: float, usd: float) -> str:
-    w = WALLETS.get(wallet, {})
+    w = store.get(wallet) or {}
     sym = html.escape(tok["symbol"])
     head = f"🟢 <b>A-TIER BUY</b> · <b>${sym}</b>"
     body = [
@@ -74,7 +82,7 @@ def cluster(members: list[dict], tok: dict, sol_px: float, escalated: bool = Fal
     n = len(members)
     total = sum(m["sol"] for m in members)
     span = max(1, int((time.time() - min(m["ts"] for m in members)) / 60))
-    tiers = "".join(sorted(WALLETS.get(m["wallet"], {}).get("tier", "?") for m in members))
+    tiers = "".join(sorted((store.get(m["wallet"]) or {}).get("tier", "?") for m in members))
     head = "🔥🔥 <b>CONVICTION ESCALATED</b>" if escalated else "🔥 <b>CONVICTION</b>"
     out = [f"{head} · <b>{n} wallets</b> · <b>${sym}</b>", ""]
     out += [_wline(m["wallet"], m["sol"], m["ts"]) for m in members[:8]]

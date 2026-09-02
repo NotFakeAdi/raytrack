@@ -1,0 +1,113 @@
+"""Command tests. Telegram calls are captured, not sent."""
+import asyncio, json, os, pathlib, shutil, tempfile
+
+TMP = tempfile.mkdtemp(prefix="raytrack_test_")
+shutil.copy("wallets.json", pathlib.Path(TMP) / "wallets.json")
+os.environ["DATA_DIR"] = TMP
+os.environ["DB_PATH"] = str(pathlib.Path(TMP) / "t.db")
+os.environ["TELEGRAM_CHAT_IDS"] = "-1004402212651,7138768024"
+os.environ["TELEGRAM_ADMIN_IDS"] = "7138768024"
+os.environ["PUBLIC_URL"] = ""          # keeps sync_webhook a no-op offline
+
+import commands, store, db
+
+sent: list[str] = []
+
+
+async def fake_reply(client, chat_id, text, reply_to=None):
+    sent.append(text)
+    return {"ok": True}
+
+
+commands.reply = fake_reply
+GROUP, ADMIN, STRANGER = -1004402212651, 7138768024, 999999
+
+
+def msg(text, uid=ADMIN, chat=GROUP):
+    return {"chat": {"id": chat, "type": "supergroup"}, "from": {"id": uid},
+            "text": text, "message_id": 1}
+
+
+async def run(text, uid=ADMIN, chat=GROUP):
+    sent.clear()
+    await commands.handle(None, msg(text, uid, chat))
+    return sent[-1] if sent else ""
+
+
+async def main():
+    db.init()
+    fails = []
+
+    def check(label, cond, got=""):
+        print(f"  {'PASS' if cond else 'FAIL'}  {label}")
+        if not cond:
+            fails.append(f"{label} -> {got[:120]}")
+
+    a0, b0 = store.counts()
+    print(f"seeded: {a0} A / {b0} B\n")
+
+    print("read-only")
+    r = await run("/status");   check("/status reports counts", f"{a0 + b0}" in r, r)
+    r = await run("/list a");   check("/list a filters A-tier", "A-tier" in r, r)
+    r = await run("/top 3");    check("/top ranks", "Top 3" in r, r)
+    r = await run("/settings"); check("/settings shows knobs", "min_buy_sol" in r, r)
+    r = await run("/id");       check("/id returns chat id", str(GROUP) in r, r)
+    r = await run("/help");     check("/help lists commands", "/check" in r, r)
+
+    print("\nmutation + authorisation")
+    NEW = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"
+    r = await run(f"/add {NEW} A", uid=STRANGER)
+    check("stranger cannot /add", "not authorised" in r, r)
+    check("wallet not added", NEW not in store.all())
+
+    r = await run(f"/add {NEW} A")
+    check("admin can /add", "added as A-tier" in r, r)
+    check("store updated", store.get(NEW) is not None)
+    check("persisted to disk",
+          NEW in open(pathlib.Path(TMP) / "wallets.json", encoding="utf8").read())
+
+    r = await run(f"/add {NEW} A"); check("duplicate rejected", "already tracked" in r, r)
+    r = await run("/add notanaddress"); check("bad address rejected", "usage" in r, r)
+
+    r = await run(f"/tier {NEW} B"); check("/tier moves tier", "moved to B-tier" in r, r)
+    check("tier really changed", store.get(NEW)["tier"] == "B")
+
+    r = await run(f"/remove {NEW}"); check("/remove works", "removed" in r, r)
+    check("gone from store", store.get(NEW) is None)
+
+    print("\nsettings + mute")
+    r = await run("/set min_buy_sol 2.5")
+    check("/set updates value", "min_buy_sol = 2.5" in r, r)
+    import config
+    check("config live-updated", config.MIN_BUY_SOL == 2.5)
+    store.reload(); store.load_settings()
+    check("survives reload", config.MIN_BUY_SOL == 2.5)
+
+    r = await run("/set nonsense 5"); check("unknown key rejected", "unknown setting" in r, r)
+    r = await run("/set min_buy_sol abc"); check("bad value rejected", "not a valid" in r, r)
+
+    r = await run("/mute 5"); check("/mute engages", "muted for 5" in r, r)
+    check("store.muted() > 0", store.muted() > 0)
+    import alerts
+    check("muted blocks alerts", await alerts.send(None, "x", "m") is False)
+    r = await run("/unmute"); check("/unmute resumes", "resumed" in r, r)
+    check("store.muted() == 0", store.muted() == 0)
+
+    r = await run("/mute 5", uid=STRANGER); check("stranger cannot /mute", "not authorised" in r, r)
+
+    print("\nchat scoping")
+    sent.clear()
+    await commands.handle(None, msg("/status", uid=STRANGER, chat=-1))
+    check("ignores unknown chat", not sent)
+
+    print()
+    if fails:
+        print("FAILURES:")
+        for f in fails:
+            print("  -", f)
+    else:
+        print("ALL COMMAND TESTS PASS")
+    shutil.rmtree(TMP, ignore_errors=True)
+
+
+asyncio.run(main())

@@ -10,11 +10,8 @@ import time, httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response
 
-import db, alerts, enrich
-from config import (WALLETS, A_TIER, QUOTE_MINTS, WEBHOOK_SECRET, MIN_BUY_SOL,
-                    ALERT_A_SELLS, MIN_SELL_SOL, CLUSTER_WINDOW_MIN,
-                    CLUSTER_MIN_WALLETS, CLUSTER_MIN_SOL, TOKEN_COOLDOWN_MIN,
-                    CLUSTER_ESCALATE_AT, short)
+import config, db, alerts, enrich, store, commands
+from config import QUOTE_MINTS, WEBHOOK_SECRET, TG_SECRET, CHAT_IDS, short
 
 client: httpx.AsyncClient | None = None
 
@@ -23,11 +20,13 @@ client: httpx.AsyncClient | None = None
 async def lifespan(_: FastAPI):
     global client
     db.init()
+    store.load_settings()
     client = httpx.AsyncClient()
-    print(f"[boot] tracking {len(WALLETS)} wallets "
-          f"({len(A_TIER)} A / {len(WALLETS)-len(A_TIER)} B), "
-          f"min_buy={MIN_BUY_SOL} SOL, cluster>={CLUSTER_MIN_WALLETS} "
-          f"in {CLUSTER_WINDOW_MIN}m")
+    a, b = store.counts()
+    print(f"[boot] tracking {a + b} wallets ({a} A / {b} B), "
+          f"min_buy={config.MIN_BUY_SOL} SOL, "
+          f"cluster>={config.CLUSTER_MIN_WALLETS} in {config.CLUSTER_WINDOW_MIN}m, "
+          f"routing to {len(CHAT_IDS)} chat(s)")
     yield
     await client.aclose()
 
@@ -44,10 +43,11 @@ def parse(tx: dict) -> list[dict]:
     acct = tx.get("accountData") or []
     xfers = tx.get("tokenTransfers") or []
 
-    involved = {a["account"] for a in acct if a.get("account") in WALLETS}
+    tracked = store.all()
+    involved = {a["account"] for a in acct if a.get("account") in tracked}
     for t in xfers:
         for k in ("fromUserAccount", "toUserAccount"):
-            if t.get(k) in WALLETS:
+            if t.get(k) in tracked:
                 involved.add(t[k])
 
     legs = []
@@ -77,7 +77,7 @@ def parse(tx: dict) -> list[dict]:
 
 def cooling(mint: str) -> bool:
     la = db.last_alert(mint)
-    return bool(la and time.time() - la["ts"] < TOKEN_COOLDOWN_MIN * 60)
+    return bool(la and time.time() - la["ts"] < config.TOKEN_COOLDOWN_MIN * 60)
 
 
 async def evaluate(leg: dict) -> None:
@@ -85,12 +85,12 @@ async def evaluate(leg: dict) -> None:
     mint, wallet, side, sol = leg["mint"], leg["wallet"], leg["side"], leg["sol"]
 
     if side == "buy":
-        members = db.cluster_for(mint, CLUSTER_WINDOW_MIN, CLUSTER_MIN_SOL)
+        members = db.cluster_for(mint, config.CLUSTER_WINDOW_MIN, config.CLUSTER_MIN_SOL)
         n = len(members)
-        if n >= CLUSTER_MIN_WALLETS:
+        if n >= config.CLUSTER_MIN_WALLETS:
             prev = db.last_alert(mint)
             seen_n = prev["wallets"] if prev and prev["kind"] == "cluster" else 0
-            escalate = n >= CLUSTER_ESCALATE_AT and n > seen_n
+            escalate = n >= config.CLUSTER_ESCALATE_AT and n > seen_n
             if escalate or not cooling(mint):
                 tok = await enrich.token(client, mint)
                 px = await enrich.sol_price(client)
@@ -98,11 +98,12 @@ async def evaluate(leg: dict) -> None:
                     db.log_alert(mint, "cluster", n)
                 return
 
-    if wallet not in A_TIER:
+    w = store.get(wallet) or {}
+    if w.get("tier") != "A":
         return  # B-tier is cluster-only by design
-    if side == "buy" and sol < MIN_BUY_SOL:
+    if side == "buy" and sol < config.MIN_BUY_SOL:
         return
-    if side == "sell" and (not ALERT_A_SELLS or sol < MIN_SELL_SOL):
+    if side == "sell" and (not config.ALERT_A_SELLS or sol < config.MIN_SELL_SOL):
         return
     if cooling(mint):
         return
@@ -140,14 +141,32 @@ async def hook(req: Request):
     return {"ok": True, "n": len(txs)}
 
 
+@app.post("/telegram")
+async def telegram(req: Request):
+    if TG_SECRET and req.headers.get("x-telegram-bot-api-secret-token") != TG_SECRET:
+        return Response(status_code=401)
+    try:
+        upd = await req.json()
+    except Exception:
+        return Response(status_code=400)
+    msg = upd.get("message") or upd.get("edited_message")
+    if msg:
+        try:
+            await commands.handle(client, msg)
+        except Exception as e:            # a bad command must never 500 Telegram
+            print("[telegram]", type(e).__name__, e)
+    return {"ok": True}
+
+
 @app.get("/health")
 async def health():
-    return {"ok": True, "wallets": len(WALLETS), "a_tier": len(A_TIER)}
+    a, b = store.counts()
+    return {"ok": True, "wallets": a + b, "a_tier": a, "b_tier": b,
+            "chats": len(CHAT_IDS), "muted_min": store.muted()}
 
 
 @app.get("/stats")
 async def stats():
-    return {**db.stats(24), "tracking": len(WALLETS),
-            "policy": {"min_buy_sol": MIN_BUY_SOL,
-                       "cluster_min_wallets": CLUSTER_MIN_WALLETS,
-                       "cluster_window_min": CLUSTER_WINDOW_MIN}}
+    a, b = store.counts()
+    return {**db.stats(24), "tracking": a + b,
+            "policy": store.current_settings()}

@@ -5,9 +5,10 @@ Telegram is intentionally unconfigured -- alerts print instead of sending.
 import json, os, copy, time, pathlib
 os.environ["HELIUS_API_KEY"] = os.environ.get("HELIUS_API_KEY") or open("../.helius_key").read().strip()
 os.environ["DB_PATH"] = "test_e2e.db"
-os.environ.pop("TELEGRAM_BOT_TOKEN", None)
-os.environ.pop("TELEGRAM_CHAT_ID", None)
-os.environ.pop("WEBHOOK_AUTH", None)
+# set empty (not pop): load_dotenv() would otherwise refill these from .env
+for _k in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "TELEGRAM_CHAT_IDS",
+           "TELEGRAM_ADMIN_IDS", "WEBHOOK_AUTH", "TELEGRAM_WEBHOOK_SECRET"):
+    os.environ[_k] = ""
 try:
     pathlib.Path("test_e2e.db").unlink(missing_ok=True)
 except PermissionError:
@@ -15,7 +16,8 @@ except PermissionError:
 
 from fastapi.testclient import TestClient
 import app as appmod
-from config import WALLETS
+import store
+WALLETS = store.all()
 
 fx = json.load(open("fixture.json", encoding="utf8"))
 A = [a for a, w in WALLETS.items() if w["tier"] == "A"]

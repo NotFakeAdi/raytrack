@@ -46,9 +46,12 @@ gh repo create raytrack --private --source=. --push
    ```
    HELIUS_API_KEY=<your helius key>
    TELEGRAM_BOT_TOKEN=<botfather token>
-   TELEGRAM_CHAT_ID=<your chat id>
-   WEBHOOK_AUTH=<any long random string>
+   TELEGRAM_CHAT_IDS=<group id>,<your dm id>
+   TELEGRAM_ADMIN_IDS=<your user id>
+   TELEGRAM_WEBHOOK_SECRET=<random string>
+   WEBHOOK_AUTH=<another random string>
    PUBLIC_URL=https://<your-app>.up.railway.app
+   DATA_DIR=/data
    ```
 
 3. **Settings → Networking → Generate Domain**, then paste that domain into
@@ -63,10 +66,13 @@ gh repo create raytrack --private --source=. --push
 Locally, with `.env` filled in from `.env.example`:
 
 ```bash
-python register_webhook.py
+python register_webhook.py   # Helius -> /helius  (transaction stream)
+python setup_telegram.py     # Telegram -> /telegram + publishes the command menu
 ```
 
-Prints the webhook id and address count. Re-run whenever `PUBLIC_URL` or
+`register_webhook.py` prints the webhook id and address count;
+`setup_telegram.py` registers the command menu (it works even before deploying,
+though commands only respond once the app is live). Re-run whenever `PUBLIC_URL` or
 `wallets.json` changes. If Helius rejects the address count, your plan caps
 below 84 — shard across two webhooks or track A-tier only (28).
 
@@ -94,6 +100,56 @@ Takes ~20–40 min for 1,524 wallets.
 
 ---
 
+## Bot commands
+
+Alerts broadcast to every chat in `TELEGRAM_CHAT_IDS` (your supergroup and your
+DM). Read-only commands work for anyone in those chats; managing the wallet list
+requires being listed in `TELEGRAM_ADMIN_IDS`.
+
+| Command | What it does |
+|---|---|
+| `/status` | tracked counts, 24h swaps and alerts, mute state |
+| `/list [a\|b]` | tracked wallets, optionally by tier |
+| `/top [n]` | best tracked wallets by realized PnL |
+| `/wallet <address>` | stats for a tracked wallet |
+| `/check <address>` | grade **any** wallet live from chain, then offers `/add` |
+| `/settings` | current thresholds |
+| `/id` | this chat's id and your user id |
+| `/help` | command reference |
+
+Admin only:
+
+| Command | What it does |
+|---|---|
+| `/add <address> [A\|B]` | track a wallet and re-sync the Helius webhook |
+| `/remove <address>` | stop tracking and re-sync |
+| `/tier <address> <A\|B>` | move between tiers |
+| `/set <key> <value>` | tune a threshold live, no redeploy |
+| `/mute [minutes]` | pause alerts (default 60) |
+| `/unmute` | resume |
+
+`/set` keys: `min_buy_sol`, `min_sell_sol`, `alert_a_sells`,
+`cluster_window_min`, `cluster_min_wallets`, `cluster_min_sol`,
+`token_cooldown_min`, `cluster_escalate_at`. Changes persist in
+`settings.json` and survive restarts.
+
+`/check` is the useful one day to day — paste any address you see mentioned and
+it grades it against the same rules used for the original triage: realized SOL
+PnL, win rate over closed positions, airdrop share, dormancy.
+
+## Persistence — read this before deploying
+
+Railway's filesystem is **ephemeral**. Without a volume, anything `/add` or
+`/set` writes is lost on the next redeploy and the bot silently reverts to the
+wallet list baked into the repo.
+
+Fix it in Railway: **Settings → Volumes → New Volume**, mount path `/data`, then
+set `DATA_DIR=/data`. On first boot the seed `wallets.json` is copied there, and
+every later edit persists.
+
+The SQLite alert state (`raytrack.db`) also lives in `DATA_DIR`. Losing it is
+harmless — it only holds dedup and cluster windows and rebuilds in ~30 minutes.
+
 ## Local development
 
 ```bash
@@ -105,9 +161,10 @@ uvicorn app:app --reload --port 8000
 Tests (no Telegram or public endpoint needed):
 
 ```bash
-python test_parse.py    # parser vs. real Helius payloads
-python test_policy.py   # cooldown, escalation, tier gating, dust filter
-python test_e2e.py      # full webhook -> alert path, prints messages
+python test_parse.py     # parser vs. real Helius payloads
+python test_policy.py    # cooldown, escalation, tier gating, dust filter
+python test_commands.py  # commands, auth, persistence, mute
+python test_e2e.py       # full webhook -> alert path, prints messages
 ```
 
 `test_parse.py` and `test_e2e.py` need `HELIUS_API_KEY` set.
@@ -123,14 +180,18 @@ python test_e2e.py      # full webhook -> alert path, prints messages
 | `enrich.py` | token metadata, price, trade deeplinks |
 | `register_webhook.py` | create/update the Helius webhook |
 | `rescore.py` | weekly re-triage + diff notification |
-| `wallets.json` | the 84 tracked wallets with their stats |
+| `store.py` | wallet CRUD, persisted to `DATA_DIR` |
+| `commands.py` | Telegram command handling |
+| `setup_telegram.py` | Telegram webhook + command menu |
+| `wallets.json` | seed list of tracked wallets |
 | `universe.json` | all 1,524 candidates, re-scanned weekly |
 
 ## Endpoints
 
 - `GET /health` — liveness, wallet counts
 - `GET /stats` — events and alerts in the last 24h, active policy
-- `POST /helius` — webhook sink (auth via `WEBHOOK_AUTH` header)
+- `POST /helius` — transaction sink (auth via `WEBHOOK_AUTH` header)
+- `POST /telegram` — command sink (auth via `TELEGRAM_WEBHOOK_SECRET`)
 
 ## Notes
 

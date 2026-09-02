@@ -110,9 +110,8 @@ async def evaluate(leg: dict) -> None:
 
     tok = await enrich.token(client, mint)
     px = await enrich.sol_price(client)
-    text = alerts.single_buy(wallet, tok, sol, sol * px)
-    if side == "sell":
-        text = text.replace("🟢 <b>A-TIER BUY</b>", "🔴 <b>A-TIER SELL</b>").replace("bought", "sold")
+    text = (alerts.single_sell(wallet, tok, sol, sol * px) if side == "sell"
+            else alerts.single_buy(wallet, tok, sol, sol * px))
     if await alerts.send(client, text, mint):
         db.log_alert(mint, side, 1)
 

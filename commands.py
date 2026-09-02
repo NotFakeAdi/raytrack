@@ -34,7 +34,13 @@ HELP = """<b>RayTrack</b> — tracked-wallet alerts
 <b>Policy</b>
 A-tier buys alert individually above the size floor.
 B-tier is silent alone and surfaces only in a conviction cluster
-(2+ wallets buying one token inside the window)."""
+(2+ wallets buying one token inside the window).
+
+<b>What the numbers mean</b>
+<b>profit</b> — realised SOL, buys vs sells on positions already closed
+<b>wins</b> — share of completed trades that made money
+<b>trades</b> — completed round trips (bought, then sold out)
+Open positions are excluded, so a wallet still holding a winner reads low."""
 
 
 async def tg(client: httpx.AsyncClient, method: str, **payload):
@@ -84,17 +90,48 @@ def _is_admin(uid: int) -> bool:
     return not ADMIN_IDS or uid in ADMIN_IDS
 
 
-def _fmt_w(a: str, w: dict) -> str:
-    pnl = w.get("realized_sol_pnl")
-    wr = w.get("real_win_rate")
-    bits = [f"<code>{short(a, 5)}</code>", f"<b>{w.get('tier', '?')}</b>"]
-    if pnl is not None:
-        bits.append(f"{pnl:+.0f} SOL")
-    if wr is not None:
-        bits.append(f"{wr:.0f}% WR")
-    if w.get("closed_positions") is not None:
-        bits.append(f"{w['closed_positions']} closed")
-    return " · ".join(bits)
+PAGE = 12          # full addresses are long; keep under Telegram's 4096 cap
+
+
+def _fmt_w(n: int, a: str, w: dict, show_tier: bool = True) -> str:
+    """Numbered entry: stats first, then the address alone so it copies clean."""
+    import alerts
+    parts = []
+    if show_tier:
+        parts.append(f"{w.get('tier', '?')}-tier")
+    st = alerts.stats_line(w)
+    if st:
+        parts.append(st)
+    return f"<b>{n}.</b> {' · '.join(parts)}\n<code>{a}</code>"
+
+
+def _page_args(args: list[str]) -> tuple[str | None, int]:
+    """Accepts '/list', '/list a', '/list 2', '/list a 2' in any order."""
+    tier, page = None, 1
+    for x in args:
+        if x.upper() in ("A", "B"):
+            tier = x.upper()
+        elif x.isdigit():
+            page = max(1, int(x))
+    return tier, page
+
+
+def _paged(rows: list, page: int, label: str, cmd: str,
+           show_tier: bool = True) -> str:
+    total = len(rows)
+    pages = max(1, (total + PAGE - 1) // PAGE)
+    page = min(page, pages)
+    lo = (page - 1) * PAGE
+    chunk = rows[lo:lo + PAGE]
+    head = f"<b>{label}</b> — {total} wallet(s)"
+    if pages > 1:
+        head += f"   ·   page {page}/{pages}"
+    body = "\n\n".join(_fmt_w(lo + i + 1, a, w, show_tier)
+                       for i, (a, w) in enumerate(chunk))
+    foot = ""
+    if page < pages:
+        foot = f"\n\nnext: <code>{cmd} {page + 1}</code>"
+    return f"{head}\n\n{body}{foot}"
 
 
 async def handle(client: httpx.AsyncClient, msg: dict) -> None:
@@ -138,25 +175,29 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         await reply(client, chat_id, "\n".join(lines), mid)
 
     elif cmd == "list":
-        want = (args[0].upper() if args else None)
+        tier, page = _page_args(args)
         rows = [(a, w) for a, w in store.all().items()
-                if not want or w.get("tier") == want]
+                if not tier or w.get("tier") == tier]
         rows.sort(key=lambda kv: (kv[1].get("tier", "Z"),
                                   -(kv[1].get("realized_sol_pnl") or 0)))
         if not rows:
             await reply(client, chat_id, "nothing tracked", mid); return
-        head = f"<b>{len(rows)} wallet(s)</b>" + (f" · {want}-tier" if want else "")
-        body = "\n".join(_fmt_w(a, w) for a, w in rows[:40])
-        more = f"\n\n…and {len(rows) - 40} more" if len(rows) > 40 else ""
-        await reply(client, chat_id, f"{head}\n\n{body}{more}", mid)
+        label = f"{tier}-tier wallets" if tier else "Tracked wallets"
+        await reply(client, chat_id,
+                    _paged(rows, page, label,
+                           f"/list {tier.lower()}" if tier else "/list",
+                           show_tier=not tier), mid)
 
     elif cmd == "top":
-        n = int(args[0]) if args and args[0].isdigit() else 10
-        rows = sorted(store.all().items(),
-                      key=lambda kv: -(kv[1].get("realized_sol_pnl") or 0))[:n]
+        tier, page = _page_args(args)
+        rows = [(a, w) for a, w in store.all().items()
+                if not tier or w.get("tier") == tier]
+        rows.sort(key=lambda kv: -(kv[1].get("realized_sol_pnl") or 0))
+        label = "Most profitable" + (f" · {tier}-tier" if tier else "")
         await reply(client, chat_id,
-                    f"<b>Top {len(rows)} by realized PnL</b>\n\n" +
-                    "\n".join(_fmt_w(a, w) for a, w in rows), mid)
+                    _paged(rows, page, label,
+                           f"/top {tier.lower()}" if tier else "/top",
+                           show_tier=not tier), mid)
 
     elif cmd == "wallet":
         if not args:
@@ -165,11 +206,14 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         if not w:
             await reply(client, chat_id, "not tracked — try /check to grade it live", mid)
             return
-        lines = [f"<code>{args[0]}</code>", "",
-                 f"tier {w.get('tier')} · {w.get('realized_sol_pnl', 0):+.2f} SOL realized",
-                 f"win rate {w.get('real_win_rate')}% over {w.get('closed_positions')} closed",
-                 f"{w.get('swaps_per_day')} swaps/day · {w.get('sol_balance')} SOL held",
-                 f"airdrop share {w.get('airdrop_share')}"]
+        lines = [f"<b>{w.get('tier', '?')}-TIER WALLET</b>", "",
+                 f"<code>{args[0]}</code>", "",
+                 f"Profit      <b>{(w.get('realized_sol_pnl') or 0):+,.2f} SOL</b>",
+                 f"Win rate    {w.get('real_win_rate')}%",
+                 f"Trades      {w.get('closed_positions')} completed",
+                 f"Activity    {w.get('swaps_per_day')} swaps/day",
+                 f"Holding     {w.get('sol_balance')} SOL",
+                 f"Airdrops    {(w.get('airdrop_share') or 0) * 100:.0f}% of sales"]
         await reply(client, chat_id, "\n".join(lines), mid)
 
     elif cmd == "check":

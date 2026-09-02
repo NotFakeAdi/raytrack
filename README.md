@@ -109,8 +109,8 @@ requires being listed in `TELEGRAM_ADMIN_IDS`.
 | Command | What it does |
 |---|---|
 | `/status` | tracked counts, 24h swaps and alerts, mute state |
-| `/list [a\|b]` | tracked wallets, optionally by tier |
-| `/top [n]` | best tracked wallets by realized PnL |
+| `/list [a\|b] [page]` | tracked wallets, 12 per page, full copyable addresses |
+| `/top [a\|b] [page]` | most profitable tracked wallets |
 | `/wallet <address>` | stats for a tracked wallet |
 | `/check <address>` | grade **any** wallet live from chain, then offers `/add` |
 | `/settings` | current thresholds |
@@ -132,6 +132,14 @@ Admin only:
 `cluster_window_min`, `cluster_min_wallets`, `cluster_min_sol`,
 `token_cooldown_min`, `cluster_escalate_at`. Changes persist in
 `settings.json` and survive restarts.
+
+**Reading the numbers:** `profit` is realised SOL (buys vs sells on positions
+already closed), `wins` is the share of completed trades that made money, and
+`trades` counts completed round trips. Open positions are excluded, so a wallet
+still holding a winner reads low.
+
+Addresses are always printed in full on their own line — Telegram copies exactly
+what is inside a code span, so a shortened address would copy the ellipsis.
 
 `/check` is the useful one day to day — paste any address you see mentioned and
 it grades it against the same rules used for the original triage: realized SOL

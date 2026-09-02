@@ -52,11 +52,13 @@ async def tg(client: httpx.AsyncClient, method: str, **payload):
         return {"ok": False}
 
 
-async def reply(client, chat_id, text, reply_to=None):
+async def reply(client, chat_id, text, reply_to=None, markup=None):
     p = {"chat_id": chat_id, "text": text, "parse_mode": "HTML",
          "disable_web_page_preview": True}
     if reply_to:
         p["reply_to_message_id"] = reply_to
+    if markup:
+        p["reply_markup"] = markup
     return await tg(client, "sendMessage", **p)
 
 
@@ -116,22 +118,67 @@ def _page_args(args: list[str]) -> tuple[str | None, int]:
     return tier, page
 
 
-def _paged(rows: list, page: int, label: str, cmd: str,
-           show_tier: bool = True) -> str:
+def _rows(kind: str, tier: str | None) -> list:
+    """Sorted wallet rows for /list or /top, optionally filtered by tier."""
+    rows = [(a, w) for a, w in store.all().items()
+            if not tier or w.get("tier") == tier]
+    if kind == "top":
+        rows.sort(key=lambda kv: -(kv[1].get("realized_sol_pnl") or 0))
+    else:
+        rows.sort(key=lambda kv: (kv[1].get("tier", "Z"),
+                                  -(kv[1].get("realized_sol_pnl") or 0)))
+    return rows
+
+
+def _nav(kind: str, tier: str | None, page: int, pages: int) -> dict | None:
+    """Arrow keyboard. callback_data must stay under Telegram's 64 bytes."""
+    if pages < 2:
+        return None
+    t = tier or "-"
+    row = []
+    if page > 1:
+        row.append({"text": "◀", "callback_data": f"p|{kind}|{t}|{page - 1}"})
+    row.append({"text": f"{page} / {pages}", "callback_data": "noop"})
+    if page < pages:
+        row.append({"text": "▶", "callback_data": f"p|{kind}|{t}|{page + 1}"})
+    return {"inline_keyboard": [row]}
+
+
+def _paged(kind: str, tier: str | None, page: int) -> tuple[str, dict | None]:
+    rows = _rows(kind, tier)
     total = len(rows)
     pages = max(1, (total + PAGE - 1) // PAGE)
-    page = min(page, pages)
+    page = max(1, min(page, pages))
     lo = (page - 1) * PAGE
     chunk = rows[lo:lo + PAGE]
+    label = ("Most profitable" if kind == "top" else "Tracked wallets")
+    if tier:
+        label = f"{tier}-tier" + (" · most profitable" if kind == "top" else " wallets")
     head = f"<b>{label}</b> — {total} wallet(s)"
     if pages > 1:
         head += f"   ·   page {page}/{pages}"
-    body = "\n\n".join(_fmt_w(lo + i + 1, a, w, show_tier)
+    body = "\n\n".join(_fmt_w(lo + i + 1, a, w, show_tier=not tier)
                        for i, (a, w) in enumerate(chunk))
-    foot = ""
-    if page < pages:
-        foot = f"\n\nnext: <code>{cmd} {page + 1}</code>"
-    return f"{head}\n\n{body}{foot}"
+    return f"{head}\n\n{body}", _nav(kind, tier, page, pages)
+
+
+async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
+    """Arrow presses edit the message in place instead of spamming the chat."""
+    data = cq.get("data") or ""
+    msg = cq.get("message") or {}
+    chat_id = (msg.get("chat") or {}).get("id")
+    mid = msg.get("message_id")
+    await tg(client, "answerCallbackQuery", callback_query_id=cq.get("id"))
+    if not data.startswith("p|") or not chat_id:
+        return
+    try:
+        _, kind, tier, page = data.split("|")
+    except ValueError:
+        return
+    text, kb = _paged(kind, None if tier == "-" else tier, int(page))
+    await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+             text=text, parse_mode="HTML", disable_web_page_preview=True,
+             reply_markup=kb or {"inline_keyboard": []})
 
 
 async def handle(client: httpx.AsyncClient, msg: dict) -> None:
@@ -174,30 +221,12 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             lines += ["", "⚠️ TELEGRAM_ADMIN_IDS unset — anyone here can edit the list"]
         await reply(client, chat_id, "\n".join(lines), mid)
 
-    elif cmd == "list":
+    elif cmd in ("list", "top"):
         tier, page = _page_args(args)
-        rows = [(a, w) for a, w in store.all().items()
-                if not tier or w.get("tier") == tier]
-        rows.sort(key=lambda kv: (kv[1].get("tier", "Z"),
-                                  -(kv[1].get("realized_sol_pnl") or 0)))
-        if not rows:
+        if not _rows(cmd, tier):
             await reply(client, chat_id, "nothing tracked", mid); return
-        label = f"{tier}-tier wallets" if tier else "Tracked wallets"
-        await reply(client, chat_id,
-                    _paged(rows, page, label,
-                           f"/list {tier.lower()}" if tier else "/list",
-                           show_tier=not tier), mid)
-
-    elif cmd == "top":
-        tier, page = _page_args(args)
-        rows = [(a, w) for a, w in store.all().items()
-                if not tier or w.get("tier") == tier]
-        rows.sort(key=lambda kv: -(kv[1].get("realized_sol_pnl") or 0))
-        label = "Most profitable" + (f" · {tier}-tier" if tier else "")
-        await reply(client, chat_id,
-                    _paged(rows, page, label,
-                           f"/top {tier.lower()}" if tier else "/top",
-                           show_tier=not tier), mid)
+        text, kb = _paged(cmd, tier, page)
+        await reply(client, chat_id, text, mid, markup=kb)
 
     elif cmd == "wallet":
         if not args:

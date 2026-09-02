@@ -148,12 +148,13 @@ async def telegram(req: Request):
         upd = await req.json()
     except Exception:
         return Response(status_code=400)
-    msg = upd.get("message") or upd.get("edited_message")
-    if msg:
-        try:
+    try:
+        if cq := upd.get("callback_query"):
+            await commands.handle_callback(client, cq)
+        elif msg := (upd.get("message") or upd.get("edited_message")):
             await commands.handle(client, msg)
-        except Exception as e:            # a bad command must never 500 Telegram
-            print("[telegram]", type(e).__name__, e)
+    except Exception as e:                # a bad update must never 500 Telegram
+        print("[telegram]", type(e).__name__, e)
     return {"ok": True}
 
 

@@ -109,8 +109,8 @@ requires being listed in `TELEGRAM_ADMIN_IDS`.
 | Command | What it does |
 |---|---|
 | `/status` | tracked counts, 24h swaps and alerts, mute state |
-| `/list [a\|b] [page]` | tracked wallets, 12 per page, full copyable addresses |
-| `/top [a\|b] [page]` | most profitable tracked wallets |
+| `/list [a\|b]` | tracked wallets, 12 per page with ◀ ▶ buttons |
+| `/top [a\|b]` | most profitable tracked wallets, same paging |
 | `/wallet <address>` | stats for a tracked wallet |
 | `/check <address>` | grade **any** wallet live from chain, then offers `/add` |
 | `/settings` | current thresholds |
@@ -206,7 +206,11 @@ python test_e2e.py       # full webhook -> alert path, prints messages
 - `GET /health` — liveness, wallet counts
 - `GET /stats` — events and alerts in the last 24h, active policy
 - `POST /helius` — transaction sink (auth via `WEBHOOK_AUTH` header)
-- `POST /telegram` — command sink (auth via `TELEGRAM_WEBHOOK_SECRET`)
+- `POST /telegram` — command and button sink (auth via `TELEGRAM_WEBHOOK_SECRET`)
+
+Page buttons edit the message in place. Telegram only delivers button presses
+when `callback_query` is in `allowed_updates`, which `setup_telegram.py` sets —
+re-run it if buttons ever stop responding.
 
 ## Notes
 

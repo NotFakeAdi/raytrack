@@ -12,14 +12,25 @@ os.environ["PUBLIC_URL"] = ""          # keeps sync_webhook a no-op offline
 import commands, store, db
 
 sent: list[str] = []
+markups: list = []
 
 
-async def fake_reply(client, chat_id, text, reply_to=None):
+async def fake_reply(client, chat_id, text, reply_to=None, markup=None):
     sent.append(text)
+    markups.append(markup)
+    return {"ok": True}
+
+
+tg_calls: list[tuple] = []
+
+
+async def fake_tg(client, method, **payload):
+    tg_calls.append((method, payload))
     return {"ok": True}
 
 
 commands.reply = fake_reply
+commands.tg = fake_tg
 GROUP, ADMIN, STRANGER = -1004402212651, 7138768024, 999999
 
 
@@ -29,7 +40,7 @@ def msg(text, uid=ADMIN, chat=GROUP):
 
 
 async def run(text, uid=ADMIN, chat=GROUP):
-    sent.clear()
+    sent.clear(); markups.clear()
     await commands.handle(None, msg(text, uid, chat))
     return sent[-1] if sent else ""
 
@@ -53,6 +64,49 @@ async def main():
     check("/top shows full addresses", any(len(l) > 40 for l in r.splitlines()), r)
     r = await run("/list a 2"); check("/list paginates", "page 2/" in r, r)
     check("/list has copyable address", "<code>" in r and "…" not in r.split("<code>")[1], r)
+    print()
+    print("arrow pagination")
+    r = await run("/list a")
+    kb = markups[-1]
+    check("page 1 has keyboard", bool(kb), str(kb))
+    btns = kb["inline_keyboard"][0] if kb else []
+    check("page 1 no back arrow", not any(b["text"] == "◀" for b in btns), str(btns))
+    check("page 1 has forward arrow", any(b["text"] == "▶" for b in btns), str(btns))
+    fwd = next(b for b in btns if b["text"] == "▶")
+    check("callback data < 64 bytes", len(fwd["callback_data"].encode()) < 64,
+          fwd["callback_data"])
+
+    tg_calls.clear()
+    await commands.handle_callback(None, {"id": "cb1", "data": fwd["callback_data"],
+                                          "message": {"chat": {"id": GROUP},
+                                                      "message_id": 42}})
+    methods = [m for m, _ in tg_calls]
+    check("callback answered", "answerCallbackQuery" in methods, str(methods))
+    check("edits in place", "editMessageText" in methods, str(methods))
+    edit = next(pl for m, pl in tg_calls if m == "editMessageText")
+    check("edit targets same msg", edit["message_id"] == 42, str(edit.get("message_id")))
+    check("edit shows page 2", "page 2/" in edit["text"], edit["text"][:80])
+    ebtns = edit["reply_markup"]["inline_keyboard"][0]
+    check("page 2 has both arrows",
+          any(b["text"] == "◀" for b in ebtns) and any(b["text"] == "▶" for b in ebtns),
+          str(ebtns))
+
+    tg_calls.clear()
+    await commands.handle_callback(None, {"id": "cb2", "data": "p|list|A|99",
+                                          "message": {"chat": {"id": GROUP},
+                                                      "message_id": 42}})
+    edit = next(pl for m, pl in tg_calls if m == "editMessageText")
+    check("overflow clamps to last", "page 3/3" in edit["text"], edit["text"][:80])
+    lbtns = edit["reply_markup"]["inline_keyboard"][0]
+    check("last page no forward arrow",
+          not any(b["text"] == "▶" for b in lbtns), str(lbtns))
+
+    tg_calls.clear()
+    await commands.handle_callback(None, {"id": "cb3", "data": "garbage",
+                                          "message": {"chat": {"id": GROUP},
+                                                      "message_id": 42}})
+    check("bad callback ignored safely",
+          [m for m, _ in tg_calls] == ["answerCallbackQuery"], str(tg_calls))
     r = await run("/settings"); check("/settings shows knobs", "min_buy_sol" in r, r)
     r = await run("/id");       check("/id returns chat id", str(GROUP) in r, r)
     r = await run("/help");     check("/help lists commands", "/check" in r, r)

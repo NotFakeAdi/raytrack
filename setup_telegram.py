@@ -45,7 +45,7 @@ def main() -> int:
 
         if PUBLIC_URL:
             payload = {"url": f"{PUBLIC_URL}/telegram",
-                       "allowed_updates": ["message", "edited_message"],
+                       "allowed_updates": ["message", "edited_message", "callback_query"],
                        "drop_pending_updates": True}
             if TG_SECRET:
                 payload["secret_token"] = TG_SECRET

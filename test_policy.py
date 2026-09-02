@@ -1,0 +1,68 @@
+"""Policy tests with delivery mocked True, so cooldown/escalation actually engage."""
+import os, json, copy, time, pathlib, asyncio
+os.environ["HELIUS_API_KEY"] = os.environ.get("HELIUS_API_KEY") or open("../.helius_key").read().strip()
+os.environ["DB_PATH"] = "test_policy.db"
+for k in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "WEBHOOK_AUTH"):
+    os.environ.pop(k, None)
+pathlib.Path("test_policy.db").unlink(missing_ok=True)
+
+from fastapi.testclient import TestClient
+import app as appmod, alerts, db
+from config import WALLETS
+
+sent = []
+async def fake_send(client, text, mint):
+    sent.append({"mint": mint, "kind": "cluster" if "CONVICTION" in text else "single",
+                 "n": text.count("· <b>") })
+    return True                     # pretend Telegram accepted it
+appmod.alerts.send = fake_send
+
+fx = json.load(open("fixture.json", encoding="utf8"))
+A = [a for a, w in WALLETS.items() if w["tier"] == "A"]
+B = [a for a, w in WALLETS.items() if w["tier"] == "B"]
+buy = next(t for t in fx if any(l["side"] == "buy" for l in appmod.parse(t)))
+legs = appmod.parse(buy)
+mint = next(l["mint"] for l in legs if l["side"] == "buy")
+orig = next(l["wallet"] for l in legs if l["side"] == "buy")
+
+def as_wallet(w, i):
+    t = copy.deepcopy(buy)
+    t["signature"] = f"sig{i}"
+    t["timestamp"] = int(time.time())
+    return json.loads(json.dumps(t).replace(orig, w))
+
+fails = []
+with TestClient(appmod.app) as c:
+    # 1. B-tier alone must stay silent
+    sent.clear(); c.post("/helius", json=[as_wallet(B[0], 100)])
+    print(f"1. B-tier alone            -> {len(sent)} alerts (want 0)")
+    if sent: fails.append("B-tier alerted alone")
+
+    # 2. second B-tier forms a cluster
+    sent.clear(); c.post("/helius", json=[as_wallet(B[1], 101)])
+    print(f"2. 2nd B-tier -> cluster   -> {len(sent)} alerts (want 1)")
+    if len(sent) != 1: fails.append("cluster did not fire at 2 wallets")
+
+    # 3. 3rd wallet must be muted by cooldown (escalation is at 4)
+    sent.clear(); c.post("/helius", json=[as_wallet(B[2], 102)])
+    print(f"3. 3rd wallet in cooldown  -> {len(sent)} alerts (want 0)")
+    if sent: fails.append("cooldown did not suppress 3rd wallet")
+
+    # 4. 4th wallet hits CLUSTER_ESCALATE_AT and breaks through
+    sent.clear(); c.post("/helius", json=[as_wallet(B[3], 103)])
+    print(f"4. 4th wallet escalates    -> {len(sent)} alerts (want 1)")
+    if len(sent) != 1: fails.append("escalation did not fire at 4 wallets")
+
+    # 5. small A-tier buy below MIN_BUY_SOL stays silent
+    small = copy.deepcopy(buy); small["signature"] = "sigsmall"
+    for a in small.get("accountData", []):
+        if a.get("account") == orig: a["nativeBalanceChange"] = -10_000_000  # 0.01 SOL
+    small = json.loads(json.dumps(small).replace(orig, A[5]))
+    sent.clear(); c.post("/helius", json=[small])
+    print(f"5. A-tier 0.01 SOL buy     -> {len(sent)} alerts (want 0)")
+    if sent: fails.append("dust buy alerted")
+
+print()
+print("FAILED:", fails) if fails else print("ALL POLICY TESTS PASS")
+try: pathlib.Path("test_policy.db").unlink(missing_ok=True)
+except PermissionError: pass

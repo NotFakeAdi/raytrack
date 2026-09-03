@@ -70,17 +70,26 @@ def panel(which: str, *, is_admin: bool = False) -> str:
             "",
             "<b>What sets off an alert</b>",
             "Three kinds of buyer, and nothing else:",
-            "<b>Whale</b> — the wallet is worth six figures across everything it holds",
-            "<b>KOL</b> — flagged if the buyer is one, so a public entry is never missed",
-            "<b>Dormant</b> — it had been silent for a week or more, then woke up for this",
-            "<b>Fresh</b> — the wallet is days old with barely any history",
+            "<b>Dormant</b> — silent for a week or more, then woke up for this. There is "
+            "no upper limit: two years asleep counts, and counts for more. Size and trading "
+            "style do not come into it.",
+            "<b>Fresh</b> — the wallet is days old with barely any history.",
+            "<b>Whale</b> — worth six figures across everything it holds. On its own a "
+            "reason to look; alongside either of the others, what makes them loud.",
             "",
-            "Each alert says who bought, which of the three they are, how much they "
-            "put in, at what market cap, and what their record looks like across "
-            "every token they trade.",
+            "<i>A buyer is flagged <b>KOL</b> on top of any of these when GMGN knows them as "
+            "one, so a public entry is never missed.</i>",
             "",
-            "<i>One alert per wallet per token, so a whale buying six times is one "
-            "message. Small buys are ignored — they are not worth the lookup.</i>",
+            "<b>What you get</b>",
+            "A wallet's <b>first buy</b> of a watched token gets the full card: who bought, "
+            "which kind they are, how much, at what market cap, what the wallet is worth, and "
+            "its record across every token it trades.",
+            "",
+            "Every buy after that is a one-line top-up notice instead — the same wallet "
+            "adding to a position already reported. Several inside a few minutes are added "
+            "together into one line, so nothing is lost and nothing repeats.",
+            "",
+            "<i>Very small buys are skipped: they are not worth the lookup.</i>",
             "",
             "<i>Every watch ends by itself. Nothing here runs forever.</i>",
         ])

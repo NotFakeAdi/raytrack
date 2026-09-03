@@ -43,7 +43,7 @@ FILE = config.DATA_DIR / "watches.json"
 # low relative to the whale threshold: a freshly made wallet putting in $600 is
 # exactly the thing worth seeing, and it is the BUY that is small, not the
 # wallet. Tunable per deployment, not per chat — it protects a shared quota.
-MIN_BUY_USD = float(os.getenv("WATCH_MIN_BUY_USD", "500"))
+MIN_BUY_USD = float(os.getenv("WATCH_MIN_BUY_USD", "250"))
 
 # A wallet gets one full card per token: its first buy. Everything after that is
 # the same wallet adding to a position it already took, which is a smaller fact
@@ -216,6 +216,22 @@ def chats_for(mint: str) -> list[int]:
     now = time.time()
     return [int(c) for c, v in (_db["tokens"].get(mint, {}).get("chats") or {}).items()
             if (v.get("until") or 0) > now]
+
+
+def _span_words(seconds: float) -> str:
+    """A dormancy gap in the units a person would use.
+
+    There is no upper bound on how long a wallet may have been asleep -- two
+    years is as valid a gap as eight days, and more interesting -- but "silent
+    for 730 days" makes the reader do the division.
+    """
+    days = seconds / 86400
+    if days >= 365:
+        years = days / 365
+        return "about a year" if years < 1.5 else f"{years:.0f} years"
+    if days >= 60:
+        return f"{round(days / 30)} months"
+    return f"{round(days)} days"
 
 
 async def _mcap(client, mint: str) -> float | None:
@@ -506,10 +522,16 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     # it is worth ten thousand dollars or ten million; size only decides how
     # loud it is. Measured against this buy rather than the token's launch --
     # the question a watch answers is what woke up just now.
+    # Seven days and up, with nothing capping the top: a wallet asleep for two
+    # years counts, and counts for more. Size and trading style do not enter
+    # into it -- an ordinary trader waking up after a year is the signal just as
+    # much as a whale doing it.
     gap = dormancy_gap(w.get("recentTs") or [], leg["ts"])
     if gap and gap >= p["dormantShortDays"] * 86400:
         labels.append("dormant_10d" if gap >= p["dormantLongDays"] * 86400 else "dormant_7d")
-        reasons.append(f"silent for {round(gap / 86400)} days before this")
+        last = time.gmtime(int(leg["ts"] - gap))
+        reasons.append(f"silent for {_span_words(gap)} before this — last active "
+                       + time.strftime("%b %d %Y, %H:%M UTC", last))
 
     # Fresh, likewise relative to the buy: a wallet made three days ago is the
     # same signal whenever the token started.

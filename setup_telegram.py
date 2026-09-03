@@ -23,7 +23,6 @@ COMMANDS = [
     # Ask it something.
     ("scan",        "audit a token's holders: /scan <mint>"),
     ("walletcheck", "everything about one wallet: /walletcheck <address>"),
-    ("audit",       "what a scan measures, and how to read one"),
 
     # Point it at a token and walk away.
     ("watch",       "watch a token for whale/dormant/fresh buys: /watch <mint> 6h"),

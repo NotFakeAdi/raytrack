@@ -17,8 +17,6 @@ import httpx
 
 import config
 
-from .menu import keyboard as menu_keyboard
-from .menu import panel as menu_panel
 from .render import check_keyboard, full_list, progress, summary, wallet, wallet_check
 from .render import esc, watch_ask_custom, watch_started
 from .scan import run_scan
@@ -305,12 +303,6 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
         return True
 
     # /audit panels: one message that swaps its own contents.
-    if parts[1] == "m":
-        which = parts[2]
-        await _safe_edit(client, tg, chat_id, mid,
-                         menu_panel(which, is_group=config.is_group(chat_id)),
-                         markup=menu_keyboard(which))
-        return True
 
     # The watch offer that follows a pasted address. Handled here rather than in
     # commands.py because every audit button already routes through this one

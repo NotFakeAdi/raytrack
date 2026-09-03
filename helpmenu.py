@@ -48,9 +48,6 @@ def panel(which: str, *, is_admin: bool = False) -> str:
             "Everything about one wallet: net worth, holdings, win rate, best and worst "
             "recent trades, and what kind of trader it is.",
             "",
-            "<b>/audit</b>",
-            "What a scan measures and how to read one, in detail.",
-            "",
             "<b>What a scan gives you</b>",
             f"Not the top fifty. The holders worth reading — wallets worth {floor} or more, "
             "plus anything fresh or dormant at any size. For each: the market cap they got "

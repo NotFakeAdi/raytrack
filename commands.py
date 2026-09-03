@@ -242,7 +242,7 @@ async def handle_membership(client: httpx.AsyncClient, mcm: dict) -> None:
 
 
 # Every command the router answers to, so a typo can be pointed at the real one.
-KNOWN = ("help", "home", "info", "audit", "scan", "walletcheck", "wallet", "status",
+KNOWN = ("help", "home", "info", "scan", "walletcheck", "wallet", "status",
          "watch", "unwatch", "watchlist", "walletalerts", "trackedwallets",
          "list", "top", "settings", "redeem", "add", "remove", "set",
          "newcode", "chats")
@@ -469,11 +469,6 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                  f"Holding     {w.get('sol_balance')} SOL",
                  f"Airdrops    {(w.get('airdrop_share') or 0) * 100:.0f}% of sales"]
         await reply(client, chat_id, "\n".join(lines), mid)
-
-    elif cmd in ("audit", "scanhelp"):
-        from audit.menu import keyboard as _akb, panel as _apanel
-        await reply(client, chat_id, _apanel("home", is_group=config.is_group(chat_id)), mid,
-                    markup=_akb("home"))
 
     elif cmd == "redeem":
         # State before syntax. Asking someone to supply a code for a chat that

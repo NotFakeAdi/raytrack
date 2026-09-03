@@ -127,8 +127,17 @@ def rate_holder(h: dict, *, record=None, params=None, gmgn=None) -> dict:
         # rate-limited lookup reads as "traded nothing", which is a finding about
         # a wallet invented from our own failure to ask.
         wr = gmgn.get("winRate")
+        # A win rate is a statement about closed trades. A wallet that has never
+        # sold has none, and GMGN reports that as 0% -- which is indistinguishable
+        # from having lost every one of them, and was being docked fourteen points
+        # as though it had. "0% win rate over 7 tokens" beside "realised +$0" is
+        # not a bad record, it is an absent one.
+        never_closed = not gmgn.get("sells") and not (gmgn.get("realisedUsd") or 0)
         if gmgn.get("statsKnown") and tokens < 5:
             add(-10, f"only {tokens} tokens traded, too few to read")
+        elif wr is not None and wr <= 0 and never_closed:
+            add(-5, f"has never closed a trade across {tokens} tokens, so there is "
+                    "no record to judge")
         elif wr is not None:
             if wr >= 45:
                 add(18, f"{round(wr)}% win rate across {tokens} tokens")
@@ -170,7 +179,7 @@ def rate_holder(h: dict, *, record=None, params=None, gmgn=None) -> dict:
             add(12, f"wallet is {int(age_days // 365)}y old")
         elif age_days >= 180:
             add(7, "wallet is over six months old")
-        elif age_days < 30 and h.get("txCountExact") is not False:
+        elif age_days < 30 and "fresh" not in h["labels"]                 and h.get("txCountExact") is not False:
             # Only when the whole history was actually read. The signature scan
             # stops after a fixed number of pages, and on a wallet doing
             # thousands of transactions those pages cover days rather than

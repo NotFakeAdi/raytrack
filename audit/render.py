@@ -112,6 +112,23 @@ def _ticker(symbol) -> str:
     return "$" + sym
 
 
+def _winrate(g: dict) -> str:
+    """The win-rate line, or an honest account of why there is not one.
+
+    GMGN reports a wallet that has never sold as 0%, which reads exactly like a
+    wallet that lost every trade. Printed beside "realised +$0" it is not a bad
+    record, it is an absent one, and saying so is more useful than a number that
+    means the opposite of what it looks like.
+    """
+    wr, tokens = g.get("winRate"), g.get("tokens") or 0
+    if wr is not None and wr <= 0 and not g.get("sells") and not (g.get("realisedUsd") or 0):
+        return f"<i>No closed trades yet across {tokens} tokens</i>"
+    if wr is not None:
+        return f"Win rate <b>{round(wr)}%</b> over {tokens} tokens"
+    return "Win rate <i>" + ("not enough trades to score" if g.get("statsKnown")
+                             else "not looked up") + "</i>"
+
+
 def _badges(labels) -> list[str]:
     out = []
     labels = ([l for l in LEADS if l in labels]
@@ -291,10 +308,7 @@ def wallet(h: dict, index: int, total: int) -> str:
     L += ["", "<b>TRADER RECORD</b> <i>— all tokens, last 30 days, USD</i>"]
     Q: list[str] = []
     if g:
-        if g.get("winRate") is not None:
-            Q.append(f"Win rate <b>{round(g['winRate'])}%</b> over {g['tokens']} tokens")
-        else:
-            Q.append("Win rate " + ("not enough trades to score" if g.get("statsKnown") else "not looked up"))
+        Q.append(_winrate(g))
         parts = []
         if g.get("realisedUsd") is not None:
             parts.append(f"Realised {signed(g['realisedUsd'])}")
@@ -634,11 +648,7 @@ def _check_record(r: dict) -> str:
     if not g:
         Q.append("<i>No cross-token record for this wallet.</i>")
     else:
-        if g.get("winRate") is not None:
-            Q.append(f"Win rate <b>{round(g['winRate'])}%</b> over {g['tokens']} tokens")
-        else:
-            Q.append("Win rate <i>" + ("not enough trades to score" if g.get("statsKnown")
-                                       else "not looked up") + "</i>")
+        Q.append(_winrate(g))
         parts = []
         if g.get("realisedUsd") is not None:
             parts.append(f"Realised {signed(g['realisedUsd'])}")
@@ -902,7 +912,7 @@ def watch_alert(hit: dict) -> str:
     if g:
         rec = []
         if g.get("winRate") is not None:
-            rec.append(f"Win rate <b>{round(g['winRate'])}%</b> over {g['tokens']} tokens")
+            rec.append(_winrate(g))
         if g.get("netUsd") is not None:
             rec.append(f"Net {signed(g['netUsd'])} in the last 30 days")
         if g.get("avgHoldSec"):

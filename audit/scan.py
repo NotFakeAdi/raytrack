@@ -1,0 +1,406 @@
+"""Scan orchestration.
+
+Call budget for a 50-holder scan on a token with ~8k holders:
+    holder pages            ~8
+    batched owner lookups    1
+    entry tx per holder     50
+    wallet enrichment    50-150   (cached after the first time you see a wallet)
+    trade history per shown holder  ~20
+    parsed txs               2-3
+    ------------------------------
+    roughly 300 Helius calls, plus 2-3 GeckoTerminal and 1 + N GMGN.
+
+Scans must be serialised: the GMGN throttle is per process, so two at once
+double the request rate and earn an IP ban that outlives the scan causing it.
+"""
+import asyncio
+import os
+import time
+
+import httpx
+
+from . import store
+from .activity import token_activity, value_activity
+from .classify import (apply_trader_tags, classify_all, is_notable,
+                       normalise_params)
+from .funding import deployer_hops
+from .gmgn import configured as gmgn_configured
+from .gmgn import wallet_records
+from .helius import Helius
+from .market import get_creation, get_market
+from .prices import entry_prices
+from .rating import closed_trades, rate_holder
+from .solana import SolanaAdapter
+
+LAMPORTS = 1e9
+
+
+async def _map_limit(items, limit, fn):
+    """Bounded concurrency. Firing everything at once trips the rate limiter
+    into constant backoff and finishes slower than this."""
+    out = [None] * len(items)
+    cursor = 0
+    lock = asyncio.Lock()
+
+    async def worker():
+        nonlocal cursor
+        while True:
+            async with lock:
+                if cursor >= len(items):
+                    return
+                i = cursor
+                cursor += 1
+            out[i] = await fn(items[i])
+
+    await asyncio.gather(*[worker() for _ in range(min(limit, len(items)) or 1)])
+    return out
+
+
+async def run_scan(mint: str, raw_params: dict | None = None, on_progress=None) -> dict:
+    params = normalise_params(raw_params)
+    started = time.time()
+    progress = on_progress or (lambda **_: None)
+    cache_hits = 0
+
+    async with Helius(os.getenv("HELIUS_API_KEY", "")) as h, httpx.AsyncClient() as web:
+        sol = SolanaAdapter(h)
+
+        progress(stage="Reading the mint account")
+        token = await sol.get_token(mint)
+
+        progress(stage="Finding the deploy transaction")
+        token.update(await sol.get_launch(mint))
+
+        progress(stage="Paging every token account")
+        page = await sol.get_holders(mint, top_n=int(params["topN"]))
+        if not page.holders:
+            raise ValueError("No holders found. Check the mint address.")
+
+        circulating = max(1, token["supply"] - page.excluded_amount)
+        market = await get_market(web, mint)
+
+        # Creation needs market for its fallback, so it runs after get_market.
+        progress(stage="Resolving the mint date")
+        token.update(await get_creation(web, mint, market))
+
+        progress(stage=f"Enriching {len(page.holders)} wallets", total=len(page.holders), done=0)
+        done = 0
+
+        async def build(hd):
+            nonlocal done, cache_hits
+            # Entry first: enrichment needs entryTs to measure the dormancy gap.
+            entry = await sol.entry_tx(hd.token_account)
+
+            w = store.get_wallet(hd.owner)
+            if w:
+                cache_hits += 1
+            else:
+                w = await sol.enrich(hd.owner)
+                store.put_wallet(w)
+            if "usdKnown" not in w:
+                w.update(await sol.portfolio(hd.owner))
+                store.put_wallet(w)
+
+            done += 1
+            if done % 5 == 0 or done == len(page.holders):
+                progress(stage=f"Enriching {len(page.holders)} wallets",
+                         total=len(page.holders), done=done)
+
+            return {
+                "owner": hd.owner,
+                "amount": hd.amount,
+                "pctSupply": _pct(hd.amount, max(1, token["supply"])),
+                "pctCirculating": _pct(hd.amount, circulating),
+                "nativeSol": hd.native_balance / LAMPORTS,
+                "nAccounts": hd.n_accounts,
+                "entrySlot": entry.get("entrySlot") or 0,
+                "entryTs": entry.get("entryTs") or 0,
+                # Kept for the activity pass, which runs after classification so
+                # it only pays for the holders that will be shown.
+                "sigs": entry.get("sigs"),
+                "activity": None,
+                "firstTxTs": w.get("firstTxTs") or 0,
+                "lastTxTs": w.get("lastTxTs") or 0,
+                "txCount": w.get("txCount") or 0,
+                "txCountExact": w.get("txCountExact") is not False,
+                "funder": w.get("funder"),
+                "recentTs": w.get("recentTs") or [],
+                "usdKnown": w.get("usdKnown") is True,
+                "usdTotal": w.get("usdTotal") or 0,
+                "stableUsd": w.get("stableUsd") or 0,
+                "positions": w.get("positions") or [],
+                "positionCount": w.get("positionCount") or 0,
+                "labels": [],
+                "reasons": [],
+            }
+
+        built = await _map_limit(page.holders, 5, build)
+
+        progress(stage="Tracing funding graph")
+        funder_map = {x["owner"]: x["funder"] for x in built}
+        hops = (deployer_hops(token["deployer"], funder_map, int(params["insiderMaxHops"]))
+                if token.get("deployer") else {})
+
+        progress(stage="Classifying")
+        classify_all(built, token, params, hops)
+
+        # Trade history costs a call per holder, so it runs after classification
+        # and only for the holders the report will show — twenty rather than
+        # fifty on a typical token.
+        shown = [x for x in built if is_notable(x, params)]
+        progress(stage=f"Reading trades for {len(shown)} notable wallets of {len(built)} scanned",
+                 total=len(shown), done=0)
+        traced = 0
+
+        async def trace(x):
+            nonlocal traced
+            x["activity"] = await token_activity(h, sigs=x.get("sigs"),
+                                                 owner=x["owner"], mint=mint)
+            traced += 1
+            if traced % 5 == 0 or traced == len(shown):
+                progress(stage=f"Reading trades for {len(shown)} notable wallets"
+                               f" of {len(built)} scanned", total=len(shown), done=traced)
+
+        await _map_limit(shown, 5, trace)
+
+        gmgn_status = None if gmgn_configured() else "no key"
+        if gmgn_configured():
+            missing = []
+            for x in shown:
+                hit = store.get_gmgn(x["owner"])
+                if hit:
+                    x["gmgn"] = hit
+                else:
+                    missing.append(x)
+            if missing:
+                # The batch profits call covers everyone free; the per-wallet
+                # win-rate spend goes to the biggest holders first.
+                stats_for = {x["owner"] for x in sorted(
+                    missing, key=lambda x: x.get("usdTotal") or 0, reverse=True
+                )[: int(params["gmgnStatsTop"])]}
+                progress(stage=f"Looking up trader records for {len(missing)} wallets")
+                try:
+                    records, gmgn_status = await wallet_records(
+                        web, [x["owner"] for x in missing], stats_for=stats_for)
+                    for x in missing:
+                        rec = records.get(x["owner"])
+                        x["gmgn"] = rec
+                        if rec:
+                            store.put_gmgn(x["owner"], rec)
+                except Exception:
+                    gmgn_status = "unreachable"
+
+        # Identity labels, now that the records have landed.
+        apply_trader_tags(shown)
+
+        progress(stage="Pricing entries")
+        pricing = await _price_entries(web, built, token, market)
+
+        built.sort(key=lambda x: x["amount"], reverse=True)
+
+        return _serialise(token=token, market=market, holders=built, page=page,
+                          circulating=circulating, params=params, pricing=pricing,
+                          gmgn_status=gmgn_status, api_calls=h.calls,
+                          cache_hits=cache_hits, elapsed=round(time.time() - started))
+
+
+async def _price_entries(web, holders, token, market):
+    """Entry price and the market cap it implies, onto every holder.
+
+    The supply the market cap multiplies by is whatever DexScreener itself
+    divided by to reach the market cap it reports. Using total supply instead
+    would quietly switch to FDV, so "entry at $2M" would not be comparable to the
+    $2M market cap shown elsewhere in the same report.
+    """
+    index = await entry_prices(web, market, [x["entryTs"] for x in holders])
+    if not index:
+        return None
+
+    mc, price = (market or {}).get("marketCap"), (market or {}).get("priceUsd")
+    basis = (mc / price) if (mc and price) else (token.get("uiSupply") or None)
+    spot = price if price and price > 0 else None
+    decimals = token.get("decimals") or 0
+    priced = 0
+
+    for x in holders:
+        balance = x["amount"] / (10 ** decimals)
+        x["pnl"] = value_activity(x.get("activity"), index.price_at,
+                                  balance=balance, spot=spot)
+        x["record"] = closed_trades(x.get("activity"), index.price_at)
+        x["trades"] = [{
+            "ts": e["ts"], "amount": e["amount"],
+            "mcap": (index.price_at(e["ts"]) * basis) if (index.price_at(e["ts"]) and basis) else None,
+            "usd": (abs(e["amount"]) * index.price_at(e["ts"])) if index.price_at(e["ts"]) else None,
+        } for e in ((x.get("activity") or {}).get("events") or [])]
+
+        entry = index.price_at(x["entryTs"])
+        if not entry:
+            continue
+        priced += 1
+        x["entryPriceUsd"] = entry
+        x["entryMcap"] = entry * basis if basis else None
+        # Change in the token's price since they walked in. Not their realised
+        # P&L: we cannot see what they bought at, only when.
+        x["pnlPct"] = (spot / entry - 1) * 100 if spot else None
+
+    return {**index.meta, "priced": priced,
+            "basis": "marketcap" if (mc and price) else "supply"}
+
+
+def _by_day(trades):
+    """Trades rolled up by day, newest first.
+
+    A wallet that round-trips the same $35 four times in an afternoon produced
+    eight near-identical rows that said nothing and buried the $58k buy three
+    days earlier. A day is the unit anyone reads a position in.
+    """
+    days: dict[int, dict] = {}
+    for t in trades:
+        key = t["ts"] // 86400 * 86400
+        d = days.setdefault(key, {"day": key, "boughtUsd": 0.0, "soldUsd": 0.0,
+                                  "boughtAmt": 0.0, "soldAmt": 0.0, "mc": 0.0, "mcN": 0, "n": 0})
+        if t["amount"] > 0:
+            d["boughtUsd"] += t.get("usd") or 0
+            d["boughtAmt"] += t["amount"]
+        else:
+            d["soldUsd"] += t.get("usd") or 0
+            d["soldAmt"] += -t["amount"]
+        if t.get("mcap"):
+            d["mc"] += t["mcap"]
+            d["mcN"] += 1
+        d["n"] += 1
+
+    out = []
+    for d in sorted(days.values(), key=lambda d: d["day"], reverse=True):
+        out.append({"day": d["day"], "trades": d["n"],
+                    "boughtUsd": round(d["boughtUsd"]), "soldUsd": round(d["soldUsd"]),
+                    "mcap": round(d["mc"] / d["mcN"]) if d["mcN"] else None})
+    return out
+
+
+def _serialise(*, token, market, holders, page, circulating, params, pricing,
+               gmgn_status, api_calls, cache_hits, elapsed) -> dict:
+    dec = token.get("decimals") or 0
+    spot = (market or {}).get("priceUsd")
+    spot = spot if spot and spot > 0 else None
+    mc, price = (market or {}).get("marketCap"), (market or {}).get("priceUsd")
+    basis = (mc / price) if (mc and price) else (token.get("uiSupply") or None)
+
+    counts: dict[str, int] = {}
+    for x in holders:
+        counts[x["primaryLabel"]] = counts.get(x["primaryLabel"], 0) + 1
+
+    flagged_pct = sum(x["pctCirculating"] for x in holders
+                      if x["primaryLabel"] in {"team", "bundle", "sniper", "insider_linked"})
+    notable = [x for x in holders if is_notable(x, params)]
+
+    def one(x, rank):
+        ui_amount = x["amount"] / (10 ** dec)
+        pnl = x.get("pnl")
+        rec = x.get("record")
+        return {
+            "rank": rank,
+            "owner": x["owner"],
+            "uiAmount": ui_amount,
+            "pct": round(x["pctCirculating"], 3),
+            "pctSupply": round(x["pctSupply"], 3),
+            "label": x["primaryLabel"],
+            "labels": x["labels"],
+            "reasons": x["reasons"],
+            "txCount": x["txCount"],
+            "txExact": x["txCountExact"],
+            "nativeSol": round(x["nativeSol"], 3),
+            "funder": x.get("funder"),
+            "firstTxTs": x.get("firstTxTs"),
+            "lastTxTs": x.get("lastTxTs"),
+            "entryTs": x.get("entryTs"),
+            "entrySlot": x.get("entrySlot"),
+            "dormantGapDays": x.get("dormantGapDays"),
+            "dormantGapSec": x.get("dormantGapSec"),
+            "lastActiveBeforeTs": x.get("lastActiveBeforeTs"),
+            # Distinct from an unknown gap: one says "brand new", the other says
+            # "we could not see far enough back", and they must not read alike.
+            "firstEverAction": (x.get("dormantGapSec") is None
+                                and (x.get("firstTxTs") or 0) > 0
+                                and (x.get("entryTs") or 0) > 0
+                                and x["firstTxTs"] >= x["entryTs"]),
+            "usdKnown": x["usdKnown"],
+            "usdTotal": round(x["usdTotal"]),
+            "stableUsd": round(x["stableUsd"]),
+            "positionCount": x["positionCount"],
+            "positions": [{"symbol": p["symbol"], "usd": round(p["usd"])} for p in x["positions"]],
+            "notable": is_notable(x, params),
+            "entryPriceUsd": x.get("entryPriceUsd"),
+            "entryMcap": round(x["entryMcap"]) if x.get("entryMcap") else None,
+            "pnlPct": round(x["pnlPct"], 1) if x.get("pnlPct") is not None else None,
+            "positionUsd": round(ui_amount * spot) if spot else None,
+            "buys": (x.get("activity") or {}).get("buyCount"),
+            "sells": (x.get("activity") or {}).get("sellCount"),
+            "historyPartial": (x.get("activity") or {}).get("partial", False),
+            "pnl": {
+                "costUsd": round(pnl["costUsd"]),
+                "openCostUsd": round(pnl["openCostUsd"]),
+                "floatingUsd": round(pnl["floatingUsd"]),
+                "floatingPct": round(pnl["floatingPct"], 1) if pnl["floatingPct"] is not None else None,
+                "realisedUsd": round(pnl["realisedUsd"]),
+                "holdingUsd": round(pnl["holdingUsd"]),
+                "netUsd": round(pnl["netUsd"]),
+                "netPct": round(pnl["netPct"], 1),
+                "avgMcap": round(pnl["avgPrice"] * basis) if basis else None,
+                "hasSold": pnl["hasSold"],
+            } if pnl else None,
+            "record": {
+                "closes": rec["closes"], "wins": rec["wins"],
+                "winRate": round(rec["winRate"], 2) if rec["winRate"] is not None else None,
+                "realisedUsd": round(rec["realisedUsd"]),
+            } if rec else None,
+            "tradeDays": _by_day(x.get("trades") or [])[:6],
+            # Cross-token and time-boxed: the wallet's record across everything
+            # it traded in the period, nothing to do with the scanned token.
+            "gmgn": x.get("gmgn"),
+            "rating": rate_holder({**x, "positionUsd": round(ui_amount * spot) if spot else None,
+                                   "buys": (x.get("activity") or {}).get("buyCount") or 0},
+                                  record=rec, params=params, gmgn=x.get("gmgn")),
+        }
+
+    return {
+        "scannedAt": int(time.time() * 1000),
+        "params": params,
+        "token": {
+            "mint": token["mint"], "name": token.get("name"), "symbol": token.get("symbol"),
+            "decimals": dec, "supply": str(token["supply"]), "uiSupply": token.get("uiSupply"),
+            "mintAuthority": token.get("mintAuthority"), "freezeAuthority": token.get("freezeAuthority"),
+            "deployer": token.get("deployer"), "launchTs": token.get("launchTs"),
+            "launchSlot": token.get("launchSlot"), "mintedTs": token.get("mintedTs"),
+            "mintedSource": token.get("mintedSource"), "launchpad": token.get("launchpad"),
+        },
+        "market": market,
+        "pricing": pricing,
+        "gmgnStatus": gmgn_status,
+        "stats": {
+            "uniqueOwners": page.unique_owners,
+            "totalTokenAccounts": page.total_accounts,
+            "pooledPct": _pct(page.excluded_amount, max(1, token["supply"])),
+            "circulating": str(circulating),
+            "topNPct": round(sum(x["pctCirculating"] for x in holders), 2),
+            "flaggedPct": round(flagged_pct, 2),
+            "counts": counts,
+            "scanned": len(holders),
+            "notable": len(notable),
+            "notablePct": round(sum(x["pctCirculating"] for x in notable), 2),
+            "apiCalls": api_calls,
+            "cacheHits": cache_hits,
+            "cacheSize": store.cache_size(),
+            "elapsed": elapsed,
+        },
+        "excluded": [{"owner": e["owner"], "kind": e["kind"],
+                      "pct": round(_pct(e["amount"], max(1, token["supply"])), 2)}
+                     for e in page.excluded],
+        "holders": [one(x, i + 1) for i, x in enumerate(holders)],
+    }
+
+
+def _pct(amount: int, total: int) -> float:
+    """Integer ratio to a float percentage, via basis points so nothing loses
+    precision on a u64."""
+    return (amount * 1_000_000 // total) / 10_000

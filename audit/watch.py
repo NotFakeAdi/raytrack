@@ -501,25 +501,29 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     labels, reasons = [], []
     p = DEFAULTS
 
-    if w.get("usdKnown") and (w.get("usdTotal") or 0) >= p["whaleUsd"]:
-        labels.append("whale")
-        reasons.append(f"wallet holds ${round(w['usdTotal']):,} across everything")
-
-    # Dormancy is measured against this buy, not against the token's launch:
-    # the question a watch answers is "what woke up just now".
+    # Dormancy first, because it is the thing being watched for. A wallet that
+    # has been silent for weeks and wakes up for one token is the event whether
+    # it is worth ten thousand dollars or ten million; size only decides how
+    # loud it is. Measured against this buy rather than the token's launch --
+    # the question a watch answers is what woke up just now.
     gap = dormancy_gap(w.get("recentTs") or [], leg["ts"])
     if gap and gap >= p["dormantShortDays"] * 86400:
         labels.append("dormant_10d" if gap >= p["dormantLongDays"] * 86400 else "dormant_7d")
         reasons.append(f"silent for {round(gap / 86400)} days before this")
 
-    # Fresh is likewise relative to the buy rather than the launch — a wallet
-    # made three days ago is the same signal whenever the token started.
+    # Fresh, likewise relative to the buy: a wallet made three days ago is the
+    # same signal whenever the token started.
     age = leg["ts"] - (w.get("firstTxTs") or 0)
-    if w.get("firstTxTs") and 0 <= age <= p["freshAgeDays"] * 86400 \
-            and (w.get("txCount") or 0) < p["freshMaxTx"]:
+    if w.get("firstTxTs") and 0 <= age <= p["freshAgeDays"] * 86400             and (w.get("txCount") or 0) < p["freshMaxTx"]:
         labels.append("fresh")
         reasons.append(f"wallet is {max(1, round(age / 86400))} days old, "
                        f"{w.get('txCount', 0)} transactions all in")
+
+    # Size last. On its own it is a reason to look; alongside either of the
+    # above it is what makes them worth interrupting a room for.
+    if w.get("usdKnown") and (w.get("usdTotal") or 0) >= p["whaleUsd"]:
+        labels.append("whale")
+        reasons.append(f"wallet holds ${round(w['usdTotal']):,} across everything")
 
     if not labels:
         # Remembered as looked-at-and-passed, so its next buy costs nothing to

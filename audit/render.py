@@ -86,10 +86,18 @@ def quoted(lines: list[str]) -> str:
     return "<blockquote>" + '\n'.join(l for l in lines if l is not None) + "</blockquote>"
 
 
-# Badges that lead, in this order, whatever order the labels arrived in. A KOL
-# buying is the most consequential thing on an alert -- the entry stops being
-# private the moment they post it -- and it was landing third behind WHALE.
-LEADS = ("kol", "smart_money", "whale")
+# Badges that lead, in this order, whatever order the labels arrived in.
+#
+# Ordered by what the alert is actually hunting rather than by size. Dormancy
+# and freshness are the signal: a wallet that has been silent for weeks and
+# wakes up for one token, or one made days ago, is the event. Being a whale on
+# top of that makes it louder, but a dormant wallet is worth reporting whatever
+# it is worth -- and reading "WHALE · DORMANT" put the amplifier where the
+# signal belongs.
+#
+# KOL stays first. It is the one that changes what happens next, because the
+# entry stops being private the moment they post it.
+LEADS = ("kol", "dormant_10d", "dormant_7d", "fresh", "smart_money", "whale")
 
 
 def _ticker(symbol) -> str:

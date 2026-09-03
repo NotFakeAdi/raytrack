@@ -260,7 +260,7 @@ async def health():
         "telegram_secret": bool(TG_SECRET),
         "data_dir":        str(config.DATA_DIR),
         "data_dir_writable": os.access(config.DATA_DIR, os.W_OK),
-        "persistent":      str(config.DATA_DIR) not in (".", str(config.ROOT)),
+        "persistent":      config.storage_is_persistent(),
     }
     missing = [k for k, v in (("HELIUS_API_KEY", cfg["helius_key"]),
                               ("TELEGRAM_BOT_TOKEN", cfg["telegram_token"]),

@@ -11,6 +11,30 @@ ROOT = pathlib.Path(__file__).parent
 DATA_DIR = pathlib.Path(os.getenv("DATA_DIR", str(ROOT)))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
+
+def storage_is_persistent() -> bool:
+    """Is DATA_DIR actually a mounted volume, or just a directory in the image?
+
+    Comparing DATA_DIR against the app root is not enough and reported a false
+    positive for a long time: DATA_DIR=/data satisfies "not the app root" even
+    with no volume attached, so the app claimed its database would survive a
+    redeploy while the host wiped it every time.
+
+    A real mount sits on a different device than the image's filesystem, so the
+    device ids differ. Railway also names the mount point in the environment
+    when one exists, which is cheaper and exact, so that is checked first.
+    """
+    mount = os.getenv("RAILWAY_VOLUME_MOUNT_PATH")
+    if mount:
+        try:
+            return DATA_DIR.resolve() == pathlib.Path(mount).resolve() or                    pathlib.Path(mount).resolve() in DATA_DIR.resolve().parents
+        except Exception:
+            return True
+    try:
+        return os.stat(DATA_DIR).st_dev != os.stat(ROOT).st_dev
+    except Exception:
+        return False
+
 WALLETS_FILE = DATA_DIR / "wallets.json"
 SEED_FILE = ROOT / "wallets.json"
 if not WALLETS_FILE.exists() and SEED_FILE.exists():

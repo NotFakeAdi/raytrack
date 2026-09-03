@@ -239,7 +239,7 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         # alerts: the counters live in a database inside the app directory,
         # which the host wipes on every redeploy. Say so, rather than letting a
         # reset read as a bug in the alerting.
-        if str(config.DATA_DIR) in (".", str(config.ROOT)):
+        if not config.storage_is_persistent():
             lines += ["", "⚠️ storage is not persistent — counters and any wallets "
                           "added with /add reset on every redeploy. Mount a volume "
                           "and set DATA_DIR to it."]

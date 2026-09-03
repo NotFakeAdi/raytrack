@@ -65,6 +65,41 @@ MAX_SECONDS = 14 * 86400
 _db: dict = {"tokens": {}}
 _lock = asyncio.Lock()
 
+# Custom durations asked for but not yet answered, keyed by the prompt message
+# a reply will point back at. A button cannot collect text, so the flow is:
+# tap Custom -> the bot asks with force_reply -> the reply arrives as an
+# ordinary message carrying reply_to_message, which is what makes it findable
+# again in a busy group. In memory only, and short-lived by design: an
+# unanswered prompt is not worth surviving a restart.
+_pending: dict[tuple, dict] = {}
+PENDING_TTL = 600
+
+
+def ask_custom(chat_id, prompt_mid: int, mint: str, user_id) -> None:
+    now = time.time()
+    for k, v in list(_pending.items()):
+        if now - v["at"] > PENDING_TTL:
+            del _pending[k]
+    _pending[(int(chat_id), int(prompt_mid))] = {"mint": mint, "user": user_id, "at": now}
+
+
+def take_custom(chat_id, reply_to_mid: int, user_id) -> str | None:
+    """The mint this reply is answering, if it is answering one.
+
+    Checks who replied. In a group the prompt is visible to everyone, and a
+    watch started by whoever typed first rather than whoever asked is a watch
+    nobody chose.
+    """
+    key = (int(chat_id), int(reply_to_mid))
+    p = _pending.get(key)
+    if not p or time.time() - p["at"] > PENDING_TTL:
+        _pending.pop(key, None)
+        return None
+    if p["user"] and user_id and int(p["user"]) != int(user_id):
+        return None
+    del _pending[key]
+    return p["mint"]
+
 
 def _load() -> dict:
     try:
@@ -149,6 +184,10 @@ def pools() -> list[str]:
 
 def mints() -> set[str]:
     return set(_db["tokens"])
+
+
+def entry(mint: str) -> dict | None:
+    return _db["tokens"].get(mint)
 
 
 def chats_for(mint: str) -> list[int]:

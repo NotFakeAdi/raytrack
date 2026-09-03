@@ -20,7 +20,7 @@ import config
 from .menu import keyboard as menu_keyboard
 from .menu import panel as menu_panel
 from .render import check_keyboard, full_list, progress, summary, wallet, wallet_check
-from .render import watch_started
+from .render import watch_ask_custom, watch_started
 from .scan import run_scan
 from . import watch
 from .wallet import check_wallet
@@ -322,6 +322,22 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
                              "<i>Not watching that one.</i>", markup={"inline_keyboard": []})
             return True
         mint = ":".join(parts[3:])
+        if label == "c":
+            # force_reply so the answer comes back attached to this exact
+            # question. In a group the alternative -- treat the next message as
+            # the answer -- hands one person's duration to someone else's watch.
+            sent = await tg(client, "sendMessage", chat_id=chat_id,
+                            text=watch_ask_custom(
+                                (watch.entry(mint) or {}).get("symbol")),
+                            parse_mode="HTML", reply_to_message_id=mid,
+                            allow_sending_without_reply=True,
+                            reply_markup={"force_reply": True, "selective": True,
+                                          "input_field_placeholder": "90m"})
+            pid = ((sent or {}).get("result") or {}).get("message_id")
+            if pid:
+                watch.ask_custom(chat_id, pid, mint, user_id)
+            return True
+
         seconds = dict(watch.OFFERS).get(label)
         if not seconds or not mint:
             return True

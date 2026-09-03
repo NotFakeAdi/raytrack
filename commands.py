@@ -307,8 +307,23 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
     # sharing a token in a group is not a request for two minutes of work and
     # forty wallets, and a bot that scans on sight is a bot that gets muted.
     if not text.startswith("/"):
-        if access.is_allowed(chat_id):
-            await _offer_watch(client, chat, text, mid)
+        if not access.is_allowed(chat_id):
+            return
+        # An answer to the Custom-duration prompt, recognised by what it replies
+        # to. Checked before the paste handler, which would otherwise see "90m",
+        # find no address in it, and drop it on the floor.
+        rt = ((msg.get("reply_to_message") or {}).get("message_id"))
+        if rt and (pending := watch.take_custom(chat_id, rt, uid)):
+            seconds = watch.parse_duration(text)
+            if not seconds:
+                await reply(client, chat_id,
+                            f"I could not read <code>{html.escape(text[:24])}</code> as a "
+                            "length of time. Tap <b>⏱ Custom</b> again and try "
+                            "<code>90m</code>, <code>6h</code> or <code>3d</code>.", mid)
+                return
+            await _start_watch(client, chat_id, uid, pending, seconds, mid)
+            return
+        await _offer_watch(client, chat, text, mid)
         return
 
     parts = text.split()

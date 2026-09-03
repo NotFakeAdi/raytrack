@@ -717,8 +717,22 @@ def watch_offer_keyboard(mint: str, offers) -> dict:
     """Durations as buttons. The mint rides in the callback, which is why the
     labels are short: 64 bytes total, and the address alone is 44 of them."""
     row = [{"text": label, "callback_data": f"a:W:{label}:{mint}"} for label, _ in offers]
-    return {"inline_keyboard": [row[:3], row[3:],
-                                [{"text": "✕ No thanks", "callback_data": "a:W:x:-"}]]}
+    return {"inline_keyboard": [
+        row[:3],
+        row[3:] + [{"text": "⏱ Custom", "callback_data": f"a:W:c:{mint}"}],
+        [{"text": "✕ No thanks", "callback_data": "a:W:x:-"}]]}
+
+
+def watch_ask_custom(symbol: str | None = None) -> str:
+    """The force_reply prompt behind the Custom button.
+
+    Reply-to rather than "just send it next": in a group two people can be
+    setting up watches at once, and a bare next-message rule would give one of
+    them the other's answer.
+    """
+    what = f"<b>{esc(symbol)}</b>" if symbol else "that token"
+    return (f"⏱ How long should I watch {what}?" + '\n\n' + "<i>Reply with something like</i> <code>90m</code>, <code>6h</code> "
+            "<i>or</i> <code>3d</code> — <i>up to 14 days.</i>")
 
 
 def watch_started(mint: str, symbol: str, until: int, extended: bool = False) -> str:

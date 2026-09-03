@@ -8,6 +8,8 @@ import difflib, html, re, time
 import httpx
 
 import config, store, db
+from audit import render as audit_render
+from audit import watch
 from audit import command as audit_cmd
 import helpmenu
 import access
@@ -47,7 +49,10 @@ async def sync_webhook(client: httpx.AsyncClient) -> str:
     if not (config.HELIUS_KEY and config.PUBLIC_URL):
         return "webhook not synced (PUBLIC_URL unset)"
     url = f"{config.PUBLIC_URL}/helius"
-    addrs = sorted(store.all())
+    # Tracked wallets and watched pools share one webhook. Helius takes a flat
+    # address list and does not care what each address is, so a watch costs a
+    # slot rather than a second integration.
+    addrs = sorted(set(store.all()) | set(watch.pools()))
     base = f"https://api.helius.xyz/v0/webhooks?api-key={config.HELIUS_KEY}"
     try:
         cur = (await client.get(base, timeout=40)).json()
@@ -152,7 +157,8 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
     if not chat_id:
         return
     # Audit buttons carry an "a:" prefix so the two keyboards cannot collide.
-    if await audit_cmd.handle_callback(client, data, chat_id, mid, tg):
+    if await audit_cmd.handle_callback(client, data, chat_id, mid, tg,
+                                      (cq.get('from') or {}).get('id')):
         return
 
     if data.startswith("h|"):
@@ -195,6 +201,7 @@ async def handle_membership(client: httpx.AsyncClient, mcm: dict) -> None:
 
 # Every command the router answers to, so a typo can be pointed at the real one.
 KNOWN = ("help", "home", "info", "audit", "scan", "walletcheck", "wallet", "status",
+         "watch", "unwatch", "watching",
          "list", "top", "settings", "id", "redeem", "add", "remove", "tier", "set",
          "newcode", "chats", "lock")
 
@@ -209,13 +216,99 @@ def _near(cmd: str) -> str | None:
     return hit[0] if hit else None
 
 
+async def _offer_watch(client: httpx.AsyncClient, chat: dict, text: str, mid) -> None:
+    """One address in the message, and it is not already being watched."""
+    found = [w for w in re.split(r"[\s,]+", text) if B58.match(w)]
+    if len(found) != 1:
+        return  # two addresses, or none: a guess would be worse than silence
+    mint = found[0]
+    if watch.is_watching(mint, chat["id"]):
+        return
+    await reply(client, chat["id"], audit_render.watch_offer(mint), mid,
+                markup=audit_render.watch_offer_keyboard(mint, watch.OFFERS))
+
+
+async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
+                         chat: dict, uid, mid) -> None:
+    chat_id = chat["id"]
+
+    if cmd in ("watching", "watches"):
+        await reply(client, chat_id, audit_render.watch_list(watch.watching(chat_id)), mid)
+        return
+
+    if not args or not B58.match(args[0]):
+        await reply(client, chat_id,
+                    f"usage: <code>/{cmd} &lt;mint address&gt;</code>"
+                    + (" <code>[30m|6h|3d]</code>" if cmd == "watch" else ""), mid)
+        return
+    mint = args[0]
+
+    if cmd == "unwatch":
+        ok = await watch.remove(mint, chat_id)
+        if ok:
+            await sync_webhook(client)
+        await reply(client, chat_id,
+                    "👀 Stopped watching that token." if ok
+                    else "That token is not being watched here.", mid)
+        return
+
+    # Duration is optional and defaults to a few hours. Anything unparseable is
+    # rejected rather than silently defaulted -- "/watch mint 3x" meant
+    # something, and guessing which something is how you get a watch running
+    # for a length nobody chose.
+    seconds = watch.DEFAULT_SECONDS
+    if len(args) > 1:
+        seconds = watch.parse_duration(args[1])
+        if not seconds:
+            await reply(client, chat_id,
+                        f"I could not read <code>{html.escape(args[1])}</code> as a "
+                        "length of time. Try <code>30m</code>, <code>6h</code> "
+                        "or <code>3d</code> — up to 14 days.", mid)
+            return
+    await _start_watch(client, chat_id, uid, mint, seconds, mid)
+
+
+async def _start_watch(client: httpx.AsyncClient, chat_id, uid, mint: str,
+                       seconds: int, mid=None, edit=None) -> None:
+    added, why, entry = await watch.add(client, mint, chat_id, uid, seconds)
+    if why == "nopool":
+        text = ("I could not find a pool for that address, so there is nothing "
+                "to listen to. It may not be a token, or it may not be trading yet.")
+    else:
+        until = entry["chats"][str(chat_id)]["until"]
+        text = audit_render.watch_started(mint, entry.get("symbol") or mint[:4],
+                                          until, extended=(why == "extended"))
+        if added:
+            await sync_webhook(client)
+    if edit:
+        await _edit(client, chat_id, edit, text)
+    else:
+        await reply(client, chat_id, text, mid)
+
+
+async def _edit(client: httpx.AsyncClient, chat_id, mid, text) -> None:
+    try:
+        await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                 text=text, parse_mode="HTML", disable_web_page_preview=True)
+    except Exception:
+        pass
+
+
 async def handle(client: httpx.AsyncClient, msg: dict) -> None:
     chat = msg.get("chat") or {}
     chat_id = chat.get("id")
     uid = (msg.get("from") or {}).get("id")
     text = (msg.get("text") or msg.get("caption") or "").strip()
     mid = msg.get("message_id")
-    if not chat_id or not text.startswith("/"):
+    if not chat_id or not text:
+        return
+
+    # A contract address with no command attached. Offer rather than act:
+    # sharing a token in a group is not a request for two minutes of work and
+    # forty wallets, and a bot that scans on sight is a bot that gets muted.
+    if not text.startswith("/"):
+        if access.is_allowed(chat_id):
+            await _offer_watch(client, chat, text, mid)
         return
 
     parts = text.split()
@@ -373,6 +466,9 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         # client is the app's long-lived one, so it outlives this request.
         asyncio.create_task(
             audit_cmd.run(client, chat_id, args[0], reply, tg, reply_to=mid))
+
+    elif cmd in ("watch", "unwatch", "watching", "watches"):
+        await _watch_command(client, cmd, args, chat, uid, mid)
 
     elif cmd == "settings":
         await reply(client, chat_id, _settings_card(store.current_settings()), mid)

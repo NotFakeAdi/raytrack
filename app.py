@@ -13,6 +13,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response
 
 import config, db, alerts, enrich, store, commands
+from audit import render as audit_render
+from audit import watch
 from config import QUOTE_MINTS, WEBHOOK_SECRET, TG_SECRET, CHAT_IDS
 
 client: httpx.AsyncClient | None = None
@@ -215,6 +217,11 @@ async def followup_worker() -> None:
                 finally:
                     db.close_followup(f["id"])       # never retry forever
             db.prune()
+            # Watches end by themselves. Dropping the pool from the webhook is
+            # the point: an expired watch that keeps streaming is a watch that
+            # never really stopped.
+            if watch.expire():
+                await commands.sync_webhook(client)
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -244,7 +251,39 @@ async def hook(req: Request):
                 await evaluate(leg)
             except Exception as e:              # never 500 back at Helius
                 print("[evaluate]", type(e).__name__, e)
+
+        # Watched tokens ride the same stream. Separate pass because the two ask
+        # opposite questions: the tracker looks for wallets it already follows,
+        # a watch looks for the buyer nobody knows yet.
+        try:
+            await watch_buys(tx)
+        except Exception as e:
+            print("[watch]", type(e).__name__, e)
     return {"ok": True, "n": len(txs)}
+
+
+async def watch_buys(tx: dict) -> None:
+    """Sift one transaction for buyers of a watched token, and alert on the
+    few that qualify. Everything expensive happens inside judge(), and only
+    after the buy has cleared a dollar floor that costs nothing to check."""
+    watched = watch.mints()
+    if not watched:
+        return
+    legs = watch.buys(tx, watched)
+    if not legs:
+        return
+    px = await enrich.sol_price(client)
+    for leg in legs:
+        hit = await watch.judge(client, leg, px)
+        if not hit:
+            continue
+        text = audit_render.watch_alert(hit)
+        for chat_id in watch.chats_for(leg["mint"]):
+            try:
+                await commands.tg(client, "sendMessage", chat_id=chat_id, text=text,
+                                  parse_mode="HTML", disable_web_page_preview=True)
+            except Exception as e:
+                print("[watch send]", type(e).__name__, e)
 
 
 @app.post("/telegram")

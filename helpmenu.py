@@ -43,6 +43,47 @@ def panel(which: str, *, is_admin: bool = False) -> str:
             "<i>A scan takes one to three minutes, and only one runs at a time.</i>",
         ])
 
+    if which == "watch":
+        return '\n'.join([
+            "<b>WATCHING</b> — you point, it keeps looking",
+            "",
+            "Between the other two. You give it a token and walk away; it watches "
+            "that token for as long as you said and speaks up when the right kind "
+            "of wallet buys in.",
+            "",
+            "<i>Use it on something you have just been shown and do not trust yet. "
+            "A scan tells you who is holding now; this tells you who arrives next.</i>",
+            "",
+            "<b>Paste a contract address</b>",
+            "The quickest way. Drop a mint in the chat and it offers to watch it — "
+            "pick 30 minutes, a few hours, or up to three days from the buttons.",
+            "",
+            "<b>/watch &lt;mint&gt; [30m|6h|3d]</b>",
+            "The same thing typed out. Up to 14 days. Asking again on a token "
+            "already being watched extends it.",
+            "",
+            "<b>/unwatch &lt;mint&gt;</b>",
+            "Stop early.",
+            "",
+            "<b>/watching</b>",
+            "What this chat is watching, and how long each has left.",
+            "",
+            "<b>What sets off an alert</b>",
+            "Three kinds of buyer, and nothing else:",
+            "<b>Whale</b> — the wallet is worth six figures across everything it holds",
+            "<b>Dormant</b> — it had been silent for a week or more, then woke up for this",
+            "<b>Fresh</b> — the wallet is days old with barely any history",
+            "",
+            "Each alert says who bought, which of the three they are, how much they "
+            "put in, at what market cap, and what their record looks like across "
+            "every token they trade.",
+            "",
+            "<i>One alert per wallet per token, so a whale buying six times is one "
+            "message. Small buys are ignored — they are not worth the lookup.</i>",
+            "",
+            "<i>Every watch ends by itself. Nothing here runs forever.</i>",
+        ])
+
     if which == "track":
         lines = [
             "<b>TRACKING</b> — it watches, and tells you",
@@ -88,23 +129,25 @@ def panel(which: str, *, is_admin: bool = False) -> str:
     return "\n".join([
         "<b>Phooka Wallets</b>",
         "",
-        "Two jobs, one bot.",
+        "Three jobs, one bot.",
         "",
         "<b>📡 Tracking</b> — runs on its own. Watches 84 wallets and messages you when they buy.",
         "<b>🔍 Auditing</b> — runs when you ask. Digs into any token's holders, or any one wallet.",
+        "<b>👀 Watching</b> — point it at one token. It tells you when a whale, a dormant "
+        "wallet or a fresh one buys in.",
         "",
-        "<i>Pick a side for its commands.</i>",
+        "<i>Pick one for its commands.</i>",
     ])
 
 
 def keyboard(which: str) -> dict:
+    PAGES = (("audit", "🔍 Auditing"), ("watch", "👀 Watching"), ("track", "📡 Tracking"))
     if which == "home":
-        return {"inline_keyboard": [[
-            {"text": "🔍 Auditing", "callback_data": "h|audit"},
-            {"text": "📡 Tracking", "callback_data": "h|track"},
-        ]]}
-    return {"inline_keyboard": [[
-        {"text": "↩ Back", "callback_data": "h|home"},
-        {"text": "🔍 Auditing" if which == "track" else "📡 Tracking",
-         "callback_data": "h|audit" if which == "track" else "h|track"},
-    ]]}
+        return {"inline_keyboard": [[{"text": n, "callback_data": f"h|{k}"}
+                                     for k, n in PAGES]]}
+    # The two pages you are not on, plus the way back. A button to the page you
+    # are already reading does nothing, and Telegram shows no feedback for a
+    # no-op tap, so it reads as a missed press.
+    others = [{"text": n, "callback_data": f"h|{k}"} for k, n in PAGES if k != which]
+    return {"inline_keyboard": [others,
+                                [{"text": "↩ Back", "callback_data": "h|home"}]]}

@@ -20,7 +20,9 @@ import config
 from .menu import keyboard as menu_keyboard
 from .menu import panel as menu_panel
 from .render import check_keyboard, full_list, progress, summary, wallet, wallet_check
+from .render import watch_started
 from .scan import run_scan
+from . import watch
 from .wallet import check_wallet
 
 _queue_lock = asyncio.Lock()
@@ -293,7 +295,7 @@ async def _safe_edit(client, tg, chat_id, mid, text, markup=None):
 
 
 async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
-                          mid: int, tg) -> bool:
+                          mid: int, tg, user_id=None) -> bool:
     """Handles the audit buttons. Returns True if it owned the callback."""
     if not data.startswith("a:"):
         return False
@@ -307,6 +309,23 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
         which = parts[2]
         await _safe_edit(client, tg, chat_id, mid, menu_panel(which, is_group=chat_id < 0),
                          markup=menu_keyboard(which))
+        return True
+
+    # The watch offer that follows a pasted address. Handled here rather than in
+    # commands.py because every audit button already routes through this one
+    # function, and splitting the prefix across two files is how a callback goes
+    # unanswered.
+    if parts[1] == "W":
+        label = parts[2]
+        if label == "x":
+            await _safe_edit(client, tg, chat_id, mid,
+                             "<i>Not watching that one.</i>", markup={"inline_keyboard": []})
+            return True
+        mint = ":".join(parts[3:])
+        seconds = dict(watch.OFFERS).get(label)
+        if not seconds or not mint:
+            return True
+        await _start_watch(client, tg, chat_id, user_id, mint, seconds, mid)
         return True
 
     # /walletcheck: two pages, one message.
@@ -442,3 +461,31 @@ async def recover_interrupted(client: httpx.AsyncClient, tg) -> int:
     except Exception:
         pass
     return closed
+
+
+async def _start_watch(client: httpx.AsyncClient, tg, chat_id, user_id,
+                       mint: str, seconds: int, mid: int) -> None:
+    """Turn a tapped duration into a live watch, in place.
+
+    Edits the offer rather than replying under it: the offer has served its
+    purpose the moment it is answered, and leaving a row of duration buttons
+    live invites a second tap that would silently extend the watch.
+    """
+    added, why, entry = await watch.add(client, mint, chat_id, user_id, seconds)
+    if why == "nopool":
+        await _safe_edit(client, tg, chat_id, mid,
+                         "I could not find a pool for that address, so there is "
+                         "nothing to listen to. It may not be a token, or it may "
+                         "not be trading yet.", markup={"inline_keyboard": []})
+        return
+    until = entry["chats"][str(chat_id)]["until"]
+    await _safe_edit(client, tg, chat_id, mid,
+                     watch_started(mint, entry.get("symbol") or mint[:4], until,
+                                   extended=(why == "extended")),
+                     markup={"inline_keyboard": []})
+    if added:
+        # The pool has to reach Helius before anything streams. Imported here
+        # rather than at module scope: commands.py imports this module, and a
+        # top-level import back into it would be a cycle.
+        from commands import sync_webhook
+        await sync_webhook(client)

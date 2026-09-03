@@ -1,0 +1,349 @@
+"""Watch a token, and say something when the right kind of wallet buys it.
+
+/scan answers "who holds this now". This answers "tell me when someone worth
+noticing gets in", which is the same question asked continuously instead of
+once.
+
+It rides the webhook the tracker already owns. That webhook is registered
+against a list of addresses; the tracker fills it with the wallets it follows,
+and a watch adds the token's POOL address. Every swap against that pool then
+arrives at /helius within seconds — no polling, and no second integration.
+
+Only three kinds of buyer are worth waking a group for, and they are the three
+asked for: whales, wallets that have been dormant, and wallets created days
+ago. Everyone else is dropped without a lookup.
+
+    THE COST PROBLEM, AND THE PRE-FILTER
+
+Deciding whether a buyer is dormant or fresh needs its signature history, which
+is several Helius calls for a wallet nobody has seen before. A token that is
+actually running produces hundreds of buyers a minute, and enriching all of
+them would burn a day's quota in an afternoon.
+
+So the buy's dollar size is checked first. That number is already in the
+webhook payload — SOL moved against a cached SOL price — and costs nothing.
+Buys under the floor are discarded unread, and only what survives is looked up.
+This ordering is the whole reason the feature is affordable.
+"""
+import asyncio
+import json
+import os
+import time
+
+import config
+from . import store
+from .classify import DEFAULTS
+from .helius import Helius
+from .market import get_market
+from .solana import SolanaAdapter, dormancy_gap
+
+FILE = config.DATA_DIR / "watches.json"
+
+# Under this, a buy is not worth the calls it would take to judge it. Deliberately
+# low relative to the whale threshold: a freshly made wallet putting in $600 is
+# exactly the thing worth seeing, and it is the BUY that is small, not the
+# wallet. Tunable per deployment, not per chat — it protects a shared quota.
+MIN_BUY_USD = float(os.getenv("WATCH_MIN_BUY_USD", "500"))
+
+# One alert per wallet per token. A whale that buys six times in ten minutes is
+# one event happening, and six identical cards is how a group mutes a bot.
+# Re-arms after this, so a genuine re-entry days later is still reported.
+REALERT_AFTER = 6 * 3600
+
+# A ceiling on how many wallets a single token may put through enrichment per
+# hour. A token going vertical can produce qualifying buys faster than they can
+# be judged, and the quota is shared with every scan and every other watch.
+HOURLY_LOOKUPS = 40
+
+# What the prompt offers when an address is pasted. A watch is a standing cost
+# — it holds a pool on the webhook and spends quota on every qualifying buy —
+# so every one of them ends by itself. Nothing here runs forever by accident.
+OFFERS = (("30m", 1800), ("2h", 7200), ("12h", 43200), ("24h", 86400), ("3d", 259200))
+DEFAULT_SECONDS = 21600  # 6h, for /watch with no duration given
+MAX_SECONDS = 14 * 86400
+
+_db: dict = {"tokens": {}}
+_lock = asyncio.Lock()
+
+
+def _load() -> dict:
+    try:
+        with open(FILE, encoding="utf-8") as f:
+            d = json.load(f)
+            return {"tokens": d.get("tokens") or {}}
+    except Exception:
+        return {"tokens": {}}
+
+
+def _save() -> None:
+    """Written and renamed, so a crash mid-write cannot leave a half-written
+    file that silently drops every watch on the next boot."""
+    try:
+        tmp = FILE.with_suffix(".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(_db, f, indent=2)
+        os.replace(tmp, FILE)
+    except Exception:
+        pass  # a watch that cannot be persisted still works until restart
+
+
+_db = _load()
+
+
+# ---------------------------------------------------------------- registry --
+
+def parse_duration(text: str) -> int | None:
+    """"90m", "2h", "3d" -> seconds. Minutes to days, because the span asked for
+    ranges from watching a launch for ten minutes to sitting on a token for a
+    week, and one unit cannot cover both."""
+    import re
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(m|min|mins|h|hr|hrs|hour|hours|d|day|days|w)",
+                     (text or "").strip().lower())
+    if not m:
+        return None
+    n, unit = float(m.group(1)), m.group(2)
+    mult = 60 if unit.startswith("m") else 3600 if unit.startswith("h")         else 604800 if unit == "w" else 86400
+    secs = int(n * mult)
+    return secs if 60 <= secs <= MAX_SECONDS else None
+
+
+def watching(chat_id) -> list[dict]:
+    now = time.time()
+    return [{"mint": m, "until": t["chats"][str(chat_id)].get("until"), **t}
+            for m, t in _db["tokens"].items()
+            if str(chat_id) in (t.get("chats") or {})
+            and (t["chats"][str(chat_id)].get("until") or 0) > now]
+
+
+def is_watching(mint: str, chat_id) -> bool:
+    e = _db["tokens"].get(mint) or {}
+    seat = (e.get("chats") or {}).get(str(chat_id))
+    return bool(seat and (seat.get("until") or 0) > time.time())
+
+
+def expire() -> list[str]:
+    """Drop every watch whose time is up. Returns the mints that went away
+    entirely, so the caller knows whether the webhook needs resyncing."""
+    now = time.time()
+    gone, changed = [], False
+    for mint, t in list(_db["tokens"].items()):
+        live = {c: v for c, v in (t.get("chats") or {}).items()
+                if (v.get("until") or 0) > now}
+        if live == t.get("chats"):
+            continue
+        changed = True
+        t["chats"] = live
+        if not live:
+            del _db["tokens"][mint]
+            gone.append(mint)
+    if changed:
+        _save()
+    return gone
+
+
+def pools() -> list[str]:
+    """Pool addresses to hand Helius. These join the tracked wallets on the one
+    webhook — it takes a flat address list and does not care what each one is."""
+    return [t["pool"] for t in _db["tokens"].values() if t.get("pool")]
+
+
+def mints() -> set[str]:
+    return set(_db["tokens"])
+
+
+def chats_for(mint: str) -> list[int]:
+    now = time.time()
+    return [int(c) for c, v in (_db["tokens"].get(mint, {}).get("chats") or {}).items()
+            if (v.get("until") or 0) > now]
+
+
+async def add(client, mint: str, chat_id, user_id,
+              seconds: int = DEFAULT_SECONDS) -> tuple[bool, str, dict | None]:
+    """Returns (added, why, token). Resolving the pool is the one step that can
+    fail for a reason worth explaining: a token with no pool cannot be watched,
+    because there is nothing for the webhook to listen to."""
+    async with _lock:
+        entry = _db["tokens"].get(mint)
+        if entry and is_watching(mint, chat_id):
+            # Extending rather than refusing: asking again is how someone says
+            # "keep going", and making them unwatch first to do it is a chore.
+            entry["chats"][str(chat_id)]["until"] = int(time.time()) + seconds
+            _save()
+            return False, "extended", entry
+
+        if not entry:
+            market = await get_market(client, mint)
+            pool = (market or {}).get("pairAddress")
+            if not pool:
+                return False, "nopool", None
+            meta = {}
+            try:
+                async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
+                    meta = await SolanaAdapter(h).get_token(mint) or {}
+            except Exception:
+                pass  # a watch without a ticker still works; it just reads worse
+            entry = {
+                "pool": pool,
+                "symbol": meta.get("symbol") or mint[:4],
+                "name": meta.get("name") or "",
+                "mcapAtWatch": (market or {}).get("marketCap"),
+                "chats": {},
+                "alerted": {},
+                "lookups": [],
+                "added": int(time.time()),
+            }
+            _db["tokens"][mint] = entry
+
+        entry["chats"][str(chat_id)] = {"by": user_id, "at": int(time.time()),
+                                        "until": int(time.time()) + seconds}
+        _save()
+        return True, "ok", entry
+
+
+async def remove(mint: str, chat_id) -> bool:
+    async with _lock:
+        entry = _db["tokens"].get(mint)
+        if not entry or str(chat_id) not in (entry.get("chats") or {}):
+            return False
+        del entry["chats"][str(chat_id)]
+        # The last chat to leave takes the token with it, which drops the pool
+        # from the webhook. Keeping a pool nobody listens to would spend the
+        # webhook's address budget on nothing.
+        if not entry["chats"]:
+            del _db["tokens"][mint]
+        _save()
+        return True
+
+
+def _may_look_up(entry: dict) -> bool:
+    now = time.time()
+    entry["lookups"] = [t for t in (entry.get("lookups") or []) if now - t < 3600]
+    if len(entry["lookups"]) >= HOURLY_LOOKUPS:
+        return False
+    entry["lookups"].append(now)
+    return True
+
+
+def _recently_alerted(entry: dict, wallet: str) -> bool:
+    at = (entry.get("alerted") or {}).get(wallet)
+    return bool(at and time.time() - at < REALERT_AFTER)
+
+
+# ------------------------------------------------------------- the sifting --
+
+def buys(tx: dict, watched: set[str]) -> list[dict]:
+    """Buyers of a watched mint in one transaction, whoever they are.
+
+    The tracker's own parser only looks at wallets it already follows, which is
+    the opposite of what is needed here: the entire point is the buyer nobody
+    knows yet. The pool's own leg is excluded by requiring that the account paid
+    SOL — a pool receives it.
+    """
+    if tx.get("transactionError"):
+        return []
+    native = {a.get("account"): (a.get("nativeBalanceChange") or 0) / 1e9
+              for a in (tx.get("accountData") or []) if a.get("account")}
+
+    got: dict[tuple, float] = {}
+    for t in tx.get("tokenTransfers") or []:
+        mint, to = t.get("mint"), t.get("toUserAccount")
+        amount = float(t.get("tokenAmount") or 0)
+        if mint in watched and to and amount > 0:
+            got[(to, mint)] = got.get((to, mint), 0.0) + amount
+
+    out = []
+    for (wallet, mint), qty in got.items():
+        spent = -native.get(wallet, 0.0)
+        if spent <= 0:
+            continue  # received the token without paying: a transfer, or the pool
+        out.append({"wallet": wallet, "mint": mint, "qty": qty, "sol": spent,
+                    "sig": tx.get("signature"),
+                    "ts": tx.get("timestamp") or int(time.time())})
+    return out
+
+
+async def judge(client, leg: dict, sol_price: float) -> dict | None:
+    """Is this buyer one of the three worth reporting?
+
+    Returns the enriched wallet with its labels, or None — including for every
+    buy that never earned a lookup, which is most of them.
+    """
+    entry = _db["tokens"].get(leg["mint"])
+    if not entry:
+        return None
+
+    usd = leg["sol"] * (sol_price or 0)
+    if usd < MIN_BUY_USD:
+        return None
+    if _recently_alerted(entry, leg["wallet"]):
+        return None
+    if not _may_look_up(entry):
+        return None
+
+    async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
+        sol = SolanaAdapter(h)
+        w = store.get_wallet(leg["wallet"])
+        if not w:
+            w = await sol.enrich(leg["wallet"])
+            store.put_wallet(w)
+        if "usdKnown" not in w:
+            w.update(await sol.portfolio(leg["wallet"]))
+            store.put_wallet(w)
+
+    labels, reasons = [], []
+    p = DEFAULTS
+
+    if w.get("usdKnown") and (w.get("usdTotal") or 0) >= p["whaleUsd"]:
+        labels.append("whale")
+        reasons.append(f"wallet holds ${round(w['usdTotal']):,} across everything")
+
+    # Dormancy is measured against this buy, not against the token's launch:
+    # the question a watch answers is "what woke up just now".
+    gap = dormancy_gap(w.get("recentTs") or [], leg["ts"])
+    if gap and gap >= p["dormantShortDays"] * 86400:
+        labels.append("dormant_10d" if gap >= p["dormantLongDays"] * 86400 else "dormant_7d")
+        reasons.append(f"silent for {round(gap / 86400)} days before this")
+
+    # Fresh is likewise relative to the buy rather than the launch — a wallet
+    # made three days ago is the same signal whenever the token started.
+    age = leg["ts"] - (w.get("firstTxTs") or 0)
+    if w.get("firstTxTs") and 0 <= age <= p["freshAgeDays"] * 86400 \
+            and (w.get("txCount") or 0) < p["freshMaxTx"]:
+        labels.append("fresh")
+        reasons.append(f"wallet is {max(1, round(age / 86400))} days old, "
+                       f"{w.get('txCount', 0)} transactions all in")
+
+    if not labels:
+        return None
+
+    # Only now, once the wallet has earned an alert, is it worth paying for the
+    # context around it. Both of these are one call each and both can fail
+    # without costing the alert: a missing market cap prints nothing, a missing
+    # record prints nothing. Neither is invented.
+    mcap = None
+    try:
+        mcap = (await get_market(client, leg["mint"]) or {}).get("marketCap")
+    except Exception:
+        pass
+
+    record = store.get_gmgn(leg["wallet"])
+    if record is None:
+        try:
+            from .gmgn import configured as gmgn_configured
+            from .gmgn import wallet_records
+            if gmgn_configured():
+                got, _ = await asyncio.wait_for(
+                    wallet_records(client, [leg["wallet"]]), timeout=20)
+                record = got.get(leg["wallet"])
+                if record:
+                    store.put_gmgn(leg["wallet"], record)
+        except Exception:
+            record = None  # throttled or down: the alert goes out without it
+
+    entry.setdefault("alerted", {})[leg["wallet"]] = int(time.time())
+    _save()
+    return {**w, "labels": labels, "reasons": reasons, "buyUsd": usd,
+            "qty": leg.get("qty"), "mcap": mcap,
+            "mcapAtWatch": entry.get("mcapAtWatch"), "gmgn": record,
+            "symbol": entry.get("symbol"), "mint": leg["mint"], "sig": leg["sig"],
+            "ts": leg["ts"]}

@@ -695,3 +695,137 @@ def _check_performance(r: dict) -> str:
     L += ["", f"<i>From the {seen} token{'' if seen == 1 else 's'} in its recent "
               "activity, not its whole history.</i>"]
     return "\n".join(L)[:CAP]
+
+
+# ---------------- /watch ----------------
+
+def watch_offer(mint: str, symbol: str | None = None) -> str:
+    """What comes back when someone drops an address in the chat.
+
+    Deliberately not a scan. Pasting a contract is not asking for two minutes of
+    work and forty wallets — it is usually just sharing it. This offers, and
+    costs nothing if ignored.
+    """
+    what = f"<b>{esc(symbol)}</b>" if symbol else "this token"
+    return (f"👀 Watch {what}?\n"
+            f"<code>{esc(mint)}</code>\n\n"
+            "<i>I will say something when a whale, a dormant wallet or a "
+            "freshly made one buys it. Pick how long to keep looking.</i>")
+
+
+def watch_offer_keyboard(mint: str, offers) -> dict:
+    """Durations as buttons. The mint rides in the callback, which is why the
+    labels are short: 64 bytes total, and the address alone is 44 of them."""
+    row = [{"text": label, "callback_data": f"a:W:{label}:{mint}"} for label, _ in offers]
+    return {"inline_keyboard": [row[:3], row[3:],
+                                [{"text": "✕ No thanks", "callback_data": "a:W:x:-"}]]}
+
+
+def watch_started(mint: str, symbol: str, until: int, extended: bool = False) -> str:
+    return (f"👀 {'Extended' if extended else 'Watching'} <b>{esc(symbol)}</b> "
+            f"until {_stamp(until)}\n"
+            f"<code>{esc(mint)}</code>\n\n"
+            "<i>Whales, dormant wallets and fresh ones only. "
+            "Stop early with</i> <code>/unwatch</code>")
+
+
+def watch_list(rows: list[dict]) -> str:
+    if not rows:
+        return ("Nothing is being watched here.\n\n"
+                "<i>Paste a contract address, or send</i> "
+                "<code>/watch &lt;mint&gt; 6h</code>")
+    L = ["<b>👀 WATCHING</b>", ""]
+    for t in rows:
+        left = max(0, (t.get("until") or 0) - int(time.time()))
+        L.append(f"<b>{esc(t.get('symbol') or '?')}</b> — {_left(left)} left")
+        L.append(f"<code>{esc(t['mint'])}</code>")
+    L += ["", "<i>Stop one with</i> <code>/unwatch &lt;mint&gt;</code>"]
+    return "\n".join(L)[:CAP]
+
+
+def _left(seconds: int) -> str:
+    if seconds >= 86400:
+        return f"{seconds // 86400}d {seconds % 86400 // 3600}h"
+    if seconds >= 3600:
+        return f"{seconds // 3600}h {seconds % 3600 // 60}m"
+    return f"{max(1, seconds // 60)}m"
+
+
+def watch_alert(hit: dict) -> str:
+    """One buyer, worth interrupting a group for.
+
+    Ordered by what someone glancing at a phone needs: who, what kind, how much,
+    at what valuation. The reasons underneath are why this wallet passed the
+    filter when the hundred buys around it did not — an alert that does not say
+    why it fired trains people to ignore it.
+    """
+    g = hit.get("gmgn") or {}
+    addr = hit.get("owner") or hit.get("address")
+    tiers = _badges(hit.get("labels") or [])
+
+    L = [f"🚨 <b>{esc(hit.get('symbol') or '?')}</b> · {esc(' · '.join(tiers))}",
+         f"<code>{esc(addr)}</code>", ""]
+
+    # The headline: how much, at what market cap. Both, because "$4k in" reads
+    # very differently at a $200k cap than at $40m.
+    bought = f"<b>Bought {money(hit['buyUsd'])}</b>"
+    if hit.get("mcap"):
+        bought += f" at {money(hit['mcap'])} mc"
+    L.append(bought)
+    if hit.get("qty"):
+        L.append(f"{_amount(hit['qty'])} {esc(hit.get('symbol') or 'tokens')}"
+                 + (f" — {hit['supplyPct']:.2f}% of supply" if hit.get("supplyPct") else ""))
+
+    # Movement since the watch was set, when there is a before to compare to.
+    if hit.get("mcapAtWatch") and hit.get("mcap"):
+        delta = (hit["mcap"] / hit["mcapAtWatch"] - 1) * 100
+        if abs(delta) >= 5:
+            L.append(f"<i>{moved(delta)} since the watch started "
+                     f"({money(hit['mcapAtWatch'])} mc)</i>")
+
+    if hit.get("usdKnown"):
+        L.append(f"Wallet worth <b>{money(hit['usdTotal'])}</b> across "
+                 f"{hit.get('positionCount', 0)} positions")
+
+    L += ["", "<b>WHY THIS ONE</b>"]
+    L.append(quoted([f"• {esc(r)}" for r in (hit.get("reasons") or [])]))
+
+    # Whether this wallet has ever been right. Cached where possible, and simply
+    # absent when it is not — a missing record is never dressed up as a finding.
+    if g:
+        rec = []
+        if g.get("winRate") is not None:
+            rec.append(f"Win rate <b>{round(g['winRate'])}%</b> over {g['tokens']} tokens")
+        if g.get("netUsd") is not None:
+            rec.append(f"Net {signed(g['netUsd'])} in the last 30 days")
+        if g.get("avgHoldSec"):
+            rec.append(f"Holds {_hold(g['avgHoldSec'])} on average")
+        if _shown_tags(g):
+            rec.append(f"Tagged <b>{esc(', '.join(_shown_tags(g)))}</b>")
+        if rec:
+            L += ["", "<b>ITS RECORD</b> <i>— all tokens, 30d, USD</i>", quoted(rec)]
+
+    # "Also" means other than this one. The token just bought is the subject of
+    # the alert, and listing it here read as a second, separate position.
+    this = (hit.get("symbol") or "").strip().lower()
+    held = [p for p in (hit.get("positions") or [])
+            if p["usd"] >= 1000 and p["symbol"].strip().lower() != this][:5]
+    if held:
+        L += ["", "<b>ALSO HOLDS</b>"]
+        for p in held:
+            L.append(f"{esc(p['symbol'].strip() or '?')} — {money(p['usd'])}")
+
+    L += ["", f'<a href="https://solscan.io/tx/{esc(hit["sig"])}">Transaction</a> · '
+              f'<code>/walletcheck {esc(addr)}</code>']
+    return "\n".join(L)[:CAP]
+
+
+def _amount(n) -> str:
+    v = float(n or 0)
+    if v >= 1e9:
+        return f"{v / 1e9:.1f}B"
+    if v >= 1e6:
+        return f"{v / 1e6:.1f}M"
+    if v >= 1e3:
+        return f"{v / 1e3:.0f}k"
+    return f"{v:,.0f}"

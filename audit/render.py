@@ -302,7 +302,7 @@ def wallet(h: dict, index: int, total: int) -> str:
     if held:
         L += ["", "<b>HOLDINGS</b>"]
         for p in held[:8]:
-            L.append(f"{esc(p['symbol'])} — {money(p['usd'])}")
+            L.append(f"{esc(p['symbol'].strip() or '?')} — {money(p['usd'])}")
         hidden = (h.get("positionCount") or 0) - len(held)
         if hidden > 0:
             L.append(f"<i>and {hidden} smaller</i>")
@@ -448,43 +448,48 @@ def full_list(data: dict) -> list[str]:
 # ---------------- /walletcheck ----------------
 
 def wallet_check(r: dict) -> str:
-    """One wallet, with no token attached. Same vocabulary as a holder card
-    minus everything that only exists relative to a token."""
+    """One wallet, with no token attached.
+
+    Grouped rather than listed. The earlier version was thirty label-value lines
+    in one run — net worth beside transaction count beside win rate — and the
+    verdict it had spent all of them earning sat at the bottom, past the fold.
+    Now the answer comes first and the evidence is filed under the question it
+    answers: what it is worth, how it trades, what it holds, how busy it is.
+
+    No column alignment. Telegram renders <pre> as a code widget with a guessed
+    language label, and without a monospace face columns cannot line up, so bold
+    labels and blank lines between blocks do the separating instead.
+    """
     g = r.get("gmgn") or {}
     L = []
 
     tiers = _badges(r["labels"])
     L.append(f"<b>WALLET</b> · {esc(' · '.join(tiers))}" if tiers else "<b>WALLET</b>")
-    L += [f"<code>{esc(r['address'])}</code>", ""]
+    L.append(f"<code>{esc(r['address'])}</code>")
 
-    L.append(f"<b>{esc(r['style'])}</b> — {esc(r['styleWhy'])}")
+    # ---- the answer, before the evidence ---------------------------------
     L.append("")
+    if r.get("rating"):
+        L.append(f"<b>{BAND.get(r['rating']['band'], r['rating']['band'])}</b>")
+    L.append(f"{esc(r['style'])} — {esc(r['styleWhy'])}")
+    for n in (r.get("rating") or {}).get("notes", [])[:4]:
+        L.append(f"<i>{'+' if n['points'] >= 0 else '−'} {esc(n['text'])}</i>")
 
+    # ---- what it is worth -------------------------------------------------
+    L += ["", "<b>💰 MONEY</b>"]
     if r["usdKnown"]:
-        L.append(f"<b>Net worth</b> {money(r['usdTotal'])} across "
+        L.append(f"Net worth <b>{money(r['usdTotal'])}</b> across "
                  f"{r['positionCount']} priced position{'' if r['positionCount'] == 1 else 's'}")
         if r["stableUsd"] > 0:
             pct = round(r["stableUsd"] / r["usdTotal"] * 100) if r["usdTotal"] else 0
-            L.append(f"<b>In stables</b> {money(r['stableUsd'])}"
-                     + (f" — {pct}% of the wallet" if pct else ""))
+            L.append(f"In stables {money(r['stableUsd'])}"
+                     + (f" — {pct}% of it" if pct else ""))
     else:
-        L.append("<b>Net worth</b> could not be priced")
+        L.append("Net worth <i>could not be priced</i>")
 
-    if r.get("firstTxTs"):
-        L.append(f"<b>First seen</b> {_stamp(r['firstTxTs'])}" if r.get("txExact")
-                 else f"<b>Active since at least</b> {_stamp(r['firstTxTs'])} "
-                      f"<i>(older history not read)</i>")
-    if r.get("lastTxTs"):
-        L.append(f"<b>Last active</b> {_stamp(r['lastTxTs'])}")
-    L.append(f"<b>Transactions</b> {r['txCount']:,}{'' if r['txExact'] else '+'}")
-
-    L += ["", "<b>TRADER RECORD</b> <i>— all tokens, last 30 days</i>"]
-    if g:
-        if g.get("winRate") is not None:
-            L.append(f"Win rate <b>{round(g['winRate'])}%</b> over {g['tokens']} tokens")
-        else:
-            L.append("Win rate " + ("not enough trades to score" if g.get("statsKnown")
-                                    else "not looked up"))
+    if g.get("realisedUsd") is not None or g.get("netUsd") is not None:
+        L.append("")
+        L.append("<i>Last 30 days, all tokens</i>")
         parts = []
         if g.get("realisedUsd") is not None:
             parts.append(f"Realised {signed(g['realisedUsd'])}")
@@ -494,51 +499,71 @@ def wallet_check(r: dict) -> str:
             L.append(" · ".join(parts))
         if g.get("netUsd") is not None:
             L.append(f"Net <b>{signed(g['netUsd'])}</b>")
+    if g.get("allTimeRealisedUsd") is not None:
+        L.append(f"All time <b>{signed(g['allTimeRealisedUsd'])}</b> realised")
+
+    # ---- how it trades ----------------------------------------------------
+    L += ["", "<b>📊 HOW IT TRADES</b>"]
+    if not g:
+        L.append("<i>No cross-token record for this wallet.</i>")
+    else:
+        if g.get("winRate") is not None:
+            L.append(f"Win rate <b>{round(g['winRate'])}%</b> over {g['tokens']} tokens")
+        else:
+            L.append("Win rate <i>" + ("not enough trades to score" if g.get("statsKnown")
+                                       else "not looked up") + "</i>")
         if g.get("statsKnown"):
             if g.get("avgHoldSec"):
                 L.append(f"Average hold {_hold(g['avgHoldSec'])}")
             graded = sum(g.get(k) or 0 for k in ("rugged", "losers", "small", "good", "moon"))
             if graded:
-                L.append(f"{(g.get('moon') or 0) + (g.get('good') or 0)} positions over 2x · "
+                L.append(f"{(g.get('moon') or 0) + (g.get('good') or 0)} over 2x · "
                          f"{g.get('rugged') or 0} below −50%")
-        if g.get("allTimeRealisedUsd") is not None:
-            L.append(f"All time {signed(g['allTimeRealisedUsd'])} realised")
         if _shown_tags(g):
-            L.append(f"Tagged: {esc(', '.join(_shown_tags(g)))}")
+            L.append(f"Tagged <b>{esc(', '.join(_shown_tags(g)))}</b>")
         if g.get("twitter"):
             L.append(f'<a href="https://x.com/{esc(g["twitter"])}">@{esc(g["twitter"])}</a>'
                      f' · {g.get("followers", 0):,} followers')
-    else:
-        L.append("<i>No cross-token record for this wallet.</i>")
 
     # Recent, not all-time, and labelled that way: pulling a wallet's whole
-    # history would be dozens of throttled calls.
+    # history would be dozens of throttled calls. Best and worst share one
+    # heading — two headings over four lines each was mostly heading.
     if r.get("wins") or r.get("losses"):
-        L += ["", "<b>BEST RECENT TRADES</b>"]
-        for t in r.get("wins") or []:
-            L.append(f"{esc(t['symbol'])} {signed(t['pnl'])}")
+        L += ["", "<b>🎯 RECENT TRADES</b>", "<i>Best</i>"]
+        for t in (r.get("wins") or [])[:4]:
+            L.append(f"{esc(t['symbol'].strip() or '?')} {signed(t['pnl'])}")
         if not r.get("wins"):
             L.append("<i>none in the trades seen</i>")
-        L += ["", "<b>WORST RECENT TRADES</b>"]
-        for t in r.get("losses") or []:
-            L.append(f"{esc(t['symbol'])} {signed(t['pnl'])}")
+        L += ["", "<i>Worst</i>"]
+        for t in (r.get("losses") or [])[:4]:
+            L.append(f"{esc(t['symbol'].strip() or '?')} {signed(t['pnl'])}")
         if not r.get("losses"):
             L.append("<i>none in the trades seen</i>")
 
-    held = [p for p in (r.get("positions") or [])
-            if p["usd"] >= max(50, (r.get("usdTotal") or 0) * 0.001)]
+    pos = r.get("positions") or []
+    held = [p for p in pos if p["usd"] >= max(50, (r.get("usdTotal") or 0) * 0.001)]
+    # A flat $50 floor erases the whole section on a wallet worth a few dollars,
+    # which then claims "2 priced positions" and lists none of them. Below the
+    # floor, show the largest few rather than nothing.
+    if not held and pos:
+        held = pos[:3]
     if held:
-        L += ["", "<b>CURRENT HOLDINGS</b>"]
-        for p in held[:10]:
-            L.append(f"{esc(p['symbol'])} — {money(p['usd'])}")
+        L += ["", "<b>🎒 HOLDINGS</b>"]
+        for p in held[:8]:
+            L.append(f"{esc(p['symbol'].strip() or '?')} — {money(p['usd'])}")
         hidden = (r.get("positionCount") or 0) - len(held)
         if hidden > 0:
             L.append(f"<i>and {hidden} smaller</i>")
 
-    if r.get("rating"):
-        L += ["", BAND.get(r["rating"]["band"], r["rating"]["band"])]
-        for n in r["rating"]["notes"][:5]:
-            L.append(f"{'+' if n['points'] >= 0 else '−'} {esc(n['text'])}")
+    # ---- how busy, and how far back we can actually see -------------------
+    L += ["", "<b>🕐 ACTIVITY</b>"]
+    if r.get("firstTxTs"):
+        L.append(f"First seen {_stamp(r['firstTxTs'])}" if r.get("txExact")
+                 else f"Active since at least {_stamp(r['firstTxTs'])}")
+    if r.get("lastTxTs"):
+        L.append(f"Last active {_stamp(r['lastTxTs'])}")
+    L.append(f"Transactions {r['txCount']:,}{'' if r['txExact'] else '+'}"
+             + ("" if r["txExact"] else " <i>— older history not read</i>"))
 
     L += ["", f'<a href="https://solscan.io/account/{esc(r["address"])}">Open in Solscan</a>']
     return "\n".join(L)[:CAP]

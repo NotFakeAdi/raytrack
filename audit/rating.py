@@ -116,7 +116,12 @@ def rate_holder(h: dict, *, record=None, params=None, gmgn=None) -> dict:
         # record, it is a launcher marking its own homework.
         created, tokens = gmgn.get("createdTokens") or 0, gmgn.get("tokens") or 0
         if created > 0 and tokens > 0 and created > tokens / 2:
-            add(-35, f"deployed {created} of the {tokens} tokens it has traded")
+            # Worded as a count, not a ratio. createdTokens is all-time and
+            # tokens is the 30-day period, so the two are not a subset of each
+            # other and phrasing it as one produced "deployed 16 of the 15
+            # tokens it has traded".
+            add(-35, f"deployed {created} token{'' if created == 1 else 's'} of its own, "
+                     f"against {tokens} traded in the last 30 days")
 
         # Only when the stats call actually landed. Without the guard a
         # rate-limited lookup reads as "traded nothing", which is a finding about

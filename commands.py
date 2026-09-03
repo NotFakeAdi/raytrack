@@ -173,6 +173,10 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
         page = 0
         if parts[1] == "page":
             page = int(parts[2])
+        elif parts[1] == "pause":
+            alertprefs.pause(chat_id, int(parts[2]))
+        elif parts[1] == "resume":
+            alertprefs.resume(chat_id)
         elif parts[1] == "all":
             trackprefs.set_prefs(chat_id, mode=trackprefs.ALL, onboarded=True)
         else:
@@ -184,13 +188,16 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
                  reply_markup=kb)
         return
 
+    # Buttons on /walletalerts cards already sitting in chats. That command has
+    # been folded into /trackedwallets, but a card someone scrolls back to
+    # should still work rather than do nothing when tapped.
     if data.startswith("wa|"):
         parts = data.split("|")
         if parts[1] == "p":
             alertprefs.pause(chat_id, int(parts[2]))
         else:
             alertprefs.resume(chat_id)
-        text, kb = _alerts_panel(chat_id)
+        text, kb = tracked.panel(chat_id)
         await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
                  text=text, parse_mode="HTML", disable_web_page_preview=True,
                  reply_markup=kb)
@@ -237,8 +244,8 @@ async def handle_membership(client: httpx.AsyncClient, mcm: dict) -> None:
 # Every command the router answers to, so a typo can be pointed at the real one.
 KNOWN = ("help", "home", "info", "audit", "scan", "walletcheck", "wallet", "status",
          "watch", "unwatch", "watchlist", "walletalerts", "trackedwallets",
-         "list", "top", "settings", "id", "redeem", "add", "remove", "tier", "set",
-         "newcode", "chats", "lock")
+         "list", "top", "settings", "redeem", "add", "remove", "set",
+         "newcode", "chats")
 
 
 # Commands that work in a locked chat, because they are how it stops being one.
@@ -246,7 +253,7 @@ UNLOCK_CMDS = {"redeem"}
 # ...and the ones an admin needs to mint a code or check what is unlocked. Note
 # what is NOT here: scan, walletcheck, watch, status, list, top. Being an admin
 # does not make an unauthorised room authorised.
-ADMIN_UNLOCK_CMDS = {"newcode", "chats", "lock", "id"}
+ADMIN_UNLOCK_CMDS = {"newcode", "chats", "lock"}
 
 
 def _near(cmd: str) -> str | None:
@@ -350,40 +357,6 @@ async def _start_watch(client: httpx.AsyncClient, chat_id, uid, mint: str,
         audit_cmd.start_watch(client, tg, chat_id, uid, mint, seconds, reply_to=mid))
 
 
-def _alerts_panel(chat_id) -> tuple[str, dict]:
-    """The /walletalerts card and its buttons.
-
-    One message that rewrites itself, so pausing and resuming leave a single row
-    in the chat rather than a trail of confirmations.
-    """
-    until = alertprefs.paused_until(chat_id)
-    rows = []
-
-    if until is None:
-        state = ["\U0001f4e1 <b>WALLET ALERTS</b> — <b>on</b>", "",
-                 "Tracked-wallet buys are being delivered here."]
-        rows = [[{"text": f"⏸ {label}", "callback_data": f"wa|p|{secs}"}
-                 for label, secs in alertprefs.OFFERS],
-                [{"text": "⏸ Until I turn it back on", "callback_data": "wa|p|0"}]]
-    else:
-        when = ("until you turn it back on" if not until
-                else f"until {_stamp_local(until)}")
-        state = [f"\U0001f4e1 <b>WALLET ALERTS</b> — <b>paused</b>", "",
-                 f"Nothing from the tracked wallets will arrive here {when}."]
-        rows = [[{"text": "▶ Turn alerts back on", "callback_data": "wa|r"}]]
-
-    state += ["",
-              "<i>This is the tracking half only — the 84 wallets that alert on "
-              "their own. Scans, wallet checks and token watches still answer "
-              "whenever you ask for them.</i>"]
-    return "\n".join(state), {"inline_keyboard": rows}
-
-
-def _stamp_local(ts) -> str:
-    import time as _t
-    return _t.strftime("%H:%M UTC on %b %d", _t.gmtime(int(ts)))
-
-
 async def handle(client: httpx.AsyncClient, msg: dict) -> None:
     chat = msg.get("chat") or {}
     chat_id = chat.get("id")
@@ -424,12 +397,6 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
     addressed = not suffix or suffix == (config.BOT_USERNAME or "").lower()
     args = parts[1:]
 
-    # /id works anywhere -- it's how you discover a chat id in the first place.
-    if cmd == "id":
-        await reply(client, chat_id,
-                    f"chat id: <code>{chat_id}</code> ({chat.get('type')})\n"
-                    f"your user id: <code>{uid}</code>", mid)
-        return
 
     # The lock is on the CHAT, not on the person.
     #
@@ -604,12 +571,9 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         asyncio.create_task(
             audit_cmd.run(client, chat_id, args[0], reply, tg, reply_to=mid))
 
-    elif cmd in ("trackedwallets", "tracked", "following"):
+    elif cmd in ("trackedwallets", "tracked", "following",
+                 "walletalerts", "alerts"):
         text, kb = tracked.panel(chat_id)
-        await reply(client, chat_id, text, mid, markup=kb)
-
-    elif cmd in ("walletalerts", "alerts"):
-        text, kb = _alerts_panel(chat_id)
         await reply(client, chat_id, text, mid, markup=kb)
 
     elif cmd in ("watch", "unwatch", "watchlist", "watcherlist", "watching", "watches"):
@@ -619,7 +583,7 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         await reply(client, chat_id, _settings_card(store.current_settings()), mid)
 
     # ---- mutating ---------------------------------------------------------
-    elif cmd in ("add", "remove", "tier", "set"):
+    elif cmd in ("add", "remove", "set"):
         if not _is_admin(uid):
             await reply(client, chat_id, "not authorised", mid); return
 
@@ -650,13 +614,6 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             await reply(client, chat_id,
                         f"{'✅' if ok else '⚠️'} <code>{short(args[0], 5)}</code> {why}"
                         + (f"\n{note}" if note else ""), mid)
-
-        elif cmd == "tier":
-            if len(args) < 2 or args[1].upper() not in ("A", "B"):
-                await reply(client, chat_id, "usage: /tier &lt;address&gt; &lt;A|B&gt;", mid); return
-            ok, why = store.set_tier(args[0], args[1])
-            await reply(client, chat_id,
-                        f"{'✅' if ok else '⚠️'} <code>{short(args[0], 5)}</code> {why}", mid)
 
         elif cmd == "set":
             if len(args) < 2:

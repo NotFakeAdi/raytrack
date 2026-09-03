@@ -5,6 +5,7 @@ is a router rather than a place to draw things.
 """
 import html
 
+import alertprefs
 import store
 import trackprefs
 
@@ -16,6 +17,11 @@ def esc(s) -> str:
 
 
 PER_PAGE = 8
+
+
+def _stamp(ts) -> str:
+    import time
+    return time.strftime("%H:%M UTC on %b %d", time.gmtime(int(ts)))
 
 
 def onboard_card(count: int) -> tuple[str, dict]:
@@ -63,7 +69,18 @@ def panel(chat_id, page: int = 0) -> tuple[str, dict]:
     else:
         L.append(f"Following <b>{len(following)}</b> of {len(everything)}, "
                  "picked by this chat.")
-    L.append(f"Alerts are <b>{'on' if on else 'off'}</b> here.")
+    # Two different offs, and the card has to keep them apart: switched off is a
+    # decision, paused is a timer. They were separate commands until they were
+    # not, and one panel that says "off" for both would make the timer invisible.
+    until = alertprefs.paused_until(chat_id)
+    if not on:
+        L.append("Alerts are <b>off</b> here.")
+    elif until is None:
+        L.append("Alerts are <b>on</b> here.")
+    elif not until:
+        L.append("Alerts are on, but <b>paused</b> until you resume them.")
+    else:
+        L.append(f"Alerts are on, but <b>paused</b> until {_stamp(until)}.")
 
     if not following:
         L += ["", "<i>Nothing followed yet. Add one with</i> "
@@ -88,6 +105,13 @@ def panel(chat_id, page: int = 0) -> tuple[str, dict]:
 
     rows = [[{"text": "🔕 Turn alerts off" if on else "🔔 Turn alerts on",
               "callback_data": f"tw|{'off' if on else 'on'}|keep"}]]
+    # Pausing only makes sense while they are on. Offering "pause" beside "off"
+    # to somebody who already turned them off is two words for nothing.
+    if on and until is None:
+        rows.append([{"text": f"⏸ {label}", "callback_data": f"tw|pause|{secs}"}
+                     for label, secs in alertprefs.OFFERS])
+    elif on:
+        rows.append([{"text": "▶ Resume now", "callback_data": "tw|resume|0"}])
     if own is not None:
         rows.append([{"text": f"📋 Follow all {len(everything)}",
                       "callback_data": "tw|all|keep"}])

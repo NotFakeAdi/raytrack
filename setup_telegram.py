@@ -36,18 +36,15 @@ COMMANDS = [
     ("top",         "best tracked wallets by realized PnL"),
     ("wallet",      "stats for a tracked wallet"),
     ("trackedwallets", "what this chat follows, and whether it gets alerts"),
-    ("walletalerts", "pause or resume tracked-wallet alerts here"),
     ("settings",    "alert thresholds, and what each one decides"),
 
     # Change what it is watching.
     ("add",         "track a wallet: /add <address> [A|B]"),
     ("remove",      "stop tracking: /remove <address>"),
-    ("tier",        "change tier: /tier <address> <A|B>"),
     ("set",         "tune a threshold: /set <key> <value>"),
 
     # Setup, touched once.
     ("redeem",      "unlock this chat: /redeem <code>"),
-    ("id",          "show this chat's id"),
 ]
 
 

@@ -128,10 +128,8 @@ def panel(which: str, *, is_admin: bool = False) -> str:
             "<b>/list</b> [a|b] — tracked wallets",
             "<b>/top</b> [n] — best tracked wallets by realised PnL",
             "<b>/wallet &lt;address&gt;</b> — stats for a tracked wallet",
-            "<b>/trackedwallets</b> — what this chat follows, and alerts on or off",
-            "<b>/walletalerts</b> — pause these alerts here, or turn them back on",
+            "<b>/trackedwallets</b> — what this chat follows, alerts on or off, and pausing",
             "<b>/settings</b> — current alert thresholds",
-            "<b>/id</b> — this chat's id",
         ]
         if is_admin:
             lines += [
@@ -139,7 +137,6 @@ def panel(which: str, *, is_admin: bool = False) -> str:
                 "<b>Manage</b> <i>(admins)</i>",
                 "<b>/add &lt;address&gt;</b> [A|B] — track a wallet",
                 "<b>/remove &lt;address&gt;</b> — stop tracking",
-                "<b>/tier &lt;address&gt; &lt;A|B&gt;</b> — change tier",
                 "<b>/set &lt;key&gt; &lt;value&gt;</b> — tune a threshold",
             ]
         lines += [

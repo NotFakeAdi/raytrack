@@ -348,3 +348,100 @@ def full_list(data: dict) -> list[str]:
     if buf.strip():
         out.append(buf.rstrip())
     return out
+
+
+# ---------------- /walletcheck ----------------
+
+def wallet_check(r: dict) -> str:
+    """One wallet, with no token attached. Same vocabulary as a holder card
+    minus everything that only exists relative to a token."""
+    g = r.get("gmgn") or {}
+    L = []
+
+    tiers = _badges(r["labels"])
+    L.append(f"<b>WALLET</b> · {esc(' · '.join(tiers))}" if tiers else "<b>WALLET</b>")
+    L += [f"<code>{esc(r['address'])}</code>", ""]
+
+    L.append(f"<b>{esc(r['style'])}</b> — {esc(r['styleWhy'])}")
+    L.append("")
+
+    if r["usdKnown"]:
+        L.append(f"<b>Net worth</b> {money(r['usdTotal'])} across "
+                 f"{r['positionCount']} priced position{'' if r['positionCount'] == 1 else 's'}")
+        if r["stableUsd"] > 0:
+            pct = round(r["stableUsd"] / r["usdTotal"] * 100) if r["usdTotal"] else 0
+            L.append(f"<b>In stables</b> {money(r['stableUsd'])}"
+                     + (f" — {pct}% of the wallet" if pct else ""))
+    else:
+        L.append("<b>Net worth</b> could not be priced")
+
+    if r.get("firstTxTs"):
+        L.append(f"<b>First seen</b> {_stamp(r['firstTxTs'])}")
+    if r.get("lastTxTs"):
+        L.append(f"<b>Last active</b> {_stamp(r['lastTxTs'])}")
+    L.append(f"<b>Transactions</b> {r['txCount']:,}{'' if r['txExact'] else '+'}")
+
+    L += ["", "<b>TRADER RECORD</b> <i>— all tokens, last 30 days</i>"]
+    if g:
+        if g.get("winRate") is not None:
+            L.append(f"Win rate <b>{round(g['winRate'])}%</b> over {g['tokens']} tokens")
+        else:
+            L.append("Win rate " + ("not enough trades to score" if g.get("statsKnown")
+                                    else "not looked up"))
+        parts = []
+        if g.get("realisedUsd") is not None:
+            parts.append(f"Realised {signed(g['realisedUsd'])}")
+        if g.get("unrealisedUsd") is not None:
+            parts.append(f"unrealised {signed(g['unrealisedUsd'])}")
+        if parts:
+            L.append(" · ".join(parts))
+        if g.get("netUsd") is not None:
+            L.append(f"Net <b>{signed(g['netUsd'])}</b>")
+        if g.get("statsKnown"):
+            if g.get("avgHoldSec"):
+                L.append(f"Average hold {_hold(g['avgHoldSec'])}")
+            graded = sum(g.get(k) or 0 for k in ("rugged", "losers", "small", "good", "moon"))
+            if graded:
+                L.append(f"{(g.get('moon') or 0) + (g.get('good') or 0)} positions over 2x · "
+                         f"{g.get('rugged') or 0} below −50%")
+        if g.get("allTimeRealisedUsd") is not None:
+            L.append(f"All time {signed(g['allTimeRealisedUsd'])} realised")
+        if _shown_tags(g):
+            L.append(f"Tagged: {esc(', '.join(_shown_tags(g)))}")
+        if g.get("twitter"):
+            L.append(f'<a href="https://x.com/{esc(g["twitter"])}">@{esc(g["twitter"])}</a>'
+                     f' · {g.get("followers", 0):,} followers')
+    else:
+        L.append("<i>No cross-token record for this wallet.</i>")
+
+    # Recent, not all-time, and labelled that way: pulling a wallet's whole
+    # history would be dozens of throttled calls.
+    if r.get("wins") or r.get("losses"):
+        L += ["", "<b>BEST RECENT TRADES</b>"]
+        for t in r.get("wins") or []:
+            L.append(f"{esc(t['symbol'])} {signed(t['pnl'])}")
+        if not r.get("wins"):
+            L.append("<i>none in the trades seen</i>")
+        L += ["", "<b>WORST RECENT TRADES</b>"]
+        for t in r.get("losses") or []:
+            L.append(f"{esc(t['symbol'])} {signed(t['pnl'])}")
+        if not r.get("losses"):
+            L.append("<i>none in the trades seen</i>")
+
+    held = [p for p in (r.get("positions") or [])
+            if p["usd"] >= max(50, (r.get("usdTotal") or 0) * 0.001)]
+    if held:
+        L += ["", "<b>CURRENT HOLDINGS</b>"]
+        for p in held[:10]:
+            L.append(f"{esc(p['symbol'])} — {money(p['usd'])}")
+        hidden = (r.get("positionCount") or 0) - len(held)
+        if hidden > 0:
+            L.append(f"<i>and {hidden} smaller</i>")
+
+    if r.get("rating"):
+        L += ["", BAND.get(r["rating"]["band"], r["rating"]["band"])]
+        for n in r["rating"]["notes"][:5]:
+            L.append(f"{'+' if n['points'] >= 0 else '−'} {esc(n['text'])}")
+
+    L += ["", f'<a href="https://solscan.io/account/{esc(r["address"])}">Open in Solscan</a>']
+    return "\n".join(L)[:CAP]

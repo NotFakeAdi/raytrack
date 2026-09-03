@@ -16,8 +16,9 @@ import httpx
 
 from .menu import keyboard as menu_keyboard
 from .menu import panel as menu_panel
-from .render import full_list, progress, summary, wallet
+from .render import full_list, progress, summary, wallet, wallet_check
 from .scan import run_scan
+from .wallet import check_wallet
 
 _queue_lock = asyncio.Lock()
 _waiting = 0
@@ -241,3 +242,19 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
         return True
 
     return False
+
+
+async def check(client: httpx.AsyncClient, chat_id: int, address: str, reply, tg,
+                reply_to=None):
+    """/walletcheck — one wallet, no token attached.
+
+    Four calls rather than three hundred, so it does not queue behind a scan and
+    is not worth a progress bar beyond a single edit.
+    """
+    sent = await reply(client, chat_id, f"⏳ Reading <code>{address}</code>", reply_to)
+    mid = ((sent or {}).get("result") or {}).get("message_id")
+    try:
+        report = await check_wallet(address)
+        await _safe_edit(client, tg, chat_id, mid, wallet_check(report))
+    except Exception as e:
+        await _safe_edit(client, tg, chat_id, mid, f"❌ {e}")

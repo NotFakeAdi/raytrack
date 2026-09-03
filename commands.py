@@ -1,7 +1,7 @@
 """Telegram command handling.
 
 Read-only commands work for anyone in an allowed chat. Mutating commands
-(/add, /remove, /tier, /set, /mute, /unmute) require an admin user id.
+(/add, /remove, /tier, /set) require an admin user id.
 """
 import asyncio, html, re, time
 import httpx
@@ -17,10 +17,11 @@ HELP = """<b>RayTrack</b> — tracked-wallet alerts
 
 <b>Audit</b>
 /scan &lt;mint&gt; — audit a token's holders
+/walletcheck &lt;address&gt; — everything about one wallet
 /audit — what a scan measures, and how to read one
 
 <b>Info</b>
-/status — what's tracked, 24h activity, mute state
+/status — what's tracked and 24h activity
 /list [a|b] — tracked wallets
 /top [n] — best tracked wallets by realized PnL
 /wallet &lt;address&gt; — stats for a tracked wallet
@@ -32,8 +33,6 @@ HELP = """<b>RayTrack</b> — tracked-wallet alerts
 /remove &lt;address&gt; — stop tracking
 /tier &lt;address&gt; &lt;A|B&gt; — change tier
 /set &lt;key&gt; &lt;value&gt; — tune a threshold
-/mute [minutes] — pause alerts (default 60)
-/unmute — resume
 
 <b>Policy</b>
 A-tier buys alert individually above the size floor.
@@ -219,10 +218,8 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
     elif cmd in ("status", "stats"):
         a, b = store.counts()
         s = db.stats(24)
-        m = store.muted()
         lines = [f"<b>Tracking {a + b}</b> — {a} A-tier · {b} B-tier", "",
                  f"last 24h: {s['events']} swaps seen · {s['alerts']} alerts sent",
-                 f"alerts: {'🔇 muted ' + str(m) + 'm' if m else '🔔 live'}",
                  f"min buy: {config.MIN_BUY_SOL} SOL · "
                  f"cluster: {config.CLUSTER_MIN_WALLETS}+ in {config.CLUSTER_WINDOW_MIN}m",
                  f"routing to {len(CHAT_IDS)} chat(s)"]
@@ -259,6 +256,17 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         await reply(client, chat_id, _apanel("home", is_group=chat_id < 0), mid,
                     markup=_akb("home"))
 
+    elif cmd in ("walletcheck", "wc"):
+        if not args or not B58.match(args[0]):
+            await reply(client, chat_id,
+                        "usage: <code>/walletcheck &lt;wallet address&gt;</code>", mid)
+            return
+        # Backgrounded for the same reason /scan is: this runs inside the
+        # Telegram webhook request, and holding it open makes Telegram redeliver
+        # the update and blocks every other command in the chat.
+        asyncio.create_task(
+            audit_cmd.check(client, chat_id, args[0], reply, tg, reply_to=mid))
+
     elif cmd == "scan":
         # A scan is slow and spends a shared Helius quota, so it only ever runs
         # when asked for by name — never off a pasted address.
@@ -281,7 +289,7 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                     "\n\nchange with /set &lt;key&gt; &lt;value&gt;", mid)
 
     # ---- mutating ---------------------------------------------------------
-    elif cmd in ("add", "remove", "tier", "set", "mute", "unmute"):
+    elif cmd in ("add", "remove", "tier", "set"):
         if not _is_admin(uid):
             await reply(client, chat_id, "not authorised", mid); return
 
@@ -316,12 +324,3 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                 await reply(client, chat_id, "usage: /set &lt;key&gt; &lt;value&gt;", mid); return
             ok, why = store.set_setting(args[0], args[1])
             await reply(client, chat_id, f"{'✅' if ok else '⚠️'} {why}", mid)
-
-        elif cmd == "mute":
-            n = int(args[0]) if args and args[0].isdigit() else 60
-            store.mute(n)
-            await reply(client, chat_id, f"🔇 muted for {n} minutes", mid)
-
-        elif cmd == "unmute":
-            store.unmute()
-            await reply(client, chat_id, "🔔 alerts resumed", mid)

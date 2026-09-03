@@ -117,9 +117,9 @@ def panel(which: str, *, is_admin: bool = False) -> str:
         lines = [
             "<b>TRACKING</b> — it watches, and tells you",
             "",
-            "This half runs on its own. 84 wallets are watched continuously and a message "
-            "arrives when they buy. You do not ask it anything; the commands below are for "
-            "seeing what it is watching and tuning when it speaks up.",
+            "This half runs on its own: 84 wallets are watched continuously. Whether "
+            "this chat hears about it is its own choice — a room opts in when it "
+            "unlocks, and <b>/trackedwallets</b> changes its mind later.",
             "",
             "<i>An A-tier wallet buying alerts by itself. B-tier only surfaces when several "
             "wallets pile into the same token at once.</i>",
@@ -128,6 +128,7 @@ def panel(which: str, *, is_admin: bool = False) -> str:
             "<b>/list</b> [a|b] — tracked wallets",
             "<b>/top</b> [n] — best tracked wallets by realised PnL",
             "<b>/wallet &lt;address&gt;</b> — stats for a tracked wallet",
+            "<b>/trackedwallets</b> — what this chat follows, and alerts on or off",
             "<b>/walletalerts</b> — pause these alerts here, or turn them back on",
             "<b>/settings</b> — current alert thresholds",
             "<b>/id</b> — this chat's id",
@@ -161,12 +162,15 @@ def panel(which: str, *, is_admin: bool = False) -> str:
         "",
         "Three jobs, one bot.",
         "",
-        "<b>📡 Tracking</b> — runs on its own. Watches 84 wallets and messages you when they buy.",
+        "<b>📡 Tracking</b> — runs on its own. Watches 84 wallets and messages the chats "
+        "that asked to hear about them.",
         "<b>🔍 Auditing</b> — runs when you ask. Digs into any token's holders, or any one wallet.",
         "<b>👀 Watching</b> — point it at one token. It tells you when a whale, a dormant "
         "wallet or a fresh one buys in.",
         "",
         "<i>Pick one for its commands.</i>",
+        "",
+        "<i>Locked somewhere new? </i><code>/redeem &lt;code&gt;</code><i> unlocks the chat it is sent in.</i>",
     ] + _how_to_type())
 
 

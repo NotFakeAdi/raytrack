@@ -15,6 +15,7 @@ from audit import command as audit_cmd
 import helpmenu
 import access
 import alertprefs
+import intro
 import quota
 import trackprefs
 import tracked
@@ -164,6 +165,29 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
     # Audit buttons carry an "a:" prefix so the two keyboards cannot collide.
     if await audit_cmd.handle_callback(client, data, chat_id, mid, tg,
                                       (cq.get('from') or {}).get('id')):
+        return
+
+    # The setup read, and the button that ends it.
+    if data.startswith("su|"):
+        parts = data.split("|")
+        if parts[1] == "ok":
+            access.set_agreed(chat_id)
+            await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                     text="✅ <b>You are set up.</b>" + '\n\n'
+                          + "Everything works from here. <code>/help</code> "
+                            "for what it can do.",
+                     parse_mode="HTML", reply_markup={"inline_keyboard": []})
+            # Now the one question that decides whether it ever speaks first.
+            if not trackprefs.is_onboarded(chat_id):
+                text, kb = tracked.onboard_card(len(store.all()))
+                await tg(client, "sendMessage", chat_id=chat_id, text=text,
+                         parse_mode="HTML", disable_web_page_preview=True,
+                         reply_markup=kb)
+            return
+        page = int(parts[2]) if len(parts) > 2 else 0
+        await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                 text=intro.page(page), parse_mode="HTML",
+                 disable_web_page_preview=True, reply_markup=intro.keyboard(page))
         return
 
     if data.startswith("tw|"):
@@ -371,6 +395,13 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
     # forty wallets, and a bot that scans on sight is a bot that gets muted.
     if not text.startswith("/"):
         if not access.is_allowed(chat_id):
+            # A DM is one person talking to the bot and nobody else, so anything
+            # they send is addressed to it -- including "hi", which used to get
+            # silence. In a group the same rule would answer every message in
+            # the room, so there it still waits to be asked by name.
+            if chat.get("type") == "private" and not access.greeted(chat_id):
+                access.mark_greeted(chat_id)
+                await reply(client, chat_id, intro.GREETING.format(owner=OWNER), mid)
             return
         # An answer to the Custom-duration prompt, recognised by what it replies
         # to. Checked before the paste handler, which would otherwise see "90m",
@@ -413,7 +444,18 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         # Answered when it was meant for us, silent otherwise: a bot that
         # replies to every stray command in a room it was added to is noise.
         if chat.get("type") == "private" or (addressed and cmd in KNOWN):
-            await reply(client, chat_id, access.locked_message(chat, OWNER), mid)
+            if not access.greeted(chat_id):
+                access.mark_greeted(chat_id)
+                await reply(client, chat_id, intro.GREETING.format(owner=OWNER), mid)
+            else:
+                await reply(client, chat_id, access.locked_message(chat, OWNER), mid)
+        return
+
+    # Unlocked is not the same as set up. Redeeming proves somebody was given
+    # access; it does not mean anyone told them what this does or what it costs.
+    # Nothing runs until the three pages have been read and agreed to.
+    if not access.has_agreed(chat_id) and cmd not in ("redeem", "start", "help"):
+        await reply(client, chat_id, intro.NUDGE, mid, markup=intro.nudge_keyboard())
         return
 
     if cmd in ("start", "help"):
@@ -489,16 +531,10 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         if ok:
             await reply(client, chat_id,
                         f"✅ Unlocked <b>{html.escape(chat.get('title') or 'this chat')}</b>.",
-                        mid, markup=helpmenu.keyboard("home"))
-            await reply(client, chat_id, helpmenu.panel("home", is_admin=uid in ADMIN_IDS),
-                        None, markup=helpmenu.keyboard("home"))
-            # Ask, once, before ever speaking here unprompted. The bot arrives
-            # already following wallets somebody else chose, and assuming a new
-            # room wants them -- and wants to be interrupted by them -- is two
-            # assumptions it has no business making.
-            if not trackprefs.is_onboarded(chat_id):
-                text, kb = tracked.onboard_card(len(store.all()))
-                await reply(client, chat_id, text, None, markup=kb)
+                        mid)
+            await reply(client, chat_id, intro.page(0), None,
+                        markup=intro.keyboard(0))
+
         else:
             await reply(client, chat_id, {
                 "unknown": f'That code is not one of mine. Ask '

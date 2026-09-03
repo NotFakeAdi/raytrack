@@ -34,7 +34,7 @@ SEED_CODES = [
 # or 1/I, which are the characters people mistype reading a code aloud.
 ALPHABET = "23456789BCDFGHJKLMNPQRSTVWXYZ"
 
-_EMPTY = {"chats": {}, "codes": {}}
+_EMPTY = {"chats": {}, "codes": {}, "greeted": {}}
 
 
 BACKUP = FILE.with_suffix(".bak")
@@ -170,6 +170,42 @@ def redeem(code: str, chat: dict) -> tuple[bool, str]:
     }
     _save(_db)
     return True, "ok"
+
+
+def greeted(chat_id) -> bool:
+    """Whether this chat has ever had the introduction.
+
+    Tracked for locked chats too, which is why it does not live alongside the
+    unlocked ones: the whole point is to say hello once to somebody who cannot
+    use the bot yet, and then stop repeating it at them.
+    """
+    return str(chat_id) in (_db.get("greeted") or {})
+
+
+def mark_greeted(chat_id) -> None:
+    _db.setdefault("greeted", {})[str(chat_id)] = int(time.time())
+    _save(_db)
+
+
+def has_agreed(chat_id) -> bool:
+    """A code opens the door; this is the step through it.
+
+    Redeeming proves somebody was given access. It does not mean they have been
+    told what the thing does, what it is not, or what it costs -- and a bot that
+    starts scanning and alerting the moment a code lands has told them none of
+    it.
+    """
+    return bool((_db.get("chats") or {}).get(str(chat_id), {}).get("agreed"))
+
+
+def set_agreed(chat_id) -> None:
+    global _db
+    _db = _load()
+    row = (_db.get("chats") or {}).get(str(chat_id))
+    if row is None:
+        return
+    row["agreed"] = int(time.time())
+    _save(_db)
 
 
 def revoke(chat_id) -> bool:

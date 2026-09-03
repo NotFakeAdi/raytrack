@@ -117,7 +117,8 @@ def _sane(v, limit):
 
 
 async def wallet_records(client: httpx.AsyncClient, addresses: list[str], *,
-                         period: str = "30d", stats_for: set[str] | None = None):
+                         period: str = "30d", stats_for: set[str] | None = None,
+                         on_each=None):
     """Never throws and never blocks a scan. Returns (records, error)."""
     if not configured() or not addresses:
         return {}, None
@@ -140,7 +141,12 @@ async def wallet_records(client: httpx.AsyncClient, addresses: list[str], *,
     # numbers from the batch call above, which cost nothing extra.
     want = set(addresses) if stats_for is None else stats_for
 
-    for address in addresses:
+    for i, address in enumerate(addresses, 1):
+        # This is the longest opaque stretch of a scan — one throttled call per
+        # wallet, two seconds apart by design — so it reports per wallet rather
+        # than sitting on one line for a minute.
+        if on_each:
+            on_each(i, len(addresses))
         s = None
         if address in want:
             try:

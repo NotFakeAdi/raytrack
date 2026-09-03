@@ -138,18 +138,38 @@ async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n):
     # Telegram allows roughly one edit per second per chat, and the scan emits
     # progress far faster during enrichment. Dropping intermediate frames costs
     # nothing; not dropping them earns a 429.
+    #
+    # Each edit is fired as a task rather than awaited, so a slow Telegram call
+    # cannot stall the scan. That creates a race the obvious way round: a paint
+    # queued just before the scan finished can land after the summary and
+    # overwrite it, leaving the message frozen on "Pricing entries" while the
+    # result it replaced is gone. `stop` closes the window, and the last task is
+    # awaited before the summary is written so nothing is still in flight.
     last = [0.0]
+    inflight: list = []
+    stop = [False]
+    began = time.time()
 
     def paint(**kw):
-        if not mid:
+        if not mid or stop[0]:
             return
         now = time.time()
         if now - last[0] < 2.5:
             return
         last[0] = now
-        asyncio.create_task(_safe_edit(
-            client, tg, chat_id, mid,
-            progress(mint, kw.get("stage", ""), kw.get("done", 0), kw.get("total", 0))))
+        text = progress(mint, kw.get("stage", ""), kw.get("done", 0),
+                        kw.get("total", 0), elapsed=int(now - began))
+        task = asyncio.create_task(_safe_edit(client, tg, chat_id, mid, text))
+        inflight.append(task)
+        if len(inflight) > 4:
+            inflight[:] = [t for t in inflight if not t.done()]
+
+    async def settle():
+        """No paint may land after the summary."""
+        stop[0] = True
+        pending = [t for t in inflight if not t.done()]
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     _waiting += 1
     try:
@@ -162,9 +182,11 @@ async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n):
                 _running_for = None
     except Exception as e:
         _running_for = None
+        await settle()
         await _safe_edit(client, tg, chat_id, mid, f"❌ {e}")
         return
 
+    await settle()
     sid = keep(result)
     await _safe_edit(client, tg, chat_id, mid, summary(result),
                      markup=tier_keyboard(result, sid))

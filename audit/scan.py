@@ -178,10 +178,12 @@ async def run_scan(mint: str, raw_params: dict | None = None, on_progress=None) 
                 stats_for = {x["owner"] for x in sorted(
                     missing, key=lambda x: x.get("usdTotal") or 0, reverse=True
                 )[: int(params["gmgnStatsTop"])]}
-                progress(stage=f"Looking up trader records for {len(missing)} wallets")
+                label = f"Looking up trader records for {len(missing)} wallets"
+                progress(stage=label, total=len(missing), done=0)
                 try:
                     records, gmgn_status = await wallet_records(
-                        web, [x["owner"] for x in missing], stats_for=stats_for)
+                        web, [x["owner"] for x in missing], stats_for=stats_for,
+                        on_each=lambda i, n: progress(stage=label, total=n, done=i))
                     for x in missing:
                         rec = records.get(x["owner"])
                         x["gmgn"] = rec

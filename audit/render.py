@@ -284,13 +284,68 @@ def wallet(h: dict, index: int, total: int) -> str:
 
 # ---------------- progress ----------------
 
-def progress(mint: str, stage: str, done: int = 0, total: int = 0) -> str:
-    # Full address: this message is on screen for the two or three minutes a scan
-    # takes, so it is the most likely thing anyone tries to copy from.
-    L = [f"<code>{esc(mint)}</code>", "", f"⏳ {esc(stage)}"]
+# Roughly what share of a scan each stage costs, measured rather than guessed:
+# enrichment and the trade histories are one call per wallet, the trader records
+# are one throttled call per shown wallet, and the rest are a handful of calls
+# between them. The weights only have to be about right — they exist so the bar
+# moves at a believable rate instead of sitting at one number for a minute.
+STAGES = [
+    ("Reading the mint account", 2),
+    ("Finding the deploy", 5),
+    ("Paging every token account", 8),
+    ("Resolving the mint date", 2),
+    ("Enriching", 32),
+    ("Tracing funding graph", 1),
+    ("Classifying", 1),
+    ("Reading trades", 26),
+    ("Looking up trader records", 20),
+    ("Pricing entries", 3),
+]
+
+_TOTAL_WEIGHT = sum(w for _, w in STAGES)
+
+
+def _band(stage: str) -> tuple[float, float]:
+    """Where this stage sits in the whole scan, as (start, width) percentages.
+
+    Matched on prefix because most stage names carry a count that changes as the
+    scan runs — "Enriching 50 wallets" and "Reading trades for 18 notable
+    wallets of 50 scanned" both have to land on their own band.
+    """
+    at = 0.0
+    for name, weight in STAGES:
+        width = weight / _TOTAL_WEIGHT * 100
+        if stage.startswith(name):
+            return at, width
+        at += width
+    return at, 0.0
+
+
+def _bar(pct: float, width: int = 18) -> str:
+    filled = max(0, min(width, round(pct / 100 * width)))
+    return "█" * filled + "░" * (width - filled)
+
+
+def progress(mint: str, stage: str, done: int = 0, total: int = 0,
+             elapsed: int = 0) -> str:
+    start, width = _band(stage)
+    # Within a stage, sub-progress moves the bar across that stage's own slice,
+    # so a wallet finishing nudges the overall number rather than only the
+    # sub-count.
+    overall = start + (width * (done / total) if total else 0.0)
+
+    L = [f"<code>{esc(mint)}</code>", ""]
+    L.append(f"<code>{_bar(overall)}</code> <b>{overall:.0f}%</b>")
+    L.append("")
+    L.append(f"⏳ {esc(stage)}")
     if total:
-        filled = round(done / total * 16)
-        L.append(f"<code>{'█' * filled}{'░' * (16 - filled)}  {done}/{total}</code>")
+        L.append(f"<i>{done} of {total}</i>")
+
+    # Elapsed time, so a stage that takes a minute reads as working rather than
+    # stuck. The trader-record lookup alone is two seconds a wallet by design.
+    if elapsed >= 5:
+        L.append(f"<i>{elapsed // 60}m {elapsed % 60:02d}s elapsed</i>"
+                 if elapsed >= 60 else f"<i>{elapsed}s elapsed</i>")
     return "\n".join(L)
 
 

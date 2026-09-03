@@ -461,38 +461,69 @@ def full_list(data: dict) -> list[str]:
     if buf.strip():
         out.append(buf.rstrip())
     return out
-
-
 # ---------------- /walletcheck ----------------
+#
+# Four pages behind one message. The single card had grown to forty lines
+# answering four unrelated questions — what this wallet is, whether to trust it,
+# how it has done across every token, and what it traded recently — and any one
+# of them cost a scroll past the other three.
+#
+# Every page repeats the header and a one-line brief, so a page reached by
+# button still says who it is about. That costs three lines and saves paging
+# back to find out.
 
-def _wallet_head(r: dict) -> list[str]:
-    """Who this is, in three lines. Shared by both pages so the address stays
-    tappable wherever you are — a report you have to page back through to copy
-    an address from is a report that made you work for its own subject."""
-    tiers = _badges(r["labels"])
-    return [f"<b>WALLET</b> · {esc(' · '.join(tiers))}" if tiers else "<b>WALLET</b>",
-            f"<code>{esc(r['address'])}</code>"]
+CHECK_PAGES = (("o", "🪪 Wallet"), ("v", "⚖️ Verdict"),
+               ("r", "📊 Record"), ("p", "🎯 Performance"))
 
 
-def wallet_check(r: dict) -> str:
-    """Page one: what this wallet is.
+def check_keyboard(sid: str, page: str) -> dict:
+    """The three pages you are not on, two to a row.
 
-    The verdict, what it is worth, what it holds, how busy it is. The trading
-    record moved to its own page — it is a report on a different subject (every
-    token the wallet has ever touched, not this wallet's present state) and
-    putting both in one message meant forty lines to scroll for either.
+    Never a button back to the page you are already reading: it would do
+    nothing, and Telegram gives no feedback for a no-op tap, so it reads as the
+    bot having missed the press.
     """
-    L = _wallet_head(r)
+    others = [{"text": name, "callback_data": f"a:w:{sid}:{key}"}
+              for key, name in CHECK_PAGES if key != page]
+    return {"inline_keyboard": [others[:2], others[2:]]}
 
-    # ---- the answer, before the evidence ---------------------------------
+
+def _check_head(r: dict, brief: bool = True) -> list[str]:
+    """Who this is, in three lines, on every page."""
+    g = r.get("gmgn") or {}
+    tiers = _badges(r["labels"])
+    L = [f"<b>WALLET</b> · {esc(' · '.join(tiers))}" if tiers else "<b>WALLET</b>",
+         f"<code>{esc(r['address'])}</code>"]
+    if not brief:
+        return L
+    bits = [esc(r["style"])]
+    if r["usdKnown"]:
+        bits.append(f"worth {money(r['usdTotal'])}")
+    if g.get("winRate") is not None:
+        bits.append(f"{round(g['winRate'])}% win rate")
+    return L + ["", "<i>" + " · ".join(bits) + "</i>"]
+
+
+def wallet_check(r: dict, page: str = "o") -> str:
+    if page == "v":
+        return _check_verdict(r)
+    if page == "r":
+        return _check_record(r)
+    if page == "p":
+        return _check_performance(r)
+    return _check_main(r)
+
+
+def _check_main(r: dict) -> str:
+    """Page one: what this wallet is. Present state only — worth, holdings, and
+    how far back the chain data actually goes."""
+    L = _check_head(r, brief=False)
+
     L.append("")
     if r.get("rating"):
         L.append(f"<b>{BAND.get(r['rating']['band'], r['rating']['band'])}</b>")
     L.append(f"{esc(r['style'])} — {esc(r['styleWhy'])}")
-    for n in (r.get("rating") or {}).get("notes", [])[:4]:
-        L.append(f"<i>{'+' if n['points'] >= 0 else '−'} {esc(n['text'])}</i>")
 
-    # ---- what it is worth -------------------------------------------------
     L += ["", "<b>💰 MONEY</b> <i>— USD</i>"]
     if r["usdKnown"]:
         L.append(f"Net worth <b>{money(r['usdTotal'])}</b> across "
@@ -519,7 +550,6 @@ def wallet_check(r: dict) -> str:
         if hidden > 0:
             L.append(f"<i>and {hidden} smaller</i>")
 
-    # ---- how busy, and how far back we can actually see -------------------
     L += ["", "<b>🕐 ACTIVITY</b>"]
     if r.get("firstTxTs"):
         L.append(f"First seen {_stamp(r['firstTxTs'])}" if r.get("txExact")
@@ -533,23 +563,42 @@ def wallet_check(r: dict) -> str:
     return "\n".join(L)[:CAP]
 
 
-def wallet_perf(r: dict) -> str:
-    """Page two: how this wallet trades.
+def _check_verdict(r: dict) -> str:
+    """Page two: whether to trust it, and on what grounds.
 
-    Opens with one line of context — who this is and what it is worth — so the
-    page stands on its own rather than only making sense to someone who just
-    came from page one.
+    Every reason, not the top four the main card had room for — this is the page
+    that exists to show the working, so truncating it here would leave the
+    working nowhere.
     """
-    g = r.get("gmgn") or {}
-    L = _wallet_head(r)
+    L = _check_head(r)
+    rating = r.get("rating") or {}
 
     L.append("")
-    brief = [esc(r["style"])]
-    if r["usdKnown"]:
-        brief.append(f"worth {money(r['usdTotal'])}")
-    if g.get("avgHoldSec"):
-        brief.append(f"holds {_hold(g['avgHoldSec'])}")
-    L.append("<i>" + " · ".join(brief) + "</i>")
+    L.append(f"<b>{BAND.get(rating.get('band'), rating.get('band') or 'No verdict')}</b>")
+    L.append(f"<i>{esc(r['style'])} — {esc(r['styleWhy'])}</i>")
+
+    plus = [n for n in rating.get("notes", []) if n["points"] >= 0]
+    minus = [n for n in rating.get("notes", []) if n["points"] < 0]
+
+    if minus:
+        L += ["", "<b>AGAINST</b>"]
+        L.append(quoted([f"− {esc(n['text'])}" for n in minus]))
+    if plus:
+        L += ["", "<b>IN FAVOUR</b>"]
+        L.append(quoted([f"+ {esc(n['text'])}" for n in plus]))
+    if not rating.get("notes"):
+        L += ["", "<i>Not enough about this wallet to weigh either way.</i>"]
+
+    L += ["", "<i>A verdict on the wallet, not on any one token. It weighs age, "
+               "what the money is spread across, and the cross-token record.</i>"]
+    return "\n".join(L)[:CAP]
+
+
+def _check_record(r: dict) -> str:
+    """Page three: the cross-token record. A different subject from everything
+    on page one — every token this wallet has touched, not its present state."""
+    g = r.get("gmgn") or {}
+    L = _check_head(r)
 
     L += ["", "<b>📊 TRADER RECORD</b> <i>— all tokens, last 30 days, USD</i>"]
     Q: list[str] = []
@@ -572,42 +621,65 @@ def wallet_perf(r: dict) -> str:
             Q.append(f"Net <b>{signed(g['netUsd'])}</b>")
         if g.get("allTimeRealisedUsd") is not None:
             Q.append(f"All time <b>{signed(g['allTimeRealisedUsd'])}</b> realised")
-        if g.get("statsKnown"):
-            if g.get("avgHoldSec"):
-                Q.append(f"Average hold {_hold(g['avgHoldSec'])}")
-            graded = sum(g.get(k) or 0 for k in ("rugged", "losers", "small", "good", "moon"))
-            if graded:
-                Q.append(f"{(g.get('moon') or 0) + (g.get('good') or 0)} over 2x · "
-                         f"{g.get('rugged') or 0} below −50%")
-        if _shown_tags(g):
-            Q.append(f"Tagged <b>{esc(', '.join(_shown_tags(g)))}</b>")
-        if g.get("twitter"):
-            Q.append(f'<a href="https://x.com/{esc(g["twitter"])}">@{esc(g["twitter"])}</a>'
-                     f' · {g.get("followers", 0):,} followers')
     L.append(quoted(Q))
 
-    # Recent, not all-time, and labelled that way: pulling a wallet's whole
-    # history would be dozens of throttled calls. Best and worst share one
-    # heading — two headings over four lines each was mostly heading.
-    if r.get("wins") or r.get("losses"):
-        L += ["", "<b>🎯 RECENT TRADES</b> <i>— realised, USD</i>", "<i>Best</i>"]
-        for t in (r.get("wins") or [])[:4]:
-            L.append(f"{esc(t['symbol'].strip() or '?')} {signed(t['pnl'])}")
-        if not r.get("wins"):
-            L.append("<i>none in the trades seen</i>")
-        L += ["", "<i>Worst</i>"]
-        for t in (r.get("losses") or [])[:4]:
-            L.append(f"{esc(t['symbol'].strip() or '?')} {signed(t['pnl'])}")
-        if not r.get("losses"):
-            L.append("<i>none in the trades seen</i>")
+    if g.get("statsKnown"):
+        rows = []
+        if g.get("avgHoldSec"):
+            rows.append(f"Average hold {_hold(g['avgHoldSec'])}")
+        if g.get("buys") or g.get("sells"):
+            rows.append(f"{g.get('buys') or 0:,} buys · {g.get('sells') or 0:,} sells")
+        graded = sum(g.get(k) or 0 for k in ("rugged", "losers", "small", "good", "moon"))
+        if graded:
+            rows += ["", "<i>How its positions ended</i>",
+                     f"Over 5x — {g.get('moon') or 0}",
+                     f"2x to 5x — {g.get('good') or 0}",
+                     f"Flat to 2x — {g.get('small') or 0}",
+                     f"Down, not wiped — {g.get('losers') or 0}",
+                     f"Below −50% — {g.get('rugged') or 0}"]
+        if rows:
+            L += ["", "<b>HOW IT TRADES</b>"] + rows
+
+    who = []
+    if _shown_tags(g):
+        who.append(f"Tagged <b>{esc(', '.join(_shown_tags(g)))}</b>")
+    if g.get("twitter"):
+        who.append(f'<a href="https://x.com/{esc(g["twitter"])}">@{esc(g["twitter"])}</a>'
+                   f' · {g.get("followers", 0):,} followers')
+    if g.get("createdTokens"):
+        who.append(f"Deployed {g['createdTokens']} token"
+                   f"{'' if g['createdTokens'] == 1 else 's'} of its own")
+    if who:
+        L += ["", "<b>WHO IT IS</b>"] + who
 
     L += ["", f'<a href="https://gmgn.ai/sol/address/{esc(r["address"])}">Open in GMGN</a>']
     return "\n".join(L)[:CAP]
 
 
-def wallet_keyboard(sid: str, page: str) -> dict:
-    """One button, because there are two pages and no third thing to offer."""
-    if page == "perf":
-        return {"inline_keyboard": [[{"text": "↩ Wallet", "callback_data": f"a:w:{sid}:o"}]]}
-    return {"inline_keyboard": [[{"text": "📊 Wallet performance",
-                                  "callback_data": f"a:w:{sid}:p"}]]}
+def _check_performance(r: dict) -> str:
+    """Page four: the individual trades behind the record.
+
+    Recent, not all-time, and labelled that way — pulling a wallet's whole
+    history would be dozens of throttled calls.
+    """
+    L = _check_head(r)
+
+    L += ["", "<b>🎯 RECENT TRADES</b> <i>— realised, USD</i>"]
+    if not (r.get("wins") or r.get("losses")):
+        L.append("<i>No closed trades in the recent activity read. A wallet that "
+                 "has only been buying has nothing realised to show.</i>")
+        return "\n".join(L)[:CAP]
+
+    L.append("<b>Best</b>")
+    L.append(quoted([f"{esc(t['symbol'].strip() or '?')} {signed(t['pnl'])}"
+                     for t in (r.get("wins") or [])[:5]]
+                    or ["<i>none in the trades seen</i>"]))
+    L += ["", "<b>Worst</b>"]
+    L.append(quoted([f"{esc(t['symbol'].strip() or '?')} {signed(t['pnl'])}"
+                     for t in (r.get("losses") or [])[:5]]
+                    or ["<i>none in the trades seen</i>"]))
+
+    seen = r.get("tradesSeen") or 0
+    L += ["", f"<i>From the {seen} token{'' if seen == 1 else 's'} in its recent "
+              "activity, not its whole history.</i>"]
+    return "\n".join(L)[:CAP]

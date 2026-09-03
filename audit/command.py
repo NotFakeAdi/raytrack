@@ -19,8 +19,7 @@ import config
 
 from .menu import keyboard as menu_keyboard
 from .menu import panel as menu_panel
-from .render import (full_list, progress, summary, wallet, wallet_check, wallet_keyboard,
-                     wallet_perf)
+from .render import check_keyboard, full_list, progress, summary, wallet, wallet_check
 from .scan import run_scan
 from .wallet import check_wallet
 
@@ -318,10 +317,9 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
                              "That wallet report has expired. Run "
                              "<code>/walletcheck</code> again.")
             return True
-        perf = parts[3] == "p"
-        await _safe_edit(client, tg, chat_id, mid,
-                         wallet_perf(result) if perf else wallet_check(result),
-                         markup=wallet_keyboard(parts[2], "perf" if perf else "main"))
+        page = parts[3] if len(parts) > 3 else "o"
+        await _safe_edit(client, tg, chat_id, mid, wallet_check(result, page),
+                         markup=check_keyboard(parts[2], page))
         return True
 
     if parts[1] == "s":
@@ -383,8 +381,8 @@ async def check(client: httpx.AsyncClient, chat_id: int, address: str, reply, tg
         # every tap would spend four API calls to redraw a message we already
         # have.
         sid = keep(report)
-        await _safe_edit(client, tg, chat_id, mid, wallet_check(report),
-                         markup=wallet_keyboard(sid, "main"))
+        await _safe_edit(client, tg, chat_id, mid, wallet_check(report, "o"),
+                         markup=check_keyboard(sid, "o"))
     except Exception as e:
         await _safe_edit(client, tg, chat_id, mid, f"❌ {e}")
 

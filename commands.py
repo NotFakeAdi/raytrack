@@ -430,8 +430,11 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             # A DM is one person talking to the bot and nobody else, so anything
             # they send is addressed to it -- including "hi", which used to get
             # silence. In a group the same rule would answer every message in
-            # the room, so there it still waits to be asked by name.
-            if chat.get("type") == "private" and not access.greeted(chat_id):
+            # the room, so there it takes being named: "@thebot" with nothing
+            # after it is somebody prodding it to see if it is alive.
+            named = (config.BOT_USERNAME
+                     and f"@{config.BOT_USERNAME}".lower() in text.lower())
+            if (chat.get("type") == "private" or named) and not access.greeted(chat_id):
                 access.mark_greeted(chat_id)
                 await reply(client, chat_id, intro.GREETING.format(owner=OWNER), mid)
             return

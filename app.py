@@ -57,6 +57,7 @@ async def lifespan(_: FastAPI):
     # happened to add one, with every other sign of health intact.
     asyncio.create_task(_sync_webhook_on_boot())
     asyncio.create_task(_learn_own_name())
+    asyncio.create_task(_register_telegram_webhook())
     # Close out any scan the previous process died holding, so a frozen progress
     # bar from a crash or a hard redeploy does not sit there forever.
     asyncio.create_task(_recover_scans())
@@ -214,6 +215,39 @@ async def evaluate(leg: dict) -> None:
         db.log_alert(mint, side, 1)
         if side == "buy":
             _schedule(landed, mint, "buy", tok, wallet, sol)
+
+
+async def _register_telegram_webhook() -> None:
+    """Tell Telegram where to send updates, on every boot.
+
+    setWebhook lived only in a hand-run script, so the bot depended on somebody
+    having executed it against the right URL at some point in the past. When the
+    registration went away it went completely deaf -- no commands, no buttons,
+    no notice of being added to a group -- while the process stayed up, /health
+    stayed green, and nothing in the logs said anything was wrong. Found exactly
+    that: no webhook set, updates piling up unread.
+
+    Registering it here makes a deploy sufficient. Existing updates are kept
+    rather than dropped: a queue at boot is usually a restart, and the messages
+    in it were addressed to a bot that was only briefly away.
+    """
+    if not config.PUBLIC_URL:
+        print("[boot] telegram webhook NOT set: PUBLIC_URL is unset, "
+              "so nothing will reach this bot")
+        return
+    await asyncio.sleep(1)
+    payload = {"url": f"{config.PUBLIC_URL}/telegram",
+               "allowed_updates": ["message", "edited_message", "callback_query",
+                                   "my_chat_member"]}
+    if TG_SECRET:
+        payload["secret_token"] = TG_SECRET
+    try:
+        r = await commands.tg(client, "setWebhook", **payload)
+        ok = (r or {}).get("ok")
+        print(f"[boot] telegram webhook -> {config.PUBLIC_URL}/telegram : "
+              f"{'ok' if ok else r}")
+    except Exception as e:
+        print("[boot] telegram webhook failed", type(e).__name__, e)
 
 
 async def _learn_own_name() -> None:

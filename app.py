@@ -56,6 +56,7 @@ async def lifespan(_: FastAPI):
     # wallet or a watch changed, so the bot would sit silent until somebody
     # happened to add one, with every other sign of health intact.
     asyncio.create_task(_sync_webhook_on_boot())
+    asyncio.create_task(_learn_own_name())
     # Close out any scan the previous process died holding, so a frozen progress
     # bar from a crash or a hard redeploy does not sit there forever.
     asyncio.create_task(_recover_scans())
@@ -212,6 +213,24 @@ async def evaluate(leg: dict) -> None:
         db.log_alert(mint, side, 1)
         if side == "buy":
             _schedule(landed, mint, "buy", tok, wallet, sol)
+
+
+async def _learn_own_name() -> None:
+    """Ask Telegram what we are called.
+
+    Needed to tell "/status@phookabot" -- addressed to us -- from the same
+    command aimed at another bot in the same room. Guessing either way is wrong:
+    assume it is ours and we answer for other bots, assume it is not and we
+    ignore people talking directly to us.
+    """
+    try:
+        me = await commands.tg(client, "getMe")
+        name = ((me or {}).get("result") or {}).get("username") or ""
+        if name:
+            config.BOT_USERNAME = name
+            print(f"[boot] I am @{name}")
+    except Exception as e:
+        print("[boot] getMe failed", type(e).__name__, e)
 
 
 async def _sync_webhook_on_boot() -> None:

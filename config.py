@@ -66,6 +66,11 @@ DISCORD_PREFIX  = os.getenv("DISCORD_PREFIX", ".")
 # rather than printing a handle nobody can click.
 BOT_OWNER_ID    = os.getenv("BOT_OWNER_ID", "").strip()
 
+# Our own @handle, so "/status@phookabot" can be told from "/status@someotherbot".
+# Filled in at boot from getMe; the env var is only a head start for the first
+# few seconds and for anything that runs outside the app.
+BOT_USERNAME = os.getenv("BOT_USERNAME", "").lstrip("@")
+
 PLATFORM = (os.getenv("PLATFORM", "").strip().lower()
             or ("discord" if DISCORD_TOKEN and not TELEGRAM_TOKEN else "telegram"))
 IS_DISCORD = PLATFORM == "discord"

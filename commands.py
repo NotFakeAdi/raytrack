@@ -220,6 +220,14 @@ KNOWN = ("help", "home", "info", "audit", "scan", "walletcheck", "wallet", "stat
          "newcode", "chats", "lock")
 
 
+# Commands that work in a locked chat, because they are how it stops being one.
+UNLOCK_CMDS = {"redeem"}
+# ...and the ones an admin needs to mint a code or check what is unlocked. Note
+# what is NOT here: scan, walletcheck, watch, status, list, top. Being an admin
+# does not make an unauthorised room authorised.
+ADMIN_UNLOCK_CMDS = {"newcode", "chats", "lock", "id"}
+
+
 def _near(cmd: str) -> str | None:
     """The command they probably meant. Prefix matches first — "walletscan" is a
     wrong ending on a right beginning, which edit distance ranks poorly."""
@@ -375,7 +383,9 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
     parts = text.split()
     head = parts[0].lstrip("/")
     cmd = head.split("@")[0].lower()
-    addressed = "@" not in head  # "/scan@otherbot" is not ours to answer
+    # "/scan@otherbot" is not ours to answer; "/scan@phookabot" very much is.
+    suffix = head.split("@")[1].lower() if "@" in head else ""
+    addressed = not suffix or suffix == (config.BOT_USERNAME or "").lower()
     args = parts[1:]
 
     # /id works anywhere -- it's how you discover a chat id in the first place.
@@ -385,12 +395,21 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                     f"your user id: <code>{uid}</code>", mid)
         return
 
-    # /redeem has to work in a locked chat — it is the only way out of one.
-    if not access.is_allowed(chat_id) and not access.is_admin(uid) and cmd != "redeem":
-        # Silent in groups unless asked directly. A bot that answers every stray
-        # command in a room it was added to without permission is noise, and
-        # whoever added it gets the unlock card from my_chat_member anyway.
-        if chat.get("type") == "private" or cmd in ("start", "help"):
+    # The lock is on the CHAT, not on the person.
+    #
+    # It used to let any admin straight through, which meant a group the bot had
+    # been dropped into was never asked for a code so long as an admin was the
+    # one typing -- and everyone else in the room got to watch it work. Being
+    # trusted does not make a room of thirty-two strangers authorised; that is
+    # the whole thing a code is for.
+    #
+    # Admins keep the commands that let them open the door, and nothing else.
+    if (not access.is_allowed(chat_id)
+            and cmd not in UNLOCK_CMDS
+            and not (access.is_admin(uid) and cmd in ADMIN_UNLOCK_CMDS)):
+        # Answered when it was meant for us, silent otherwise: a bot that
+        # replies to every stray command in a room it was added to is noise.
+        if chat.get("type") == "private" or (addressed and cmd in KNOWN):
             await reply(client, chat_id, access.locked_message(chat, OWNER), mid)
         return
 

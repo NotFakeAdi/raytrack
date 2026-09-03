@@ -258,11 +258,18 @@ async def handle_membership(client: httpx.AsyncClient, mcm: dict) -> None:
     status = ((mcm.get("new_chat_member") or {}).get("status"))
     if status not in ("member", "administrator") or not chat.get("id"):
         return
-    if access.is_allowed(chat["id"]):
-        await reply(client, chat["id"], helpmenu.panel("home"), None,
-                    markup=helpmenu.keyboard("home"))
+    cid = chat["id"]
+    # The same three steps as a DM, because being added to a group is the same
+    # moment: nobody in the room has been told what this is either, and the
+    # people who will read it are mostly not whoever added it.
+    if not access.is_allowed(cid):
+        access.mark_greeted(cid)
+        await reply(client, cid, intro.GREETING.format(owner=OWNER))
+    elif not access.has_agreed(cid):
+        await reply(client, cid, intro.page(0), None, markup=intro.keyboard(0))
     else:
-        await reply(client, chat["id"], access.locked_message(chat, OWNER))
+        await reply(client, cid, helpmenu.panel("home"), None,
+                    markup=helpmenu.keyboard("home"))
 
 
 # Every command the router answers to, so a typo can be pointed at the real one.

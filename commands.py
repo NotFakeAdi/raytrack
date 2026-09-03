@@ -190,10 +190,35 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
                  disable_web_page_preview=True, reply_markup=intro.keyboard(page))
         return
 
+    # Landing choices offered at the end of setup.
+    if data.startswith("go|"):
+        where = data.split("|", 1)[1]
+        if where == "track":
+            text, kb = tracked.panel(chat_id)
+        else:
+            uid = ((cq.get("from") or {}).get("id"))
+            which = "audit" if where == "audit" else "home"
+            text = helpmenu.panel(which, is_admin=uid in ADMIN_IDS)
+            kb = helpmenu.keyboard(which)
+        await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                 text=text, parse_mode="HTML", disable_web_page_preview=True,
+                 reply_markup=kb)
+        return
+
     if data.startswith("tw|"):
         parts = data.split("|")
         if parts[1] == "noop":
             return
+        # The first-run answer lands somewhere friendlier than the wallet list.
+        if parts[1] == "setup":
+            trackprefs.onboard(chat_id, keep=(parts[3] == "keep"),
+                               alerts=(parts[2] == "on"), seed=[])
+            text, kb = tracked.landing(chat_id)
+            await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                     text=text, parse_mode="HTML", disable_web_page_preview=True,
+                     reply_markup=kb)
+            return
+
         page = 0
         if parts[1] == "page":
             page = int(parts[2])

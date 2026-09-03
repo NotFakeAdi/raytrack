@@ -47,10 +47,12 @@ def onboard_card(count: int) -> tuple[str, dict]:
         "<i>Auditing works either way: /scan, /walletcheck and /watch never "
         "depended on this.</i>",
     ])
+    # "setup" rather than the panel's own on/off, which carry the same words and
+    # would otherwise send somebody toggling alerts back to a first-run screen.
     kb = {"inline_keyboard": [
-        [{"text": "✅ Keep them, alerts on", "callback_data": "tw|on|keep"}],
-        [{"text": "🔕 Keep them, stay quiet", "callback_data": "tw|off|keep"}],
-        [{"text": "🧹 Start empty", "callback_data": "tw|off|empty"}],
+        [{"text": "✅ Keep them, alerts on", "callback_data": "tw|setup|on|keep"}],
+        [{"text": "🔕 Keep them, stay quiet", "callback_data": "tw|setup|off|keep"}],
+        [{"text": "🧹 Start empty", "callback_data": "tw|setup|off|empty"}],
     ]}
     return text, kb
 
@@ -123,3 +125,31 @@ def panel(chat_id, page: int = 0) -> tuple[str, dict]:
             {"text": "Next ›", "callback_data": f"tw|page|{(page + 1) % pages}"},
         ])
     return "\n".join(L)[:CAP], {"inline_keyboard": rows}
+
+
+def landing(chat_id) -> tuple[str, dict]:
+    """Where to go now that setup is done.
+
+    Answering the last question used to drop you straight into the wallet list,
+    which is one of three things you might have wanted and the least likely of
+    them. Somebody who has just read three pages about a bot mostly wants to
+    look around it.
+    """
+    on = trackprefs.wants_alerts(chat_id)
+    own = trackprefs.followed(chat_id)
+    kept = "following all of them" if own is None else f"following {len(own)}"
+
+    text = '\n'.join([
+        "✅ <b>All set.</b>",
+        "",
+        f"Tracked wallets: {kept}. Alerts are <b>{'on' if on else 'off'}</b>"
+        + (" — nothing arrives unless you turn them on." if not on else " here."),
+        "",
+        "<b>Where do you want to start?</b>",
+    ])
+    kb = {"inline_keyboard": [
+        [{"text": "📖 Show me around", "callback_data": "go|home"}],
+        [{"text": "🔍 Audit something", "callback_data": "go|audit"},
+         {"text": "📡 Tracked wallets", "callback_data": "go|track"}],
+    ]}
+    return text, kb

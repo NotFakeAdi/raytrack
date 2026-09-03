@@ -225,6 +225,14 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                  f"routing to {len(CHAT_IDS)} chat(s)"]
         if not ADMIN_IDS:
             lines += ["", "⚠️ TELEGRAM_ADMIN_IDS unset — anyone here can edit the list"]
+        # Ephemeral storage is why "0 swaps seen" can follow a day of real
+        # alerts: the counters live in a database inside the app directory,
+        # which the host wipes on every redeploy. Say so, rather than letting a
+        # reset read as a bug in the alerting.
+        if str(config.DATA_DIR) in (".", str(config.ROOT)):
+            lines += ["", "⚠️ storage is not persistent — counters and any wallets "
+                          "added with /add reset on every redeploy. Mount a volume "
+                          "and set DATA_DIR to it."]
         await reply(client, chat_id, "\n".join(lines), mid)
 
     elif cmd in ("list", "top"):

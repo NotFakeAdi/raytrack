@@ -14,6 +14,7 @@ from audit import watch
 from audit import command as audit_cmd
 import helpmenu
 import access
+import alertprefs
 from config import CHAT_IDS, ADMIN_IDS, TELEGRAM_TOKEN, short
 from config import BOT_OWNER as OWNER
 
@@ -162,6 +163,18 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
                                       (cq.get('from') or {}).get('id')):
         return
 
+    if data.startswith("wa|"):
+        parts = data.split("|")
+        if parts[1] == "p":
+            alertprefs.pause(chat_id, int(parts[2]))
+        else:
+            alertprefs.resume(chat_id)
+        text, kb = _alerts_panel(chat_id)
+        await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                 text=text, parse_mode="HTML", disable_web_page_preview=True,
+                 reply_markup=kb)
+        return
+
     if data.startswith("h|"):
         which = data.split("|", 1)[1]
         uid = ((cq.get("from") or {}).get("id"))
@@ -202,7 +215,7 @@ async def handle_membership(client: httpx.AsyncClient, mcm: dict) -> None:
 
 # Every command the router answers to, so a typo can be pointed at the real one.
 KNOWN = ("help", "home", "info", "audit", "scan", "walletcheck", "wallet", "status",
-         "watch", "unwatch", "watchlist",
+         "watch", "unwatch", "watchlist", "walletalerts",
          "list", "top", "settings", "id", "redeem", "add", "remove", "tier", "set",
          "newcode", "chats", "lock")
 
@@ -291,6 +304,40 @@ async def _start_watch(client: httpx.AsyncClient, chat_id, uid, mint: str,
     """
     asyncio.create_task(
         audit_cmd.start_watch(client, tg, chat_id, uid, mint, seconds, reply_to=mid))
+
+
+def _alerts_panel(chat_id) -> tuple[str, dict]:
+    """The /walletalerts card and its buttons.
+
+    One message that rewrites itself, so pausing and resuming leave a single row
+    in the chat rather than a trail of confirmations.
+    """
+    until = alertprefs.paused_until(chat_id)
+    rows = []
+
+    if until is None:
+        state = ["\U0001f4e1 <b>WALLET ALERTS</b> — <b>on</b>", "",
+                 "Tracked-wallet buys are being delivered here."]
+        rows = [[{"text": f"⏸ {label}", "callback_data": f"wa|p|{secs}"}
+                 for label, secs in alertprefs.OFFERS],
+                [{"text": "⏸ Until I turn it back on", "callback_data": "wa|p|0"}]]
+    else:
+        when = ("until you turn it back on" if not until
+                else f"until {_stamp_local(until)}")
+        state = [f"\U0001f4e1 <b>WALLET ALERTS</b> — <b>paused</b>", "",
+                 f"Nothing from the tracked wallets will arrive here {when}."]
+        rows = [[{"text": "▶ Turn alerts back on", "callback_data": "wa|r"}]]
+
+    state += ["",
+              "<i>This is the tracking half only — the 84 wallets that alert on "
+              "their own. Scans, wallet checks and token watches still answer "
+              "whenever you ask for them.</i>"]
+    return "\n".join(state), {"inline_keyboard": rows}
+
+
+def _stamp_local(ts) -> str:
+    import time as _t
+    return _t.strftime("%H:%M UTC on %b %d", _t.gmtime(int(ts)))
 
 
 async def handle(client: httpx.AsyncClient, msg: dict) -> None:
@@ -480,6 +527,10 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         # client is the app's long-lived one, so it outlives this request.
         asyncio.create_task(
             audit_cmd.run(client, chat_id, args[0], reply, tg, reply_to=mid))
+
+    elif cmd in ("walletalerts", "alerts"):
+        text, kb = _alerts_panel(chat_id)
+        await reply(client, chat_id, text, mid, markup=kb)
 
     elif cmd in ("watch", "unwatch", "watchlist", "watcherlist", "watching", "watches"):
         await _watch_command(client, cmd, args, chat, uid, mid)

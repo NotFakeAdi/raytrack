@@ -109,6 +109,7 @@ def panel(which: str, *, is_admin: bool = False) -> str:
             "<b>/list</b> [a|b] — tracked wallets",
             "<b>/top</b> [n] — best tracked wallets by realised PnL",
             "<b>/wallet &lt;address&gt;</b> — stats for a tracked wallet",
+            "<b>/walletalerts</b> — pause these alerts here, or turn them back on",
             "<b>/settings</b> — current alert thresholds",
             "<b>/id</b> — this chat's id",
         ]

@@ -35,6 +35,7 @@ COMMANDS = [
     ("list",        "tracked wallets (/list a | /list b)"),
     ("top",         "best tracked wallets by realized PnL"),
     ("wallet",      "stats for a tracked wallet"),
+    ("walletalerts", "pause or resume tracked-wallet alerts here"),
     ("settings",    "alert thresholds, and what each one decides"),
 
     # Change what it is watching.

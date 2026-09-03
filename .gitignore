@@ -12,3 +12,4 @@ access.json
 inflight-scans.json
 watches.json
 bot-data/
+alertprefs.json

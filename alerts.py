@@ -11,6 +11,7 @@ Formatting rules learned from live use:
 import html, math, sys, time, httpx
 from config import TELEGRAM_TOKEN, CHAT_IDS
 import enrich, store
+import alertprefs
 
 API = "https://api.telegram.org/bot{}/sendMessage"
 
@@ -145,7 +146,10 @@ async def send(client: httpx.AsyncClient, text: str, mint: str) -> list[tuple[in
     text = text.rstrip() + '\n\n' + TESTING_NOTICE
     kb = {"inline_keyboard": enrich.links(mint)}
     landed = []
-    for chat_id in CHAT_IDS:
+    # Chats that have paused the tracking half are skipped here rather than at
+    # the source: a cluster still forms, follow-ups still fall due, and a chat
+    # that resumes tomorrow rejoins a running system rather than a restarted one.
+    for chat_id in alertprefs.awake(CHAT_IDS):
         try:
             r = await client.post(API.format(TELEGRAM_TOKEN), timeout=20, json={
                 "chat_id": chat_id, "text": text, "parse_mode": "HTML",

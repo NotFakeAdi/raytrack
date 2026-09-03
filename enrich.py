@@ -49,6 +49,47 @@ async def sol_price(client: httpx.AsyncClient) -> float:
     return p
 
 
+async def _external_price(client: httpx.AsyncClient, mint: str) -> dict:
+    """Price and market cap from an index, when Helius has neither.
+
+    getAsset carries price_info for established tokens and not for the rest, so
+    a token minted this morning -- which is most of what gets alerted on --
+    comes back priced at zero. The follow-up an hour later then had nothing to
+    compare against and said "price unavailable now", which reads as a fault
+    rather than as the gap it is.
+
+    Jupiter first because it covers launchpad tokens best and answers with the
+    market cap already worked out. DexScreener second, and independently: when
+    one is rate-limiting the other usually is not.
+    """
+    try:
+        r = await client.get("https://lite-api.jup.ag/tokens/v2/search",
+                             params={"query": mint}, timeout=8)
+        if r.status_code == 200:
+            data = r.json()
+            t = (data[0] if isinstance(data, list) and data else data) or {}
+            if px := t.get("usdPrice"):
+                return {"price_usd": float(px), "mcap": float(t.get("mcap") or 0),
+                        "symbol": t.get("symbol") or ""}
+    except Exception:
+        pass
+
+    try:
+        r = await client.get(
+            f"https://api.dexscreener.com/latest/dex/tokens/{mint}", timeout=8)
+        if r.status_code == 200:
+            pairs = (r.json() or {}).get("pairs") or []
+            if pairs:
+                best = max(pairs, key=lambda p: (p.get("liquidity") or {}).get("usd") or 0)
+                if px := best.get("priceUsd"):
+                    return {"price_usd": float(px),
+                            "mcap": float(best.get("marketCap") or best.get("fdv") or 0),
+                            "symbol": (best.get("baseToken") or {}).get("symbol") or ""}
+    except Exception:
+        pass
+    return {}
+
+
 async def token(client: httpx.AsyncClient, mint: str, fresh: bool = False) -> dict:
     """symbol, name, price_usd, mcap, supply -- best effort, never raises."""
     hit = _cache.get(mint)
@@ -72,7 +113,21 @@ async def token(client: httpx.AsyncClient, mint: str, fresh: bool = False) -> di
                 out["mcap"] = out["price_usd"] * out["supply"]
     except Exception:
         pass
-    _cache[mint] = (time.time(), out)
+
+    if not out["price_usd"]:
+        alt = await _external_price(client, mint)
+        if alt.get("price_usd"):
+            out["price_usd"] = alt["price_usd"]
+            out["mcap"] = alt.get("mcap") or (out["price_usd"] * out["supply"]
+                                              if out["supply"] else 0.0)
+            if alt.get("symbol") and out["symbol"] == mint[:6]:
+                out["symbol"] = alt["symbol"]
+
+    # An unpriced result is not cached. Holding it for two minutes means the
+    # follow-up that fires straight after inherits the same blank instead of
+    # trying again.
+    if out["price_usd"]:
+        _cache[mint] = (time.time(), out)
     return out
 
 

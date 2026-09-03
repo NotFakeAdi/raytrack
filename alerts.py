@@ -268,9 +268,21 @@ def followup_card(f: dict, tok: dict, sol_px: float) -> str:
     p0 = f.get("price0") or 0
     p1 = tok.get("price_usd") or 0
     mins = int((time.time() - f["created_ts"]) / 60)
-    if not p0 or not p1:
-        return (f"⏱ <b>{_span(time.time() - f['created_ts'])} later</b> · ${sym}\n\n"
-                f"price unavailable now — check the chart")
+    # Two different gaps, and only one of them means "no price". Reporting
+    # both as "price unavailable" threw away a figure that was in hand: a
+    # token can be priced now and simply have had no price recorded when it
+    # was alerted on.
+    head = f"⏱ <b>{_span(time.time() - f['created_ts'])} later</b> · <b>${sym}</b>"
+    if p1 and not p0:
+        line = [f"now {fmt_usd(p1)}"]
+        if tok.get('mcap'):
+            line.append(f"{fmt_usd(tok['mcap'])} mc")
+        return (head + '\n\n' + " · ".join(line) + '\n\n'
+                + "<i>No price was recorded when this was alerted, so there is "
+                  "nothing to compare it against.</i>")
+    if not p1:
+        return (head + '\n\n' + "<i>Could not get a price just now — both "
+                "indexes declined. The token is fine; the lookup was not.</i>")
     pct = (p1 / p0 - 1) * 100
     icon = "🟩" if pct >= 0 else "🟥"
     verdict = ("mooned" if pct >= 100 else "up" if pct >= 5 else

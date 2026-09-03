@@ -239,6 +239,8 @@ async def telegram(req: Request):
             await commands.handle_callback(client, cq)
         elif msg := (upd.get("message") or upd.get("edited_message")):
             await commands.handle(client, msg)
+        elif mcm := upd.get("my_chat_member"):
+            await commands.handle_membership(client, mcm)
     except Exception as e:                # a bad update must never 500 Telegram
         print("[telegram]", type(e).__name__, e)
     return {"ok": True}

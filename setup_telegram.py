@@ -26,6 +26,7 @@ COMMANDS = [
     ("settings",    "current alert thresholds"),
     ("set",         "tune a threshold: /set <key> <value>"),
     ("id",          "show this chat's id"),
+    ("redeem",      "unlock this chat: /redeem <code>"),
     ("help",        "command reference"),
 ]
 
@@ -49,7 +50,8 @@ def main() -> int:
 
         if PUBLIC_URL:
             payload = {"url": f"{PUBLIC_URL}/telegram",
-                       "allowed_updates": ["message", "edited_message", "callback_query"],
+                       "allowed_updates": ["message", "edited_message", "callback_query",
+                                           "my_chat_member"],
                        "drop_pending_updates": True}
             if TG_SECRET:
                 payload["secret_token"] = TG_SECRET

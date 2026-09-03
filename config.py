@@ -24,6 +24,8 @@ HELIUS_KEY      = os.getenv("HELIUS_API_KEY", "")
 TELEGRAM_TOKEN  = os.getenv("TELEGRAM_BOT_TOKEN", "")
 WEBHOOK_SECRET  = os.getenv("WEBHOOK_AUTH", "")             # Helius -> us
 TG_SECRET       = os.getenv("TELEGRAM_WEBHOOK_SECRET", "")  # Telegram -> us
+# Who a locked chat is told to ask for a code. Without the @.
+BOT_OWNER       = os.getenv("BOT_OWNER_HANDLE", "breezesk").lstrip("@")
 PUBLIC_URL      = os.getenv("PUBLIC_URL", "").rstrip("/")
 
 

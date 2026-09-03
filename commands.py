@@ -9,7 +9,9 @@ import httpx
 import config, store, db
 from audit import command as audit_cmd
 import helpmenu
+import access
 from config import CHAT_IDS, ADMIN_IDS, TELEGRAM_TOKEN, short
+from config import BOT_OWNER as OWNER
 
 B58 = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 API = "https://api.telegram.org/bot{}/{}"
@@ -172,6 +174,24 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
              reply_markup=kb or {"inline_keyboard": []})
 
 
+async def handle_membership(client: httpx.AsyncClient, mcm: dict) -> None:
+    """Added to a group, or someone opened a DM.
+
+    Whoever did it is owed an immediate answer about whether the bot works here
+    and what to do if not — a silent bot in a locked chat is one nobody can work
+    out how to turn on.
+    """
+    chat = mcm.get("chat") or {}
+    status = ((mcm.get("new_chat_member") or {}).get("status"))
+    if status not in ("member", "administrator") or not chat.get("id"):
+        return
+    if access.is_allowed(chat["id"]):
+        await reply(client, chat["id"], helpmenu.panel("home"), None,
+                    markup=helpmenu.keyboard("home"))
+    else:
+        await reply(client, chat["id"], access.locked_message(chat, OWNER))
+
+
 async def handle(client: httpx.AsyncClient, msg: dict) -> None:
     chat = msg.get("chat") or {}
     chat_id = chat.get("id")
@@ -192,8 +212,14 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                     f"your user id: <code>{uid}</code>", mid)
         return
 
-    if CHAT_IDS and chat_id not in CHAT_IDS and uid not in ADMIN_IDS:
-        return  # ignore chats we don't serve
+    # /redeem has to work in a locked chat — it is the only way out of one.
+    if not access.is_allowed(chat_id) and not access.is_admin(uid) and cmd != "redeem":
+        # Silent in groups unless asked directly. A bot that answers every stray
+        # command in a room it was added to without permission is noise, and
+        # whoever added it gets the unlock card from my_chat_member anyway.
+        if chat.get("type") == "private" or cmd in ("start", "help"):
+            await reply(client, chat_id, access.locked_message(chat, OWNER), mid)
+        return
 
     if cmd in ("start", "help"):
         await reply(client, chat_id, helpmenu.panel("home", is_admin=uid in ADMIN_IDS), mid,
@@ -248,6 +274,30 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         await reply(client, chat_id, _apanel("home", is_group=chat_id < 0), mid,
                     markup=_akb("home"))
 
+    elif cmd == "redeem":
+        code = args[0] if args else ""
+        if not code:
+            await reply(client, chat_id,
+                        "Send the code with it: <code>/redeem ABCD-EFGH</code>", mid)
+            return
+        if access.is_allowed(chat_id):
+            await reply(client, chat_id, "This chat is already unlocked. Send /help.", mid)
+            return
+        ok, why = access.redeem(code, chat)
+        if ok:
+            await reply(client, chat_id,
+                        f"✅ Unlocked <b>{html.escape(chat.get('title') or 'this chat')}</b>.",
+                        mid, markup=helpmenu.keyboard("home"))
+            await reply(client, chat_id, helpmenu.panel("home", is_admin=uid in ADMIN_IDS),
+                        None, markup=helpmenu.keyboard("home"))
+        else:
+            await reply(client, chat_id, {
+                "unknown": f'That code is not one of mine. Ask '
+                           f'<a href="https://t.me/{OWNER}">@{OWNER}</a> for one.',
+                "spent": "That code has already been used. Ask for a fresh one.",
+                "already": "This chat is already unlocked.",
+            }.get(why, "That code did not work."), mid)
+
     elif cmd in ("walletcheck", "wc"):
         if not args or not B58.match(args[0]):
             await reply(client, chat_id,
@@ -258,6 +308,31 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         # the update and blocks every other command in the chat.
         asyncio.create_task(
             audit_cmd.check(client, chat_id, args[0], reply, tg, reply_to=mid))
+
+    elif cmd == "newcode" and access.is_admin(uid):
+        code = access.mint(" ".join(args))
+        await reply(client, chat_id,
+                    f"Code: <code>{code}</code>\n\nOne use. It unlocks <i>the chat it is "
+                    f"redeemed in</i> — in a group, that is everyone in the group.", mid)
+
+    elif cmd == "chats" and access.is_admin(uid):
+        rows = access.chats()
+        unused = access.unused_codes()
+        lines = [f"<code>{c['id']}</code> {html.escape(str(c['title']))} · {c['type']}"
+                 for c in rows] or ["Nothing unlocked by code yet."]
+        if config.CHAT_IDS:
+            lines += ["", f"<i>Plus {len(config.CHAT_IDS)} chat(s) allowed by "
+                          f"TELEGRAM_CHAT_IDS.</i>"]
+        if unused:
+            lines += ["", "<b>Unused codes</b>",
+                      " ".join(f"<code>{c}</code>" for c in unused)]
+        await reply(client, chat_id, "\n".join(lines), mid)
+
+    elif cmd == "lock" and access.is_admin(uid):
+        target = args[0] if args else str(chat_id)
+        await reply(client, chat_id,
+                    f"Locked {target}." if access.revoke(target)
+                    else f"No chat with id {target} was unlocked by code.", mid)
 
     elif cmd == "scan":
         # A scan is slow and spends a shared Helius quota, so it only ever runs

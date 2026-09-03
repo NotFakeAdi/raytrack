@@ -1,0 +1,153 @@
+"""Who may use the bot.
+
+The unit of access is a CHAT, not a person. In a group everyone can read the
+replies, so gating individuals there would be theatre — one authorised member
+turns the bot on for the whole room. A code unlocks the chat it is redeemed in:
+a private chat unlocks that one person, a group unlocks that group.
+
+State lives under DATA_DIR, which matters more here than anywhere else in the
+app: if DATA_DIR is not a mounted volume, every redeploy locks every chat out
+again and the codes come back unused. /status warns when that is the case.
+
+TELEGRAM_CHAT_IDS still works and is checked first, so chats that were allowed
+by environment before codes existed keep working without redeeming anything.
+"""
+import json
+import os
+import secrets
+import time
+
+import config
+
+FILE = config.DATA_DIR / "access.json"
+
+# The codes minted for the bot this replaced. Seeded on first boot so the ones
+# already handed out keep working — they were given to people on the
+# understanding they would, and quietly invalidating them would be worse than
+# not having ported the feature at all.
+SEED_CODES = [
+    "JX8L-7ZJ7", "QHKZ-2L3F", "SKWB-K3JQ", "HJDR-84KC", "BBVB-HPDN",
+    "7QT3-S46J", "9KP7-PJJZ", "S4PF-JMM4", "H5V4-QM4D", "8R4X-ZZWD",
+]
+
+# Unambiguous by construction: no vowels, so nothing spells a word, and no 0/O
+# or 1/I, which are the characters people mistype reading a code aloud.
+ALPHABET = "23456789BCDFGHJKLMNPQRSTVWXYZ"
+
+_EMPTY = {"chats": {}, "codes": {}}
+
+
+def _load() -> dict:
+    try:
+        with open(FILE, encoding="utf-8") as f:
+            return {**_EMPTY, **json.load(f)}
+    except Exception:
+        return {"chats": {}, "codes": {c: {"uses": 1, "created": 0, "note": "seed"}
+                                      for c in SEED_CODES}}
+
+
+def _save(db: dict) -> None:
+    """Written to a temporary file and renamed, so a crash mid-write cannot
+    leave a half-written allowlist that locks everyone out on restart."""
+    tmp = FILE.with_suffix(".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(db, f, indent=2)
+    os.replace(tmp, FILE)
+
+
+_db = _load()
+if not FILE.exists():
+    _save(_db)
+
+
+def is_admin(user_id) -> bool:
+    return user_id in config.ADMIN_IDS
+
+
+def is_allowed(chat_id) -> bool:
+    # Environment allowlist first, so chats served before codes existed are
+    # grandfathered in rather than being locked out by an upgrade.
+    if config.CHAT_IDS and chat_id in config.CHAT_IDS:
+        return True
+    return str(chat_id) in _db["chats"]
+
+
+def _word(n: int = 4) -> str:
+    return "".join(secrets.choice(ALPHABET) for _ in range(n))
+
+
+def mint(note: str = "") -> str:
+    global _db
+    _db = _load()
+    code = f"{_word()}-{_word()}"
+    _db["codes"][code] = {"uses": 1, "created": int(time.time()), "note": note}
+    _save(_db)
+    return code
+
+
+def redeem(code: str, chat: dict) -> tuple[bool, str]:
+    """Re-reads first: codes can be minted by another process or seeded on boot,
+    and an in-memory copy from start-up would reject one sitting in the file.
+
+    Returns a reason rather than a bare false, because "that code is used up"
+    and "that code was never real" should not read the same to someone handed a
+    code a friend already redeemed.
+    """
+    global _db
+    _db = _load()
+    key = str(code).strip().upper()
+    entry = _db["codes"].get(key)
+    if not entry:
+        return False, "unknown"
+    if entry.get("uses", 0) <= 0:
+        return False, "spent"
+
+    cid = str(chat.get("id"))
+    if cid in _db["chats"]:
+        return False, "already"
+
+    entry["uses"] -= 1
+    _db["chats"][cid] = {
+        "title": chat.get("title") or chat.get("username") or chat.get("first_name") or cid,
+        "type": chat.get("type"),
+        "added": int(time.time()),
+        "viaCode": key,
+    }
+    _save(_db)
+    return True, "ok"
+
+
+def revoke(chat_id) -> bool:
+    global _db
+    _db = _load()
+    if str(chat_id) not in _db["chats"]:
+        return False
+    del _db["chats"][str(chat_id)]
+    _save(_db)
+    return True
+
+
+def chats() -> list[dict]:
+    return [{"id": k, **v} for k, v in _load()["chats"].items()]
+
+
+def unused_codes() -> list[str]:
+    return [c for c, v in _load()["codes"].items() if v.get("uses", 0) > 0]
+
+
+def locked_message(chat: dict, owner: str) -> str:
+    """What a locked chat is told. Named after the owner rather than a generic
+    "ask for access", because the next question is always who to ask."""
+    group = chat.get("type") != "private"
+    where = "this group" if group else "your DMs"
+    return (
+        f"🔒 <b>Phooka Wallets</b> is locked in {where}.\n\n"
+        "Tracked-wallet alerts, and holder audits for any Solana token.\n\n"
+        f"<b>To unlock {where}</b>\n"
+        f'1. DM <a href="https://t.me/{owner}">@{owner}</a> for a code\n'
+        f"2. Send <code>/redeem YOUR-CODE</code> "
+        + ("right here in this group" if group else "here")
+        + "\n\n<i>A code unlocks the chat it is redeemed in"
+        + (", so one code covers everyone here." if group else ".")
+        + "</i>"
+    )

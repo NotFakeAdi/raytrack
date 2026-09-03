@@ -6,3 +6,6 @@ railway-vars.txt
 
 # Audit port: local env copy
 .env
+
+# Runtime access state: unlocked chats and unused codes.
+access.json

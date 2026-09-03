@@ -599,9 +599,22 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
         if not w:
             w = await sol.enrich(leg["wallet"])
             store.put_wallet(w)
-        if "usdKnown" not in w:
+        # Pricing is tried twice, and a failure is not cached.
+        #
+        # An alert went out reading "WHALE" above "Wallet worth could not be
+        # priced" -- the label came from a figure the card then could not show.
+        # A failed portfolio also used to be remembered as "usdKnown: False",
+        # which meant the next buy from that wallet inherited the failure
+        # instead of asking again.
+        for attempt in range(2):
+            if w.get("usdKnown"):
+                break
             w.update(await sol.portfolio(leg["wallet"]))
-            store.put_wallet(w)
+            if w.get("usdKnown"):
+                store.put_wallet(w)
+                break
+            if attempt == 0:
+                await asyncio.sleep(1.5)
 
     labels, reasons = [], []
     p = DEFAULTS
@@ -637,6 +650,13 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     if w.get("usdKnown") and (w.get("usdTotal") or 0) >= p["whaleUsd"]:
         labels.append("whale")
         reasons.append(f"wallet holds ${round(w['usdTotal']):,} across everything")
+
+    # A label the card cannot stand behind is worse than no alert. Whale is a
+    # claim about money, and if the money could not be priced by now the claim
+    # has nothing under it.
+    if "whale" in labels and not w.get("usdKnown"):
+        labels.remove("whale")
+        reasons = [r for r in reasons if not r.startswith("wallet holds $")]
 
     if not labels:
         # Remembered as looked-at-and-passed, so its next buy costs nothing to

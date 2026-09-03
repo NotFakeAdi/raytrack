@@ -19,7 +19,8 @@ import config
 
 from .menu import keyboard as menu_keyboard
 from .menu import panel as menu_panel
-from .render import full_list, progress, summary, wallet, wallet_check
+from .render import (full_list, progress, summary, wallet, wallet_check, wallet_keyboard,
+                     wallet_perf)
 from .scan import run_scan
 from .wallet import check_wallet
 
@@ -309,6 +310,20 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
                          markup=menu_keyboard(which))
         return True
 
+    # /walletcheck: two pages, one message.
+    if parts[1] == "w":
+        result = get_scan(parts[2])
+        if not result:
+            await _safe_edit(client, tg, chat_id, mid,
+                             "That wallet report has expired. Run "
+                             "<code>/walletcheck</code> again.")
+            return True
+        perf = parts[3] == "p"
+        await _safe_edit(client, tg, chat_id, mid,
+                         wallet_perf(result) if perf else wallet_check(result),
+                         markup=wallet_keyboard(parts[2], "perf" if perf else "main"))
+        return True
+
     if parts[1] == "s":
         result = get_scan(parts[2])
         if not result:
@@ -363,7 +378,13 @@ async def check(client: httpx.AsyncClient, chat_id: int, address: str, reply, tg
     mid = ((sent or {}).get("result") or {}).get("message_id")
     try:
         report = await check_wallet(address)
-        await _safe_edit(client, tg, chat_id, mid, wallet_check(report))
+        # Held against a short id for the same reason a scan is: the button has
+        # 64 bytes and the address alone eats 44, and re-reading the wallet on
+        # every tap would spend four API calls to redraw a message we already
+        # have.
+        sid = keep(report)
+        await _safe_edit(client, tg, chat_id, mid, wallet_check(report),
+                         markup=wallet_keyboard(sid, "main"))
     except Exception as e:
         await _safe_edit(client, tg, chat_id, mid, f"❌ {e}")
 

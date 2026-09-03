@@ -75,6 +75,17 @@ def moved(pct) -> str:
     return f"{'+' if pct >= 0 else ''}{pct:.1f}%" if abs(pct) < 10 else f"{'+' if pct >= 0 else ''}{pct:.0f}%"
 
 
+def quoted(lines: list[str]) -> str:
+    """A block Telegram draws a rule beside.
+
+    <blockquote> is the only real container in Telegram's HTML — <pre> renders
+    as a code widget with a guessed language label, which is why it is not used
+    anywhere here. It takes inline formatting and newlines but no block tags, so
+    it is built from finished lines and emitted as one string.
+    """
+    return "<blockquote>" + '\n'.join(l for l in lines if l is not None) + "</blockquote>"
+
+
 def _badges(labels) -> list[str]:
     out = []
     for l in labels:
@@ -244,31 +255,38 @@ def wallet(h: dict, index: int, total: int) -> str:
             L.append(f"Already banked {money(p['realisedUsd'])}")
 
     g = h.get("gmgn")
-    L += ["", "<b>TRADER RECORD</b> <i>— all tokens, last 30 days</i>"]
+    # Boxed, because this is a self-contained report on a different subject:
+    # everything else on the card is about this token, and these six lines are
+    # about every token the wallet has ever touched. Money is USD throughout —
+    # GMGN denominates the record in dollars, and saying so beats leaving the
+    # reader to infer it from a "$".
+    L += ["", "<b>TRADER RECORD</b> <i>— all tokens, last 30 days, USD</i>"]
+    Q: list[str] = []
     if g:
         if g.get("winRate") is not None:
-            L.append(f"Win rate <b>{round(g['winRate'])}%</b> over {g['tokens']} tokens")
+            Q.append(f"Win rate <b>{round(g['winRate'])}%</b> over {g['tokens']} tokens")
         else:
-            L.append("Win rate " + ("not enough trades to score" if g.get("statsKnown") else "not looked up"))
+            Q.append("Win rate " + ("not enough trades to score" if g.get("statsKnown") else "not looked up"))
         parts = []
         if g.get("realisedUsd") is not None:
             parts.append(f"Realised {signed(g['realisedUsd'])}")
         if g.get("unrealisedUsd") is not None:
             parts.append(f"unrealised {signed(g['unrealisedUsd'])}")
         if parts:
-            L.append(" · ".join(parts))
+            Q.append(" · ".join(parts))
         if g.get("netUsd") is not None:
             pct = f" ({moved(g['netUsd'] / g['costUsd'] * 100)})" if g.get("costUsd") else ""
-            L.append(f"Net <b>{signed(g['netUsd'])}</b>{pct}")
+            Q.append(f"Net <b>{signed(g['netUsd'])}</b>{pct}")
         if g.get("statsKnown") and g.get("avgHoldSec"):
-            L.append(f"Holds for {_hold(g['avgHoldSec'])} on average")
+            Q.append(f"Holds for {_hold(g['avgHoldSec'])} on average")
         if _shown_tags(g):
-            L.append(f"Tagged: {esc(', '.join(_shown_tags(g)))}")
+            Q.append(f"Tagged: {esc(', '.join(_shown_tags(g)))}")
         if g.get("twitter"):
-            L.append(f'<a href="https://x.com/{esc(g["twitter"])}">@{esc(g["twitter"])}</a>'
+            Q.append(f'<a href="https://x.com/{esc(g["twitter"])}">@{esc(g["twitter"])}</a>'
                      f' · {g.get("followers", 0):,} followers')
     else:
-        L.append("<i>No cross-token record for this wallet.</i>")
+        Q.append("<i>No cross-token record for this wallet.</i>")
+    L.append(quoted(Q))
 
     if SHOW_TRADES and h.get("tradeDays"):
         L += ["", "<b>WHAT THEY DID</b>"]
@@ -447,25 +465,24 @@ def full_list(data: dict) -> list[str]:
 
 # ---------------- /walletcheck ----------------
 
-def wallet_check(r: dict) -> str:
-    """One wallet, with no token attached.
-
-    Grouped rather than listed. The earlier version was thirty label-value lines
-    in one run — net worth beside transaction count beside win rate — and the
-    verdict it had spent all of them earning sat at the bottom, past the fold.
-    Now the answer comes first and the evidence is filed under the question it
-    answers: what it is worth, how it trades, what it holds, how busy it is.
-
-    No column alignment. Telegram renders <pre> as a code widget with a guessed
-    language label, and without a monospace face columns cannot line up, so bold
-    labels and blank lines between blocks do the separating instead.
-    """
-    g = r.get("gmgn") or {}
-    L = []
-
+def _wallet_head(r: dict) -> list[str]:
+    """Who this is, in three lines. Shared by both pages so the address stays
+    tappable wherever you are — a report you have to page back through to copy
+    an address from is a report that made you work for its own subject."""
     tiers = _badges(r["labels"])
-    L.append(f"<b>WALLET</b> · {esc(' · '.join(tiers))}" if tiers else "<b>WALLET</b>")
-    L.append(f"<code>{esc(r['address'])}</code>")
+    return [f"<b>WALLET</b> · {esc(' · '.join(tiers))}" if tiers else "<b>WALLET</b>",
+            f"<code>{esc(r['address'])}</code>"]
+
+
+def wallet_check(r: dict) -> str:
+    """Page one: what this wallet is.
+
+    The verdict, what it is worth, what it holds, how busy it is. The trading
+    record moved to its own page — it is a report on a different subject (every
+    token the wallet has ever touched, not this wallet's present state) and
+    putting both in one message meant forty lines to scroll for either.
+    """
+    L = _wallet_head(r)
 
     # ---- the answer, before the evidence ---------------------------------
     L.append("")
@@ -476,7 +493,7 @@ def wallet_check(r: dict) -> str:
         L.append(f"<i>{'+' if n['points'] >= 0 else '−'} {esc(n['text'])}</i>")
 
     # ---- what it is worth -------------------------------------------------
-    L += ["", "<b>💰 MONEY</b>"]
+    L += ["", "<b>💰 MONEY</b> <i>— USD</i>"]
     if r["usdKnown"]:
         L.append(f"Net worth <b>{money(r['usdTotal'])}</b> across "
                  f"{r['positionCount']} priced position{'' if r['positionCount'] == 1 else 's'}")
@@ -486,59 +503,6 @@ def wallet_check(r: dict) -> str:
                      + (f" — {pct}% of it" if pct else ""))
     else:
         L.append("Net worth <i>could not be priced</i>")
-
-    if g.get("realisedUsd") is not None or g.get("netUsd") is not None:
-        L.append("")
-        L.append("<i>Last 30 days, all tokens</i>")
-        parts = []
-        if g.get("realisedUsd") is not None:
-            parts.append(f"Realised {signed(g['realisedUsd'])}")
-        if g.get("unrealisedUsd") is not None:
-            parts.append(f"unrealised {signed(g['unrealisedUsd'])}")
-        if parts:
-            L.append(" · ".join(parts))
-        if g.get("netUsd") is not None:
-            L.append(f"Net <b>{signed(g['netUsd'])}</b>")
-    if g.get("allTimeRealisedUsd") is not None:
-        L.append(f"All time <b>{signed(g['allTimeRealisedUsd'])}</b> realised")
-
-    # ---- how it trades ----------------------------------------------------
-    L += ["", "<b>📊 HOW IT TRADES</b>"]
-    if not g:
-        L.append("<i>No cross-token record for this wallet.</i>")
-    else:
-        if g.get("winRate") is not None:
-            L.append(f"Win rate <b>{round(g['winRate'])}%</b> over {g['tokens']} tokens")
-        else:
-            L.append("Win rate <i>" + ("not enough trades to score" if g.get("statsKnown")
-                                       else "not looked up") + "</i>")
-        if g.get("statsKnown"):
-            if g.get("avgHoldSec"):
-                L.append(f"Average hold {_hold(g['avgHoldSec'])}")
-            graded = sum(g.get(k) or 0 for k in ("rugged", "losers", "small", "good", "moon"))
-            if graded:
-                L.append(f"{(g.get('moon') or 0) + (g.get('good') or 0)} over 2x · "
-                         f"{g.get('rugged') or 0} below −50%")
-        if _shown_tags(g):
-            L.append(f"Tagged <b>{esc(', '.join(_shown_tags(g)))}</b>")
-        if g.get("twitter"):
-            L.append(f'<a href="https://x.com/{esc(g["twitter"])}">@{esc(g["twitter"])}</a>'
-                     f' · {g.get("followers", 0):,} followers')
-
-    # Recent, not all-time, and labelled that way: pulling a wallet's whole
-    # history would be dozens of throttled calls. Best and worst share one
-    # heading — two headings over four lines each was mostly heading.
-    if r.get("wins") or r.get("losses"):
-        L += ["", "<b>🎯 RECENT TRADES</b>", "<i>Best</i>"]
-        for t in (r.get("wins") or [])[:4]:
-            L.append(f"{esc(t['symbol'].strip() or '?')} {signed(t['pnl'])}")
-        if not r.get("wins"):
-            L.append("<i>none in the trades seen</i>")
-        L += ["", "<i>Worst</i>"]
-        for t in (r.get("losses") or [])[:4]:
-            L.append(f"{esc(t['symbol'].strip() or '?')} {signed(t['pnl'])}")
-        if not r.get("losses"):
-            L.append("<i>none in the trades seen</i>")
 
     pos = r.get("positions") or []
     held = [p for p in pos if p["usd"] >= max(50, (r.get("usdTotal") or 0) * 0.001)]
@@ -567,3 +531,83 @@ def wallet_check(r: dict) -> str:
 
     L += ["", f'<a href="https://solscan.io/account/{esc(r["address"])}">Open in Solscan</a>']
     return "\n".join(L)[:CAP]
+
+
+def wallet_perf(r: dict) -> str:
+    """Page two: how this wallet trades.
+
+    Opens with one line of context — who this is and what it is worth — so the
+    page stands on its own rather than only making sense to someone who just
+    came from page one.
+    """
+    g = r.get("gmgn") or {}
+    L = _wallet_head(r)
+
+    L.append("")
+    brief = [esc(r["style"])]
+    if r["usdKnown"]:
+        brief.append(f"worth {money(r['usdTotal'])}")
+    if g.get("avgHoldSec"):
+        brief.append(f"holds {_hold(g['avgHoldSec'])}")
+    L.append("<i>" + " · ".join(brief) + "</i>")
+
+    L += ["", "<b>📊 TRADER RECORD</b> <i>— all tokens, last 30 days, USD</i>"]
+    Q: list[str] = []
+    if not g:
+        Q.append("<i>No cross-token record for this wallet.</i>")
+    else:
+        if g.get("winRate") is not None:
+            Q.append(f"Win rate <b>{round(g['winRate'])}%</b> over {g['tokens']} tokens")
+        else:
+            Q.append("Win rate <i>" + ("not enough trades to score" if g.get("statsKnown")
+                                       else "not looked up") + "</i>")
+        parts = []
+        if g.get("realisedUsd") is not None:
+            parts.append(f"Realised {signed(g['realisedUsd'])}")
+        if g.get("unrealisedUsd") is not None:
+            parts.append(f"unrealised {signed(g['unrealisedUsd'])}")
+        if parts:
+            Q.append(" · ".join(parts))
+        if g.get("netUsd") is not None:
+            Q.append(f"Net <b>{signed(g['netUsd'])}</b>")
+        if g.get("allTimeRealisedUsd") is not None:
+            Q.append(f"All time <b>{signed(g['allTimeRealisedUsd'])}</b> realised")
+        if g.get("statsKnown"):
+            if g.get("avgHoldSec"):
+                Q.append(f"Average hold {_hold(g['avgHoldSec'])}")
+            graded = sum(g.get(k) or 0 for k in ("rugged", "losers", "small", "good", "moon"))
+            if graded:
+                Q.append(f"{(g.get('moon') or 0) + (g.get('good') or 0)} over 2x · "
+                         f"{g.get('rugged') or 0} below −50%")
+        if _shown_tags(g):
+            Q.append(f"Tagged <b>{esc(', '.join(_shown_tags(g)))}</b>")
+        if g.get("twitter"):
+            Q.append(f'<a href="https://x.com/{esc(g["twitter"])}">@{esc(g["twitter"])}</a>'
+                     f' · {g.get("followers", 0):,} followers')
+    L.append(quoted(Q))
+
+    # Recent, not all-time, and labelled that way: pulling a wallet's whole
+    # history would be dozens of throttled calls. Best and worst share one
+    # heading — two headings over four lines each was mostly heading.
+    if r.get("wins") or r.get("losses"):
+        L += ["", "<b>🎯 RECENT TRADES</b> <i>— realised, USD</i>", "<i>Best</i>"]
+        for t in (r.get("wins") or [])[:4]:
+            L.append(f"{esc(t['symbol'].strip() or '?')} {signed(t['pnl'])}")
+        if not r.get("wins"):
+            L.append("<i>none in the trades seen</i>")
+        L += ["", "<i>Worst</i>"]
+        for t in (r.get("losses") or [])[:4]:
+            L.append(f"{esc(t['symbol'].strip() or '?')} {signed(t['pnl'])}")
+        if not r.get("losses"):
+            L.append("<i>none in the trades seen</i>")
+
+    L += ["", f'<a href="https://gmgn.ai/sol/address/{esc(r["address"])}">Open in GMGN</a>']
+    return "\n".join(L)[:CAP]
+
+
+def wallet_keyboard(sid: str, page: str) -> dict:
+    """One button, because there are two pages and no third thing to offer."""
+    if page == "perf":
+        return {"inline_keyboard": [[{"text": "↩ Wallet", "callback_data": f"a:w:{sid}:o"}]]}
+    return {"inline_keyboard": [[{"text": "📊 Wallet performance",
+                                  "callback_data": f"a:w:{sid}:p"}]]}

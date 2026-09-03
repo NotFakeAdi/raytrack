@@ -48,7 +48,7 @@ SEED_CODES = [
 # or 1/I, which are the characters people mistype reading a code aloud.
 ALPHABET = "23456789BCDFGHJKLMNPQRSTVWXYZ"
 
-_EMPTY = {"chats": {}, "codes": {}, "greeted": {}}
+_EMPTY = {"chats": {}, "codes": {}, "greeted": {}, "leaving": {}}
 
 
 BACKUP = FILE.with_suffix(".bak")
@@ -240,6 +240,56 @@ def set_agreed(chat_id) -> None:
     row = _db.setdefault("chats", {}).setdefault(
         str(chat_id), {"title": str(chat_id), "added": int(time.time())})
     row["agreed"] = int(time.time())
+    _save(_db)
+
+
+# ------------------------------------------------------------- departures --
+#
+# A bot can always remove itself from a group -- leaveChat needs no permission
+# from anyone, which is what makes this possible for someone who owns the bot
+# but is only a member of the room.
+
+def schedule_leave(chat_id, seconds: int, by=None) -> int:
+    global _db
+    _db = _load()
+    at = int(time.time()) + int(seconds)
+    _db.setdefault("leaving", {})[str(chat_id)] = {"at": at, "by": by}
+    _save(_db)
+    return at
+
+
+def cancel_leave(chat_id) -> bool:
+    global _db
+    _db = _load()
+    if str(chat_id) not in (_db.get("leaving") or {}):
+        return False
+    del _db["leaving"][str(chat_id)]
+    _save(_db)
+    return True
+
+
+def leaving_at(chat_id) -> int | None:
+    row = (_db.get("leaving") or {}).get(str(chat_id))
+    return int(row["at"]) if row else None
+
+
+def due_departures() -> list[int]:
+    now = time.time()
+    return [int(c) for c, v in (_load().get("leaving") or {}).items()
+            if v.get("at", 0) <= now and str(c).lstrip("-").isdigit()]
+
+
+def forget(chat_id) -> None:
+    """Everything this chat had: its access, its schedule, its greeting.
+
+    Leaving is a full exit rather than a pause. Re-adding the bot afterwards
+    starts from the top and needs a new code, which is the point -- otherwise a
+    room could remove it and pull it straight back in with nothing reset.
+    """
+    global _db
+    _db = _load()
+    for bucket in ("chats", "leaving", "greeted"):
+        (_db.get(bucket) or {}).pop(str(chat_id), None)
     _save(_db)
 
 

@@ -306,10 +306,20 @@ KNOWN = ("help", "home", "info", "scan", "walletcheck", "wallet", "status",
 
 # Commands that work in a locked chat, because they are how it stops being one.
 UNLOCK_CMDS = {"redeem"}
+
+LEAVING_NOW = ("👋 Leaving now. Access here is revoked, so adding this bot back "
+               "will need a fresh code.")
+
+USAGE_TERMINATE = ("usage: <code>/terminatebot 5d</code> · <code>2h</code> · "
+                   "<code>30m</code> · <code>now</code> · <code>cancel</code>")
+
+
+def _stamp(ts) -> str:
+    return time.strftime("%b %d at %H:%M UTC", time.gmtime(int(ts)))
 # ...and the ones an admin needs to mint a code or check what is unlocked. Note
 # what is NOT here: scan, walletcheck, watch, status, list, top. Being an admin
 # does not make an unauthorised room authorised.
-ADMIN_UNLOCK_CMDS = {"newcode", "chats", "lock"}
+ADMIN_UNLOCK_CMDS = {"newcode", "chats", "lock", "terminatebot"}
 
 
 def _near(cmd: str) -> str | None:
@@ -411,6 +421,20 @@ async def _start_watch(client: httpx.AsyncClient, chat_id, uid, mint: str,
     """
     asyncio.create_task(
         audit_cmd.start_watch(client, tg, chat_id, uid, mint, seconds, reply_to=mid))
+
+
+def _leave_span(text: str) -> int | None:
+    """A departure delay. Wider than a watch's: leaving in a month is a sensible
+    thing to schedule, watching a token for one is not."""
+    import re as _re
+    m = _re.fullmatch(r"(\d+(?:\.\d+)?)\s*(m|min|mins|h|hr|hrs|hour|hours|d|day|days|w|week|weeks)",
+                      (text or "").strip().lower())
+    if not m:
+        return None
+    n, unit = float(m.group(1)), m.group(2)
+    mult = 60 if unit.startswith("m") and unit != "w" else         3600 if unit.startswith("h") else 604800 if unit.startswith("w") else 86400
+    secs = int(n * mult)
+    return secs if 60 <= secs <= 365 * 86400 else None
 
 
 async def handle(client: httpx.AsyncClient, msg: dict) -> None:
@@ -597,6 +621,37 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         # the update and blocks every other command in the chat.
         asyncio.create_task(
             audit_cmd.check(client, chat_id, args[0], reply, tg, reply_to=mid))
+
+    elif cmd in ("terminatebot", "leavein") and access.is_admin(uid):
+        arg = (args[0] if args else "").lower()
+
+        if arg in ("cancel", "off", "stop"):
+            await reply(client, chat_id,
+                        "✅ Cancelled — the bot is staying."
+                        if access.cancel_leave(chat_id)
+                        else "Nothing was scheduled here.", mid)
+            return
+
+        if arg == "now":
+            await reply(client, chat_id, LEAVING_NOW, mid)
+            access.forget(chat_id)
+            await tg(client, "leaveChat", chat_id=chat_id)
+            return
+
+        secs = _leave_span(arg)
+        if not secs:
+            at = access.leaving_at(chat_id)
+            standing = f"Currently set to leave {_stamp(at)}." + '\n\n' if at else ""
+            await reply(client, chat_id, standing + USAGE_TERMINATE, mid)
+            return
+
+        at = access.schedule_leave(chat_id, secs, by=uid)
+        room = html.escape(chat.get("title") or "this chat")
+        await reply(client, chat_id,
+                    f"⏳ Leaving <b>{room}</b> on <b>{_stamp(at)}</b>." + '\n\n'
+                    + "<i>Access here is revoked when it goes, so adding it back "
+                      "needs a fresh code. </i><code>/terminatebot cancel</code>"
+                      "<i> calls it off.</i>", mid)
 
     elif cmd == "newcode" and access.is_admin(uid):
         code = access.mint(" ".join(args))

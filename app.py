@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response
 
 import config, db, alerts, enrich, store, commands
+import access
 from audit import render as audit_render
 from audit import watch
 from config import QUOTE_MINTS, WEBHOOK_SECRET, TG_SECRET, CHAT_IDS
@@ -305,6 +306,22 @@ async def followup_worker() -> None:
             # never really stopped.
             if watch.expire():
                 await commands.sync_webhook(client)
+
+            # Scheduled departures. leaveChat needs no permission from the
+            # group, which is what lets somebody who owns the bot remove it
+            # from a room they are only a member of.
+            for cid in access.due_departures():
+                try:
+                    await commands.tg(client, "sendMessage", chat_id=cid,
+                                      text=commands.LEAVING_NOW, parse_mode="HTML")
+                except Exception:
+                    pass  # say goodbye if we can; leave either way
+                try:
+                    await commands.tg(client, "leaveChat", chat_id=cid)
+                    print(f"[leave] left {cid} on schedule")
+                except Exception as e:
+                    print("[leave]", type(e).__name__, e)
+                access.forget(cid)
 
             # Top-ups held back during a wallet's quiet window. Without this
             # sweep one is only sent when the NEXT buy arrives, so a wallet that

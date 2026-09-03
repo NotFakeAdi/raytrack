@@ -232,6 +232,19 @@ async def followup_worker() -> None:
             # never really stopped.
             if watch.expire():
                 await commands.sync_webhook(client)
+
+            # Top-ups held back during a wallet's quiet window. Without this
+            # sweep one is only sent when the NEXT buy arrives, so a wallet that
+            # adds twice and stops is never mentioned again.
+            for note in await watch.flush_notes(client):
+                text = audit_render.watch_dca(note)
+                for chat_id in watch.chats_for(note["mint"]):
+                    try:
+                        await commands.tg(client, "sendMessage", chat_id=chat_id,
+                                          text=text, parse_mode="HTML",
+                                          disable_web_page_preview=True)
+                    except Exception as e:
+                        print("[watch note]", type(e).__name__, e)
         except asyncio.CancelledError:
             raise
         except Exception as e:

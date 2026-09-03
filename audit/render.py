@@ -803,18 +803,29 @@ def _left(seconds) -> str:
 def watch_dca(hit: dict) -> str:
     """A wallet adding to a position already reported.
 
-    Three lines, not a card. The full report on this wallet went out when it
-    first bought; repeating it every time it tops up would bury the next first
-    entry underneath. What is actually new is the size and the price.
+    Four lines, not a card. The full report went out when this wallet first
+    bought; repeating it every time it tops up would bury the next first entry
+    underneath. What is new is the size and the price.
+
+    Badges rather than a sentence, because the categories stack: a dormant whale
+    that is also a KOL read as "kol, whale, dormant wallet added", which is the
+    kind of phrase that only makes sense to whoever wrote the join.
     """
-    tiers = ", ".join(_badges(hit.get("labels") or [])) or "notable"
+    tiers = _badges(hit.get("labels") or []) or ["NOTABLE"]
     nth = hit.get("nth") or 2
-    return (f"➕ <b>{esc(hit.get('symbol') or '?')}</b> — "
-            f"{esc(tiers.lower())} wallet added {money(hit['buyUsd'])}"
-            + (f" at {money(hit['mcap'])} mc" if hit.get("mcap") else "")
-            + '\n' + f"<b>Token</b> <code>{esc(hit.get('mint') or '')}</code>"
-            + '\n' + f"<b>Buyer</b> <code>{esc(hit['owner'])}</code>"
-            + '\n' + f"<i>topping up — buy {nth} on this token</i>")
+    return "\n".join([
+        f"➕ <b>{esc(hit.get('symbol') or '?')}</b> · {esc(' · '.join(tiers))}",
+        f"<b>Topped up {money(hit['buyUsd'])}</b>"
+        + (f" at {money(hit['mcap'])} mc" if hit.get("mcap")
+           else " — <i>market cap unavailable</i>")
+        # One line can now cover several buys, because buys inside the quiet
+        # window are summed rather than dropped. Say how many, so the figure is
+        # not mistaken for a single order.
+        + (f" — <i>{hit['buys']} buys, now {nth} in total</i>"
+           if (hit.get("buys") or 1) > 1 else f" — <i>buy {nth}</i>"),
+        f"<b>Token</b> <code>{esc(hit.get('mint') or '')}</code>",
+        f"<b>Buyer</b> <code>{esc(hit['owner'])}</code>",
+    ])
 
 
 def watch_alert(hit: dict) -> str:

@@ -52,7 +52,14 @@ MIN_BUY_USD = float(os.getenv("WATCH_MIN_BUY_USD", "500"))
 #
 # Those follow-ups are rate-limited on their own. Someone buying in ten clips
 # over a minute is one decision, not ten.
-DCA_COOLDOWN = 15 * 60
+DCA_COOLDOWN = 5 * 60
+
+# Top-ups have their own floor, far below the one that guards a first buy. That
+# floor exists to protect an expensive lookup; a top-up costs a market cap call
+# and nothing else, so a wallet worth five thousand dollars adding two hundred
+# more is worth reporting. Applying the big floor to both is why a fresh wallet
+# adding to its position went unmentioned.
+MIN_DCA_USD = float(os.getenv("WATCH_MIN_DCA_USD", "100"))
 
 # A ceiling on how many wallets a single token may put through enrichment per
 # hour. A token going vertical can produce qualifying buys faster than they can
@@ -383,6 +390,53 @@ def buys(tx: dict, watched: set[str]) -> list[dict]:
     return out
 
 
+async def _note(client, mint: str, wallet: str) -> dict | None:
+    """Turn whatever a wallet has accumulated into one top-up line, and clear it.
+
+    Everything in it was decided on the first buy, so this costs a single market
+    cap lookup.
+    """
+    entry = _db["tokens"].get(mint) or {}
+    rec = (entry.get("alerted") or {}).get(wallet)
+    if not isinstance(rec, dict) or not rec.get("pendingUsd"):
+        return None
+
+    usd, count = rec["pendingUsd"], rec.get("pendingBuys") or 1
+    rec["pendingUsd"] = 0.0
+    rec["pendingBuys"] = 0
+    rec["lastNote"] = int(time.time())
+    _save()
+
+    return {"kind": "dca", "owner": wallet, "labels": rec.get("labels") or [],
+            "buyUsd": usd, "buys": count, "mcap": await _mcap(client, mint),
+            "symbol": entry.get("symbol"), "mint": mint,
+            "sig": rec.get("lastSig"), "ts": int(time.time()),
+            "nth": rec.get("buys") or 2}
+
+
+def due_notes() -> list[tuple[str, str]]:
+    """(mint, wallet) for every wallet whose quiet window has closed with buys
+    still unreported.
+
+    Without this a top-up that arrives during the window is only sent when the
+    NEXT one does, so a wallet that buys twice and stops is never mentioned
+    again. The sweep closes that gap: nothing is silently held.
+    """
+    now = time.time()
+    out = []
+    for mint, t in _db["tokens"].items():
+        for wallet, rec in (t.get("alerted") or {}).items():
+            if not isinstance(rec, dict) or not rec.get("pendingUsd"):
+                continue
+            if now - (rec.get("lastNote") or rec.get("at") or 0) >= DCA_COOLDOWN:
+                out.append((mint, wallet))
+    return out
+
+
+async def flush_notes(client) -> list[dict]:
+    return [n for n in [await _note(client, m, w) for m, w in due_notes()] if n]
+
+
 async def judge(client, leg: dict, sol_price: float) -> dict | None:
     """What, if anything, to say about this buy.
 
@@ -398,27 +452,39 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
         return None
 
     usd = leg["sol"] * (sol_price or 0)
-    if usd < MIN_BUY_USD:
-        return None
 
     # Already known here. No enrichment, no classification, no record lookup --
     # all of that was done and stored on the first buy, and none of it has
     # changed in a way this message reports.
+    # Everything below is about a wallet already reported on this token, and
+    # costs nothing to decide: the enrichment, classification and record lookup
+    # all happened on its first buy.
     prior = _prior(entry, leg["wallet"])
     if prior:
         if not prior.get("labels"):
-            return None  # was seen and judged unremarkable; still is
-        if time.time() - (prior.get("lastNote") or prior.get("at") or 0) < DCA_COOLDOWN:
+            return None  # looked at once, judged unremarkable, still is
+        if usd < MIN_DCA_USD:
             return None
-        mcap = await _mcap(client, leg["mint"])
-        prior["buys"] = (prior.get("buys") or 1) + 1
-        prior["lastNote"] = int(time.time())
-        _save()
-        return {"kind": "dca", "owner": leg["wallet"], "labels": prior["labels"],
-                "buyUsd": usd, "qty": leg.get("qty"), "mcap": mcap,
-                "symbol": entry.get("symbol"), "mint": leg["mint"],
-                "sig": leg["sig"], "ts": leg["ts"], "nth": prior["buys"]}
 
+        # Accumulated, not dropped. A top-up inside the quiet window used to be
+        # discarded outright, so a wallet buying five times in ten minutes
+        # produced exactly nothing after its first card -- which reads as the
+        # bot having missed them. They are summed instead, and reported as one
+        # line covering the lot.
+        prior["pendingUsd"] = (prior.get("pendingUsd") or 0) + usd
+        prior["pendingBuys"] = (prior.get("pendingBuys") or 0) + 1
+        prior["buys"] = (prior.get("buys") or 1) + 1
+        prior["lastSig"] = leg["sig"]
+        _save()
+
+        if time.time() - (prior.get("lastNote") or prior.get("at") or 0) < DCA_COOLDOWN:
+            return None  # still quiet; the sweep will send it when the window ends
+        return await _note(client, leg["mint"], leg["wallet"])
+
+    # First buy from an unknown wallet: the expensive path, and the only one the
+    # size floor guards.
+    if usd < MIN_BUY_USD:
+        return None
     if not _may_look_up(entry):
         return None
 

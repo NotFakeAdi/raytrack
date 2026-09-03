@@ -92,6 +92,18 @@ def quoted(lines: list[str]) -> str:
 LEADS = ("kol", "smart_money", "whale")
 
 
+def _ticker(symbol) -> str:
+    """A token symbol, marked as one.
+
+    The header used to read "fone · WHALE", which puts a ticker and a wallet
+    category either side of the same separator and so implies they are the same
+    kind of thing. The $ prefix is the convention that says "this is what the
+    token is called" without needing a word to explain it.
+    """
+    sym = str(symbol or "?").strip().lstrip("$") or "?"
+    return "$" + sym
+
+
 def _badges(labels) -> list[str]:
     out = []
     labels = ([l for l in LEADS if l in labels]
@@ -814,7 +826,8 @@ def watch_dca(hit: dict) -> str:
     tiers = _badges(hit.get("labels") or []) or ["NOTABLE"]
     nth = hit.get("nth") or 2
     return "\n".join([
-        f"➕ <b>{esc(hit.get('symbol') or '?')}</b> · {esc(' · '.join(tiers))}",
+        f"➕ <b>{esc(' · '.join(tiers))}</b> added to "
+        f"<b>{esc(_ticker(hit.get('symbol')))}</b>",
         f"<b>Topped up {money(hit['buyUsd'])}</b>"
         + (f" at {money(hit['mcap'])} mc" if hit.get("mcap")
            else " — <i>market cap unavailable</i>")
@@ -840,7 +853,8 @@ def watch_alert(hit: dict) -> str:
     addr = hit.get("owner") or hit.get("address")
     tiers = _badges(hit.get("labels") or [])
 
-    L = [f"🚨 <b>{esc(hit.get('symbol') or '?')}</b> · {esc(' · '.join(tiers))}",
+    L = [f"🚨 <b>{esc(' · '.join(tiers))}</b> bought "
+         f"<b>{esc(_ticker(hit.get('symbol')))}</b>",
          f"<b>Token</b> <code>{esc(hit.get('mint') or '')}</code>",
          f"<b>Buyer</b> <code>{esc(addr)}</code>", ""]
 

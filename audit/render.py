@@ -129,6 +129,43 @@ def _winrate(g: dict) -> str:
                              else "not looked up") + "</i>"
 
 
+def _meter(score: int, width: int = 10) -> str:
+    """A ten-block bar. Blocks rather than a percentage sign, because the bar is
+    doing the comparing: two wallets in the same band are told apart at a glance
+    by where their bars stop, which a bare number makes you work out."""
+    filled = max(0, min(width, round(score / 100 * width)))
+    return "█" * filled + "░" * (width - filled)
+
+
+def verdict(rating: dict | None, wide: bool = False) -> list[str]:
+    """The band, the number behind it, and — where there is room — the scale.
+
+    The score was computed all along and never shown. A band alone cannot
+    separate a wallet that scraped into "read with care" from one that nearly
+    cleared it, and those are different wallets.
+
+    It is deliberately not presented as a percentage or a rating out of five.
+    Every wallet starts at 50 and each finding moves it; the number is a summary
+    of the reasons listed underneath, and it means nothing apart from them.
+    """
+    if not rating:
+        return ["<b>No verdict</b> <i>— not enough about this wallet to weigh</i>"]
+
+    band = BAND.get(rating.get("band"), rating.get("band") or "No verdict")
+    score = int(rating.get("score") or 0)
+    if not wide:
+        return [f"<b>{band}</b> · <b>{score}</b><i>/100</i>"]
+
+    return [
+        f"<b>{band}</b>",
+        f"<code>{_meter(score)}</code>  <b>{score}</b><i>/100</i>",
+        "",
+        "<i>Every wallet starts at 50. Each finding below moves it.</i>",
+        "<i>65 and up worth weighing · 38 to 64 read with care · "
+        "under 38 do not lean on it</i>",
+    ]
+
+
 def _badges(labels) -> list[str]:
     out = []
     labels = ([l for l in LEADS if l in labels]
@@ -368,7 +405,7 @@ def wallet(h: dict, index: int, total: int) -> str:
             L.append(f"<i>and {hidden} smaller</i>")
 
     if h.get("rating"):
-        L += ["", BAND.get(h["rating"]["band"], h["rating"]["band"])]
+        L += [""] + verdict(h["rating"])
         for n in h["rating"]["notes"][:4]:
             L.append(f"{'+' if n['points'] >= 0 else '−'} {esc(n['text'])}")
 
@@ -483,7 +520,7 @@ def _condensed(h: dict) -> str:
         net = "" if g.get("netUsd") is None else f" · net {signed(g['netUsd'])}"
         L.append(f"<i>30d: {wr}{net}</i>")
     if h.get("rating"):
-        L.append(BAND.get(h["rating"]["band"], ""))
+        L += verdict(h["rating"])
     return "\n".join(x for x in L if x)
 
 
@@ -563,7 +600,7 @@ def _check_main(r: dict) -> str:
 
     L.append("")
     if r.get("rating"):
-        L.append(f"<b>{BAND.get(r['rating']['band'], r['rating']['band'])}</b>")
+        L += verdict(r["rating"])
     L.append(f"{esc(r['style'])} — {esc(r['styleWhy'])}")
 
     L += ["", "<b>💰 MONEY</b> <i>— USD</i>"]
@@ -618,7 +655,7 @@ def _check_verdict(r: dict) -> str:
     L.append("")
     # The band and its reasons, and nothing else -- what kind of trader it is
     # is page one's job.
-    L.append(f"<b>{BAND.get(rating.get('band'), rating.get('band') or 'No verdict')}</b>")
+    L += verdict(rating, wide=True)
 
     plus = [n for n in rating.get("notes", []) if n["points"] >= 0]
     minus = [n for n in rating.get("notes", []) if n["points"] < 0]
@@ -629,8 +666,11 @@ def _check_verdict(r: dict) -> str:
     if plus:
         L += ["", "<b>IN FAVOUR</b>"]
         L.append(quoted([f"+ {esc(n['text'])}" for n in plus]))
-    if not rating.get("notes"):
-        L += ["", "<i>Not enough about this wallet to weigh either way.</i>"]
+    # Only when there IS a rating but nothing moved it. With no rating at all,
+    # the verdict block has already said so and saying it twice reads as a bug.
+    if rating and not rating.get("notes"):
+        L += ["", "<i>Nothing found that moves it either way, so it sits at the "
+                  "starting 50.</i>"]
 
     L += ["", "<i>A verdict on the wallet, not on any one token. It weighs age, "
                "what the money is spread across, and the cross-token record.</i>"]

@@ -7,12 +7,16 @@ import asyncio, html, re, time
 import httpx
 
 import config, store, db
+from audit import command as audit_cmd
 from config import CHAT_IDS, ADMIN_IDS, TELEGRAM_TOKEN, short
 
 B58 = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 API = "https://api.telegram.org/bot{}/{}"
 
 HELP = """<b>RayTrack</b> — tracked-wallet alerts
+
+<b>Audit</b>
+/scan &lt;mint&gt; — audit a token's holders
 
 <b>Info</b>
 /status — what's tracked, 24h activity, mute state
@@ -169,7 +173,12 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
     chat_id = (msg.get("chat") or {}).get("id")
     mid = msg.get("message_id")
     await tg(client, "answerCallbackQuery", callback_query_id=cq.get("id"))
-    if not data.startswith("p|") or not chat_id:
+    if not chat_id:
+        return
+    # Audit buttons carry an "a:" prefix so the two keyboards cannot collide.
+    if await audit_cmd.handle_callback(client, data, chat_id, mid, tg):
+        return
+    if not data.startswith("p|"):
         return
     try:
         _, kind, tier, page = data.split("|")
@@ -254,6 +263,15 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         except Exception as e:
             await reply(client, chat_id, f"check failed: {type(e).__name__}", mid); return
         await reply(client, chat_id, res, mid)
+
+    elif cmd == "scan":
+        # A scan is slow and spends a shared Helius quota, so it only ever runs
+        # when asked for by name — never off a pasted address.
+        if not args or not B58.match(args[0]):
+            await reply(client, chat_id,
+                        "usage: <code>/scan &lt;mint address&gt;</code>", mid)
+            return
+        await audit_cmd.run(client, chat_id, args[0], reply, tg, reply_to=mid)
 
     elif cmd == "settings":
         cur = store.current_settings()

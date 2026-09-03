@@ -1,0 +1,350 @@
+"""Scan results as Telegram messages.
+
+No <pre> anywhere. Telegram renders it as a full code widget with a copy button
+and a guessed language label, so a six-line table of holder facts arrived
+captioned "powershell" and dominated the message. Without it there is no
+monospace and no column alignment, so none is attempted: bold label, value after
+it, one fact per line.
+
+HTML parse mode, matching the rest of RayTrack. MarkdownV2 needs fifteen
+characters escaped where HTML needs three, and addresses, dollar amounts and
+percentages contain most of the fifteen.
+"""
+import html
+import time
+
+from .classify import NOISE_TAGS
+
+CAP = 4096
+
+# The day-by-day trade list is off by default: it was the densest block on a card
+# and pushed everything else below the fold on a phone.
+SHOW_TRADES = False
+
+TIER = {
+    "whale": "WHALE", "rich": "RICH", "exchange": "EXCHANGE", "kol": "KOL",
+    "smart_money": "SMART MONEY", "bot": "BOT", "fresh": "FRESH",
+    "dormant_7d": "DORMANT", "dormant_10d": "DORMANT",
+    "team": "TEAM", "bundle": "BUNDLE", "sniper": "SNIPER",
+    "insider_linked": "INSIDER", "shrimp": "SHRIMP", "fish": "FISH",
+}
+
+# Hidden means filtered out, not merely unmapped: removing a label from TIER was
+# not enough, because the lookup fell back to the raw key and new_holder came
+# back as "NEW_HOLDER" on every card.
+HIDDEN = {"new_holder", "normal"}
+
+BAND = {"solid": "✅ Worth weighing", "mixed": "🟡 Read with care",
+        "thin": "🔴 Do not lean on it"}
+
+# Idle time is only reported for the wallets it says something about. Every
+# wallet has some gap before it buys; on an ordinary holder that is just the last
+# time they did anything, not a finding.
+TIMING = {"fresh", "dormant_7d", "dormant_10d"}
+
+
+def esc(s) -> str:
+    return html.escape(str(s if s is not None else ""), quote=False)
+
+
+def money(n) -> str:
+    v = float(n or 0)
+    sign = "-" if v < 0 else ""
+    a = abs(v)
+    if a >= 1e9:
+        return f"{sign}${a / 1e9:.2f}B"
+    if a >= 1e6:
+        return f"{sign}${a / 1e6:.0f}M" if a >= 1e7 else f"{sign}${a / 1e6:.1f}M"
+    if a >= 1e3:
+        return f"{sign}${a / 1e3:.0f}k" if a >= 1e5 else f"{sign}${a / 1e3:.1f}k"
+    return f"{sign}${round(a)}"
+
+
+def signed(n) -> str:
+    return ("+" if float(n or 0) >= 0 else "−") + money(abs(float(n or 0)))
+
+
+def moved(pct) -> str:
+    """Past ten-fold a percentage stops being readable: 481x lands, +48,000%
+    does not."""
+    if pct is None:
+        return "—"
+    mult = 1 + pct / 100
+    if mult >= 10:
+        return f"{round(mult)}x" if mult >= 100 else f"{mult:.1f}x"
+    return f"{'+' if pct >= 0 else ''}{pct:.1f}%" if abs(pct) < 10 else f"{'+' if pct >= 0 else ''}{pct:.0f}%"
+
+
+def _badges(labels) -> list[str]:
+    out = []
+    for l in labels:
+        if l in HIDDEN:
+            continue
+        name = TIER.get(l, l.replace("_", " ").upper())
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def _stamp(ts) -> str:
+    """UTC, because everything else here is a chain timestamp and a local reading
+    invites comparison against explorers that all show UTC."""
+    t = time.gmtime(int(ts))
+    m = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+         "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][t.tm_mon - 1]
+    return f"{m} {t.tm_mday} {t.tm_year}, {t.tm_hour:02d}:{t.tm_min:02d} UTC"
+
+
+def _day(ts) -> str:
+    t = time.gmtime(int(ts))
+    m = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+         "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][t.tm_mon - 1]
+    return f"{m} {t.tm_mday}"
+
+
+def _ago(ts) -> str:
+    s = max(0, time.time() - ts)
+    if s >= 86400:
+        return f"{int(s // 86400)}d"
+    if s >= 3600:
+        return f"{int(s // 3600)}h"
+    return f"{int(s // 60)}m"
+
+
+def _idle_for(sec) -> str:
+    """Reads down to minutes: 'idle 40 minutes' and 'idle 40 days' are opposite
+    findings, and flooring to whole days hid the first entirely."""
+    s = max(0, int(sec or 0))
+    d = s // 86400
+    if d >= 1:
+        return f"{d} day{'' if d == 1 else 's'}"
+    h = s // 3600
+    if h >= 1:
+        return f"{h} hour{'' if h == 1 else 's'}"
+    m = s // 60
+    return f"{max(1, m)} minute{'' if m == 1 else 's'}"
+
+
+def _hold(sec) -> str:
+    if sec >= 86400:
+        return f"{round(sec / 86400)}d"
+    if sec >= 3600:
+        return f"{round(sec / 3600)}h"
+    return f"{max(1, round(sec / 60))}m"
+
+
+def _shown_tags(g) -> list[str]:
+    """GMGN returns which trading terminal a wallet uses in the same list as its
+    behavioural tags. "padre, axiom" beside a holding reads as a finding and is
+    not one."""
+    return [t.replace("_", " ") for t in (g.get("tags") or [])
+            if str(t).lower() not in NOISE_TAGS]
+
+
+def _pct_of_wallet(h) -> str:
+    # Capped at 100: the numerator is the balance at the DexScreener price and
+    # the denominator is Helius pricing the same position, and on a thin token
+    # they disagree enough to print "104% of wallet".
+    if h.get("usdTotal", 0) > 0 and h.get("positionUsd") is not None:
+        return f"{min(100, h['positionUsd'] / h['usdTotal'] * 100):.0f}% of wallet"
+    return ""
+
+
+# ---------------- the scan summary ----------------
+
+def summary(data: dict) -> str:
+    t, m, s = data["token"], data.get("market") or {}, data["stats"]
+    L = [
+        f"<b>{esc(t.get('symbol') or 'unknown')}</b> · "
+        f"{money(m['marketCap']) if m.get('marketCap') else 'no market'} mc",
+        f"<code>{esc(t['mint'])}</code>",
+        "",
+    ]
+
+    facts = []
+    if t.get("mintedTs"):
+        facts.append(f"{_ago(t['mintedTs'])} old")
+    facts.append(f"{s['uniqueOwners']:,} holders")
+    facts.append(f"{s['pooledPct']:.1f}% pooled or burned")
+    L.append(" · ".join(facts))
+
+    mk = []
+    if m.get("liquidityUsd"):
+        mk.append(f"{money(m['liquidityUsd'])} liquidity")
+    if m.get("volume24h"):
+        mk.append(f"{money(m['volume24h'])} 24h volume")
+    if mk:
+        L.append(" · ".join(mk))
+
+    # The two authorities are the first thing to check on any token.
+    live = [n for n, v in (("mint", t.get("mintAuthority")), ("freeze", t.get("freezeAuthority"))) if v]
+    L.append(f"⚠️ <b>{' and '.join(live)} authority still live</b>" if live
+             else "Mint and freeze authority both revoked")
+
+    L += ["", f"<b>{s['notable']}</b> notable of {s['scanned']} scanned, holding "
+              f"<b>{s['notablePct']}%</b> of circulating supply.", ""]
+
+    if s["flaggedPct"] > 0:
+        tone = "🔴" if s["flaggedPct"] >= 20 else "🟡" if s["flaggedPct"] >= 7 else "🟢"
+        L.append(f"{tone} Insider or bundled wallets hold <b>{s['flaggedPct']}%</b> of circulating supply.")
+    else:
+        L.append("🟢 No wallets matched the insider or bundle flags.")
+
+    if data.get("gmgnStatus"):
+        L += ["", f"<i>Trader records unavailable: {esc(data['gmgnStatus'])}.</i>"]
+
+    return "\n".join(L)[:CAP]
+
+
+# ---------------- one wallet ----------------
+
+def wallet(h: dict, index: int, total: int) -> str:
+    L = []
+    tiers = _badges(h["labels"])
+    L.append(f"<b>#{h['rank']}</b> · {esc(' · '.join(tiers))}" if tiers else f"<b>#{h['rank']}</b>")
+    # Full address, alone, in a code span. Telegram makes those tap-to-copy, and
+    # a truncated one copies as "FZ8p…eBeZ" — useless the moment you paste it.
+    L += [f"<code>{esc(h['owner'])}</code>", ""]
+
+    holds = "—" if h.get("positionUsd") is None else money(h["positionUsd"])
+    share = _pct_of_wallet(h)
+    L.append(f"<b>Holds</b> {holds}" + (f" — {share}" if share else ""))
+    L.append(f"<b>Float</b> {h['pct']:.2f}% of circulating supply")
+    L.append(f"<b>Entry</b> {money(h['entryMcap'])} mc, {moved(h.get('pnlPct'))} since"
+             if h.get("entryMcap") else "<b>Entry</b> not priced")
+
+    if h.get("buys") is not None:
+        bought = "Bought once" if h["buys"] == 1 else f"Bought {h['buys']} times"
+        sold = "never sold" if h.get("sells") == 0 else f"sold {h.get('sells')} times"
+        L.append(f"{bought}, {sold}")
+
+    if any(l in TIMING for l in h["labels"]):
+        if h.get("dormantGapSec"):
+            L.append(f"<b>Idle</b> {_idle_for(h['dormantGapSec'])} before buying")
+            if h.get("lastActiveBeforeTs"):
+                L.append(f"Last active before that: {_stamp(h['lastActiveBeforeTs'])}")
+        elif h.get("firstEverAction"):
+            L.append("<b>Idle</b> this token was the first thing the wallet ever did")
+
+    # Floating profit on this token, at the price this scan ran at. Separate from
+    # the trader record below, which is every other token they hold.
+    p = h.get("pnl")
+    if p:
+        move = "" if p.get("floatingPct") is None else f" ({moved(p['floatingPct'])})"
+        L += ["", f"<b>Floating</b> {signed(p['floatingUsd'])}{move} on this token",
+              f"Paid {money(p['openCostUsd'])} for what it still holds"]
+        if p.get("hasSold"):
+            L.append(f"Already banked {money(p['realisedUsd'])}")
+
+    g = h.get("gmgn")
+    L += ["", "<b>TRADER RECORD</b> <i>— all tokens, last 30 days</i>"]
+    if g:
+        if g.get("winRate") is not None:
+            L.append(f"Win rate <b>{round(g['winRate'])}%</b> over {g['tokens']} tokens")
+        else:
+            L.append("Win rate " + ("not enough trades to score" if g.get("statsKnown") else "not looked up"))
+        parts = []
+        if g.get("realisedUsd") is not None:
+            parts.append(f"Realised {signed(g['realisedUsd'])}")
+        if g.get("unrealisedUsd") is not None:
+            parts.append(f"unrealised {signed(g['unrealisedUsd'])}")
+        if parts:
+            L.append(" · ".join(parts))
+        if g.get("netUsd") is not None:
+            pct = f" ({moved(g['netUsd'] / g['costUsd'] * 100)})" if g.get("costUsd") else ""
+            L.append(f"Net <b>{signed(g['netUsd'])}</b>{pct}")
+        if g.get("statsKnown") and g.get("avgHoldSec"):
+            L.append(f"Holds for {_hold(g['avgHoldSec'])} on average")
+        if _shown_tags(g):
+            L.append(f"Tagged: {esc(', '.join(_shown_tags(g)))}")
+        if g.get("twitter"):
+            L.append(f'<a href="https://x.com/{esc(g["twitter"])}">@{esc(g["twitter"])}</a>'
+                     f' · {g.get("followers", 0):,} followers')
+    else:
+        L.append("<i>No cross-token record for this wallet.</i>")
+
+    if SHOW_TRADES and h.get("tradeDays"):
+        L += ["", "<b>WHAT THEY DID</b>"]
+        for d in h["tradeDays"][:5]:
+            what = ", ".join(x for x in [
+                f"bought {money(d['boughtUsd'])}" if d["boughtUsd"] > 0 else "",
+                f"sold {money(d['soldUsd'])}" if d["soldUsd"] > 0 else "",
+            ] if x)
+            L.append(f"{_day(d['day'])} — {what}" + (f" at {money(d['mcap'])} mc" if d.get("mcap") else ""))
+
+    if h.get("rating"):
+        L += ["", BAND.get(h["rating"]["band"], h["rating"]["band"])]
+        for n in h["rating"]["notes"][:4]:
+            L.append(f"{'+' if n['points'] >= 0 else '−'} {esc(n['text'])}")
+
+    L += ["", f'<a href="https://solscan.io/account/{esc(h["owner"])}">Open in Solscan</a>'
+              f' · wallet {index + 1} of {total}']
+    return "\n".join(L)[:CAP]
+
+
+# ---------------- progress ----------------
+
+def progress(mint: str, stage: str, done: int = 0, total: int = 0) -> str:
+    # Full address: this message is on screen for the two or three minutes a scan
+    # takes, so it is the most likely thing anyone tries to copy from.
+    L = [f"<code>{esc(mint)}</code>", "", f"⏳ {esc(stage)}"]
+    if total:
+        filled = round(done / total * 16)
+        L.append(f"<code>{'█' * filled}{'░' * (16 - filled)}  {done}/{total}</code>")
+    return "\n".join(L)
+
+
+# ---------------- the full list ----------------
+
+CHUNK = 3400
+
+
+def _condensed(h: dict) -> str:
+    L = []
+    tiers = _badges(h["labels"])
+    L.append(f"<b>#{h['rank']}</b>  {esc(' · '.join(tiers))}")
+    L.append(f"<code>{esc(h['owner'])}</code>")
+
+    held = "—" if h.get("positionUsd") is None else money(h["positionUsd"])
+    share = _pct_of_wallet(h)
+    L.append(f"holds {held}" + (f" ({share.replace(' of wallet', '')})" if share else "")
+             + f" · {h['pct']:.2f}% of float")
+    L.append((f"in at {money(h['entryMcap'])} mc" if h.get("entryMcap") else "entry unknown")
+             + f" · {moved(h.get('pnlPct'))} since")
+
+    if h.get("buys") is not None:
+        L.append(f"{h['buys']} buy{'' if h['buys'] == 1 else 's'}, "
+                 + ("never sold" if h.get("sells") == 0 else f"{h.get('sells')} sells"))
+    if any(l in TIMING for l in h["labels"]) and (h.get("dormantGapSec") or 0) >= 86400:
+        L.append(f"idle {_idle_for(h['dormantGapSec'])} first")
+    if h.get("pnl"):
+        m = "" if h["pnl"].get("floatingPct") is None else f" ({moved(h['pnl']['floatingPct'])})"
+        L.append(f"floating {signed(h['pnl']['floatingUsd'])}{m}")
+
+    g = h.get("gmgn")
+    if g:
+        wr = ("win rate n/a" if g.get("winRate") is None
+              else f"{round(g['winRate'])}% wr over {g['tokens']} tokens")
+        net = "" if g.get("netUsd") is None else f" · net {signed(g['netUsd'])}"
+        L.append(f"<i>30d: {wr}{net}</i>")
+    if h.get("rating"):
+        L.append(BAND.get(h["rating"]["band"], ""))
+    return "\n".join(x for x in L if x)
+
+
+def full_list(data: dict) -> list[str]:
+    """Every notable wallet, condensed, split across as many messages as it takes."""
+    shown = [h for h in data["holders"] if h["notable"]]
+    if not shown:
+        return ["No holder cleared the reporting floor."]
+
+    out, buf = [], f"<b>{len(shown)} notable wallets</b> · {esc(data['token'].get('symbol') or 'token')}\n"
+    for h in shown:
+        block = _condensed(h)
+        if len(buf) + len(block) + 2 > CHUNK:
+            out.append(buf.rstrip())
+            buf = ""
+        buf += f"\n{block}\n"
+    if buf.strip():
+        out.append(buf.rstrip())
+    return out

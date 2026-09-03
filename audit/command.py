@@ -1,0 +1,219 @@
+"""The /scan command, bridged into RayTrack's existing command router.
+
+Kept out of commands.py so the audit code stays in one directory: commands.py
+owns tracking, this owns scanning, and the router just dispatches.
+
+One scan at a time for the whole bot. Not a nicety — the GMGN throttle is per
+process, so two concurrent scans double the request rate and earn an IP ban that
+outlives the scan that caused it. Serialising is also honest to the user: a scan
+takes minutes, and "you are second in line" is better information than a bar
+that has silently stopped because something else is spending the credits.
+"""
+import asyncio
+import time
+
+import httpx
+
+from .render import full_list, progress, summary, wallet
+from .scan import run_scan
+
+_queue_lock = asyncio.Lock()
+_waiting = 0
+_running_for: int | None = None
+
+# Finished scans, held against a short id so a button can reach them. A Telegram
+# callback carries 64 bytes and a Solana address alone is 44, so results cannot
+# travel in the button — and rescanning per tap is unthinkable at minutes each.
+_scans: dict[str, dict] = {}
+SCAN_TTL = 3600
+
+
+def keep(result: dict) -> str:
+    import secrets
+    sid = secrets.token_hex(3)
+    _scans[sid] = {"result": result, "at": time.time()}
+    for k, v in list(_scans.items()):
+        if time.time() - v["at"] > SCAN_TTL:
+            _scans.pop(k, None)
+    return sid
+
+
+def get_scan(sid: str) -> dict | None:
+    entry = _scans.get(sid)
+    return entry["result"] if entry else None
+
+
+def queue_depth() -> int:
+    return _waiting + (1 if _running_for is not None else 0)
+
+
+def notable(result: dict) -> list[dict]:
+    return [h for h in result["holders"] if h["notable"]]
+
+
+# The five groups worth a counter. The classifier still produces every other
+# label and the cards still show them — this is only which buttons exist, and a
+# row of fourteen was most of the message.
+GROUPS = [
+    ("whale", "Whales", ["whale"]),
+    ("rich", "Rich", ["rich"]),
+    ("exchange", "Exchange", ["exchange"]),
+    ("fresh", "Fresh", ["fresh"]),
+    # One button, not two: the seven and ten day tiers are a distinction for
+    # tuning, not for deciding what to look at.
+    ("dormant", "Dormant", ["dormant_7d", "dormant_10d"]),
+]
+
+
+def group_labels(key: str) -> list[str]:
+    return next((labels for k, _, labels in GROUPS if k == key), [])
+
+
+def tier_keyboard(result: dict, sid: str) -> dict:
+    shown = notable(result)
+    counts: dict[str, int] = {}
+    for h in shown:
+        for l in h["labels"]:
+            counts[l] = counts.get(l, 0) + 1
+
+    rows, row = [], []
+    for key, name, labels in GROUPS:
+        n = sum(counts.get(l, 0) for l in labels)
+        if not n:
+            continue
+        row.append({"text": f"{name} {n}", "callback_data": f"a:t:{sid}:{key}:0"})
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    rows.append([{"text": f"Page through all {len(shown)}", "callback_data": f"a:t:{sid}:all:0"}])
+    rows.append([{"text": "📋 List them all at once", "callback_data": f"a:L:{sid}"}])
+    return {"inline_keyboard": rows}
+
+
+def wallet_keyboard(sid: str, tier: str, i: int, total: int) -> dict:
+    rows = []
+    if total > 1:
+        rows.append([
+            {"text": "‹ Prev", "callback_data": f"a:t:{sid}:{tier}:{(i - 1) % total}"},
+            {"text": f"{i + 1}/{total}", "callback_data": "a:noop"},
+            {"text": "Next ›", "callback_data": f"a:t:{sid}:{tier}:{(i + 1) % total}"},
+        ])
+    rows.append([{"text": "↩ Summary", "callback_data": f"a:s:{sid}"}])
+    return {"inline_keyboard": rows}
+
+
+async def run(client: httpx.AsyncClient, chat_id: int, mint: str, reply, tg,
+              reply_to=None, top_n: int = 50):
+    """Runs a scan and posts the result. `reply` and `tg` come from commands.py
+    so all Telegram I/O stays in one place."""
+    global _waiting, _running_for
+
+    if _running_for == chat_id:
+        await reply(client, chat_id, "You already have a scan running. One at a time.", reply_to)
+        return
+
+    sent = await reply(client, chat_id, progress(mint, "Starting"), reply_to)
+    mid = ((sent or {}).get("result") or {}).get("message_id")
+
+    # Telegram allows roughly one edit per second per chat, and the scan emits
+    # progress far faster during enrichment. Dropping intermediate frames costs
+    # nothing; not dropping them earns a 429.
+    last = [0.0]
+
+    def paint(**kw):
+        if not mid:
+            return
+        now = time.time()
+        if now - last[0] < 2.5:
+            return
+        last[0] = now
+        asyncio.create_task(_safe_edit(
+            client, tg, chat_id, mid,
+            progress(mint, kw.get("stage", ""), kw.get("done", 0), kw.get("total", 0))))
+
+    _waiting += 1
+    try:
+        async with _queue_lock:
+            _waiting -= 1
+            _running_for = chat_id
+            try:
+                result = await run_scan(mint, {"topN": top_n}, paint)
+            finally:
+                _running_for = None
+    except Exception as e:
+        _running_for = None
+        await _safe_edit(client, tg, chat_id, mid, f"❌ {e}")
+        return
+
+    sid = keep(result)
+    await _safe_edit(client, tg, chat_id, mid, summary(result),
+                     markup=tier_keyboard(result, sid))
+
+
+async def _safe_edit(client, tg, chat_id, mid, text, markup=None):
+    if not mid:
+        return
+    payload = {"chat_id": chat_id, "message_id": mid, "text": text,
+               "parse_mode": "HTML", "link_preview_options": {"is_disabled": True}}
+    if markup:
+        payload["reply_markup"] = markup
+    try:
+        await tg(client, "editMessageText", **payload)
+    except Exception:
+        # An unchanged message, or a rate limit. Neither is worth failing a scan.
+        pass
+
+
+async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
+                          mid: int, tg) -> bool:
+    """Handles the audit buttons. Returns True if it owned the callback."""
+    if not data.startswith("a:"):
+        return False
+    parts = data.split(":")
+
+    if parts[1] == "noop":
+        return True
+
+    if parts[1] == "s":
+        result = get_scan(parts[2])
+        if not result:
+            await _safe_edit(client, tg, chat_id, mid, "That scan has expired. Run it again.")
+            return True
+        await _safe_edit(client, tg, chat_id, mid, summary(result),
+                         markup=tier_keyboard(result, parts[2]))
+        return True
+
+    if parts[1] == "L":
+        result = get_scan(parts[2])
+        if not result:
+            await _safe_edit(client, tg, chat_id, mid, "That scan has expired. Run it again.")
+            return True
+        for i, page in enumerate(full_list(result)):
+            await tg(client, "sendMessage", chat_id=chat_id, text=page,
+                     parse_mode="HTML", link_preview_options={"is_disabled": True})
+            if i:
+                # Telegram throttles bursts into one chat; a pause keeps a long
+                # list from arriving out of order or being dropped.
+                await asyncio.sleep(0.4)
+        return True
+
+    if parts[1] == "t":
+        sid, tier, idx = parts[2], parts[3], int(parts[4])
+        result = get_scan(sid)
+        if not result:
+            await _safe_edit(client, tg, chat_id, mid, "That scan has expired. Run it again.")
+            return True
+        rows = notable(result)
+        if tier != "all":
+            labels = group_labels(tier)
+            rows = [h for h in rows if any(l in labels for l in h["labels"])]
+        if not rows:
+            return True
+        i = min(idx, len(rows) - 1)
+        await _safe_edit(client, tg, chat_id, mid, wallet(rows[i], i, len(rows)),
+                         markup=wallet_keyboard(sid, tier, i, len(rows)))
+        return True
+
+    return False

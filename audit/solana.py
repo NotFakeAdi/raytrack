@@ -1,0 +1,332 @@
+"""Solana data layer. Everything chain-specific lives here.
+
+Token amounts are u64 and would lose precision as floats, so balances stay as
+Python ints throughout — rounding a whale's balance quietly corrupts every
+percentage derived from it.
+"""
+from dataclasses import dataclass, field
+
+SYSTEM_PROGRAM = "11111111111111111111111111111111"
+INCINERATOR = "1nc1nerator11111111111111111111111111111111"
+
+# Seed list only. The reliable check is the program-owner test in exclusion_kind;
+# hardcoded address lists go stale the moment a new AMM ships.
+SEED_EXCLUSIONS = {SYSTEM_PROGRAM: "burn", INCINERATOR: "burn"}
+
+POSITIONS_KEPT = 12
+
+# Dollar-pegged symbols, used only to say how much of a wallet is sitting in
+# stables rather than in something that can go to zero overnight.
+STABLES = {"USDC", "USDT", "USDS", "USDE", "USDY", "PYUSD", "DAI", "FDUSD", "USDH", "UXD"}
+
+MAX_SIG_PAGES = 3
+SIG_PAGE = 1000
+RECENT_TS_KEEP = 300
+
+
+@dataclass
+class Holder:
+    owner: str
+    amount: int
+    token_account: str
+    n_accounts: int
+    native_balance: int
+
+
+@dataclass
+class HolderPage:
+    holders: list[Holder] = field(default_factory=list)
+    excluded: list[dict] = field(default_factory=list)
+    total_accounts: int = 0
+    unique_owners: int = 0
+    excluded_amount: int = 0
+
+
+class SolanaAdapter:
+    def __init__(self, client):
+        self.h = client
+
+    # ---------------- token ----------------
+
+    async def get_token(self, mint: str) -> dict:
+        info = await self.h.get_account_info(mint)
+        if not info:
+            raise ValueError("That mint does not exist on Solana mainnet.")
+        supply = await self.h.get_supply(mint)
+
+        parsed = ((info or {}).get("data") or {}).get("parsed", {}).get("info", {}) or {}
+
+        meta: dict = {}
+        try:
+            asset = await self.h.get_asset(mint)
+            content = ((asset or {}).get("content") or {}).get("metadata") or {}
+            authorities = (asset or {}).get("authorities") or []
+            creators = (asset or {}).get("creators") or []
+            meta = {
+                "name": content.get("name"),
+                "symbol": content.get("symbol"),
+                "updateAuthority": authorities[0].get("address") if authorities else None,
+                "creator": next((c.get("address") for c in creators if c.get("verified")), None),
+                "mutable": (asset or {}).get("mutable"),
+            }
+        except Exception:
+            # DAS metadata is optional; a token without it is still auditable.
+            pass
+
+        return {
+            "mint": mint,
+            "decimals": parsed.get("decimals") or 0,
+            "supply": int(supply.get("amount") or 0),
+            "uiSupply": supply.get("uiAmount"),
+            # The first two things to look at. A live mint authority means supply
+            # can still be inflated under you; a live freeze authority means your
+            # tokens can be frozen in place.
+            "mintAuthority": parsed.get("mintAuthority"),
+            "freezeAuthority": parsed.get("freezeAuthority"),
+            **meta,
+        }
+
+    async def get_launch(self, mint: str) -> dict:
+        """Oldest signature on the mint is the deploy — but only if we reached it.
+
+        On a mint that trades, the signature history is far deeper than
+        MAX_SIG_PAGES, and the oldest signature we reach is just some recent
+        swap. Taking its feePayer as the deployer produced a 24-day-old token
+        reported as 21 minutes old with a random trader labelled "team". When
+        the walk is truncated, report nothing instead.
+        """
+        sigs, truncated = await self._walk_back(mint)
+        if not sigs:
+            return {}
+        if truncated:
+            return {"launchTruncated": True}
+        oldest = sigs[-1]
+        deployer = None
+        try:
+            parsed = await self.h.parse_transactions([oldest["signature"]])
+            deployer = (parsed[0] or {}).get("feePayer") if parsed else None
+        except Exception:
+            pass  # non-fatal: deployer stays unknown and insider tracing is skipped
+        return {
+            "launchSig": oldest["signature"],
+            "launchSlot": oldest.get("slot"),
+            "launchTs": oldest.get("blockTime"),
+            "deployer": deployer,
+        }
+
+    # ---------------- holders ----------------
+
+    async def get_holders(self, mint: str, *, top_n: int = 50, max_pages: int = 30) -> HolderPage:
+        by_owner: dict[str, dict] = {}
+        total_accounts = 0
+
+        for page in range(1, max_pages + 1):
+            res = await self.h.get_token_accounts(mint, page=page)
+            accounts = res.get("token_accounts") or []
+            if not accounts:
+                break
+            for acc in accounts:
+                amt = int(acc.get("amount") or 0)
+                if amt <= 0:
+                    continue
+                entry = by_owner.setdefault(acc["owner"], {"amount": 0, "accounts": []})
+                entry["amount"] += amt
+                entry["accounts"].append(acc["address"])
+                total_accounts += 1
+            if len(accounts) < 1000:
+                break
+
+        ranked = sorted(by_owner.items(), key=lambda kv: kv[1]["amount"], reverse=True)
+
+        # One batched call resolves both the exclusion test and the SOL balance
+        # used for the exchange heuristic.
+        infos = await self.h.get_multiple_accounts([a for a, _ in ranked[: top_n * 3]])
+
+        out = HolderPage(total_accounts=total_accounts, unique_owners=len(by_owner))
+        for addr, data in ranked:
+            info = infos.get(addr)
+            kind = exclusion_kind(addr, info)
+            if kind:
+                out.excluded_amount += data["amount"]
+                if len(out.excluded) < 12:
+                    out.excluded.append({"owner": addr, "kind": kind, "amount": data["amount"]})
+                continue
+            out.holders.append(Holder(
+                owner=addr,
+                amount=data["amount"],
+                token_account=data["accounts"][0],
+                n_accounts=len(data["accounts"]),
+                native_balance=int((info or {}).get("lamports") or 0),
+            ))
+            if len(out.holders) >= top_n:
+                break
+        return out
+
+    async def entry_tx(self, token_account: str) -> dict:
+        """When did this holder first get the token?
+
+        An associated token account exists for one mint only, so its oldest
+        signature IS the entry. One call, rather than walking a whale's entire
+        history hunting for the buy.
+        """
+        sigs, truncated = await self._walk_back(token_account)
+        if not sigs:
+            return {}
+        if truncated:
+            return {"entryTruncated": True}
+        oldest = sigs[-1]
+        return {
+            "entrySig": oldest["signature"],
+            "entrySlot": oldest.get("slot") or 0,
+            "entryTs": oldest.get("blockTime") or 0,
+            # Not truncated, so this is the account's whole history in one mint.
+            # Handed back for activity parsing rather than fetched again.
+            "sigs": sigs,
+        }
+
+    # ---------------- wallet enrichment ----------------
+
+    async def enrich(self, owner: str) -> dict:
+        """Age, activity, funding source and recent timestamps for one wallet.
+
+        recent_ts is what makes dormancy work: with the timestamps in hand you
+        can ask "when was this wallet last active before it bought" for any
+        token. Storing first and last only cannot answer that.
+        """
+        pages: list[list[dict]] = []
+        before = None
+        count = 0
+        exact = True
+
+        for i in range(MAX_SIG_PAGES):
+            page = await self.h.get_signatures(owner, limit=SIG_PAGE, before=before)
+            if not page:
+                break
+            pages.append(page)
+            count += len(page)
+            before = page[-1]["signature"]
+            if len(page) < SIG_PAGE:
+                break
+            if i == MAX_SIG_PAGES - 1:
+                exact = False  # older history exists, we stopped
+
+        if not pages:
+            return {"address": owner, "txCount": 0, "txCountExact": True, "recentTs": []}
+
+        flat = [s for p in pages for s in p]
+        newest, oldest = flat[0], flat[-1]
+
+        funder = None
+        if exact:
+            # Only meaningful if we actually reached the wallet's first tx.
+            try:
+                parsed = await self.h.parse_transactions([oldest["signature"]])
+                inbound = [t for t in ((parsed[0] or {}).get("nativeTransfers") or [])
+                           if t.get("toUserAccount") == owner]
+                if inbound:
+                    funder = max(inbound, key=lambda t: t.get("amount") or 0).get("fromUserAccount")
+            except Exception:
+                pass  # non-fatal: the wallet just has no traceable funder
+
+        return {
+            "address": owner,
+            "firstTxTs": oldest.get("blockTime") or 0,
+            "lastTxTs": newest.get("blockTime") or 0,
+            "txCount": count,
+            "txCountExact": exact,
+            "funder": funder,
+            "recentTs": [s["blockTime"] for s in flat if s.get("blockTime")][:RECENT_TS_KEEP],
+            "enrichedAt": int(__import__("time").time()),
+        }
+
+    async def portfolio(self, owner: str) -> dict:
+        """What is this wallet actually worth, across everything it holds?
+
+        Share of one token says nothing about size: 3% of a $40k launch is
+        $1,200. searchAssets prices every fungible position in a single call,
+        and showNativeBalance adds SOL, which is not in the fungible list.
+        """
+        try:
+            res = await self.h.search_fungible(owner)
+        except Exception:
+            return {"usdKnown": False}  # priced data is a nice-to-have, never fatal
+
+        positions = []
+        for it in (res or {}).get("items") or []:
+            info = it.get("token_info") or {}
+            usd = (info.get("price_info") or {}).get("total_price")
+            if not isinstance(usd, (int, float)) or usd <= 0:
+                continue
+            positions.append({"symbol": info.get("symbol") or it["id"][:4], "usd": float(usd)})
+
+        sol_usd = ((res or {}).get("nativeBalance") or {}).get("total_price")
+        if isinstance(sol_usd, (int, float)) and sol_usd > 0:
+            positions.append({"symbol": "SOL", "usd": float(sol_usd)})
+
+        positions.sort(key=lambda p: p["usd"], reverse=True)
+
+        return {
+            "usdKnown": True,
+            # Distinct priced holdings. Custodial wallets carry hundreds; this is
+            # corroboration, not a trigger, because an active trader can hold 500
+            # dust positions too.
+            "positionCount": len(positions),
+            "usdTotal": sum(p["usd"] for p in positions),
+            # Symbol match, not a mint allowlist. A scam token spoofing the USDC
+            # symbol carries whatever price the oracle gives it, which is ~0.
+            "stableUsd": sum(p["usd"] for p in positions if p["symbol"].upper() in STABLES),
+            "positions": positions[:POSITIONS_KEPT],
+        }
+
+    async def _walk_back(self, address: str) -> tuple[list[dict], bool]:
+        """Walks toward the oldest signature, keeping only the last page.
+
+        `truncated` is true when the cap was hit with more history behind us,
+        which means the oldest signature returned is NOT the account's first.
+        """
+        sigs: list[dict] = []
+        before = None
+        truncated = False
+        for i in range(MAX_SIG_PAGES):
+            page = await self.h.get_signatures(address, limit=SIG_PAGE, before=before)
+            if not page:
+                break
+            sigs = page
+            before = page[-1]["signature"]
+            if len(page) < SIG_PAGE:
+                break
+            if i == MAX_SIG_PAGES - 1:
+                truncated = True
+        return sigs, truncated
+
+
+def exclusion_kind(address: str, account_info: dict | None) -> str | None:
+    """Returns an exclusion reason, or None if this looks like a real wallet.
+
+    The general rule beats any hardcoded list: if the holder account is owned by
+    a program rather than the System Program, it is a pool, vault, PDA or escrow.
+    That single check removes Raydium, Meteora, pump.fun curves, staking
+    contracts and most bridges with nothing to maintain.
+    """
+    if address in SEED_EXCLUSIONS:
+        return SEED_EXCLUSIONS[address]
+    if not account_info:
+        return None  # unfunded system account, still a person
+    owner = account_info.get("owner")
+    if owner and owner != SYSTEM_PROGRAM:
+        return "pool"
+    return None
+
+
+def dormancy_gap(recent_ts: list[int], entry_ts: int) -> int | None:
+    """Gap between the wallet's last activity and its entry into this token.
+
+    Returns None when the answer is not knowable from what we cached, which is
+    better than reporting a confident wrong number.
+    """
+    if not entry_ts or not recent_ts:
+        return None
+    prior = [t for t in recent_ts if t < entry_ts]
+    if not prior:
+        return None  # the wallet's first-ever action was this buy
+    return entry_ts - max(prior)

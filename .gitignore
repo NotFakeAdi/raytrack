@@ -3,3 +3,6 @@
 __pycache__/
 last_rescore.json
 railway-vars.txt
+
+# Audit port: local env copy
+.env

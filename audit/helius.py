@@ -1,0 +1,145 @@
+"""Helius client. Throttling, retries and call accounting in one place.
+
+Ported from the Node scanner. Async httpx to match the rest of RayTrack, and a
+class rather than module functions because a scan needs to count its own calls —
+`h.calls` after a run is how you find out a token cost 300 credits before the
+monthly quota tells you.
+
+The throttle is per instance and the rate limiter is shared with nothing, so two
+concurrent scans would double the request rate. Scans are serialised upstream
+for exactly that reason.
+"""
+import asyncio
+import time
+
+import httpx
+
+RPC_HOST = "https://mainnet.helius-rpc.com"
+API_HOST = "https://api.helius.xyz"
+
+
+class HeliusError(RuntimeError):
+    pass
+
+
+class Helius:
+    def __init__(self, api_key: str, *, rps: float = 8.0, timeout: float = 30.0):
+        if not api_key:
+            raise HeliusError("HELIUS_API_KEY is not set")
+        self.api_key = api_key
+        self.rpc_url = f"{RPC_HOST}/?api-key={api_key}"
+        self.min_interval = 1.0 / rps
+        self.timeout = timeout
+        self.calls = 0
+        self._next = 0.0
+        self._lock = asyncio.Lock()
+        self._client: httpx.AsyncClient | None = None
+
+    async def __aenter__(self):
+        self._client = httpx.AsyncClient(timeout=self.timeout)
+        return self
+
+    async def __aexit__(self, *_):
+        if self._client:
+            await self._client.aclose()
+            self._client = None
+
+    async def _throttle(self):
+        # Reserve a slot under the lock, then sleep outside it, so eight
+        # coroutines line up one interval apart instead of all waking together.
+        async with self._lock:
+            now = time.monotonic()
+            at = max(now, self._next)
+            self._next = at + self.min_interval
+        wait = at - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+
+    async def _post(self, url: str, body: dict, attempt: int = 0) -> dict:
+        await self._throttle()
+        self.calls += 1
+        client = self._client
+        if client is None:
+            raise HeliusError("Helius used outside its context manager")
+
+        try:
+            res = await client.post(url, json=body)
+        except httpx.HTTPError:
+            if attempt >= 4:
+                raise
+            await asyncio.sleep(2**attempt)
+            return await self._post(url, body, attempt + 1)
+
+        if res.status_code == 429 or res.status_code >= 500:
+            if attempt >= 5:
+                raise HeliusError(f"Helius {res.status_code} after retries")
+            await asyncio.sleep(min(2**attempt, 16))
+            return await self._post(url, body, attempt + 1)
+        if res.status_code >= 400:
+            raise HeliusError(f"Helius {res.status_code}: {res.text[:200]}")
+        return res.json()
+
+    async def rpc(self, method: str, params):
+        data = await self._post(self.rpc_url, {
+            "jsonrpc": "2.0", "id": "1", "method": method, "params": params,
+        })
+        if data.get("error"):
+            err = data["error"]
+            raise HeliusError(f"{method}: {err.get('message') or err}")
+        return data.get("result")
+
+    async def get_account_info(self, address: str):
+        res = await self.rpc("getAccountInfo", [address, {"encoding": "jsonParsed"}])
+        return (res or {}).get("value")
+
+    async def get_multiple_accounts(self, addresses: list[str]) -> dict:
+        """Batch of up to 100. Always prefer this over looping getAccountInfo."""
+        out: dict[str, dict | None] = {}
+        for i in range(0, len(addresses), 100):
+            chunk = addresses[i:i + 100]
+            res = await self.rpc("getMultipleAccounts", [chunk, {"encoding": "jsonParsed"}])
+            for addr, val in zip(chunk, (res or {}).get("value") or []):
+                out[addr] = val
+        return out
+
+    async def get_signatures(self, address: str, *, limit: int = 1000, before: str | None = None):
+        opts: dict = {"limit": limit}
+        if before:
+            opts["before"] = before
+        return await self.rpc("getSignaturesForAddress", [address, opts]) or []
+
+    async def get_supply(self, mint: str) -> dict:
+        return (await self.rpc("getTokenSupply", [mint]) or {}).get("value") or {}
+
+    async def get_token_accounts(self, mint: str, *, page: int = 1, limit: int = 1000) -> dict:
+        """Every token account for a mint, paginated.
+
+        The only realistic route to a true top-50: getTokenLargestAccounts caps
+        at 20 and counts token accounts rather than owners.
+        """
+        return await self.rpc("getTokenAccounts", {
+            "mint": mint, "page": page, "limit": limit,
+            "options": {"showZeroBalance": False},
+        }) or {}
+
+    async def get_asset(self, mint: str):
+        return await self.rpc("getAsset", {"id": mint})
+
+    async def search_fungible(self, owner: str):
+        """Every fungible position a wallet holds, already priced, plus SOL.
+
+        One call per wallet, and the whole basis for the size tiers.
+        """
+        return await self.rpc("searchAssets", {
+            "ownerAddress": owner, "tokenType": "fungible", "limit": 1000, "page": 1,
+            "displayOptions": {"showNativeBalance": True, "showZeroBalance": False},
+        })
+
+    async def parse_transactions(self, signatures: list[str]) -> list[dict]:
+        url = f"{API_HOST}/v0/transactions?api-key={self.api_key}"
+        out: list[dict] = []
+        for i in range(0, len(signatures), 100):
+            res = await self._post(url, {"transactions": signatures[i:i + 100]})
+            if isinstance(res, list):
+                out.extend(res)
+        return out

@@ -275,13 +275,19 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                     markup=_akb("home"))
 
     elif cmd == "redeem":
+        # State before syntax. Asking someone to supply a code for a chat that
+        # is already unlocked sends them hunting for one they do not need.
+        if access.is_allowed(chat_id):
+            await reply(client, chat_id,
+                        "✅ This chat is already unlocked — no code needed.\n\n"
+                        "Send /help to see what it does.", mid)
+            return
         code = args[0] if args else ""
         if not code:
             await reply(client, chat_id,
-                        "Send the code with it: <code>/redeem ABCD-EFGH</code>", mid)
-            return
-        if access.is_allowed(chat_id):
-            await reply(client, chat_id, "This chat is already unlocked. Send /help.", mid)
+                        "🔒 This chat is locked.\n\nSend the code with the "
+                        "command: <code>/redeem ABCD-EFGH</code>\n\n"
+                        f'No code? Ask <a href="https://t.me/{OWNER}">@{OWNER}</a>.', mid)
             return
         ok, why = access.redeem(code, chat)
         if ok:

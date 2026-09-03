@@ -54,6 +54,7 @@ LABEL_NAMES = {
     "kol": "KOL",
     "smart_money": "Smart money",
     "bot": "Bot",
+    "exchange": "Potential exchange",
     "arb": "Arbitrage",
 }
 
@@ -89,7 +90,12 @@ DEFAULTS = {
     # Exchange is a pure size test. Transaction count saturates at the
     # enrichment ceiling, so a rule built on it is broken in both directions:
     # unreachable above the cap, indiscriminate below it.
-    "exchangeMinUsd": 5_000_000,
+    # An exchange is diversified by nature: it holds customer money in a lot of
+    # things at once. Size alone said the opposite -- one wallet with $7.7m in a
+    # single memecoin and dust either side of it was called an exchange, which
+    # is exactly what it is not.
+    "exchangeMinPositionUsd": 100_000,
+    "exchangeMinPositions": 5,
     "newHolderHours": 24,
     "gmgnStatsTop": 25,
     "minNotableUsd": 50000,
@@ -102,7 +108,8 @@ BOUNDS = {
     "bundleSlotWindow": (1, 20), "bundleMinGroup": (2, 20),
     "sniperMaxSlots": (1, 1000), "insiderMaxHops": (1, 5),
     "fishUsd": (1000, 200000), "richUsd": (1000, 500000), "whaleUsd": (1000, 1_000_000),
-    "exchangeMinUsd": (1_000_000, 50_000_000), "newHolderHours": (1, 168),
+    "exchangeMinPositionUsd": (25_000, 5_000_000),
+    "exchangeMinPositions": (2, 50), "newHolderHours": (1, 168),
     "gmgnStatsTop": (0, 25), "minNotableUsd": (0, 500000),
 }
 
@@ -177,14 +184,23 @@ def classify_all(holders: list[dict], token: dict, params: dict, insider_hops: d
         if deployer and h["owner"] == deployer:
             _add(h, "team", "this wallet deployed the token")
 
-        # Exchange: portfolio value alone. A wallet holding eight figures across
-        # everything is not somebody's position. This is a prompt to go look, not
-        # a finding — it carries real false positives, which is why the size tier
-        # below is still assigned rather than suppressed.
-        if h.get("usdKnown") and h.get("usdTotal", 0) >= p["exchangeMinUsd"]:
-            spread = f", {_fmt(h.get('positionCount', 0))} distinct holdings" if h.get("positionCount", 0) >= 100 else ""
-            _add(h, "exchange", f"{_money(h['usdTotal'])} across everything it holds{spread}"
-                                " — could be custodial, confirm on an explorer")
+        # Exchange: breadth, not size. An exchange holds customer money in many
+        # things at once, so what marks one is several large positions rather
+        # than one large wallet. Size alone flagged a wallet with $7.7m in a
+        # single memecoin and dust either side of it -- the opposite of custodial.
+        #
+        # Still a prompt to go and look rather than a finding: a fund or a
+        # treasury looks the same from here, which is why the size tier below is
+        # assigned as well rather than suppressed.
+        if h.get("usdKnown"):
+            big = [x for x in (h.get("positions") or [])
+                   if (x.get("usd") or 0) >= p["exchangeMinPositionUsd"]]
+            if len(big) >= p["exchangeMinPositions"]:
+                _add(h, "exchange",
+                     f"{len(big)} separate positions worth "
+                     f"{_money(p['exchangeMinPositionUsd'])} or more "
+                     f"({_money(h.get('usdTotal', 0))} in total) — spread like a "
+                     "custodial wallet, confirm on an explorer")
 
         # Just arrived: first received this token inside the window. Nothing to
         # do with wallet age — a two-year-old whale that bought an hour ago is

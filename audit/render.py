@@ -22,7 +22,7 @@ CAP = 4096
 SHOW_TRADES = False
 
 TIER = {
-    "whale": "WHALE", "rich": "RICH", "exchange": "EXCHANGE", "kol": "KOL",
+    "whale": "WHALE", "rich": "RICH", "exchange": "MAYBE EXCHANGE", "kol": "KOL",
     "smart_money": "SMART MONEY", "bot": "BOT", "arb": "ARB", "fresh": "FRESH",
     "dormant_7d": "DORMANT", "dormant_10d": "DORMANT",
     "team": "TEAM", "bundle": "BUNDLE", "sniper": "SNIPER",

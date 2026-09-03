@@ -58,6 +58,9 @@ FIXED = [
     "signature scan was being read as a birthday.",
     "A group could be added and never asked for a code, so long as an admin was "
     "the one typing.",
+    "\"Exchange\" was a pure size test, so a wallet with everything in one "
+    "memecoin was called custodial. It now needs several large positions at "
+    "once, which is what an exchange actually looks like.",
 ]
 
 REMOVED = [

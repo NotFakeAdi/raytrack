@@ -115,18 +115,30 @@ def _ticker(symbol) -> str:
 def _winrate(g: dict) -> str:
     """The win-rate line, or an honest account of why there is not one.
 
+    Three different absences, told apart, because they mean different things:
+
+      N/A   the record was read and cannot support a win rate -- too few tokens,
+            or nothing closed yet. There is data; it does not answer this.
+      no data  the lookup did not land at all, so nothing is known either way.
+
     GMGN reports a wallet that has never sold as 0%, which reads exactly like a
-    wallet that lost every trade. Printed beside "realised +$0" it is not a bad
-    record, it is an absent one, and saying so is more useful than a number that
-    means the opposite of what it looks like.
+    wallet that lost every trade. Beside "realised +$0" that is not a bad record,
+    it is an absent one.
     """
     wr, tokens = g.get("winRate"), g.get("tokens") or 0
+
+    if wr is None and not g.get("statsKnown"):
+        return "Win rate <i>— not enough data</i>"
+
     if wr is not None and wr <= 0 and not g.get("sells") and not (g.get("realisedUsd") or 0):
-        return f"<i>No closed trades yet across {tokens} tokens</i>"
-    if wr is not None:
-        return f"Win rate <b>{round(wr)}%</b> over {tokens} tokens"
-    return "Win rate <i>" + ("not enough trades to score" if g.get("statsKnown")
-                             else "not looked up") + "</i>"
+        return (f"Win rate <b>N/A</b> <i>— no closed trades yet"
+                + (f" across {tokens} tokens" if tokens else "") + "</i>")
+
+    if wr is None:
+        return (f"Win rate <b>N/A</b> <i>— only {tokens} "
+                f"token{'' if tokens == 1 else 's'} traded, too few to score</i>")
+
+    return f"Win rate <b>{round(wr)}%</b> over {tokens} tokens"
 
 
 def _meter(score: int, width: int = 10) -> str:
@@ -957,9 +969,11 @@ def watch_alert(hit: dict) -> str:
     # Whether this wallet has ever been right. Cached where possible, and simply
     # absent when it is not — a missing record is never dressed up as a finding.
     if g:
-        rec = []
-        if g.get("winRate") is not None:
-            rec.append(_winrate(g))
+        # Always, never conditionally. Skipping the line when there is no win
+        # rate left a record block that opened on "Net -$172" with no hint that
+        # a win rate had been looked for at all -- _winrate says why there is
+        # not one, which is the useful half of the answer for a day-old wallet.
+        rec = [_winrate(g)]
         if g.get("netUsd") is not None:
             rec.append(f"Net {signed(g['netUsd'])} in the last 30 days")
         if g.get("avgHoldSec"):

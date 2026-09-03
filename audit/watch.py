@@ -235,25 +235,40 @@ def _span_words(seconds: float) -> str:
 
 
 async def _mcap(client, mint: str) -> float | None:
-    """The token's market cap, tried more than once.
+    """The token's market cap, from either of two indexes.
 
-    A single failed lookup used to blank the figure and the alert simply left
-    the phrase out -- "Bought $2.0k" with no idea at what valuation, which is
-    half the information. DexScreener had the number; the call did not land.
+    A single failed lookup used to blank the figure and the alert left the
+    phrase out -- "Bought $2.0k" with no idea at what valuation, which is half
+    the information. Retrying DexScreener was not enough: when it rate-limits,
+    every attempt inside a few seconds gets the same refusal, and an alert had
+    "market cap unavailable" for a token whose cap it serves happily on request.
 
-    Falls back to FDV, which for a launchpad token with no locked supply is the
-    same number, and is occasionally the only one of the two present.
+    So the fallback is a different service rather than another try at the same
+    one. Jupiter carries mcap for the same tokens and fails independently.
+
+    FDV stands in for market cap where only it is present; for a launchpad token
+    with no locked supply they are the same number.
     """
-    for attempt in range(3):
+    for attempt in range(2):
         try:
             m = await get_market(client, mint) or {}
-            cap = m.get("marketCap") or m.get("fdv")
-            if cap:
+            if cap := (m.get("marketCap") or m.get("fdv")):
                 return float(cap)
         except Exception:
             pass
-        if attempt < 2:
-            await asyncio.sleep(1.0 + attempt)
+        if attempt == 0:
+            await asyncio.sleep(1.5)
+
+    try:
+        r = await client.get("https://lite-api.jup.ag/tokens/v2/search",
+                             params={"query": mint}, timeout=10)
+        if r.status_code == 200:
+            data = r.json()
+            tok = (data[0] if isinstance(data, list) and data else data) or {}
+            if cap := (tok.get("mcap") or tok.get("fdv")):
+                return float(cap)
+    except Exception:
+        pass
     return None
 
 
@@ -538,8 +553,10 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     age = leg["ts"] - (w.get("firstTxTs") or 0)
     if w.get("firstTxTs") and 0 <= age <= p["freshAgeDays"] * 86400             and (w.get("txCount") or 0) < p["freshMaxTx"]:
         labels.append("fresh")
-        reasons.append(f"wallet is {max(1, round(age / 86400))} days old, "
-                       f"{w.get('txCount', 0)} transactions all in")
+        days = max(1, round(age / 86400))
+        txs = w.get("txCount", 0)
+        reasons.append(f"wallet is {days} day{'' if days == 1 else 's'} old, "
+                       f"{txs} transaction{'' if txs == 1 else 's'} all in")
 
     # Size last. On its own it is a reason to look; alongside either of the
     # above it is what makes them worth interrupting a room for.

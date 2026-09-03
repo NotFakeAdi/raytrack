@@ -52,6 +52,24 @@ TG_SECRET       = os.getenv("TELEGRAM_WEBHOOK_SECRET", "")  # Telegram -> us
 BOT_OWNER       = os.getenv("BOT_OWNER_HANDLE", "breezesk").lstrip("@")
 PUBLIC_URL      = os.getenv("PUBLIC_URL", "").rstrip("/")
 
+# --- which chat platform this process is speaking to -------------------------
+# One codebase, two front ends. Everything below the transport -- the scanner,
+# the watches, the wallet store, the alert policy -- is identical, so the only
+# thing that changes is where a "chat id" comes from and how a message is
+# drawn. Set PLATFORM=discord (or just leave DISCORD_BOT_TOKEN set and
+# TELEGRAM_BOT_TOKEN unset) and the Discord entry point takes over.
+DISCORD_TOKEN   = os.getenv("DISCORD_BOT_TOKEN", "")
+# Typed prefix for text commands. Discord reserves "/" for application
+# commands, so a plain-text command needs a character of its own.
+DISCORD_PREFIX  = os.getenv("DISCORD_PREFIX", ".")
+# Numeric Discord user id of the owner, so a locked channel can @mention them
+# rather than printing a handle nobody can click.
+BOT_OWNER_ID    = os.getenv("BOT_OWNER_ID", "").strip()
+
+PLATFORM = (os.getenv("PLATFORM", "").strip().lower()
+            or ("discord" if DISCORD_TOKEN and not TELEGRAM_TOKEN else "telegram"))
+IS_DISCORD = PLATFORM == "discord"
+
 
 def _ids(raw: str) -> list[int]:
     out = []
@@ -66,10 +84,47 @@ def _ids(raw: str) -> list[int]:
     return out
 
 
-# Where alerts go. Comma-separated: a group, a DM, or both.
-CHAT_IDS = _ids(os.getenv("TELEGRAM_CHAT_IDS", os.getenv("TELEGRAM_CHAT_ID", "")))
-# Who may run mutating commands (/add, /remove, /set, /mute).
-ADMIN_IDS = _ids(os.getenv("TELEGRAM_ADMIN_IDS", ""))
+# Where alerts go. Comma-separated: a group, a DM, or both. On Discord a
+# "chat" is a channel, which keeps every id in the system one kind of thing --
+# the access codes, the alert routing and the watch seats all key off it.
+if IS_DISCORD:
+    CHAT_IDS = _ids(os.getenv("DISCORD_CHANNEL_IDS", os.getenv("DISCORD_CHANNEL_ID", "")))
+    ADMIN_IDS = _ids(os.getenv("DISCORD_ADMIN_IDS", ""))
+else:
+    CHAT_IDS = _ids(os.getenv("TELEGRAM_CHAT_IDS", os.getenv("TELEGRAM_CHAT_ID", "")))
+    # Who may run mutating commands (/add, /remove, /set, /mute).
+    ADMIN_IDS = _ids(os.getenv("TELEGRAM_ADMIN_IDS", ""))
+
+# Guilds whose every channel is allowed, so a server does not have to redeem a
+# code per channel. Discord only; empty means "per-channel, like Telegram".
+GUILD_IDS = _ids(os.getenv("DISCORD_GUILD_IDS", "")) if IS_DISCORD else []
+
+
+def is_group(chat_id) -> bool:
+    """Is this a room with other people in it, or one person's DM?
+
+    Telegram encodes it in the sign of the id. Discord ids are all positive, so
+    the platform layer registers DM channels here as it meets them and this
+    answers from that.
+    """
+    if not IS_DISCORD:
+        try:
+            return int(chat_id) < 0
+        except (TypeError, ValueError):
+            return False
+    return int(chat_id) not in _DM_CHATS
+
+
+_DM_CHATS: set[int] = set()
+
+
+def note_chat_kind(chat_id, is_dm: bool) -> None:
+    """Told by the Discord layer which channels are DMs."""
+    try:
+        cid = int(chat_id)
+    except (TypeError, ValueError):
+        return
+    _DM_CHATS.add(cid) if is_dm else _DM_CHATS.discard(cid)
 
 # --- alert policy -----------------------------------------------------------
 # A-tier: every buy at or above this size. Tuned from history: 1.0 SOL keeps

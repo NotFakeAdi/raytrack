@@ -1,4 +1,5 @@
 .env
+.env.discord
 *.db
 __pycache__/
 last_rescore.json

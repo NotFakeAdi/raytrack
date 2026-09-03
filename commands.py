@@ -444,7 +444,7 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
 
     elif cmd in ("audit", "scanhelp"):
         from audit.menu import keyboard as _akb, panel as _apanel
-        await reply(client, chat_id, _apanel("home", is_group=chat_id < 0), mid,
+        await reply(client, chat_id, _apanel("home", is_group=config.is_group(chat_id)), mid,
                     markup=_akb("home"))
 
     elif cmd == "redeem":

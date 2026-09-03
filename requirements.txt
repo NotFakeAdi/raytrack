@@ -5,4 +5,8 @@ python-dotenv==1.0.1
 apscheduler==3.11.0
 openpyxl==3.1.5
 
+# Discord front end. Unused by the Telegram deployment, and cheap enough to
+# install there anyway rather than keeping two requirements files that drift.
+discord.py==2.7.1
+
 # audit scanner: no new dependencies, it uses httpx which is already here

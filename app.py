@@ -47,6 +47,15 @@ async def lifespan(_: FastAPI):
     # and keeping it in step with the router by hand did not work: removed
     # commands lingered in the menu and new ones never appeared.
     asyncio.create_task(_publish_commands())
+    # Push the address list to Helius on every boot.
+    #
+    # Alerts and token watches both ride one Helius webhook, and that webhook
+    # belongs to the API key's account. Rotating the key -- which is the normal
+    # thing to do when one runs out of credits -- moves the bot to an account
+    # with no webhook on it, and nothing here noticed: sync only ran when a
+    # wallet or a watch changed, so the bot would sit silent until somebody
+    # happened to add one, with every other sign of health intact.
+    asyncio.create_task(_sync_webhook_on_boot())
     # Close out any scan the previous process died holding, so a frozen progress
     # bar from a crash or a hard redeploy does not sit there forever.
     asyncio.create_task(_recover_scans())
@@ -203,6 +212,14 @@ async def evaluate(leg: dict) -> None:
         db.log_alert(mint, side, 1)
         if side == "buy":
             _schedule(landed, mint, "buy", tok, wallet, sol)
+
+
+async def _sync_webhook_on_boot() -> None:
+    await asyncio.sleep(2)  # let the client settle before a 40s call
+    try:
+        print("[boot]", await commands.sync_webhook(client))
+    except Exception as e:
+        print("[boot] webhook sync failed", type(e).__name__, e)
 
 
 async def followup_worker() -> None:

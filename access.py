@@ -64,11 +64,31 @@ def is_admin(user_id) -> bool:
     return user_id in config.ADMIN_IDS
 
 
+# Chats allowed for the life of this process, without a code and without being
+# written to disk. Discord's unit of ownership is a server rather than a
+# channel, so DISCORD_GUILD_IDS names servers and the bot registers each
+# channel here as it meets one. Not persisted on purpose: it is derived from the
+# environment, so it should disappear when the environment changes.
+_session_allowed: set[int] = set()
+
+
+def allow_chat(chat_id) -> None:
+    try:
+        _session_allowed.add(int(chat_id))
+    except (TypeError, ValueError):
+        pass
+
+
 def is_allowed(chat_id) -> bool:
     # Environment allowlist first, so chats served before codes existed are
     # grandfathered in rather than being locked out by an upgrade.
     if config.CHAT_IDS and chat_id in config.CHAT_IDS:
         return True
+    try:
+        if int(chat_id) in _session_allowed:
+            return True
+    except (TypeError, ValueError):
+        pass
     return str(chat_id) in _db["chats"]
 
 
@@ -135,18 +155,34 @@ def unused_codes() -> list[str]:
     return [c for c, v in _load()["codes"].items() if v.get("uses", 0) > 0]
 
 
+def owner_link(owner: str) -> str:
+    """How to point at the person who hands out codes, on this platform.
+
+    Telegram has a t.me link for every handle. Discord has none -- a username
+    is not addressable -- so a numeric id becomes a real mention and a bare
+    handle stays a bare handle rather than a dead link.
+    """
+    if not config.IS_DISCORD:
+        return f'<a href="https://t.me/{owner}">@{owner}</a>'
+    if config.BOT_OWNER_ID.isdigit():
+        return f"<@{config.BOT_OWNER_ID}>"
+    return f"<b>@{owner}</b>"
+
+
 def locked_message(chat: dict, owner: str) -> str:
     """What a locked chat is told. Named after the owner rather than a generic
     "ask for access", because the next question is always who to ask."""
     group = chat.get("type") != "private"
-    where = "this group" if group else "your DMs"
+    where = ("this channel" if config.IS_DISCORD else "this group") if group \
+        else "your DMs"
+    cmd = f"{config.DISCORD_PREFIX}redeem" if config.IS_DISCORD else "/redeem"
     return (
-        f"🔒 <b>Phooka Wallets</b> is locked in {where}.\n\n"
+        "\U0001f512 <b>Phooka Wallets</b> is locked in " + where + ".\n\n"
         "Tracked-wallet alerts, and holder audits for any Solana token.\n\n"
         f"<b>To unlock {where}</b>\n"
-        f'1. DM <a href="https://t.me/{owner}">@{owner}</a> for a code\n'
-        f"2. Send <code>/redeem YOUR-CODE</code> "
-        + ("right here in this group" if group else "here")
+        f"1. Ask {owner_link(owner)} for a code\n"
+        f"2. Send <code>{cmd} YOUR-CODE</code> "
+        + ("right here" if group else "here")
         + "\n\n<i>A code unlocks the chat it is redeemed in"
         + (", so one code covers everyone here." if group else ".")
         + "</i>"

@@ -307,7 +307,8 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
     # /audit panels: one message that swaps its own contents.
     if parts[1] == "m":
         which = parts[2]
-        await _safe_edit(client, tg, chat_id, mid, menu_panel(which, is_group=chat_id < 0),
+        await _safe_edit(client, tg, chat_id, mid,
+                         menu_panel(which, is_group=config.is_group(chat_id)),
                          markup=menu_keyboard(which))
         return True
 

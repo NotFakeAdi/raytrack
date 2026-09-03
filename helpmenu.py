@@ -9,7 +9,24 @@ One message that swaps its own contents: a short home page saying what the two
 halves are, and a page each. Callbacks are prefixed "h|" to match RayTrack's
 existing "p|" paging and stay clear of the audit keyboard's "a:".
 """
+import config
 from audit.classify import DEFAULTS
+
+
+def _how_to_type() -> list[str]:
+    """Discord has two ways to run a command and Telegram has one.
+
+    Said once, on the home page, rather than rewriting every "/scan <mint>" in
+    the help: on Discord both forms work and the slash form is the one the
+    client autocompletes, so nothing below has to change.
+    """
+    if not config.IS_DISCORD:
+        return []
+    p = config.DISCORD_PREFIX
+    return ["",
+            f"<i>Type <b>/</b> for the command list, or use <b>{p}</b> — "
+            f"<code>{p}scan &lt;mint&gt;</code> and <code>/scan</code> do the "
+            "same thing.</i>"]
 
 
 def panel(which: str, *, is_admin: bool = False) -> str:
@@ -148,7 +165,7 @@ def panel(which: str, *, is_admin: bool = False) -> str:
         "wallet or a fresh one buys in.",
         "",
         "<i>Pick one for its commands.</i>",
-    ])
+    ] + _how_to_type())
 
 
 def keyboard(which: str) -> dict:

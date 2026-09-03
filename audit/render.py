@@ -23,7 +23,7 @@ SHOW_TRADES = False
 
 TIER = {
     "whale": "WHALE", "rich": "RICH", "exchange": "EXCHANGE", "kol": "KOL",
-    "smart_money": "SMART MONEY", "bot": "BOT", "fresh": "FRESH",
+    "smart_money": "SMART MONEY", "bot": "BOT", "arb": "ARB", "fresh": "FRESH",
     "dormant_7d": "DORMANT", "dormant_10d": "DORMANT",
     "team": "TEAM", "bundle": "BUNDLE", "sniper": "SNIPER",
     "insider_linked": "INSIDER", "shrimp": "SHRIMP", "fish": "FISH",
@@ -922,7 +922,11 @@ def watch_alert(hit: dict) -> str:
     # on a wallet's first buy of a watched token -- a top-up gets the one-line
     # notice instead -- and that distinction is the whole point of the alert,
     # so it goes in words.
-    bought = f"<b>First buy — {money(hit['buyUsd'])}</b>"
+    # "First buy" alone claims more than was checked: a watch sees only what has
+    # happened since it started, and the wallet may have been trading this token
+    # all morning.
+    bought = (f"<b>Bought {money(hit['buyUsd'])}</b>" if hit.get("heldBefore")
+              else f"<b>First buy since the watch started — {money(hit['buyUsd'])}</b>")
     # And the valuation is never silently dropped. A failed market cap lookup
     # used to remove the phrase entirely, leaving "Bought $2.0k" with no idea
     # at what price -- half the information, and no sign any was missing.
@@ -940,6 +944,9 @@ def watch_alert(hit: dict) -> str:
             L.append(f"<i>{moved(delta)} since the watch started "
                      f"({money(hit['mcapAtWatch'])} mc)</i>")
 
+    if hit.get("heldBefore"):
+        L.append(f"<i>Already held about {money(hit['heldBefore'])} of it before this "
+                 f"— not a new position</i>")
     if hit.get("usdKnown"):
         L.append(f"Wallet worth <b>{money(hit['usdTotal'])}</b> across "
                  f"{hit.get('positionCount', 0)} positions")

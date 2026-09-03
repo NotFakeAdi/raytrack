@@ -24,6 +24,11 @@ LABELS = [
     "kol",
     "smart_money",
     "bot",
+    # Arbitrage is a strategy, not a statement about who presses the button, so
+    # it gets its own label rather than being folded into "bot". It still
+    # changes what a position means -- the balance is inventory rather than
+    # conviction -- which is why it is worth saying at all.
+    "arb",
     "fresh",
     "new_holder",
     # Two dormancy tiers, longest first so primary_label prefers the notable one.
@@ -49,6 +54,7 @@ LABEL_NAMES = {
     "kol": "KOL",
     "smart_money": "Smart money",
     "bot": "Bot",
+    "arb": "Arbitrage",
 }
 
 
@@ -298,7 +304,10 @@ IDENTITY = [
     # changes what a position means rather than how much to like it.
     ("sandwich_bot", "bot", "GMGN tags it as a sandwich bot"),
     ("mev_bot", "bot", "GMGN tags it as an MEV bot"),
-    ("arbitrager", "bot", "GMGN tags it as an arbitrageur, so the balance is inventory"),
+    # Not "bot". GMGN applies this tag broadly and it was responsible for every
+    # bot call in a forty-wallet sample. It says what the wallet is doing, not
+    # whether a person is doing it.
+    ("arbitrager", "arb", "GMGN tags it as an arbitrageur, so the balance is inventory"),
 ]
 
 KOL_FOLLOWERS = 10000

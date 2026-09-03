@@ -592,11 +592,29 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
                for r in subject["reasons"]]
     reasons = [r for r in reasons if r]
 
+    # Whether this is really a first entry, or only the first one this watch has
+    # seen. A watch started five minutes ago knows nothing about the four buys
+    # and two sells the wallet made this morning, so calling the next one a
+    # "first buy" states something that was never checked.
+    #
+    # Free to work out: if the wallet's position in this token is worth
+    # appreciably more than the buy that just landed, it held some already. The
+    # portfolio may be a cached one taken before the buy, which can only make
+    # this miss -- it cannot invent a holding that is not there.
+    sym = (entry.get("symbol") or "").strip().lower()
+    held_before = None
+    for pos in (w.get("positions") or []):
+        if sym and (pos.get("symbol") or "").strip().lower() == sym:
+            if pos["usd"] > usd * 1.5:
+                held_before = pos["usd"] - usd
+            break
+
     entry.setdefault("alerted", {})[leg["wallet"]] = {
         "at": int(time.time()), "labels": labels, "buys": 1,
         "lastNote": int(time.time())}
     _save()
-    return {**w, "kind": "major", "labels": labels, "reasons": reasons, "buyUsd": usd,
+    return {**w, "kind": "major", "heldBefore": held_before,
+            "labels": labels, "reasons": reasons, "buyUsd": usd,
             "qty": leg.get("qty"), "mcap": mcap,
             "mcapAtWatch": entry.get("mcapAtWatch"), "gmgn": record,
             "symbol": entry.get("symbol"), "mint": leg["mint"], "sig": leg["sig"],

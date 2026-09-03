@@ -135,6 +135,7 @@ def panel(which: str, *, is_admin: bool = False) -> str:
                 "<b>/add &lt;address&gt;</b> [A|B] — track a wallet",
                 "<b>/remove &lt;address&gt;</b> — stop tracking",
                 "<b>/set &lt;key&gt; &lt;value&gt;</b> — tune a threshold",
+                "<b>/selftest</b> — probe every dependency and say what is broken",
                 "<b>/newcode</b> — mint an access code",
                 "<b>/chats</b> — every chat unlocked by a code",
                 "<b>/lock &lt;chat id&gt;</b> — revoke a chat's access",

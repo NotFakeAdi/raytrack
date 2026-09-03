@@ -17,6 +17,7 @@ import access
 import alertprefs
 import intro
 import quota
+import selftest
 import trackprefs
 import tracked
 from config import CHAT_IDS, ADMIN_IDS, TELEGRAM_TOKEN, short
@@ -319,7 +320,9 @@ def _stamp(ts) -> str:
 # ...and the ones an admin needs to mint a code or check what is unlocked. Note
 # what is NOT here: scan, walletcheck, watch, status, list, top. Being an admin
 # does not make an unauthorised room authorised.
-ADMIN_UNLOCK_CMDS = {"newcode", "chats", "lock", "terminatebot"}
+# selftest is here too: a diagnostic that only runs once everything else
+# already works is a diagnostic for the wrong day.
+ADMIN_UNLOCK_CMDS = {"newcode", "chats", "lock", "terminatebot", "selftest"}
 
 
 def _near(cmd: str) -> str | None:
@@ -435,6 +438,18 @@ def _leave_span(text: str) -> int | None:
     mult = 60 if unit.startswith("m") and unit != "w" else         3600 if unit.startswith("h") else 604800 if unit.startswith("w") else 86400
     secs = int(n * mult)
     return secs if 60 <= secs <= 365 * 86400 else None
+
+
+async def _run_selftest(client: httpx.AsyncClient, chat_id, mid) -> None:
+    try:
+        text = await selftest.run(client, tg, chat_id)
+    except Exception as e:
+        text = f"❌ The check itself failed: {type(e).__name__}: {e}"
+    try:
+        await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                 text=text, parse_mode="HTML", disable_web_page_preview=True)
+    except Exception:
+        await reply(client, chat_id, text)
 
 
 async def handle(client: httpx.AsyncClient, msg: dict) -> None:
@@ -652,6 +667,13 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                     + "<i>Access here is revoked when it goes, so adding it back "
                       "needs a fresh code. </i><code>/terminatebot cancel</code>"
                       "<i> calls it off.</i>", mid)
+
+    elif cmd in ("selftest", "diagnose", "checkup") and access.is_admin(uid):
+        sent = await reply(client, chat_id, "🩺 Checking every part…", mid)
+        pid = ((sent or {}).get("result") or {}).get("message_id")
+        # Backgrounded: the probes take seconds and this runs inside the
+        # Telegram webhook request, which must not be held open.
+        asyncio.create_task(_run_selftest(client, chat_id, pid))
 
     elif cmd == "newcode" and access.is_admin(uid):
         code = access.mint(" ".join(args))

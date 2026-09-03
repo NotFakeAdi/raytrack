@@ -183,7 +183,8 @@ async def evaluate(leg: dict) -> None:
                 px = await enrich.sol_price(client)
                 text = alerts.cluster(members, tok, px, escalate,
                                       db.first_seen(mint))
-                landed = await alerts.send(client, text, mint)
+                landed = await alerts.send(client, text, mint,
+                                           [m["wallet"] for m in members])
                 if landed:
                     db.log_alert(mint, "cluster", n)
                     _schedule(landed, mint, "cluster", tok, None,
@@ -208,7 +209,7 @@ async def evaluate(leg: dict) -> None:
     vname = enrich.venue(leg.get("venue"))
     build = alerts.sell_card if side == "sell" else alerts.buy_card
     text = build(wallet, tok, sol, sol * px, qty, vname, pos, held, seen, px)
-    landed = await alerts.send(client, text, mint)
+    landed = await alerts.send(client, text, mint, [wallet])
     if landed:
         db.log_alert(mint, side, 1)
         if side == "buy":

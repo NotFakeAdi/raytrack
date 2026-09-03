@@ -16,6 +16,8 @@ import helpmenu
 import access
 import alertprefs
 import quota
+import trackprefs
+import tracked
 from config import CHAT_IDS, ADMIN_IDS, TELEGRAM_TOKEN, short
 from config import BOT_OWNER as OWNER
 
@@ -164,6 +166,24 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
                                       (cq.get('from') or {}).get('id')):
         return
 
+    if data.startswith("tw|"):
+        parts = data.split("|")
+        if parts[1] == "noop":
+            return
+        page = 0
+        if parts[1] == "page":
+            page = int(parts[2])
+        elif parts[1] == "all":
+            trackprefs.set_prefs(chat_id, mode=trackprefs.ALL, onboarded=True)
+        else:
+            trackprefs.onboard(chat_id, keep=(parts[2] == "keep"),
+                               alerts=(parts[1] == "on"), seed=[])
+        text, kb = tracked.panel(chat_id, page)
+        await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                 text=text, parse_mode="HTML", disable_web_page_preview=True,
+                 reply_markup=kb)
+        return
+
     if data.startswith("wa|"):
         parts = data.split("|")
         if parts[1] == "p":
@@ -216,7 +236,7 @@ async def handle_membership(client: httpx.AsyncClient, mcm: dict) -> None:
 
 # Every command the router answers to, so a typo can be pointed at the real one.
 KNOWN = ("help", "home", "info", "audit", "scan", "walletcheck", "wallet", "status",
-         "watch", "unwatch", "watchlist", "walletalerts",
+         "watch", "unwatch", "watchlist", "walletalerts", "trackedwallets",
          "list", "top", "settings", "id", "redeem", "add", "remove", "tier", "set",
          "newcode", "chats", "lock")
 
@@ -510,6 +530,13 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                         mid, markup=helpmenu.keyboard("home"))
             await reply(client, chat_id, helpmenu.panel("home", is_admin=uid in ADMIN_IDS),
                         None, markup=helpmenu.keyboard("home"))
+            # Ask, once, before ever speaking here unprompted. The bot arrives
+            # already following wallets somebody else chose, and assuming a new
+            # room wants them -- and wants to be interrupted by them -- is two
+            # assumptions it has no business making.
+            if not trackprefs.is_onboarded(chat_id):
+                text, kb = tracked.onboard_card(len(store.all()))
+                await reply(client, chat_id, text, None, markup=kb)
         else:
             await reply(client, chat_id, {
                 "unknown": f'That code is not one of mine. Ask '
@@ -577,6 +604,10 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         asyncio.create_task(
             audit_cmd.run(client, chat_id, args[0], reply, tg, reply_to=mid))
 
+    elif cmd in ("trackedwallets", "tracked", "following"):
+        text, kb = tracked.panel(chat_id)
+        await reply(client, chat_id, text, mid, markup=kb)
+
     elif cmd in ("walletalerts", "alerts"):
         text, kb = _alerts_panel(chat_id)
         await reply(client, chat_id, text, mid, markup=kb)
@@ -597,6 +628,9 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                 await reply(client, chat_id, "usage: /add &lt;address&gt; [A|B]", mid); return
             tier = args[1].upper() if len(args) > 1 and args[1].upper() in ("A", "B") else "B"
             ok, why = store.add(args[0], tier)
+            # Following it here too, so adding a wallet in a room that picked a
+            # subset actually makes that room hear about it.
+            trackprefs.follow(chat_id, args[0])
             note = await sync_webhook(client) if ok else ""
             await reply(client, chat_id,
                         f"{'✅' if ok else '⚠️'} <code>{short(args[0], 5)}</code> {why}"
@@ -605,7 +639,13 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         elif cmd == "remove":
             if not args:
                 await reply(client, chat_id, "usage: /remove &lt;address&gt;", mid); return
-            ok, why = store.remove(args[0])
+            # Unfollowed here first. A wallet is only dropped from the shared
+            # registry -- and from the webhook -- when no chat is left following
+            # it, because one room losing interest is not the same as everybody
+            # losing interest.
+            trackprefs.unfollow(chat_id, args[0], sorted(store.all()))
+            still_wanted = any(trackprefs.follows(c, args[0]) for c in CHAT_IDS)
+            ok, why = (False, "no longer followed here") if still_wanted                 else store.remove(args[0])
             note = await sync_webhook(client) if ok else ""
             await reply(client, chat_id,
                         f"{'✅' if ok else '⚠️'} <code>{short(args[0], 5)}</code> {why}"

@@ -12,6 +12,8 @@ import html, math, sys, time, httpx
 from config import TELEGRAM_TOKEN, CHAT_IDS
 import enrich, store
 import alertprefs
+import trackprefs
+import access
 
 API = "https://api.telegram.org/bot{}/sendMessage"
 
@@ -130,7 +132,8 @@ TESTING_NOTICE = (
 )
 
 
-async def send(client: httpx.AsyncClient, text: str, mint: str) -> list[tuple[int, int]]:
+async def send(client: httpx.AsyncClient, text: str, mint: str,
+               wallets: list[str] | None = None) -> list[tuple[int, int]]:
     """Broadcast to every configured chat.
 
     Returns [(chat_id, message_id)] for messages that landed, so follow-ups
@@ -149,7 +152,26 @@ async def send(client: httpx.AsyncClient, text: str, mint: str) -> list[tuple[in
     # Chats that have paused the tracking half are skipped here rather than at
     # the source: a cluster still forms, follow-ups still fall due, and a chat
     # that resumes tomorrow rejoins a running system rather than a restarted one.
-    for chat_id in alertprefs.awake(CHAT_IDS):
+    # Who this particular alert is for. A chat hears about a wallet only if it
+    # subscribes to that wallet and has alerts switched on, so a room that kept
+    # a handful out of the eighty-four is not told about the other eighty.
+    #
+    # A cluster names several wallets and goes to any chat following one of
+    # them: the finding is that these wallets converged, and a room following
+    # two of the five still wants to know.
+    # Every chat that could hear this: the rooms named in the environment, plus
+    # any that unlocked themselves with a code. Iterating CHAT_IDS alone meant a
+    # group could unlock, opt in, and still be told nothing -- the switch worked
+    # and the message had nowhere to go.
+    audience = list(CHAT_IDS) + [int(c["id"]) for c in access.chats()
+                                 if str(c["id"]).lstrip("-").isdigit()]
+    targets = alertprefs.awake(dict.fromkeys(audience))
+    if wallets:
+        targets = [c for c in targets
+                   if any(trackprefs.follows(c, w) for w in wallets)]
+    else:
+        targets = [c for c in targets if trackprefs.wants_alerts(c)]
+    for chat_id in targets:
         try:
             r = await client.post(API.format(TELEGRAM_TOKEN), timeout=20, json={
                 "chat_id": chat_id, "text": text, "parse_mode": "HTML",

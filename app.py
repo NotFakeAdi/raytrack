@@ -37,6 +37,13 @@ async def lifespan(_: FastAPI):
     asyncio.create_task(_publish_commands())
     _worker = asyncio.create_task(followup_worker())
     yield
+    # Shutdown. Running scans are told before the process goes, so a redeploy
+    # does not leave a progress bar frozen mid-scan looking like a hang.
+    try:
+        from audit.command import abort_inflight
+        await asyncio.wait_for(abort_inflight("the bot restarted"), timeout=5)
+    except Exception:
+        pass
     if _worker:
         _worker.cancel()
     await client.aclose()

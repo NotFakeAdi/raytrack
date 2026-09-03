@@ -29,6 +29,12 @@ _running_for: int | None = None
 # both got past a check that only set the flag once the lock was won.
 _active: set[int] = set()
 
+# Scans currently running, so a shutdown can tell them what happened. A redeploy
+# kills the process mid-scan and the progress message simply stops updating,
+# which is indistinguishable from a hang — and the whole reason two scans looked
+# "stuck" was a deploy landing a minute after each one started.
+_inflight: dict[int, dict] = {}
+
 # Finished scans, held against a short id so a button can reach them. A Telegram
 # callback carries 64 bytes and a Solana address alone is 44, so results cannot
 # travel in the button — and rescanning per tap is unthinkable at minutes each.
@@ -136,6 +142,7 @@ async def run(client: httpx.AsyncClient, chat_id: int, mint: str, reply, tg,
         await _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n)
     finally:
         _active.discard(chat_id)
+        _inflight.pop(chat_id, None)
 
 
 async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n):
@@ -143,6 +150,8 @@ async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n):
 
     sent = await reply(client, chat_id, progress(mint, "Starting"), reply_to)
     mid = ((sent or {}).get("result") or {}).get("message_id")
+    if mid:
+        _inflight[chat_id] = {"mid": mid, "mint": mint, "client": client, "tg": tg}
 
     # Telegram allows roughly one edit per second per chat, and the scan emits
     # progress far faster during enrichment. Dropping intermediate frames costs
@@ -335,3 +344,27 @@ async def check(client: httpx.AsyncClient, chat_id: int, address: str, reply, tg
         await _safe_edit(client, tg, chat_id, mid, wallet_check(report))
     except Exception as e:
         await _safe_edit(client, tg, chat_id, mid, f"❌ {e}")
+
+
+async def abort_inflight(reason: str = "the bot restarted") -> None:
+    """Tell every running scan it is not going to finish.
+
+    Called on shutdown. A scan killed by a redeploy leaves its progress message
+    frozen at whatever frame it last painted, which reads exactly like a hang —
+    and a message that says what happened is the difference between "wait longer"
+    and "run it again".
+
+    Best effort by definition: the process is going away, and a shutdown that
+    stalls trying to send Telegram messages is worse than one that misses a few.
+    """
+    for chat_id, info in list(_inflight.items()):
+        try:
+            await _safe_edit(
+                info["client"], info["tg"], chat_id, info["mid"],
+                f"⚠️ This scan was interrupted because {reason}, part-way through.\n\n"
+                "Nothing is wrong with the token — run <code>/scan</code> again. "
+                "It will usually be much faster, because the wallets it already "
+                "read are cached.")
+        except Exception:
+            pass
+    _inflight.clear()

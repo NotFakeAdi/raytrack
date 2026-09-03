@@ -254,14 +254,18 @@ async def _announce_release() -> None:
         return
 
     await asyncio.sleep(3)  # let the webhook and menu settle first
-    for chat_id in CHAT_IDS:
-        try:
-            await commands.tg(client, "sendMessage", chat_id=chat_id,
-                              text=changelog.card(), parse_mode="HTML",
-                              disable_web_page_preview=True)
-            print(f"[release] announced {changelog.VERSION} in {chat_id}")
-        except Exception as e:
-            print("[release]", type(e).__name__, e)
+    # Only what has not been announced, oldest first, so a deploy that skipped
+    # a release still tells the room about it in order -- and one that did not
+    # skip anything does not repeat itself.
+    for entry in changelog.since(last):
+        for chat_id in CHAT_IDS:
+            try:
+                await commands.tg(client, "sendMessage", chat_id=chat_id,
+                                  text=changelog.card(entry), parse_mode="HTML",
+                                  disable_web_page_preview=True)
+                print(f"[release] announced {entry['version']} in {chat_id}")
+            except Exception as e:
+                print("[release]", type(e).__name__, e)
 
 
 async def _register_telegram_webhook() -> None:

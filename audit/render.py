@@ -354,7 +354,8 @@ def wallet(h: dict, index: int, total: int) -> str:
     # about every token the wallet has ever touched. Money is USD throughout —
     # GMGN denominates the record in dollars, and saying so beats leaving the
     # reader to infer it from a "$".
-    L += ["", "<b>TRADER RECORD</b> <i>— all tokens, last 30 days, USD</i>"]
+    L += ["", "<b>HOW IT TRADES ELSEWHERE</b>",
+          "<i>Last 30 days, across every token it trades — not this one</i>"]
     Q: list[str] = []
     if g:
         Q.append(_winrate(g))
@@ -615,7 +616,7 @@ def _check_main(r: dict) -> str:
         L += verdict(r["rating"])
     L.append(f"{esc(r['style'])} — {esc(r['styleWhy'])}")
 
-    L += ["", "<b>💰 MONEY</b> <i>— USD</i>"]
+    L += ["", "<b>💰 MONEY</b>"]
     if r["usdKnown"]:
         L.append(f"Net worth <b>{money(r['usdTotal'])}</b> across "
                  f"{r['positionCount']} priced position{'' if r['positionCount'] == 1 else 's'}")
@@ -695,7 +696,8 @@ def _check_record(r: dict) -> str:
     g = r.get("gmgn") or {}
     L = _check_head(r)
 
-    L += ["", "<b>📊 TRADER RECORD</b> <i>— all tokens, last 30 days, USD</i>"]
+    L += ["", "<b>📊 TRACK RECORD</b>",
+          "<i>Last 30 days, across every token it trades</i>"]
     Q: list[str] = []
     if not g:
         Q.append("<i>No cross-token record for this wallet.</i>")
@@ -710,9 +712,11 @@ def _check_record(r: dict) -> str:
             Q.append(" · ".join(parts))
         if g.get("netUsd") is not None:
             Q.append(f"Net <b>{signed(g['netUsd'])}</b>")
-        if g.get("allTimeRealisedUsd") is not None:
-            Q.append(f"All time <b>{signed(g['allTimeRealisedUsd'])}</b> realised")
     L.append(quoted(Q))
+    # Outside the box, because the box is headed "last 30 days" and this is not.
+    if g.get("allTimeRealisedUsd") is not None:
+        L.append(f"<i>All time, since the wallet began: "
+                 f"{signed(g['allTimeRealisedUsd'])} realised</i>")
 
     if g.get("statsKnown"):
         rows = []
@@ -753,7 +757,7 @@ def _check_performance(r: dict) -> str:
     """
     L = _check_head(r)
 
-    L += ["", "<b>🎯 RECENT TRADES</b> <i>— realised, USD</i>"]
+    L += ["", "<b>🎯 RECENT TRADES</b>", "<i>Profit actually taken, on trades it has closed</i>"]
     if not (r.get("wins") or r.get("losses")):
         L.append("<i>No closed trades in the recent activity read. A wallet that "
                  "has only been buying has nothing realised to show.</i>")
@@ -975,13 +979,13 @@ def watch_alert(hit: dict) -> str:
         # not one, which is the useful half of the answer for a day-old wallet.
         rec = [_winrate(g)]
         if g.get("netUsd") is not None:
-            rec.append(f"Net {signed(g['netUsd'])} in the last 30 days")
+            rec.append(f"Net {signed(g['netUsd'])}")
         if g.get("avgHoldSec"):
             rec.append(f"Holds {_hold(g['avgHoldSec'])} on average")
         if _shown_tags(g):
             rec.append(f"Tagged <b>{esc(', '.join(_shown_tags(g)))}</b>")
         if rec:
-            L += ["", "<b>ITS RECORD</b> <i>— all tokens, 30d, USD</i>", quoted(rec)]
+            L += ["", "<b>ITS LAST 30 DAYS</b>", "<i>Across every token it trades, not just this one</i>", quoted(rec)]
 
     # "Also" means other than this one. The token just bought is the subject of
     # the alert, and listing it here read as a second, separate position.

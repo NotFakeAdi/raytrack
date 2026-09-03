@@ -26,7 +26,17 @@ async def lifespan(_: FastAPI):
     global client, _worker
     db.init()
     store.load_settings()
-    client = httpx.AsyncClient()
+    # Connection-level retries, and a keep-alive short enough that the pool does
+    # not hand out a connection the far end has already closed. A bare
+    # AsyncClient() retries nothing: the first call after an idle spell fails,
+    # the next one opens a fresh connection and works, and every caller here
+    # treats a failure as an answer -- which is how a slow moment became "that
+    # address has no trading pool" for a token that had one.
+    client = httpx.AsyncClient(
+        timeout=httpx.Timeout(20.0, connect=8.0),
+        transport=httpx.AsyncHTTPTransport(retries=2),
+        limits=httpx.Limits(max_keepalive_connections=10, keepalive_expiry=15.0),
+    )
     a, b = store.counts()
     print(f"[boot] tracking {a + b} wallets ({a} A / {b} B), "
           f"min_buy={config.MIN_BUY_SOL} SOL, "

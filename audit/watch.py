@@ -421,6 +421,26 @@ def buys(tx: dict, watched: set[str]) -> list[dict]:
     return out
 
 
+def _hold(rec: dict, usd: float, leg: dict) -> None:
+    """Remember a buy that is not being reported on its own.
+
+    The individual swaps, not just their sum. "Topped up $5.2k across 5 buys"
+    tells you a whale is averaging in but not how -- five even clips a minute
+    apart is a program, one large add and four small ones is somebody working an
+    order, and those read completely differently.
+
+    Capped, because a wallet doing this two hundred times does not need two
+    hundred entries to make the point.
+    """
+    rec["pendingUsd"] = (rec.get("pendingUsd") or 0) + usd
+    rec["pendingBuys"] = (rec.get("pendingBuys") or 0) + 1
+    rec["buys"] = (rec.get("buys") or 1) + 1
+    rec["lastSig"] = leg["sig"]
+    clips = rec.setdefault("pendingClips", [])
+    if len(clips) < 12:
+        clips.append({"usd": round(usd, 2), "ts": leg["ts"]})
+
+
 async def _note(client, mint: str, wallet: str) -> dict | None:
     """Turn whatever a wallet has accumulated into one top-up line, and clear it.
 
@@ -433,13 +453,16 @@ async def _note(client, mint: str, wallet: str) -> dict | None:
         return None
 
     usd, count = rec["pendingUsd"], rec.get("pendingBuys") or 1
+    clips = rec.get("pendingClips") or []
     rec["pendingUsd"] = 0.0
     rec["pendingBuys"] = 0
+    rec["pendingClips"] = []
     rec["lastNote"] = int(time.time())
     _save()
 
     return {"kind": "dca", "owner": wallet, "labels": rec.get("labels") or [],
-            "buyUsd": usd, "buys": count, "mcap": await _mcap(client, mint),
+            "buyUsd": usd, "buys": count, "clips": clips,
+            "mcap": await _mcap(client, mint),
             "symbol": entry.get("symbol"), "mint": mint,
             "sig": rec.get("lastSig"), "ts": int(time.time()),
             "nth": rec.get("buys") or 2}
@@ -493,7 +516,14 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     prior = _prior(entry, leg["wallet"])
     if prior:
         if not prior.get("labels"):
-            return None  # looked at once, judged unremarkable, still is
+            if not prior.get("claimed"):
+                return None  # looked at once, judged unremarkable, still is
+            # Claimed but not yet judged: another buy from this wallet is being
+            # worked on right now. Hold this one rather than dropping it -- the
+            # labels land in a moment and the sweep turns it into a top-up.
+            _hold(prior, usd, leg)
+            _save()
+            return None
         if usd < MIN_DCA_USD:
             return None
 
@@ -502,10 +532,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
         # produced exactly nothing after its first card -- which reads as the
         # bot having missed them. They are summed instead, and reported as one
         # line covering the lot.
-        prior["pendingUsd"] = (prior.get("pendingUsd") or 0) + usd
-        prior["pendingBuys"] = (prior.get("pendingBuys") or 0) + 1
-        prior["buys"] = (prior.get("buys") or 1) + 1
-        prior["lastSig"] = leg["sig"]
+        _hold(prior, usd, leg)
         _save()
 
         if time.time() - (prior.get("lastNote") or prior.get("at") or 0) < DCA_COOLDOWN:
@@ -518,6 +545,23 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
         return None
     if not _may_look_up(entry):
         return None
+
+    # Claim the wallet NOW, before anything is awaited.
+    #
+    # Judging a first buy takes seconds -- signature history, then a portfolio,
+    # then a GMGN record -- and a wallet buying in rapid clips has several of
+    # those in flight at once. Every one of them read "no prior alert", because
+    # the first had not finished writing one yet, and each produced its own full
+    # card. Two identical alerts, one second apart, for the same wallet and the
+    # same token.
+    #
+    # There is no await between reading _prior above and this write, so the
+    # event loop cannot interleave another buy between them. Concurrent buys now
+    # see the claim, take the top-up path, and accumulate.
+    entry.setdefault("alerted", {})[leg["wallet"]] = {
+        "at": int(time.time()), "labels": [], "claimed": True, "buys": 1,
+        "lastNote": 0, "pendingUsd": 0.0, "pendingBuys": 0}
+    _save()
 
     async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
         sol = SolanaAdapter(h)
@@ -567,8 +611,9 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     if not labels:
         # Remembered as looked-at-and-passed, so its next buy costs nothing to
         # dismiss instead of paying for the same enrichment again.
-        entry.setdefault("alerted", {})[leg["wallet"]] = {
-            "at": int(time.time()), "labels": [], "buys": 1, "lastNote": 0}
+        rec = entry["alerted"][leg["wallet"]]
+        rec.update({"claimed": False, "labels": [], "pendingUsd": 0.0,
+                    "pendingBuys": 0, "pendingClips": []})
         _save()
         return None
 
@@ -626,9 +671,11 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
                 held_before = pos["usd"] - usd
             break
 
-    entry.setdefault("alerted", {})[leg["wallet"]] = {
-        "at": int(time.time()), "labels": labels, "buys": 1,
-        "lastNote": int(time.time())}
+    rec = entry["alerted"][leg["wallet"]]
+    rec.update({"at": int(time.time()), "labels": labels, "claimed": False,
+                "lastNote": int(time.time())})
+    # Buys that arrived while this was being judged are kept, not discarded:
+    # they are real top-ups and the sweep will report them together.
     _save()
     return {**w, "kind": "major", "heldBefore": held_before,
             "labels": labels, "reasons": reasons, "buyUsd": usd,

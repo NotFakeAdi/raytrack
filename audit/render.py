@@ -884,6 +884,18 @@ def _left(seconds) -> str:
     return f"{max(1, seconds // 60)}m"
 
 
+def _clips(clips: list) -> str:
+    """The individual buys behind a top-up, and how long they took."""
+    shown = clips[:6]
+    line = " · ".join(money(c["usd"]) for c in shown)
+    if len(clips) > len(shown):
+        line += f" · <i>+{len(clips) - len(shown)} more</i>"
+    span = (clips[-1]["ts"] or 0) - (clips[0]["ts"] or 0)
+    if span >= 60:
+        line += f" <i>over {_left(span)}</i>"
+    return line
+
+
 def watch_dca(hit: dict) -> str:
     """A wallet adding to a position already reported.
 
@@ -903,11 +915,16 @@ def watch_dca(hit: dict) -> str:
         f"<b>Topped up {money(hit['buyUsd'])}</b>"
         + (f" at {money(hit['mcap'])} mc" if hit.get("mcap")
            else " — <i>market cap unavailable</i>")
-        # One line can now cover several buys, because buys inside the quiet
-        # window are summed rather than dropped. Say how many, so the figure is
-        # not mistaken for a single order.
+        # One line can cover several buys, because buys inside the quiet window
+        # are summed rather than dropped. Say how many, so the figure is not
+        # mistaken for a single order.
         + (f" — <i>{hit['buys']} buys, now {nth} in total</i>"
            if (hit.get("buys") or 1) > 1 else f" — <i>buy {nth}</i>"),
+        # And the swaps themselves. The sum says a whale is averaging in; the
+        # clips say how. Five even amounts a minute apart is a program, one
+        # large add and four small ones is somebody working an order, and the
+        # total alone cannot tell those apart.
+        *(( [_clips(hit["clips"])] ) if len(hit.get("clips") or []) > 1 else []),
         f"<b>Token</b> <code>{esc(hit.get('mint') or '')}</code>",
         f"<b>Buyer</b> <code>{esc(hit['owner'])}</code>",
     ])
@@ -961,20 +978,30 @@ def watch_alert(hit: dict) -> str:
     if hit.get("heldBefore"):
         L.append(f"<i>Already held about {money(hit['heldBefore'])} of it before this "
                  f"— not a new position</i>")
-    if hit.get("usdKnown"):
-        L.append(f"Wallet worth <b>{money(hit['usdTotal'])}</b> across "
-                 f"{hit.get('positionCount', 0)} positions")
+    # Always a line here. An absent one is indistinguishable from a card that
+    # rendered wrong, and this is the field a reader checks first.
+    L.append(f"Wallet worth <b>{money(hit['usdTotal'])}</b> across "
+             f"{hit.get('positionCount', 0)} positions" if hit.get("usdKnown")
+             else "Wallet worth <i>could not be priced</i>")
 
     # The size reason says exactly what the "Wallet worth" line two rows up
     # already said, and the badge said before that. What belongs here is the
     # detail a badge cannot carry: how long it slept, how old it is, who it is.
-    why = [r for r in (hit.get("reasons") or []) if not r.startswith("wallet holds $")]
+    reasons = hit.get("reasons") or []
+    why = [r for r in reasons if not r.startswith("wallet holds $")]
+    # ...unless that leaves nothing. Dropping the size reason is right when
+    # something else explains the alert; when it is the ONLY reason, dropping it
+    # removes the whole section and the card stops saying why it fired.
+    why = why or reasons
     if why:
         L += ["", "<b>WHY THIS ONE</b>"]
         L.append(quoted([f"• {esc(r)}" for r in why]))
 
     # Whether this wallet has ever been right. Cached where possible, and simply
     # absent when it is not — a missing record is never dressed up as a finding.
+    if not g:
+        L += ["", "<b>ITS LAST 30 DAYS</b> <i>— every token, not just this one</i>",
+              quoted(["<i>No trading record found for this wallet</i>"])]
     if g:
         # Always, never conditionally. Skipping the line when there is no win
         # rate left a record block that opened on "Net -$172" with no hint that

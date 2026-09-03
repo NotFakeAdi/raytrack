@@ -17,13 +17,13 @@ HELP = """<b>RayTrack</b> — tracked-wallet alerts
 
 <b>Audit</b>
 /scan &lt;mint&gt; — audit a token's holders
+/audit — what a scan measures, and how to read one
 
 <b>Info</b>
 /status — what's tracked, 24h activity, mute state
 /list [a|b] — tracked wallets
 /top [n] — best tracked wallets by realized PnL
 /wallet &lt;address&gt; — stats for a tracked wallet
-/check &lt;address&gt; — grade any wallet live from chain
 /settings — current alert thresholds
 /id — this chat's id
 
@@ -242,7 +242,7 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             await reply(client, chat_id, "usage: /wallet &lt;address&gt;", mid); return
         w = store.get(args[0])
         if not w:
-            await reply(client, chat_id, "not tracked — try /check to grade it live", mid)
+            await reply(client, chat_id, "not tracked", mid)
             return
         lines = [f"<b>{w.get('tier', '?')}-TIER WALLET</b>", "",
                  f"<code>{args[0]}</code>", "",
@@ -254,15 +254,10 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                  f"Airdrops    {(w.get('airdrop_share') or 0) * 100:.0f}% of sales"]
         await reply(client, chat_id, "\n".join(lines), mid)
 
-    elif cmd == "check":
-        if not args or not B58.match(args[0]):
-            await reply(client, chat_id, "usage: /check &lt;solana address&gt;", mid); return
-        await reply(client, chat_id, f"grading <code>{short(args[0], 5)}</code> from chain…", mid)
-        try:
-            res = await asyncio.to_thread(_grade, args[0])
-        except Exception as e:
-            await reply(client, chat_id, f"check failed: {type(e).__name__}", mid); return
-        await reply(client, chat_id, res, mid)
+    elif cmd in ("audit", "scanhelp"):
+        from audit.menu import keyboard as _akb, panel as _apanel
+        await reply(client, chat_id, _apanel("home", is_group=chat_id < 0), mid,
+                    markup=_akb("home"))
 
     elif cmd == "scan":
         # A scan is slow and spends a shared Helius quota, so it only ever runs
@@ -330,26 +325,3 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         elif cmd == "unmute":
             store.unmute()
             await reply(client, chat_id, "🔔 alerts resumed", mid)
-
-
-def _grade(address: str) -> str:
-    """Blocking on-chain grade for /check. Runs in a worker thread."""
-    import rescore
-    with httpx.Client(headers=rescore.UA, timeout=90) as c:
-        txs = rescore.history(c, address)
-        pusd, sol = rescore.value(c, address)
-        e = rescore.score(address, txs, pusd, sol)
-    grade = e.get("grade", "?")
-    icon = {"A-PRIME": "🟢", "B-SOLID": "🔵"}.get(grade, "🔴")
-    lines = [f"{icon} <b>{grade}</b> — <code>{short(address, 5)}</code>",
-             f"<i>{e.get('reason', '')}</i>", ""]
-    if e.get("swaps") is not None:
-        lines += [f"realized {e['realized_sol_pnl']:+.2f} SOL over {e['swaps']} swaps",
-                  f"win rate {e.get('real_win_rate')}% · {e.get('closed_positions')} closed",
-                  f"airdrop share {e.get('airdrop_share')} · "
-                  f"{e.get('swaps_per_day')} swaps/day",
-                  f"last active {e.get('days_since_last')}d ago · "
-                  f"{(e.get('sol_balance') or 0):.2f} SOL held"]
-    if grade in ("A-PRIME", "B-SOLID") and address not in store.all():
-        lines += ["", f"track it: <code>/add {address} {grade[0]}</code>"]
-    return "\n".join(lines)

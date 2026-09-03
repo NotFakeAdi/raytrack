@@ -8,12 +8,13 @@ Policy (set in config / env):
   Follow-up: FOLLOWUP_MIN after each alert, the token is priced again and
             the outcome posted as a reply to the original card.
 """
-import asyncio, os, time, httpx
+import asyncio, json, os, time, httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response
 
 import config, db, alerts, enrich, store, commands
 import access
+import changelog
 from audit import render as audit_render
 from audit import watch
 from config import QUOTE_MINTS, WEBHOOK_SECRET, TG_SECRET, CHAT_IDS
@@ -59,6 +60,7 @@ async def lifespan(_: FastAPI):
     asyncio.create_task(_sync_webhook_on_boot())
     asyncio.create_task(_learn_own_name())
     asyncio.create_task(_register_telegram_webhook())
+    asyncio.create_task(_announce_release())
     # Close out any scan the previous process died holding, so a frozen progress
     # bar from a crash or a hard redeploy does not sit there forever.
     asyncio.create_task(_recover_scans())
@@ -216,6 +218,50 @@ async def evaluate(leg: dict) -> None:
         db.log_alert(mint, side, 1)
         if side == "buy":
             _schedule(landed, mint, "buy", tok, wallet, sol)
+
+
+async def _announce_release() -> None:
+    """Say what changed, once, to the chats this was built for.
+
+    Compared against a version written on the volume rather than announced on
+    every boot, so a restart, a crash loop or a scale event says nothing. Only a
+    deliberate version bump speaks.
+
+    If the file cannot be written the note is not sent at all: a changelog that
+    might repeat itself every few minutes is worse than one that never arrives.
+    """
+    stamp = config.DATA_DIR / "version.json"
+    try:
+        last = json.loads(stamp.read_text(encoding="utf-8")).get("version")
+    except Exception:
+        last = None
+    if last == changelog.VERSION:
+        return
+
+    try:
+        stamp.write_text(json.dumps({"version": changelog.VERSION,
+                                     "at": int(time.time())}), encoding="utf-8")
+    except Exception as e:
+        print("[release] cannot record the version, so not announcing:", e)
+        return
+
+    # No version file is ambiguous: a brand new volume, or an existing
+    # deployment upgrading to the first build that records one. The access list
+    # tells them apart -- if this bot has been serving chats, this is an upgrade
+    # and the notes are exactly what the room wants.
+    if last is None and not (config.DATA_DIR / "access.json").exists():
+        print(f"[release] fresh install on {changelog.VERSION}, staying quiet")
+        return
+
+    await asyncio.sleep(3)  # let the webhook and menu settle first
+    for chat_id in CHAT_IDS:
+        try:
+            await commands.tg(client, "sendMessage", chat_id=chat_id,
+                              text=changelog.card(), parse_mode="HTML",
+                              disable_web_page_preview=True)
+            print(f"[release] announced {changelog.VERSION} in {chat_id}")
+        except Exception as e:
+            print("[release]", type(e).__name__, e)
 
 
 async def _register_telegram_webhook() -> None:

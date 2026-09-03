@@ -814,7 +814,7 @@ def watch_dca(hit: dict) -> str:
             + (f" at {money(hit['mcap'])} mc" if hit.get("mcap") else "")
             + '\n' + f"<b>Token</b> <code>{esc(hit.get('mint') or '')}</code>"
             + '\n' + f"<b>Buyer</b> <code>{esc(hit['owner'])}</code>"
-            + '\n' + f"<i>buy {nth} on this token</i>")
+            + '\n' + f"<i>topping up — buy {nth} on this token</i>")
 
 
 def watch_alert(hit: dict) -> str:
@@ -835,9 +835,16 @@ def watch_alert(hit: dict) -> str:
 
     # The headline: how much, at what market cap. Both, because "$4k in" reads
     # very differently at a $200k cap than at $40m.
-    bought = f"<b>Bought {money(hit['buyUsd'])}</b>"
-    if hit.get("mcap"):
-        bought += f" at {money(hit['mcap'])} mc"
+    # Said outright rather than left to be inferred. This card only ever fires
+    # on a wallet's first buy of a watched token -- a top-up gets the one-line
+    # notice instead -- and that distinction is the whole point of the alert,
+    # so it goes in words.
+    bought = f"<b>First buy — {money(hit['buyUsd'])}</b>"
+    # And the valuation is never silently dropped. A failed market cap lookup
+    # used to remove the phrase entirely, leaving "Bought $2.0k" with no idea
+    # at what price -- half the information, and no sign any was missing.
+    bought += (f" at {money(hit['mcap'])} mc" if hit.get("mcap")
+               else " — <i>market cap unavailable</i>")
     L.append(bought)
     if hit.get("qty"):
         L.append(f"{_amount(hit['qty'])} {esc(hit.get('symbol') or 'tokens')}"

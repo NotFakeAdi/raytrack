@@ -211,6 +211,29 @@ def chats_for(mint: str) -> list[int]:
             if (v.get("until") or 0) > now]
 
 
+async def _mcap(client, mint: str) -> float | None:
+    """The token's market cap, tried more than once.
+
+    A single failed lookup used to blank the figure and the alert simply left
+    the phrase out -- "Bought $2.0k" with no idea at what valuation, which is
+    half the information. DexScreener had the number; the call did not land.
+
+    Falls back to FDV, which for a launchpad token with no locked supply is the
+    same number, and is occasionally the only one of the two present.
+    """
+    for attempt in range(3):
+        try:
+            m = await get_market(client, mint) or {}
+            cap = m.get("marketCap") or m.get("fdv")
+            if cap:
+                return float(cap)
+        except Exception:
+            pass
+        if attempt < 2:
+            await asyncio.sleep(1.0 + attempt)
+    return None
+
+
 async def _resolve_pool(client, mint: str) -> tuple[dict | None, str]:
     """Find the token's pool, and say which kind of failure it was if there is
     one.
@@ -387,11 +410,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
             return None  # was seen and judged unremarkable; still is
         if time.time() - (prior.get("lastNote") or prior.get("at") or 0) < DCA_COOLDOWN:
             return None
-        mcap = None
-        try:
-            mcap = (await get_market(client, leg["mint"]) or {}).get("marketCap")
-        except Exception:
-            pass
+        mcap = await _mcap(client, leg["mint"])
         prior["buys"] = (prior.get("buys") or 1) + 1
         prior["lastNote"] = int(time.time())
         _save()
@@ -448,11 +467,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     # context around it. Both of these are one call each and both can fail
     # without costing the alert: a missing market cap prints nothing, a missing
     # record prints nothing. Neither is invented.
-    mcap = None
-    try:
-        mcap = (await get_market(client, leg["mint"]) or {}).get("marketCap")
-    except Exception:
-        pass
+    mcap = await _mcap(client, leg["mint"])
 
     record = store.get_gmgn(leg["wallet"])
     if record is None:

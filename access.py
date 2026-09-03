@@ -28,6 +28,20 @@ FILE = config.DATA_DIR / "access.json"
 SEED_CODES = [
     "JX8L-7ZJ7", "QHKZ-2L3F", "SKWB-K3JQ", "HJDR-84KC", "BBVB-HPDN",
     "7QT3-S46J", "9KP7-PJJZ", "S4PF-JMM4", "H5V4-QM4D", "8R4X-ZZWD",
+
+    # Minted 2026-09-04. Seeds are topped up on every boot, so a batch added
+    # here reaches a running deployment on its next restart -- which is the only
+    # way to hand out codes without shell access to the volume.
+    "KNRS-GRPQ", "RLRH-Z7Z3", "58L6-PCSX", "WNKH-GYXG", "PSGV-VQS3",
+    "YJWH-QWFY", "JQ8B-KNZR", "PN92-HL7Y", "TFR8-DKQQ", "4XLM-5SYK",
+    "G6CD-KQML", "CFYG-RV5R", "3BRJ-6G2W", "PD4K-HWYT", "6TXL-Y22W",
+    "TJ27-67XD", "8GN4-H9BM", "D8Z5-277B", "DWTM-BL4J", "7Z8P-5K68",
+    "6TF8-9VYT", "3S5V-YDZN", "TGPJ-4VJZ", "RR3F-2M5B", "TFDS-KBRJ",
+    "MXZT-86PL", "DCGM-9Z39", "PVKJ-8QT9", "T6QY-HN62", "7CWD-7MPT",
+    "QZ63-7X44", "P679-YRKJ", "LMHP-RBDX", "85ZD-HY7Q", "JV6Q-47GH",
+    "5NMT-K56Y", "DYF9-ZVP2", "RTW2-CVV3", "MN66-FBHQ", "NZZP-FQYW",
+    "SQ37-JR3G", "S3DS-FDQS", "FHQP-R54R", "W7P6-VSPD", "HF26-S3SY",
+    "P5PG-4TZJ", "MB8F-C9CS", "C7R5-X86P", "RQ2F-LHNY", "25PD-C6RD",
 ]
 
 # Unambiguous by construction: no vowels, so nothing spells a word, and no 0/O
@@ -91,8 +105,20 @@ def _save(db: dict) -> None:
 
 
 _db = _load()
-if not FILE.exists():
+
+# Top up with any seed code the file has never seen.
+#
+# Seeding only ever happened on a first boot, so a code added to SEED_CODES
+# could not reach a deployment that already had a file -- and there is no shell
+# on the volume to put one there by hand. Codes already present keep whatever
+# state they have, so a spent one stays spent: only genuinely new ones appear.
+_fresh = [c for c in SEED_CODES if c not in _db.get("codes", {})]
+if _fresh or not FILE.exists():
+    for c in _fresh:
+        _db.setdefault("codes", {})[c] = {"uses": 1, "created": 0, "note": "seed"}
     _save(_db)
+    if _fresh:
+        print(f"[access] {len(_fresh)} new code(s) added from the seed list")
 
 
 def is_admin(user_id) -> bool:
@@ -195,15 +221,24 @@ def has_agreed(chat_id) -> bool:
     starts scanning and alerting the moment a code lands has told them none of
     it.
     """
+    # Chats allowed by environment are treated as already through it. They were
+    # serving before any of this existed and were never asked, and there is no
+    # row for them to record an answer in -- so gating them would have left the
+    # rooms this was built for stuck on "nearly there" with a button that could
+    # not write anywhere.
+    if config.CHAT_IDS and chat_id in config.CHAT_IDS:
+        return True
     return bool((_db.get("chats") or {}).get(str(chat_id), {}).get("agreed"))
 
 
 def set_agreed(chat_id) -> None:
     global _db
     _db = _load()
-    row = (_db.get("chats") or {}).get(str(chat_id))
-    if row is None:
-        return
+    # Created if missing rather than dropped. Anything that got far enough to
+    # press the button has agreed, and losing that to a bookkeeping gap would
+    # put it back at the start with no way forward.
+    row = _db.setdefault("chats", {}).setdefault(
+        str(chat_id), {"title": str(chat_id), "added": int(time.time())})
     row["agreed"] = int(time.time())
     _save(_db)
 

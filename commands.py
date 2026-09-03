@@ -461,7 +461,12 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
     # Unlocked is not the same as set up. Redeeming proves somebody was given
     # access; it does not mean anyone told them what this does or what it costs.
     # Nothing runs until the three pages have been read and agreed to.
-    if not access.has_agreed(chat_id) and cmd not in ("redeem", "start", "help"):
+    # The admin commands that open a chat are exempt as well: an admin has to be
+    # able to mint a code in a chat that is not set up, which is precisely the
+    # chat they would be minting it from.
+    if (not access.has_agreed(chat_id)
+            and cmd not in ("redeem", "start", "help")
+            and not (access.is_admin(uid) and cmd in ADMIN_UNLOCK_CMDS)):
         await reply(client, chat_id, intro.NUDGE, mid, markup=intro.nudge_keyboard())
         return
 

@@ -58,6 +58,8 @@ def panel(which: str, *, is_admin: bool = False) -> str:
             "they trade, and a read on how much to trust the position.",
             "",
             "<i>A scan takes one to three minutes, and only one runs at a time.</i>",
+            "",
+            "<i>Scans and wallet checks are capped at 20 each per day per chat. They share one paid data allowance with the alerts, and /status shows what is left.</i>",
         ])
 
     if which == "watch":

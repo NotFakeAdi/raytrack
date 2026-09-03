@@ -15,6 +15,7 @@ from audit import command as audit_cmd
 import helpmenu
 import access
 import alertprefs
+import quota
 from config import CHAT_IDS, ADMIN_IDS, TELEGRAM_TOKEN, short
 from config import BOT_OWNER as OWNER
 
@@ -450,6 +451,12 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             lines += ["", "⚠️ storage is not persistent — counters and any wallets "
                           "added with /add reset on every redeploy. Mount a volume "
                           "and set DATA_DIR to it."]
+        # What is left of today's paid allowance, when there is a limit here.
+        s_left, w_left = (quota.remaining(chat_id, "scan"),
+                          quota.remaining(chat_id, "walletcheck"))
+        if s_left is not None:
+            lines += ["", f"today: <b>{s_left}</b> scans and <b>{w_left}</b> wallet "
+                      f"checks left · resets in {quota.until_reset()}"]
         await reply(client, chat_id, "\n".join(lines), mid)
 
     elif cmd in ("list", "top"):
@@ -516,6 +523,10 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             await reply(client, chat_id,
                         "usage: <code>/walletcheck &lt;wallet address&gt;</code>", mid)
             return
+        allowed, left = quota.spend(chat_id, "walletcheck")
+        if not allowed:
+            await reply(client, chat_id, quota.denied("walletcheck"), mid)
+            return
         # Backgrounded for the same reason /scan is: this runs inside the
         # Telegram webhook request, and holding it open makes Telegram redeliver
         # the update and blocks every other command in the chat.
@@ -553,6 +564,10 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         if not args or not B58.match(args[0]):
             await reply(client, chat_id,
                         "usage: <code>/scan &lt;mint address&gt;</code>", mid)
+            return
+        allowed, left = quota.spend(chat_id, "scan")
+        if not allowed:
+            await reply(client, chat_id, quota.denied("scan"), mid)
             return
         # Fire and forget. A scan takes minutes and this runs inside the
         # Telegram webhook handler — awaiting it holds the HTTP response open

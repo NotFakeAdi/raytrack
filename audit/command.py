@@ -351,6 +351,12 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
         addr = ":".join(parts[2:])
         if not addr:
             return True
+        import quota
+        allowed, _ = quota.spend(chat_id, "walletcheck")
+        if not allowed:
+            await _safe_edit(client, tg, chat_id, mid, quota.denied("walletcheck"),
+                             markup={"inline_keyboard": []})
+            return True
         await _safe_edit(client, tg, chat_id, mid,
                          f"⏳ Reading <code>{esc(addr)}</code>",
                          markup={"inline_keyboard": []})

@@ -37,21 +37,56 @@ ALPHABET = "23456789BCDFGHJKLMNPQRSTVWXYZ"
 _EMPTY = {"chats": {}, "codes": {}}
 
 
+BACKUP = FILE.with_suffix(".bak")
+
+
+def _seeded() -> dict:
+    return {"chats": {}, "codes": {c: {"uses": 1, "created": 0, "note": "seed"}
+                                   for c in SEED_CODES}}
+
+
 def _load() -> dict:
-    try:
-        with open(FILE, encoding="utf-8") as f:
-            return {**_EMPTY, **json.load(f)}
-    except Exception:
-        return {"chats": {}, "codes": {c: {"uses": 1, "created": 0, "note": "seed"}
-                                      for c in SEED_CODES}}
+    """Read the allowlist, and be careful about what counts as a first boot.
+
+    Seeding on any read failure was reissuing spent codes. A truncated write or
+    a half-written file is not a fresh install, but it looked like one, and
+    every code that had been handed out and used came back valid -- which is the
+    one thing a single-use code must never do.
+
+    So: the live file, then the backup of the last good write, and only a
+    genuine absence of both seeds. If both exist and neither parses, start
+    locked and say so loudly. An access list that fails open is worse than one
+    that fails shut, because nobody notices.
+    """
+    for path in (FILE, BACKUP):
+        try:
+            with open(path, encoding="utf-8") as f:
+                return {**_EMPTY, **json.load(f)}
+        except FileNotFoundError:
+            continue
+        except Exception as e:
+            print(f"[access] {path.name} is unreadable ({type(e).__name__})")
+
+    if FILE.exists() or BACKUP.exists():
+        print("[access] WARNING: access state exists but could not be read. "
+              "Starting locked rather than reissuing every code.")
+        return {"chats": {}, "codes": {}}
+    return _seeded()
 
 
 def _save(db: dict) -> None:
     """Written to a temporary file and renamed, so a crash mid-write cannot
-    leave a half-written allowlist that locks everyone out on restart."""
+    leave a half-written allowlist. The previous good copy is kept alongside:
+    the rename is atomic, but the file it replaces can still be lost to a
+    truncated volume, and a spare costs nothing."""
     tmp = FILE.with_suffix(".tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(db, f, indent=2)
+    try:
+        if FILE.exists():
+            os.replace(FILE, BACKUP)
+    except Exception:
+        pass
     os.replace(tmp, FILE)
 
 

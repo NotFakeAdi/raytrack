@@ -1,0 +1,66 @@
+"""Caches for enriched wallets and GMGN trader records.
+
+This is the part worth keeping. After a few hundred scans it is how you
+recognise a serial bundler the moment they appear in a new launch: their wallet
+is already enriched and labelled from the last token they wrecked.
+
+In-process dicts, so they die with the process. That is fine here and would not
+be on serverless — RayTrack is a long-lived container, which is most of the
+reason a three-minute scan is possible at all. Swap the six functions for
+Postgres when they outgrow memory and nothing else changes.
+"""
+import time
+
+WALLET_TTL = 6 * 3600
+# A wallet's thirty-day record barely moves in an hour, and GMGN's free tier
+# bans an IP for asking too often, so this cache is what makes the feature
+# usable across repeated scans rather than a nice-to-have.
+GMGN_TTL = 6 * 3600
+MAX_ENTRIES = 50_000
+
+_wallets: dict[str, dict] = {}
+_gmgn: dict[str, dict] = {}
+
+
+def _evict(store: dict) -> None:
+    """Cheap eviction: drop the oldest insertions once over the cap."""
+    if len(store) < MAX_ENTRIES:
+        return
+    for key in list(store)[: max(1, MAX_ENTRIES // 10)]:
+        store.pop(key, None)
+
+
+def get_wallet(address: str) -> dict | None:
+    w = _wallets.get(address)
+    if not w:
+        return None
+    if time.time() - w.get("enrichedAt", 0) > WALLET_TTL:
+        return None
+    return w
+
+
+def put_wallet(wallet: dict) -> None:
+    if not wallet or not wallet.get("address"):
+        return
+    _evict(_wallets)
+    _wallets[wallet["address"]] = wallet
+
+
+def get_gmgn(address: str) -> dict | None:
+    r = _gmgn.get(address)
+    if not r:
+        return None
+    if time.time() - r.get("fetchedAt", 0) > GMGN_TTL:
+        return None
+    return r
+
+
+def put_gmgn(address: str, record: dict) -> None:
+    if not address or not record:
+        return
+    _evict(_gmgn)
+    _gmgn[address] = {**record, "fetchedAt": int(time.time())}
+
+
+def cache_size() -> int:
+    return len(_wallets)

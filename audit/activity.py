@@ -1,0 +1,169 @@
+"""What a wallet actually did with this token.
+
+An entry timestamp says when someone first received it and nothing else. It
+cannot separate a wallet that bought once and held from one that has been adding
+all week, or from one that quietly sold most of it yesterday — three different
+wallets. Nor can it give a cost basis: "the price has moved 90x since they first
+appeared" is not the claim "they are up 90x", and the second is what anyone
+reading this actually wants.
+
+An associated token account exists for exactly one mint, so its signature list is
+the complete record of that wallet's dealings in this token.
+
+Cost is one enhanced-transactions call per hundred signatures, and only for the
+holders the report will actually show. Past the cap the record is incomplete,
+which is reported rather than papered over — a cost basis from half the buys is
+worse than none.
+"""
+
+# Two enhanced-transaction calls. It was one, which put the cap exactly where an
+# actively traded position stops being readable: a wallet with 36 buys is common
+# and one with 120 is not rare.
+MAX_PARSE = 200
+
+
+def net_events(parsed: list[dict], owner: str, mint: str) -> list[dict]:
+    """Net movement of one mint in and out of one wallet, per transaction.
+
+    A single swap can carry several transfers of the same mint — routed through
+    two pools, or split across accounts the wallet owns — so transfers are netted
+    per transaction rather than treated as separate trades. Netting also makes a
+    wallet shuffling tokens between its own accounts a non-event, which is right:
+    it did not buy or sell anything.
+    """
+    events = []
+    for tx in parsed or []:
+        ts = (tx or {}).get("timestamp")
+        if not isinstance(ts, (int, float)) or ts <= 0:
+            continue
+
+        delta = 0.0
+        for t in tx.get("tokenTransfers") or []:
+            if t.get("mint") != mint:
+                continue
+            try:
+                amt = float(t.get("tokenAmount") or 0)
+            except (TypeError, ValueError):
+                continue
+            if amt == 0:
+                continue
+            if t.get("toUserAccount") == owner:
+                delta += amt
+            if t.get("fromUserAccount") == owner:
+                delta -= amt
+        if delta == 0:
+            continue
+
+        events.append({
+            "ts": int(ts),
+            "slot": tx.get("slot") or 0,
+            "amount": delta,
+            # A swap is a trade. A bare transfer in is an acquisition at that
+            # day's price, still a cost basis, but not someone buying.
+            "swap": tx.get("type") == "SWAP",
+        })
+
+    events.sort(key=lambda e: e["ts"])
+    return events
+
+
+async def token_activity(helius, *, sigs, owner: str, mint: str) -> dict | None:
+    """Never raises. A holder whose history cannot be read reports an unknown
+    history and the rest of the row still works.
+    """
+    signatures = [s.get("signature") for s in (sigs or []) if s.get("signature")]
+    if not signatures:
+        return None
+
+    # Oldest first, so a truncated read keeps the buys that establish the basis
+    # rather than a tail of recent noise with no purchase behind it.
+    ordered = list(reversed(signatures))
+    partial = len(ordered) > MAX_PARSE
+
+    try:
+        parsed = await helius.parse_transactions(ordered[:MAX_PARSE])
+        events = net_events(parsed, owner, mint)
+        if not events:
+            return None
+
+        buys = [e for e in events if e["amount"] > 0]
+        sells = [e for e in events if e["amount"] < 0]
+        return {
+            "events": events,
+            "buyCount": len(buys),
+            "sellCount": len(sells),
+            "bought": sum(e["amount"] for e in buys),
+            "sold": sum(-e["amount"] for e in sells),
+            "partial": partial,
+        }
+    except Exception:
+        return None
+
+
+def value_activity(activity: dict | None, price_at, *, balance: float, spot: float | None) -> dict | None:
+    """Cost basis, proceeds and the resulting profit, in dollars.
+
+    Each event is valued at the price when it happened, so a wallet that added at
+    $40k and again at $2M has a basis between the two rather than at whichever we
+    happened to look at. Returns None when the history is incomplete or the
+    prices are not there — a confident wrong P&L next to someone's wallet is the
+    worst thing on the page.
+    """
+    if not activity or activity.get("partial") or not price_at:
+        return None
+
+    cost = proceeds = priced_in = 0.0
+    # The position is tracked as well as the totals, because floating profit is
+    # about what they still hold. A wallet that bought $100k, sold $90k and sits
+    # on the rest has a floating number measured against the rest — charging it
+    # the whole original cost shows a loss that was banked as profit weeks ago.
+    held_amt = held_cost = 0.0
+
+    for e in activity["events"]:
+        px = price_at(e["ts"])
+        if not px:
+            continue
+        if e["amount"] > 0:
+            cost += e["amount"] * px
+            priced_in += e["amount"]
+            held_amt += e["amount"]
+            held_cost += e["amount"] * px
+        else:
+            proceeds += -e["amount"] * px
+            out = min(-e["amount"], held_amt)
+            if held_amt > 0 and out > 0:
+                held_cost -= (held_cost / held_amt) * out
+                held_amt -= out
+
+    # Most of what they acquired has to be priced for the basis to mean anything.
+    if cost <= 0 or priced_in < activity["bought"] * 0.9:
+        return None
+    if not spot or spot <= 0:
+        return None
+
+    holding_usd = balance * spot
+    net = proceeds + holding_usd - cost
+
+    # Priced off the average cost of the remaining position rather than the
+    # walk's leftover amount: an unpriceable transfer or a truncated read leaves
+    # the walk holding a different number of tokens than the chain says, and the
+    # chain is right about the balance.
+    avg_open = (held_cost / held_amt) if held_amt > 0 else (cost / priced_in)
+    open_cost = avg_open * balance
+    floating = holding_usd - open_cost
+
+    return {
+        "costUsd": cost,
+        "proceedsUsd": proceeds,
+        "holdingUsd": holding_usd,
+        "openCostUsd": open_cost,
+        "floatingUsd": floating,
+        "floatingPct": (floating / open_cost * 100) if open_cost > 0 else None,
+        "netUsd": net,
+        "netPct": net / cost * 100,
+        # Divided by what was actually priced, not everything received, or an
+        # unpriced airdrop drags the average toward zero and reads as free.
+        "avgPrice": cost / priced_in,
+        "realisedUsd": proceeds,
+        "hasSold": activity["sellCount"] > 0,
+    }

@@ -1,0 +1,190 @@
+"""What the token was worth when each holder walked in.
+
+Helius prices what a wallet holds now. Nothing in it answers "and what was the
+market cap when they bought", which is the only number that turns an entry
+timestamp into a verdict — a dormant wallet that woke up at $40k and one that
+woke up at $4M are not the same wallet.
+
+GeckoTerminal's OHLCV endpoint answers it, free and keyless, up to 1000 candles
+per call. So a whole scan's entry prices cost two or three calls rather than one
+per holder, and none of them are Helius credits.
+
+Never raises. A token GeckoTerminal has never indexed, a pool with no candles,
+or an entry older than any pool we can see all report unknown, which the UI
+renders as a dash. A confident wrong entry price would show up as a precise,
+completely fictional multiple next to someone's wallet.
+"""
+import asyncio
+from bisect import bisect_right
+
+import httpx
+
+HOST = "https://api.geckoterminal.com/api/v2/networks/solana/pools"
+LIMIT = 1000
+TIMEOUT = 10.0
+
+# Resolution below which the early-entry pass is pointless: at five minutes a
+# sniper and the buyer after them are already in different candles.
+FINE_ENOUGH = 300
+
+# How far back the free endpoint actually goes. Measured, not documented: the
+# oldest BONK pool on DexScreener was created in December 2022 and its day
+# candles still start 184 days ago, and two other pools of different ages
+# stopped at the same wall. Asking for a wider range than this only buys coarser
+# candles over the window that does exist.
+RETENTION = 190 * 86400
+
+# Fine to coarse. The first step whose 1000 candles span the whole range wins, so
+# a token minted this morning gets minute resolution and a three-month-old one
+# gets hours, both in a single call.
+STEPS = [
+    ("minute", 1, 60),
+    ("minute", 5, 300),
+    ("minute", 15, 900),
+    ("hour", 1, 3600),
+    ("hour", 4, 14400),
+    ("hour", 12, 43200),
+    ("day", 1, 86400),
+]
+
+
+def _pick_step(span: int):
+    for step in STEPS:
+        if step[2] * LIMIT >= span:
+            return step
+    return STEPS[-1]
+
+
+async def _candles(client: httpx.AsyncClient, pool: str, step, before: int | None, attempt: int = 0):
+    """One page of candles, oldest first. The API returns newest first, which is
+    the wrong order for a binary search.
+
+    The free tier allows 30 calls a minute. A scan spends two or three, so the
+    only way to meet a 429 is to land on someone else's — one short wait clears
+    it, and without the retry a single unlucky moment blanks the entry columns
+    for the whole scan.
+    """
+    tf, aggregate, _ = step
+    params = {"aggregate": aggregate, "limit": LIMIT, "currency": "usd"}
+    if before:
+        params["before_timestamp"] = int(before)
+
+    r = await client.get(f"{HOST}/{pool}/ohlcv/{tf}", params=params,
+                         headers={"accept": "application/json"}, timeout=TIMEOUT)
+    if r.status_code in (429, 500, 502, 503) and attempt < 2:
+        await asyncio.sleep(2 * (attempt + 1))
+        return await _candles(client, pool, step, before, attempt + 1)
+    if r.status_code != 200:
+        return []
+
+    rows = (((r.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
+    out = []
+    for c in rows:
+        try:
+            ts, o, _h, _l, close = int(c[0]), float(c[1]), c[2], c[3], float(c[4])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if o > 0 and close > 0:
+            out.append((ts, o, close))
+    out.sort()
+    return out
+
+
+class PriceIndex:
+    """Layers of candles, finest first. Each layer answers only inside the range
+    it covers, so a narrow minute layer defers to the coarse one outside it.
+    """
+
+    def __init__(self, layers, meta):
+        self.layers = layers  # list of (rows, width)
+        self.meta = meta
+
+    def price_at(self, t: int | None) -> float | None:
+        if not t or t <= 0:
+            return None
+        for rows, width in self.layers:
+            p = _from_layer(rows, width, t)
+            if p and p > 0:
+                return p
+        return None
+
+
+def _from_layer(rows, width: int, t: int) -> float | None:
+    if not rows or t < rows[0][0] or t > rows[-1][0] + width:
+        return None
+    i = bisect_right(rows, (t, float("inf"), float("inf"))) - 1
+    if i < 0:
+        return None
+    ts, o, close = rows[i]
+    dt = t - ts
+    # Past the end of its own candle means nothing traded in the gap, and a price
+    # with no trades behind it has not moved. The last print stands.
+    if dt > width:
+        return close
+    # Interpolating across the candle keeps the error under half a candle either
+    # way. On a launch candle that opened at $30k and closed at $900k, both
+    # endpoints are wrong by 30x and the answer depends entirely on where in the
+    # candle the buy landed.
+    return o + (close - o) * (dt / width if width else 1)
+
+
+async def entry_prices(client: httpx.AsyncClient, market: dict | None,
+                       timestamps: list[int]) -> PriceIndex | None:
+    try:
+        pools = []
+        for key in ("pairAddress", "earliestPairAddress"):
+            p = (market or {}).get(key)
+            if p and p not in pools:
+                pools.append(p)
+        stamps = [t for t in timestamps if isinstance(t, (int, float)) and t > 0]
+        if not pools or not stamps:
+            return None
+
+        import time as _time
+        now = int(_time.time())
+        oldest = int(min(stamps))
+        span = min(now - oldest, RETENTION)
+        step = _pick_step(span + max(3600, int(span * 0.02)))
+
+        layers = []
+        calls = 0
+        base = None
+
+        # The deepest pool first, since that is where the price actually is. A
+        # migrated token's deepest pool was created at migration though, so if
+        # its history starts after the earliest entry we spend one more call on
+        # the pool that existed at launch.
+        for pool in pools:
+            rows = await _candles(client, pool, step, None)
+            calls += 1
+            if rows:
+                layers.append((rows, step[2]))
+                base = base or pool
+                if rows[0][0] <= oldest:
+                    break
+        if not layers:
+            return None
+
+        # Early entries are where price moves fastest and a wide candle says
+        # least. The window starts at the earliest entry the coarse pass could
+        # reach, not the earliest asked for: an entry from before any pool we can
+        # see is unanswerable at every resolution, and aiming the fine call at it
+        # spends a request on empty candles.
+        reachable = min(rows[0][0] for rows, _ in layers)
+        start = max(oldest, reachable)
+        if step[2] > FINE_ENOUGH and any(t >= reachable for t in stamps):
+            fine = STEPS[0]
+            rows = await _candles(client, base, fine, start + fine[2] * LIMIT)
+            calls += 1
+            if rows:
+                layers.insert(0, (rows, fine[2]))
+
+        return PriceIndex(layers, {
+            "pool": base,
+            "resolutionSec": layers[0][1],
+            "coarseSec": step[2],
+            "coveredFrom": layers[-1][0][0][0],
+            "calls": calls,
+        })
+    except Exception:
+        return None  # never fatal: entry pricing is context, not the audit

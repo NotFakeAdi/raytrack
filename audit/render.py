@@ -318,7 +318,10 @@ def _band(stage: str) -> tuple[float, float]:
         if stage.startswith(name):
             return at, width
         at += width
-    return at, 0.0
+    # An unknown stage is at the beginning, not the end. Falling through this
+    # loop used to return the accumulated total, so "Starting" — which matches
+    # nothing — rendered as a full bar at 100% before any work had happened.
+    return 0.0, 0.0
 
 
 def _bar(pct: float, width: int = 18) -> str:

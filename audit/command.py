@@ -35,6 +35,15 @@ _active: set[int] = set()
 _scans: dict[str, dict] = {}
 SCAN_TTL = 3600
 
+# A cold scan is two to three minutes. Past this the message says so out loud,
+# because a progress bar that has not moved is indistinguishable from a bot that
+# has died, and the honest answer is "still going, here is how long".
+WARN_AFTER = 180
+# And a ceiling, so a scan that has genuinely hung fails loudly instead of
+# leaving a progress message on screen forever. Generous: the slowest real scan
+# measured was a little over three minutes.
+HARD_TIMEOUT = 600
+
 
 def keep(result: dict) -> str:
     import secrets
@@ -171,20 +180,66 @@ async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n):
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
 
+    finished = [False]
+
+    async def watchdog():
+        """Says something once, if the scan outlives the usual worst case.
+
+        A separate message rather than an edit, so it survives whatever state
+        the progress message is in — the failure this exists for is the progress
+        message being wrong.
+        """
+        try:
+            await asyncio.sleep(WARN_AFTER)
+            if finished[0]:
+                return
+            await reply(client, chat_id,
+                        "⏳ This scan has been going over three minutes, which is "
+                        "longer than usual but not broken — it is still running and the "
+                        "result will replace the progress message above."
+                        "\n\nIf nothing appears in another couple of minutes, run the "
+                        "scan again. A second run is usually fast, because the wallets "
+                        "are cached by then.", None)
+        except asyncio.CancelledError:
+            pass
+
     _waiting += 1
+    dog = None
     try:
         async with _queue_lock:
             _waiting -= 1
             _running_for = chat_id
+            # Started inside the lock: a scan waiting its turn is not slow, and
+            # warning about it would be a lie.
+            dog = asyncio.create_task(watchdog())
             try:
-                result = await run_scan(mint, {"topN": top_n}, paint)
+                result = await asyncio.wait_for(
+                    run_scan(mint, {"topN": top_n}, paint), timeout=HARD_TIMEOUT)
             finally:
                 _running_for = None
+    except asyncio.TimeoutError:
+        _running_for = None
+        finished[0] = True
+        if dog:
+            dog.cancel()
+        await settle()
+        await _safe_edit(client, tg, chat_id, mid,
+                         f"❌ This scan gave up after {HARD_TIMEOUT // 60} minutes. "
+                         "Something upstream is not answering — try again, and if it "
+                         "keeps happening the API keys or their quotas are the place to look.")
+        return
     except Exception as e:
         _running_for = None
+        finished[0] = True
+        if dog:
+            dog.cancel()
         await settle()
         await _safe_edit(client, tg, chat_id, mid, f"❌ {e}")
         return
+
+    finished[0] = True
+    if dog:
+        dog.cancel()
 
     await settle()
     sid = keep(result)

@@ -13,21 +13,34 @@ API = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/"
 # leaving /check, /mute and /unmute in the autocomplete after they were removed
 # and none of the audit commands in it at all.
 COMMANDS = [
+    # Ordered the way someone meets the bot, not alphabetically and not grouped
+    # by which half of the code owns them. Help first because it is the only one
+    # that explains the rest; then the things you reach for, which are the
+    # on-demand tools; then looking at what tracking is doing; then changing it;
+    # then the plumbing you touch once.
+    ("help",        "start here — what this bot does"),
+
+    # Ask it something.
     ("scan",        "audit a token's holders: /scan <mint>"),
     ("walletcheck", "everything about one wallet: /walletcheck <address>"),
     ("audit",       "what a scan measures, and how to read one"),
+
+    # See what it is watching.
     ("status",      "what's tracked and 24h activity"),
     ("list",        "tracked wallets (/list a | /list b)"),
     ("top",         "best tracked wallets by realized PnL"),
     ("wallet",      "stats for a tracked wallet"),
+    ("settings",    "alert thresholds, and what each one decides"),
+
+    # Change what it is watching.
     ("add",         "track a wallet: /add <address> [A|B]"),
     ("remove",      "stop tracking: /remove <address>"),
     ("tier",        "change tier: /tier <address> <A|B>"),
-    ("settings",    "current alert thresholds"),
     ("set",         "tune a threshold: /set <key> <value>"),
-    ("id",          "show this chat's id"),
+
+    # Setup, touched once.
     ("redeem",      "unlock this chat: /redeem <code>"),
-    ("help",        "command reference"),
+    ("id",          "show this chat's id"),
 ]
 
 

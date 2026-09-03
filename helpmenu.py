@@ -16,7 +16,13 @@ def panel(which: str, *, is_admin: bool = False) -> str:
     if which == "audit":
         floor = f"${DEFAULTS['minNotableUsd']:,}"
         return "\n".join([
-            "<b>AUDITING</b> — any token, on demand",
+            "<b>AUDITING</b> — you ask, it looks",
+            "",
+            "Nothing here runs on its own. You give it a token or a wallet and it goes and "
+            "digs, then tells you what it found and stops.",
+            "",
+            "<i>Use it when someone puts a chart in front of you and you want to know who is "
+            "actually holding it, or whether the wallet behind a call has ever been right.</i>",
             "",
             "<b>/scan &lt;mint&gt;</b>",
             "Audit a token's holders.",
@@ -39,7 +45,14 @@ def panel(which: str, *, is_admin: bool = False) -> str:
 
     if which == "track":
         lines = [
-            "<b>TRACKING</b> — 84 wallets, alerts on their buys",
+            "<b>TRACKING</b> — it watches, and tells you",
+            "",
+            "This half runs on its own. 84 wallets are watched continuously and a message "
+            "arrives when they buy. You do not ask it anything; the commands below are for "
+            "seeing what it is watching and tuning when it speaks up.",
+            "",
+            "<i>An A-tier wallet buying alerts by itself. B-tier only surfaces when several "
+            "wallets pile into the same token at once.</i>",
             "",
             "<b>/status</b> — what's tracked and 24h activity",
             "<b>/list</b> [a|b] — tracked wallets",
@@ -77,8 +90,8 @@ def panel(which: str, *, is_admin: bool = False) -> str:
         "",
         "Two jobs, one bot.",
         "",
-        "<b>📡 Tracking</b> — watches 84 wallets and alerts when they buy.",
-        "<b>🔍 Auditing</b> — audits any token's holders, or any single wallet, on demand.",
+        "<b>📡 Tracking</b> — runs on its own. Watches 84 wallets and messages you when they buy.",
+        "<b>🔍 Auditing</b> — runs when you ask. Digs into any token's holders, or any one wallet.",
         "",
         "<i>Pick a side for its commands.</i>",
     ])

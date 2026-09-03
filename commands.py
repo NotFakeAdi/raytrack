@@ -350,10 +350,7 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             audit_cmd.run(client, chat_id, args[0], reply, tg, reply_to=mid))
 
     elif cmd == "settings":
-        cur = store.current_settings()
-        await reply(client, chat_id, "<b>Thresholds</b>\n\n" +
-                    "\n".join(f"<code>{k}</code> = {v}" for k, v in cur.items()) +
-                    "\n\nchange with /set &lt;key&gt; &lt;value&gt;", mid)
+        await reply(client, chat_id, _settings_card(store.current_settings()), mid)
 
     # ---- mutating ---------------------------------------------------------
     elif cmd in ("add", "remove", "tier", "set"):
@@ -391,3 +388,67 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                 await reply(client, chat_id, "usage: /set &lt;key&gt; &lt;value&gt;", mid); return
             ok, why = store.set_setting(args[0], args[1])
             await reply(client, chat_id, f"{'✅' if ok else '⚠️'} {why}", mid)
+
+
+# What each threshold actually decides. A bare "cluster_min_sol = 0.25" tells you
+# the number and nothing about what moves if you change it, and these are the
+# only knobs anyone tunes.
+SETTING_HELP = {
+    "min_buy_sol": ("Buy size floor",
+                    "An A-tier wallet buying at least this much SOL alerts on its own."),
+    "min_sell_sol": ("Sell size floor",
+                     "A sell has to be at least this big to be worth a message."),
+    "alert_a_sells": ("Alert on sells",
+                      "Whether A-tier sells alert at all, or only buys do."),
+    "cluster_window_min": ("Cluster window",
+                           "Buys this many minutes apart still count as the same move."),
+    "cluster_min_wallets": ("Cluster size",
+                            "How many different wallets must buy one token before it counts "
+                            "as conviction rather than coincidence."),
+    "cluster_min_sol": ("Cluster size floor",
+                        "Total SOL a cluster must be worth before it alerts."),
+    "cluster_escalate_at": ("Escalate at",
+                            "A cluster alerts again, once, if it reaches this many wallets."),
+    "token_cooldown_min": ("Per-token cooldown",
+                           "Minutes of silence after alerting on a token, so one runner "
+                           "cannot fill the channel."),
+    "followup_min": ("Follow-up delay",
+                     "Minutes after an alert to post how the call actually went."),
+}
+
+# Grouped by the question each answers, rather than by however the dict happens
+# to be ordered.
+SETTING_GROUPS = [
+    ("When one wallet alerts on its own", ["min_buy_sol", "min_sell_sol", "alert_a_sells"]),
+    ("When several wallets together alert",
+     ["cluster_min_wallets", "cluster_window_min", "cluster_min_sol", "cluster_escalate_at"]),
+    ("Noise control", ["token_cooldown_min", "followup_min"]),
+]
+
+
+def _settings_card(cur: dict) -> str:
+    L = ["<b>Wallet detection thresholds</b>",
+         "<i>These decide when a tracked wallet's trade is worth telling you about. "
+         "Tracking only — audits ignore them entirely.</i>"]
+
+    shown = set()
+    for heading, keys in SETTING_GROUPS:
+        rows = [k for k in keys if k in cur]
+        if not rows:
+            continue
+        L += ["", f"<b>{heading}</b>"]
+        for k in rows:
+            shown.add(k)
+            label, why = SETTING_HELP.get(k, (k, ""))
+            L.append(f"<b>{label}</b> — <code>{cur[k]}</code>")
+            if why:
+                L.append(f"<i>{why}</i>")
+
+    # Anything the config grows later still appears, just undescribed.
+    rest = [k for k in cur if k not in shown]
+    if rest:
+        L += ["", "<b>Other</b>"] + [f"<code>{k}</code> = {cur[k]}" for k in rest]
+
+    L += ["", "Change one with <code>/set &lt;key&gt; &lt;value&gt;</code>:",
+          "<code>" + "  ".join(cur) + "</code>"]
+    return "\n".join(L)

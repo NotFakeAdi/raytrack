@@ -102,14 +102,23 @@ def trader_style(gmgn: dict | None, wallet: dict) -> tuple[str, str]:
     if any(t in tags for t in ("sandwich_bot", "mev_bot", "arbitrager")):
         return "Bot", "tagged as an MEV, sandwich or arbitrage wallet"
 
+    # Throughput outranks hold time. A wallet pushing hundreds of transactions a
+    # day is automated whatever its average hold says -- one that dusts or funds
+    # thousands of addresses can still average fifteen hours and read as a "day
+    # trader", which is exactly wrong. Safe to state even off a capped scan: the
+    # count is a floor and the window is real, so the rate is a lower bound.
+    rate = _per_day(wallet)
+    if rate and rate >= 200:
+        return "Bot", (f"at least {round(rate):,} transactions a day"
+                       + (" — mass transfers, not trading"
+                          if (wallet.get("positionCount") or 0) <= 3 else ""))
+
     hold = (gmgn or {}).get("avgHoldSec")
     if not hold:
         # No hold time. Transaction count against wallet age is a blunt
         # substitute, and only worth stating when it is extreme.
-        age_days = max(1, (time.time() - (wallet.get("firstTxTs") or time.time())) / 86400)
-        per_day = (wallet.get("txCount") or 0) / age_days
-        if per_day >= 100:
-            return "Bot", f"about {round(per_day)} transactions a day"
+        if rate and rate >= 100:
+            return "Bot", f"about {round(rate):,} transactions a day"
         return "Unknown", "not enough history to tell"
 
     if hold < 900:
@@ -121,6 +130,20 @@ def trader_style(gmgn: dict | None, wallet: dict) -> tuple[str, str]:
     if hold < 7 * 86400:
         return "Swing trader", f"holds for {_dur(hold)} on average"
     return "Holder", f"holds for {_dur(hold)} on average"
+
+
+def _per_day(wallet: dict) -> float | None:
+    """Transactions per day over the window actually observed.
+
+    Deliberately not txCount / wallet age: when the signature scan is capped the
+    count is a floor and the age is wrong, and dividing one by the other gives a
+    number that is wrong in both directions. First-seen to last-seen is a window
+    that really was covered, so the rate is a genuine lower bound.
+    """
+    span = (wallet.get("lastTxTs") or 0) - (wallet.get("firstTxTs") or 0)
+    if span < 3600 or not wallet.get("txCount"):
+        return None
+    return wallet["txCount"] / (span / 86400)
 
 
 def _dur(sec) -> str:

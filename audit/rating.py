@@ -165,7 +165,13 @@ def rate_holder(h: dict, *, record=None, params=None, gmgn=None) -> dict:
             add(12, f"wallet is {int(age_days // 365)}y old")
         elif age_days >= 180:
             add(7, "wallet is over six months old")
-        elif age_days < 30:
+        elif age_days < 30 and h.get("txCountExact") is not False:
+            # Only when the whole history was actually read. The signature scan
+            # stops after a fixed number of pages, and on a wallet doing
+            # thousands of transactions those pages cover days rather than
+            # years -- firstTxTs is then the oldest tx SEEN, not the first one
+            # made. Read as a birthday it turned an 11-month-old wallet into a
+            # 3-day-old one and docked it twelve points for it.
             add(-12, f"wallet is only {int(age_days)} days old")
 
     # Size and spread. Money that survived being spread across a portfolio has

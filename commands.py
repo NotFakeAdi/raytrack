@@ -3,7 +3,8 @@
 Read-only commands work for anyone in an allowed chat. Mutating commands
 (/add, /remove, /tier, /set) require an admin user id.
 """
-import asyncio, html, re, time
+import asyncio
+import difflib, html, re, time
 import httpx
 
 import config, store, db
@@ -192,6 +193,22 @@ async def handle_membership(client: httpx.AsyncClient, mcm: dict) -> None:
         await reply(client, chat["id"], access.locked_message(chat, OWNER))
 
 
+# Every command the router answers to, so a typo can be pointed at the real one.
+KNOWN = ("help", "home", "info", "audit", "scan", "walletcheck", "wallet", "status",
+         "list", "top", "settings", "id", "redeem", "add", "remove", "tier", "set",
+         "newcode", "chats", "lock")
+
+
+def _near(cmd: str) -> str | None:
+    """The command they probably meant. Prefix matches first — "walletscan" is a
+    wrong ending on a right beginning, which edit distance ranks poorly."""
+    for k in KNOWN:
+        if k != cmd and (k.startswith(cmd[:6]) or cmd.startswith(k[:6])):
+            return k
+    hit = difflib.get_close_matches(cmd, KNOWN, n=1, cutoff=0.7)
+    return hit[0] if hit else None
+
+
 async def handle(client: httpx.AsyncClient, msg: dict) -> None:
     chat = msg.get("chat") or {}
     chat_id = chat.get("id")
@@ -202,7 +219,9 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         return
 
     parts = text.split()
-    cmd = parts[0].lstrip("/").split("@")[0].lower()
+    head = parts[0].lstrip("/")
+    cmd = head.split("@")[0].lower()
+    addressed = "@" not in head  # "/scan@otherbot" is not ours to answer
     args = parts[1:]
 
     # /id works anywhere -- it's how you discover a chat id in the first place.
@@ -304,7 +323,7 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                 "already": "This chat is already unlocked.",
             }.get(why, "That code did not work."), mid)
 
-    elif cmd in ("walletcheck", "wc"):
+    elif cmd in ("walletcheck", "walletscan", "walletinfo", "wc"):
         if not args or not B58.match(args[0]):
             await reply(client, chat_id,
                         "usage: <code>/walletcheck &lt;wallet address&gt;</code>", mid)
@@ -394,6 +413,17 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                 await reply(client, chat_id, "usage: /set &lt;key&gt; &lt;value&gt;", mid); return
             ok, why = store.set_setting(args[0], args[1])
             await reply(client, chat_id, f"{'✅' if ok else '⚠️'} {why}", mid)
+
+    # Anything else. Silence is the wrong answer: a mistyped command looks
+    # exactly like a broken bot, and /walletscan for /walletcheck cost a real
+    # user two attempts and a bug report. Only near-misses and private chats
+    # get an answer, so a group shared with other bots stays quiet.
+    elif addressed and (chat.get("type") == "private" or _near(cmd)):
+        near = _near(cmd)
+        await reply(client, chat_id,
+                    (f"No <code>/{html.escape(cmd)}</code>. Did you mean <code>/{near}</code>?"
+                     if near else f"No <code>/{html.escape(cmd)}</code> here.")
+                    + '\n\nSend /help for everything this bot does.', mid)
 
 
 # What each threshold actually decides. A bare "cluster_min_sol = 0.25" tells you

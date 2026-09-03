@@ -216,6 +216,8 @@ async def _price_entries(web, holders, token, market):
     """
     index = await entry_prices(web, market, [x["entryTs"] for x in holders])
     if not index:
+        for x in holders:
+            x["entryPriceMiss"] = "no indexed pool for this token"
         return None
 
     mc, price = (market or {}).get("marketCap"), (market or {}).get("priceUsd")
@@ -237,6 +239,15 @@ async def _price_entries(web, holders, token, market):
 
         entry = index.price_at(x["entryTs"])
         if not entry:
+            # Say which kind of "no price" this is. The usual cause is age:
+            # GeckoTerminal keeps roughly 190 days of candles whatever the pool,
+            # so a holder who bought a year ago has no price to look up and
+            # never will. That is a fact about the data, not a failure, and
+            # "not priced" on its own reads like something broke.
+            covered = index.meta.get("coveredFrom") or 0
+            x["entryPriceMiss"] = ("older than price history"
+                                   if x["entryTs"] and covered and x["entryTs"] < covered
+                                   else "no candles cover that moment")
             continue
         priced += 1
         x["entryPriceUsd"] = entry
@@ -334,6 +345,7 @@ def _serialise(*, token, market, holders, page, circulating, params, pricing,
             "notable": is_notable(x, params),
             "entryPriceUsd": x.get("entryPriceUsd"),
             "entryMcap": round(x["entryMcap"]) if x.get("entryMcap") else None,
+            "entryPriceMiss": x.get("entryPriceMiss"),
             "pnlPct": round(x["pnlPct"], 1) if x.get("pnlPct") is not None else None,
             "positionUsd": round(ui_amount * spot) if spot else None,
             "buys": (x.get("activity") or {}).get("buyCount"),

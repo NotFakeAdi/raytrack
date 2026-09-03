@@ -206,12 +206,19 @@ def wallet(h: dict, index: int, total: int) -> str:
     # a truncated one copies as "FZ8p…eBeZ" — useless the moment you paste it.
     L += [f"<code>{esc(h['owner'])}</code>", ""]
 
-    holds = "—" if h.get("positionUsd") is None else money(h["positionUsd"])
-    share = _pct_of_wallet(h)
-    L.append(f"<b>Holds</b> {holds}" + (f" — {share}" if share else ""))
+    if h.get("positionUsd") is None:
+        # A bare dash reads as a bug. It means the token has no market price to
+        # multiply the balance by, which is a fact about the token.
+        L.append("<b>Holds</b> <i>no market price for this token</i>")
+    else:
+        share = _pct_of_wallet(h)
+        L.append(f"<b>Holds</b> {money(h['positionUsd'])}" + (f" — {share}" if share else ""))
     L.append(f"<b>Float</b> {h['pct']:.2f}% of circulating supply")
-    L.append(f"<b>Entry</b> {money(h['entryMcap'])} mc, {moved(h.get('pnlPct'))} since"
-             if h.get("entryMcap") else "<b>Entry</b> not priced")
+    if h.get("entryMcap"):
+        L.append(f"<b>Entry</b> {money(h['entryMcap'])} mc, {moved(h.get('pnlPct'))} since")
+    else:
+        why = h.get("entryPriceMiss") or "not priced"
+        L.append(f"<b>Entry</b> <i>{esc(why)}</i>")
 
     if h.get("buys") is not None:
         bought = "Bought once" if h["buys"] == 1 else f"Bought {h['buys']} times"
@@ -271,6 +278,34 @@ def wallet(h: dict, index: int, total: int) -> str:
                 f"sold {money(d['soldUsd'])}" if d["soldUsd"] > 0 else "",
             ] if x)
             L.append(f"{_day(d['day'])} — {what}" + (f" at {money(d['mcap'])} mc" if d.get("mcap") else ""))
+
+    # What the wallet is worth and what else is in it. Priced by Helius from the
+    # wallet's own holdings, so this still reads when the scanned token has no
+    # pool and every token-relative number above is a dash — which is exactly
+    # when knowing the holder is worth $2M matters most.
+    L.append("")
+    if h.get("usdKnown"):
+        L.append(f"<b>Net worth</b> {money(h['usdTotal'])} across "
+                 f"{h['positionCount']} priced position{'' if h['positionCount'] == 1 else 's'}")
+        if h.get("stableUsd", 0) > 0 and h["usdTotal"] > 0:
+            pct = round(h["stableUsd"] / h["usdTotal"] * 100)
+            L.append(f"<b>In stables</b> {money(h['stableUsd'])}"
+                     + (f" — {pct}% of it" if pct else ""))
+    else:
+        L.append("<b>Net worth</b> could not be priced")
+
+    # A holding worth less than a thousandth of the wallet is an airdrop, not a
+    # holding. A flat dollar cutoff left five rows of $1-to-$143 dust under the
+    # one position that mattered on a $625k wallet.
+    floor = max(50, (h.get("usdTotal") or 0) * 0.001)
+    held = [p for p in (h.get("positions") or []) if p["usd"] >= floor]
+    if held:
+        L += ["", "<b>HOLDINGS</b>"]
+        for p in held[:8]:
+            L.append(f"{esc(p['symbol'])} — {money(p['usd'])}")
+        hidden = (h.get("positionCount") or 0) - len(held)
+        if hidden > 0:
+            L.append(f"<i>and {hidden} smaller</i>")
 
     if h.get("rating"):
         L += ["", BAND.get(h["rating"]["band"], h["rating"]["band"])]
@@ -375,6 +410,8 @@ def _condensed(h: dict) -> str:
                  + ("never sold" if h.get("sells") == 0 else f"{h.get('sells')} sells"))
     if any(l in TIMING for l in h["labels"]) and (h.get("dormantGapSec") or 0) >= 86400:
         L.append(f"idle {_idle_for(h['dormantGapSec'])} first")
+    if h.get("usdKnown"):
+        L.append(f"wallet worth {money(h['usdTotal'])} over {h.get('positionCount', 0)} positions")
     if h.get("pnl"):
         m = "" if h["pnl"].get("floatingPct") is None else f" ({moved(h['pnl']['floatingPct'])})"
         L.append(f"floating {signed(h['pnl']['floatingUsd'])}{m}")
@@ -434,7 +471,9 @@ def wallet_check(r: dict) -> str:
         L.append("<b>Net worth</b> could not be priced")
 
     if r.get("firstTxTs"):
-        L.append(f"<b>First seen</b> {_stamp(r['firstTxTs'])}")
+        L.append(f"<b>First seen</b> {_stamp(r['firstTxTs'])}" if r.get("txExact")
+                 else f"<b>Active since at least</b> {_stamp(r['firstTxTs'])} "
+                      f"<i>(older history not read)</i>")
     if r.get("lastTxTs"):
         L.append(f"<b>Last active</b> {_stamp(r['lastTxTs'])}")
     L.append(f"<b>Transactions</b> {r['txCount']:,}{'' if r['txExact'] else '+'}")

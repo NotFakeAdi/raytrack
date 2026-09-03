@@ -271,7 +271,13 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             await reply(client, chat_id,
                         "usage: <code>/scan &lt;mint address&gt;</code>", mid)
             return
-        await audit_cmd.run(client, chat_id, args[0], reply, tg, reply_to=mid)
+        # Fire and forget. A scan takes minutes and this runs inside the
+        # Telegram webhook handler — awaiting it holds the HTTP response open
+        # until the scan finishes, so Telegram times out and redelivers the
+        # update, and every other command in the chat is stuck behind it. The
+        # client is the app's long-lived one, so it outlives this request.
+        asyncio.create_task(
+            audit_cmd.run(client, chat_id, args[0], reply, tg, reply_to=mid))
 
     elif cmd == "settings":
         cur = store.current_settings()

@@ -21,6 +21,11 @@ _queue_lock = asyncio.Lock()
 _waiting = 0
 _running_for: int | None = None
 
+# Chats with a scan in flight. Marked before the first await rather than inside
+# the queue lock: a scan takes minutes, and two commands arriving in that window
+# both got past a check that only set the flag once the lock was won.
+_active: set[int] = set()
+
 # Finished scans, held against a short id so a button can reach them. A Telegram
 # callback carries 64 bytes and a Solana address alone is 44, so results cannot
 # travel in the button — and rescanning per tap is unthinkable at minutes each.
@@ -110,9 +115,19 @@ async def run(client: httpx.AsyncClient, chat_id: int, mint: str, reply, tg,
     so all Telegram I/O stays in one place."""
     global _waiting, _running_for
 
-    if _running_for == chat_id:
+    if chat_id in _active:
         await reply(client, chat_id, "You already have a scan running. One at a time.", reply_to)
         return
+    _active.add(chat_id)
+
+    try:
+        await _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n)
+    finally:
+        _active.discard(chat_id)
+
+
+async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n):
+    global _waiting, _running_for
 
     sent = await reply(client, chat_id, progress(mint, "Starting"), reply_to)
     mid = ((sent or {}).get("result") or {}).get("message_id")

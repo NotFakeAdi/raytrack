@@ -10,9 +10,12 @@ takes minutes, and "you are second in line" is better information than a bar
 that has silently stopped because something else is spending the credits.
 """
 import asyncio
+import json
 import time
 
 import httpx
+
+import config
 
 from .menu import keyboard as menu_keyboard
 from .menu import panel as menu_panel
@@ -34,6 +37,22 @@ _active: set[int] = set()
 # which is indistinguishable from a hang — and the whole reason two scans looked
 # "stuck" was a deploy landing a minute after each one started.
 _inflight: dict[int, dict] = {}
+
+# ...and mirrored to disk, because the graceful path is not the only one. A
+# crash, an OOM kill or a hard redeploy takes the process without running any
+# shutdown hook, and the frozen progress message outlives it. Persisting the
+# record means the next boot can find those scans and say what happened, which
+# an in-memory set can never do.
+_INFLIGHT_FILE = config.DATA_DIR / "inflight-scans.json"
+
+
+def _write_inflight() -> None:
+    try:
+        with open(_INFLIGHT_FILE, "w", encoding="utf-8") as f:
+            json.dump({str(k): {"mid": v["mid"], "mint": v["mint"], "at": v["at"]}
+                       for k, v in _inflight.items()}, f)
+    except Exception:
+        pass  # never fail a scan over bookkeeping
 
 # Finished scans, held against a short id so a button can reach them. A Telegram
 # callback carries 64 bytes and a Solana address alone is 44, so results cannot
@@ -143,6 +162,7 @@ async def run(client: httpx.AsyncClient, chat_id: int, mint: str, reply, tg,
     finally:
         _active.discard(chat_id)
         _inflight.pop(chat_id, None)
+        _write_inflight()
 
 
 async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n):
@@ -151,7 +171,9 @@ async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n):
     sent = await reply(client, chat_id, progress(mint, "Starting"), reply_to)
     mid = ((sent or {}).get("result") or {}).get("message_id")
     if mid:
-        _inflight[chat_id] = {"mid": mid, "mint": mint, "client": client, "tg": tg}
+        _inflight[chat_id] = {"mid": mid, "mint": mint, "client": client,
+                              "tg": tg, "at": int(time.time())}
+        _write_inflight()
 
     # Telegram allows roughly one edit per second per chat, and the scan emits
     # progress far faster during enrichment. Dropping intermediate frames costs
@@ -359,12 +381,45 @@ async def abort_inflight(reason: str = "the bot restarted") -> None:
     """
     for chat_id, info in list(_inflight.items()):
         try:
-            await _safe_edit(
-                info["client"], info["tg"], chat_id, info["mid"],
-                f"⚠️ This scan was interrupted because {reason}, part-way through.\n\n"
-                "Nothing is wrong with the token — run <code>/scan</code> again. "
-                "It will usually be much faster, because the wallets it already "
-                "read are cached.")
+            await _safe_edit(info["client"], info["tg"], chat_id,
+                             info["mid"], INTERRUPTED)
         except Exception:
             pass
     _inflight.clear()
+    _write_inflight()
+
+
+INTERRUPTED = (
+    "⚠️ This scan was interrupted because the bot restarted, part-way "
+    "through.\n\nNothing is wrong with the token — run <code>/scan</code> "
+    "again. It will usually be much faster, because the wallets it already read "
+    "are cached."
+)
+
+
+async def recover_interrupted(client: httpx.AsyncClient, tg) -> int:
+    """On boot, close out any scan the previous process died holding.
+
+    The shutdown hook covers a graceful stop. This covers everything else — a
+    crash, an OOM kill, a platform yanking the container — where no hook runs and
+    a progress message is left frozen at whatever frame it reached, looking for
+    all the world like a hang.
+    """
+    try:
+        with open(_INFLIGHT_FILE, encoding="utf-8") as f:
+            stale = json.load(f)
+    except Exception:
+        return 0
+
+    closed = 0
+    for chat_id, info in (stale or {}).items():
+        try:
+            await _safe_edit(client, tg, int(chat_id), info["mid"], INTERRUPTED)
+            closed += 1
+        except Exception:
+            pass
+    try:
+        _INFLIGHT_FILE.unlink(missing_ok=True)
+    except Exception:
+        pass
+    return closed

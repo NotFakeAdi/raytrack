@@ -9,3 +9,4 @@ railway-vars.txt
 
 # Runtime access state: unlocked chats and unused codes.
 access.json
+inflight-scans.json

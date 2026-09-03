@@ -35,6 +35,9 @@ async def lifespan(_: FastAPI):
     # and keeping it in step with the router by hand did not work: removed
     # commands lingered in the menu and new ones never appeared.
     asyncio.create_task(_publish_commands())
+    # Close out any scan the previous process died holding, so a frozen progress
+    # bar from a crash or a hard redeploy does not sit there forever.
+    asyncio.create_task(_recover_scans())
     _worker = asyncio.create_task(followup_worker())
     yield
     # Shutdown. Running scans are told before the process goes, so a redeploy
@@ -47,6 +50,17 @@ async def lifespan(_: FastAPI):
     if _worker:
         _worker.cancel()
     await client.aclose()
+
+
+async def _recover_scans() -> None:
+    try:
+        from audit.command import recover_interrupted
+        from commands import tg
+        n = await recover_interrupted(client, tg)
+        if n:
+            print(f"[boot] closed {n} scan(s) interrupted by the last shutdown")
+    except Exception as e:
+        print("[boot] scan recovery failed:", type(e).__name__, e)
 
 
 async def _publish_commands() -> None:

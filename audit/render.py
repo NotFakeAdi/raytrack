@@ -354,8 +354,7 @@ def wallet(h: dict, index: int, total: int) -> str:
     # about every token the wallet has ever touched. Money is USD throughout —
     # GMGN denominates the record in dollars, and saying so beats leaving the
     # reader to infer it from a "$".
-    L += ["", "<b>HOW IT TRADES ELSEWHERE</b>",
-          "<i>Last 30 days, across every token it trades — not this one</i>"]
+    L += ["", "<b>HOW IT TRADES ELSEWHERE</b> <i>— last 30 days, every token</i>"]
     Q: list[str] = []
     if g:
         Q.append(_winrate(g))
@@ -696,8 +695,7 @@ def _check_record(r: dict) -> str:
     g = r.get("gmgn") or {}
     L = _check_head(r)
 
-    L += ["", "<b>📊 TRACK RECORD</b>",
-          "<i>Last 30 days, across every token it trades</i>"]
+    L += ["", "<b>📊 TRACK RECORD</b> <i>— last 30 days, every token</i>"]
     Q: list[str] = []
     if not g:
         Q.append("<i>No cross-token record for this wallet.</i>")
@@ -757,7 +755,7 @@ def _check_performance(r: dict) -> str:
     """
     L = _check_head(r)
 
-    L += ["", "<b>🎯 RECENT TRADES</b>", "<i>Profit actually taken, on trades it has closed</i>"]
+    L += ["", "<b>🎯 RECENT TRADES</b> <i>— profit actually taken</i>"]
     if not (r.get("wins") or r.get("losses")):
         L.append("<i>No closed trades in the recent activity read. A wallet that "
                  "has only been buying has nothing realised to show.</i>")
@@ -942,7 +940,7 @@ def watch_alert(hit: dict) -> str:
     # happened since it started, and the wallet may have been trading this token
     # all morning.
     bought = (f"<b>Bought {money(hit['buyUsd'])}</b>" if hit.get("heldBefore")
-              else f"<b>First buy since the watch started — {money(hit['buyUsd'])}</b>")
+              else f"<b>First buy seen — {money(hit['buyUsd'])}</b>")
     # And the valuation is never silently dropped. A failed market cap lookup
     # used to remove the phrase entirely, leaving "Bought $2.0k" with no idea
     # at what price -- half the information, and no sign any was missing.
@@ -957,7 +955,7 @@ def watch_alert(hit: dict) -> str:
     if hit.get("mcapAtWatch") and hit.get("mcap"):
         delta = (hit["mcap"] / hit["mcapAtWatch"] - 1) * 100
         if abs(delta) >= 5:
-            L.append(f"<i>{moved(delta)} since the watch started "
+            L.append(f"<i>{moved(delta)} since you started watching "
                      f"({money(hit['mcapAtWatch'])} mc)</i>")
 
     if hit.get("heldBefore"):
@@ -967,8 +965,13 @@ def watch_alert(hit: dict) -> str:
         L.append(f"Wallet worth <b>{money(hit['usdTotal'])}</b> across "
                  f"{hit.get('positionCount', 0)} positions")
 
-    L += ["", "<b>WHY THIS ONE</b>"]
-    L.append(quoted([f"• {esc(r)}" for r in (hit.get("reasons") or [])]))
+    # The size reason says exactly what the "Wallet worth" line two rows up
+    # already said, and the badge said before that. What belongs here is the
+    # detail a badge cannot carry: how long it slept, how old it is, who it is.
+    why = [r for r in (hit.get("reasons") or []) if not r.startswith("wallet holds $")]
+    if why:
+        L += ["", "<b>WHY THIS ONE</b>"]
+        L.append(quoted([f"• {esc(r)}" for r in why]))
 
     # Whether this wallet has ever been right. Cached where possible, and simply
     # absent when it is not — a missing record is never dressed up as a finding.
@@ -982,24 +985,31 @@ def watch_alert(hit: dict) -> str:
             rec.append(f"Net {signed(g['netUsd'])}")
         if g.get("avgHoldSec"):
             rec.append(f"Holds {_hold(g['avgHoldSec'])} on average")
-        if _shown_tags(g):
-            rec.append(f"Tagged <b>{esc(', '.join(_shown_tags(g)))}</b>")
+        # Only tags that did not already become a badge. "Tagged top followed"
+        # under a KOL badge is the same fact for the third time.
+        spare = [t for t in _shown_tags(g)
+                 if t.replace(" ", "_") not in ("top_followed", "top_copytraded", "kol")]
+        if spare:
+            rec.append(f"Tagged <b>{esc(', '.join(spare))}</b>")
         if rec:
-            L += ["", "<b>ITS LAST 30 DAYS</b>", "<i>Across every token it trades, not just this one</i>", quoted(rec)]
+            L += ["", "<b>ITS LAST 30 DAYS</b> <i>— every token, not just this one</i>", quoted(rec)]
 
     # "Also" means other than this one. The token just bought is the subject of
     # the alert, and listing it here read as a second, separate position.
     this = (hit.get("symbol") or "").strip().lower()
     held = [p for p in (hit.get("positions") or [])
-            if p["usd"] >= 1000 and p["symbol"].strip().lower() != this][:5]
+            if p["usd"] >= 1000 and p["symbol"].strip().lower() != this][:3]
     if held:
         L += ["", "<b>ALSO HOLDS</b>"]
         for p in held:
             L.append(f"{esc(p['symbol'].strip() or '?')} — {money(p['usd'])}")
 
-    L += ["", f'<a href="https://dexscreener.com/solana/{esc(hit.get("mint") or "")}">Chart</a> · <a href="https://solscan.io/tx/{esc(hit["sig"])}">Transaction</a>',
-          f'<code>/scan {esc(hit.get("mint") or "")}</code>',
-          f'<code>/walletcheck {esc(addr)}</code>']
+    # No /scan and /walletcheck lines: both spelled the two addresses out in
+    # full a second time, and both are already tap-to-copy at the top of the
+    # card. Three links on one row instead.
+    L += ["", f'<a href="https://dexscreener.com/solana/{esc(hit.get("mint") or "")}">Chart</a>'
+              f' · <a href="https://solscan.io/tx/{esc(hit["sig"])}">Transaction</a>'
+              f' · <a href="https://gmgn.ai/sol/address/{esc(addr)}">Wallet</a>']
     return "\n".join(L)[:CAP]
 
 

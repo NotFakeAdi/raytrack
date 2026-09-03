@@ -268,11 +268,13 @@ async def _register_telegram_webhook() -> None:
     """Tell Telegram where to send updates, on every boot.
 
     setWebhook lived only in a hand-run script, so the bot depended on somebody
-    having executed it against the right URL at some point in the past. When the
-    registration went away it went completely deaf -- no commands, no buttons,
-    no notice of being added to a group -- while the process stayed up, /health
-    stayed green, and nothing in the logs said anything was wrong. Found exactly
-    that: no webhook set, updates piling up unread.
+    having executed it against the right URL at some point in the past. If that
+    registration is ever lost the bot goes completely deaf -- no commands, no
+    buttons, no notice of being added to a group -- while the process stays up,
+    /health stays green, and nothing in the logs says anything is wrong.
+
+    That failure has not been observed on this bot. It is guarded against here
+    because it is silent when it happens, which is the kind that costs a day.
 
     Registering it here makes a deploy sufficient. Existing updates are kept
     rather than dropped: a queue at boot is usually a restart, and the messages

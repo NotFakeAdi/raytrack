@@ -800,6 +800,23 @@ def _left(seconds) -> str:
     return f"{max(1, seconds // 60)}m"
 
 
+def watch_dca(hit: dict) -> str:
+    """A wallet adding to a position already reported.
+
+    Three lines, not a card. The full report on this wallet went out when it
+    first bought; repeating it every time it tops up would bury the next first
+    entry underneath. What is actually new is the size and the price.
+    """
+    tiers = ", ".join(_badges(hit.get("labels") or [])) or "notable"
+    nth = hit.get("nth") or 2
+    return (f"➕ <b>{esc(hit.get('symbol') or '?')}</b> — "
+            f"{esc(tiers.lower())} wallet added {money(hit['buyUsd'])}"
+            + (f" at {money(hit['mcap'])} mc" if hit.get("mcap") else "")
+            + '\n' + f"<b>Token</b> <code>{esc(hit.get('mint') or '')}</code>"
+            + '\n' + f"<b>Buyer</b> <code>{esc(hit['owner'])}</code>"
+            + '\n' + f"<i>buy {nth} on this token</i>")
+
+
 def watch_alert(hit: dict) -> str:
     """One buyer, worth interrupting a group for.
 
@@ -813,7 +830,8 @@ def watch_alert(hit: dict) -> str:
     tiers = _badges(hit.get("labels") or [])
 
     L = [f"🚨 <b>{esc(hit.get('symbol') or '?')}</b> · {esc(' · '.join(tiers))}",
-         f"<code>{esc(addr)}</code>", ""]
+         f"<b>Token</b> <code>{esc(hit.get('mint') or '')}</code>",
+         f"<b>Buyer</b> <code>{esc(addr)}</code>", ""]
 
     # The headline: how much, at what market cap. Both, because "$4k in" reads
     # very differently at a $200k cap than at $40m.
@@ -864,8 +882,9 @@ def watch_alert(hit: dict) -> str:
         for p in held:
             L.append(f"{esc(p['symbol'].strip() or '?')} — {money(p['usd'])}")
 
-    L += ["", f'<a href="https://solscan.io/tx/{esc(hit["sig"])}">Transaction</a> · '
-              f'<code>/walletcheck {esc(addr)}</code>']
+    L += ["", f'<a href="https://dexscreener.com/solana/{esc(hit.get("mint") or "")}">Chart</a> · <a href="https://solscan.io/tx/{esc(hit["sig"])}">Transaction</a>',
+          f'<code>/scan {esc(hit.get("mint") or "")}</code>',
+          f'<code>/walletcheck {esc(addr)}</code>']
     return "\n".join(L)[:CAP]
 
 

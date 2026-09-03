@@ -45,10 +45,14 @@ FILE = config.DATA_DIR / "watches.json"
 # wallet. Tunable per deployment, not per chat — it protects a shared quota.
 MIN_BUY_USD = float(os.getenv("WATCH_MIN_BUY_USD", "500"))
 
-# One alert per wallet per token. A whale that buys six times in ten minutes is
-# one event happening, and six identical cards is how a group mutes a bot.
-# Re-arms after this, so a genuine re-entry days later is still reported.
-REALERT_AFTER = 6 * 3600
+# A wallet gets one full card per token: its first buy. Everything after that is
+# the same wallet adding to a position it already took, which is a smaller fact
+# and gets a smaller message. Six identical cards for one whale averaging in is
+# how a group mutes a bot.
+#
+# Those follow-ups are rate-limited on their own. Someone buying in ten clips
+# over a minute is one decision, not ten.
+DCA_COOLDOWN = 15 * 60
 
 # A ceiling on how many wallets a single token may put through enrichment per
 # hour. A token going vertical can produce qualifying buys faster than they can
@@ -153,7 +157,8 @@ def watching(chat_id) -> list[dict]:
     to lapse is the one worth seeing."""
     now = time.time()
     out = [{**t, "mint": m, "until": t["chats"][str(chat_id)].get("until"),
-            "alerts": len(t.get("alerted") or {})}
+            "alerts": sum(1 for v in (t.get("alerted") or {}).values()
+                          if not isinstance(v, dict) or v.get("labels"))}
            for m, t in _db["tokens"].items()
            if str(chat_id) in (t.get("chats") or {})
            and (t["chats"][str(chat_id)].get("until") or 0) > now]
@@ -307,9 +312,19 @@ def _may_look_up(entry: dict) -> bool:
     return True
 
 
-def _recently_alerted(entry: dict, wallet: str) -> bool:
-    at = (entry.get("alerted") or {}).get(wallet)
-    return bool(at and time.time() - at < REALERT_AFTER)
+def _prior(entry: dict, wallet: str) -> dict | None:
+    """What was already said about this wallet on this token, if anything.
+
+    Tolerates the older shape, where this held a bare timestamp: a redeploy
+    should not turn every wallet already alerted on into a first-time buyer and
+    fire a second round of full cards.
+    """
+    rec = (entry.get("alerted") or {}).get(wallet)
+    if rec is None:
+        return None
+    if not isinstance(rec, dict):
+        return {"at": rec, "labels": [], "buys": 1, "lastNote": 0}
+    return rec
 
 
 # ------------------------------------------------------------- the sifting --
@@ -346,10 +361,14 @@ def buys(tx: dict, watched: set[str]) -> list[dict]:
 
 
 async def judge(client, leg: dict, sol_price: float) -> dict | None:
-    """Is this buyer one of the three worth reporting?
+    """What, if anything, to say about this buy.
 
-    Returns the enriched wallet with its labels, or None — including for every
-    buy that never earned a lookup, which is most of them.
+    Two answers rather than one. A wallet's FIRST buy of a watched token is the
+    event — someone worth noticing just took a position — and earns the full
+    card. Every buy after that is the same wallet averaging into a position
+    already reported, which is worth a line, not a card.
+
+    Returns a hit tagged "major" or "dca", or None, which is what most buys get.
     """
     entry = _db["tokens"].get(leg["mint"])
     if not entry:
@@ -358,8 +377,29 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     usd = leg["sol"] * (sol_price or 0)
     if usd < MIN_BUY_USD:
         return None
-    if _recently_alerted(entry, leg["wallet"]):
-        return None
+
+    # Already known here. No enrichment, no classification, no record lookup --
+    # all of that was done and stored on the first buy, and none of it has
+    # changed in a way this message reports.
+    prior = _prior(entry, leg["wallet"])
+    if prior:
+        if not prior.get("labels"):
+            return None  # was seen and judged unremarkable; still is
+        if time.time() - (prior.get("lastNote") or prior.get("at") or 0) < DCA_COOLDOWN:
+            return None
+        mcap = None
+        try:
+            mcap = (await get_market(client, leg["mint"]) or {}).get("marketCap")
+        except Exception:
+            pass
+        prior["buys"] = (prior.get("buys") or 1) + 1
+        prior["lastNote"] = int(time.time())
+        _save()
+        return {"kind": "dca", "owner": leg["wallet"], "labels": prior["labels"],
+                "buyUsd": usd, "qty": leg.get("qty"), "mcap": mcap,
+                "symbol": entry.get("symbol"), "mint": leg["mint"],
+                "sig": leg["sig"], "ts": leg["ts"], "nth": prior["buys"]}
+
     if not _may_look_up(entry):
         return None
 
@@ -397,6 +437,11 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
                        f"{w.get('txCount', 0)} transactions all in")
 
     if not labels:
+        # Remembered as looked-at-and-passed, so its next buy costs nothing to
+        # dismiss instead of paying for the same enrichment again.
+        entry.setdefault("alerted", {})[leg["wallet"]] = {
+            "at": int(time.time()), "labels": [], "buys": 1, "lastNote": 0}
+        _save()
         return None
 
     # Only now, once the wallet has earned an alert, is it worth paying for the
@@ -440,9 +485,11 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
                for r in subject["reasons"]]
     reasons = [r for r in reasons if r]
 
-    entry.setdefault("alerted", {})[leg["wallet"]] = int(time.time())
+    entry.setdefault("alerted", {})[leg["wallet"]] = {
+        "at": int(time.time()), "labels": labels, "buys": 1,
+        "lastNote": int(time.time())}
     _save()
-    return {**w, "labels": labels, "reasons": reasons, "buyUsd": usd,
+    return {**w, "kind": "major", "labels": labels, "reasons": reasons, "buyUsd": usd,
             "qty": leg.get("qty"), "mcap": mcap,
             "mcapAtWatch": entry.get("mcapAtWatch"), "gmgn": record,
             "symbol": entry.get("symbol"), "mint": leg["mint"], "sig": leg["sig"],

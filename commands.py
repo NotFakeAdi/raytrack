@@ -8,42 +8,16 @@ import httpx
 
 import config, store, db
 from audit import command as audit_cmd
+import helpmenu
 from config import CHAT_IDS, ADMIN_IDS, TELEGRAM_TOKEN, short
 
 B58 = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 API = "https://api.telegram.org/bot{}/{}"
 
-HELP = """<b>RayTrack</b> — tracked-wallet alerts
+# The old single-message help lived here. It is helpmenu.py now: two pages,
+# because one message carrying fourteen commands, an alert policy and a
+# glossary is a message nobody reads the middle of.
 
-<b>Audit</b>
-/scan &lt;mint&gt; — audit a token's holders
-/walletcheck &lt;address&gt; — everything about one wallet
-/audit — what a scan measures, and how to read one
-
-<b>Info</b>
-/status — what's tracked and 24h activity
-/list [a|b] — tracked wallets
-/top [n] — best tracked wallets by realized PnL
-/wallet &lt;address&gt; — stats for a tracked wallet
-/settings — current alert thresholds
-/id — this chat's id
-
-<b>Manage</b> (admins)
-/add &lt;address&gt; [A|B] — track a wallet
-/remove &lt;address&gt; — stop tracking
-/tier &lt;address&gt; &lt;A|B&gt; — change tier
-/set &lt;key&gt; &lt;value&gt; — tune a threshold
-
-<b>Policy</b>
-A-tier buys alert individually above the size floor.
-B-tier is silent alone and surfaces only in a conviction cluster
-(2+ wallets buying one token inside the window).
-
-<b>What the numbers mean</b>
-<b>profit</b> — realised SOL, buys vs sells on positions already closed
-<b>wins</b> — share of completed trades that made money
-<b>trades</b> — completed round trips (bought, then sold out)
-Open positions are excluded, so a wallet still holding a winner reads low."""
 
 
 async def tg(client: httpx.AsyncClient, method: str, **payload):
@@ -177,6 +151,15 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
     # Audit buttons carry an "a:" prefix so the two keyboards cannot collide.
     if await audit_cmd.handle_callback(client, data, chat_id, mid, tg):
         return
+
+    if data.startswith("h|"):
+        which = data.split("|", 1)[1]
+        uid = ((cq.get("from") or {}).get("id"))
+        await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                 text=helpmenu.panel(which, is_admin=uid in ADMIN_IDS),
+                 parse_mode="HTML", disable_web_page_preview=True,
+                 reply_markup=helpmenu.keyboard(which))
+        return
     if not data.startswith("p|"):
         return
     try:
@@ -213,7 +196,8 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         return  # ignore chats we don't serve
 
     if cmd in ("start", "help"):
-        await reply(client, chat_id, HELP, mid)
+        await reply(client, chat_id, helpmenu.panel("home", is_admin=uid in ADMIN_IDS), mid,
+                    markup=helpmenu.keyboard("home"))
 
     elif cmd in ("status", "stats"):
         a, b = store.counts()

@@ -8,21 +8,25 @@ from config import TELEGRAM_TOKEN, PUBLIC_URL, TG_SECRET, CHAT_IDS, ADMIN_IDS
 
 API = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/"
 
+# The single source of truth for the command menu. app.py publishes this on
+# boot, so a redeploy is enough — the list drifted from the router once already,
+# leaving /check, /mute and /unmute in the autocomplete after they were removed
+# and none of the audit commands in it at all.
 COMMANDS = [
-    ("status",   "what's tracked, 24h activity, mute state"),
-    ("list",     "tracked wallets (/list a | /list b)"),
-    ("top",      "best tracked wallets by realized PnL"),
-    ("wallet",   "stats for a tracked wallet"),
-    ("check",    "grade any wallet live from chain"),
-    ("add",      "track a wallet: /add <address> [A|B]"),
-    ("remove",   "stop tracking: /remove <address>"),
-    ("tier",     "change tier: /tier <address> <A|B>"),
-    ("settings", "current alert thresholds"),
-    ("set",      "tune a threshold: /set <key> <value>"),
-    ("mute",     "pause alerts: /mute [minutes]"),
-    ("unmute",   "resume alerts"),
-    ("id",       "show this chat's id"),
-    ("help",     "command reference"),
+    ("scan",        "audit a token's holders: /scan <mint>"),
+    ("walletcheck", "everything about one wallet: /walletcheck <address>"),
+    ("audit",       "what a scan measures, and how to read one"),
+    ("status",      "what's tracked and 24h activity"),
+    ("list",        "tracked wallets (/list a | /list b)"),
+    ("top",         "best tracked wallets by realized PnL"),
+    ("wallet",      "stats for a tracked wallet"),
+    ("add",         "track a wallet: /add <address> [A|B]"),
+    ("remove",      "stop tracking: /remove <address>"),
+    ("tier",        "change tier: /tier <address> <A|B>"),
+    ("settings",    "current alert thresholds"),
+    ("set",         "tune a threshold: /set <key> <value>"),
+    ("id",          "show this chat's id"),
+    ("help",        "command reference"),
 ]
 
 

@@ -31,11 +31,28 @@ async def lifespan(_: FastAPI):
           f"cluster>={config.CLUSTER_MIN_WALLETS} in {config.CLUSTER_WINDOW_MIN}m, "
           f"follow-up {config.FOLLOWUP_MIN}m, "
           f"routing to {len(CHAT_IDS)} chat(s)")
+    # Publish the command menu on every boot. It is what Telegram autocompletes,
+    # and keeping it in step with the router by hand did not work: removed
+    # commands lingered in the menu and new ones never appeared.
+    asyncio.create_task(_publish_commands())
     _worker = asyncio.create_task(followup_worker())
     yield
     if _worker:
         _worker.cancel()
     await client.aclose()
+
+
+async def _publish_commands() -> None:
+    """Never fatal: a bot with a stale menu still answers every command."""
+    try:
+        from setup_telegram import COMMANDS
+        await client.post(
+            f"https://api.telegram.org/bot{config.TELEGRAM_TOKEN}/setMyCommands",
+            json={"commands": [{"command": c, "description": d} for c, d in COMMANDS]},
+            timeout=20)
+        print(f"[boot] published {len(COMMANDS)} commands to Telegram")
+    except Exception as e:
+        print("[boot] setMyCommands failed:", type(e).__name__, e)
 
 
 app = FastAPI(lifespan=lifespan)

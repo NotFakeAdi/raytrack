@@ -805,6 +805,26 @@ def watch_offer(mint: str, symbol: str | None = None) -> str:
             "freshly made one buys it. Pick how long to keep looking.</i>")
 
 
+def wallet_offer(address: str) -> str:
+    """What comes back when the pasted address turns out to be a wallet.
+
+    Somebody sharing a wallet is usually saying "this is so-and-so", so the
+    useful reply is to offer to find out who, rather than to guess they meant a
+    token and ask how long to watch it.
+    """
+    return ("🔍 Look up this wallet?" + '\n'
+            + f"<code>{esc(address)}</code>" + '\n\n'
+            + "<i>What it is worth, how it trades, its record across every token, "
+              "and whether any of that is worth leaning on.</i>")
+
+
+def wallet_offer_keyboard(address: str) -> dict:
+    return {"inline_keyboard": [[
+        {"text": "🔍 Check wallet", "callback_data": f"a:C:{address}"},
+        {"text": "✕ No thanks", "callback_data": "a:W:x:-"},
+    ]]}
+
+
 def watch_offer_keyboard(mint: str, offers) -> dict:
     """Durations as buttons. The mint rides in the callback, which is why the
     labels are short: 64 bytes total, and the address alone is 44 of them."""

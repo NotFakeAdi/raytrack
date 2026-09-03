@@ -239,15 +239,30 @@ def _near(cmd: str) -> str | None:
 
 
 async def _offer_watch(client: httpx.AsyncClient, chat: dict, text: str, mid) -> None:
-    """One address in the message, and it is not already being watched."""
+    """One address in the message, and offer whatever it actually is.
+
+    A mint and a wallet are both 44 base58 characters, so this used to offer to
+    watch whatever was pasted -- including a wallet somebody had shared to say
+    "this is so-and-so", which got asked how long to watch it for. One RPC call
+    settles which it is, and the offer follows.
+    """
     found = [w for w in re.split(r"[\s,]+", text) if B58.match(w)]
     if len(found) != 1:
         return  # two addresses, or none: a guess would be worse than silence
-    mint = found[0]
-    if watch.is_watching(mint, chat["id"]):
+    addr = found[0]
+    if watch.is_watching(addr, chat["id"]):
         return
-    await reply(client, chat["id"], audit_render.watch_offer(mint), mid,
-                markup=audit_render.watch_offer_keyboard(mint, watch.OFFERS))
+
+    kind = await watch.identify(addr)
+    if kind == "mint":
+        await reply(client, chat["id"], audit_render.watch_offer(addr), mid,
+                    markup=audit_render.watch_offer_keyboard(addr, watch.OFFERS))
+    elif kind == "wallet":
+        await reply(client, chat["id"], audit_render.wallet_offer(addr), mid,
+                    markup=audit_render.wallet_offer_keyboard(addr))
+    # Anything else -- a pool, a program, an address with nothing behind it --
+    # gets no prompt. There is nothing useful to offer and a wrong guess is
+    # worse than silence.
 
 
 async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,

@@ -346,6 +346,19 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
             start_watch(client, tg, chat_id, user_id, mint, seconds, mid))
         return True
 
+    # The wallet-check offer that follows a pasted wallet address.
+    if parts[1] == "C":
+        addr = ":".join(parts[2:])
+        if not addr:
+            return True
+        await _safe_edit(client, tg, chat_id, mid,
+                         f"⏳ Reading <code>{esc(addr)}</code>",
+                         markup={"inline_keyboard": []})
+        # Backgrounded like every other lookup: this runs inside the Telegram
+        # webhook request and holding it open makes Telegram redeliver.
+        asyncio.create_task(_check_into(client, tg, chat_id, mid, addr))
+        return True
+
     # /walletcheck: two pages, one message.
     if parts[1] == "w":
         result = get_scan(parts[2])
@@ -562,3 +575,15 @@ async def start_watch(client: httpx.AsyncClient, tg, chat_id, user_id, mint: str
 
     await _safe_edit(client, tg, chat_id, mid, WATCH_GAVE_UP,
                      markup={"inline_keyboard": []})
+
+async def _check_into(client: httpx.AsyncClient, tg, chat_id: int, mid: int,
+                      address: str) -> None:
+    """Run a wallet check and put it in the message the button was on."""
+    try:
+        report = await check_wallet(address)
+        sid = keep(report)
+        await _safe_edit(client, tg, chat_id, mid, wallet_check(report, "o"),
+                         markup=check_keyboard(sid, "o"))
+    except Exception as e:
+        await _safe_edit(client, tg, chat_id, mid, f"❌ {e}",
+                         markup={"inline_keyboard": []})

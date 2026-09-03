@@ -234,6 +234,36 @@ def _span_words(seconds: float) -> str:
     return f"{round(days)} days"
 
 
+# The two program owners that settle what a pasted address actually is.
+TOKEN_PROGRAMS = {"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+                  "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"}
+SYSTEM_PROGRAM = "11111111111111111111111111111111"
+
+
+async def identify(address: str) -> str:
+    """"mint", "wallet", or "unknown", from one RPC call.
+
+    A mint and a wallet are both 44 base58 characters and nothing about the text
+    separates them. The chain does: a mint is owned by the token program and
+    parses as one, a wallet is owned by the system program. Offering to watch a
+    token when somebody pasted a wallet to say "this is so-and-so" is the kind of
+    wrong guess that teaches people to ignore the prompt.
+    """
+    try:
+        async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
+            v = await h.get_account_info(address) or {}
+    except Exception:
+        return "unknown"
+    if not v:
+        return "unknown"
+    owner = v.get("owner")
+    data = v.get("data")
+    parsed = (data.get("parsed") or {}) if isinstance(data, dict) else {}
+    if owner in TOKEN_PROGRAMS:
+        return "mint" if parsed.get("type") == "mint" else "unknown"
+    return "wallet" if owner == SYSTEM_PROGRAM else "unknown"
+
+
 async def _mcap(client, mint: str) -> float | None:
     """The token's market cap, from either of two indexes.
 

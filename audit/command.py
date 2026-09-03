@@ -488,11 +488,16 @@ async def _start_watch(client: httpx.AsyncClient, tg, chat_id, user_id,
     live invites a second tap that would silently extend the watch.
     """
     added, why, entry = await watch.add(client, mint, chat_id, user_id, seconds)
-    if why == "nopool":
-        await _safe_edit(client, tg, chat_id, mid,
-                         "I could not find a pool for that address, so there is "
-                         "nothing to listen to. It may not be a token, or it may "
-                         "not be trading yet.", markup={"inline_keyboard": []})
+    if why in ("nopool", "unreachable", "full"):
+        await _safe_edit(client, tg, chat_id, mid, {
+            "nopool": "That address has no trading pool, so there is nothing to "
+                      "listen to. It may not be a token, or it may not be trading yet.",
+            "unreachable": "The price index did not answer, so I could not find the "
+                           "pool. That is a problem at their end, not with your token "
+                           "— tap a duration again in a moment.",
+            "full": f"This chat is already watching {watch.MAX_PER_CHAT} tokens, which "
+                    "is the limit. Free one up with /unwatch first.",
+        }[why], markup={"inline_keyboard": []})
         return
     until = entry["chats"][str(chat_id)]["until"]
     await _safe_edit(client, tg, chat_id, mid,

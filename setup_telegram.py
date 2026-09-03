@@ -28,7 +28,7 @@ COMMANDS = [
     # Point it at a token and walk away.
     ("watch",       "watch a token for whale/dormant/fresh buys: /watch <mint> 6h"),
     ("unwatch",     "stop watching a token: /unwatch <mint>"),
-    ("watching",    "what this chat is watching, and for how long"),
+    ("watchlist",   "tokens on watch here, and how long each has left"),
 
     # See what it is watching.
     ("status",      "what's tracked and 24h activity"),

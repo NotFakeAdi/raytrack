@@ -86,8 +86,16 @@ def quoted(lines: list[str]) -> str:
     return "<blockquote>" + '\n'.join(l for l in lines if l is not None) + "</blockquote>"
 
 
+# Badges that lead, in this order, whatever order the labels arrived in. A KOL
+# buying is the most consequential thing on an alert -- the entry stops being
+# private the moment they post it -- and it was landing third behind WHALE.
+LEADS = ("kol", "smart_money", "whale")
+
+
 def _badges(labels) -> list[str]:
     out = []
+    labels = ([l for l in LEADS if l in labels]
+              + [l for l in labels if l not in LEADS])
     for l in labels:
         if l in HIDDEN:
             continue
@@ -743,21 +751,48 @@ def watch_started(mint: str, symbol: str, until: int, extended: bool = False) ->
             "Stop early with</i> <code>/unwatch</code>")
 
 
-def watch_list(rows: list[dict]) -> str:
+def watch_list(rows: list[dict], cap: int = 10) -> str:
+    """What this chat is watching. Ordered by whatever lapses soonest.
+
+    Carries the market cap now against the cap when the watch was set, because
+    the first question about a token you started watching yesterday is whether
+    anything happened to it while you were not looking.
+    """
     if not rows:
-        return ("Nothing is being watched here.\n\n"
-                "<i>Paste a contract address, or send</i> "
-                "<code>/watch &lt;mint&gt; 6h</code>")
-    L = ["<b>👀 WATCHING</b>", ""]
+        return "\n".join([
+            "<b>👀 WATCHLIST</b>",
+            "",
+            "Nothing is being watched here.",
+            "",
+            "<i>Paste a contract address, or send</i> <code>/watch &lt;mint&gt; 6h</code>",
+        ])
+
+    L = [f"<b>👀 WATCHLIST</b> <i>— {len(rows)} of {cap}</i>", ""]
     for t in rows:
         left = max(0, (t.get("until") or 0) - int(time.time()))
         L.append(f"<b>{esc(t.get('symbol') or '?')}</b> — {_left(left)} left")
+
+        line = []
+        if t.get("mcap"):
+            line.append(f"{money(t['mcap'])} mc")
+            # Only when it has actually moved. "+0.0% since watched" on a watch
+            # set four minutes ago is a line that says nothing.
+            if t.get("mcapAtWatch"):
+                delta = (t["mcap"] / t["mcapAtWatch"] - 1) * 100
+                if abs(delta) >= 1:
+                    line.append(f"{moved(delta)} since watched")
+        hits = t.get("alerts") or 0
+        line.append(f"{hits} alert{'' if hits == 1 else 's'}" if hits else "nothing yet")
+        L.append("<i>" + " · ".join(line) + "</i>")
         L.append(f"<code>{esc(t['mint'])}</code>")
-    L += ["", "<i>Stop one with</i> <code>/unwatch &lt;mint&gt;</code>"]
+        L.append("")
+
+    L.append("<i>Stop one with</i> <code>/unwatch &lt;mint&gt;</code>")
     return "\n".join(L)[:CAP]
 
 
-def _left(seconds: int) -> str:
+def _left(seconds) -> str:
+    seconds = int(seconds or 0)
     if seconds >= 86400:
         return f"{seconds // 86400}d {seconds % 86400 // 3600}h"
     if seconds >= 3600:

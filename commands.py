@@ -8,6 +8,7 @@ import difflib, html, re, time
 import httpx
 
 import config, store, db
+from audit import market
 from audit import render as audit_render
 from audit import watch
 from audit import command as audit_cmd
@@ -201,7 +202,7 @@ async def handle_membership(client: httpx.AsyncClient, mcm: dict) -> None:
 
 # Every command the router answers to, so a typo can be pointed at the real one.
 KNOWN = ("help", "home", "info", "audit", "scan", "walletcheck", "wallet", "status",
-         "watch", "unwatch", "watching",
+         "watch", "unwatch", "watchlist",
          "list", "top", "settings", "id", "redeem", "add", "remove", "tier", "set",
          "newcode", "chats", "lock")
 
@@ -232,8 +233,20 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
                          chat: dict, uid, mid) -> None:
     chat_id = chat["id"]
 
-    if cmd in ("watching", "watches"):
-        await reply(client, chat_id, audit_render.watch_list(watch.watching(chat_id)), mid)
+    if cmd in ("watchlist", "watcherlist", "watching", "watches"):
+        rows = watch.watching(chat_id)
+        # Priced on demand, concurrently. A list of ten is ten DexScreener calls
+        # against a free endpoint, and only when someone actually asks -- the
+        # alternative is storing a cap that goes stale the moment it is written.
+        if rows:
+            async def price(t):
+                try:
+                    t["mcap"] = (await market.get_market(client, t["mint"]) or {}).get("marketCap")
+                except Exception:
+                    pass
+            await asyncio.gather(*(price(t) for t in rows[:watch.MAX_PER_CHAT]))
+        await reply(client, chat_id,
+                    audit_render.watch_list(rows, watch.MAX_PER_CHAT), mid)
         return
 
     if not args or not B58.match(args[0]):
@@ -271,9 +284,18 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
 async def _start_watch(client: httpx.AsyncClient, chat_id, uid, mint: str,
                        seconds: int, mid=None, edit=None) -> None:
     added, why, entry = await watch.add(client, mint, chat_id, uid, seconds)
-    if why == "nopool":
-        text = ("I could not find a pool for that address, so there is nothing "
-                "to listen to. It may not be a token, or it may not be trading yet.")
+    if why == "full":
+        text = (f"This chat is already watching {watch.MAX_PER_CHAT} tokens, which is "
+                "the limit." + '\n\n' + "Each watch holds a slot on the alert "
+                "stream, so free one up with <code>/unwatch &lt;mint&gt;</code> — "
+                "<code>/watchlist</code> shows what is running.")
+    elif why == "nopool":
+        text = ("That address has no trading pool, so there is nothing to listen "
+                "to. It may not be a token, or it may not be trading yet.")
+    elif why == "unreachable":
+        text = ("The price index did not answer, so I could not find the pool. "
+                "That is a problem at their end, not with your token — try again "
+                "in a moment.")
     else:
         until = entry["chats"][str(chat_id)]["until"]
         text = audit_render.watch_started(mint, entry.get("symbol") or mint[:4],
@@ -482,7 +504,7 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         asyncio.create_task(
             audit_cmd.run(client, chat_id, args[0], reply, tg, reply_to=mid))
 
-    elif cmd in ("watch", "unwatch", "watching", "watches"):
+    elif cmd in ("watch", "unwatch", "watchlist", "watcherlist", "watching", "watches"):
         await _watch_command(client, cmd, args, chat, uid, mid)
 
     elif cmd == "settings":

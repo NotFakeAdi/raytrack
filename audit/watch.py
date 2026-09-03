@@ -32,7 +32,7 @@ import time
 
 import config
 from . import store
-from .classify import DEFAULTS
+from .classify import DEFAULTS, apply_trader_tags
 from .helius import Helius
 from .market import get_market
 from .solana import SolanaAdapter, dormancy_gap
@@ -61,6 +61,12 @@ HOURLY_LOOKUPS = 40
 OFFERS = (("30m", 1800), ("2h", 7200), ("12h", 43200), ("24h", 86400), ("3d", 259200))
 DEFAULT_SECONDS = 21600  # 6h, for /watch with no duration given
 MAX_SECONDS = 14 * 86400
+
+# Watches per chat. Any number of tokens can be watched at once -- the registry
+# is keyed by mint and they are independent -- but each one holds a pool on a
+# shared webhook and can spend quota at any moment, so there is a ceiling rather
+# than an invitation to watch a hundred.
+MAX_PER_CHAT = 10
 
 _db: dict = {"tokens": {}}
 _lock = asyncio.Lock()
@@ -143,11 +149,15 @@ def parse_duration(text: str) -> int | None:
 
 
 def watching(chat_id) -> list[dict]:
+    """Every live watch in this chat, soonest to expire first -- the one about
+    to lapse is the one worth seeing."""
     now = time.time()
-    return [{"mint": m, "until": t["chats"][str(chat_id)].get("until"), **t}
-            for m, t in _db["tokens"].items()
-            if str(chat_id) in (t.get("chats") or {})
-            and (t["chats"][str(chat_id)].get("until") or 0) > now]
+    out = [{**t, "mint": m, "until": t["chats"][str(chat_id)].get("until"),
+            "alerts": len(t.get("alerted") or {})}
+           for m, t in _db["tokens"].items()
+           if str(chat_id) in (t.get("chats") or {})
+           and (t["chats"][str(chat_id)].get("until") or 0) > now]
+    return sorted(out, key=lambda t: t["until"])
 
 
 def is_watching(mint: str, chat_id) -> bool:
@@ -196,6 +206,37 @@ def chats_for(mint: str) -> list[int]:
             if (v.get("until") or 0) > now]
 
 
+async def _resolve_pool(client, mint: str) -> tuple[dict | None, str]:
+    """Find the token's pool, and say which kind of failure it was if there is
+    one.
+
+    get_market collapses every failure into None -- a timeout, a 429 and a token
+    that genuinely has no pair all look identical. That is fine for a scan,
+    which carries on regardless, but here it produced "I could not find a pool
+    for that address" three times in a row for a token that had one; the fourth
+    attempt worked. Telling someone their token does not exist because
+    DexScreener was slow is worse than telling them nothing.
+
+    So: three attempts, and on the last failure one raw request to find out
+    whether the index answered at all.
+    """
+    for attempt in range(3):
+        market = await get_market(client, mint)
+        if (market or {}).get("pairAddress"):
+            return market, "ok"
+        if attempt < 2:
+            await asyncio.sleep(1.5 * (attempt + 1))
+
+    try:
+        r = await client.get(
+            "https://api.dexscreener.com/latest/dex/tokens/" + mint, timeout=10)
+        if r.status_code != 200:
+            return None, "unreachable"
+        return None, "nopool" if not ((r.json() or {}).get("pairs") or []) else "unreachable"
+    except Exception:
+        return None, "unreachable"
+
+
 async def add(client, mint: str, chat_id, user_id,
               seconds: int = DEFAULT_SECONDS) -> tuple[bool, str, dict | None]:
     """Returns (added, why, token). Resolving the pool is the one step that can
@@ -210,11 +251,14 @@ async def add(client, mint: str, chat_id, user_id,
             _save()
             return False, "extended", entry
 
+        if len(watching(chat_id)) >= MAX_PER_CHAT and not is_watching(mint, chat_id):
+            return False, "full", None
+
         if not entry:
-            market = await get_market(client, mint)
+            market, why = await _resolve_pool(client, mint)
             pool = (market or {}).get("pairAddress")
             if not pool:
-                return False, "nopool", None
+                return False, why, None
             meta = {}
             try:
                 async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
@@ -378,6 +422,23 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
                     store.put_gmgn(leg["wallet"], record)
         except Exception:
             record = None  # throttled or down: the alert goes out without it
+
+    # Identity, once the record is in hand. A whale that is also a KOL is a
+    # different event from a whale nobody follows -- the entry becomes public
+    # the moment they post it -- and it is exactly the tag not to miss on an
+    # alert. Same pass the scanner uses, so "KOL" means one thing across the
+    # bot: GMGN's own kol / top_followed / top_copytraded tags, wallets others
+    # copy-trade, and public handles over ten thousand followers.
+    subject = {"owner": leg["wallet"], "labels": labels, "reasons": reasons,
+               "gmgn": record}
+    apply_trader_tags([subject])
+    labels = subject["labels"]
+    # The scanner carries reasons as {label, text} so its cards can group them;
+    # the ones built above are plain strings. Flattened here rather than at the
+    # render, so an alert never prints a dict at somebody.
+    reasons = [r.get("text", "") if isinstance(r, dict) else str(r)
+               for r in subject["reasons"]]
+    reasons = [r for r in reasons if r]
 
     entry.setdefault("alerted", {})[leg["wallet"]] = int(time.time())
     _save()

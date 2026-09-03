@@ -282,38 +282,15 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
 
 
 async def _start_watch(client: httpx.AsyncClient, chat_id, uid, mint: str,
-                       seconds: int, mid=None, edit=None) -> None:
-    added, why, entry = await watch.add(client, mint, chat_id, uid, seconds)
-    if why == "full":
-        text = (f"This chat is already watching {watch.MAX_PER_CHAT} tokens, which is "
-                "the limit." + '\n\n' + "Each watch holds a slot on the alert "
-                "stream, so free one up with <code>/unwatch &lt;mint&gt;</code> — "
-                "<code>/watchlist</code> shows what is running.")
-    elif why == "nopool":
-        text = ("That address has no trading pool, so there is nothing to listen "
-                "to. It may not be a token, or it may not be trading yet.")
-    elif why == "unreachable":
-        text = ("The price index did not answer, so I could not find the pool. "
-                "That is a problem at their end, not with your token — try again "
-                "in a moment.")
-    else:
-        until = entry["chats"][str(chat_id)]["until"]
-        text = audit_render.watch_started(mint, entry.get("symbol") or mint[:4],
-                                          until, extended=(why == "extended"))
-        if added:
-            await sync_webhook(client)
-    if edit:
-        await _edit(client, chat_id, edit, text)
-    else:
-        await reply(client, chat_id, text, mid)
+                       seconds: int, mid=None) -> None:
+    """Hand off to the retrying starter and return at once.
 
-
-async def _edit(client: httpx.AsyncClient, chat_id, mid, text) -> None:
-    try:
-        await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
-                 text=text, parse_mode="HTML", disable_web_page_preview=True)
-    except Exception:
-        pass
+    Detached because placing a watch can now spend a minute retrying, and this
+    runs inside the Telegram webhook request -- holding that open makes Telegram
+    time out and redeliver the update, which is how one /watch becomes three.
+    """
+    asyncio.create_task(
+        audit_cmd.start_watch(client, tg, chat_id, uid, mint, seconds, reply_to=mid))
 
 
 async def handle(client: httpx.AsyncClient, msg: dict) -> None:

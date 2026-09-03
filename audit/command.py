@@ -20,7 +20,7 @@ import config
 from .menu import keyboard as menu_keyboard
 from .menu import panel as menu_panel
 from .render import check_keyboard, full_list, progress, summary, wallet, wallet_check
-from .render import watch_ask_custom, watch_started
+from .render import esc, watch_ask_custom, watch_started
 from .scan import run_scan
 from . import watch
 from .wallet import check_wallet
@@ -341,7 +341,8 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
         seconds = dict(watch.OFFERS).get(label)
         if not seconds or not mint:
             return True
-        await _start_watch(client, tg, chat_id, user_id, mint, seconds, mid)
+        asyncio.create_task(
+            start_watch(client, tg, chat_id, user_id, mint, seconds, mid))
         return True
 
     # /walletcheck: two pages, one message.
@@ -479,34 +480,84 @@ async def recover_interrupted(client: httpx.AsyncClient, tg) -> int:
     return closed
 
 
-async def _start_watch(client: httpx.AsyncClient, tg, chat_id, user_id,
-                       mint: str, seconds: int, mid: int) -> None:
-    """Turn a tapped duration into a live watch, in place.
+# Rounds of trying to place a watch, and how long to wait between them. Three,
+# because that is what was asked for, and spaced rather than immediate: the
+# failures being retried are a closed socket or an index that has not indexed a
+# minute-old token yet, and both are fixed by waiting rather than by asking
+# faster.
+WATCH_TRIES = 3
+WATCH_BACKOFF = (8, 20)
 
-    Edits the offer rather than replying under it: the offer has served its
-    purpose the moment it is answered, and leaving a row of duration buttons
-    live invites a second tap that would silently extend the watch.
+WATCH_GAVE_UP = (
+    "I could not set that watch up after three tries.\n\n"
+    "The price index is not answering for that address right now. It is worth "
+    "sending <code>/watch</code> again in a minute — nothing is wrong with the "
+    "token, and a watch placed later still catches everything from that point on."
+)
+
+
+async def start_watch(client: httpx.AsyncClient, tg, chat_id, user_id, mint: str,
+                      seconds: int, mid: int | None = None, reply_to=None) -> None:
+    """Place a watch, and keep trying if it does not take.
+
+    Runs detached from whatever asked for it, because it can now spend a minute
+    waiting and neither a Telegram webhook nor a button tap can be held open
+    that long.
+
+    Retries cover the two failures that pass on their own: a stale connection,
+    and a token minted moments ago that the index has not picked up yet. The
+    message says which attempt it is on, so a wait is visibly a wait rather than
+    something that might have died.
     """
-    added, why, entry = await watch.add(client, mint, chat_id, user_id, seconds)
-    if why in ("nopool", "unreachable", "full"):
-        await _safe_edit(client, tg, chat_id, mid, {
-            "nopool": "That address has no trading pool, so there is nothing to "
-                      "listen to. It may not be a token, or it may not be trading yet.",
-            "unreachable": "The price index did not answer, so I could not find the "
-                           "pool. That is a problem at their end, not with your token "
-                           "— tap a duration again in a moment.",
-            "full": f"This chat is already watching {watch.MAX_PER_CHAT} tokens, which "
-                    "is the limit. Free one up with /unwatch first.",
-        }[why], markup={"inline_keyboard": []})
-        return
-    until = entry["chats"][str(chat_id)]["until"]
-    await _safe_edit(client, tg, chat_id, mid,
-                     watch_started(mint, entry.get("symbol") or mint[:4], until,
-                                   extended=(why == "extended")),
+    if mid is None:
+        sent = await tg(client, "sendMessage", chat_id=chat_id,
+                        text=f"⏳ Setting up a watch on <code>{esc(mint)}</code>",
+                        parse_mode="HTML", disable_web_page_preview=True,
+                        reply_to_message_id=reply_to,
+                        allow_sending_without_reply=True)
+        mid = ((sent or {}).get("result") or {}).get("message_id")
+        if not mid:
+            return
+
+    for attempt in range(1, WATCH_TRIES + 1):
+        added, why, entry = await watch.add(client, mint, chat_id, user_id, seconds)
+
+        if entry and why in ("ok", "extended"):
+            until = entry["chats"][str(chat_id)]["until"]
+            await _safe_edit(client, tg, chat_id, mid,
+                             watch_started(mint, entry.get("symbol") or mint[:4],
+                                           until, extended=(why == "extended")),
+                             markup={"inline_keyboard": []})
+            if added:
+                # The pool has to reach Helius before anything streams. Imported
+                # here rather than at module scope: commands.py imports this
+                # module, and a top-level import back would be a cycle.
+                from commands import sync_webhook
+                await sync_webhook(client)
+            return
+
+        # A full chat is not a transient failure and no amount of waiting fixes
+        # it, so it is answered immediately rather than retried three times.
+        if why == "full":
+            await _safe_edit(client, tg, chat_id, mid,
+                             f"This chat is already watching {watch.MAX_PER_CHAT} "
+                             "tokens, which is the limit. Free one up with "
+                             "<code>/unwatch &lt;mint&gt;</code> first — "
+                             "<code>/watchlist</code> shows what is running.",
+                             markup={"inline_keyboard": []})
+            return
+
+        if attempt < WATCH_TRIES:
+            wait = WATCH_BACKOFF[min(attempt - 1, len(WATCH_BACKOFF) - 1)]
+            await _safe_edit(
+                client, tg, chat_id, mid,
+                ("⏳ No pool for that address yet. Trying again"
+                 if why == "nopool" else
+                 "⏳ The price index did not answer. Trying again")
+                + f" — attempt {attempt + 1} of {WATCH_TRIES}."
+                + f"\n<code>{esc(mint)}</code>",
+                markup={"inline_keyboard": []})
+            await asyncio.sleep(wait)
+
+    await _safe_edit(client, tg, chat_id, mid, WATCH_GAVE_UP,
                      markup={"inline_keyboard": []})
-    if added:
-        # The pool has to reach Helius before anything streams. Imported here
-        # rather than at module scope: commands.py imports this module, and a
-        # top-level import back into it would be a cycle.
-        from commands import sync_webhook
-        await sync_webhook(client)

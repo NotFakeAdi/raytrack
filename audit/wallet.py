@@ -33,9 +33,15 @@ from .solana import SolanaAdapter
 ACTIVITY_PAGES = 2
 ACTIVITY_LIMIT = 100
 
-# GMGN's own labels for automated wallets. Somebody else's finished analysis,
-# and worth more than anything inferable from transaction shape here.
-BOT_TAGS = {"sandwich_bot", "mev_bot", "arbitrager", "bot", "sniper_bot"}
+# GMGN labels that mean automation and nothing else. Deliberately short.
+#
+# "arbitrager" used to be in here and was responsible for every bot call in a
+# 40-wallet sample -- none of the heuristics below fired once. Arbitrage is a
+# strategy, not a statement about who is pressing the button, and GMGN applies
+# the tag broadly. It is now reported as what it is rather than promoted to a
+# verdict about automation.
+BOT_TAGS = {"sandwich_bot", "mev_bot", "bot", "sniper_bot"}
+STRATEGY_TAGS = {"arbitrager": "Arbitrage trader"}
 
 # Transactions a day past which a wallet is not being driven by hand. Named
 # "high frequency" rather than "bot" deliberately: speed is not intent, and the
@@ -128,7 +134,12 @@ def _cycle(acts: list[dict]) -> dict:
 
     bought = len(buys)
     nbuys, nsells = sum(buys.values()), sum(sells.values())
-    if bought < MIN_CYCLE_TOKENS:
+    # The sample is two pages of activity, so a wallet spread across many tokens
+    # shows about one event per token no matter how it trades -- and "one buy per
+    # token" is exactly what the cycle test looks for. Without enough depth per
+    # token to have SEEN a repeat, the absence of repeats means nothing.
+    deep_enough = bought and (nbuys + nsells) >= 3 * bought
+    if bought < MIN_CYCLE_TOKENS or not deep_enough:
         # Too few tokens to call it a pattern. Three tokens bought once each is
         # three trades, not a machine.
         return {"known": False, "tokens": bought, "buys": nbuys, "sells": nsells}
@@ -146,6 +157,7 @@ def _cycle(acts: list[dict]) -> dict:
         "dcaShare": repeated / bought,
         "dca": repeated / bought >= 0.25,
         "cycling": per_token <= 1.15 and repeated / bought < 0.1,
+        "sampleDepth": round((nbuys + nsells) / bought, 1),
     }
 
 
@@ -165,7 +177,10 @@ def trader_style(gmgn: dict | None, wallet: dict, cycle: dict | None = None) -> 
     tags = [str(t).lower() for t in ((gmgn or {}).get("tags") or [])]
     flagged = [t for t in tags if t in BOT_TAGS or t.endswith("_bot")]
     if flagged:
-        return "Bot", f"flagged by GMGN as {', '.join(sorted(flagged)).replace('_', ' ')}"
+        return "Bot", f"GMGN flags it as {', '.join(sorted(flagged)).replace('_', ' ')}"
+    for tag, name in STRATEGY_TAGS.items():
+        if tag in tags:
+            return name, "GMGN tags it as an arbitrageur — a strategy, not necessarily a bot"
 
     c = cycle or {}
     hold = (gmgn or {}).get("avgHoldSec")
@@ -173,8 +188,12 @@ def trader_style(gmgn: dict | None, wallet: dict, cycle: dict | None = None) -> 
     # The pattern the user described: buy, sell, repeat, never adding to a
     # position. Only claimed with enough tokens behind it to be a pattern.
     if c.get("known") and c.get("cycling"):
-        return "Bot", (f"buys once and sells once across {c['tokens']} tokens, "
-                       "never averaging in — a repeating cycle")
+        # Hedged, because this is inferred and the thing it infers is contested.
+        # A disciplined human running one-in-one-out across dozens of tokens
+        # produces the same trace, and there is nothing on chain that separates
+        # them. "Likely" is the honest strength of this claim.
+        return "Likely bot", (f"buys once and sells once across {c['tokens']} tokens, "
+                              "never averaging in — a repeating cycle")
 
     rate = _per_day(wallet)
     fast = rate and rate >= HIGH_FREQUENCY
@@ -182,9 +201,11 @@ def trader_style(gmgn: dict | None, wallet: dict, cycle: dict | None = None) -> 
     if fast and (wallet.get("positionCount") or 0) <= 3 and not c.get("known"):
         # Thousands of transactions, nothing held, and no trading behind them:
         # this is a wallet moving funds around rather than taking positions.
-        return "Distributor or bot", (f"at least {round(rate):,} transactions a day "
+        return "Likely distributor", (f"at least {round(rate):,} transactions a day "
                                       "with almost nothing held — transfers, not trading")
     if fast:
+        # Not "bot". Fast humans exist, and nothing in a transaction count tells
+        # the two apart -- so this says what was measured and stops there.
         return "High-frequency trader", (f"at least {round(rate):,} transactions a day"
                                          + (", and averages into positions" if c.get("dca") else ""))
 

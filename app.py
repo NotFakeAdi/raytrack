@@ -215,7 +215,9 @@ async def followup_worker() -> None:
                 try:
                     tok = await enrich.token(client, f["mint"], fresh=True)
                     px = await enrich.sol_price(client)
-                    text = alerts.followup_card(f, tok, px)
+                    # Same caveat as the card this replies to.
+                    text = (alerts.followup_card(f, tok, px).rstrip()
+                            + '\n\n' + alerts.TESTING_NOTICE)
                     await commands.tg(client, "sendMessage",
                                       chat_id=f["chat_id"], text=text,
                                       parse_mode="HTML",

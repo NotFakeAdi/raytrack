@@ -112,6 +112,23 @@ def _wallet_block(wallet: str) -> list[str]:
     return out
 
 
+# Appended to every tracked-wallet alert.
+#
+# The 84 wallets are a list under evaluation, not a vetted one: they were picked
+# by past performance, that performance is being measured as it happens, and
+# some of them will turn out not to be worth following. An alert that says only
+# "this wallet just bought" invites the reading that the bot is recommending the
+# buy, which it is not and cannot -- it reports what happened, seconds after it
+# happened, with no view on whether it was a good idea.
+#
+# On every card rather than in the help text, because the person acting on an
+# alert at speed is exactly the person who has not gone looking for a caveat.
+TESTING_NOTICE = (
+    "⚠️ <i>These wallets are still being tested. Do not treat this as a "
+    "signal or advice — do your own research before buying.</i>"
+)
+
+
 async def send(client: httpx.AsyncClient, text: str, mint: str) -> list[tuple[int, int]]:
     """Broadcast to every configured chat.
 
@@ -125,6 +142,7 @@ async def send(client: httpx.AsyncClient, text: str, mint: str) -> list[tuple[in
     if not TELEGRAM_TOKEN or not CHAT_IDS:
         _safe_print("[alert] telegram not configured:" + chr(10) + text)
         return []
+    text = text.rstrip() + '\n\n' + TESTING_NOTICE
     kb = {"inline_keyboard": enrich.links(mint)}
     landed = []
     for chat_id in CHAT_IDS:

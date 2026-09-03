@@ -33,8 +33,21 @@ from .solana import SolanaAdapter
 ACTIVITY_PAGES = 2
 ACTIVITY_LIMIT = 100
 
+# GMGN's own labels for automated wallets. Somebody else's finished analysis,
+# and worth more than anything inferable from transaction shape here.
+BOT_TAGS = {"sandwich_bot", "mev_bot", "arbitrager", "bot", "sniper_bot"}
 
-async def _recent_trades(client: httpx.AsyncClient, address: str) -> list[dict]:
+# Transactions a day past which a wallet is not being driven by hand. Named
+# "high frequency" rather than "bot" deliberately: speed is not intent, and the
+# old 200/day bot threshold was labelling ordinary busy traders as machines.
+HIGH_FREQUENCY = 200
+
+# Tokens needed before a buy-once-sell-once run counts as a cycle rather than a
+# coincidence.
+MIN_CYCLE_TOKENS = 8
+
+
+async def _recent_trades(client: httpx.AsyncClient, address: str) -> tuple[list[dict], dict]:
     """Per-token realised profit from recent sells.
 
     Each sell carries what the tokens cost and what they sold for, so the
@@ -45,7 +58,7 @@ async def _recent_trades(client: httpx.AsyncClient, address: str) -> list[dict]:
     import uuid
 
     if not gmgn_configured():
-        return []
+        return [], {"known": False}
 
     acts: list[dict] = []
     cursor = None
@@ -87,42 +100,103 @@ async def _recent_trades(client: httpx.AsyncClient, address: str) -> list[dict]:
         e["pnl"] += pnl
         e["sells"] += 1
 
-    return sorted(by_token.values(), key=lambda e: e["pnl"], reverse=True)
+    return sorted(by_token.values(), key=lambda e: e["pnl"], reverse=True), _cycle(acts)
 
 
-def trader_style(gmgn: dict | None, wallet: dict) -> tuple[str, str]:
+def _cycle(acts: list[dict]) -> dict:
+    """Does this wallet average into positions, or does it run a cycle?
+
+    The distinction people actually mean by "bot" is not speed, it is shape. A
+    person builds a position — two, three, five buys into the same token as it
+    moves, then scales out. An automated wallet buys once, sells once, moves to
+    the next token, and repeats without ever adding to anything.
+
+    So count buys per token rather than transactions per day. One buy per token
+    across a run of tokens is a cycle; anything above that is someone averaging
+    in, which is the one thing the cycle never does.
+    """
+    buys: dict[str, int] = {}
+    sells: dict[str, int] = {}
+    for a in acts:
+        tok = (a.get("token") or {}).get("address") or (a.get("token") or {}).get("symbol")
+        if not tok:
+            continue
+        if a.get("event_type") == "buy":
+            buys[tok] = buys.get(tok, 0) + 1
+        elif a.get("event_type") == "sell":
+            sells[tok] = sells.get(tok, 0) + 1
+
+    bought = len(buys)
+    nbuys, nsells = sum(buys.values()), sum(sells.values())
+    if bought < MIN_CYCLE_TOKENS:
+        # Too few tokens to call it a pattern. Three tokens bought once each is
+        # three trades, not a machine.
+        return {"known": False, "tokens": bought, "buys": nbuys, "sells": nsells}
+
+    per_token = nbuys / bought
+    repeated = sum(1 for n in buys.values() if n > 1)
+    return {
+        "known": True,
+        "tokens": bought,
+        "buys": nbuys,
+        "sells": nsells,
+        "buysPerToken": per_token,
+        # Share of tokens it added to at least once. A wallet that averages into
+        # even a third of its positions is making decisions about them.
+        "dcaShare": repeated / bought,
+        "dca": repeated / bought >= 0.25,
+        "cycling": per_token <= 1.15 and repeated / bought < 0.1,
+    }
+
+
+def trader_style(gmgn: dict | None, wallet: dict, cycle: dict | None = None) -> tuple[str, str]:
     """What kind of trader this is, and why.
 
-    Hold time is the clearest single tell and the one people actually mean by
-    "is this a bot". A tag beats it when there is one: an arbitrageur holding for
-    minutes and a scalper holding for minutes are the same number and completely
-    different wallets.
+    Ordered by how much the evidence is worth. A GMGN flag is somebody else's
+    finished analysis and beats anything inferred here. Below that, the shape of
+    the trading beats its speed: buying once and selling once across dozens of
+    tokens is mechanical whatever the clock says, and a fast wallet that
+    averages into its positions is a fast human.
+
+    Speed alone now says "high-frequency trader" rather than "bot". It was
+    calling ordinary busy wallets bots, which is a claim about intent that
+    transaction count cannot support on its own.
     """
     tags = [str(t).lower() for t in ((gmgn or {}).get("tags") or [])]
-    if any(t in tags for t in ("sandwich_bot", "mev_bot", "arbitrager")):
-        return "Bot", "tagged as an MEV, sandwich or arbitrage wallet"
+    flagged = [t for t in tags if t in BOT_TAGS or t.endswith("_bot")]
+    if flagged:
+        return "Bot", f"flagged by GMGN as {', '.join(sorted(flagged)).replace('_', ' ')}"
 
-    # Throughput outranks hold time. A wallet pushing hundreds of transactions a
-    # day is automated whatever its average hold says -- one that dusts or funds
-    # thousands of addresses can still average fifteen hours and read as a "day
-    # trader", which is exactly wrong. Safe to state even off a capped scan: the
-    # count is a floor and the window is real, so the rate is a lower bound.
-    rate = _per_day(wallet)
-    if rate and rate >= 200:
-        return "Bot", (f"at least {round(rate):,} transactions a day"
-                       + (" — mass transfers, not trading"
-                          if (wallet.get("positionCount") or 0) <= 3 else ""))
-
+    c = cycle or {}
     hold = (gmgn or {}).get("avgHoldSec")
+
+    # The pattern the user described: buy, sell, repeat, never adding to a
+    # position. Only claimed with enough tokens behind it to be a pattern.
+    if c.get("known") and c.get("cycling"):
+        return "Bot", (f"buys once and sells once across {c['tokens']} tokens, "
+                       "never averaging in — a repeating cycle")
+
+    rate = _per_day(wallet)
+    fast = rate and rate >= HIGH_FREQUENCY
+
+    if fast and (wallet.get("positionCount") or 0) <= 3 and not c.get("known"):
+        # Thousands of transactions, nothing held, and no trading behind them:
+        # this is a wallet moving funds around rather than taking positions.
+        return "Distributor or bot", (f"at least {round(rate):,} transactions a day "
+                                      "with almost nothing held — transfers, not trading")
+    if fast:
+        return "High-frequency trader", (f"at least {round(rate):,} transactions a day"
+                                         + (", and averages into positions" if c.get("dca") else ""))
+
     if not hold:
-        # No hold time. Transaction count against wallet age is a blunt
-        # substitute, and only worth stating when it is extreme.
-        if rate and rate >= 100:
-            return "Bot", f"about {round(rate):,} transactions a day"
+        if rate and rate >= HIGH_FREQUENCY / 2:
+            return "High-frequency trader", f"about {round(rate):,} transactions a day"
         return "Unknown", "not enough history to tell"
 
+    # Hold time, with the cycle test as the tie-break at the fast end: a sniper
+    # who averages in is a sniper, one who never does is running a script.
     if hold < 900:
-        return "Bot or sniper", f"holds for {_dur(hold)} on average"
+        return ("Sniper", f"in and out inside {_dur(hold)} on average")
     if hold < 3 * 3600:
         return "Scalper", f"holds for {_dur(hold)} on average"
     if hold < 24 * 3600:
@@ -187,7 +261,7 @@ async def check_wallet(address: str, on_progress=None) -> dict:
                 gmgn_status = "unreachable"
 
         progress(stage="Reading recent trades")
-        trades = await _recent_trades(web, address)
+        trades, cycle = await _recent_trades(web, address)
 
         # Shaped like a holder so the rating and the tag pass work unchanged.
         # There is no token position here, so the fields describing one are None
@@ -202,7 +276,7 @@ async def check_wallet(address: str, on_progress=None) -> dict:
             "gmgn": gmgn,
         }
         apply_trader_tags([subject])
-        style, why = trader_style(gmgn, subject)
+        style, why = trader_style(gmgn, subject, cycle)
 
         return {
             "address": address,
@@ -225,6 +299,7 @@ async def check_wallet(address: str, on_progress=None) -> dict:
             "wins": [t for t in trades if t["pnl"] > 0][:5],
             "losses": [t for t in trades if t["pnl"] < 0][-5:][::-1],
             "tradesSeen": len(trades),
+            "cycle": cycle,
             "gmgn": gmgn,
             "rating": rate_holder(subject, record=None, params=params, gmgn=gmgn),
         }

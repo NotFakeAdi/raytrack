@@ -490,17 +490,17 @@ def check_keyboard(sid: str, page: str) -> dict:
 
 def _check_head(r: dict, brief: bool = True) -> list[str]:
     """Who this is, in three lines, on every page."""
-    g = r.get("gmgn") or {}
     tiers = _badges(r["labels"])
     L = [f"<b>WALLET</b> · {esc(' · '.join(tiers))}" if tiers else "<b>WALLET</b>",
          f"<code>{esc(r['address'])}</code>"]
     if not brief:
         return L
+    # Identity only. Every figure that was on this line is also the headline of
+    # one of the four pages, so the brief was repeating whichever page you were
+    # about to read. Each number now appears in exactly one place.
     bits = [esc(r["style"])]
     if r["usdKnown"]:
         bits.append(f"worth {money(r['usdTotal'])}")
-    if g.get("winRate") is not None:
-        bits.append(f"{round(g['winRate'])}% win rate")
     return L + ["", "<i>" + " · ".join(bits) + "</i>"]
 
 
@@ -574,8 +574,9 @@ def _check_verdict(r: dict) -> str:
     rating = r.get("rating") or {}
 
     L.append("")
+    # The band and its reasons, and nothing else -- what kind of trader it is
+    # is page one's job.
     L.append(f"<b>{BAND.get(rating.get('band'), rating.get('band') or 'No verdict')}</b>")
-    L.append(f"<i>{esc(r['style'])} — {esc(r['styleWhy'])}</i>")
 
     plus = [n for n in rating.get("notes", []) if n["points"] >= 0]
     minus = [n for n in rating.get("notes", []) if n["points"] < 0]
@@ -627,8 +628,6 @@ def _check_record(r: dict) -> str:
         rows = []
         if g.get("avgHoldSec"):
             rows.append(f"Average hold {_hold(g['avgHoldSec'])}")
-        if g.get("buys") or g.get("sells"):
-            rows.append(f"{g.get('buys') or 0:,} buys · {g.get('sells') or 0:,} sells")
         graded = sum(g.get(k) or 0 for k in ("rugged", "losers", "small", "good", "moon"))
         if graded:
             rows += ["", "<i>How its positions ended</i>",
@@ -678,6 +677,19 @@ def _check_performance(r: dict) -> str:
     L.append(quoted([f"{esc(t['symbol'].strip() or '?')} {signed(t['pnl'])}"
                      for t in (r.get("losses") or [])[:5]]
                     or ["<i>none in the trades seen</i>"]))
+
+    c = r.get("cycle") or {}
+    if c.get("known"):
+        # The evidence behind the bot call, shown rather than asserted. Buys per
+        # token is the whole distinction: a person adds to a position, a script
+        # buys once and moves on.
+        L += ["", "<b>TRADING PATTERN</b>"]
+        L.append(quoted([
+            f"{c['buysPerToken']:.1f} buys per token · {c['buys']} buys, {c['sells']} sells",
+            f"Averages in on {round(c['dcaShare'] * 100)}% of positions",
+            "<i>Buys once and sells once — a repeating cycle</i>" if c.get("cycling")
+            else "<i>Adds to positions, so it is not running a fixed cycle</i>",
+        ]))
 
     seen = r.get("tradesSeen") or 0
     L += ["", f"<i>From the {seen} token{'' if seen == 1 else 's'} in its recent "

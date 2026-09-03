@@ -5,6 +5,8 @@ Formatting rules learned from live use:
     shortened address there copies the ellipsis, not the wallet.
   * Plain language over jargon -- "123 trades", not "123 closed".
   * Each address sits alone on its line so tapping it copies cleanly.
+  * Say where a number comes from. Holdings are read from chain; cost basis
+    is only what this bot has watched, and is labelled as such.
 """
 import html, math, sys, time, httpx
 from config import TELEGRAM_TOKEN, CHAT_IDS
@@ -21,20 +23,38 @@ def _safe_print(text: str) -> None:
     sys.stdout.flush()
 
 
-def _fmt_usd(v: float) -> str:
+def fmt_usd(v: float) -> str:
     """Memecoin prices run to 1e-9; never render them as '$0.'."""
     if not v:
         return "$0"
+    neg = "-" if v < 0 else ""
+    v = abs(v)
     if v >= 1_000_000:
-        return f"${v / 1_000_000:.1f}M"
+        return f"{neg}${v / 1_000_000:.1f}M"
     if v >= 1_000:
-        return f"${v / 1_000:.0f}K"
+        return f"{neg}${v / 1_000:.1f}K"
     if v >= 1:
-        return f"${v:,.2f}".rstrip("0").rstrip(".")
+        return f"{neg}${v:,.2f}".rstrip("0").rstrip(".")
     if v >= 0.01:
-        return f"${v:.4f}".rstrip("0")
+        return f"{neg}${v:.4f}".rstrip("0")
     dp = min(12, abs(int(math.floor(math.log10(v)))) + 3)
-    return f"${v:.{dp}f}".rstrip("0")
+    return f"{neg}${v:.{dp}f}".rstrip("0")
+
+
+_fmt_usd = fmt_usd          # kept for existing callers
+
+
+def fmt_qty(v: float) -> str:
+    """Token amounts run from 0.0001 to billions."""
+    if v >= 1_000_000_000:
+        return f"{v / 1_000_000_000:.2f}B"
+    if v >= 1_000_000:
+        return f"{v / 1_000_000:.2f}M"
+    if v >= 1_000:
+        return f"{v / 1_000:.1f}K"
+    if v >= 1:
+        return f"{v:,.2f}"
+    return f"{v:.4f}".rstrip("0").rstrip(".")
 
 
 def _ago(ts: int) -> str:
@@ -43,7 +63,18 @@ def _ago(ts: int) -> str:
         return "just now"
     if m < 60:
         return f"{m}m ago"
-    return f"{m // 60}h{m % 60:02d}m ago"
+    if m < 1440:
+        return f"{m // 60}h{m % 60:02d}m ago"
+    return f"{m // 1440}d ago"
+
+
+def _span(secs: float) -> str:
+    m = max(0, int(secs / 60))
+    if m < 60:
+        return f"{m}m"
+    if m < 1440:
+        return f"{m // 60}h{m % 60:02d}m"
+    return f"{m // 1440}d"
 
 
 def stats_line(w: dict) -> str:
@@ -61,63 +92,128 @@ def stats_line(w: dict) -> str:
     return " · ".join(bits)
 
 
-def _token_line(tok: dict) -> str:
+def _market(tok: dict, seen_ts: int | None) -> str:
     bits = []
     if tok.get("price_usd"):
-        bits.append(_fmt_usd(tok["price_usd"]))
+        bits.append(f"now {fmt_usd(tok['price_usd'])}")
     if tok.get("mcap"):
-        bits.append(f"MC {_fmt_usd(tok['mcap'])}")
-    return " · ".join(bits)
+        bits.append(f"MC {fmt_usd(tok['mcap'])}")
+    if seen_ts:
+        bits.append(f"first seen {_span(time.time() - seen_ts)} ago")
+    return "  ·  ".join(bits)
 
 
-async def send(client: httpx.AsyncClient, text: str, mint: str) -> bool:
-    """Broadcast to every configured chat. True if at least one delivered."""
+def _wallet_block(wallet: str) -> list[str]:
+    w = store.get(wallet) or {}
+    out = [f"<code>{wallet}</code>"]
+    tag = f"{w.get('tier', '?')}-tier"
+    st = stats_line(w)
+    out.append(f"{tag}  ·  {st}" if st else tag)
+    return out
+
+
+async def send(client: httpx.AsyncClient, text: str, mint: str) -> list[tuple[int, int]]:
+    """Broadcast to every configured chat.
+
+    Returns [(chat_id, message_id)] for messages that landed, so follow-ups
+    can reply to the original card.
+    """
     left = store.muted()
     if left:
         print(f"[alert] muted {left}m, dropped")
-        return False
+        return []
     if not TELEGRAM_TOKEN or not CHAT_IDS:
         _safe_print("[alert] telegram not configured:" + chr(10) + text)
-        return False
+        return []
     kb = {"inline_keyboard": enrich.links(mint)}
-    delivered = 0
+    landed = []
     for chat_id in CHAT_IDS:
         try:
             r = await client.post(API.format(TELEGRAM_TOKEN), timeout=20, json={
                 "chat_id": chat_id, "text": text, "parse_mode": "HTML",
                 "disable_web_page_preview": True, "reply_markup": kb})
             if r.status_code == 200:
-                delivered += 1
+                mid = ((r.json().get("result") or {}).get("message_id"))
+                landed.append((chat_id, mid))
             else:
                 print(f"[alert] chat {chat_id} -> {r.status_code} {r.text[:160]}")
         except Exception as e:
             print(f"[alert] chat {chat_id} exception", type(e).__name__, e)
-    return delivered > 0
+    return landed
 
 
-def single_buy(wallet: str, tok: dict, sol: float, usd: float) -> str:
-    w = store.get(wallet) or {}
+def buy_card(wallet: str, tok: dict, sol: float, usd: float, qty: float,
+             venue: str, pos: dict, held: float, seen_ts: int | None,
+             sol_px: float) -> str:
     sym = html.escape(tok["symbol"])
-    tl = _token_line(tok)
-    out = ["🟢 <b>A-TIER BUY</b>", "",
-           f"<b>${sym}</b>" + (f"   {tl}" if tl else ""),
-           f"Bought <b>{sol:.2f} SOL</b>  ({_fmt_usd(usd)})",
-           "", "<b>WALLET</b>", f"<code>{wallet}</code>"]
-    st = stats_line(w)
-    if st:
-        out.append(st)
-    out += ["", "<b>TOKEN</b>", f"<code>{tok['mint']}</code>"]
+    head = f"🟢 <b>BUY  ${sym}</b>" + (f"  ·  {venue}" if venue else "")
+    out = [head, ""] + _wallet_block(wallet) + [""]
+
+    price = (usd / qty) if qty else tok.get("price_usd") or 0
+    out.append(f"💱  <b>{sol:.3g} SOL</b> ({fmt_usd(usd)})  →  "
+               f"<b>{fmt_qty(qty)}</b> {sym}")
+    out.append(f"📊  entry {fmt_usd(price)}")
+    mkt = _market(tok, seen_ts)
+    if mkt:
+        out.append(f"🌐  {mkt}")
+
+    # Holdings come from chain; cost basis only from trades we have watched.
+    if held > 0:
+        line = f"💼  Holds <b>{fmt_qty(held)}</b> {sym}"
+        if tok.get("supply"):
+            line += f"  ({100 * held / tok['supply']:.2f}% of supply)"
+        out += ["", line]
+        if tok.get("price_usd"):
+            out.append(f"      worth {fmt_usd(held * tok['price_usd'])}")
+        if pos.get("buys", 0) > 1 and pos.get("avg_cost_sol"):
+            avg_usd = pos["avg_cost_sol"] * sol_px
+            delta = ((price / avg_usd - 1) * 100) if avg_usd else 0
+            out.append(f"      avg {fmt_usd(avg_usd)} over {pos['buys']} buys "
+                       f"({delta:+.1f}%)  <i>watched only</i>")
+
+    out += ["", f"<code>{tok['mint']}</code>"]
     return "\n".join(out)
 
 
-def single_sell(wallet: str, tok: dict, sol: float, usd: float) -> str:
-    return (single_buy(wallet, tok, sol, usd)
-            .replace("🟢 <b>A-TIER BUY</b>", "🔴 <b>A-TIER SELL</b>")
-            .replace("Bought", "Sold"))
+def sell_card(wallet: str, tok: dict, sol: float, usd: float, qty: float,
+              venue: str, pos: dict, held: float, seen_ts: int | None,
+              sol_px: float) -> str:
+    sym = html.escape(tok["symbol"])
+    head = f"🔴 <b>SELL  ${sym}</b>" + (f"  ·  {venue}" if venue else "")
+    out = [head, ""] + _wallet_block(wallet) + [""]
+
+    price = (usd / qty) if qty else tok.get("price_usd") or 0
+    out.append(f"💱  <b>{fmt_qty(qty)}</b> {sym} ({fmt_usd(usd)})  →  "
+               f"<b>{sol:.3g} SOL</b>")
+    out.append(f"📊  exit {fmt_usd(price)}")
+    mkt = _market(tok, seen_ts)
+    if mkt:
+        out.append(f"🌐  {mkt}")
+
+    # Only claim a P&L when we actually watched the buy that opened it.
+    if pos.get("buy_qty", 0) > 0:
+        sold_pct = min(100.0, pos.get("sold_pct", 0))
+        realized = pos.get("realized_sol", 0)
+        cost = pos["avg_cost_sol"] * min(pos["sell_qty"], pos["buy_qty"])
+        pct = (realized / cost * 100) if cost else 0
+        icon = "🟩" if realized >= 0 else "🟥"
+        out += ["", f"📉  Sold <b>{sold_pct:.0f}%</b> of watched position",
+                f"{icon}  P&L <b>{realized:+.3g} SOL</b> "
+                f"({fmt_usd(realized * sol_px)}, {pct:+.1f}%)"]
+        if held > 0:
+            out.append(f"💼  Still holds {fmt_qty(held)} {sym}")
+    elif held > 0:
+        out += ["", f"💼  Still holds {fmt_qty(held)} {sym}",
+                "      <i>bought before tracking — no cost basis</i>"]
+    else:
+        out += ["", "📉  Position closed  <i>(opened before tracking)</i>"]
+
+    out += ["", f"<code>{tok['mint']}</code>"]
+    return "\n".join(out)
 
 
 def cluster(members: list[dict], tok: dict, sol_px: float,
-            escalated: bool = False) -> str:
+            escalated: bool = False, seen_ts: int | None = None) -> str:
     sym = html.escape(tok["symbol"])
     n = len(members)
     total = sum(m["sol"] for m in members)
@@ -125,19 +221,45 @@ def cluster(members: list[dict], tok: dict, sol_px: float,
     tiers = "".join(sorted((store.get(m["wallet"]) or {}).get("tier", "?")
                            for m in members))
     head = "🔥🔥 <b>CONVICTION ESCALATED</b>" if escalated else "🔥 <b>CONVICTION</b>"
-    tl = _token_line(tok)
-    out = [f"{head}  ·  <b>{n} wallets</b>", "",
-           f"<b>${sym}</b>" + (f"   {tl}" if tl else ""),
-           f"Total <b>{total:.2f} SOL</b>  ({_fmt_usd(total * sol_px)})  "
-           f"in {span}m  ·  tiers {tiers}",
-           "", f"<b>BUYERS</b>"]
+    out = [f"{head}  ·  <b>{n} wallets</b>  ·  <b>${sym}</b>", ""]
+    out.append(f"💱  <b>{total:.3g} SOL</b> ({fmt_usd(total * sol_px)}) "
+               f"in {span}m  ·  tiers {tiers}")
+    mkt = _market(tok, seen_ts)
+    if mkt:
+        out.append(f"🌐  {mkt}")
+    out += ["", "<b>BUYERS</b>"]
     for m in members[:6]:
         w = store.get(m["wallet"]) or {}
         out += ["",
-                f"{w.get('tier', '?')}-tier · <b>{m['sol']:.2f} SOL</b> "
-                f"({_fmt_usd(m['sol'] * sol_px)}) · {_ago(m['ts'])}",
+                f"{w.get('tier', '?')}-tier  ·  <b>{m['sol']:.3g} SOL</b> "
+                f"({fmt_usd(m['sol'] * sol_px)})  ·  {_ago(m['ts'])}",
                 f"<code>{m['wallet']}</code>"]
     if n > 6:
         out += ["", f"…and {n - 6} more"]
-    out += ["", "<b>TOKEN</b>", f"<code>{tok['mint']}</code>"]
+    out += ["", f"<code>{tok['mint']}</code>"]
+    return "\n".join(out)
+
+
+def followup_card(f: dict, tok: dict, sol_px: float) -> str:
+    """Posted as a reply to the original alert, one hour later."""
+    sym = html.escape(tok.get("symbol") or f.get("symbol") or "?")
+    p0 = f.get("price0") or 0
+    p1 = tok.get("price_usd") or 0
+    mins = int((time.time() - f["created_ts"]) / 60)
+    if not p0 or not p1:
+        return (f"⏱ <b>{_span(time.time() - f['created_ts'])} later</b> · ${sym}\n\n"
+                f"price unavailable now — check the chart")
+    pct = (p1 / p0 - 1) * 100
+    icon = "🟩" if pct >= 0 else "🟥"
+    verdict = ("mooned" if pct >= 100 else "up" if pct >= 5 else
+               "flat" if pct > -5 else "down" if pct > -50 else "rugged")
+    out = [f"⏱ <b>{mins}m later</b>  ·  <b>${sym}</b>  {icon} <b>{pct:+.1f}%</b>", "",
+           f"then  {fmt_usd(p0)}", f"now   {fmt_usd(p1)}"]
+    if f.get("mcap0") and tok.get("mcap"):
+        out.append(f"MC    {fmt_usd(f['mcap0'])} → {fmt_usd(tok['mcap'])}")
+    if f.get("sol_spent"):
+        pnl = f["sol_spent"] * (pct / 100)
+        out += ["", f"following that buy: <b>{pnl:+.3g} SOL</b> "
+                    f"({fmt_usd(pnl * sol_px)}) on {f['sol_spent']:.3g} SOL"]
+    out += ["", f"<i>{verdict}</i>"]
     return "\n".join(out)

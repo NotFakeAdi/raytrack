@@ -7,6 +7,7 @@ SUITES = [
     ("parser",   "test_parse.py",    "reads real Helius swap payloads"),
     ("policy",   "test_policy.py",   "cooldown, escalation, tier gating, dust"),
     ("commands", "test_commands.py", "commands, auth, persistence, mute"),
+    ("cards",    "test_cards.py",    "buy/sell cards, P&L, follow-up lifecycle"),
 ]
 ROOT = pathlib.Path(__file__).parent
 failed = []

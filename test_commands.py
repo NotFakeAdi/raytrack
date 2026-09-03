@@ -146,7 +146,7 @@ async def main():
     r = await run("/mute 5"); check("/mute engages", "muted for 5" in r, r)
     check("store.muted() > 0", store.muted() > 0)
     import alerts
-    check("muted blocks alerts", await alerts.send(None, "x", "m") is False)
+    check("muted blocks alerts", not await alerts.send(None, "x", "m"))
     r = await run("/unmute"); check("/unmute resumes", "resumed" in r, r)
     check("store.muted() == 0", store.muted() == 0)
 

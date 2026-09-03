@@ -59,6 +59,10 @@ CLUSTER_MIN_SOL     = _f("CLUSTER_MIN_SOL", 0.25)
 TOKEN_COOLDOWN_MIN  = _i("TOKEN_COOLDOWN_MIN", 45)
 CLUSTER_ESCALATE_AT = _i("CLUSTER_ESCALATE_AT", 4)
 
+# Minutes after an alert to re-price the token and reply with the outcome.
+# 0 disables follow-ups entirely.
+FOLLOWUP_MIN = _i("FOLLOWUP_MIN", 60)
+
 DB_PATH = os.getenv("DB_PATH", str(DATA_DIR / "raytrack.db"))
 
 # Runtime-tunable knobs, changeable from Telegram with /set.
@@ -71,6 +75,7 @@ TUNABLE = {
     "cluster_min_sol":     ("CLUSTER_MIN_SOL", float),
     "token_cooldown_min":  ("TOKEN_COOLDOWN_MIN", int),
     "cluster_escalate_at": ("CLUSTER_ESCALATE_AT", int),
+    "followup_min":        ("FOLLOWUP_MIN", int),
 }
 
 # Quote/base currencies -- the other side of a trade, never the signal.

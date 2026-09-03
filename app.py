@@ -5,20 +5,23 @@ Policy (set in config / env):
   B-tier  : silent alone; surfaces only inside a conviction cluster.
   Cluster : CLUSTER_MIN_WALLETS distinct wallets buying one mint inside
             CLUSTER_WINDOW_MIN, re-alerting once at CLUSTER_ESCALATE_AT.
+  Follow-up: FOLLOWUP_MIN after each alert, the token is priced again and
+            the outcome posted as a reply to the original card.
 """
-import os, time, httpx
+import asyncio, os, time, httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response
 
 import config, db, alerts, enrich, store, commands
-from config import QUOTE_MINTS, WEBHOOK_SECRET, TG_SECRET, CHAT_IDS, short
+from config import QUOTE_MINTS, WEBHOOK_SECRET, TG_SECRET, CHAT_IDS
 
 client: httpx.AsyncClient | None = None
+_worker: asyncio.Task | None = None
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    global client
+    global client, _worker
     db.init()
     store.load_settings()
     client = httpx.AsyncClient()
@@ -26,8 +29,12 @@ async def lifespan(_: FastAPI):
     print(f"[boot] tracking {a + b} wallets ({a} A / {b} B), "
           f"min_buy={config.MIN_BUY_SOL} SOL, "
           f"cluster>={config.CLUSTER_MIN_WALLETS} in {config.CLUSTER_WINDOW_MIN}m, "
+          f"follow-up {config.FOLLOWUP_MIN}m, "
           f"routing to {len(CHAT_IDS)} chat(s)")
+    _worker = asyncio.create_task(followup_worker())
     yield
+    if _worker:
+        _worker.cancel()
     await client.aclose()
 
 
@@ -35,13 +42,18 @@ app = FastAPI(lifespan=lifespan)
 
 
 def parse(tx: dict) -> list[dict]:
-    """Extract (wallet, mint, side, sol) legs for tracked wallets in one tx."""
+    """Extract trade legs for tracked wallets in one transaction.
+
+    Each leg carries the SOL moved, the token quantity, and the venue, so the
+    alert card can show the whole trade rather than just its SOL side.
+    """
     if tx.get("transactionError"):
         return []
     sig = tx.get("signature")
     ts = tx.get("timestamp") or int(time.time())
     acct = tx.get("accountData") or []
     xfers = tx.get("tokenTransfers") or []
+    venue = tx.get("source")
 
     tracked = store.all()
     involved = {a["account"] for a in acct if a.get("account") in tracked}
@@ -67,11 +79,13 @@ def parse(tx: dict) -> list[dict]:
             elif t.get("fromUserAccount") == w:
                 gave[m] = gave.get(m, 0) + amt
         if got and nbc < 0:
-            legs.append({"sig": sig, "wallet": w, "mint": max(got, key=got.get),
-                         "side": "buy", "sol": -nbc, "ts": ts})
+            m = max(got, key=got.get)
+            legs.append({"sig": sig, "wallet": w, "mint": m, "side": "buy",
+                         "sol": -nbc, "qty": got[m], "venue": venue, "ts": ts})
         elif gave and nbc > 0:
-            legs.append({"sig": sig, "wallet": w, "mint": max(gave, key=gave.get),
-                         "side": "sell", "sol": nbc, "ts": ts})
+            m = max(gave, key=gave.get)
+            legs.append({"sig": sig, "wallet": w, "mint": m, "side": "sell",
+                         "sol": nbc, "qty": gave[m], "venue": venue, "ts": ts})
     return legs
 
 
@@ -80,12 +94,25 @@ def cooling(mint: str) -> bool:
     return bool(la and time.time() - la["ts"] < config.TOKEN_COOLDOWN_MIN * 60)
 
 
+def _schedule(landed, mint, kind, tok, wallet, sol_spent):
+    """Queue the outcome check for every chat the card reached."""
+    if config.FOLLOWUP_MIN <= 0:
+        return
+    for chat_id, mid in landed:
+        if mid:
+            db.schedule_followup(mint, chat_id, mid, kind, tok.get("symbol"),
+                                 wallet, tok.get("price_usd"), tok.get("mcap"),
+                                 sol_spent, config.FOLLOWUP_MIN)
+
+
 async def evaluate(leg: dict) -> None:
     """Decide whether this leg is worth a message, then send it."""
-    mint, wallet, side, sol = leg["mint"], leg["wallet"], leg["side"], leg["sol"]
+    mint, wallet, side = leg["mint"], leg["wallet"], leg["side"]
+    sol, qty = leg["sol"], leg.get("qty") or 0.0
 
     if side == "buy":
-        members = db.cluster_for(mint, config.CLUSTER_WINDOW_MIN, config.CLUSTER_MIN_SOL)
+        members = db.cluster_for(mint, config.CLUSTER_WINDOW_MIN,
+                                 config.CLUSTER_MIN_SOL)
         n = len(members)
         if n >= config.CLUSTER_MIN_WALLETS:
             prev = db.last_alert(mint)
@@ -94,8 +121,13 @@ async def evaluate(leg: dict) -> None:
             if escalate or not cooling(mint):
                 tok = await enrich.token(client, mint)
                 px = await enrich.sol_price(client)
-                if await alerts.send(client, alerts.cluster(members, tok, px, escalate), mint):
+                text = alerts.cluster(members, tok, px, escalate,
+                                      db.first_seen(mint))
+                landed = await alerts.send(client, text, mint)
+                if landed:
                     db.log_alert(mint, "cluster", n)
+                    _schedule(landed, mint, "cluster", tok, None,
+                              sum(m["sol"] for m in members))
                 return
 
     w = store.get(wallet) or {}
@@ -110,10 +142,46 @@ async def evaluate(leg: dict) -> None:
 
     tok = await enrich.token(client, mint)
     px = await enrich.sol_price(client)
-    text = (alerts.single_sell(wallet, tok, sol, sol * px) if side == "sell"
-            else alerts.single_buy(wallet, tok, sol, sol * px))
-    if await alerts.send(client, text, mint):
+    held = await enrich.holdings(client, wallet, mint)
+    pos = db.position(wallet, mint)
+    seen = db.first_seen(mint)
+    vname = enrich.venue(leg.get("venue"))
+    build = alerts.sell_card if side == "sell" else alerts.buy_card
+    text = build(wallet, tok, sol, sol * px, qty, vname, pos, held, seen, px)
+    landed = await alerts.send(client, text, mint)
+    if landed:
         db.log_alert(mint, side, 1)
+        if side == "buy":
+            _schedule(landed, mint, "buy", tok, wallet, sol)
+
+
+async def followup_worker() -> None:
+    """Re-price alerted tokens once their follow-up falls due."""
+    await asyncio.sleep(10)
+    while True:
+        try:
+            due = db.due_followups()
+            for f in due:
+                try:
+                    tok = await enrich.token(client, f["mint"], fresh=True)
+                    px = await enrich.sol_price(client)
+                    text = alerts.followup_card(f, tok, px)
+                    await commands.tg(client, "sendMessage",
+                                      chat_id=f["chat_id"], text=text,
+                                      parse_mode="HTML",
+                                      disable_web_page_preview=True,
+                                      reply_to_message_id=f["message_id"],
+                                      allow_sending_without_reply=True)
+                except Exception as e:
+                    print("[followup]", type(e).__name__, e)
+                finally:
+                    db.close_followup(f["id"])       # never retry forever
+            db.prune()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            print("[followup worker]", type(e).__name__, e)
+        await asyncio.sleep(60)
 
 
 @app.post("/helius")
@@ -131,8 +199,9 @@ async def hook(req: Request):
         if not sig or not db.mark_seen(sig):
             continue
         for leg in parse(tx):
-            db.record(leg["sig"], leg["wallet"], leg["mint"],
-                      leg["side"], leg["sol"], leg["ts"])
+            db.record(leg["sig"], leg["wallet"], leg["mint"], leg["side"],
+                      leg["sol"], leg["ts"], leg.get("qty") or 0.0,
+                      leg.get("venue"))
             try:
                 await evaluate(leg)
             except Exception as e:              # never 500 back at Helius
@@ -184,11 +253,13 @@ async def health():
     if not cfg["persistent"]:
         missing.append("DATA_DIR (edits lost on redeploy)")
     return {"ok": not missing, "wallets": a + b, "a_tier": a, "b_tier": b,
-            "muted_min": store.muted(), "config": cfg, "missing": missing}
+            "muted_min": store.muted(), "pending_followups": db.pending_followups(),
+            "config": cfg, "missing": missing}
 
 
 @app.get("/stats")
 async def stats():
     a, b = store.counts()
     return {**db.stats(24), "tracking": a + b,
+            "pending_followups": db.pending_followups(),
             "policy": store.current_settings()}

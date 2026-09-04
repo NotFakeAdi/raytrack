@@ -161,6 +161,8 @@ def panel(which: str, *, is_admin: bool = False) -> str:
                 "<b>/dmuser</b> — the same list, opened on the direct-messages page",
                 "<b>/lockdown</b> — stop the bot everywhere but here, and tell them; "
                 "<code>/lockdown off</code> resumes",
+                "<b>/health</b> — lockdown, group reach, storage and the "
+                "running release, instantly",
                 "<b>/selftest</b> — probe every dependency and say what is broken",
                 "<b>/usage</b> — what the Helius key has cost this month, what "
                 "is spending it, and whether the pace lasts the month",

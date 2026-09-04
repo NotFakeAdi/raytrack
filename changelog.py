@@ -16,6 +16,19 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.04",
+        "headline": "/health is a command now, not only a URL",
+        "changed": [
+            "<b>/health</b> (admin) — lockdown, group reach, storage and the "
+            "running release, instantly. It was an HTTP endpoint, so typing it "
+            "in the chat got silence, which is a reasonable thing to try when "
+            "the bot has gone quiet and a poor thing to be met by.",
+            "It reads nothing over the network, which is the point: it answers "
+            "when things are broken. <code>/selftest</code> is still the one "
+            "that goes and asks every dependency whether it is alive.",
+        ],
+    },
+    {
         "version": "2026.09.05.03",
         "headline": "Faster cards, and groups get told why they were ignored",
         "changed": [

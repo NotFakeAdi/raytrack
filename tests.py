@@ -965,6 +965,38 @@ def test_a_group_that_cannot_hear_is_told_so():
     check("the state is on /health so this is a lookup next time",
           '"reads_groups"' in inspect.getsource(app.health), True)
 
+def test_health_is_a_command_not_only_a_url():
+    """Reported: "/health ... if its a command, its not working". It was an
+    HTTP endpoint, so typing it in the chat got silence -- which is a fair
+    thing to try when the bot has gone quiet, and a poor thing to be met by."""
+    import importlib, inspect, os, tempfile
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    os.environ["TELEGRAM_ADMIN_IDS"] = "42"
+    import config; importlib.reload(config)
+    config.BOT_USERNAME = "phookabot"
+    import selftest, commands
+
+    card = selftest.state_card()
+    for word in ("Lockdown", "Group reach", "Storage"):
+        check(f"{word.lower()} is on the card", word in card, True)
+    check("so is the running release", "STATE" in card and "20" in card, True)
+    check("it points at the probe for the rest", "/selftest" in card, True)
+
+    body = inspect.getsource(commands.handle)
+    check("/health is routed", '"health", "state"' in body, True)
+    check("and answers privately, like every admin page",
+          "_privately(client, chat_id, uid, mid, selftest.state_card()" in body, True)
+    check("it is admin-only", "health" in commands.ADMIN_ONLY, True)
+    check("and works in a locked chat, since that is when it is needed",
+          "health" in commands.ADMIN_UNLOCK_CMDS, True)
+    check("a stranger typing it gets the refusal, not silence",
+          "health" in commands.KNOWN, True)
+
+    # No network in it: the whole point is that it answers when things are
+    # broken, and /selftest is the one allowed to hang.
+    src = inspect.getsource(selftest.state_card)
+    check("nothing in it awaits anything", "await" in src, False)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

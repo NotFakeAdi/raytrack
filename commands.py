@@ -406,7 +406,7 @@ KNOWN = ("help", "home", "info", "scan", "price", "walletcheck", "wallet", "stat
          "flag", "unflag", "flags",
          "list", "top", "settings", "redeem", "add", "remove", "set",
          "newcode", "chats", "lock", "terminatebot", "selftest", "dmuser",
-         "lockdown", "usage")
+         "lockdown", "usage", "health")
 
 
 # Commands that work in a locked chat, because they are how it stops being one.
@@ -449,7 +449,7 @@ def _stamp(ts) -> str:
 # selftest is here too: a diagnostic that only runs once everything else
 # already works is a diagnostic for the wrong day.
 ADMIN_UNLOCK_CMDS = {"newcode", "chats", "lock", "terminatebot", "selftest",
-                     "dmuser", "lockdown"}
+                     "dmuser", "lockdown", "health"}
 
 # Commands only the owner can run. Listed so a stranger typing one gets a plain
 # refusal: falling through to the near-miss handler produced "No /newcode. Did
@@ -458,7 +458,7 @@ ADMIN_UNLOCK_CMDS = {"newcode", "chats", "lock", "terminatebot", "selftest",
 # the chat it is typed in -- which wallets this room follows and where its own
 # thresholds sit -- so the room decides, not the bot's owner.
 ADMIN_ONLY = {"lockdown", "newcode", "chats", "lock", "terminatebot", "selftest", "dmuser",
-              "usage", "credits",
+              "usage", "credits", "health", "state",
               "dmusers", "users", "leavein", "diagnose", "checkup"}
 
 NOT_ADMIN = ("🔒 <b>That one is not for you.</b>" + '\n\n'
@@ -1006,6 +1006,12 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         # nobody else's business, and the answer names the plan.
         usage.flush()
         await _privately(client, chat_id, uid, mid, usage.card(), None)
+
+    elif cmd in ("health", "state") and access.is_admin(uid):
+        # The endpoint by the same name, as a message. Typing /health into the
+        # chat when the bot has gone quiet is the obvious thing to try, and it
+        # answered with silence.
+        await _privately(client, chat_id, uid, mid, selftest.state_card(), None)
 
     elif cmd in ("selftest", "diagnose", "checkup") and access.is_admin(uid):
         sent = await reply(client, chat_id, "🩺 Checking every part…", mid)

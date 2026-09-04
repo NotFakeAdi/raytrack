@@ -225,3 +225,55 @@ async def run(client, tg, chat_id) -> str:
     L += ["", f"<i>Checked in {time.monotonic() - started:.1f}s. Anything red or "
               "amber above is worth sending back verbatim.</i>"]
     return "\n".join(L)[:4096]
+
+
+def state_card() -> str:
+    """The three switches that can silence the bot, and what is running.
+
+    /health is a URL, and typing it into the chat got silence -- which is a
+    fair thing to try when the bot has stopped answering, and a poor thing to
+    be met with. This is that page, as a message.
+
+    Nothing here touches the network: it reports state this process already
+    holds, instantly. /selftest is the one that goes and asks.
+    """
+    import access
+    import changelog
+    import store
+
+    a, b = store.counts()
+    lock = access.lockdown_on()
+    reads = bool(getattr(config, "BOT_READS_ALL", False))
+    me = config.BOT_USERNAME or "thisbot"
+
+    L = [f"🩺 <b>STATE</b> · <code>{changelog.RELEASES[0]['version']}</code>", ""]
+
+    L.append(f"{BAD if lock else OK} <b>Lockdown</b> — "
+             + ("<b>ON</b>: only the home rooms answer. <code>/lockdown off</code>"
+                if lock else "off, every unlocked chat answers"))
+    L.append(f"{OK if reads else WARN} <b>Group reach</b> — "
+             + ("privacy off: plain /commands reach me anywhere" if reads else
+                f"privacy ON: in groups I only get <code>/cmd@{me}</code> "
+                "unless I am an admin there"))
+    L.append(f"{OK if config.storage_is_persistent() else BAD} <b>Storage</b> — "
+             + (f"<code>{config.DATA_DIR}</code>"
+                if config.storage_is_persistent()
+                else "NOT persistent — everything is lost on redeploy"))
+    L += ["",
+          f"👥 <b>{len(access.chats())}</b> chats · <b>{a + b}</b> tracked wallets",
+          f"🔑 Helius {'set' if config.HELIUS_KEY else 'MISSING'} · "
+          f"{len(config.ADMIN_IDS)} admin · {len(config.CHAT_IDS)} home room"
+          + ("s" if len(config.CHAT_IDS) != 1 else "")]
+
+    missing = [n for n, v in (("HELIUS_API_KEY", config.HELIUS_KEY),
+                              ("TELEGRAM_BOT_TOKEN", config.TELEGRAM_TOKEN),
+                              ("PUBLIC_URL", config.PUBLIC_URL),
+                              ("TELEGRAM_CHAT_IDS", config.CHAT_IDS),
+                              ("TELEGRAM_ADMIN_IDS", config.ADMIN_IDS)) if not v]
+    if missing:
+        L += ["", f"{BAD} <b>Not configured:</b> " +
+              ", ".join(f"<code>{n}</code>" for n in missing)]
+
+    L += ["", "<i>State only, read from memory. </i><code>/selftest</code>"
+          "<i> goes and asks every dependency whether it is answering.</i>"]
+    return '\n'.join(L)

@@ -16,6 +16,20 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.04.17",
+        "headline": "One release note per release",
+        "fixed": [
+            "The last note arrived twice. A rolling deploy runs the old instance "
+            "and the new one together for a few seconds, both read the old "
+            "version, and both decided they were the one to announce it. Each "
+            "boot now writes a token with the version and re-reads it before "
+            "speaking, so whichever wrote last says it and the other stays quiet.",
+            "I was also posting these by hand at push time while the bot posted "
+            "them on boot, which the bot had no way to know about. Only the bot "
+            "posts them now.",
+        ],
+    },
+    {
         "version": "2026.09.04.16",
         "headline": "Withdrawing the market-maker label",
         "fixed": [

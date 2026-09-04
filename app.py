@@ -246,9 +246,18 @@ async def _announce_release() -> None:
     if last == changelog.VERSION:
         return
 
+    # Claim the announcement, then check the claim held.
+    #
+    # A rolling deploy runs the old instance and the new one at the same time
+    # for a few seconds. Both read the old version, both decided they were the
+    # one to announce it, and the room got the same note twice. Writing a token
+    # with the version and re-reading it after the settle means only whichever
+    # wrote last speaks; the other finds a stranger's token and stays quiet.
+    claim = f"{os.getpid()}-{time.time()}"
     try:
         stamp.write_text(json.dumps({"version": changelog.VERSION,
-                                     "at": int(time.time())}), encoding="utf-8")
+                                     "at": int(time.time()), "by": claim}),
+                         encoding="utf-8")
     except Exception as e:
         print("[release] cannot record the version, so not announcing:", e)
         return
@@ -262,6 +271,13 @@ async def _announce_release() -> None:
         return
 
     await asyncio.sleep(3)  # let the webhook and menu settle first
+    try:
+        held = json.loads(stamp.read_text(encoding="utf-8")).get("by")
+    except Exception:
+        held = claim
+    if held != claim:
+        print("[release] another instance is announcing this one, staying quiet")
+        return
     # Only what has not been announced, oldest first, so a deploy that skipped
     # a release still tells the room about it in order -- and one that did not
     # skip anything does not repeat itself.

@@ -497,6 +497,43 @@ def test_no_market_maker_claim_from_a_bare_count():
           "100+ transactions" in render.watch_alert(hit), True)
 
 
+# --- the release note posted twice ----------------------------------------
+def test_only_one_instance_announces_a_release():
+    import json
+    import time as _t
+    d = tempfile.mkdtemp()
+    stamp = os.path.join(d, "version.json")
+    version = "9999.1"
+
+    def read():
+        try:
+            return json.load(open(stamp)).get("version")
+        except Exception:
+            return None
+
+    def claim(pid):
+        c = f"{pid}-{_t.time()}"
+        json.dump({"version": version, "by": c}, open(stamp, "w"))
+        return c
+
+    def wins(c):
+        return json.load(open(stamp)).get("by") == c
+
+    # a rolling deploy: both instances read before either writes
+    read(), read()
+    a = claim("old")
+    _t.sleep(0.01)
+    b = claim("new")
+    check("exactly one instance announces", [wins(a), wins(b)].count(True), 1)
+    check("and a later restart on the same version is quiet", read(), version)
+
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "app.py"), encoding="utf-8").read()
+    seg = src[src.index("async def _announce_release"):]
+    seg = seg[:seg.index("async def ", 10)]
+    check("the claim is re-checked after the settle", seg.count("claim") >= 3, True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

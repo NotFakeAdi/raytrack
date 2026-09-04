@@ -16,6 +16,23 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.04.21",
+        "headline": "The position is counted from the first transaction",
+        "changed": [
+            "The position summary read one page of history — a hundred "
+            "transactions — so its totals meant \"recently\" rather than \"since "
+            "this wallet started\", which is not the question anyone was asking. "
+            "It now pages back to the token account's first transaction. On the "
+            "wallet from the reports that is 110 transactions rather than 100, "
+            "and the net moves from −$66.9k to <b>−$75.7k</b>.",
+            "The transaction count on the card is exact when the full history "
+            "was read: \"already 109 transactions on this token\" rather than "
+            "\"100+\", which was an artefact of the first page and not a fact "
+            "about the wallet. The plus sign survives only where the read was "
+            "genuinely capped.",
+        ],
+    },
+    {
         "version": "2026.09.04.20",
         "headline": "Every top-up now shows where the wallet actually stands",
         "added": [

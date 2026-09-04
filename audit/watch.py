@@ -54,6 +54,12 @@ MIN_BUY_USD = float(os.getenv("WATCH_MIN_BUY_USD", "250"))
 # over a minute is one decision, not ten.
 DCA_COOLDOWN = 5 * 60
 
+# The ceiling on how far back a position is walked. Every signature on the token
+# account is read below this, so the totals mean "since the first buy" rather
+# than "recently" -- which was the whole point of showing them. Past it, the
+# card says the window was capped instead of implying a complete history.
+MAX_POSITION_TXS = 2000
+
 # Top-ups have their own floor, far below the one that guards a first buy. That
 # floor exists to protect an expensive lookup; a top-up costs a market cap call
 # and nothing else, so a wallet worth five thousand dollars adding two hundred
@@ -350,16 +356,33 @@ async def token_position(owner: str, mint: str, sol_price: float,
     than dressed up -- pricing every leg at its own moment would cost a call per
     transaction.
     """
+    # Every signature, not the first page.
+    #
+    # A hundred was the first page and it made the totals mean "recently",
+    # which is not the question. The account is walked back to its first
+    # transaction -- getSignaturesForAddress pages backwards with `before` --
+    # and only a wallet past the ceiling below is reported as partial.
     try:
         async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
             acct = await h.token_account(owner, mint)
             if not acct:
                 return None
-            sigs = await h.get_signatures(acct, limit=100)
-            if not isinstance(sigs, list) or not sigs:
+            sigs: list[dict] = []
+            before = None
+            while len(sigs) < MAX_POSITION_TXS:
+                page = await h.get_signatures(acct, limit=1000, before=before)
+                if not isinstance(page, list) or not page:
+                    break
+                sigs += page
+                if len(page) < 1000:
+                    break
+                before = page[-1]["signature"]
+            if not sigs:
                 return None
-            txs = await h.parse_transactions([s["signature"] for s in sigs
-                                              if s.get("signature")])
+            capped = len(sigs) >= MAX_POSITION_TXS
+            sigs = sigs[:MAX_POSITION_TXS]
+            txs = await h.parse_transactions([x["signature"] for x in sigs
+                                              if x.get("signature")])
     except Exception:
         return None
     if not txs:
@@ -411,7 +434,7 @@ async def token_position(owner: str, mint: str, sol_price: float,
             "soldUsd": sold_usd, "realisedUsd": realised, "heldTokens": held,
             "openUsd": open_value, "openCostUsd": cost,
             "unrealisedUsd": unrealised, "netUsd": net,
-            "partial": len(sigs) >= 100}
+            "txs": len(sigs), "partial": capped}
 
 
 async def _mcap(client, mint: str) -> float | None:

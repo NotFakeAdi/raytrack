@@ -576,7 +576,7 @@ def test_the_history_check_is_mandatory():
 # --- a top-up that said how much, but never where the wallet stands --------
 def test_non_first_buys_carry_the_whole_position():
     from audit import render
-    pos = {"buys": 32, "sells": 10, "boughtUsd": 319966.64, "soldUsd": 204548.95,
+    pos = {"txs": 42, "buys": 32, "sells": 10, "boughtUsd": 319966.64, "soldUsd": 204548.95,
            "realisedUsd": -8317.54, "openUsd": 48470.68, "openCostUsd": 107100.16,
            "unrealisedUsd": -58629.48, "netUsd": -66947.02, "partial": True}
     dca = {"kind": "dca", "owner": "W", "mint": "M", "labels": ["whale"],
@@ -585,8 +585,9 @@ def test_non_first_buys_carry_the_whole_position():
     card = render.watch_dca(dca)
     for want in ("32 buys", "Put in", "Still holding", "Net"):
         check(f"the top-up shows {want}", want in card, True)
-    check("a capped read names its window",
-          "last 100 transactions" in card, True)
+    check("a capped read names its own window",
+          "last 32 transactions" in render.watch_dca(
+              {**dca, "position": {**pos, "txs": 32}}), True)
     check("a complete read says so",
           "since its first buy" in render.watch_dca(
               {**dca, "position": {**pos, "partial": False}}), True)
@@ -601,6 +602,32 @@ def test_non_first_buys_carry_the_whole_position():
              "position": None}
     check("a first buy carries no position block",
           "ITS POSITION" in render.watch_alert(first), False)
+
+
+# --- totals that meant "recently" rather than "since it started" -----------
+def test_the_position_is_walked_back_to_the_first_transaction():
+    from audit import render, watch
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "audit", "watch.py"), encoding="utf-8").read()
+    body = src[src.index("async def token_position("):]
+    body = body[:body.index("async def ", 10)]
+    check("the signature list is paged backwards", "before=before" in body, True)
+    check("with a stated ceiling rather than one page",
+          "MAX_POSITION_TXS" in body and watch.MAX_POSITION_TXS > 100, True)
+
+    base = {"kind": "major", "owner": "W", "mint": "M", "labels": ["whale"],
+            "buyUsd": 5200, "mcap": 14e6, "symbol": "f", "sig": "s",
+            "priorTxs": 100, "heldBefore": None, "reasons": [], "usdKnown": True,
+            "usdTotal": 1, "positionCount": 1, "positions": [], "gmgn": {},
+            "token": {}}
+    full = {"txs": 110, "buys": 40, "sells": 12, "boughtUsd": 1.0, "soldUsd": 1.0,
+            "realisedUsd": 0.0, "openUsd": 0.0, "openCostUsd": 0.0,
+            "unrealisedUsd": 0.0, "netUsd": 0.0, "partial": False}
+    card = render.watch_alert({**base, "position": full})
+    check("a complete history gives an exact count", "already 109 transactions" in card, True)
+    check("and no misleading plus sign", "109+" in card, False)
+    capped = render.watch_alert({**base, "position": {**full, "partial": True}})
+    check("a capped one keeps the plus", "100+ transactions" in capped, True)
 
 
 if __name__ == "__main__":

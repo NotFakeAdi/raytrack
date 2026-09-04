@@ -987,7 +987,7 @@ def _position_block(hit: dict) -> list[str]:
     if not p or not (p.get("buys") or p.get("sells")):
         return []
 
-    scope = ("its last 100 transactions" if p.get("partial")
+    scope = (f"its last {p.get('txs') or 0} transactions" if p.get("partial")
              else "since its first buy")
     L = ["", f"<b>ITS POSITION</b> <i>— {scope}</i>"]
     rows = [f"{p['buys']} buys · {p['sells']} sells",
@@ -1051,8 +1051,14 @@ def watch_alert(hit: dict) -> str:
     # first buyer, over and over.
     prior = hit.get("priorTxs")
     if prior:
+        # The exact figure when the position was walked back to its first
+        # transaction; the capped one only when it was not. "100+" was an
+        # artefact of the first page, not a fact about the wallet.
+        pos = hit.get("position") or {}
+        exact = (pos.get("txs") - 1) if (pos.get("txs") and not pos.get("partial")) else None
+        count = f"{exact}" if exact is not None else f"{prior}+"
         bought = (f"<b>Added {money(hit['buyUsd'])}</b>"
-                  f" — <i>already {prior}+ transactions on this token</i>")
+                  f" — <i>already {count} transactions on this token</i>")
     elif prior == 0:
         bought = f"<b>First buy — {money(hit['buyUsd'])}</b>"
     else:

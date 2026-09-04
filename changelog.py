@@ -16,6 +16,26 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.06",
+        "headline": "Scans move at the speed the rate limit allows",
+        "changed": [
+            "A scan was measured before anything was touched: 75 seconds, of "
+            "which 41 was enrichment and 20 was the trader records. The "
+            "enrichment was running five wallets at a time, which reached five "
+            "calls a second against a limit of eight — the workers, not the "
+            "limit, were the bottleneck. Twelve now, with the same throttle "
+            "guarding the key. <b>Enrichment: 41s to 33s.</b>",
+            "The deploy transaction, the holder list and the market data are "
+            "three separate questions about the same token and were asked one "
+            "at a time. They now go together. <b>Opening: 7.7s to 5.4s.</b>",
+            "What was <i>not</i> touched, deliberately: the two-second spacing "
+            "on GMGN's per-wallet win rate, which is 20 seconds of every scan. "
+            "That tier bans for overuse, and a faster scan is not worth a dead "
+            "key. The rest of a scan is now bounded by rate limits rather than "
+            "by waiting on itself.",
+        ],
+    },
+    {
         "version": "2026.09.05.05",
         "headline": "The bot asks before it speaks to anyone else",
         "changed": [

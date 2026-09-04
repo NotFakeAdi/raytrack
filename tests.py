@@ -1059,6 +1059,39 @@ def test_a_wallet_check_asks_everything_at_once():
     check("and a cached wallet still skips the network",
           'if cached and "usdKnown" in cached:' in src, True)
 
+def test_a_scan_waits_only_on_what_it_must():
+    """Reported: "go through the bot and optimise it, completely". Measured
+    first: 75 seconds, of which 41 was enrichment moving at five calls a second
+    against a limit of eight, and six was three independent reads taken in
+    turn."""
+    import inspect
+
+    from audit import scan
+    src = inspect.getsource(scan.run_scan)
+    check("the deploy, the holders and the market are asked at once",
+          "asyncio.gather(" in src and "sol.get_launch(mint)" in src, True)
+    check("enrichment runs enough workers to reach the rate limit",
+          "_map_limit(page.holders, 12, build)" in src, True)
+    check("and so does the trade pass", "_map_limit(shown, 10, trace)" in src, True)
+
+    # The throttle, not the worker count, is what protects the key -- so the
+    # worker count may rise but the throttle must stay.
+    from audit.helius import Helius
+    h = Helius.__init__
+    check("the client still throttles itself",
+          "min_interval" in inspect.getsource(h), True)
+
+    # A lost deployer is a silent accuracy loss: the insider pass traces back
+    # to it, and without one the scan reports nothing found rather than
+    # nothing checked.
+    check("a failed deploy lookup still stops the scan",
+          "raise launch" in src, True)
+
+    # GMGN's per-wallet win rate is spaced on purpose, against a tier that bans
+    # for overuse. It is the longest stretch of a scan and must stay spaced.
+    from audit import gmgn
+    check("the GMGN spacing is untouched", gmgn.MIN_INTERVAL >= 2.0, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

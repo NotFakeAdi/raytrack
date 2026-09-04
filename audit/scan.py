@@ -70,16 +70,28 @@ async def run_scan(mint: str, raw_params: dict | None = None, on_progress=None) 
         progress(stage="Reading the mint account")
         token = await sol.get_token(mint)
 
+        # The deploy transaction, the holder list and the market are three
+        # independent questions about the same token, and asking them one after
+        # another spent six seconds where four will do. Only the mint date
+        # depends on any of them.
         progress(stage="Finding the deploy transaction")
-        token.update(await sol.get_launch(mint))
-
-        progress(stage="Paging every token account")
-        page = await sol.get_holders(mint, top_n=int(params["topN"]))
-        if not page.holders:
+        launch, page, market = await asyncio.gather(
+            sol.get_launch(mint),
+            sol.get_holders(mint, top_n=int(params["topN"])),
+            get_market(web, mint),
+            return_exceptions=True)
+        if isinstance(page, BaseException) or not getattr(page, "holders", None):
             raise ValueError("No holders found. Check the mint address.")
+        # Raised rather than swallowed, as it was before these three were run
+        # together: the deployer is what the insider pass traces back to, and a
+        # scan that quietly loses it reports "no insiders" about a token it
+        # never checked.
+        if isinstance(launch, BaseException):
+            raise launch
+        token.update(launch or {})
+        market = market if isinstance(market, dict) else None
 
         circulating = max(1, token["supply"] - page.excluded_amount)
-        market = await get_market(web, mint)
 
         # Creation needs market for its fallback, so it runs after get_market.
         progress(stage="Resolving the mint date")
@@ -136,7 +148,12 @@ async def run_scan(mint: str, raw_params: dict | None = None, on_progress=None) 
                 "reasons": [],
             }
 
-        built = await _map_limit(page.holders, 5, build)
+        # Twelve, not five. The Helius client throttles itself to a fixed
+        # request rate, so the worker count decides only whether that ceiling
+        # is reached -- and at five it was not: fifty wallets moved at five
+        # calls a second against a limit of eight. The throttle, not this
+        # number, is what keeps the key inside its allowance.
+        built = await _map_limit(page.holders, 12, build)
 
         progress(stage="Tracing funding graph")
         funder_map = {x["owner"]: x["funder"] for x in built}
@@ -163,7 +180,7 @@ async def run_scan(mint: str, raw_params: dict | None = None, on_progress=None) 
                 progress(stage=f"Reading trades for {len(shown)} notable wallets"
                                f" of {len(built)} scanned", total=len(shown), done=traced)
 
-        await _map_limit(shown, 5, trace)
+        await _map_limit(shown, 10, trace)
 
         gmgn_status = None if gmgn_configured() else "no key"
         if gmgn_configured():

@@ -886,6 +886,85 @@ def test_the_chart_is_optional_and_agrees_with_the_card():
     check("a refresh knows whether it is editing a photo",
           "had_photo" in body, True)
 
+def test_a_card_does_not_wait_on_work_it_does_not_need():
+    """Reported: "the bot is being very slow when /price, /watch etc". It was
+    nine sequential Helius calls where three round trips do, plus a chart that
+    waited for all of them before it started."""
+    import inspect
+
+    from audit import quote as q, watch, command, chart
+
+    chain = inspect.getsource(q._chain)
+    check("the three reads start together", "asyncio.gather(" in chain, True)
+    check("the mint account is one of them", "_mint(h, mint)" in chain, True)
+    check("so is the largest-accounts read", "_largest(h, mint)" in chain, True)
+    check("and the count", "count()" in chain, True)
+
+    mint_read = inspect.getsource(q._mint)
+    check("the quote reads the mint account once", mint_read.count("await"), 1)
+    check("and does not pay for DAS metadata it never prints",
+          "get_asset" in inspect.getsource(q), False)
+
+    counter = inspect.getsource(q._chain)
+    check("the count asks for one page first",
+          "get_token_accounts(mint, page=1)" in counter, True)
+    check("and only fetches the rest if that one came back full",
+          "if len(rows) >= 1000:" in counter, True)
+
+    add = inspect.getsource(watch.add)
+    check("a watch takes the ticker from the pool lookup it already did",
+          '(market or {}).get("symbol")' in add, True)
+
+    card = inspect.getsource(command._quote_and_chart)
+    check("the chart and the quote run at once", "asyncio.gather(" in card, True)
+    check("off one cheap call they both need", "get_market(client, mint)" in card, True)
+    check("and the pair is held briefly so a repeat is free",
+          "QUOTE_TTL" in card, True)
+    check("refresh means refresh",
+          "fresh=True" in inspect.getsource(command.handle_callback), True)
+    check("the chart can start from the market alone",
+          hasattr(chart, "render_market"), True)
+
+
+def test_a_group_that_cannot_hear_is_told_so():
+    """Reported: commands silent in every group but the home one, and then:
+    "if there's the privacy thing ... make sure to get a popup to copypaste and
+    use the right command".
+
+    The command that fails is never delivered -- Telegram withholds it from a
+    privacy-mode bot that is not an admin -- so nothing can be triggered by it.
+    The bot has to speak first instead.
+    """
+    import importlib, inspect, os, tempfile
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config; importlib.reload(config)
+    config.BOT_USERNAME = "phookabot"
+    import intro, access; importlib.reload(access)
+
+    card = intro.addressing_card()
+    for cmd in ("price", "watch", "scan", "walletcheck", "help"):
+        check(f"/{cmd} is given in full, with the handle",
+              f"/{cmd}@phookabot" in card, True)
+    check("and the one-off fix is named", "make me an admin" in card, True)
+
+    check("nobody has been told yet", access.told(-42, "addressing"), 0)
+    access.mark_told(-42, "addressing")
+    check("and now they have", access.told(-42, "addressing") > 0, True)
+
+    import app
+    task = inspect.getsource(app._explain_addressing)
+    check("it says nothing when the bot can already hear",
+          "if config.BOT_READS_ALL:" in task, True)
+    check("nor to a chat where it is already an admin",
+          'in ("administrator", "creator")' in task, True)
+    check("nor to the home rooms, which work", "cid in CHAT_IDS" in task, True)
+    check("nor to direct messages, which are not affected",
+          "cid > 0" in task, True)
+    check("and not again on every redeploy",
+          'access.told(cid, "addressing") < 7 * 86400' in task, True)
+    check("the state is on /health so this is a lookup next time",
+          '"reads_groups"' in inspect.getsource(app.health), True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

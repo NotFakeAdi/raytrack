@@ -17,6 +17,7 @@ import asyncio
 import io
 import os
 import tempfile
+import time
 
 import httpx
 
@@ -169,6 +170,22 @@ def _draw(rows: list, symbol: str, label: str, supply):
     fig.savefig(buf, format="png", facecolor=BG, bbox_inches="tight", pad_inches=0.2)
     plt.close(fig)
     return buf.getvalue()
+
+
+async def render_market(client: httpx.AsyncClient, market: dict | None):
+    """A PNG from the market data alone.
+
+    Everything the picture needs -- the pool, the symbol, the age, the market
+    cap it is scaled to -- is in the one cheap DexScreener call, so the chart
+    does not have to wait for the Helius half of the quote to finish. It is the
+    slower half, and waiting for it doubled the time to a card.
+    """
+    m = market or {}
+    age = None
+    if m.get("pairCreatedAt"):
+        age = max(0, int(time.time() - m["pairCreatedAt"] / 1000))
+    return await render(client, {"market": m, "symbol": m.get("symbol"),
+                                 "ageSeconds": age, "found": bool(m)})
 
 
 async def render(client: httpx.AsyncClient, q: dict):

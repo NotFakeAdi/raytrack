@@ -13,9 +13,13 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response
 
 import config, db, alerts, enrich, store, commands
+import time
+
 import access
 import usage
 import changelog
+import intro
+from audit import chart as audit_chart
 import trackprefs
 from audit import render as audit_render
 from audit import watch
@@ -65,6 +69,8 @@ async def lifespan(_: FastAPI):
     asyncio.create_task(_announce_release())
     # Close out any scan the previous process died holding, so a frozen progress
     # bar from a crash or a hard redeploy does not sit there forever.
+    asyncio.create_task(_warm_chart())
+    asyncio.create_task(_explain_addressing())
     asyncio.create_task(_recover_scans())
     _worker = asyncio.create_task(followup_worker())
     yield
@@ -78,6 +84,68 @@ async def lifespan(_: FastAPI):
     if _worker:
         _worker.cancel()
     await client.aclose()
+
+
+async def _explain_addressing() -> None:
+    """Tell every group where plain commands cannot reach the bot.
+
+    This is the only way that news can travel. Telegram withholds unaddressed
+    commands from a bot in privacy mode that is not an admin, so the bot never
+    learns that somebody typed one -- it cannot answer a message it was not
+    given, and it cannot notice its own silence. Speaking first, once per room,
+    is the whole remedy.
+
+    Runs after the boot task that reads the bot's own privacy setting, and says
+    nothing when that setting is off or when the bot is already an admin of the
+    room, because then plain commands work and the notice would be wrong.
+    """
+    await asyncio.sleep(25)
+    if config.BOT_READS_ALL:
+        return
+    told = 0
+    for row in access.chats():
+        cid = row.get("id")
+        try:
+            cid = int(cid)
+        except (TypeError, ValueError):
+            continue
+        if cid in CHAT_IDS or cid > 0:      # home rooms, and DMs, are not affected
+            continue
+        # A week, so a group that has been told is not told again on every
+        # redeploy, and a group that has forgotten hears it again eventually.
+        if time.time() - access.told(cid, "addressing") < 7 * 86400:
+            continue
+        try:
+            me = await commands.tg(client, "getChatMember", chat_id=cid,
+                                   user_id=int(config.TELEGRAM_TOKEN.split(":")[0]))
+            status = (((me or {}).get("result") or {}).get("status") or "")
+            if status in ("administrator", "creator"):
+                continue
+            r = await commands.tg(client, "sendMessage", chat_id=cid,
+                                  text=intro.addressing_card(), parse_mode="HTML",
+                                  disable_web_page_preview=True)
+            if (r or {}).get("ok"):
+                access.mark_told(cid, "addressing")
+                told += 1
+        except Exception as e:
+            print("[addressing]", cid, type(e).__name__, e)
+    print(f"[boot] addressing notice sent to {told} group(s)")
+
+
+async def _warm_chart() -> None:
+    """Draw one throwaway chart at boot.
+
+    Matplotlib builds a font cache the first time it renders, which took two
+    seconds -- paid by whoever ran the first /price after a deploy, and paid
+    again after every deploy. Paying it here means nobody waits for it.
+    """
+    await asyncio.sleep(5)
+    try:
+        rows = [(1_700_000_000 + i * 900, 1.0, 1.1, 0.9, 1.05, 1.0) for i in range(6)]
+        await asyncio.to_thread(audit_chart._draw, rows, "WARM", "15m", None)
+        print("[boot] chart renderer warm")
+    except Exception as e:
+        print("[boot] chart warm-up failed", type(e).__name__, e)
 
 
 async def _recover_scans() -> None:

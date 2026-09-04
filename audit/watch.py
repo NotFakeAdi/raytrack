@@ -530,12 +530,17 @@ async def add(client, mint: str, chat_id, user_id,
             pool = (market or {}).get("pairAddress")
             if not pool:
                 return False, why, None
-            meta = {}
-            try:
-                async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
-                    meta = await SolanaAdapter(h).get_token(mint) or {}
-            except Exception:
-                pass  # a watch without a ticker still works; it just reads worse
+            # The ticker is the only thing wanted here, and the pool lookup
+            # that just ran already returned it. Reading the mint account for
+            # it cost three more calls -- one of them DAS, at ten times the
+            # credits -- to learn something already in hand.
+            meta = {"symbol": (market or {}).get("symbol")}
+            if not meta["symbol"]:
+                try:
+                    async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
+                        meta = await SolanaAdapter(h).get_token(mint) or {}
+                except Exception:
+                    pass  # a watch without a ticker still works, it just reads worse
             entry = {
                 "pool": pool,
                 "symbol": meta.get("symbol") or mint[:4],

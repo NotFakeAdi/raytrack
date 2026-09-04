@@ -353,6 +353,18 @@ def dm_chats() -> list[dict]:
     return sorted(rows, key=lambda r: -(r.get("lastSeen") or r.get("added") or 0))
 
 
+def told(chat_id, what: str) -> int:
+    """When this chat was last told `what`, as a timestamp, or 0."""
+    return int(((_db.get("told") or {}).get(str(chat_id)) or {}).get(what) or 0)
+
+
+def mark_told(chat_id, what: str) -> None:
+    global _db
+    _db = _load()
+    _db.setdefault("told", {}).setdefault(str(chat_id), {})[what] = int(time.time())
+    _save(_db)
+
+
 def chats() -> list[dict]:
     return [{"id": k, **v} for k, v in _load()["chats"].items()]
 

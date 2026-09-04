@@ -31,7 +31,32 @@ CHAIN_BUDGET = 12.0    # seconds; past this the card ships without the chain hal
 TOP_N = 10             # the concentration line everyone reads first
 
 
-async def _concentration(h, sol, mint: str, supply: int) -> dict | None:
+async def _mint(h, mint: str) -> dict | None:
+    """Supply, decimals and both authorities, in one call.
+
+    The scanner's get_token also fetches DAS metadata for a name and symbol,
+    which costs a second call and ten times the credits -- and DexScreener has
+    already handed over the name by the time this runs. The parsed mint account
+    carries everything a quote actually needs.
+    """
+    try:
+        info = await h.get_account_info(mint)
+    except Exception:
+        return None
+    parsed = ((info or {}).get("data") or {}).get("parsed", {}).get("info", {}) or {}
+    if not parsed:
+        return None
+    try:
+        supply = int(parsed.get("supply") or 0)
+    except (TypeError, ValueError):
+        supply = 0
+    return {"mint": mint, "supply": supply,
+            "decimals": parsed.get("decimals") or 0,
+            "mintAuthority": parsed.get("mintAuthority"),
+            "freezeAuthority": parsed.get("freezeAuthority")}
+
+
+async def _largest(h, mint: str) -> tuple | None:
     """The biggest holders, by balance, with the pools taken out.
 
     Three calls: the twenty largest token accounts, who owns them, and whether
@@ -44,7 +69,7 @@ async def _concentration(h, sol, mint: str, supply: int) -> dict | None:
         largest = await h.largest_accounts(mint)
     except Exception:
         return None
-    if not largest or not supply:
+    if not largest:
         return None
 
     accounts = [a["address"] for a in largest if a.get("address")]
@@ -57,6 +82,13 @@ async def _concentration(h, sol, mint: str, supply: int) -> dict | None:
             owners[addr] = parsed["owner"]
 
     owner_infos = await h.get_multiple_accounts(sorted(set(owners.values())))
+    return largest, owners, owner_infos
+
+
+def _concentration(largest, owners, owner_infos, supply: int) -> dict | None:
+    """Turn the biggest accounts into percentages, once the supply is known."""
+    if not largest or not supply:
+        return None
     wallets: list[float] = []
     pooled = 0.0
     for a in largest:
@@ -78,39 +110,58 @@ async def _concentration(h, sol, mint: str, supply: int) -> dict | None:
             "pooledPct": pooled, "ofSupply": True}
 
 async def _chain(mint: str) -> dict:
-    """The mint account and the holder spread, or as much of either as loads."""
+    """The mint account, the biggest holders and the holder count.
+
+    All three start together. They used to run one after another -- and the
+    first of them fetched DAS metadata nothing here reads -- which made a quote
+    nine sequential Helius calls when it needs three round trips.
+    """
     out: dict = {}
     async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
         sol = SolanaAdapter(h)
-        try:
-            out["token"] = await sol.get_token(mint)
-        except Exception:
-            out["token"] = None
-        supply = (out.get("token") or {}).get("supply") or 0
 
-        # The holder COUNT and the concentration answer different questions and
-        # neither waits on the other. Counting means paging, a call per
-        # thousand holders, capped hard and reported as a floor: knowing there
-        # are "4,000+" is worth a second, knowing the exact number of a hundred
-        # thousand is not.
+        # The holder COUNT is a different question from the concentration and
+        # answered by paging, a call per thousand holders. Capped hard and
+        # reported as a floor: knowing there are "4,000+" is worth a second,
+        # knowing the exact number of a hundred thousand is not.
         async def count():
+            """Owners, counted directly rather than through the scanner's
+            holder reader.
+
+            That reader resolves exclusions and SOL balances it is asked for
+            elsewhere, and pages strictly one after another -- four sequential
+            round trips for a number. This wants the number only: one page,
+            and the rest fetched together only when the first comes back full,
+            so a token with under a thousand holders costs a single call.
+            """
             try:
-                page = await asyncio.wait_for(
-                    sol.get_holders(mint, top_n=1, max_pages=COUNT_PAGES),
-                    COUNT_BUDGET)
+                first = await asyncio.wait_for(
+                    h.get_token_accounts(mint, page=1), COUNT_BUDGET)
+                rows = list((first or {}).get("token_accounts") or [])
+                if len(rows) >= 1000:
+                    rest = await asyncio.wait_for(asyncio.gather(
+                        *[h.get_token_accounts(mint, page=p)
+                          for p in range(2, COUNT_PAGES + 1)],
+                        return_exceptions=True), COUNT_BUDGET)
+                    for r in rest:
+                        if isinstance(r, dict):
+                            rows += list(r.get("token_accounts") or [])
             except Exception:
                 # Running out of budget IS an answer -- it takes a lot of
-                # holders to page for four seconds. The card drops the number
+                # holders to page for that long. The card drops the number
                 # rather than the whole line, which still has the
                 # concentration in it.
                 return None, True
-            return page.unique_owners, page.total_accounts >= COUNT_PAGES * 1000
+            owners = {r["owner"] for r in rows
+                      if r.get("owner") and int(r.get("amount") or 0) > 0}
+            return len(owners), len(rows) >= COUNT_PAGES * 1000
 
-        conc, counted = await asyncio.gather(
-            _concentration(h, sol, mint, supply), count(),
-            return_exceptions=True)
-        if isinstance(conc, BaseException):
-            conc = None
+        token, big, counted = await asyncio.gather(
+            _mint(h, mint), _largest(h, mint), count(), return_exceptions=True)
+
+        out["token"] = token if isinstance(token, dict) else None
+        supply = (out.get("token") or {}).get("supply") or 0
+        conc = (_concentration(*big, supply) if isinstance(big, tuple) else None)
         owners, capped = counted if isinstance(counted, tuple) else (None, None)
 
         if conc or owners is not None or capped:
@@ -118,14 +169,24 @@ async def _chain(mint: str) -> dict:
     return out
 
 
-async def quote(client: httpx.AsyncClient, mint: str) -> dict:
-    """Everything the card needs. Never raises: missing halves are said so."""
+async def _already(value):
+    """A value that is already in hand, wrapped so gather can take it."""
+    return value
+
+
+async def quote(client: httpx.AsyncClient, mint: str, market=None) -> dict:
+    """Everything the card needs. Never raises: missing halves are said so.
+
+    `market` may be passed in by a caller that already fetched it -- the chart
+    needs the pool address before it can start, so the caller fetches that one
+    cheap call first and then runs both halves at once.
+    """
     started = time.time()
     # Bounded rather than merely awaited: a token with a million accounts pages
     # forever, and a quote that takes twenty seconds is not a quote. The market
     # half is what people came for, so it ships with or without the other one.
     market, chain = await asyncio.gather(
-        get_market(client, mint),
+        get_market(client, mint) if market is None else _already(market),
         asyncio.wait_for(_chain(mint), CHAIN_BUDGET),
         return_exceptions=True,
     )

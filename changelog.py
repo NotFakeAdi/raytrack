@@ -16,6 +16,42 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.03",
+        "headline": "Faster cards, and groups get told why they were ignored",
+        "changed": [
+            "Commands were silent in every group except this one. The cause was "
+            "Telegram's privacy mode: a bot that is not an admin of a group is "
+            "never shown plain messages, so <code>/price &lt;mint&gt;</code> "
+            "was not being ignored — it was never delivered. Addressed "
+            "commands, <code>/price@phookabot &lt;mint&gt;</code>, always "
+            "arrive. Making the bot an admin of the group fixes it for good.",
+            "Because the failing command never arrives, nothing can answer it. "
+            "So the bot now speaks first: every group where this is true gets "
+            "one message listing the commands in full, ready to copy. It is "
+            "sent once a week at most, never to a group where the bot is "
+            "already an admin, and never to direct messages, which are not "
+            "affected.",
+            "<b>/price is about twice as fast.</b> It was making nine "
+            "sequential calls where three round trips do — one of them fetched "
+            "metadata the card never prints, at ten times the credits — and "
+            "the chart waited for all of them before it started drawing. The "
+            "reads now run together, the chart runs alongside them, and the "
+            "holder count asks for one page rather than three unless the first "
+            "comes back full.",
+            "<b>/watch is roughly ten times faster</b> to set up: it was "
+            "reading the mint account for a ticker the pool lookup had already "
+            "handed it, three calls earlier.",
+            "The same token asked about twice inside a minute is answered from "
+            "memory, so a second person running /price on what someone just "
+            "pasted gets it instantly. <b>🔄 Refresh</b> always goes and looks "
+            "again.",
+            "Whether the bot is locked down, whether it can hear groups, and "
+            "which release is running are now on <code>/health</code> — the "
+            "three things that silence it, none of which could be checked "
+            "without guessing.",
+        ],
+    },
+    {
         "version": "2026.09.05.02",
         "headline": "The quote card has a chart, and the key has a meter",
         "changed": [

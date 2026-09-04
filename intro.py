@@ -138,3 +138,32 @@ def address_hint(chat_type: str) -> str:
             "addressed to me. Add</i> " + f"<code>@{me}</code>"
             + "<i> to any command, like</i> " + f"<code>/help@{me}</code>"
             + "<i> — tap to copy.</i>")
+
+
+def addressing_card() -> str:
+    """How to reach the bot in a group that will not let it hear.
+
+    Sent by the bot rather than triggered by the command that failed, because
+    the command that failed never arrived: Telegram withholds it. That is the
+    whole difficulty -- the bot cannot notice a silence it was never told
+    about, so it has to speak first, in the room where the silence is going to
+    happen.
+
+    Every command is given in full so it can be copied rather than retyped with
+    the handle wedged into the right place.
+    """
+    import config
+    me = config.BOT_USERNAME or "phookabot"
+    lines = [f"<code>/price@{me} &lt;mint&gt;</code>",
+             f"<code>/watch@{me} &lt;mint&gt; 5d</code>",
+             f"<code>/scan@{me} &lt;mint&gt;</code>",
+             f"<code>/walletcheck@{me} &lt;address&gt;</code>",
+             f"<code>/help@{me}</code>"]
+    return ("📣 <b>Commands here need my name on them</b>\n\n"
+            "Telegram does not show me plain messages in a group unless I am an "
+            "admin of it, so a command without my handle never reaches me at "
+            "all. Nothing is broken, and I am not ignoring you.\n\n"
+            "<b>Use these</b> — <i>tap to copy</i>\n" + "\n".join(lines) +
+            "\n\n<b>Or fix it once:</b> make me an admin of this group and every "
+            "plain command starts working — including pasting a contract "
+            "address on its own.")

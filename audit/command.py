@@ -20,6 +20,7 @@ import config
 from .render import check_keyboard, full_list, progress, summary, wallet, wallet_check
 from .render import esc, price_card, price_keyboard, watch_ask_custom, watch_started
 from .render import watch_offer, watch_offer_keyboard
+from .market import get_market
 from .quote import quote
 from . import chart
 from .scan import run_scan
@@ -209,9 +210,52 @@ async def _photo(client: httpx.AsyncClient, chat_id: int, png: bytes, caption: s
         return False
 
 
+# A quote is three network round trips and a drawn image, and the same token
+# gets asked about repeatedly in a busy chat -- somebody pastes it, somebody
+# else runs /price, a third taps Refresh. Held briefly so the second and third
+# are instant, and briefly enough that the price on the card is still the price.
+async def _none():
+    return None
+
+
+QUOTE_TTL = 45.0
+_quotes: dict[str, tuple] = {}
+
+
+async def _quote_and_chart(client: httpx.AsyncClient, mint: str, fresh: bool = False):
+    """The card's data and its picture, fetched together.
+
+    Together rather than one after the other: the chart comes from
+    GeckoTerminal and the quote from DexScreener and Helius, so waiting for one
+    before starting the other spent a second of nobody's time usefully. The
+    chart still needs the quote's market cap to anchor its scale, which is
+    passed in after the fact rather than awaited for.
+    """
+    now = time.time()
+    if not fresh:
+        hit = _quotes.get(mint)
+        if hit and now - hit[0] < QUOTE_TTL:
+            return hit[1], hit[2]
+
+    # The pool address is the only thing the chart needs that the quote also
+    # needs, and it costs one fast call -- so it is fetched first and both
+    # halves then run at once. Awaiting the quote before starting the chart
+    # added its whole draw time to every card.
+    market = await get_market(client, mint)
+    q, png = await asyncio.gather(
+        quote(client, mint, market=market),
+        chart.render_market(client, market) if market else _none(),
+    )
+    _quotes[mint] = (now, q, png)
+    if len(_quotes) > 64:
+        for old in sorted(_quotes, key=lambda k: _quotes[k][0])[:32]:
+            del _quotes[old]
+    return q, png
+
+
 async def quote_card(client: httpx.AsyncClient, chat_id: int, mint: str, reply, tg,
                      reply_to=None, edit_mid: int | None = None,
-                     had_photo: bool = False) -> None:
+                     had_photo: bool = False, fresh: bool = False) -> None:
     """Fetch a quote and put it on screen, either as a new message or over the
     old one when this is a refresh.
 
@@ -219,11 +263,9 @@ async def quote_card(client: httpx.AsyncClient, chat_id: int, mint: str, reply, 
     GeckoTerminal has no candles for costs nothing -- and the card still goes
     out, as text, exactly as it did before there were charts.
     """
-    q = await quote(client, mint)
+    q, png = await _quote_and_chart(client, mint, fresh)
     text = price_card(q)
     kb = price_keyboard(mint, q.get("market")) if q.get("found") else None
-
-    png = await chart.render(client, q) if q.get("found") else None
     if png and len(text) <= CAPTION_LIMIT:
         if await _photo(client, chat_id, png, text, kb, reply_to,
                         edit_mid if had_photo else None):
@@ -424,7 +466,7 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
             return True
         if what == "r":
             await quote_card(client, chat_id, mint, _reply_via(tg), tg,
-                             edit_mid=mid, had_photo=has_photo)
+                             edit_mid=mid, had_photo=has_photo, fresh=True)
             return True
         if what == "w":
             await tg(client, "sendMessage", chat_id=chat_id,

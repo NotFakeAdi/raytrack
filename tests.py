@@ -173,6 +173,19 @@ def test_env_allowed_chats_are_never_stuck():
     check("a code-unlocked chat can record agreement", access.has_agreed(-55), True)
 
 
+# --- terminating the room the alerts land in -------------------------------
+def test_home_chats_cannot_be_terminated():
+    import re
+    here = os.path.dirname(os.path.abspath(__file__))
+    src = open(os.path.join(here, "commands.py"), encoding="utf-8").read()
+    block = src[src.index('cmd in ("terminatebot"'):]
+    block = block[:block.index("elif cmd ==")]
+    check("terminatebot refuses in a chat from TELEGRAM_CHAT_IDS",
+          bool(re.search(r"config\.CHAT_IDS and chat_id in config\.CHAT_IDS", block)), True)
+    check("the refusal comes before the duration is parsed",
+          block.index("CHAT_IDS") < block.index("_leave_span"), True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

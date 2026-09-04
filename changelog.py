@@ -16,6 +16,26 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.04.4",
+        "headline": "The home group cannot be terminated by accident",
+        "changed": [
+            "<b>/terminatebot</b> refuses in the chats named in TELEGRAM_CHAT_IDS. "
+            "Everywhere else the bot was invited and can be uninvited; the home "
+            "rooms are where the alerts land, and leaving one should be a "
+            "deliberate act in Telegram rather than a mistyped duration nobody "
+            "notices for five days.",
+        ],
+        "fixed": [
+            "<b>Plain <code>/terminatebot 5d</code> in a group needs one Telegram "
+            "setting.</b> A bot that is not an admin only receives commands "
+            "addressed to it by name, which is why <code>/terminatebot@phookabot "
+            "5d</code> worked and the short form did not. BotFather → /setprivacy "
+            "→ Disable fixes it everywhere, and also lets pasting a contract "
+            "address in a group offer to watch it — that has never worked in "
+            "groups for the same reason.",
+        ],
+    },
+    {
         "version": "2026.09.04.3",
         "headline": "The bug that made a card contradict itself, and a suite so these stop coming back",
         "fixed": [

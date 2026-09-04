@@ -638,6 +638,19 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             audit_cmd.check(client, chat_id, args[0], reply, tg, reply_to=mid))
 
     elif cmd in ("terminatebot", "leavein") and access.is_admin(uid):
+        # Not the home rooms. Everything else the bot is in is somewhere it was
+        # invited and can be uninvited from; TELEGRAM_CHAT_IDS is where it
+        # lives, where the alerts land, and where a mistyped duration would be
+        # discovered five days later by its absence.
+        if config.CHAT_IDS and chat_id in config.CHAT_IDS:
+            await reply(client, chat_id,
+                        "🏠 This is a home chat — <code>/terminatebot</code> does not "
+                        "work here." + '\n\n'
+                        + "<i>It is where the alerts land, and removing the bot "
+                          "from it should be a deliberate act in Telegram rather "
+                          "than a typed duration.</i>", mid)
+            return
+
         arg = (args[0] if args else "").lower()
 
         if arg in ("cancel", "off", "stop"):

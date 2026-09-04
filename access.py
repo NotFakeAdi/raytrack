@@ -96,12 +96,17 @@ def _save(db: dict) -> None:
     tmp = FILE.with_suffix(".tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(db, f, indent=2)
+    os.replace(tmp, FILE)
+    # The backup is written AFTER, so it holds what was just saved rather than
+    # what was there before. Copying the old file first made the backup one
+    # write stale: restoring it after a corrupt read brought back the state
+    # from before the last redeem, which un-spent a code that had been used.
+    # A regression test found this; the version it replaced looked correct.
     try:
-        if FILE.exists():
-            os.replace(FILE, BACKUP)
+        with open(BACKUP, "w", encoding="utf-8") as f:
+            json.dump(db, f, indent=2)
     except Exception:
         pass
-    os.replace(tmp, FILE)
 
 
 _db = _load()

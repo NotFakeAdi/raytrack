@@ -1,0 +1,185 @@
+"""Regression tests: one per bug that actually shipped.
+
+Run with `python tests.py`. No pytest, no network, no keys — every check here is
+pure logic against fixed inputs, so it runs anywhere in under a second and there
+is no excuse for skipping it.
+
+Each test is named after the report that produced it. That is the point: this
+file is not coverage, it is a list of things that were wrong once and are not
+allowed to be wrong again quietly. When something new goes wrong, the fix comes
+with a line here.
+"""
+import os
+import sys
+import tempfile
+
+os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
+os.environ.setdefault("TELEGRAM_BOT_TOKEN", "test")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+FAILED = []
+
+
+def check(name, got, want):
+    ok = got == want
+    print(f"  {'PASS' if ok else 'FAIL'}  {name}")
+    if not ok:
+        print(f"        expected {want!r}, got {got!r}")
+        FAILED.append(name)
+
+
+# --- "WHALE above 'could not be priced'" ------------------------------------
+def test_labels_need_evidence():
+    from audit.watch import _supported
+    check("whale is dropped when the wallet could not be priced",
+          _supported({"usdKnown": False}, {"r": 1}, ["whale", "fresh"], [])[0], ["fresh"])
+    check("bot and kol are dropped with no GMGN record",
+          _supported({"usdKnown": True}, None, ["whale", "bot", "kol"], [])[0], ["whale"])
+    check("supported labels survive",
+          _supported({"usdKnown": True}, {"r": 1}, ["whale", "bot"], [])[0], ["whale", "bot"])
+
+
+# --- the cache handing out shared dicts -------------------------------------
+def test_wallet_cache_returns_a_copy():
+    from audit import store
+    store.put_wallet({"address": "W", "usdKnown": True, "enrichedAt": 9e9})
+    a = store.get_wallet("W")
+    a["usdKnown"] = False                       # another task's failed lookup
+    check("one caller cannot blank another caller's wallet",
+          store.get_wallet("W")["usdKnown"], True)
+
+
+# --- "an arbitrageur is not a bot" ------------------------------------------
+def test_arbitrager_is_not_a_bot():
+    from audit.classify import apply_trader_tags
+    h = {"owner": "x", "labels": [], "reasons": [], "gmgn": {"tags": ["arbitrager"]}}
+    apply_trader_tags([h])
+    check("arbitrager gets its own label", h["labels"], ["arb"])
+    h2 = {"owner": "x", "labels": [], "reasons": [], "gmgn": {"tags": ["mev_bot"]}}
+    apply_trader_tags([h2])
+    check("a real bot tag still reads bot", h2["labels"], ["bot"])
+
+
+# --- "this is not an exchange wallet" ---------------------------------------
+def test_exchange_is_breadth_not_size():
+    from audit.classify import classify_all, normalise_params
+    p, tok = normalise_params({}), {"mint": "m", "launchTs": 0, "supply": 1e9}
+
+    def labels(positions, total):
+        h = {"owner": "w", "labels": [], "reasons": [], "usdKnown": True,
+             "usdTotal": total, "positionCount": len(positions), "uiAmount": 1,
+             "pct": 0.1, "txCount": 5,
+             "positions": [{"symbol": f"t{i}", "usd": u} for i, u in enumerate(positions)]}
+        classify_all([h], tok, p)
+        return h["labels"]
+
+    check("$7.7m in one token is not an exchange",
+          "exchange" in labels([7_700_000, 38_800] + [5] * 51, 7_740_000), False)
+    check("five six-figure positions is an exchange",
+          "exchange" in labels([120_000] * 5, 600_000), True)
+    check("four is not", "exchange" in labels([120_000] * 4, 480_000), False)
+
+
+# --- "wallet was created just before it bought" + "only 5 days old" ---------
+def test_age_is_not_docked_twice():
+    import time
+    from audit.classify import normalise_params
+    from audit.rating import rate_holder
+    now = int(time.time())
+    h = {"owner": "x", "labels": ["fresh"], "reasons": [], "firstTxTs": now - 5 * 86400,
+         "txCount": 10, "txCountExact": True, "usdKnown": True, "usdTotal": 1000,
+         "positions": [], "positionCount": 1, "stableUsd": 0}
+    notes = [n["text"] for n in rate_holder(h, params=normalise_params({}))["notes"]]
+    check("a fresh wallet is not also docked for being young",
+          any("days old" in n for n in notes), False)
+
+
+# --- "0% win rate" on a wallet that never sold ------------------------------
+def test_no_closed_trades_is_not_a_losing_record():
+    from audit.render import _winrate
+    never = {"winRate": 0, "tokens": 7, "sells": 0, "realisedUsd": 0, "statsKnown": True}
+    real = {"winRate": 0, "tokens": 40, "sells": 22, "realisedUsd": -4300, "statsKnown": True}
+    check("never sold reads N/A", "N/A" in _winrate(never), True)
+    check("genuinely 0% still reads 0%", "0%" in _winrate(real), True)
+    check("a failed lookup says so",
+          "not enough data" in _winrate({"winRate": None, "tokens": 0, "statsKnown": False}), True)
+
+
+# --- "wallet is only 3 days old" on an 11-month-old wallet ------------------
+def test_capped_scan_is_not_a_birthday():
+    import time
+    from audit.classify import normalise_params
+    from audit.rating import rate_holder
+    now = int(time.time())
+    h = {"owner": "x", "labels": [], "reasons": [], "firstTxTs": now - 3 * 86400,
+         "txCount": 3000, "txCountExact": False, "usdKnown": True, "usdTotal": 1000,
+         "positions": [], "positionCount": 1, "stableUsd": 0}
+    notes = [n["text"] for n in rate_holder(h, params=normalise_params({}))["notes"]]
+    check("a capped signature scan is not read as an age",
+          any("days old" in n for n in notes), False)
+
+
+# --- a spent code came back after the file was corrupted --------------------
+def test_a_spent_code_stays_spent():
+    import importlib
+    d = tempfile.mkdtemp()
+    os.environ["DATA_DIR"] = d
+    os.environ.pop("TELEGRAM_CHAT_IDS", None)
+    import config
+    importlib.reload(config)
+    import access
+    importlib.reload(access)
+    code = access.SEED_CODES[0]
+    access.redeem(code, {"id": -1, "type": "group", "title": "A"})
+    open(access.FILE, "w").write('{"chats": {"-1')      # truncated write
+    importlib.reload(access)
+    check("a corrupt file does not reissue a spent code",
+          access.redeem(code, {"id": -2, "type": "group", "title": "B"})[0], False)
+
+
+# --- the menu and the router drifting apart --------------------------------
+def test_every_menu_command_routes_and_is_documented():
+    import re
+    import helpmenu
+    import setup_telegram as st
+    here = os.path.dirname(os.path.abspath(__file__))
+    src = open(os.path.join(here, "commands.py"), encoding="utf-8").read()
+    routed = set()
+    for m in re.finditer(r"cmd (?:==|in) \(?([^:\)]*)\)?:", src):
+        routed |= set(re.findall(r'"(\w+)"', m.group(1)))
+    routed |= {"watch"}
+    menu = [n for n, _ in st.COMMANDS]
+    check("every menu command routes", [n for n in menu if n not in routed], [])
+    pages = " ".join(helpmenu.panel(w, is_admin=True)
+                     for w in ("home", "audit", "watch", "track"))
+    undocumented = [n for n in menu
+                    if n != "help" and not re.search(rf"/{n}\b(?!\w)", pages)]
+    check("every menu command is on a help page", undocumented, [])
+
+
+# --- the setup gate that would have trapped the main group -----------------
+def test_env_allowed_chats_are_never_stuck():
+    import importlib
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    os.environ["TELEGRAM_CHAT_IDS"] = "-100777"
+    import config
+    importlib.reload(config)
+    import access
+    importlib.reload(access)
+    check("a grandfathered chat is treated as already set up",
+          access.has_agreed(-100777), True)
+    access.redeem(access.SEED_CODES[1], {"id": -55, "type": "group", "title": "N"})
+    access.set_agreed(-55)
+    check("a code-unlocked chat can record agreement", access.has_agreed(-55), True)
+
+
+if __name__ == "__main__":
+    for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
+        print(f"\n{fn.__name__}")
+        try:
+            fn()
+        except Exception as e:
+            print(f"  ERROR {type(e).__name__}: {e}")
+            FAILED.append(fn.__name__)
+    print("\n" + ("ALL PASS" if not FAILED else f"{len(FAILED)} FAILING: " + ", ".join(FAILED)))
+    sys.exit(1 if FAILED else 0)

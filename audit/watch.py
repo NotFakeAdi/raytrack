@@ -521,6 +521,21 @@ async def flush_notes(client) -> list[dict]:
     return [n for n in [await _note(client, m, w) for m, w in due_notes()] if n]
 
 
+def _supported(w: dict, record, labels: list, reasons: list) -> tuple[list, list]:
+    """Drop any label the data going out cannot evidence."""
+    out = list(labels)
+    if "whale" in out and not w.get("usdKnown"):
+        out.remove("whale")
+        reasons = [r for r in reasons if not r.startswith("wallet holds $")]
+    if not record:
+        # kol, smart_money, bot and arb all come from the GMGN record. Without
+        # one in hand there is nothing behind them.
+        for l in ("kol", "smart_money", "bot", "arb"):
+            if l in out:
+                out.remove(l)
+    return out, reasons
+
+
 async def judge(client, leg: dict, sol_price: float) -> dict | None:
     """What, if anything, to say about this buy.
 

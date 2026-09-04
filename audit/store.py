@@ -36,12 +36,21 @@ def get_wallet(address: str) -> dict | None:
         return None
     if time.time() - w.get("enrichedAt", 0) > WALLET_TTL:
         return None
-    return w
+    # A copy, not the stored object.
+    #
+    # Callers enrich what they are given -- w.update(await portfolio(...)) --
+    # and several of them run at once: a scan and two token watches can all hold
+    # the same wallet. Handing out the shared dict meant one task's failed
+    # lookup could blank a field another task had already read and drawn a
+    # conclusion from, which is how a card came to say WHALE above "could not be
+    # priced". Nothing here is large enough for the copy to matter.
+    return dict(w)
 
 
 def put_wallet(wallet: dict) -> None:
     if not wallet or not wallet.get("address"):
         return
+    wallet = dict(wallet)   # store a copy too, so the caller can keep mutating
     _evict(_wallets)
     _wallets[wallet["address"]] = wallet
 

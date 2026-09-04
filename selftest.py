@@ -58,7 +58,10 @@ async def _helius_rpc(client) -> tuple[str, str]:
         return BAD, "HELIUS_API_KEY is unset"
     async with Helius(key) as h:
         tok = await SolanaAdapter(h).get_token(PROBE_MINT)
-    return (OK, f"priced {tok.get('symbol')}") if tok.get("symbol") else (WARN, "no metadata back")
+    # Named as a probe. "priced neet" reads like a typo rather than like the
+    # ticker of the test token it is.
+    return ((OK, f"answered (probe token {tok.get('symbol')})") if tok.get("symbol")
+            else (WARN, "answered with no metadata"))
 
 
 async def _helius_webhook(client) -> tuple[str, str]:
@@ -72,8 +75,19 @@ async def _helius_webhook(client) -> tuple[str, str]:
             if (w.get("webhookURL") or "").startswith(config.PUBLIC_URL)]
     if not mine:
         return BAD, "no webhook on this account — alerts cannot arrive"
-    n = len(mine[0].get("accountAddresses") or [])
-    return (OK, f"{n} addresses registered") if n else (WARN, "registered but empty")
+
+    # Read the single webhook, not the entry from the list. The list view omits
+    # accountAddresses entirely, so counting them there reports every healthy
+    # webhook as empty -- which it did, and which sent me off rebuilding a
+    # webhook that had all 84 addresses on it the whole time.
+    wid = mine[0].get("webhookID")
+    one = await client.get(f"https://api.helius.xyz/v0/webhooks/{wid}?api-key={key}",
+                           timeout=20)
+    if one.status_code != 200:
+        return WARN, f"exists, but could not be read ({one.status_code})"
+    n = len((one.json() or {}).get("accountAddresses") or [])
+    return (OK, f"{n} addresses registered") if n else (BAD, "registered but EMPTY — "
+                                                            "no alert can arrive")
 
 
 async def _dexscreener(client) -> tuple[str, str]:

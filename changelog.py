@@ -16,6 +16,26 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.04.3",
+        "headline": "The bug that made a card contradict itself, and a suite so these stop coming back",
+        "fixed": [
+            "A card could say WHALE above \"wallet worth could not be priced\". "
+            "The wallet cache handed every task the same dictionary, so one "
+            "lookup failing could blank a figure another task had already read "
+            "and drawn a label from. It hands out copies now, and no label goes "
+            "out unless the data sent with it supports the claim.",
+            "<b>/selftest</b> reported a healthy Helius webhook as empty. Its "
+            "list endpoint omits the address list; the single-webhook read has "
+            "it. 84 addresses, registered and working.",
+        ],
+        "changed": [
+            "Every bug found today is now a test that fails if it returns — "
+            "eighteen checks, no network, run before anything ships. Writing "
+            "them found one more: the access-file backup was a write behind, so "
+            "restoring it could un-spend a used code.",
+        ],
+    },
+    {
         "version": "2026.09.04.2",
         "headline": "A correction, and exchange detection that looks at the right thing",
         "fixed": [

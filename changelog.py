@@ -16,6 +16,31 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.04.22",
+        "headline": "You can tell the bot what a wallet is",
+        "changed": [
+            "<b>/flag &lt;address&gt; &lt;what&gt;</b> — the bot cannot tell a named "
+            "caller from any other whale, and you can. Flag one as "
+            "<code>kol</code>, <code>smart</code>, <code>bot</code>, "
+            "<code>mm</code>, <code>exchange</code>, <code>insider</code>, "
+            "<code>team</code> or <code>scam</code>, with a note, and every "
+            "alert from that wallet afterwards says so.",
+            "Four of those kinds are a mute rather than a label: a wallet "
+            "flagged as a bot, a market maker, an exchange or a scam stops "
+            "producing alerts. That is the point of recognising one.",
+            "Flags are shared — a wallet is the same wallet in every chat, and "
+            "recognising one once should mean nobody has to again. Whoever set "
+            "one can take it back with <b>/unflag</b>, and so can an admin.",
+            "<b>/flaglist</b> — the whole list as a page you can work: what "
+            "each wallet was called, who said so and when, a button to remove "
+            "any of them, and one to add another by hand.",
+            "The bot still never claims <i>market maker</i> on its own. It "
+            "guessed that from a transaction count once, was wrong, and the "
+            "guess is gone for good — the label now exists only when a person "
+            "puts it there.",
+        ],
+    },
+    {
         "version": "2026.09.04.21",
         "headline": "The position is counted from the first transaction",
         "changed": [

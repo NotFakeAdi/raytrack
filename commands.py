@@ -19,6 +19,8 @@ import intro
 import notify
 import chatlist
 import dmusers
+import flaglist
+import flags
 import quota
 import selftest
 import trackprefs
@@ -171,6 +173,45 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
     # Audit buttons carry an "a:" prefix so the two keyboards cannot collide.
     if await audit_cmd.handle_callback(client, data, chat_id, mid, tg,
                                       (cq.get('from') or {}).get('id')):
+        return
+
+    # /flaglist: paging, removing one, and adding one by hand. Open to
+    # everybody, unlike the access panels above -- flagging is a shared job.
+    if data.startswith("fl|"):
+        parts = data.split("|")
+        who_id = (cq.get("from") or {}).get("id")
+        who = ("@" + (cq.get("from") or {}).get("username", "")
+               if (cq.get("from") or {}).get("username")
+               else html.escape((cq.get("from") or {}).get("first_name") or "someone"))
+        if parts[1] == "noop":
+            return
+        page = int(parts[2] or 0)
+        if parts[1] == "add":
+            sent = await tg(client, "sendMessage", chat_id=chat_id,
+                            text=flaglist.ASK, parse_mode="HTML",
+                            reply_markup={"force_reply": True, "selective": True,
+                                          "input_field_placeholder": "address kind note"})
+            asked = ((sent or {}).get("result") or {}).get("message_id")
+            if asked:
+                flaglist.ask_manual(chat_id, asked, who_id)
+            return
+        if parts[1] == "rm":
+            wallet = parts[3]
+            row = flags.get(wallet)
+            if not row:
+                pass                      # already gone; fall through and redraw
+            elif not flaglist.may_remove(row, who, access.is_admin(who_id)):
+                await tg(client, "sendMessage", chat_id=chat_id, parse_mode="HTML",
+                         text=f"That one was flagged by "
+                              f"{html.escape(str(row.get('by') or 'someone'))}. "
+                              "They can remove it, or an admin can.")
+                return
+            else:
+                flags.clear(wallet)
+        text_, kb = flaglist.panel(page)
+        await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                 text=text_, parse_mode="HTML", disable_web_page_preview=True,
+                 reply_markup=kb)
         return
 
     # The access list: two tabs, paging, and taking access back.
@@ -360,12 +401,33 @@ async def handle_membership(client: httpx.AsyncClient, mcm: dict) -> None:
 # Every command the router answers to, so a typo can be pointed at the real one.
 KNOWN = ("help", "home", "info", "scan", "walletcheck", "wallet", "status",
          "watch", "unwatch", "watchlist", "walletalerts", "trackedwallets",
+         "flag", "unflag", "flags",
          "list", "top", "settings", "redeem", "add", "remove", "set",
          "newcode", "chats", "lock", "terminatebot", "selftest", "dmuser",
          "lockdown")
 
 
 # Commands that work in a locked chat, because they are how it stops being one.
+def _flag_usage() -> str:
+    """What /flag accepts, built from the kinds themselves.
+
+    Generated rather than written out, so adding a kind cannot leave the help
+    describing a different set from the one the command accepts.
+    """
+    kinds = "\n".join(f"<code>{k}</code> — {v['help']}"
+                      for k, v in flags.KINDS.items())
+    return ("🏷 <b>Flag a wallet</b>\n\n"
+            "<code>/flag &lt;address&gt; &lt;what&gt;</code> <i>and an optional note</i>\n"
+            "<code>/unflag &lt;address&gt;</code> · <code>/flags</code> <i>lists them</i>\n\n"
+            "<b>What it can be</b>\n" + kinds + "\n\n"
+            "<i>Example: </i><code>/flag 7xKq…dR2 kol OGTANT</code>\n"
+            "<i>Anyone here can flag. Whoever set one can take it back.</i>")
+
+
+def esc_(v) -> str:
+    return html.escape(str(v), quote=False)
+
+
 NL2 = '\n\n'
 
 UNLOCK_CMDS = {"redeem"}
@@ -589,6 +651,59 @@ async def _privately(client: httpx.AsyncClient, chat_id, uid, mid, text, kb) -> 
                     mid)
 
 
+async def _flag_command(client: httpx.AsyncClient, cmd: str, args: list,
+                        chat: dict, user: dict | None, mid) -> None:
+    """Anyone can say what a wallet is. Anyone can look, and take one back.
+
+    Open to everybody in an unlocked chat rather than to admins: the value is
+    that whoever recognises a wallet can record it in the moment, and a queue
+    for approval is a queue nobody joins.
+    """
+    chat_id = chat["id"]
+    who = "@" + (user or {}).get("username", "") if (user or {}).get("username")         else html.escape((user or {}).get("first_name") or "someone")
+
+    if cmd in ("flags", "flagged", "flaglist"):
+        text, kb = flaglist.panel(0)
+        await reply(client, chat_id, text, mid, markup=kb)
+        return
+
+    if not args or not B58.match(args[0]):
+        await reply(client, chat_id, _flag_usage(), mid)
+        return
+    wallet = args[0]
+
+    if cmd == "unflag":
+        f = flags.get(wallet)
+        if not f:
+            await reply(client, chat_id, "That wallet is not flagged.", mid)
+            return
+        # Whoever set it, or an admin. A flag anybody can erase is a flag
+        # nobody can rely on.
+        if f.get("by") != who and not access.is_admin((user or {}).get("id")):
+            await reply(client, chat_id,
+                        f"That one was flagged by {esc_(f.get('by') or 'someone')}. "
+                        "They can remove it, or an admin can.", mid)
+            return
+        flags.clear(wallet)
+        await reply(client, chat_id, "✅ Flag removed.", mid)
+        return
+
+    if len(args) < 2:
+        await reply(client, chat_id, _flag_usage(), mid)
+        return
+    ok, what = flags.set_flag(wallet, args[1], " ".join(args[2:]), who, chat_id)
+    if not ok:
+        await reply(client, chat_id, what, mid)
+        return
+    quiet = flags.KINDS[flags.normalise(args[1])]["quiet"]
+    await reply(client, chat_id,
+                f"🏷 Flagged as <b>{esc_(what)}</b>."
+                + ('\n\n' + "<i>Alerts from this wallet are silenced from "
+                     "now on.</i>" if quiet
+                   else '\n\n' + "<i>Every alert from this wallet will "
+                        "say so.</i>"), mid)
+
+
 async def handle(client: httpx.AsyncClient, msg: dict) -> None:
     chat = msg.get("chat") or {}
     chat_id = chat.get("id")
@@ -617,6 +732,14 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                 await reply(client, chat_id, intro.GREETING.format(owner=OWNER)
                             + intro.address_hint(chat.get("type")), mid)
             return
+        # An answer to the "flag a wallet" prompt. Before the paste handler,
+        # which would see the address in it and offer to watch the token.
+        rt0 = ((msg.get("reply_to_message") or {}).get("message_id"))
+        if rt0 and flaglist.take_manual(chat_id, rt0, uid):
+            await _flag_command(client, "flag", text.split(), chat,
+                                msg.get("from"), mid)
+            return
+
         # An answer to the Custom-duration prompt, recognised by what it replies
         # to. Checked before the paste handler, which would otherwise see "90m",
         # find no address in it, and drop it on the floor.
@@ -938,6 +1061,9 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         await reply(client, chat_id, _settings_card(store.current_settings()), mid)
 
     # ---- mutating ---------------------------------------------------------
+    elif cmd in ("flag", "unflag", "flags", "flagged", "flaglist"):
+        await _flag_command(client, cmd, args, chat, msg.get("from"), mid)
+
     elif cmd in ("add", "remove", "set"):
 
         if cmd == "add":

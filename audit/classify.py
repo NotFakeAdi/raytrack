@@ -29,6 +29,11 @@ LABELS = [
     # changes what a position means -- the balance is inventory rather than
     # conviction -- which is why it is worth saying at all.
     "arb",
+    # Asserted by a person rather than inferred. The bot has no way to tell a
+    # market maker from a busy trader -- it tried, and was wrong -- but somebody
+    # who recognises one can say so.
+    "mm",
+    "scam",
     "fresh",
     "new_holder",
     # Two dormancy tiers, longest first so primary_label prefers the notable one.
@@ -56,6 +61,8 @@ LABEL_NAMES = {
     "bot": "Bot",
     "exchange": "Potential exchange",
     "arb": "Arbitrage",
+    "mm": "Market maker",
+    "scam": "Scam",
 }
 
 

@@ -500,9 +500,19 @@ def test_access_list_separates_dms_from_groups():
 
 # --- a claim a transaction count cannot support ----------------------------
 def test_no_market_maker_claim_from_a_bare_count():
-    from audit import render, watch
+    import inspect
+    import re
+    import flags
+    from audit import classify, render, watch
     check("the market-maker label is gone", hasattr(watch, "MM_MIN_TXS"), False)
-    check("and no badge for it", "mm" in render.TIER, False)
+    # It may appear in the label registry -- a person can assert it -- but no
+    # code path may put it there on its own.
+    src = inspect.getsource(watch) + inspect.getsource(classify)
+    check("nothing in the scanner adds one by itself",
+          [l for l in src.splitlines()
+           if re.search(r'(append|add|labels)\s*\(?\s*"mm"', l)], [])
+    check("but a person can still assert one, and it has a badge",
+          "mm" in render.TIER and "mm" in flags.KINDS, True)
     # what replaced it: the count itself, which the reader can judge
     hit = {"kind": "major", "owner": "W", "mint": "M", "labels": ["whale"],
            "buyUsd": 10300, "mcap": 13e6, "symbol": "f", "sig": "s",
@@ -629,6 +639,101 @@ def test_the_position_is_walked_back_to_the_first_transaction():
     capped = render.watch_alert({**base, "position": {**full, "partial": True}})
     check("a capped one keeps the plus", "100+ transactions" in capped, True)
 
+
+def test_flags_are_a_human_veto():
+    """`/flag` exists because the bot cannot tell a KOL from a whale and a
+    person can. Reported: "if you see that wallet next time buying you can
+    decide" -- so a flag has to reach the alert, not just sit in a list."""
+    import importlib, os, tempfile
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config; importlib.reload(config)
+    import flags; importlib.reload(flags)
+
+    ok, name = flags.set_flag("Wal1", "OGTANT", "", "@breeze", 1)
+    check("a kind nobody defined is refused", ok, False)
+    ok, name = flags.set_flag("Wal1", "kol", "OGTANT", "@breeze", 1)
+    check("a real one is taken", (ok, name), (True, "KOL"))
+    check("and spelled-out kinds work too", flags.normalise("marketmaker"), "mm")
+    check("a KOL still gets alerts", flags.is_quiet("Wal1"), False)
+    flags.set_flag("Wal1", "mm", "", "@breeze", 1)
+    check("a market maker does not", flags.is_quiet("Wal1"), True)
+    check("the label matches the one the badges use", flags.label_for("Wal1"), "mm")
+    check("clearing it brings the alerts back",
+          (flags.clear("Wal1"), flags.is_quiet("Wal1")), (True, False))
+    check("clearing an unflagged wallet says so", flags.clear("Wal1"), False)
+
+    # The usage text is generated from KINDS, so it cannot advertise a set the
+    # command will not accept -- the help-drift bug, prevented rather than
+    # rechecked.
+    import commands
+    usage = commands._flag_usage()
+    check("every kind is in the usage text",
+          [k for k in flags.KINDS if k not in usage], [])
+
+    # A flag is only worth anything if judge() reads it. Asserted against the
+    # source because _supported sat defined-but-never-called for four releases.
+    import inspect
+    from audit import watch
+    body = inspect.getsource(watch.judge)
+    check("judge drops flagged-quiet wallets", "flags.is_quiet(" in body, True)
+    check("and puts the flag on the card", "flags.KINDS[f[" in body, True)
+
+def test_the_flag_list_is_workable():
+    """Reported: "add /flaglist to see flagged wallets that can be deleted or a
+    manual entry base. with who flagged whom". A printed list is not workable --
+    removing one meant retyping a 44-character address."""
+    import importlib, inspect, os, tempfile
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config; importlib.reload(config)
+    import flags; importlib.reload(flags)
+    import flaglist; importlib.reload(flaglist)
+    flaglist.flags = flags
+
+    W = ["%s2cCbFbLXhP3Ye4RYNZ1KLumBGvBD1QbKEL4ovC2gSUj" % c for c in "abcdefg"]
+    for i, w in enumerate(W):
+        flags.set_flag(w, "kol" if i % 2 else "mm", "note", "@breeze", 1)
+
+    text, kb = flaglist.panel(0)
+    btns = [b for row in kb["inline_keyboard"] for b in row]
+    check("who flagged it is on the card", "@breeze" in text, True)
+    check("and when", "ago" in text, True)
+    check("a silenced kind says it is silenced", "silenced" in text, True)
+    check("one remove button per wallet on the page",
+          sum(1 for b in btns if b["text"].startswith("🗑")), flaglist.PER_PAGE)
+    check("manual entry is offered",
+          any("Flag a wallet" in b["text"] for b in btns), True)
+    check("callback data fits Telegram's 64 bytes",
+          max(len(b["callback_data"].encode()) for b in btns) <= 64, True)
+    check("it pages", any("Next" in b["text"] for b in btns), True)
+    check("and the last page is not empty",
+          "FLAGGED" in flaglist.panel(99)[0], True)
+    check("a refresh always changes something, or Telegram rejects the edit",
+          flaglist.panel(0)[0] != text or "as of" in text, True)
+
+    # Removing is not open season: a flag anybody can erase is worthless.
+    row = {"by": "@breeze"}
+    check("someone else cannot remove it", flaglist.may_remove(row, "@kilo", False), False)
+    check("an admin can", flaglist.may_remove(row, "@kilo", True), True)
+    check("the author can", flaglist.may_remove(row, "@breeze", False), True)
+
+    # The manual prompt is claimed once, by the person it was asked of --
+    # otherwise two people flagging at once answer each other's question.
+    flaglist.ask_manual(-1, 55, 7)
+    check("somebody else's reply is ignored", flaglist.take_manual(-1, 55, 8), False)
+    check("theirs is taken", flaglist.take_manual(-1, 55, 7), True)
+    check("and only once", flaglist.take_manual(-1, 55, 7), False)
+
+    import commands
+    cb = inspect.getsource(commands.handle_callback)
+    check("the buttons are actually routed", 'data.startswith("fl|")' in cb, True)
+    check("removal is permission-checked where it happens",
+          "flaglist.may_remove(" in cb, True)
+    body = inspect.getsource(commands._flag_command)
+    check("/flaglist opens the panel", "flaglist.panel(" in body, True)
+    check("and so does /flags", '"flags", "flagged", "flaglist"' in body, True)
+    check("the reply to the prompt is read before the paste handler",
+          inspect.getsource(commands.handle).index("flaglist.take_manual")
+          < inspect.getsource(commands.handle).index("_offer_watch("), True)
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

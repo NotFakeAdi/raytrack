@@ -131,6 +131,20 @@ def panel(which: str, *, is_admin: bool = False) -> str:
             "<b>/add &lt;address&gt;</b> [A|B] — follow a wallet here",
             "<b>/remove &lt;address&gt;</b> — stop following it here",
             "<b>/set &lt;key&gt; &lt;value&gt;</b> — change a threshold for this chat",
+            "",
+            "<b>Flagging wallets</b>",
+            "<b>/flag &lt;address&gt; &lt;what&gt;</b> — say what a wallet is, so every future "
+            "alert from it says so too. <code>kol</code>, <code>smart</code>, "
+            "<code>bot</code>, <code>mm</code>, <code>exchange</code>, "
+            "<code>insider</code>, <code>team</code>, <code>scam</code>.",
+            "<b>/unflag &lt;address&gt;</b> — take one back.",
+            "<b>/flaglist</b> — the whole list: what each wallet was called, "
+            "who said so and when, with a button to remove any of them and one "
+            "to add another by hand.",
+            "<i>Anyone here can flag; whoever set one can remove it. Flagging a "
+            "wallet as a bot, market maker, exchange or scam silences its alerts "
+            "— which is how you stop hearing from wallets you have already "
+            "judged.</i>",
         ]
         if is_admin:
             lines += [

@@ -32,6 +32,8 @@ import time
 
 import config
 from . import store
+import flags
+
 from .classify import DEFAULTS, apply_trader_tags
 from .helius import Helius
 from .market import get_market
@@ -716,11 +718,13 @@ def _supported(w: dict, record, labels: list, reasons: list) -> tuple[list, list
     if "whale" in out and not w.get("usdKnown"):
         out.remove("whale")
         reasons = [r for r in reasons if not r.startswith("wallet holds $")]
-    # "mm" is evidenced by the transaction count that produced it, which travels
-    # with the alert, so it needs no record.
+    # "mm" is not in this list because nothing here infers it: it arrives only
+    # when a person has flagged the wallet, and that assertion is its own
+    # evidence.
     if not record:
         # kol, smart_money, bot and arb all come from the GMGN record. Without
-        # one in hand there is nothing behind them.
+        # one in hand there is nothing behind them -- unless a person asserted
+        # it, which is its own evidence and is added after this runs.
         for l in ("kol", "smart_money", "bot", "arb"):
             if l in out:
                 out.remove(l)
@@ -744,6 +748,12 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     global _LAST_SOL_PRICE
     if sol_price:
         _LAST_SOL_PRICE = sol_price
+    # Somebody has already told the bot what this wallet is. A flag that says
+    # "bot" or "market maker" is a decision not to be interrupted by it, and
+    # honouring that before any work is done is the point of having made it.
+    if flags.is_quiet(leg["wallet"]):
+        return None
+
     usd = leg["sol"] * (sol_price or 0)
 
     # Already known here. No enrichment, no classification, no record lookup --
@@ -967,6 +977,16 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     # behind. The unit test kept passing because it called the function
     # directly, so a guard that was never reached looked healthy for four
     # releases. There is now a test that asserts the CALL exists.
+    # What a person asserted, added last so it survives the evidence check: the
+    # evidence is that somebody recognised the wallet and put their name to it.
+    if (f := flags.get(leg["wallet"])):
+        lbl = flags.KINDS[f["kind"]]["label"]
+        if lbl not in labels:
+            labels.append(lbl)
+        who = f.get("by") or "someone"
+        reasons.append(f"flagged as {flags.KINDS[f['kind']]['name']} by {who}"
+                       + (f" — {f['note']}" if f.get("note") else ""))
+
     labels, reasons = _supported(w, record, labels, reasons)
     if not labels:
         rec = entry["alerted"][leg["wallet"]]

@@ -23,7 +23,8 @@ SHOW_TRADES = False
 
 TIER = {
     "whale": "WHALE", "rich": "RICH", "exchange": "MAYBE EXCHANGE", "kol": "KOL",
-    "smart_money": "SMART MONEY", "bot": "BOT", "arb": "ARB", "fresh": "FRESH",
+    "smart_money": "SMART MONEY", "bot": "BOT", "arb": "ARB", "mm": "MARKET MAKER", "scam": "SCAM",
+    "fresh": "FRESH",
     "dormant_7d": "DORMANT", "dormant_10d": "DORMANT",
     "team": "TEAM", "bundle": "BUNDLE", "sniper": "SNIPER",
     "insider_linked": "INSIDER", "shrimp": "SHRIMP", "fish": "FISH",
@@ -97,7 +98,10 @@ def quoted(lines: list[str]) -> str:
 #
 # KOL stays first. It is the one that changes what happens next, because the
 # entry stops being private the moment they post it.
-LEADS = ("kol", "dormant_10d", "dormant_7d", "fresh", "smart_money", "whale")
+# Flagged kinds lead: somebody recognised this wallet, which outranks
+# anything measured about it.
+LEADS = ("scam", "mm", "kol", "dormant_10d", "dormant_7d", "fresh",
+         "smart_money", "whale")
 
 
 def _ticker(symbol) -> str:

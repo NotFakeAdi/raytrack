@@ -47,6 +47,9 @@ COMMANDS = [
     ("add",         "follow a wallet here: /add <address> [A|B]"),
     ("remove",      "stop following it here: /remove <address>"),
     ("set",         "tune this chat's alert thresholds: /set <key> <value>"),
+    ("flag",        "say what a wallet is: /flag <address> kol|bot|mm|..."),
+    ("unflag",      "take a flag back: /unflag <address>"),
+    ("flaglist",    "every wallet anyone has flagged, with buttons"),
     ("redeem",      "unlock this chat: /redeem <code>"),
 ]
 

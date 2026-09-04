@@ -20,6 +20,23 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 FAILED = []
 
 
+def _mentions(text, cmd):
+    """Does this text name /cmd, and not merely /cmdsomething?
+
+    Every occurrence, not the first: /lockdown appears before /lock and
+    /settings before /set, so checking only the first match reported both
+    of the shorter commands as undocumented when they were right there.
+    """
+    needle = "/" + cmd
+    i = text.find(needle)
+    while i >= 0:
+        after = text[i + len(needle):i + len(needle) + 1]
+        if not (after.isalnum() or after == "_"):
+            return True
+        i = text.find(needle, i + 1)
+    return False
+
+
 def check(name, got, want):
     ok = got == want
     print(f"  {'PASS' if ok else 'FAIL'}  {name}")
@@ -374,6 +391,30 @@ def test_lockdown_closes_everywhere_but_home():
           (access.is_allowed(555), access.is_allowed(-100777)), (False, True))
     access.set_lockdown(False)
     check("and it lifts", (access.is_allowed(555), access.is_allowed(-100777)), (True, True))
+
+
+# --- admin commands offered in autocomplete to people who cannot use them --
+def test_the_public_menu_holds_only_public_commands():
+    import re
+    import commands
+    import helpmenu
+    import setup_telegram as st
+    menu = {n for n, _ in st.COMMANDS}
+    check("no admin command is in the slash menu",
+          sorted(menu & set(commands.ADMIN_ONLY)), [])
+
+    public = " ".join(helpmenu.panel(w, is_admin=False)
+                      for w in ("home", "audit", "watch", "track"))
+    check("no admin command appears on a help page a normal user sees",
+          [c for c in sorted(commands.ADMIN_ONLY)
+           if _mentions(public, c)], [])
+
+    admin = " ".join(helpmenu.panel(w, is_admin=True)
+                     for w in ("home", "audit", "watch", "track"))
+    for c in ("newcode", "chats", "lock", "terminatebot", "selftest", "dmuser",
+              "lockdown", "add", "remove", "set"):
+        check(f"/{c} is documented for the people who have it",
+              _mentions(admin, c), True)
 
 
 if __name__ == "__main__":

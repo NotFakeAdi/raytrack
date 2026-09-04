@@ -37,10 +37,11 @@ COMMANDS = [
     ("trackedwallets", "what this chat follows, and whether it gets alerts"),
     ("settings",    "alert thresholds, and what each one decides"),
 
-    # Change what it is watching.
-    ("add",         "track a wallet: /add <address> [A|B]"),
-    ("remove",      "stop tracking: /remove <address>"),
-    ("set",         "tune a threshold: /set <key> <value>"),
+    # Admin commands are deliberately absent: /add, /remove, /set, /newcode,
+    # /chats, /lock, /terminatebot, /selftest, /dmuser and /lockdown all route
+    # and are documented on the Tracking page for the people who have them, but
+    # autocompleting them for everybody else offers a room of strangers a menu
+    # of things they will be refused.
 
     # Setup, touched once.
     ("redeem",      "unlock this chat: /redeem <code>"),

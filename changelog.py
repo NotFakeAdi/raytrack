@@ -16,6 +16,19 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.04.10",
+        "headline": "The slash menu only offers what you can actually use",
+        "changed": [
+            "<code>/add</code>, <code>/remove</code> and <code>/set</code> have "
+            "left the slash menu. They are admin commands and were the last "
+            "three still being autocompleted for everybody, which offers a room "
+            "of people a menu of things they will be refused. They still work, "
+            "and they are still documented for the people who have them.",
+            "Thirteen commands in the menu, every one usable by anyone in the "
+            "chat, and every one documented on the help page that owns it.",
+        ],
+    },
+    {
         "version": "2026.09.04.9",
         "headline": "\"First buy\" now means it, and a switch that stops everything",
         "fixed": [

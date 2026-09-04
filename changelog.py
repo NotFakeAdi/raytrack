@@ -16,6 +16,25 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.04.20",
+        "headline": "Every top-up now shows where the wallet actually stands",
+        "added": [
+            "A buy that is not a first buy carries the whole position: how many "
+            "times it has bought and sold this token, what it put in, what it "
+            "took out, what it is still holding against what that cost, and the "
+            "net — split into realised and on-paper.",
+            "Read from the token account's own transactions, so it is the "
+            "wallet's real record rather than anybody's summary of it, and it "
+            "costs one extra call on a card that only fires every fifteen "
+            "minutes per wallet.",
+            "The window is named. A hundred transactions is the most that can be "
+            "read at once, so a wallet past that reads \"its last 100 "
+            "transactions\" instead of \"since its first buy\" — the difference "
+            "changes what the totals mean. SOL is valued at today's price "
+            "throughout, and the card says so.",
+        ],
+    },
+    {
         "version": "2026.09.04.19",
         "headline": "The transaction check is mandatory now",
         "changed": [

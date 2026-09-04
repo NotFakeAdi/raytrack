@@ -573,6 +573,36 @@ def test_the_history_check_is_mandatory():
           "Added" in render.watch_alert({**hit, "priorTxs": 12}), True)
 
 
+# --- a top-up that said how much, but never where the wallet stands --------
+def test_non_first_buys_carry_the_whole_position():
+    from audit import render
+    pos = {"buys": 32, "sells": 10, "boughtUsd": 319966.64, "soldUsd": 204548.95,
+           "realisedUsd": -8317.54, "openUsd": 48470.68, "openCostUsd": 107100.16,
+           "unrealisedUsd": -58629.48, "netUsd": -66947.02, "partial": True}
+    dca = {"kind": "dca", "owner": "W", "mint": "M", "labels": ["whale"],
+           "buyUsd": 3600, "mcap": 14e6, "symbol": "f", "nth": 13, "buys": 4,
+           "sig": "s", "position": pos, "clips": []}
+    card = render.watch_dca(dca)
+    for want in ("32 buys", "Put in", "Still holding", "Net"):
+        check(f"the top-up shows {want}", want in card, True)
+    check("a capped read names its window",
+          "last 100 transactions" in card, True)
+    check("a complete read says so",
+          "since its first buy" in render.watch_dca(
+              {**dca, "position": {**pos, "partial": False}}), True)
+    check("no position, no block",
+          "ITS POSITION" in render.watch_dca({**dca, "position": None}), False)
+
+    # a first buy has nothing to summarise, and must not pretend otherwise
+    first = {"kind": "major", "owner": "W", "mint": "M", "labels": ["fresh"],
+             "buyUsd": 100, "mcap": 1e6, "symbol": "f", "sig": "s", "priorTxs": 0,
+             "heldBefore": None, "reasons": [], "usdKnown": True, "usdTotal": 1,
+             "positionCount": 1, "positions": [], "gmgn": {}, "token": {},
+             "position": None}
+    check("a first buy carries no position block",
+          "ITS POSITION" in render.watch_alert(first), False)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

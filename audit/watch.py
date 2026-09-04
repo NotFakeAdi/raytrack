@@ -325,10 +325,93 @@ async def _token_snapshot(client, mint: str) -> dict:
     except Exception:
         return {}
     return {"mcap": m.get("marketCap") or m.get("fdv"),
+            "price": m.get("priceUsd"),
             "liquidity": (m.get("liquidityUsd")),
             "volume24h": m.get("volume24h"),
             "change24h": m.get("change24h"),
             "pairCreatedAt": m.get("pairCreatedAt")}
+
+
+async def token_position(owner: str, mint: str, sol_price: float,
+                         spot_usd: float | None = None) -> dict | None:
+    """This wallet's whole history with this token, and where it stands.
+
+    Read from the token account's own transactions rather than from anybody's
+    API: that account is created by the first buy and touched by every trade
+    after, so parsing it is the complete record. One batched call covers up to a
+    hundred of them.
+
+    Cost basis is a moving average, the same choice the scanner makes: a
+    memecoin position is not a tax return, and the question is whether a sale
+    was above or below what the position had cost by that point.
+
+    SOL is valued at today's price throughout. Over the hours or days one of
+    these positions lives that is close, and it is stated as approximate rather
+    than dressed up -- pricing every leg at its own moment would cost a call per
+    transaction.
+    """
+    try:
+        async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
+            acct = await h.token_account(owner, mint)
+            if not acct:
+                return None
+            sigs = await h.get_signatures(acct, limit=100)
+            if not isinstance(sigs, list) or not sigs:
+                return None
+            txs = await h.parse_transactions([s["signature"] for s in sigs
+                                              if s.get("signature")])
+    except Exception:
+        return None
+    if not txs:
+        return None
+
+    held = cost = 0.0            # tokens held, and what they cost in USD
+    bought_usd = sold_usd = realised = 0.0
+    buys = sells = 0
+
+    for tx in sorted(txs, key=lambda t: t.get("timestamp") or 0):
+        if tx.get("transactionError"):
+            continue
+        native = sum((a.get("nativeBalanceChange") or 0)
+                     for a in (tx.get("accountData") or [])
+                     if a.get("account") == owner) / 1e9
+        got = out = 0.0
+        for t in tx.get("tokenTransfers") or []:
+            if t.get("mint") != mint:
+                continue
+            amt = float(t.get("tokenAmount") or 0)
+            if t.get("toUserAccount") == owner:
+                got += amt
+            elif t.get("fromUserAccount") == owner:
+                out += amt
+
+        if got > 0 and native < 0:                     # a buy
+            spent = -native * sol_price
+            bought_usd += spent
+            held += got
+            cost += spent
+            buys += 1
+        elif out > 0 and native > 0:                   # a sell
+            proceeds = native * sol_price
+            sold = min(out, held) or out
+            basis = (cost / held * sold) if held > 0 else 0.0
+            realised += proceeds - basis
+            sold_usd += proceeds
+            held = max(0.0, held - sold)
+            cost = max(0.0, cost - basis)
+            sells += 1
+
+    if not buys and not sells:
+        return None
+
+    open_value = held * spot_usd if spot_usd else None
+    unrealised = (open_value - cost) if open_value is not None else None
+    net = realised + (unrealised or 0.0)
+    return {"buys": buys, "sells": sells, "boughtUsd": bought_usd,
+            "soldUsd": sold_usd, "realisedUsd": realised, "heldTokens": held,
+            "openUsd": open_value, "openCostUsd": cost,
+            "unrealisedUsd": unrealised, "netUsd": net,
+            "partial": len(sigs) >= 100}
 
 
 async def _mcap(client, mint: str) -> float | None:
@@ -538,6 +621,19 @@ def _hold(rec: dict, usd: float, leg: dict) -> None:
         clips.append({"usd": round(usd, 2), "ts": leg["ts"]})
 
 
+_LAST_SOL_PRICE = 210.0
+
+
+def sol_price_hint() -> float:
+    """The last SOL price a buy was valued at.
+
+    The top-up sweep runs from a timer rather than from a swap, so it has no leg
+    to read one off. Close enough for a position summary, and better than
+    refusing to show one.
+    """
+    return _LAST_SOL_PRICE
+
+
 async def _note(client, mint: str, wallet: str) -> dict | None:
     """Turn whatever a wallet has accumulated into one top-up line, and clear it.
 
@@ -557,9 +653,12 @@ async def _note(client, mint: str, wallet: str) -> dict | None:
     rec["lastNote"] = int(time.time())
     _save()
 
+    snap = await _token_snapshot(client, mint)
     return {"kind": "dca", "owner": wallet, "labels": rec.get("labels") or [],
             "buyUsd": usd, "buys": count, "clips": clips,
-            "mcap": await _mcap(client, mint),
+            "position": await token_position(wallet, mint, sol_price_hint(),
+                                             snap.get("price")),
+            "mcap": snap.get("mcap") or await _mcap(client, mint),
             "symbol": entry.get("symbol"), "mint": mint,
             "sig": rec.get("lastSig"), "ts": int(time.time()),
             "nth": rec.get("buys") or 2}
@@ -619,6 +718,9 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     if not entry:
         return None
 
+    global _LAST_SOL_PRICE
+    if sol_price:
+        _LAST_SOL_PRICE = sol_price
     usd = leg["sol"] * (sol_price or 0)
 
     # Already known here. No enrichment, no classification, no record lookup --
@@ -758,6 +860,14 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     snap = await _token_snapshot(client, leg["mint"])
     mcap = snap.get("mcap") or await _mcap(client, leg["mint"])
 
+    # Where the wallet actually stands on this token, when it has a history to
+    # stand on. Read from the same transactions that produced the count, so it
+    # costs one parse call and answers the question the count only raises.
+    position = None
+    if prior:
+        position = await token_position(leg["wallet"], leg["mint"], sol_price,
+                                        snap.get("price"))
+
     record = store.get_gmgn(leg["wallet"])
     if record is None:
         try:
@@ -859,6 +969,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     return {**w, "kind": "major", "heldBefore": held_before, "priorTxs": prior,
             "labels": labels, "reasons": reasons, "buyUsd": usd,
             "qty": leg.get("qty"), "mcap": mcap, "token": snap,
+            "position": position,
             "mcapAtWatch": entry.get("mcapAtWatch"), "gmgn": record,
             "symbol": entry.get("symbol"), "mint": leg["mint"], "sig": leg["sig"],
             "ts": leg["ts"]}

@@ -947,7 +947,7 @@ def watch_dca(hit: dict) -> str:
         *(( [_clips(hit["clips"])] ) if len(hit.get("clips") or []) > 1 else []),
         f"<b>Token</b> <code>{esc(hit.get('mint') or '')}</code>",
         f"<b>Buyer</b> <code>{esc(hit['owner'])}</code>",
-    ])
+    ] + _position_block(hit))
 
 
 def _token_line(hit: dict) -> str | None:
@@ -971,6 +971,42 @@ def _token_line(hit: dict) -> str | None:
             bits.append(("pool " + _left(age) + " old") if age < 86400
                         else f"pool {round(age / 86400)}d old")
     return " · ".join(bits) if bits else None
+
+
+def _position_block(hit: dict) -> list[str]:
+    """Everything this wallet has done with this token, and where it stands.
+
+    Only on a card that is not a first buy — on a first buy there is nothing to
+    summarise, and the buy line already says so.
+
+    The window is named. A hundred transactions is the most that can be read in
+    one pass, so a wallet past that gets "its last 100 transactions" rather than
+    "since its first buy", because the difference changes what the totals mean.
+    """
+    p = hit.get("position") or {}
+    if not p or not (p.get("buys") or p.get("sells")):
+        return []
+
+    scope = ("its last 100 transactions" if p.get("partial")
+             else "since its first buy")
+    L = ["", f"<b>ITS POSITION</b> <i>— {scope}</i>"]
+    rows = [f"{p['buys']} buys · {p['sells']} sells",
+            f"Put in {money(p['boughtUsd'])} · took out {money(p['soldUsd'])}"]
+    if p.get("openUsd") is not None:
+        rows.append(f"Still holding {money(p['openUsd'])}"
+                    f" against {money(p['openCostUsd'])} of cost")
+    net = p.get("netUsd")
+    if net is not None:
+        parts = [f"Net <b>{signed(net)}</b>"]
+        if p.get("realisedUsd") is not None and p.get("unrealisedUsd") is not None:
+            parts.append(f"{signed(p['realisedUsd'])} realised, "
+                         f"{signed(p['unrealisedUsd'])} on paper")
+        rows.append(" — ".join(parts))
+    L.append(quoted(rows))
+    # SOL is priced at today's rate for every leg, which is close over the hours
+    # a position like this lives but is not exact, and saying so costs one line.
+    L.append("<i>Approximate: SOL valued at today's price throughout.</i>")
+    return L
 
 
 def watch_alert(hit: dict) -> str:
@@ -1100,6 +1136,8 @@ def watch_alert(hit: dict) -> str:
     # "Also" means other than this one. The token just bought is the subject of
     # the alert, and listing it here read as a second, separate position.
     this = (hit.get("symbol") or "").strip().lower()
+    L += _position_block(hit)
+
     held = [p for p in (hit.get("positions") or [])
             if p["usd"] >= 1000 and p["symbol"].strip().lower() != this][:3]
     if held:

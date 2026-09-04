@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.04.12",
+        "headline": "The access list is two pages with buttons",
+        "changed": [
+            "<code>/chats</code> was one flat list of every chat with access, "
+            "mixing people and rooms. A direct message is one person; a group is "
+            "somewhere one code let everybody in and you have no idea who is "
+            "there. They are read for different reasons, so they get a page each "
+            "— tabbed, paged, with the other tab showing its count so switching "
+            "is a decision rather than a guess.",
+            "Each row carries how long they have had access, when they last used "
+            "it, which code let them in, whether they ever finished setup, and a "
+            "revoke button. <code>/dmuser</code> opens the same list on the "
+            "direct-messages page.",
+        ],
+    },
+    {
         "version": "2026.09.04.11",
         "headline": "Every chat sets its own alert thresholds",
         "changed": [

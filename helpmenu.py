@@ -135,12 +135,12 @@ def panel(which: str, *, is_admin: bool = False) -> str:
             lines += [
                 "",
                 "<b>Manage</b> <i>(admins)</i>",
-                "<b>/dmuser</b> — everyone using the bot privately, with a revoke button",
+                "<b>/dmuser</b> — the same list, opened on the direct-messages page",
                 "<b>/lockdown</b> — stop the bot everywhere but here, and tell them; "
                 "<code>/lockdown off</code> resumes",
                 "<b>/selftest</b> — probe every dependency and say what is broken",
                 "<b>/newcode</b> — mint an access code",
-                "<b>/chats</b> — every chat unlocked by a code",
+                "<b>/chats</b> — everyone with access, DMs and groups on separate pages, with revoke buttons",
                 "<b>/lock &lt;chat id&gt;</b> — revoke a chat's access",
                 "<b>/terminatebot &lt;5d|2h|now|cancel&gt;</b> — schedule this bot to "
                 "leave the chat. Works from any group, admin of it or not.",

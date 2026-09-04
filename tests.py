@@ -351,8 +351,11 @@ def test_revoked_people_are_told_and_told_who_to_ask():
 
     src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "commands.py"), encoding="utf-8").read()
-    check("both revoke paths send it",
-          src.count("dmusers.revoked_notice("), 2)
+    # Every place that takes access away by hand tells the person: the two list
+    # panels and /lock. Scheduled departures say goodbye differently, so they
+    # are not counted here.
+    check("every hand-revoke path sends the notice",
+          src.count("dmusers.revoked_notice(") >= 3, True)
     check("no reference to the old constant survives",
           "REVOKED_NOTICE" in src, False)
     # the bug this test exists for: a swallowed exception hid a wrong name
@@ -447,6 +450,37 @@ def test_thresholds_are_per_chat():
           (ok, "same for everybody" in why), (False, True))
     trackprefs.clear_setting(a, "min_buy_sol")
     check("clearing puts the default back", trackprefs.setting(a, "min_buy_sol"), base)
+
+
+# --- one undifferentiated list of everyone with access ---------------------
+def test_access_list_separates_dms_from_groups():
+    import importlib
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    os.environ.pop("TELEGRAM_CHAT_IDS", None)
+    import config
+    importlib.reload(config)
+    import access
+    importlib.reload(access)
+    import chatlist
+    importlib.reload(chatlist)
+
+    access.redeem(access.SEED_CODES[0], {"id": 555, "type": "private", "username": "k"})
+    access.redeem(access.SEED_CODES[1], {"id": -900, "type": "supergroup", "title": "G"})
+
+    dm, dkb = chatlist.panel("dm")
+    gp, gkb = chatlist.panel("group")
+    check("a DM appears on the DM page only", ("555" in dm, "555" in gp), (True, False))
+    check("a group appears on the group page only",
+          ("-900" in gp, "-900" in dm), (True, False))
+    labels = [b["text"] for r in dkb["inline_keyboard"] for b in r]
+    check("the other tab is offered with its count",
+          any("Groups (1)" in x for x in labels), True)
+    check("and a refresh", any("Refresh" in x for x in labels), True)
+    check("revoking is offered per row",
+          any("Revoke" in x for x in labels), True)
+    # the tab an unknown value falls back to, rather than an empty page
+    check("an unknown tab falls back to DMs",
+          chatlist.panel("nonsense")[0].startswith(chatlist.panel("dm")[0][:20]), True)
 
 
 if __name__ == "__main__":

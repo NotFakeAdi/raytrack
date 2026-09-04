@@ -17,6 +17,7 @@ import access
 import alertprefs
 import intro
 import notify
+import chatlist
 import dmusers
 import quota
 import selftest
@@ -170,6 +171,29 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
     # Audit buttons carry an "a:" prefix so the two keyboards cannot collide.
     if await audit_cmd.handle_callback(client, data, chat_id, mid, tg,
                                       (cq.get('from') or {}).get('id')):
+        return
+
+    # The access list: two tabs, paging, and taking access back.
+    if data.startswith("cl|"):
+        parts = data.split("|")
+        if not access.is_admin((cq.get("from") or {}).get("id")):
+            return
+        if parts[1] == "noop":
+            return
+        kind, page = parts[2], int(parts[3])
+        if parts[1] == "rev":
+            target = parts[4]
+            access.forget(target)
+            try:
+                await tg(client, "sendMessage", chat_id=int(target),
+                         text=dmusers.revoked_notice(OWNER), parse_mode="HTML",
+                         disable_web_page_preview=True)
+            except Exception as e:
+                print("[revoke] could not notify", target, type(e).__name__, e)
+        text, kb = chatlist.panel(kind, page)
+        await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                 text=text, parse_mode="HTML", disable_web_page_preview=True,
+                 reply_markup=kb)
         return
 
     # /dmuser: paging, and taking somebody's access back.
@@ -842,7 +866,7 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         # people's handles, chat ids and the codes they used; asking for it in a
         # room shows all of that to the room. It goes to the asker's own chat and
         # the room is told only that it went somewhere.
-        await _privately(client, chat_id, uid, mid, *dmusers.panel())
+        await _privately(client, chat_id, uid, mid, *chatlist.panel("dm"))
 
     elif cmd == "chats" and access.is_admin(uid):
         rows = access.chats()

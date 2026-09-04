@@ -342,6 +342,8 @@ KNOWN = ("help", "home", "info", "scan", "walletcheck", "wallet", "status",
 
 
 # Commands that work in a locked chat, because they are how it stops being one.
+NL2 = '\n\n'
+
 UNLOCK_CMDS = {"redeem"}
 
 LEAVING_NOW = ("👋 Leaving now. Access here is revoked, so adding this bot back "
@@ -364,9 +366,11 @@ ADMIN_UNLOCK_CMDS = {"newcode", "chats", "lock", "terminatebot", "selftest",
 # Commands only the owner can run. Listed so a stranger typing one gets a plain
 # refusal: falling through to the near-miss handler produced "No /newcode. Did
 # you mean /newcode?", which is worse than silence and worse than a refusal.
+# Note what is NOT here any more: add, remove and set. Each of those acts on
+# the chat it is typed in -- which wallets this room follows and where its own
+# thresholds sit -- so the room decides, not the bot's owner.
 ADMIN_ONLY = {"lockdown", "newcode", "chats", "lock", "terminatebot", "selftest", "dmuser",
-              "dmusers", "users", "leavein", "diagnose", "checkup",
-              "add", "remove", "set"}
+              "dmusers", "users", "leavein", "diagnose", "checkup"}
 
 NOT_ADMIN = ("🔒 <b>That one is not for you.</b>" + '\n\n'
              + "It is limited to whoever runs this bot." + '\n\n'
@@ -911,8 +915,6 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
 
     # ---- mutating ---------------------------------------------------------
     elif cmd in ("add", "remove", "set"):
-        if not _is_admin(uid):
-            await reply(client, chat_id, "not authorised", mid); return
 
         if cmd == "add":
             if not args or not B58.match(args[0]):
@@ -944,8 +946,18 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
 
         elif cmd == "set":
             if len(args) < 2:
-                await reply(client, chat_id, "usage: /set &lt;key&gt; &lt;value&gt;", mid); return
-            ok, why = store.set_setting(args[0], args[1])
+                await reply(client, chat_id,
+                            "usage: <code>/set &lt;key&gt; &lt;value&gt;</code>" + NL2
+                            + "<i>Applies to this chat only. "
+                              "</i><code>/settings</code><i> lists them.</i>", mid)
+                return
+            if args[1].lower() in ("default", "reset", "clear"):
+                cleared = trackprefs.clear_setting(chat_id, args[0].lower())
+                await reply(client, chat_id,
+                            f"↩️ <b>{html.escape(args[0])}</b> is back to the default here."
+                            if cleared else "That was not set here.", mid)
+                return
+            ok, why = trackprefs.set_setting(chat_id, args[0], args[1])
             await reply(client, chat_id, f"{'✅' if ok else '⚠️'} {why}", mid)
 
     # Anything else. Silence is the wrong answer: a mistyped command looks
@@ -996,29 +1008,41 @@ SETTING_GROUPS = [
 ]
 
 
-def _settings_card(cur: dict) -> str:
-    L = ["<b>Wallet detection thresholds</b>",
-         "<i>These decide when a tracked wallet's trade is worth telling you about. "
-         "Tracking only — audits ignore them entirely.</i>"]
+def _settings_card(chat_id) -> str:
+    """This chat's alert thresholds, and which of them it chose itself.
 
-    shown = set()
+    Per chat, because they are set per chat now. One global set meant tuning for
+    one room retuned every other one -- silently, and with no way for those
+    rooms to see it had happened.
+    """
+    own = trackprefs.overrides(chat_id)
+    L = ["⚙️ <b>ALERT THRESHOLDS</b> — <i>this chat</i>",
+         "<i>These decide when a tracked wallet's trade is worth telling you "
+         "about. Tracking only — audits ignore them entirely.</i>"]
+
     for heading, keys in SETTING_GROUPS:
-        rows = [k for k in keys if k in cur]
+        rows = [k for k in keys if k in trackprefs.PER_CHAT_KEYS]
         if not rows:
             continue
         L += ["", f"<b>{heading}</b>"]
         for k in rows:
-            shown.add(k)
             label, why = SETTING_HELP.get(k, (k, ""))
-            L.append(f"<b>{label}</b> — <code>{cur[k]}</code>")
+            mark = "  ← <i>yours</i>" if k in own else ""
+            L.append(f"<b>{label}</b> — <code>{trackprefs.setting(chat_id, k)}</code>{mark}")
             if why:
                 L.append(f"<i>{why}</i>")
 
-    # Anything the config grows later still appears, just undescribed.
-    rest = [k for k in cur if k not in shown]
-    if rest:
-        L += ["", "<b>Other</b>"] + [f"<code>{k}</code> = {cur[k]}" for k in rest]
+    shared = [k for _, keys in SETTING_GROUPS for k in keys
+              if k not in trackprefs.PER_CHAT_KEYS and k in config.TUNABLE]
+    if shared:
+        L += ["", "<b>Shared by every chat</b>",
+              "<i>Worked out once before any chat is considered, so they cannot "
+              "differ per room.</i>"]
+        for k in shared:
+            label, _why = SETTING_HELP.get(k, (k, ""))
+            attr, _cast = config.TUNABLE[k]
+            L.append(f"{label} — <code>{getattr(config, attr)}</code>")
 
-    L += ["", "Change one with <code>/set &lt;key&gt; &lt;value&gt;</code>:",
-          "<code>" + "  ".join(cur) + "</code>"]
-    return "\n".join(L)
+    L += ["", "<code>/set min_buy_sol 2.5</code> <i>changes one here.</i>",
+          "<code>/set min_buy_sol default</code> <i>puts it back.</i>"]
+    return '\n'.join(L)

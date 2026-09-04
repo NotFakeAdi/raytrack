@@ -16,6 +16,26 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.04.11",
+        "headline": "Every chat sets its own alert thresholds",
+        "changed": [
+            "<code>/set</code> now changes thresholds <b>for the chat it is typed "
+            "in</b>. They were one global set, so tuning for one room retuned "
+            "every other room — silently, with no way for those rooms to see it "
+            "had happened. Defaults are exactly what they are today; a chat that "
+            "changes nothing notices nothing.",
+            "<code>/add</code>, <code>/remove</code> and <code>/set</code> are no "
+            "longer admin-only. Each acts on the chat it is typed in, so the room "
+            "decides what it follows and what is worth interrupting it for.",
+            "<code>/settings</code> shows this chat's values, marks the ones it "
+            "chose itself, and lists separately the few that are shared by "
+            "everybody — cluster timing and the per-token cooldown are worked out "
+            "once before any chat is considered, so they cannot differ per room. "
+            "Asking to change one of those says so rather than failing quietly.",
+            "<code>/set min_buy_sol default</code> puts a threshold back.",
+        ],
+    },
+    {
         "version": "2026.09.04.10",
         "headline": "The slash menu only offers what you can actually use",
         "changed": [

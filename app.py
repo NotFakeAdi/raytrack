@@ -15,6 +15,7 @@ from fastapi import FastAPI, Request, Response
 import config, db, alerts, enrich, store, commands
 import access
 import changelog
+import trackprefs
 from audit import render as audit_render
 from audit import watch
 from config import QUOTE_MINTS, WEBHOOK_SECRET, TG_SECRET, CHAT_IDS
@@ -187,8 +188,9 @@ async def evaluate(leg: dict) -> None:
                 px = await enrich.sol_price(client)
                 text = alerts.cluster(members, tok, px, escalate,
                                       db.first_seen(mint))
-                landed = await alerts.send(client, text, mint,
-                                           [m["wallet"] for m in members])
+                landed = await alerts.send(
+                    client, text, mint, [m["wallet"] for m in members],
+                    cluster_n=n, cluster_sol=sum(m["sol"] for m in members))
                 if landed:
                     db.log_alert(mint, "cluster", n)
                     _schedule(landed, mint, "cluster", tok, None,
@@ -198,9 +200,15 @@ async def evaluate(leg: dict) -> None:
     w = store.get(wallet) or {}
     if w.get("tier") != "A":
         return  # B-tier is cluster-only by design
-    if side == "buy" and sol < config.MIN_BUY_SOL:
+    # The size gates used to be decided here, once, for everybody. They are
+    # applied per chat at the send now, so a room that wants every two-SOL buy
+    # and a room that only wants the big ones can share one pipeline. What stays
+    # here is the floor below which nothing is worth building a card for at all.
+    floor = min(config.MIN_BUY_SOL, config.MIN_SELL_SOL, 0.1)
+    if sol < floor:
         return
-    if side == "sell" and (not config.ALERT_A_SELLS or sol < config.MIN_SELL_SOL):
+    if side == "sell" and not any(
+            trackprefs.setting(c, "alert_a_sells") for c in CHAT_IDS)             and not config.ALERT_A_SELLS:
         return
     if cooling(mint):
         return
@@ -213,7 +221,7 @@ async def evaluate(leg: dict) -> None:
     vname = enrich.venue(leg.get("venue"))
     build = alerts.sell_card if side == "sell" else alerts.buy_card
     text = build(wallet, tok, sol, sol * px, qty, vname, pos, held, seen, px)
-    landed = await alerts.send(client, text, mint, [wallet])
+    landed = await alerts.send(client, text, mint, [wallet], leg=leg)
     if landed:
         db.log_alert(mint, side, 1)
         if side == "buy":

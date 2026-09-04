@@ -126,15 +126,15 @@ def panel(which: str, *, is_admin: bool = False) -> str:
             "<b>/top</b> [n] — best tracked wallets by realised PnL",
             "<b>/wallet &lt;address&gt;</b> — stats for a tracked wallet",
             "<b>/trackedwallets</b> — what this chat follows, alerts on or off, and pausing",
-            "<b>/settings</b> — current alert thresholds",
+            "<b>/settings</b> — this chat's alert thresholds",
+            "<b>/add &lt;address&gt;</b> [A|B] — follow a wallet here",
+            "<b>/remove &lt;address&gt;</b> — stop following it here",
+            "<b>/set &lt;key&gt; &lt;value&gt;</b> — change a threshold for this chat",
         ]
         if is_admin:
             lines += [
                 "",
                 "<b>Manage</b> <i>(admins)</i>",
-                "<b>/add &lt;address&gt;</b> [A|B] — track a wallet",
-                "<b>/remove &lt;address&gt;</b> — stop tracking",
-                "<b>/set &lt;key&gt; &lt;value&gt;</b> — tune a threshold",
                 "<b>/dmuser</b> — everyone using the bot privately, with a revoke button",
                 "<b>/lockdown</b> — stop the bot everywhere but here, and tell them; "
                 "<code>/lockdown off</code> resumes",

@@ -133,7 +133,8 @@ TESTING_NOTICE = (
 
 
 async def send(client: httpx.AsyncClient, text: str, mint: str,
-               wallets: list[str] | None = None) -> list[tuple[int, int]]:
+               wallets: list[str] | None = None, leg: dict | None = None,
+               cluster_n: int = 0, cluster_sol: float = 0.0) -> list[tuple[int, int]]:
     """Broadcast to every configured chat.
 
     Returns [(chat_id, message_id)] for messages that landed, so follow-ups
@@ -171,6 +172,10 @@ async def send(client: httpx.AsyncClient, text: str, mint: str,
                    if any(trackprefs.follows(c, w) for w in wallets)]
     else:
         targets = [c for c in targets if trackprefs.wants_alerts(c)]
+    # ...and each chat's own thresholds. One pipeline run, rooms that disagree
+    # about what is worth an interruption.
+    targets = [c for c in targets
+               if trackprefs.passes(c, leg, cluster_n, cluster_sol)]
     for chat_id in targets:
         try:
             r = await client.post(API.format(TELEGRAM_TOKEN), timeout=20, json={

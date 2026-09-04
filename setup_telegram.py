@@ -44,6 +44,9 @@ COMMANDS = [
     # of things they will be refused.
 
     # Setup, touched once.
+    ("add",         "follow a wallet here: /add <address> [A|B]"),
+    ("remove",      "stop following it here: /remove <address>"),
+    ("set",         "tune this chat's alert thresholds: /set <key> <value>"),
     ("redeem",      "unlock this chat: /redeem <code>"),
 ]
 

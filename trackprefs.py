@@ -149,3 +149,76 @@ def touched(chat_id) -> float:
 
 def stamp(chat_id) -> None:
     set_prefs(chat_id, at=time.time())
+
+
+# ---------------------------------------------------------- per-chat tuning --
+#
+# The thresholds decide when a room is interrupted, and rooms disagree about
+# that: one wants every two-SOL buy, another only wants conviction clusters.
+# They used to be one global set, so tuning for one chat retuned everybody.
+#
+# Only the knobs that can be applied when the message is about to be sent live
+# here. Cluster formation and the per-token cooldown are computed once for
+# everyone before any chat is considered, and making those per chat would mean
+# running the whole pipeline once per room.
+PER_CHAT_KEYS = ("min_buy_sol", "min_sell_sol", "alert_a_sells",
+                 "cluster_min_wallets", "cluster_min_sol")
+
+
+def setting(chat_id, key: str):
+    """This chat's value, or the global default it has not overridden."""
+    import config as _c
+    attr, _ = _c.TUNABLE[key]
+    own = (prefs(chat_id).get("settings") or {})
+    return own[key] if key in own else getattr(_c, attr)
+
+
+def overrides(chat_id) -> dict:
+    return dict(prefs(chat_id).get("settings") or {})
+
+
+def set_setting(chat_id, key: str, raw: str) -> tuple[bool, str]:
+    """Set one threshold for this chat only."""
+    import config as _c
+    key = key.lower()
+    if key not in _c.TUNABLE:
+        return False, f"unknown setting. try: {', '.join(PER_CHAT_KEYS)}"
+    if key not in PER_CHAT_KEYS:
+        return False, (f"<b>{key}</b> is the same for everybody — it decides how "
+                       "clusters form and how often a token may alert at all, "
+                       "which happens once before any chat is considered.")
+    _, caster = _c.TUNABLE[key]
+    try:
+        val = raw.strip().lower() in ("true", "1", "yes", "on") if caster is bool             else caster(raw)
+    except ValueError:
+        return False, f"'{raw}' is not a valid {caster.__name__}"
+
+    own = dict(prefs(chat_id).get("settings") or {})
+    own[key] = val
+    set_prefs(chat_id, settings=own)
+    return True, f"<b>{key}</b> is now <b>{val}</b> here."
+
+
+def clear_setting(chat_id, key: str) -> bool:
+    own = dict(prefs(chat_id).get("settings") or {})
+    if key not in own:
+        return False
+    del own[key]
+    set_prefs(chat_id, settings=own)
+    return True
+
+
+def passes(chat_id, leg: dict | None, cluster_n: int = 0, cluster_sol: float = 0.0) -> bool:
+    """Does this alert clear the bar THIS chat set?
+
+    Applied at the send, so one pipeline run can serve rooms that disagree.
+    """
+    if not leg:
+        return True
+    if cluster_n:
+        return (cluster_n >= setting(chat_id, "cluster_min_wallets")
+                and cluster_sol >= setting(chat_id, "cluster_min_sol"))
+    side, sol = leg.get("side"), leg.get("sol") or 0
+    if side == "sell":
+        return bool(setting(chat_id, "alert_a_sells")) and sol >= setting(chat_id, "min_sell_sol")
+    return sol >= setting(chat_id, "min_buy_sol")

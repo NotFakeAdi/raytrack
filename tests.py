@@ -322,9 +322,12 @@ def test_admin_commands_refuse_rather_than_suggest_themselves():
     check("a near miss still suggests the real one",
           commands._near("newcod"), "newcode")
     missing = [c for c in ("newcode", "chats", "lock", "terminatebot", "selftest",
-                           "dmuser", "add", "remove", "set")
+                           "dmuser", "lockdown")
                if c not in commands.ADMIN_ONLY]
     check("every admin command is refused explicitly", missing, [])
+    # These act on the chat they are typed in, so the room decides, not the owner.
+    check("per-chat commands are not admin-only",
+          [c for c in ("add", "remove", "set") if c in commands.ADMIN_ONLY], [])
 
 
 # --- other people's handles rendered into a group --------------------------
@@ -412,9 +415,38 @@ def test_the_public_menu_holds_only_public_commands():
     admin = " ".join(helpmenu.panel(w, is_admin=True)
                      for w in ("home", "audit", "watch", "track"))
     for c in ("newcode", "chats", "lock", "terminatebot", "selftest", "dmuser",
-              "lockdown", "add", "remove", "set"):
+              "lockdown"):
         check(f"/{c} is documented for the people who have it",
               _mentions(admin, c), True)
+
+
+# --- one chat's thresholds retuning every other chat -----------------------
+def test_thresholds_are_per_chat():
+    import importlib
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    os.environ.pop("TELEGRAM_CHAT_IDS", None)
+    import config
+    importlib.reload(config)
+    import trackprefs
+    importlib.reload(trackprefs)
+
+    a, b = -901, -902
+    base = trackprefs.setting(a, "min_buy_sol")
+    trackprefs.set_setting(a, "min_buy_sol", "5")
+    check("the chat that changed it sees the change",
+          trackprefs.setting(a, "min_buy_sol"), 5.0)
+    check("every other chat is untouched", trackprefs.setting(b, "min_buy_sol"), base)
+
+    check("a small buy is filtered out where the bar was raised",
+          trackprefs.passes(a, {"side": "buy", "sol": 2.0}), False)
+    check("and still delivered where it was not",
+          trackprefs.passes(b, {"side": "buy", "sol": 2.0}), True)
+
+    ok, why = trackprefs.set_setting(a, "token_cooldown_min", "5")
+    check("shared settings are refused with a reason, not silently ignored",
+          (ok, "same for everybody" in why), (False, True))
+    trackprefs.clear_setting(a, "min_buy_sol")
+    check("clearing puts the default back", trackprefs.setting(a, "min_buy_sol"), base)
 
 
 if __name__ == "__main__":

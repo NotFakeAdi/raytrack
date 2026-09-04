@@ -758,16 +758,16 @@ def test_the_quote_never_invents_a_number():
     check("the market cap is there", "$168k" in good, True)
     check("liquidity too", "$37.0k" in good, True)
     check("the hour's buys and sells are split out", "🟢 43" in good, True)
-    check("the holder count is exact when it was counted", "Total:</b> 962" in good, True)
-    check("pools are named rather than folded in", "pools hold 18%" in good, True)
-    check("and the age is readable", "Age:</b> 1d" in good, True)
+    check("the holder count is exact when it was counted", "962 holders" in good, True)
+    check("pools are named rather than folded in", "pools and vaults hold 18% more" in good, True)
+    check("and the age is readable", "1d old" in good, True)
 
     # The two bugs, as they would look if they came back.
     capped = render.price_card({**base, "holders": {
         "owners": 3907, "capped": True, "top": [], "top10Pct": None}})
     check("a capped count is marked as a floor", "3,907+" in capped, True)
     check("and claims no concentration it did not measure",
-          "[" in capped.split("TH:")[1].split(chr(10))[0], False)
+          "top 10 hold" in capped, False)
     none_at_all = render.price_card({**base, "holders": {
         "owners": None, "capped": True, "top": []}})
     check("with no count either, it says so plainly",

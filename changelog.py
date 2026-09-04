@@ -16,6 +16,20 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.09",
+        "headline": "The price card, grouped",
+        "changed": [
+            "Ten facts in ten consecutive lines is a wall — every line opening "
+            "with a different symbol, nothing telling the eye where one subject "
+            "ends and the next starts. The card is now four parts: what it is "
+            "worth, what is happening in it, who holds it, and what to know "
+            "before touching it. The two blocks of detail sit in quotes, which "
+            "Telegram draws a rule beside.",
+            "The headline carries the three things anyone reads first — ticker, "
+            "market cap, 24h move — before any detail at all.",
+        ],
+    },
+    {
         "version": "2026.09.05.08",
         "headline": "A refused index call no longer empties the card",
         "changed": [

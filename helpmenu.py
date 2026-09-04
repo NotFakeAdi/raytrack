@@ -41,8 +41,16 @@ def panel(which: str, *, is_admin: bool = False) -> str:
             "<i>Use it when someone puts a chart in front of you and you want to know who is "
             "actually holding it, or whether the wallet behind a call has ever been right.</i>",
             "",
+            "<b>/price &lt;mint&gt;</b>",
+            "The quick look, in about a second: price, market cap, liquidity "
+            "and how thin it is, volume, the last hour's buys against its "
+            "sells, how many hold it and how much the biggest few have, and "
+            "whether mint and freeze are still live. Buttons underneath go "
+            "deeper without retyping the address.",
+            "",
             "<b>/scan &lt;mint&gt;</b>",
-            "Audit a token's holders.",
+            "Audit a token's holders. The slow half — who those holders are, "
+            "when they got in and what they have done since.",
             "",
             "<b>/walletcheck &lt;address&gt;</b>",
             "Everything about one wallet: net worth, holdings, win rate, best and worst "

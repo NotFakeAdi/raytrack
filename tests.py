@@ -735,6 +735,77 @@ def test_the_flag_list_is_workable():
           inspect.getsource(commands.handle).index("flaglist.take_manual")
           < inspect.getsource(commands.handle).index("_offer_watch("), True)
 
+def test_the_quote_never_invents_a_number():
+    """Reported: a /price card like the ones the other bots post. The trap
+    found while building it: Helius pages token accounts UNSORTED, so a capped
+    read gives the top of a sample. PUMP came out as "top 10 hold 0%" and wSOL
+    as "271 trillion percent"."""
+    from audit import render
+
+    base = {"mint": "M" * 43, "found": True, "symbol": "TEST", "name": "TEST",
+            "market": {"priceUsd": 0.000172, "marketCap": 168_000,
+                       "liquidityUsd": 37_000, "volume24h": 173_000,
+                       "volume1h": 5_300, "change24h": -8.4, "change1h": 21.0,
+                       "buys1h": 43, "sells1h": 39, "dex": "pumpswap",
+                       "pairCount": 4, "url": "https://dexscreener.com/x"},
+            "token": {"mintAuthority": None, "freezeAuthority": None},
+            "ageSeconds": 93_600, "liqRatio": 4.5}
+
+    good = render.price_card({**base, "holders": {
+        "owners": 962, "capped": False, "top": [2.5, 2.4, 2.3],
+        "top10Pct": 21.0, "pooledPct": 18.0}})
+    check("the price survives being under a cent", "0.000172" in good, True)
+    check("the market cap is there", "$168k" in good, True)
+    check("liquidity too", "$37.0k" in good, True)
+    check("the hour's buys and sells are split out", "🟢 43" in good, True)
+    check("the holder count is exact when it was counted", "962 holders" in good, True)
+    check("pools are named rather than folded in", "pools and vaults" in good, True)
+    check("and the age is readable", "1d old" in good, True)
+
+    # The two bugs, as they would look if they came back.
+    capped = render.price_card({**base, "holders": {
+        "owners": 3907, "capped": True, "top": [], "top10Pct": None}})
+    check("a capped count is marked as a floor", "3,907+ holders" in capped, True)
+    check("and claims no concentration it did not measure",
+          "top 10" in capped, False)
+    none_at_all = render.price_card({**base, "holders": {
+        "owners": None, "capped": True, "top": []}})
+    check("with no count either, it says so plainly",
+          "too many accounts" in none_at_all, True)
+    pools = render.price_card({**base, "holders": {
+        "owners": 1200, "capped": False, "top": [], "pooledPct": 94.0}})
+    check("all-pools is an answer, not a failure",
+          "largest accounts are all pools" in pools, True)
+
+    missing = render.price_card({"mint": "M" * 43, "found": False})
+    check("an address with nothing behind it is not a crash",
+          "Nothing found" in missing, True)
+
+    # A quote must not quietly spend the scan allowance.
+    import inspect
+    from audit import quote as q
+    src = inspect.getsource(q)
+    check("the quote itself spends no quota", "quota" in src, False)
+    check("the concentration comes from the sorted call, not a sample",
+          "largest_accounts(" in src, True)
+    check("and the count is bounded", "COUNT_BUDGET" in src, True)
+
+    kb = render.price_keyboard("M" * 43, base["market"])
+    btns = [b for row in kb["inline_keyboard"] for b in row]
+    check("the next steps are offered",
+          sorted(b["text"].split()[-1] for b in btns),
+          ["Chart", "Refresh", "Watch", "scan"])
+    check("callback data fits Telegram's 64 bytes",
+          max(len(b.get("callback_data", "").encode()) for b in btns) <= 64, True)
+
+    import commands
+    body = inspect.getsource(commands.handle)
+    check("/price is routed", '"price", "p"' in body, True)
+    cb = inspect.getsource(__import__("audit.command", fromlist=["x"]).handle_callback)
+    check("its buttons are routed", 'parts[1] == "Q"' in cb, True)
+    check("the full-scan button still spends the scan allowance",
+          'quota.spend(chat_id, "scan")' in cb, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

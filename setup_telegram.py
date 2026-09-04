@@ -49,6 +49,7 @@ COMMANDS = [
     ("set",         "tune this chat's alert thresholds: /set <key> <value>"),
     ("flag",        "say what a wallet is: /flag <address> kol|bot|mm|..."),
     ("unflag",      "take a flag back: /unflag <address>"),
+    ("price",       "price, liquidity and holders in one look: /price <ca>"),
     ("flaglist",    "every wallet anyone has flagged, with buttons"),
     ("redeem",      "unlock this chat: /redeem <code>"),
 ]

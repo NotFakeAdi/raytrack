@@ -259,6 +259,207 @@ def _pct_of_wallet(h) -> str:
     return ""
 
 
+# ---------------- the quick quote ----------------
+
+def _span(seconds) -> str:
+    """Age, at the resolution the age is interesting at.
+
+    A token minted this morning is measured in minutes and a year-old one in
+    months, and printing "525600m" for the second is how a card stops being
+    read.
+    """
+    if seconds is None:
+        return "unknown"
+    if seconds < 3600:
+        return f"{max(1, seconds // 60)}m"
+    if seconds < 86400:
+        return f"{seconds // 3600}h"
+    d = seconds // 86400
+    return f"{d}d" if d < 365 else f"{d // 365}y {(d % 365) // 30}mo"
+
+
+def _volume(n) -> str:
+    return money(n) if n is not None else "—"
+
+
+def _flow(buys, sells) -> str:
+    """Buys against sells, with the side that is winning said out loud.
+
+    The two counts alone make you do the arithmetic; on a card being read in a
+    fast group nobody does it.
+    """
+    if buys is None or sells is None:
+        return ""
+    total = buys + sells
+    if not total:
+        return "no trades"
+    share = buys / total * 100
+    lean = "buys" if share >= 55 else "sells" if share <= 45 else "even"
+    return f"🟢 {buys} · 🔴 {sells} · <b>{lean}</b>" if lean != "even" \
+        else f"🟢 {buys} · 🔴 {sells} · even"
+
+
+def _concentration(h: dict | None) -> list[str]:
+    """How many hold it, and how much the biggest few hold.
+
+    Two separate reads presented as one line, and each can fail without the
+    other: the count comes from paging and stops early on a large token, the
+    concentration comes from the twenty largest accounts and is exact at any
+    size. Pools are named separately rather than folded in — on most tokens the
+    largest account is the liquidity pool, and counting it would describe the
+    DEX rather than anybody holding the token.
+    """
+    if not h:
+        return ["👥 <b>Holders</b> — <i>could not read them</i>"]
+    owners = h.get("owners")
+    count = (f"{owners:,}+" if h.get("capped") else f"{owners:,}") if owners else None
+    top = h.get("top") or []
+
+    if not top:
+        if not count:
+            return ["👥 <b>Holders</b> — <i>too many accounts to read quickly; "
+                    "/scan counts them properly</i>"]
+        head = f"👥 <b>{count} holders</b>"
+        if (h.get("pooledPct") or 0) >= 1:
+            # Nothing wrong with the read: every one of the biggest accounts is
+            # a pool or a vault, which is itself the answer.
+            return [head, f"    <i>the largest accounts are all pools and "
+                          f"vaults — {h['pooledPct']:.0f}% of supply</i>"]
+        return [head, "    <i>could not work out the concentration</i>"]
+
+    head = f"👥 <b>{count} holders</b> · " if count else "👥 "
+    # No verdict on the number: whether 40% in ten wallets is a treasury, a
+    # locker or one person is what /scan reads, and this has not looked.
+    lines = [head + f"top {len(top)} hold <b>{h['top10Pct']:.0f}%</b> "
+             f"<i>of supply</i>",
+             "    <i>largest: " + "·".join(f"{p:.1f}" for p in top[:5]) + "%</i>"]
+    if (h.get("pooledPct") or 0) >= 1:
+        lines.append(f"    <i>pools and vaults hold another {h['pooledPct']:.0f}%"
+                     ", not counted above</i>")
+    return lines
+
+
+def _authorities(t: dict) -> str | None:
+    live = []
+    if t.get("mintAuthority"):
+        live.append("mint")
+    if t.get("freezeAuthority"):
+        live.append("freeze")
+    if not live:
+        return "🔒 <b>Mint and freeze revoked</b>"
+    what = " and ".join(live)
+    return (f"⚠️ <b>{what.capitalize()} authority is still live</b> — "
+            + ("<i>supply can still be printed</i>" if "mint" in live
+               else "<i>your tokens can be frozen in place</i>"))
+
+
+def price_card(q: dict) -> str:
+    """What a token is, right now, in one read.
+
+    Deliberately the shallow half of a scan. Everything here comes from three
+    calls, and the things it does not say -- who the holders are, when they
+    bought, how many wallets were made yesterday -- are said by /scan, which is
+    a button away rather than a different command to remember.
+    """
+    if not q.get("found"):
+        return ("❓ <b>Nothing found for that address</b>\n"
+                f"<code>{esc(q['mint'])}</code>\n\n"
+                "<i>No pool on DexScreener and no mint account on Solana. "
+                "Check the address — a token that has not launched yet looks "
+                "exactly like this.</i>")
+
+    m, t = q.get("market") or {}, q.get("token") or {}
+    sym = q.get("symbol") or "?"
+    name = q.get("name")
+    price = m.get("priceUsd")
+    mcap = m.get("marketCap") or m.get("fdv")
+
+    head = f"💰 <b>{esc(sym)}</b>"
+    if name and name.strip().lower() != sym.strip().lower():
+        head += f" · {esc(name)}"
+    if m.get("change24h") is not None:
+        head += f" · <b>{moved(m['change24h'])}</b> <i>24h</i>"
+
+    L = [head, ""]
+
+    if price:
+        # Sub-cent prices need their zeros; $0.00 is not a price.
+        shown = (f"${price:.10f}".rstrip("0") if price < 0.01
+                 else f"${price:,.4f}" if price < 1
+                 else f"${price:,.2f}")
+        L.append(f"💵 <b>{shown}</b>")
+    if mcap:
+        L.append(f"📊 <b>{money(mcap)}</b> market cap"
+                 + (f" · FDV {money(m['fdv'])}" if m.get("fdv") and m.get("marketCap")
+                    and abs(m["fdv"] - m["marketCap"]) / m["fdv"] > 0.05 else ""))
+    if m.get("liquidityUsd"):
+        ratio = q.get("liqRatio")
+        # Market cap over liquidity: how many times bigger the paper value is
+        # than the money that would have to be there to realise it.
+        L.append(f"🌊 <b>{money(m['liquidityUsd'])}</b> liquidity"
+                 + (f" · <i>mcap is {ratio:.0f}x it</i>" if ratio and ratio >= 2 else "")
+                 + (" · <i>thin</i>" if m["liquidityUsd"] < 15_000 else ""))
+
+    L.append("")
+    L.append(f"📈 <b>Volume</b> 24h {_volume(m.get('volume24h'))}"
+             + (f" · 1h {_volume(m.get('volume1h'))}" if m.get("volume1h") else ""))
+    if m.get("change1h") is not None or m.get("buys1h") is not None:
+        bits = []
+        if m.get("change1h") is not None:
+            bits.append(f"<b>{moved(m['change1h'])}</b>")
+        flow = _flow(m.get("buys1h"), m.get("sells1h"))
+        if flow:
+            bits.append(flow)
+        L.append("🕐 <b>1h</b> " + " · ".join(bits))
+
+    L.append("")
+    L += _concentration(q.get("holders"))
+    auth = _authorities(t) if t else None
+    if auth:
+        L.append(auth)
+
+    where = []
+    if m.get("dex"):
+        where.append(esc(m["dex"]))
+    if q.get("ageSeconds") is not None:
+        where.append(f"{_span(q['ageSeconds'])} old")
+    if m.get("pairCount"):
+        where.append(f"{m['pairCount']} pool" + ("s" if m["pairCount"] != 1 else ""))
+    if where:
+        L.append("🏷 " + " · ".join(where))
+
+    links = []
+    if m.get("website"):
+        links.append(f'<a href="{esc(m["website"])}">site</a>')
+    if m.get("twitter"):
+        links.append(f'<a href="{esc(m["twitter"])}">x</a>')
+    if m.get("telegram"):
+        links.append(f'<a href="{esc(m["telegram"])}">tg</a>')
+    if links:
+        L.append("🔗 " + " · ".join(links))
+
+    L += ["", f"<code>{esc(q['mint'])}</code>", "",
+          "<i>Price and pools only. Who is holding it, when they bought and "
+          "how many of them are days old is what /scan reads.</i>"]
+    return "\n".join(L)[:4096]
+
+
+def price_keyboard(mint: str, market: dict | None = None) -> dict:
+    """The three things anyone does next after reading a quote.
+
+    A scan is not started for them: it costs two minutes and a daily allowance,
+    and a button that spends those without being asked is a button people learn
+    to avoid.
+    """
+    rows = [[{"text": "🔬 Full scan", "callback_data": f"a:Q:s:{mint}"},
+             {"text": "👀 Watch", "callback_data": f"a:Q:w:{mint}"}],
+            [{"text": "🔄 Refresh", "callback_data": f"a:Q:r:{mint}"}]]
+    url = (market or {}).get("url")
+    if url:
+        rows[1].append({"text": "📊 Chart", "url": url})
+    return {"inline_keyboard": rows}
+
+
 # ---------------- the scan summary ----------------
 
 def summary(data: dict) -> str:
@@ -836,7 +1037,11 @@ def watch_offer_keyboard(mint: str, offers) -> dict:
     return {"inline_keyboard": [
         row[:3],
         row[3:] + [{"text": "⏱ Custom", "callback_data": f"a:W:c:{mint}"}],
-        [{"text": "✕ No thanks", "callback_data": "a:W:x:-"}]]}
+        # The address is already in hand and a quote costs one call, so the
+        # cheap answer to "what is this" is offered beside the watch rather
+        # than as a second message nobody asked for.
+        [{"text": "💰 Price", "callback_data": f"a:Q:r:{mint}"},
+         {"text": "✕ No thanks", "callback_data": "a:W:x:-"}]]}
 
 
 def watch_ask_custom(symbol: str | None = None) -> str:

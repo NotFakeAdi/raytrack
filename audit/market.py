@@ -34,7 +34,32 @@ async def get_market(client: httpx.AsyncClient, mint: str) -> dict | None:
         earliest = min(dated, key=lambda p: p["pairCreatedAt"]) if dated else None
 
         liq = (best.get("liquidity") or {}).get("usd")
+        # Kept because they arrive in the same response and cost nothing extra:
+        # the short windows are what tells you whether a 24h number is still
+        # happening, and the buy/sell split is the cheapest read on pressure.
+        txns = best.get("txns") or {}
+        vol = best.get("volume") or {}
+        chg = best.get("priceChange") or {}
+        info = best.get("info") or {}
+        socials = {s.get("type", "").lower(): s.get("url")
+                   for s in (info.get("socials") or []) if s.get("url")}
+        base = best.get("baseToken") or {}
         return {
+            "name": base.get("name"),
+            "symbol": base.get("symbol"),
+            "volume1h": vol.get("h1"),
+            "volume6h": vol.get("h6"),
+            "change5m": chg.get("m5"),
+            "change1h": chg.get("h1"),
+            "change6h": chg.get("h6"),
+            "buys1h": (txns.get("h1") or {}).get("buys"),
+            "sells1h": (txns.get("h1") or {}).get("sells"),
+            "buys24h": (txns.get("h24") or {}).get("buys"),
+            "sells24h": (txns.get("h24") or {}).get("sells"),
+            "website": next((w.get("url") for w in (info.get("websites") or [])
+                             if w.get("url")), None),
+            "twitter": socials.get("twitter"),
+            "telegram": socials.get("telegram"),
             "earliestPairCreatedAt": earliest.get("pairCreatedAt") if earliest else None,
             "earliestPairAddress": earliest.get("pairAddress") if earliest else None,
             "dex": best.get("dexId"),

@@ -399,7 +399,7 @@ async def handle_membership(client: httpx.AsyncClient, mcm: dict) -> None:
 
 
 # Every command the router answers to, so a typo can be pointed at the real one.
-KNOWN = ("help", "home", "info", "scan", "walletcheck", "wallet", "status",
+KNOWN = ("help", "home", "info", "scan", "price", "walletcheck", "wallet", "status",
          "watch", "unwatch", "watchlist", "walletalerts", "trackedwallets",
          "flag", "unflag", "flags",
          "list", "top", "settings", "redeem", "add", "remove", "set",
@@ -1027,6 +1027,21 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         await reply(client, chat_id,
                     f"Locked {target}." if gone
                     else f"No chat with id {target} was unlocked by code.", mid)
+
+    elif cmd in ("price", "p"):
+        # One or two API calls rather than a scan's hundreds, so it is not
+        # rationed -- but it still runs detached, because a slow DexScreener
+        # must not hold the webhook open behind it.
+        if not args or not B58.match(args[0]):
+            await reply(client, chat_id,
+                        "usage: <code>/price &lt;mint address&gt;</code>\n\n"
+                        "<i>Price, liquidity, volume, the last hour's buys and "
+                        "sells, and how concentrated the holders are — in about "
+                        "a second. Use</i> <code>/scan</code> <i>for who those "
+                        "holders actually are.</i>", mid)
+            return
+        asyncio.create_task(
+            audit_cmd.quote_card(client, chat_id, args[0], reply, tg, reply_to=mid))
 
     elif cmd == "scan":
         # A scan is slow and spends a shared Helius quota, so it only ever runs

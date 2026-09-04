@@ -18,7 +18,9 @@ import httpx
 import config
 
 from .render import check_keyboard, full_list, progress, summary, wallet, wallet_check
-from .render import esc, watch_ask_custom, watch_started
+from .render import esc, price_card, price_keyboard, watch_ask_custom, watch_started
+from .render import watch_offer, watch_offer_keyboard
+from .quote import quote
 from .scan import run_scan
 from . import watch
 from .wallet import check_wallet
@@ -144,6 +146,37 @@ def wallet_keyboard(sid: str, tier: str, i: int, total: int) -> dict:
         ])
     rows.append([{"text": "↩ Summary", "callback_data": f"a:s:{sid}"}])
     return {"inline_keyboard": rows}
+
+
+def _reply_via(tg):
+    """A `reply` of the shape run() expects, built from the raw sender.
+
+    Callbacks arrive here with tg and nothing else, and a scan started from a
+    button needs to post the same way one started from a command does.
+    """
+    async def reply(client, chat_id, text, reply_to=None, markup=None):
+        payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML",
+                   "link_preview_options": {"is_disabled": True}}
+        if reply_to:
+            payload["reply_to_message_id"] = reply_to
+            payload["allow_sending_without_reply"] = True
+        if markup:
+            payload["reply_markup"] = markup
+        return await tg(client, "sendMessage", **payload)
+    return reply
+
+
+async def quote_card(client: httpx.AsyncClient, chat_id: int, mint: str, reply, tg,
+                     reply_to=None, edit_mid: int | None = None) -> None:
+    """Fetch a quote and put it on screen, either as a new message or over the
+    old one when this is a refresh."""
+    q = await quote(client, mint)
+    text = price_card(q)
+    kb = price_keyboard(mint, q.get("market")) if q.get("found") else None
+    if edit_mid:
+        await _safe_edit(client, tg, chat_id, edit_mid, text, markup=kb)
+        return
+    await reply(client, chat_id, text, reply_to, kb)
 
 
 async def run(client: httpx.AsyncClient, chat_id: int, mint: str, reply, tg,
@@ -308,6 +341,32 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
     # commands.py because every audit button already routes through this one
     # function, and splitting the prefix across two files is how a callback goes
     # unanswered.
+    # The buttons under a quote: refresh it, deepen it, or start watching.
+    if parts[1] == "Q":
+        what, mint = parts[2], ":".join(parts[3:])
+        if not mint:
+            return True
+        if what == "r":
+            await quote_card(client, chat_id, mint, None, tg, edit_mid=mid)
+            return True
+        if what == "w":
+            await tg(client, "sendMessage", chat_id=chat_id,
+                     text=watch_offer(mint, (watch.entry(mint) or {}).get("symbol")),
+                     parse_mode="HTML", link_preview_options={"is_disabled": True},
+                     reply_markup=watch_offer_keyboard(mint, watch.OFFERS))
+            return True
+        if what == "s":
+            # A scan spends minutes and a daily allowance, so the button asks
+            # for it explicitly rather than the quote starting one quietly.
+            import quota
+            allowed, _ = quota.spend(chat_id, "scan")
+            if not allowed:
+                await tg(client, "sendMessage", chat_id=chat_id,
+                         text=quota.denied("scan"), parse_mode="HTML")
+                return True
+            asyncio.create_task(run(client, chat_id, mint, _reply_via(tg), tg))
+        return True
+
     if parts[1] == "W":
         label = parts[2]
         if label == "x":

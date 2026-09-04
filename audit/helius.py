@@ -131,6 +131,18 @@ class Helius:
     async def get_supply(self, mint: str) -> dict:
         return (await self.rpc("getTokenSupply", [mint]) or {}).get("value") or {}
 
+    async def largest_accounts(self, mint: str) -> list[dict]:
+        """The twenty biggest token accounts, ordered by balance, in one call.
+
+        Paging every account gives a true top-50 but costs a call per thousand
+        holders, and -- the part that actually bit -- the pages are not sorted,
+        so stopping early gives the top of a SAMPLE. This is capped at twenty
+        and counts accounts rather than owners, but it is correct at any token
+        size, which is what a quote needs.
+        """
+        res = await self.rpc("getTokenLargestAccounts", [mint])
+        return (res or {}).get("value") or []
+
     async def get_token_accounts(self, mint: str, *, page: int = 1, limit: int = 1000) -> dict:
         """Every token account for a mint, paginated.
 

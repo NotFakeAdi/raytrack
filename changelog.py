@@ -16,6 +16,34 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.01",
+        "headline": "/price — the quick look, before the slow one",
+        "changed": [
+            "<b>/price &lt;mint&gt;</b> answers <i>what is this</i> in about a "
+            "second: price, market cap, liquidity and how many times the cap it "
+            "is, 24h and 1h volume, the last hour's buys against its sells, how "
+            "many hold it, how much the biggest few hold, whether mint and "
+            "freeze are still live, the age, the pools and the socials.",
+            "It is the shallow half of a scan on purpose. Who those holders are, "
+            "when they got in and how many wallets were made yesterday still "
+            "takes <b>/scan</b> — which is now a button under the quote rather "
+            "than a command to retype the address into. <b>👀 Watch</b> and the "
+            "chart are there too.",
+            "Not rationed, because it costs two or three calls rather than a "
+            "scan's hundreds. Pasting an address in the chat now offers "
+            "<b>💰 Price</b> beside the watch durations.",
+            "Two things it deliberately will not do: guess. Reading every token "
+            "account of a large token takes longer than a quote should, and the "
+            "pages come back unsorted — so a partial read gives the top of a "
+            "<i>sample</i>. Caught in testing, where PUMP came out as \"top 10 "
+            "hold 0%\" and wrapped SOL as \"271 trillion percent\". The "
+            "concentration now comes from the one call that is sorted by "
+            "balance, pools and vaults are counted separately from wallets, and "
+            "when a number cannot be measured the card says so instead of "
+            "printing one.",
+        ],
+    },
+    {
         "version": "2026.09.04.22",
         "headline": "You can tell the bot what a wallet is",
         "changed": [

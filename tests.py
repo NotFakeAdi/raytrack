@@ -1221,6 +1221,40 @@ def test_a_card_is_not_empty_because_one_index_said_no():
     check("how the indexes are behaving is on /health",
           '"market"' in inspect.getsource(app.health), True)
 
+def test_a_price_move_cannot_be_misread():
+    """Reported: "fix this 28% thing in 24 hours, sometimes it can get
+    confusing" and "this top holder writing thing, make it look less
+    confusing". A bare -28% next to 24h reads as two figures, and five numbers
+    joined by dots read as one."""
+    from audit import render
+
+    check("a fall is arrowed before the digits",
+          render._delta(-28.4, "24h"), "▼ 28% in 24h")
+    check("a rise too", render._delta(17.2, "24h"), "▲ 17% in 24h")
+    check("a big move keeps the multiple", render._delta(3863, "24h"), "▲ 39.6x in 24h")
+    check("no minus sign is left to be misread as a hyphen",
+          "-" in render._delta(-28.4, "24h"), False)
+    check("the window is dropped where the label carries it",
+          render._delta(17.2), "▲ 17%")
+    check("and nothing is invented from nothing", render._delta(None), None)
+
+    card = render.price_card({
+        "mint": "M" * 43, "found": True, "symbol": "T", "name": "T",
+        "market": {"priceUsd": 0.0001, "marketCap": 173_000, "change24h": -28.4,
+                   "change1h": 17.2, "liquidityUsd": 37_500, "volume24h": 171_000,
+                   "buys1h": 33, "sells1h": 36, "dex": "pumpswap", "pairCount": 4},
+        "token": {}, "ageSeconds": 90_000, "liqRatio": 4.6,
+        "holders": {"owners": 957, "capped": False, "top": [2.5, 2.4, 2.3, 2.3, 2.1],
+                    "top10Pct": 21.0, "pooledPct": 17.0}})
+    check("the card shows the arrow", "▼ 28% in 24h" in card, True)
+    check("the hour does not repeat its own window", "17% in 1h" in card, False)
+    check("each holder carries its own per cent sign",
+          "2.5%" in card and "2.4%" in card, True)
+    check("and they are not run together as one number",
+          "2.5·2.4" in card, False)
+    check("the row says what those numbers are",
+          "biggest wallets" in card, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

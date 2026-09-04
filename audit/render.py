@@ -299,6 +299,23 @@ def _flow(buys, sells) -> str:
         else f"🟢 {buys} · 🔴 {sells} · even"
 
 
+def _delta(pct, window: str | None = None) -> str | None:
+    """A price move, said so it cannot be read as anything else.
+
+    "-28% 24h" was reported as confusing, and fairly: the minus is a hyphen at
+    small sizes, and the number and the window run together into what looks
+    like two figures. An arrow says the direction before the digits are read,
+    and the window gets a word.
+    """
+    if pct is None:
+        return None
+    arrow = "▲" if pct >= 0 else "▼"
+    # The window is dropped where the label already carries it: "Last hour
+    # ▲ 17% in 1h" says the same thing twice.
+    return (f"{arrow} {moved(pct).lstrip('+-−')}"
+            + (f" in {window}" if window else ""))
+
+
 def _concentration(h: dict | None) -> list[str]:
     """How many hold it, and how much the biggest few hold.
 
@@ -320,7 +337,11 @@ def _concentration(h: dict | None) -> list[str]:
         # No verdict on the number: whether 40% in ten wallets is a treasury, a
         # locker or one person is what /scan reads, and this has not looked.
         out.append(lead + f" · top {len(top)} hold <b>{h['top10Pct']:.0f}%</b>")
-        out.append("<i>largest " + "·".join(f"{p:.1f}" for p in top[:5]) + "%</i>")
+        # Each with its own per cent sign and room around the separator.
+        # "2.5·2.4·2.3·2.3·2.1%" was read as a single figure -- which it looks
+        # exactly like -- rather than as five wallets.
+        out.append("<i>biggest wallets: </i>"
+                   + " <i>·</i> ".join(f"<b>{p:.1f}%</b>" for p in top[:5]))
         if (h.get("pooledPct") or 0) >= 1:
             out.append(f"<i>pools and vaults hold {h['pooledPct']:.0f}% more, "
                        "not counted above</i>")
@@ -402,7 +423,7 @@ def price_card(q: dict) -> str:
     if mcap:
         top.append(f"<b>{money(mcap)}</b> mcap")
     if chg is not None:
-        top.append(f"<b>{moved(chg)}</b> 24h")
+        top.append(f"<b>{_delta(chg, '24h')}</b>")
     if price:
         # Sub-cent prices need their zeros; $0.00 is not a price.
         shown = (f"{price:.10f}".rstrip("0") if price < 0.01
@@ -427,7 +448,7 @@ def price_card(q: dict) -> str:
         flow.append(vol)
     hour = []
     if m.get("change1h") is not None:
-        hour.append(f"<b>{moved(m['change1h'])}</b>")
+        hour.append(f"<b>{_delta(m['change1h'])}</b>")
     said = _flow(m.get("buys1h"), m.get("sells1h"))
     if said:
         hour.append(said)

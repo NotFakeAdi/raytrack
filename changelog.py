@@ -16,6 +16,20 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.10",
+        "headline": "Two numbers that could be misread",
+        "changed": [
+            "<b>−28% 24h</b> now reads <b>▼ 28% in 24h</b>. The minus was a "
+            "hyphen at reading size and the number ran into the window, so it "
+            "looked like two figures. The arrow says the direction before the "
+            "digits do, and the hour line no longer repeats its own window.",
+            "The holder spread was <b>2.5·2.4·2.3·2.3·2.1%</b> — which looks "
+            "exactly like one number. It now reads <b>biggest wallets: 2.5% · "
+            "2.4% · 2.3% · 2.3% · 2.1%</b>, with each wallet carrying its own "
+            "per cent sign and the row saying what the numbers are.",
+        ],
+    },
+    {
         "version": "2026.09.05.09",
         "headline": "The price card, grouped",
         "changed": [

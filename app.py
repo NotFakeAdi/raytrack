@@ -547,9 +547,23 @@ async def health():
                               ("TELEGRAM_WEBHOOK_SECRET", cfg["telegram_secret"])) if not v]
     if not cfg["persistent"]:
         missing.append("DATA_DIR (edits lost on redeploy)")
+    # State that silences the bot everywhere at once. Neither of these was
+    # visible from outside, which is how "commands stopped working in every
+    # chat but the home one" became a guess rather than a lookup.
+    state = {
+        "release":     changelog.RELEASES[0]["version"] if changelog.RELEASES else None,
+        "lockdown":    access.lockdown_on(),
+        # False means Telegram only delivers commands addressed as
+        # /cmd@thebot in groups -- privacy mode, fixed by making the bot an
+        # admin of the group rather than by anything in here.
+        "reads_groups": bool(getattr(config, "BOT_READS_ALL", False)),
+        "chats":       len(access.chats()),
+    }
+    if state["lockdown"]:
+        missing.append("LOCKDOWN IS ON (only the home rooms answer)")
     return {"ok": not missing, "wallets": a + b, "a_tier": a, "b_tier": b,
             "muted_min": store.muted(), "pending_followups": db.pending_followups(),
-            "config": cfg, "missing": missing}
+            "state": state, "config": cfg, "missing": missing}
 
 
 @app.get("/stats")

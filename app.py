@@ -19,6 +19,7 @@ import time
 import access
 import usage
 import changelog
+from audit import market as audit_market
 from audit.helius import Helius
 from audit.solana import SolanaAdapter
 from audit.gmgn import wallet_records as gmgn_records
@@ -660,6 +661,7 @@ async def health():
         # Lookups that failed and what was recovered afterwards. Silent
         # failures were being printed to readers as facts.
         "repairs":     repairs.summary(),
+        "market":      audit_market.health(),
     }
     if state["lockdown"]:
         missing.append("LOCKDOWN IS ON (only the home rooms answer)")

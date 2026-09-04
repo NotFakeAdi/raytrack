@@ -339,7 +339,14 @@ def _concentration(h: dict | None) -> list[str]:
     return out
 
 
-def _authorities(t: dict) -> str | None:
+def _authorities(t: dict, m: dict | None = None) -> str | None:
+    # Jupiter states both as disabled/not; used when the mint account could not
+    # be read, so a card built from the index alone still answers the first
+    # question anybody asks about a new token.
+    if not t and m and m.get("mintAuthorityDisabled") is not None:
+        live = ([] if m.get("mintAuthorityDisabled") else ["mint"]) +                ([] if m.get("freezeAuthorityDisabled") else ["freeze"])
+        t = {"mintAuthority": "live" if "mint" in live else None,
+             "freezeAuthority": "live" if "freeze" in live else None}
     live = []
     if t.get("mintAuthority"):
         live.append("mint")
@@ -426,9 +433,13 @@ def price_card(q: dict) -> str:
         flow = _flow(m.get("buys1h"), m.get("sells1h"))
         L.append("📈 <b>1H:</b> " + " · ".join(bits) + (f"  {flow}" if flow else ""))
 
+    # Jupiter counts holders too, and on a token too new for the chain read to
+    # finish it is the only count there is.
+    if not (h or {}).get("owners") and m.get("holderCount"):
+        h = {**(h or {}), "owners": m["holderCount"], "capped": False}
     L += _concentration(h)
 
-    auth = _authorities(t) if t else None
+    auth = _authorities(t, m)
     if auth:
         L.append(auth)
 

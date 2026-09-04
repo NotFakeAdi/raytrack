@@ -77,6 +77,36 @@ async def candles(client: httpx.AsyncClient, pool: str, age) -> tuple[list, str]
     return out, label
 
 
+async def top_pool(client: httpx.AsyncClient, mint: str) -> str | None:
+    """The token's deepest pool, asked of GeckoTerminal directly.
+
+    Needed when the market data came from Jupiter, whose firstPool id for a
+    launchpad token is the mint address rather than a pool -- so the candle
+    request 404s and a brand new token, the kind most likely to be pasted, gets
+    no chart at all.
+    """
+    try:
+        r = await client.get(
+            "https://api.geckoterminal.com/api/v2/networks/solana/tokens/"
+            f"{mint}/pools", params={"page": 1},
+            headers={"accept": "application/json"}, timeout=TIMEOUT)
+        if r.status_code != 200:
+            return None
+        rows = (r.json() or {}).get("data") or []
+    except Exception:
+        return None
+    best, best_liq = None, -1.0
+    for row in rows:
+        attrs = row.get("attributes") or {}
+        try:
+            liq = float(attrs.get("reserve_in_usd") or 0)
+        except (TypeError, ValueError):
+            liq = 0.0
+        if attrs.get("address") and liq > best_liq:
+            best, best_liq = attrs["address"], liq
+    return best
+
+
 def _compact(v, _=None) -> str:
     v = abs(v)
     if v >= 1e9:
@@ -185,6 +215,7 @@ async def render_market(client: httpx.AsyncClient, market: dict | None):
     if m.get("pairCreatedAt"):
         age = max(0, int(time.time() - m["pairCreatedAt"] / 1000))
     return await render(client, {"market": m, "symbol": m.get("symbol"),
+                                 "mint": m.get("mint"),
                                  "ageSeconds": age, "found": bool(m)})
 
 
@@ -196,7 +227,15 @@ async def render(client: httpx.AsyncClient, q: dict):
         return None
     rows, label = await candles(client, pool, q.get("ageSeconds"))
     if len(rows) < 5:
-        return None
+        # Either the pool id was not one GeckoTerminal knows, or that pool has
+        # no candles yet. Ask which pool it should have been -- one call, and
+        # only on the tokens that would otherwise have no chart.
+        found = await top_pool(client, q.get("mint") or (m.get("baseMint") or ""))
+        if not found or found == pool:
+            return None
+        rows, label = await candles(client, found, q.get("ageSeconds"))
+        if len(rows) < 5:
+            return None
 
     # Anchor the scale so the right-hand edge of the chart equals the market
     # cap printed on the card. Deriving the float from cap over price instead

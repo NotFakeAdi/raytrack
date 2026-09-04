@@ -22,7 +22,7 @@ import time
 import httpx
 
 from .helius import Helius
-from .market import get_market
+from .market import market_for
 from .solana import SolanaAdapter, exclusion_kind
 
 COUNT_PAGES = 3        # 3,000 token accounts, purely to count holders
@@ -186,7 +186,7 @@ async def quote(client: httpx.AsyncClient, mint: str, market=None) -> dict:
     # forever, and a quote that takes twenty seconds is not a quote. The market
     # half is what people came for, so it ships with or without the other one.
     market, chain = await asyncio.gather(
-        get_market(client, mint) if market is None else _already(market),
+        market_for(client, mint) if market is None else _already(market),
         asyncio.wait_for(_chain(mint), CHAIN_BUDGET),
         return_exceptions=True,
     )

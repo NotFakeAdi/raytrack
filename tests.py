@@ -917,7 +917,7 @@ def test_a_card_does_not_wait_on_work_it_does_not_need():
 
     card = inspect.getsource(command._quote_and_chart)
     check("the chart and the quote run at once", "asyncio.gather(" in card, True)
-    check("off one cheap call they both need", "get_market(client, mint)" in card, True)
+    check("off one cheap call they both need", "market_for(client, mint)" in card, True)
     check("and the pair is held briefly so a repeat is free",
           "QUOTE_TTL" in card, True)
     check("refresh means refresh",
@@ -1177,6 +1177,49 @@ def test_the_bot_goes_back_for_what_it_could_not_read():
           "audit_store.put_wallet(w)" in worker and "put_gmgn(" in worker, True)
     check("failures are visible rather than silent",
           '"repairs"' in inspect.getsource(app.health), True)
+
+def test_a_card_is_not_empty_because_one_index_said_no():
+    """Reported twice with screenshots: a /price card with no price, no market
+    cap, no liquidity and no volume -- once for a token minutes old, once for
+    POGGERS, which has four live pools. One refused DexScreener call emptied
+    the whole card."""
+    import inspect
+
+    from audit import chart, market, quote, render
+
+    src = inspect.getsource(market.get_market)
+    check("a refused call is retried once", "attempt < 1" in src, True)
+    check("and the status is recorded rather than swallowed",
+          '_note("dex", False, r.status_code)' in src, True)
+
+    chain = inspect.getsource(market.market_for)
+    check("Jupiter is asked when DexScreener has no price",
+          "jupiter_market(client, mint)" in chain, True)
+    check("the quote uses that chain, not DexScreener alone",
+          "market_for" in inspect.getsource(quote.quote), True)
+
+    # Jupiter's row must fill the same fields the card reads, or the fallback
+    # produces a card as empty as the one it replaced.
+    jup = inspect.getsource(market.jupiter_market)
+    for field in ("priceUsd", "marketCap", "liquidityUsd", "volume24h",
+                  "change24h", "buys1h", "sells1h", "pairCreatedAt",
+                  "holderCount"):
+        check(f"the fallback carries {field}", f'"{field}"' in jup, True)
+
+    # A launchpad token's "pool" from Jupiter is the mint, which has no candles.
+    ch = inspect.getsource(chart.render)
+    check("the chart finds the real pool when that happens",
+          "top_pool(" in ch, True)
+
+    # The card must use what the fallback provides.
+    r = inspect.getsource(render.price_card)
+    check("holders can come from the index when the chain read is thin",
+          'm.get("holderCount")' in r, True)
+    check("and so can the authorities", "_authorities(t, m)" in r, True)
+
+    import app
+    check("how the indexes are behaving is on /health",
+          '"market"' in inspect.getsource(app.health), True)
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

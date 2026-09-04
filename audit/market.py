@@ -6,6 +6,8 @@ back to the earliest DexScreener pair.
 Deliberately non-fatal throughout: a token with no pair yet is still worth
 auditing, and none of the holder analysis depends on any of this.
 """
+import asyncio
+
 import httpx
 
 DEX = "https://api.dexscreener.com/latest/dex/tokens/{}"
@@ -13,14 +15,49 @@ JUP = "https://lite-api.jup.ag/tokens/v2/search"
 TIMEOUT = 8.0
 
 
-async def get_market(client: httpx.AsyncClient, mint: str) -> dict | None:
+# What the two indexes have been doing lately. A card came back with no price,
+# no market cap and no volume for a token DexScreener lists perfectly well when
+# asked from anywhere else, and there was no way to tell from outside whether
+# the call had failed, been rate-limited, or been answered with nothing.
+STATS = {"dex_ok": 0, "dex_fail": 0, "dex_status": {}, "jup_ok": 0, "jup_fail": 0}
+
+
+def health() -> str:
+    d_ok, d_bad = STATS["dex_ok"], STATS["dex_fail"]
+    bits = [f"dexscreener {d_ok}/{d_ok + d_bad}"]
+    if STATS["dex_status"]:
+        bits.append("·".join(f"{k}×{v}" for k, v in
+                             sorted(STATS["dex_status"].items())))
+    if STATS["jup_ok"] or STATS["jup_fail"]:
+        bits.append(f"jupiter fallback {STATS['jup_ok']}/"
+                    f"{STATS['jup_ok'] + STATS['jup_fail']}")
+    return " · ".join(bits)
+
+
+def _note(where: str, ok: bool, status=None) -> None:
+    STATS[f"{where}_ok" if ok else f"{where}_fail"] += 1
+    if status is not None:
+        key = str(status)
+        STATS["dex_status"][key] = STATS["dex_status"].get(key, 0) + 1
+
+
+async def get_market(client: httpx.AsyncClient, mint: str, attempt: int = 0) -> dict | None:
     try:
         r = await client.get(DEX.format(mint), timeout=TIMEOUT)
         if r.status_code != 200:
+            _note("dex", False, r.status_code)
+            # One retry, briefly. A 429 from a shared address clears in well
+            # under a second, and returning None on the first refusal is how an
+            # empty card reached somebody for a token with four live pools.
+            if attempt < 1:
+                await asyncio.sleep(0.7)
+                return await get_market(client, mint, attempt + 1)
             return None
         pairs = (r.json() or {}).get("pairs") or []
         if not pairs:
+            _note("dex", False, "empty")
             return None
+        _note("dex", True)
 
         # Deepest pool is the one that matters; the rest are usually dust forks.
         best = max(pairs, key=lambda p: (p.get("liquidity") or {}).get("usd") or 0)
@@ -74,8 +111,95 @@ async def get_market(client: httpx.AsyncClient, mint: str) -> dict | None:
             "url": best.get("url"),
             "pairCount": len(pairs),
         }
+    except Exception as e:
+        _note("dex", False, type(e).__name__)
+        if attempt < 1:
+            await asyncio.sleep(0.7)
+            return await get_market(client, mint, attempt + 1)
+        return None
+
+
+async def market_for(client: httpx.AsyncClient, mint: str) -> dict | None:
+    """The best market data available for this token, from either index.
+
+    DexScreener first because it is the deeper of the two and carries every
+    pool. Jupiter second because it is the only one that has a launchpad token
+    before its curve migrates, which is when most of these get pasted.
+    """
+    m = await get_market(client, mint)
+    if (m or {}).get("priceUsd"):
+        return m
+    j = await jupiter_market(client, mint)
+    _note("jup", bool(j))
+    return j or m
+
+
+async def jupiter_market(client: httpx.AsyncClient, mint: str) -> dict | None:
+    """The same market shape, from Jupiter instead of DexScreener.
+
+    Used when DexScreener has nothing, which for a launchpad token is most of
+    its first hours: the pair only appears there once the curve migrates, and
+    until then a card built from DexScreener alone has no price, no market cap,
+    no liquidity and no volume -- which is exactly what somebody was shown for
+    a token Jupiter had priced all along.
+
+    Jupiter indexes the bonding curve from the first trade, and hands back
+    rather more than the price: the holder count, both authorities and the
+    creation time come free in the same call.
+    """
+    try:
+        r = await client.get(JUP, params={"query": mint}, timeout=TIMEOUT)
+        if r.status_code != 200:
+            return None
+        body = r.json()
+        items = body if isinstance(body, list) else (body.get("tokens") or [body])
+        t = next((x for x in items if x and x.get("id") == mint), None)
     except Exception:
         return None
+    if not t or not t.get("usdPrice"):
+        return None
+
+    d24, d1 = t.get("stats24h") or {}, t.get("stats1h") or {}
+    audit = t.get("audit") or {}
+    created = _iso_to_unix((t.get("firstPool") or {}).get("createdAt"))
+
+    def _vol(stats):
+        buy, sell = stats.get("buyVolume"), stats.get("sellVolume")
+        return (buy or 0) + (sell or 0) if (buy or sell) else None
+
+    return {
+        "source": "jupiter",
+        "mint": mint,
+        "name": t.get("name"),
+        "symbol": t.get("symbol"),
+        "priceUsd": t.get("usdPrice"),
+        "marketCap": t.get("mcap"),
+        "fdv": t.get("fdv"),
+        # Jupiter's liquidity is the pool's total value, the same figure
+        # DexScreener reports, so the ratio on the card means the same thing.
+        "liquidityUsd": t.get("liquidity"),
+        "volume24h": _vol(d24),
+        "volume1h": _vol(d1),
+        "change24h": d24.get("priceChange"),
+        "change1h": d1.get("priceChange"),
+        "buys1h": d1.get("numBuys"),
+        "sells1h": d1.get("numSells"),
+        "buys24h": d24.get("numBuys"),
+        "sells24h": d24.get("numSells"),
+        "pairAddress": (t.get("firstPool") or {}).get("id"),
+        "pairCreatedAt": created * 1000 if created else None,
+        "dex": t.get("launchpad") or "launchpad",
+        "pairCount": 1,
+        "holderCount": t.get("holderCount"),
+        # Both are stated as "disabled", which is the same fact the mint
+        # account carries -- kept so a card built from Jupiter alone can still
+        # answer the first question anybody asks about a new token.
+        "mintAuthorityDisabled": audit.get("mintAuthorityDisabled"),
+        "freezeAuthorityDisabled": audit.get("freezeAuthorityDisabled"),
+        "website": t.get("website"),
+        "twitter": t.get("twitter"),
+        "telegram": t.get("telegram"),
+    }
 
 
 async def _from_jupiter(client: httpx.AsyncClient, mint: str) -> dict | None:

@@ -16,6 +16,31 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.08",
+        "headline": "A refused index call no longer empties the card",
+        "changed": [
+            "Two <b>/price</b> cards came back with no price, no market cap, no "
+            "liquidity and no volume — one for a token minutes old, one for "
+            "POGGERS, which has four live pools. In both cases a single "
+            "DexScreener call had been refused or had timed out, and the card "
+            "was built from nothing rather than from somewhere else.",
+            "Three fixes. A refused call is retried once. When DexScreener "
+            "still has no price, <b>Jupiter answers instead</b> — it carries "
+            "price, market cap, liquidity, 24h and 1h volume, buys against "
+            "sells, holder count, age and both authorities, and it has "
+            "launchpad tokens from their first trade, which DexScreener does "
+            "not until the curve migrates. That was the whole reason a "
+            "minutes-old token showed nothing.",
+            "The chart follows: a launchpad token's pool id from Jupiter is "
+            "the mint itself, which has no candles, so the real pool is looked "
+            "up and the chart draws anyway.",
+            "How both indexes are behaving — how many calls, how many refused, "
+            "which status codes, how often the fallback was needed — is now on "
+            "<code>/health</code>. The failure was invisible from outside, "
+            "which is why it took two reports to place.",
+        ],
+    },
+    {
         "version": "2026.09.05.07",
         "headline": "Two false statements on alert cards, and a way to go back for what failed",
         "changed": [

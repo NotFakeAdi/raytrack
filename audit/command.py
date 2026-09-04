@@ -20,7 +20,7 @@ import config
 from .render import check_keyboard, full_list, progress, summary, wallet, wallet_check
 from .render import esc, price_card, price_keyboard, watch_ask_custom, watch_started
 from .render import watch_offer, watch_offer_keyboard
-from .market import get_market
+from .market import market_for
 from .quote import quote
 from . import chart
 from .scan import run_scan
@@ -241,7 +241,7 @@ async def _quote_and_chart(client: httpx.AsyncClient, mint: str, fresh: bool = F
     # needs, and it costs one fast call -- so it is fetched first and both
     # halves then run at once. Awaiting the quote before starting the chart
     # added its whole draw time to every card.
-    market = await get_market(client, mint)
+    market = await market_for(client, mint)
     q, png = await asyncio.gather(
         quote(client, mint, market=market),
         chart.render_market(client, market) if market else _none(),

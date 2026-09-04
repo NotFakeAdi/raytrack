@@ -513,6 +513,24 @@ def test_buy_alerts_carry_token_context():
     check("no token data means no empty line", "liquidity" in bare, False)
 
 
+# --- the buy line that lost its market cap in a rewrite --------------------
+def test_the_buy_line_always_carries_a_market_cap():
+    from audit import render
+    hit = {"kind": "major", "owner": "W", "mint": "M", "labels": ["fresh"],
+           "buyUsd": 312, "mcap": 236000, "symbol": "P", "sig": "s",
+           "heldBefore": None, "reasons": [], "usdKnown": True, "usdTotal": 700,
+           "positionCount": 2, "positions": [], "gmgn": {}, "token": {}}
+    # every branch of the first-buy wording, because the cap was lost when that
+    # wording gained branches
+    for prior, word in ((0, "First buy"), (99, "Added"), (None, "First buy seen")):
+        card = render.watch_alert({**hit, "priorTxs": prior})
+        line = [l for l in card.split('\n') if word in l][0]
+        check(f"{word.lower()} names the market cap", "236k mc" in line, True)
+    blank = render.watch_alert({**hit, "priorTxs": 0, "mcap": None})
+    check("and says so when there is not one",
+          "market cap unavailable" in blank, True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

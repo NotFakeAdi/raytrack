@@ -16,6 +16,19 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.04.15",
+        "headline": "The buy market cap is back on the buy line",
+        "fixed": [
+            "Buy alerts stopped saying the market cap the buy happened at. It "
+            "was lost a release earlier, when that line was rewritten to tell a "
+            "first buy from a top-up and the rewrite replaced the cap along with "
+            "the wording. It is the number the alert exists for — $312 at a "
+            "$236k cap and $312 at forty million are not the same event — and it "
+            "is now asserted on every branch of that wording so a future rewrite "
+            "cannot quietly drop it again.",
+        ],
+    },
+    {
         "version": "2026.09.04.14",
         "headline": "Buy alerts say what the token looks like, not just the buy",
         "added": [

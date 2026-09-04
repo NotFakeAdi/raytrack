@@ -1020,6 +1020,14 @@ def watch_alert(hit: dict) -> str:
         bought = f"<b>First buy — {money(hit['buyUsd'])}</b>"
     else:
         bought = f"<b>First buy seen — {money(hit['buyUsd'])}</b>"
+    # The market cap the buy happened at, on the same line as the size.
+    #
+    # This is the number the whole alert is for: $312 at a $200k cap and $312
+    # at forty million are not the same event. It was dropped when this line
+    # was rewritten to distinguish a first buy from a top-up -- the rewrite
+    # replaced the append along with the wording.
+    bought += (f" at {money(hit['mcap'])} mc" if hit.get("mcap")
+               else " — <i>market cap unavailable</i>")
     L.append(bought)
     if hit.get("qty"):
         L.append(f"{_amount(hit['qty'])} {esc(hit.get('symbol') or 'tokens')}"

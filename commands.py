@@ -19,6 +19,7 @@ import intro
 import notify
 import chatlist
 import dmusers
+import broadcast
 import flaglist
 import flags
 import usage
@@ -214,6 +215,49 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
         await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
                  text=text_, parse_mode="HTML", disable_web_page_preview=True,
                  reply_markup=kb)
+        return
+
+    # Outbound messages waiting on the owner. Anything the bot wants to say to
+    # rooms that did not ask for it stops here first.
+    if data.startswith("bc|"):
+        _, what, bid = (data.split("|") + ["", ""])[:3]
+        uid = (cq.get("from") or {}).get("id")
+        if not access.is_admin(uid):
+            return
+        row = broadcast.get(bid)
+        if not row:
+            await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                     text="<i>That proposal is gone.</i>", parse_mode="HTML")
+            return
+        if what == "who":
+            names = {str(r["id"]): (r.get("title") or r.get("who") or r["id"])
+                     for r in access.chats()}
+            await tg(client, "sendMessage", chat_id=chat_id, parse_mode="HTML",
+                     text=broadcast.recipients(row, names))
+            return
+        if what == "no":
+            broadcast.settle(bid, "discarded", uid)
+            await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                     text="🚫 <b>Discarded.</b> Nothing was sent.",
+                     parse_mode="HTML", reply_markup={"inline_keyboard": []})
+            return
+        if what == "ok":
+            # Claimed before anything is sent, so a double tap cannot send it
+            # twice -- the same race that once produced two changelogs.
+            if not broadcast.settle(bid, "sending", uid):
+                return
+            await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                     text="📤 <i>Sending…</i>", parse_mode="HTML",
+                     reply_markup={"inline_keyboard": []})
+            sent = await send_broadcast(client, bid)
+            broadcast.settle(bid, "sent", uid, sent)
+            n = len(row.get("chats") or [])
+            await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                     parse_mode="HTML",
+                     text=(f"✅ <b>Sent to {sent} of {n}.</b>"
+                           + ("" if sent == n else
+                              "\n<i>The rest could not be reached — removed, "
+                              "blocked, or gone.</i>")))
         return
 
     # The access list: two tabs, paging, and taking access back.
@@ -604,6 +648,56 @@ LOCKDOWN_LIFTED = ("🟢 <b>Back on.</b>" + '\n\n'
                      "<code>/help</code> for what it does.")
 
 
+async def propose_broadcast(client: httpx.AsyncClient, kind: str, text: str,
+                            chats: list, note: str = "") -> str | None:
+    """Queue a message for other people's chats, and ask the owner first.
+
+    The bot answering a command is one thing. The bot walking into thirteen
+    rooms and starting a conversation is another, and it should not be able to
+    do the second on its own -- the addressing notice went out everywhere
+    before anybody had read it.
+    """
+    chats = [int(c) for c in chats]
+    if not chats:
+        return None
+    bid = broadcast.propose(kind, text, chats, note)
+    row = broadcast.get(bid)
+    reached = 0
+    for admin in config.ADMIN_IDS:
+        try:
+            r = await tg(client, "sendMessage", chat_id=admin,
+                         text=broadcast.card(bid, row), parse_mode="HTML",
+                         disable_web_page_preview=True,
+                         reply_markup=broadcast.keyboard(bid, len(chats)))
+            reached += 1 if (r or {}).get("ok") else 0
+        except Exception as e:
+            print("[broadcast] could not ask", admin, type(e).__name__, e)
+    if not reached:
+        # Nobody could be asked. It stays queued rather than being sent
+        # unapproved -- an unreachable owner is not consent.
+        print(f"[broadcast] {bid} queued but no admin could be reached")
+    return bid
+
+
+async def send_broadcast(client: httpx.AsyncClient, bid: str) -> int:
+    """Send an approved proposal. Forgiving: some chats will have removed the
+    bot, and one unreachable room must not stop the rest."""
+    row = broadcast.get(bid) or {}
+    sent = 0
+    for cid in row.get("chats") or []:
+        try:
+            r = await tg(client, "sendMessage", chat_id=cid, text=row["text"],
+                         parse_mode="HTML", disable_web_page_preview=True)
+            if (r or {}).get("ok"):
+                sent += 1
+                if row.get("kind") == "addressing":
+                    access.mark_told(cid, "addressing")
+        except Exception as e:
+            print("[broadcast] could not reach", cid, type(e).__name__, e)
+        await asyncio.sleep(0.05)          # Telegram's own rate limit
+    return sent
+
+
 async def _broadcast(client: httpx.AsyncClient, text: str) -> None:
     """Tell every chat that is not a home room.
 
@@ -611,7 +705,7 @@ async def _broadcast(client: httpx.AsyncClient, text: str) -> None:
     lockdown that half-fails because one chat is unreachable is worse than one
     that tells whoever it can.
     """
-    told = 0
+    targets = []
     for row in access.chats():
         try:
             cid = int(row["id"])
@@ -619,14 +713,12 @@ async def _broadcast(client: httpx.AsyncClient, text: str) -> None:
             continue
         if config.CHAT_IDS and cid in config.CHAT_IDS:
             continue
-        try:
-            await tg(client, "sendMessage", chat_id=cid, text=text,
-                     parse_mode="HTML", disable_web_page_preview=True)
-            told += 1
-        except Exception as e:
-            print("[lockdown] could not reach", cid, type(e).__name__, e)
-        await asyncio.sleep(0.05)          # Telegram's own rate limit
-    print(f"[lockdown] told {told} chat(s)")
+        targets.append(cid)
+    # Even this one asks. A lockdown notice is still the bot addressing rooms
+    # full of people; the lockdown itself takes effect either way, so the
+    # message is the courtesy rather than the mechanism.
+    await propose_broadcast(client, "lockdown", text, targets,
+                            note="lockdown notice")
 
 
 async def _privately(client: httpx.AsyncClient, chat_id, uid, mid, text, kb) -> None:

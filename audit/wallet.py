@@ -261,30 +261,53 @@ async def check_wallet(address: str, on_progress=None) -> dict:
         sol = SolanaAdapter(h)
 
         progress(stage="Reading the wallet")
-        # The same cache the scanner fills, so a wallet checked here is warm for
-        # the next scan that contains it, and the other way round.
-        w = store.get_wallet(address)
-        if not w:
-            w = await sol.enrich(address)
-            store.put_wallet(w)
-        if "usdKnown" not in w:
-            w.update(await sol.portfolio(address))
-            store.put_wallet(w)
-
+        # Four independent lookups: the wallet's history and its holdings from
+        # Helius, its record and its recent trades from GMGN. None of them
+        # needs any of the others, and running them one after another was most
+        # of the thirteen seconds this used to take -- the two services were
+        # each idle while the other was being waited on.
+        #
+        # The store is the same cache the scanner fills, so a wallet checked
+        # here is warm for the next scan containing it, and the other way
+        # round.
+        cached = store.get_wallet(address)
         gmgn = store.get_gmgn(address)
         gmgn_status = None if gmgn_configured() else "no key"
-        if not gmgn and gmgn_configured():
+
+        async def history():
+            return cached if cached else await sol.enrich(address)
+
+        async def holdings():
+            if cached and "usdKnown" in cached:
+                return None
+            return await sol.portfolio(address)
+
+        async def record():
+            if gmgn or not gmgn_configured():
+                return gmgn, gmgn_status
             progress(stage="Looking up the trading record")
             try:
-                records, gmgn_status = await wallet_records(web, [address])
-                gmgn = records.get(address)
-                if gmgn:
-                    store.put_gmgn(address, gmgn)
+                records, status = await wallet_records(web, [address])
+                return records.get(address), status
             except Exception:
-                gmgn_status = "unreachable"
+                return None, "unreachable"
 
         progress(stage="Reading recent trades")
-        trades, cycle = await _recent_trades(web, address)
+        got_hist, got_hold, got_rec, got_trades = await asyncio.gather(
+            history(), holdings(), record(), _recent_trades(web, address),
+            return_exceptions=True)
+
+        w = got_hist if isinstance(got_hist, dict) else (cached or {"owner": address})
+        if isinstance(got_hold, dict):
+            w.update(got_hold)
+        store.put_wallet(w)
+
+        if isinstance(got_rec, tuple):
+            fetched, gmgn_status = got_rec
+            if fetched and not gmgn:
+                store.put_gmgn(address, fetched)
+            gmgn = fetched or gmgn
+        trades, cycle = got_trades if isinstance(got_trades, tuple) else ([], {})
 
         # Shaped like a holder so the rating and the tag pass work unchanged.
         # There is no token position here, so the fields describing one are None

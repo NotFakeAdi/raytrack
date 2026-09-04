@@ -87,32 +87,31 @@ async def lifespan(_: FastAPI):
 
 
 async def _explain_addressing() -> None:
-    """Tell every group where plain commands cannot reach the bot.
+    """Ask whether to tell the groups where plain commands cannot reach us.
 
-    This is the only way that news can travel. Telegram withholds unaddressed
-    commands from a bot in privacy mode that is not an admin, so the bot never
-    learns that somebody typed one -- it cannot answer a message it was not
-    given, and it cannot notice its own silence. Speaking first, once per room,
+    This is the only way that news can travel: Telegram withholds unaddressed
+    commands from a privacy-mode bot that is not an admin, so the bot never
+    learns somebody typed one and cannot notice its own silence. Speaking first
     is the whole remedy.
 
-    Runs after the boot task that reads the bot's own privacy setting, and says
-    nothing when that setting is off or when the bot is already an admin of the
-    room, because then plain commands work and the notice would be wrong.
+    But speaking first means walking into other people's rooms uninvited, so it
+    is proposed rather than sent -- the owner sees the exact text and the exact
+    list, and presses the button or does not.
     """
     await asyncio.sleep(25)
     if config.BOT_READS_ALL:
         return
-    told = 0
+    targets = []
     for row in access.chats():
         cid = row.get("id")
         try:
             cid = int(cid)
         except (TypeError, ValueError):
             continue
-        if cid in CHAT_IDS or cid > 0:      # home rooms, and DMs, are not affected
+        if cid in CHAT_IDS or cid > 0:      # home rooms, and DMs, are unaffected
             continue
         # A week, so a group that has been told is not told again on every
-        # redeploy, and a group that has forgotten hears it again eventually.
+        # redeploy, and one that has forgotten hears it again eventually.
         if time.time() - access.told(cid, "addressing") < 7 * 86400:
             continue
         try:
@@ -120,16 +119,15 @@ async def _explain_addressing() -> None:
                                    user_id=int(config.TELEGRAM_TOKEN.split(":")[0]))
             status = (((me or {}).get("result") or {}).get("status") or "")
             if status in ("administrator", "creator"):
-                continue
-            r = await commands.tg(client, "sendMessage", chat_id=cid,
-                                  text=intro.addressing_card(), parse_mode="HTML",
-                                  disable_web_page_preview=True)
-            if (r or {}).get("ok"):
-                access.mark_told(cid, "addressing")
-                told += 1
+                continue          # plain commands already work there
+            targets.append(cid)
         except Exception as e:
             print("[addressing]", cid, type(e).__name__, e)
-    print(f"[boot] addressing notice sent to {told} group(s)")
+
+    if targets:
+        await commands.propose_broadcast(
+            client, "addressing", intro.addressing_card(), targets,
+            note="groups where plain commands cannot reach me")
 
 
 async def _warm_chart() -> None:

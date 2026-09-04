@@ -997,6 +997,68 @@ def test_health_is_a_command_not_only_a_url():
     src = inspect.getsource(selftest.state_card)
     check("nothing in it awaits anything", "await" in src, False)
 
+def test_nothing_reaches_other_peoples_chats_unasked():
+    """Reported, after the addressing notice went out to thirteen groups on
+    its own: "I would like the bot to dm me for approval if there's any public
+    notes, updates info being sent"."""
+    import importlib, inspect, os, tempfile
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config; importlib.reload(config)
+    import broadcast; importlib.reload(broadcast)
+
+    bid = broadcast.propose("addressing", "hello rooms", [-1, -2, -3], "a note")
+    row = broadcast.get(bid)
+    check("it is queued, not sent", row["state"], "pending")
+    card = broadcast.card(bid, row)
+    check("the owner sees the count", "3 chats" in card, True)
+    check("and the exact text", "hello rooms" in card, True)
+    check("and is told nothing has gone yet", "Nothing has been sent" in card, True)
+    check("the recipients can be listed",
+          "-2" in broadcast.recipients(row), True)
+
+    kb = [b for r in broadcast.keyboard(bid, 3)["inline_keyboard"] for b in r]
+    check("approve and discard are both one press", len(kb), 3)
+    check("callback data fits Telegram's 64 bytes",
+          max(len(b["callback_data"].encode()) for b in kb) <= 64, True)
+
+    # Claim-before-send: the same race that once posted two changelogs.
+    check("the first press claims it", bool(broadcast.settle(bid, "sending", 1)), True)
+    check("a second press does nothing", broadcast.settle(bid, "sending", 1), None)
+    check("and it leaves the queue", len(broadcast.pending()), 0)
+
+    import app, commands
+    check("the boot notice proposes rather than sends",
+          "propose_broadcast(" in inspect.getsource(app._explain_addressing), True)
+    check("and does not send directly any more",
+          "sendMessage" in inspect.getsource(app._explain_addressing), False)
+    check("the lockdown notice asks too",
+          "propose_broadcast(" in inspect.getsource(commands._broadcast), True)
+    cb = inspect.getsource(commands.handle_callback)
+    check("only an admin can approve one",
+          'data.startswith("bc|")' in cb and "access.is_admin(uid)" in cb, True)
+    check("an unreachable owner is not consent",
+          "queued but no admin could be reached"
+          in inspect.getsource(commands.propose_broadcast), True)
+
+
+def test_a_wallet_check_asks_everything_at_once():
+    """Reported: "the bot is being very slow". A wallet check made four
+    independent lookups one after another -- two services, each idle while the
+    other was awaited -- for 13 seconds where 5 will do."""
+    import inspect
+
+    from audit import wallet
+    src = inspect.getsource(wallet.check_wallet)
+    check("the four lookups run together", "asyncio.gather(" in src, True)
+    for part in ("history()", "holdings()", "record()", "_recent_trades(web, address)"):
+        check(f"{part} is one of them", part in src, True)
+    check("a failure in one does not take the others down",
+          "return_exceptions=True" in src, True)
+    check("the cache is still filled for the scanner",
+          "store.put_wallet(w)" in src and "store.put_gmgn(" in src, True)
+    check("and a cached wallet still skips the network",
+          'if cached and "usdKnown" in cached:' in src, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

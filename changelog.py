@@ -16,6 +16,28 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.05",
+        "headline": "The bot asks before it speaks to anyone else",
+        "changed": [
+            "Anything the bot wants to say to chats that did not ask for it — "
+            "the addressing notice, a lockdown warning, whatever comes next — "
+            "is now a proposal rather than a send. It arrives as a direct "
+            "message to the owner with the exact text and the exact list of "
+            "rooms, and nothing moves until the button is pressed. Discarding "
+            "is one press and needs no reason.",
+            "The queue is on disk, so a redeploy between proposing and "
+            "deciding does not lose it, and a proposal lapses after a day "
+            "because these describe the state of the bot right now. An owner "
+            "who cannot be reached is not consent: it stays queued.",
+            "<b>/walletcheck is about two and a half times faster</b> — 13 "
+            "seconds to 5. It made four independent lookups one after another, "
+            "so Helius sat idle while GMGN was being waited on and the other "
+            "way round. They run together now, and one failing no longer takes "
+            "the rest down with it. Same numbers out, checked against the old "
+            "path side by side.",
+        ],
+    },
+    {
         "version": "2026.09.05.04",
         "headline": "/health is a command now, not only a URL",
         "changed": [

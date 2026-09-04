@@ -532,7 +532,18 @@ async def start_watch(client: httpx.AsyncClient, tg, chat_id, user_id, mint: str
             return
 
     for attempt in range(1, WATCH_TRIES + 1):
-        added, why, entry = await watch.add(client, mint, chat_id, user_id, seconds)
+        # Bounded. Everything inside can retry, but nothing inside was capped,
+        # so one call that hung left "Setting up a watch on..." on screen for
+        # good -- the task was alive and waiting, which is indistinguishable
+        # from dead to anybody reading the chat.
+        try:
+            added, why, entry = await asyncio.wait_for(
+                watch.add(client, mint, chat_id, user_id, seconds), timeout=45)
+        except asyncio.TimeoutError:
+            added, why, entry = False, "unreachable", None
+        except Exception as e:
+            print("[watch add]", type(e).__name__, e)
+            added, why, entry = False, "unreachable", None
 
         if entry and why in ("ok", "extended"):
             until = entry["chats"][str(chat_id)]["until"]

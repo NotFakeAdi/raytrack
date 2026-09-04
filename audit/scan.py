@@ -62,7 +62,9 @@ async def run_scan(mint: str, raw_params: dict | None = None, on_progress=None) 
     progress = on_progress or (lambda **_: None)
     cache_hits = 0
 
-    async with Helius(os.getenv("HELIUS_API_KEY", "")) as h, httpx.AsyncClient() as web:
+    async with Helius(os.getenv("HELIUS_API_KEY", "")) as h, httpx.AsyncClient(
+            timeout=httpx.Timeout(20.0, connect=8.0),
+            transport=httpx.AsyncHTTPTransport(retries=2)) as web:
         sol = SolanaAdapter(h)
 
         progress(stage="Reading the mint account")

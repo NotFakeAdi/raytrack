@@ -16,6 +16,7 @@ import helpmenu
 import access
 import alertprefs
 import intro
+import notify
 import quota
 import selftest
 import trackprefs
@@ -173,6 +174,8 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
         parts = data.split("|")
         if parts[1] == "ok":
             access.set_agreed(chat_id)
+            notify.fire(client, tg, "setup", chat=(cq.get("message") or {}).get("chat"),
+                        user=cq.get("from"))
             await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
                      text="✅ <b>You are set up.</b>" + '\n\n'
                           + "Everything works from here. <code>/help</code> "
@@ -288,6 +291,7 @@ async def handle_membership(client: httpx.AsyncClient, mcm: dict) -> None:
     # The same three steps as a DM, because being added to a group is the same
     # moment: nobody in the room has been told what this is either, and the
     # people who will read it are mostly not whoever added it.
+    notify.fire(client, tg, "added", chat=chat, user=mcm.get("from"))
     if not access.is_allowed(cid):
         access.mark_greeted(cid)
         await reply(client, cid, intro.GREETING.format(owner=OWNER)
@@ -476,6 +480,8 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                      and f"@{config.BOT_USERNAME}".lower() in text.lower())
             if (chat.get("type") == "private" or named) and not access.greeted(chat_id):
                 access.mark_greeted(chat_id)
+                notify.fire(client, tg, "dm" if chat.get("type") == "private" else "blocked",
+                            chat=chat, user=msg.get("from"))
                 await reply(client, chat_id, intro.GREETING.format(owner=OWNER)
                             + intro.address_hint(chat.get("type")), mid)
             return
@@ -522,6 +528,8 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         if chat.get("type") == "private" or (addressed and cmd in KNOWN):
             if not access.greeted(chat_id):
                 access.mark_greeted(chat_id)
+                notify.fire(client, tg, "dm" if chat.get("type") == "private" else "blocked",
+                            chat=chat, user=msg.get("from"), detail=f"tried /{cmd}")
                 await reply(client, chat_id, intro.GREETING.format(owner=OWNER)
                             + intro.address_hint(chat.get("type")), mid)
             else:
@@ -614,6 +622,8 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             return
         ok, why = access.redeem(code, chat)
         if ok:
+            notify.fire(client, tg, "redeemed", chat=chat, user=msg.get("from"),
+                        detail=f"code {html.escape(code.upper())}")
             await reply(client, chat_id,
                         f"✅ Unlocked <b>{html.escape(chat.get('title') or 'this chat')}</b>.",
                         mid)
@@ -735,6 +745,8 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         # until the scan finishes, so Telegram times out and redelivers the
         # update, and every other command in the chat is stuck behind it. The
         # client is the app's long-lived one, so it outlives this request.
+        notify.fire(client, tg, "scan", chat=chat, user=msg.get("from"),
+                    detail=f"<code>{html.escape(args[0])}</code>")
         asyncio.create_task(
             audit_cmd.run(client, chat_id, args[0], reply, tg, reply_to=mid))
 

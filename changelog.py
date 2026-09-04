@@ -16,6 +16,29 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.04.6",
+        "headline": "You get told when somebody else uses the bot",
+        "added": [
+            "The home group is told when a third party does something worth "
+            "knowing: opens a DM, is added to a group, spends a code, finishes "
+            "setup, runs a scan, or knocks on a locked chat. Your own actions "
+            "are never reported, nothing that happens in the home rooms is "
+            "reported back to them, and the same event from the same chat is "
+            "reported once every fifteen minutes rather than every time.",
+        ],
+        "fixed": [
+            "<code>/watch</code> could stop at \"Setting up a watch on…\" and "
+            "stay there. Everything inside could retry but nothing was capped, "
+            "so one call that hung left the task alive and waiting — which reads "
+            "exactly like dead. Each attempt is bounded now, and a hang becomes "
+            "a retry and then a clear answer.",
+            "The audit side built HTTP clients that retried nothing, so the "
+            "first call after an idle spell could die on a closed socket. That "
+            "is the \"worked the second time\" pattern, and it is why the watch "
+            "hung at all.",
+        ],
+    },
+    {
         "version": "2026.09.04.5",
         "headline": "The bot now tells a group how to reach it",
         "added": [

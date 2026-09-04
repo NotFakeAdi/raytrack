@@ -36,7 +36,14 @@ class Helius:
         self._client: httpx.AsyncClient | None = None
 
     async def __aenter__(self):
-        self._client = httpx.AsyncClient(timeout=self.timeout)
+        # Connection retries and a short connect timeout, matching the app's
+        # shared client. A bare AsyncClient retries nothing, so the first call
+        # after an idle spell can die on a socket the far end already closed --
+        # which shows up as "works the second time" and, inside a background
+        # task, as a message that never finishes.
+        self._client = httpx.AsyncClient(
+            timeout=httpx.Timeout(self.timeout, connect=8.0),
+            transport=httpx.AsyncHTTPTransport(retries=2))
         return self
 
     async def __aexit__(self, *_):

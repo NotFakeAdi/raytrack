@@ -186,6 +186,52 @@ def test_home_chats_cannot_be_terminated():
           block.index("CHAT_IDS") < block.index("_leave_span"), True)
 
 
+# --- "Setting up a watch on..." that never finished ------------------------
+def test_every_background_wait_is_bounded():
+    import re
+    here = os.path.dirname(os.path.abspath(__file__))
+    src = open(os.path.join(here, "audit", "command.py"), encoding="utf-8").read()
+    loop = src[src.index("for attempt in range(1, WATCH_TRIES"):]
+    loop = loop[:loop.index("if entry and why in")]
+    check("watch.add is capped, so a hang becomes a retry not a stuck message",
+          "wait_for" in loop and "watch.add" in loop, True)
+
+    # every client the audit side builds should retry a dead socket
+    for path in ("helius.py", "scan.py", "wallet.py"):
+        text = open(os.path.join(here, "audit", path), encoding="utf-8").read()
+        if "httpx.AsyncClient(" in text:
+            check(f"audit/{path} builds clients with connection retries",
+                  "AsyncHTTPTransport(retries=" in text, True)
+
+
+# --- the owner should not be told about his own actions --------------------
+def test_notifications_are_about_other_people():
+    import asyncio
+    import importlib
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    os.environ["TELEGRAM_CHAT_IDS"] = "-100777"
+    os.environ["TELEGRAM_ADMIN_IDS"] = "42"
+    import config
+    importlib.reload(config)
+    import notify
+    importlib.reload(notify)
+
+    sent = []
+
+    async def tg(client, method, **kw):
+        sent.append(kw.get("chat_id"))
+
+    async def go():
+        other = {"id": 9, "first_name": "Alex"}
+        group = {"id": -100888, "type": "supergroup", "title": "G"}
+        await notify.report(None, tg, "added", chat=group, user=other)
+        await notify.report(None, tg, "added", chat=group, user=other)      # repeat
+        await notify.report(None, tg, "added", chat={"id": -100777}, user=other)  # home
+        await notify.report(None, tg, "scan", chat=group, user={"id": 42})   # owner
+    asyncio.run(go())
+    check("a stranger's action is reported once, and only once", sent, [-100777])
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

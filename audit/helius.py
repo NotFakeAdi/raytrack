@@ -115,6 +115,19 @@ class Helius:
             opts["before"] = before
         return await self.rpc("getSignaturesForAddress", [address, opts]) or []
 
+    async def token_account(self, owner: str, mint: str) -> str | None:
+        """The account holding one wallet's balance of one mint.
+
+        Its signature history is that wallet's history WITH that token, and
+        nothing else -- which is the only reliable way to tell a first buy from
+        the tenth. Position value cannot: a wallet whose portfolio failed to
+        price looks empty, and empty looks new.
+        """
+        res = await self.rpc("getTokenAccountsByOwner",
+                             [owner, {"mint": mint}, {"encoding": "jsonParsed"}])
+        vals = (res or {}).get("value") or []
+        return vals[0].get("pubkey") if vals else None
+
     async def get_supply(self, mint: str) -> dict:
         return (await self.rpc("getTokenSupply", [mint]) or {}).get("value") or {}
 

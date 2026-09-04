@@ -320,6 +320,62 @@ def test_pages_listing_people_never_render_in_a_group():
         check(f"/{cmd} goes to the asker privately", "_privately" in seg, True)
 
 
+# --- a revocation nobody was told about ------------------------------------
+def test_revoked_people_are_told_and_told_who_to_ask():
+    import importlib
+    import dmusers
+    importlib.reload(dmusers)
+    text = dmusers.revoked_notice("breezesk")
+    check("the notice names who to ask", "breezesk" in text, True)
+    check("and links them", "t.me/breezesk" in text, True)
+
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "commands.py"), encoding="utf-8").read()
+    check("both revoke paths send it",
+          src.count("dmusers.revoked_notice("), 2)
+    check("no reference to the old constant survives",
+          "REVOKED_NOTICE" in src, False)
+    # the bug this test exists for: a swallowed exception hid a wrong name
+    seg = src[src.index('if parts[1] == "rev"'):]
+    seg = seg[:seg.index("page =")]
+    check("a failed notification is logged, not swallowed", "print(" in seg, True)
+
+
+# --- "first buy" said about a wallet with a hundred prior transactions -----
+def test_first_buy_is_decided_by_transaction_history():
+    from audit import render
+    base = {"kind": "major", "owner": "J", "mint": "C", "labels": ["whale"],
+            "buyUsd": 272, "mcap": 1e6, "symbol": "f", "sig": "s", "reasons": [],
+            "usdKnown": False, "usdTotal": 0, "positionCount": 0, "positions": [],
+            "gmgn": None, "heldBefore": None}
+    many = render.watch_alert({**base, "priorTxs": 100})
+    first = render.watch_alert({**base, "priorTxs": 0})
+    unknown = render.watch_alert({**base, "priorTxs": None})
+    check("a wallet with prior transactions is not called a first buy",
+          "First buy" in many, False)
+    check("and is described as adding", "Added" in many, True)
+    check("a genuine first buy says so plainly", "First buy — " in first, True)
+    check("an unknown history is hedged", "First buy seen" in unknown, True)
+
+
+# --- stopping everything without stopping the home rooms -------------------
+def test_lockdown_closes_everywhere_but_home():
+    import importlib
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    os.environ["TELEGRAM_CHAT_IDS"] = "-100777"
+    import config
+    importlib.reload(config)
+    import access
+    importlib.reload(access)
+    access.redeem(access.SEED_CODES[0], {"id": 555, "type": "private", "username": "k"})
+    check("open before", (access.is_allowed(555), access.is_allowed(-100777)), (True, True))
+    access.set_lockdown(True)
+    check("locked down everywhere but home",
+          (access.is_allowed(555), access.is_allowed(-100777)), (False, True))
+    access.set_lockdown(False)
+    check("and it lifts", (access.is_allowed(555), access.is_allowed(-100777)), (True, True))
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

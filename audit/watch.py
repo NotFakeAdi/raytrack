@@ -264,6 +264,30 @@ async def identify(address: str) -> str:
     return "wallet" if owner == SYSTEM_PROGRAM else "unknown"
 
 
+async def token_history(owner: str, mint: str, before_ts: int) -> int | None:
+    """How many transactions this wallet had with this token before this one.
+
+    Two calls: find the account holding that balance, then read its signatures.
+    That account is created by the first buy and touched by every trade after,
+    so its history is exactly this wallet's history with this token.
+
+    None means the question could not be answered, which is not the same as zero
+    and must never be reported as a first buy.
+    """
+    try:
+        async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
+            acct = await h.token_account(owner, mint)
+            if not acct:
+                return None
+            sigs = await h.get_signatures(acct, limit=100)
+    except Exception:
+        return None
+    if not isinstance(sigs, list):
+        return None
+    return sum(1 for s in sigs
+               if (s or {}).get("blockTime") and s["blockTime"] < before_ts)
+
+
 async def _mcap(client, mint: str) -> float | None:
     """The token's market cap, from either of two indexes.
 
@@ -719,22 +743,24 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
                for r in subject["reasons"]]
     reasons = [r for r in reasons if r]
 
-    # Whether this is really a first entry, or only the first one this watch has
-    # seen. A watch started five minutes ago knows nothing about the four buys
-    # and two sells the wallet made this morning, so calling the next one a
-    # "first buy" states something that was never checked.
+    # Is this really a first buy, or the tenth?
     #
-    # Free to work out: if the wallet's position in this token is worth
-    # appreciably more than the buy that just landed, it held some already. The
-    # portfolio may be a cached one taken before the buy, which can only make
-    # this miss -- it cannot invent a holding that is not there.
-    sym = (entry.get("symbol") or "").strip().lower()
+    # The old test compared the wallet's position value against the buy: a
+    # bigger position meant it held some already. That fails exactly when the
+    # portfolio cannot be priced, because an unpriced wallet looks empty and
+    # empty looks new -- which is how a wallet with nine hours of buying and
+    # selling behind it was announced as a first buy, over and over.
+    #
+    # The token account's own signature history answers it outright: created by
+    # the first buy, touched by every trade after.
+    prior = await token_history(leg["wallet"], leg["mint"], leg["ts"])
     held_before = None
-    for pos in (w.get("positions") or []):
-        if sym and (pos.get("symbol") or "").strip().lower() == sym:
-            if pos["usd"] > usd * 1.5:
-                held_before = pos["usd"] - usd
-            break
+    if prior:
+        sym = (entry.get("symbol") or "").strip().lower()
+        for pos in (w.get("positions") or []):
+            if sym and (pos.get("symbol") or "").strip().lower() == sym:
+                held_before = max(0.0, pos["usd"] - usd)
+                break
 
     rec = entry["alerted"][leg["wallet"]]
     rec.update({"at": int(time.time()), "labels": labels, "claimed": False,
@@ -742,7 +768,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     # Buys that arrived while this was being judged are kept, not discarded:
     # they are real top-ups and the sweep will report them together.
     _save()
-    return {**w, "kind": "major", "heldBefore": held_before,
+    return {**w, "kind": "major", "heldBefore": held_before, "priorTxs": prior,
             "labels": labels, "reasons": reasons, "buyUsd": usd,
             "qty": leg.get("qty"), "mcap": mcap,
             "mcapAtWatch": entry.get("mcapAtWatch"), "gmgn": record,

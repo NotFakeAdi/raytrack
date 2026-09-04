@@ -78,12 +78,21 @@ def panel(page: int = 0) -> tuple[str, dict]:
     return "\n".join(L)[:4096], {"inline_keyboard": kb}
 
 
-REVOKED_NOTICE = (
-    "🔒 <b>Access removed.</b>\n\n"
-    "This bot is private and your access here has been withdrawn. Nothing you "
-    "sent it is affected — it simply will not answer any more.\n\n"
-    "<i>If that is a mistake, ask for a new code.</i>"
-)
+def revoked_notice(owner: str) -> str:
+    """What somebody is told when their access is taken away.
+
+    Names who to ask rather than saying "ask for a new code", because the person
+    reading it has just lost the only thing that was answering them and has no
+    other way to find out who to talk to. A mistake is recoverable; not knowing
+    who made it is not.
+    """
+    return ("🔒 <b>Access removed.</b>" + '\n\n'
+            + "This bot is private, and your access to it has been withdrawn. "
+              "It will not answer you any more." + '\n\n'
+            + "If that was a mistake, message "
+            + f'<a href="https://t.me/{owner}">@{owner}</a>'
+            + " and ask for a new code.")
+
 
 NOT_YOURS = (
     "🔒 <b>That one is not for you.</b>\n\n"

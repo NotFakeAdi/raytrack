@@ -185,9 +185,13 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
             access.forget(target)
             try:
                 await tg(client, "sendMessage", chat_id=int(target),
-                         text=dmusers.REVOKED_NOTICE, parse_mode="HTML")
-            except Exception:
-                pass  # they may have blocked the bot; the revocation still stands
+                         text=dmusers.revoked_notice(OWNER), parse_mode="HTML",
+                         disable_web_page_preview=True)
+            except Exception as e:
+                # Logged, not swallowed. A bare pass here hid a wrong attribute
+                # name for a whole release: the revocation worked, the person was
+                # never told, and nothing anywhere said why.
+                print("[revoke] could not notify", target, type(e).__name__, e)
         page = int(parts[2]) if parts[1] == "p" else 0
         text, kb = dmusers.panel(page)
         await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
@@ -333,7 +337,8 @@ async def handle_membership(client: httpx.AsyncClient, mcm: dict) -> None:
 KNOWN = ("help", "home", "info", "scan", "walletcheck", "wallet", "status",
          "watch", "unwatch", "watchlist", "walletalerts", "trackedwallets",
          "list", "top", "settings", "redeem", "add", "remove", "set",
-         "newcode", "chats", "lock", "terminatebot", "selftest", "dmuser")
+         "newcode", "chats", "lock", "terminatebot", "selftest", "dmuser",
+         "lockdown")
 
 
 # Commands that work in a locked chat, because they are how it stops being one.
@@ -354,12 +359,12 @@ def _stamp(ts) -> str:
 # selftest is here too: a diagnostic that only runs once everything else
 # already works is a diagnostic for the wrong day.
 ADMIN_UNLOCK_CMDS = {"newcode", "chats", "lock", "terminatebot", "selftest",
-                     "dmuser"}
+                     "dmuser", "lockdown"}
 
 # Commands only the owner can run. Listed so a stranger typing one gets a plain
 # refusal: falling through to the near-miss handler produced "No /newcode. Did
 # you mean /newcode?", which is worse than silence and worse than a refusal.
-ADMIN_ONLY = {"newcode", "chats", "lock", "terminatebot", "selftest", "dmuser",
+ADMIN_ONLY = {"lockdown", "newcode", "chats", "lock", "terminatebot", "selftest", "dmuser",
               "dmusers", "users", "leavein", "diagnose", "checkup",
               "add", "remove", "set"}
 
@@ -493,6 +498,42 @@ async def _run_selftest(client: httpx.AsyncClient, chat_id, mid) -> None:
                  text=text, parse_mode="HTML", disable_web_page_preview=True)
     except Exception:
         await reply(client, chat_id, text)
+
+
+LOCKDOWN_NOTICE = ("🛑 <b>Temporarily stopped.</b>" + '\n\n'
+                   + "This bot has been paused everywhere by its owner. It "
+                     "will not answer any command until that is lifted." + '\n\n'
+                   + "<i>Nothing is lost — your access is intact and "
+                     "everything resumes when it comes back.</i>")
+
+LOCKDOWN_LIFTED = ("🟢 <b>Back on.</b>" + '\n\n'
+                   + "The pause has been lifted and everything works again. "
+                     "<code>/help</code> for what it does.")
+
+
+async def _broadcast(client: httpx.AsyncClient, text: str) -> None:
+    """Tell every chat that is not a home room.
+
+    Detached and forgiving: some will have blocked the bot or removed it, and a
+    lockdown that half-fails because one chat is unreachable is worse than one
+    that tells whoever it can.
+    """
+    told = 0
+    for row in access.chats():
+        try:
+            cid = int(row["id"])
+        except (TypeError, ValueError):
+            continue
+        if config.CHAT_IDS and cid in config.CHAT_IDS:
+            continue
+        try:
+            await tg(client, "sendMessage", chat_id=cid, text=text,
+                     parse_mode="HTML", disable_web_page_preview=True)
+            told += 1
+        except Exception as e:
+            print("[lockdown] could not reach", cid, type(e).__name__, e)
+        await asyncio.sleep(0.05)          # Telegram's own rate limit
+    print(f"[lockdown] told {told} chat(s)")
 
 
 async def _privately(client: httpx.AsyncClient, chat_id, uid, mid, text, kb) -> None:
@@ -772,6 +813,26 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         # can fall through to the near-miss suggester.
         await reply(client, chat_id, NOT_ADMIN, mid)
 
+    elif cmd == "lockdown":
+        want = (args[0].lower() if args else "")
+        if want in ("off", "end", "lift", "resume"):
+            access.set_lockdown(False)
+            await reply(client, chat_id, "🟢 <b>Lockdown lifted.</b> Everything is "
+                        "open again where it was before.", mid)
+            asyncio.create_task(_broadcast(client, LOCKDOWN_LIFTED))
+            return
+        if want not in ("on", "", "start"):
+            await reply(client, chat_id, "usage: <code>/lockdown</code> · "
+                        "<code>/lockdown off</code>", mid)
+            return
+        access.set_lockdown(True)
+        reach = len([c for c in access.chats()
+                     if int(c["id"]) not in config.CHAT_IDS])
+        await reply(client, chat_id,
+                    f"🛑 <b>Lockdown on.</b> Every chat except the home rooms is "
+                    f"closed — {reach} of them. Telling them now.", mid)
+        asyncio.create_task(_broadcast(client, LOCKDOWN_NOTICE))
+
     elif cmd in ("dmuser", "dmusers", "users"):
         # Never rendered in a group, even for the owner. The page carries other
         # people's handles, chat ids and the codes they used; asking for it in a
@@ -801,8 +862,19 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
 
     elif cmd == "lock" and access.is_admin(uid):
         target = args[0] if args else str(chat_id)
+        gone = access.revoke(target)
+        if gone:
+            # Told, for the same reason /dmuser tells people: access vanishing
+            # with no explanation looks like the bot breaking, and whoever it
+            # happened to has no way left to ask what changed.
+            try:
+                await tg(client, "sendMessage", chat_id=int(target),
+                         text=dmusers.revoked_notice(OWNER), parse_mode="HTML",
+                         disable_web_page_preview=True)
+            except Exception:
+                pass  # blocked, or already gone; the revocation still stands
         await reply(client, chat_id,
-                    f"Locked {target}." if access.revoke(target)
+                    f"Locked {target}." if gone
                     else f"No chat with id {target} was unlocked by code.", mid)
 
     elif cmd == "scan":

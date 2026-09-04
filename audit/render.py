@@ -962,7 +962,8 @@ def watch_alert(hit: dict) -> str:
     addr = hit.get("owner") or hit.get("address")
     tiers = _badges(hit.get("labels") or [])
 
-    L = [f"🚨 <b>{esc(' · '.join(tiers))}</b> bought "
+    verb = "added to" if hit.get("priorTxs") else "bought"
+    L = [f"🚨 <b>{esc(' · '.join(tiers))}</b> {verb} "
          f"<b>{esc(_ticker(hit.get('symbol')))}</b>",
          f"<b>Token</b> <code>{esc(hit.get('mint') or '')}</code>",
          f"<b>Buyer</b> <code>{esc(addr)}</code>", ""]
@@ -976,13 +977,24 @@ def watch_alert(hit: dict) -> str:
     # "First buy" alone claims more than was checked: a watch sees only what has
     # happened since it started, and the wallet may have been trading this token
     # all morning.
-    bought = (f"<b>Bought {money(hit['buyUsd'])}</b>" if hit.get("heldBefore")
-              else f"<b>First buy seen — {money(hit['buyUsd'])}</b>")
-    # And the valuation is never silently dropped. A failed market cap lookup
-    # used to remove the phrase entirely, leaving "Bought $2.0k" with no idea
-    # at what price -- half the information, and no sign any was missing.
-    bought += (f" at {money(hit['mcap'])} mc" if hit.get("mcap")
-               else " — <i>market cap unavailable</i>")
+    # Three different statements, and only one of them is a claim about history.
+    #
+    #   0 prior transactions   this really is the first buy — say so plainly
+    #   N prior transactions   it has been trading this token; a top-up
+    #   unknown                the lookup failed; claim only what was seen
+    #
+    # Counting the token account's own history is what settles it. The old test
+    # compared position value, which reads an unpriced wallet as empty and empty
+    # as new -- and announced a wallet with a hundred prior transactions as a
+    # first buyer, over and over.
+    prior = hit.get("priorTxs")
+    if prior:
+        bought = (f"<b>Added {money(hit['buyUsd'])}</b>"
+                  f" — <i>already {prior}+ transactions on this token</i>")
+    elif prior == 0:
+        bought = f"<b>First buy — {money(hit['buyUsd'])}</b>"
+    else:
+        bought = f"<b>First buy seen — {money(hit['buyUsd'])}</b>"
     L.append(bought)
     if hit.get("qty"):
         L.append(f"{_amount(hit['qty'])} {esc(hit.get('symbol') or 'tokens')}"

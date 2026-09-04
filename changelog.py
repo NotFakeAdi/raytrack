@@ -16,6 +16,31 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.04.9",
+        "headline": "\"First buy\" now means it, and a switch that stops everything",
+        "fixed": [
+            "A wallet with <b>a hundred prior transactions</b> on a token was "
+            "announced as a first buyer, again and again. The test compared "
+            "position value against the buy — and a wallet whose portfolio "
+            "cannot be priced looks empty, and empty looked new. It now reads "
+            "the token account's own signature history, which is created by the "
+            "first buy and touched by every trade after. Checked against the "
+            "wallet from the reports: 100 prior transactions, so it is a top-up "
+            "and says so.",
+            "The card now distinguishes three things it used to say one way: a "
+            "genuine first buy, a top-up with the count behind it, and a lookup "
+            "that failed — which is hedged rather than claimed.",
+            "A revocation notice was never delivered: the code referred to a "
+            "constant that had become a function, and the failure was swallowed "
+            "by a bare except. It names who to ask now, and a failure is logged.",
+        ],
+        "added": [
+            "<b>/lockdown</b> — stops the bot in every chat except the home "
+            "rooms and tells each one it is temporarily paused. "
+            "<code>/lockdown off</code> lifts it and tells them again.",
+        ],
+    },
+    {
         "version": "2026.09.04.8",
         "headline": "Admin commands say so, and pages about people stay private",
         "fixed": [

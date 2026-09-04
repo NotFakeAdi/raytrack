@@ -48,7 +48,7 @@ SEED_CODES = [
 # or 1/I, which are the characters people mistype reading a code aloud.
 ALPHABET = "23456789BCDFGHJKLMNPQRSTVWXYZ"
 
-_EMPTY = {"chats": {}, "codes": {}, "greeted": {}, "leaving": {}}
+_EMPTY = {"chats": {}, "codes": {}, "greeted": {}, "leaving": {}, "meta": {}}
 
 
 BACKUP = FILE.with_suffix(".bak")
@@ -145,7 +145,23 @@ def allow_chat(chat_id) -> None:
         pass
 
 
+def lockdown_on() -> bool:
+    return bool((_db.get("meta") or {}).get("lockdown"))
+
+
+def set_lockdown(on: bool) -> None:
+    global _db
+    _db = _load()
+    _db.setdefault("meta", {})["lockdown"] = bool(on)
+    _save(_db)
+
+
 def is_allowed(chat_id) -> bool:
+    # Lockdown closes everywhere except the home rooms, which is where the
+    # switch has to be operated from and where the alerts still need to land.
+    if lockdown_on() and not (config.CHAT_IDS and chat_id in config.CHAT_IDS):
+        return False
+
     # Environment allowlist first, so chats served before codes existed are
     # grandfathered in rather than being locked out by an upgrade.
     if config.CHAT_IDS and chat_id in config.CHAT_IDS:

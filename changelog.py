@@ -16,6 +16,25 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.04.19",
+        "headline": "The transaction check is mandatory now",
+        "changed": [
+            "<b>No buy alert goes out until the chain has said whether it is a "
+            "first buy.</b> The token account's history is read, tried three "
+            "times, and if it still will not answer the alert is dropped rather "
+            "than hedged. A sentence that reads as a first buy when nothing was "
+            "checked is worse than no message.",
+            "The wording follows the count and only the count: zero prior "
+            "transactions is <b>First buy</b>, anything above it is <b>Added — "
+            "already N+ transactions on this token</b>. There is no third "
+            "wording, because there is no third thing the bot is allowed to "
+            "believe.",
+            "A failed read releases the wallet rather than remembering it, so "
+            "its next buy is judged from scratch instead of inheriting the "
+            "failure.",
+        ],
+    },
+    {
         "version": "2026.09.04.18",
         "headline": "The guard that was never called, and a claim that should never have been made",
         "fixed": [

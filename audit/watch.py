@@ -293,7 +293,7 @@ async def token_history(owner: str, mint: str, before_ts: int) -> int | None:
     # desk quoting both sides into a whale making a first buy -- which is the
     # most wrong this bot can be about a wallet.
     sigs = None
-    for attempt in range(2):
+    for attempt in range(3):
         try:
             async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
                 acct = await h.token_account(owner, mint)
@@ -304,8 +304,8 @@ async def token_history(owner: str, mint: str, before_ts: int) -> int | None:
                 break
         except Exception:
             sigs = None
-        if attempt == 0:
-            await asyncio.sleep(1.5)
+        if attempt < 2:
+            await asyncio.sleep(1.5 * (attempt + 1))
     if not isinstance(sigs, list):
         return None
     return sum(1 for s in sigs
@@ -800,6 +800,24 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     # The token account's own signature history answers it outright: created by
     # the first buy, touched by every trade after.
     prior = await token_history(leg["wallet"], leg["mint"], leg["ts"])
+
+    # The history is not optional.
+    #
+    # Whether this is a first buy or the hundredth is the single most important
+    # thing the card says, and it is the one thing that cannot be guessed from
+    # anything else: an unpriced wallet looks empty, and empty looks new. When
+    # the chain will not say, the honest output is no alert -- not a hedged
+    # sentence, which is what shipped three times and read as a first buy each
+    # time.
+    #
+    # The claim is released rather than kept, so the wallet's next buy is judged
+    # from scratch instead of inheriting this failure.
+    if prior is None:
+        entry.setdefault("alerted", {}).pop(leg["wallet"], None)
+        _save()
+        print(f"[watch] {leg['wallet'][:8]} on {entry.get('symbol')}: could not "
+              "read its history with this token, so not alerting")
+        return None
 
     held_before = None
     if prior:

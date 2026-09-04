@@ -549,6 +549,30 @@ def test_only_one_instance_announces_a_release():
     check("the claim is re-checked after the settle", seg.count("claim") >= 3, True)
 
 
+# --- the alert that guessed instead of checking ----------------------------
+def test_the_history_check_is_mandatory():
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "audit", "watch.py"), encoding="utf-8").read()
+    body = src[src.index("async def judge("):]
+    check("judge reads the token history", "await token_history(" in body, True)
+    # and refuses to alert without it, rather than hedging the wording
+    after = body[body.index("await token_history("):]
+    after = after[:after.index("held_before")]
+    check("an unreadable history stops the alert", "return None" in after, True)
+    check("and releases the claim so the next buy is judged fresh",
+          "pop(leg[" in after, True)
+
+    from audit import render
+    hit = {"kind": "major", "owner": "W", "mint": "M", "labels": ["whale"],
+           "buyUsd": 104, "mcap": 202000, "symbol": "P", "sig": "s",
+           "heldBefore": None, "reasons": [], "usdKnown": True, "usdTotal": 1,
+           "positionCount": 1, "positions": [], "gmgn": {}, "token": {}}
+    check("only a counted zero is called a first buy",
+          "First buy" in render.watch_alert({**hit, "priorTxs": 0}), True)
+    check("a counted history is called an addition",
+          "Added" in render.watch_alert({**hit, "priorTxs": 12}), True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

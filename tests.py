@@ -483,6 +483,18 @@ def test_access_list_separates_dms_from_groups():
           chatlist.panel("nonsense")[0].startswith(chatlist.panel("dm")[0][:20]), True)
 
 
+# --- 99 trades on one token read as a whale taking a position --------------
+def test_heavy_two_way_flow_is_labelled_market_maker():
+    from audit import render, watch
+    check("the threshold is a count of trades with one token",
+          isinstance(watch.MM_MIN_TXS, int) and watch.MM_MIN_TXS > 1, True)
+    check("the badge leads, because it changes what the others mean",
+          render._badges(["whale", "mm"])[0], "MARKET MAKER")
+    check("it survives with no GMGN record, since the count evidences it",
+          "mm" in watch._supported({"usdKnown": True}, None, ["mm", "whale"], [])[0],
+          True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

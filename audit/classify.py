@@ -29,6 +29,11 @@ LABELS = [
     # changes what a position means -- the balance is inventory rather than
     # conviction -- which is why it is worth saying at all.
     "arb",
+    # Market making on the token being looked at: many trades, both directions.
+    # Its own label rather than a flavour of bot, because it says what the
+    # balance means -- inventory, quoted on both sides -- rather than who is
+    # pressing the button.
+    "mm",
     "fresh",
     "new_holder",
     # Two dormancy tiers, longest first so primary_label prefers the notable one.
@@ -56,6 +61,7 @@ LABEL_NAMES = {
     "bot": "Bot",
     "exchange": "Potential exchange",
     "arb": "Arbitrage",
+    "mm": "Market maker",
 }
 
 

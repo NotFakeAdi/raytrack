@@ -16,6 +16,24 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.04.13",
+        "headline": "A market maker is no longer read as a whale taking a position",
+        "added": [
+            "A buyer with dozens of trades already on the token it just bought is "
+            "flagged <b>MARKET MAKER</b>, and that badge leads because it changes "
+            "what every other one on the row means. Two-way flow is inventory, "
+            "not conviction. Counted from the same transaction history that tells "
+            "a first buy from a top-up, so it costs nothing extra.",
+        ],
+        "fixed": [
+            "<b>If you are seeing \"first buy seen\" and \"could not be priced\" "
+            "on wallets that are neither, the running build is behind.</b> The "
+            "wallet from the last report reads 99 prior transactions and prices "
+            "at $1.2m across 26 positions on the current code; the card said "
+            "neither. A deploy resolves it.",
+        ],
+    },
+    {
         "version": "2026.09.04.12",
         "headline": "The access list is two pages with buttons",
         "changed": [

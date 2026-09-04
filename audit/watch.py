@@ -66,6 +66,13 @@ MIN_DCA_USD = float(os.getenv("WATCH_MIN_DCA_USD", "100"))
 # be judged, and the quota is shared with every scan and every other watch.
 HOURLY_LOOKUPS = 40
 
+# Transactions with ONE token, by one wallet, past which this is a desk rather
+# than a position. Ninety-nine trades on a single memecoin is two-way flow --
+# somebody quoting both sides -- and reading that as conviction is the opposite
+# of what it means. Counted from the token account's own history, which is
+# already fetched to tell a first buy from a top-up, so it costs nothing extra.
+MM_MIN_TXS = 30
+
 # What the prompt offers when an address is pasted. A watch is a standing cost
 # — it holds a pool on the webhook and spends quota on every qualifying buy —
 # so every one of them ends by itself. Nothing here runs forever by accident.
@@ -551,6 +558,8 @@ def _supported(w: dict, record, labels: list, reasons: list) -> tuple[list, list
     if "whale" in out and not w.get("usdKnown"):
         out.remove("whale")
         reasons = [r for r in reasons if not r.startswith("wallet holds $")]
+    # "mm" is evidenced by the transaction count that produced it, which travels
+    # with the alert, so it needs no record.
     if not record:
         # kol, smart_money, bot and arb all come from the GMGN record. Without
         # one in hand there is nothing behind them.
@@ -754,6 +763,10 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     # The token account's own signature history answers it outright: created by
     # the first buy, touched by every trade after.
     prior = await token_history(leg["wallet"], leg["mint"], leg["ts"])
+    if prior and prior >= MM_MIN_TXS:
+        labels.append("mm")
+        reasons.append(f"{prior}+ transactions on this token already — two-way "
+                       "flow, so the balance is inventory rather than a position")
     held_before = None
     if prior:
         sym = (entry.get("symbol") or "").strip().lower()

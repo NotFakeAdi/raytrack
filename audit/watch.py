@@ -809,6 +809,29 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
                 held_before = max(0.0, pos["usd"] - usd)
                 break
 
+    # Every label has to be supported by the data going out with it.
+    #
+    # This call went missing: it was inserted into a block that a later edit
+    # rewrote, and the rewrite took the call with it while leaving the function
+    # behind. The unit test kept passing because it called the function
+    # directly, so a guard that was never reached looked healthy for four
+    # releases. There is now a test that asserts the CALL exists.
+    labels, reasons = _supported(w, record, labels, reasons)
+    if not labels:
+        rec = entry["alerted"][leg["wallet"]]
+        rec.update({"claimed": False, "labels": []})
+        _save()
+        print(f"[watch] {leg['wallet'][:8]}: nothing left after the evidence "
+              f"check, not alerting")
+        return None
+
+    # Logged with the inputs, so the next card that looks wrong can be checked
+    # against what the code actually saw rather than guessed at from the card.
+    print(f"[watch] {leg['wallet'][:8]} on {entry.get('symbol')}: "
+          f"prior={prior} usdKnown={w.get('usdKnown')} "
+          f"usdTotal={round(w.get('usdTotal') or 0)} record={bool(record)} "
+          f"labels={labels}")
+
     rec = entry["alerted"][leg["wallet"]]
     rec.update({"at": int(time.time()), "labels": labels, "claimed": False,
                 "lastNote": int(time.time())})

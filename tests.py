@@ -47,6 +47,18 @@ def check(name, got, want):
 
 # --- "WHALE above 'could not be priced'" ------------------------------------
 def test_labels_need_evidence():
+    # The CALL, not just the function. This guard existed and was unreachable
+    # for four releases: an edit rewrote the block it sat in and took the call
+    # with it, while this test kept passing because it exercised the helper
+    # directly. A helper nothing calls is not a guard.
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "audit", "watch.py"), encoding="utf-8").read()
+    body = src[src.index("async def judge("):]
+    check("the evidence guard is actually called from judge",
+          "_supported(" in body, True)
+    check("and its result is what gets used",
+          "labels, reasons = _supported(" in body, True)
+
     from audit.watch import _supported
     check("whale is dropped when the wallet could not be priced",
           _supported({"usdKnown": False}, {"r": 1}, ["whale", "fresh"], [])[0], ["fresh"])
@@ -378,7 +390,10 @@ def test_first_buy_is_decided_by_transaction_history():
           "First buy" in many, False)
     check("and is described as adding", "Added" in many, True)
     check("a genuine first buy says so plainly", "First buy — " in first, True)
-    check("an unknown history is hedged", "First buy seen" in unknown, True)
+    # An unread history is not a hedged first buy, it is no claim at all.
+    check("an unknown history makes no first-buy claim",
+          "First buy" in unknown, False)
+    check("and still states the buy", "Bought" in unknown, True)
 
 
 # --- stopping everything without stopping the home rooms -------------------

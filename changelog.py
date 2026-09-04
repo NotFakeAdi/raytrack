@@ -16,6 +16,26 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.04.18",
+        "headline": "The guard that was never called, and a claim that should never have been made",
+        "fixed": [
+            "<b>The check that stops a card claiming what it cannot show was "
+            "never running.</b> It was written four releases ago, then an edit "
+            "rewrote the block it sat in and took the call with it, leaving the "
+            "function behind. Its test kept passing because it called the "
+            "function directly — so a guard nothing reached looked healthy. That "
+            "is why WHALE kept appearing above \"wallet worth could not be "
+            "priced\". It is wired in, proven to fire, and there is now a test "
+            "that asserts the call exists rather than the helper.",
+            "<b>An unread history is no longer reported as a first buy.</b> When "
+            "the lookup fails the card says only \"Bought $X at $Y mc\" — no "
+            "claim about whether anything came before it. Every fix until now "
+            "addressed why the lookup failed; none addressed what to print when "
+            "it does, which is why the same wrong sentence survived three "
+            "reports.",
+        ],
+    },
+    {
         "version": "2026.09.04.17",
         "headline": "One release note per release",
         "fixed": [

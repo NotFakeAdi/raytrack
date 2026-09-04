@@ -985,7 +985,10 @@ def watch_alert(hit: dict) -> str:
     addr = hit.get("owner") or hit.get("address")
     tiers = _badges(hit.get("labels") or [])
 
-    verb = "added to" if hit.get("priorTxs") else "bought"
+    # "bought" only when the history says this is the first. Unknown reads the
+    # same as a top-up here, because overstating a first buy is the failure that
+    # actually costs somebody money.
+    verb = "bought" if hit.get("priorTxs") == 0 else "added to"
     L = [f"🚨 <b>{esc(' · '.join(tiers))}</b> {verb} "
          f"<b>{esc(_ticker(hit.get('symbol')))}</b>",
          f"<b>Token</b> <code>{esc(hit.get('mint') or '')}</code>",
@@ -1017,7 +1020,15 @@ def watch_alert(hit: dict) -> str:
     elif prior == 0:
         bought = f"<b>First buy — {money(hit['buyUsd'])}</b>"
     else:
-        bought = f"<b>First buy seen — {money(hit['buyUsd'])}</b>"
+        # priorTxs is None: the history lookup did not answer. It is NOT zero,
+        # and it is not "the first buy I saw" either -- both of those are claims
+        # about a history nobody read. Say only what is certain: a buy happened.
+        #
+        # Said plainly because the wrong version of this line survived three
+        # reports: a wallet with a hundred prior transactions kept being
+        # announced as a first buyer, and every fix so far addressed why the
+        # lookup failed rather than what to print when it does.
+        bought = f"<b>Bought {money(hit['buyUsd'])}</b>"
     # The market cap the buy happened at, on the same line as the size.
     #
     # This is the number the whole alert is for: $312 at a $200k cap and $312

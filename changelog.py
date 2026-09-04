@@ -16,6 +16,19 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.04.7",
+        "headline": "See who has private access, and take it back",
+        "added": [
+            "<b>/dmuser</b> — everyone using the bot in direct messages, how long "
+            "they have had access, when they last used it, which code let them "
+            "in, and a revoke button for each. Anybody else who tries it is told "
+            "plainly that it is not for them rather than being ignored.",
+            "Revoking is a full exit: access, the setup agreement and the record "
+            "of having been greeted all go, and the person is told. Starting "
+            "again means a fresh code and the whole introduction.",
+        ],
+    },
+    {
         "version": "2026.09.04.6",
         "headline": "You get told when somebody else uses the bot",
         "added": [

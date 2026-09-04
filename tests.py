@@ -232,6 +232,36 @@ def test_notifications_are_about_other_people():
     check("a stranger's action is reported once, and only once", sent, [-100777])
 
 
+# --- an admin page that must not leak or half-revoke -----------------------
+def test_dmuser_is_admin_only_and_revokes_fully():
+    import importlib
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    os.environ["TELEGRAM_ADMIN_IDS"] = "42"
+    os.environ.pop("TELEGRAM_CHAT_IDS", None)
+    import config
+    importlib.reload(config)
+    import access
+    importlib.reload(access)
+    import dmusers
+    importlib.reload(dmusers)
+
+    access.redeem(access.SEED_CODES[0], {"id": 555, "type": "private", "username": "a"})
+    access.set_agreed(555)
+    check("a DM shows up in the list", len(access.dm_chats()), 1)
+    access.forget(555)
+    check("revoking removes access", access.is_allowed(555), False)
+    check("revoking clears the agreement", access.has_agreed(555), False)
+    check("revoking clears the greeting, so they start over", access.greeted(555), False)
+    check("and they leave the list", len(access.dm_chats()), 0)
+
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "commands.py"), encoding="utf-8").read()
+    block = src[src.index('if data.startswith("du|")'):]
+    block = block[:block.index("return")]
+    check("the revoke callback checks the presser is an admin",
+          "access.is_admin" in block, True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

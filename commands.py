@@ -17,6 +17,7 @@ import access
 import alertprefs
 import intro
 import notify
+import dmusers
 import quota
 import selftest
 import trackprefs
@@ -169,6 +170,29 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
                                       (cq.get('from') or {}).get('id')):
         return
 
+    # /dmuser: paging, and taking somebody's access back.
+    if data.startswith("du|"):
+        parts = data.split("|")
+        uid = ((cq.get("from") or {}).get("id"))
+        if not access.is_admin(uid):
+            return
+        if parts[1] == "noop":
+            return
+        if parts[1] == "rev":
+            target = parts[2]
+            access.forget(target)
+            try:
+                await tg(client, "sendMessage", chat_id=int(target),
+                         text=dmusers.REVOKED_NOTICE, parse_mode="HTML")
+            except Exception:
+                pass  # they may have blocked the bot; the revocation still stands
+        page = int(parts[2]) if parts[1] == "p" else 0
+        text, kb = dmusers.panel(page)
+        await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                 text=text, parse_mode="HTML", disable_web_page_preview=True,
+                 reply_markup=kb)
+        return
+
     # The setup read, and the button that ends it.
     if data.startswith("su|"):
         parts = data.split("|")
@@ -307,7 +331,7 @@ async def handle_membership(client: httpx.AsyncClient, mcm: dict) -> None:
 KNOWN = ("help", "home", "info", "scan", "walletcheck", "wallet", "status",
          "watch", "unwatch", "watchlist", "walletalerts", "trackedwallets",
          "list", "top", "settings", "redeem", "add", "remove", "set",
-         "newcode", "chats")
+         "newcode", "chats", "lock", "terminatebot", "selftest", "dmuser")
 
 
 # Commands that work in a locked chat, because they are how it stops being one.
@@ -327,7 +351,8 @@ def _stamp(ts) -> str:
 # does not make an unauthorised room authorised.
 # selftest is here too: a diagnostic that only runs once everything else
 # already works is a diagnostic for the wrong day.
-ADMIN_UNLOCK_CMDS = {"newcode", "chats", "lock", "terminatebot", "selftest"}
+ADMIN_UNLOCK_CMDS = {"newcode", "chats", "lock", "terminatebot", "selftest",
+                     "dmuser"}
 
 
 def _near(cmd: str) -> str | None:
@@ -549,6 +574,10 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         await reply(client, chat_id, intro.NUDGE, mid, markup=intro.nudge_keyboard())
         return
 
+    # Quietly note that this chat is alive, for the /dmuser list.
+    access.touch(chat_id, ((msg.get("from") or {}).get("username")
+                           or (msg.get("from") or {}).get("first_name")))
+
     if cmd in ("start", "help"):
         await reply(client, chat_id,
                     helpmenu.panel("home", is_admin=uid in ADMIN_IDS)
@@ -696,6 +725,16 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                     + "<i>Access here is revoked when it goes, so adding it back "
                       "needs a fresh code. </i><code>/terminatebot cancel</code>"
                       "<i> calls it off.</i>", mid)
+
+    elif cmd in ("dmuser", "dmusers", "users"):
+        # Refused out loud rather than ignored. An admin command that is silent
+        # for everybody else looks broken to them, and this one is guessable
+        # enough that somebody will try it.
+        if not access.is_admin(uid):
+            await reply(client, chat_id, dmusers.NOT_YOURS, mid)
+            return
+        text, kb = dmusers.panel()
+        await reply(client, chat_id, text, mid, markup=kb)
 
     elif cmd in ("selftest", "diagnose", "checkup") and access.is_admin(uid):
         sent = await reply(client, chat_id, "🩺 Checking every part…", mid)

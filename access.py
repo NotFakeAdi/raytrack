@@ -308,6 +308,34 @@ def revoke(chat_id) -> bool:
     return True
 
 
+# Written at most this often per chat. Recording every command would mean a
+# file write per message, which is a lot of disk for a timestamp nobody reads
+# more precisely than "today".
+TOUCH_INTERVAL = 300
+
+
+def touch(chat_id, name: str | None = None) -> None:
+    """Note that this chat used the bot just now."""
+    row = (_db.get("chats") or {}).get(str(chat_id))
+    if row is None:
+        return
+    now = int(time.time())
+    if name and not row.get("who"):
+        row["who"] = name
+    if now - int(row.get("lastSeen") or 0) < TOUCH_INTERVAL:
+        row["lastSeen"] = now      # in memory only, until the interval passes
+        return
+    row["lastSeen"] = now
+    _save(_db)
+
+
+def dm_chats() -> list[dict]:
+    """Private chats that have unlocked the bot, most recently active first."""
+    rows = [{"id": k, **v} for k, v in (_load().get("chats") or {}).items()
+            if v.get("type") == "private"]
+    return sorted(rows, key=lambda r: -(r.get("lastSeen") or r.get("added") or 0))
+
+
 def chats() -> list[dict]:
     return [{"id": k, **v} for k, v in _load()["chats"].items()]
 

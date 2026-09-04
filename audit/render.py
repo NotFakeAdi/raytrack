@@ -952,6 +952,29 @@ def watch_dca(hit: dict) -> str:
     ])
 
 
+def _token_line(hit: dict) -> str | None:
+    """The token itself, in one line.
+
+    A buy reads completely differently against forty thousand dollars of
+    liquidity than against two million, and an alert that names a size without
+    naming what it was spent into is asking the reader to go and look it up.
+    """
+    t = hit.get("token") or {}
+    bits = []
+    if t.get("liquidity"):
+        bits.append(f"{money(t['liquidity'])} liquidity")
+    if t.get("volume24h"):
+        bits.append(f"{money(t['volume24h'])} traded today")
+    if t.get("change24h") is not None:
+        bits.append(f"{moved(t['change24h'])} today")
+    if t.get("pairCreatedAt"):
+        age = (time.time() - t["pairCreatedAt"] / 1000)
+        if age > 0:
+            bits.append(("pool " + _left(age) + " old") if age < 86400
+                        else f"pool {round(age / 86400)}d old")
+    return " · ".join(bits) if bits else None
+
+
 def watch_alert(hit: dict) -> str:
     """One buyer, worth interrupting a group for.
 
@@ -1001,6 +1024,8 @@ def watch_alert(hit: dict) -> str:
     if hit.get("qty"):
         L.append(f"{_amount(hit['qty'])} {esc(hit.get('symbol') or 'tokens')}"
                  + (f" — {hit['supplyPct']:.2f}% of supply" if hit.get("supplyPct") else ""))
+    if line := _token_line(hit):
+        L.append(f"<i>{line}</i>")
 
     # Movement since the watch was set, when there is a before to compare to.
     if hit.get("mcapAtWatch") and hit.get("mcap"):

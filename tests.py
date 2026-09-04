@@ -495,6 +495,24 @@ def test_heavy_two_way_flow_is_labelled_market_maker():
           True)
 
 
+# --- an alert that named a size without naming what it bought into ---------
+def test_buy_alerts_carry_token_context():
+    from audit import render
+    hit = {"kind": "major", "owner": "W", "mint": "M", "labels": ["fresh"],
+           "buyUsd": 1000, "mcap": 4686901, "symbol": "TOAD", "sig": "s",
+           "priorTxs": 0, "heldBefore": None, "qty": 208370, "reasons": [],
+           "usdKnown": True, "usdTotal": 1025, "positionCount": 2,
+           "positions": [], "gmgn": {},
+           "token": {"liquidity": 364375.7, "volume24h": 619503.74,
+                     "change24h": 24.11}}
+    card = render.watch_alert(hit)
+    for want in ("364k liquidity", "620k traded today", "+24"):
+        check(f"the card carries {want}", want in card, True)
+    # and says nothing rather than something empty when there is no data
+    bare = render.watch_alert({**hit, "token": {}})
+    check("no token data means no empty line", "liquidity" in bare, False)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

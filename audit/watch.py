@@ -295,6 +295,25 @@ async def token_history(owner: str, mint: str, before_ts: int) -> int | None:
                if (s or {}).get("blockTime") and s["blockTime"] < before_ts)
 
 
+async def _token_snapshot(client, mint: str) -> dict:
+    """What the token itself looks like, for the alert that names it.
+
+    The market lookup already happens for the cap; everything else in the same
+    response was being thrown away. A buy reads completely differently against
+    a token with $40k of liquidity than one with two million, and that context
+    was a field access away the whole time.
+    """
+    try:
+        m = await get_market(client, mint) or {}
+    except Exception:
+        return {}
+    return {"mcap": m.get("marketCap") or m.get("fdv"),
+            "liquidity": (m.get("liquidityUsd")),
+            "volume24h": m.get("volume24h"),
+            "change24h": m.get("change24h"),
+            "pairCreatedAt": m.get("pairCreatedAt")}
+
+
 async def _mcap(client, mint: str) -> float | None:
     """The token's market cap, from either of two indexes.
 
@@ -719,7 +738,8 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     # context around it. Both of these are one call each and both can fail
     # without costing the alert: a missing market cap prints nothing, a missing
     # record prints nothing. Neither is invented.
-    mcap = await _mcap(client, leg["mint"])
+    snap = await _token_snapshot(client, leg["mint"])
+    mcap = snap.get("mcap") or await _mcap(client, leg["mint"])
 
     record = store.get_gmgn(leg["wallet"])
     if record is None:
@@ -783,7 +803,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     _save()
     return {**w, "kind": "major", "heldBefore": held_before, "priorTxs": prior,
             "labels": labels, "reasons": reasons, "buyUsd": usd,
-            "qty": leg.get("qty"), "mcap": mcap,
+            "qty": leg.get("qty"), "mcap": mcap, "token": snap,
             "mcapAtWatch": entry.get("mcapAtWatch"), "gmgn": record,
             "symbol": entry.get("symbol"), "mint": leg["mint"], "sig": leg["sig"],
             "ts": leg["ts"]}

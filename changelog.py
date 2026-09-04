@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.04.14",
+        "headline": "Buy alerts say what the token looks like, not just the buy",
+        "added": [
+            "One line of token context under every buy: liquidity, what has "
+            "traded today, the move today, and how old the pool is. A $1k buy "
+            "reads completely differently against $40k of liquidity than against "
+            "two million, and an alert that named the size without naming what it "
+            "was spent into asked you to go and look that up. The data was "
+            "already being fetched for the market cap and thrown away.",
+        ],
+    },
+    {
         "version": "2026.09.04.13",
         "headline": "A market maker is no longer read as a whale taking a position",
         "added": [

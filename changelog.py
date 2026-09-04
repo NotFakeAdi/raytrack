@@ -16,6 +16,20 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.11",
+        "headline": "The card leads with what it is opened for",
+        "changed": [
+            "Market cap, the day's move and what is happening in the last hour "
+            "now sit together in the one quoted block at the top. Telegram "
+            "draws a coloured rule beside a quote and that rule is the "
+            "strongest mark on the card — it had been marking the liquidity "
+            "and the holder list, which is the wrong way round.",
+            "Everything after it — liquidity, volume, holders, authorities — is "
+            "supporting detail and now reads as such: unmarked, in order, below "
+            "the numbers people actually paste an address to see.",
+        ],
+    },
+    {
         "version": "2026.09.05.10",
         "headline": "Two numbers that could be misread",
         "changed": [

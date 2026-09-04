@@ -1255,6 +1255,39 @@ def test_a_price_move_cannot_be_misread():
     check("the row says what those numbers are",
           "biggest wallets" in card, True)
 
+def test_the_card_leads_with_what_it_is_opened_for():
+    """Reported: "when someone does this, what do they wanna know? the mc,
+    price change, movement etc. these all should be marked like my eye goes
+    there first". The quoted block is the strongest mark Telegram offers, and
+    it had been marking the liquidity and the holder list."""
+    from audit import render
+
+    card = render.price_card({
+        "mint": "M" * 43, "found": True, "symbol": "T", "name": "T",
+        "market": {"priceUsd": 0.0001773, "marketCap": 173_000, "change24h": -27.4,
+                   "change1h": 11.2, "liquidityUsd": 37_600, "volume24h": 170_000,
+                   "volume1h": 2_000, "buys1h": 29, "sells1h": 23,
+                   "dex": "pumpswap", "pairCount": 4},
+        "token": {}, "ageSeconds": 90_000, "liqRatio": 4.6,
+        "holders": {"owners": 957, "capped": False, "top": [2.5, 2.4, 2.3],
+                    "top10Pct": 21.0, "pooledPct": 17.0}})
+
+    marked = card.split("<blockquote>")[1].split("</blockquote>")[0]
+    check("there is exactly one marked block", card.count("<blockquote>"), 1)
+    check("the market cap is in it", "mcap" in marked, True)
+    check("so is the day's move", "in 24h" in marked, True)
+    check("and what is happening right now", "1h" in marked and "🟢" in marked, True)
+
+    # The supporting numbers must be outside it, or the mark means nothing.
+    for detail in ("Liquidity", "holders", "biggest wallets", "Volume"):
+        check(f"{detail} is not competing for the mark", detail in marked, False)
+        check(f"but {detail} is still on the card", detail in card, True)
+
+    # Order: the block comes before the detail, not after.
+    check("the mark comes before the detail",
+          card.index("</blockquote>") < card.index("Liquidity"), True)
+    check("and the ticker still leads the card", card.index("<b>T</b>") < card.index("<blockquote>"), True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

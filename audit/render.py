@@ -385,12 +385,12 @@ def _authorities(t: dict, m: dict | None = None) -> str | None:
 def price_card(q: dict) -> str:
     """What a token is, right now, in one read.
 
-    Grouped rather than stacked. Ten facts in ten consecutive lines is a wall:
-    every line opens with a different symbol, nothing tells the eye where one
-    subject ends and the next starts, and finding the one number you came for
-    means reading all of them. So it is four parts -- what it is worth, what is
-    happening in it, who holds it, and what to know before touching it -- with
-    the two blocks of detail set in quotes, which Telegram draws a rule beside.
+    Ordered by what somebody actually opens this for: market cap, which way it
+    has moved, and whether anything is happening in it right now. Those three
+    sit in the one quoted block, because Telegram draws a coloured rule beside
+    a quote and that rule is the strongest mark on the card -- it had been
+    marking the liquidity and the holder list, which is the wrong way round.
+    Everything after it is supporting detail and now reads as such.
 
     Deliberately the shallow half of a scan. Everything here comes from three
     calls, and the things it does not say -- who the holders are, when they
@@ -411,61 +411,65 @@ def price_card(q: dict) -> str:
     mcap = m.get("marketCap") or m.get("fdv")
     chg = m.get("change24h")
 
-    # The headline: what it is, what it is worth, which way it is going --
-    # three things on two lines, before any detail at all.
     lead = "🐂" if (chg or 0) > 0 else "🐻" if (chg or 0) < 0 else "➖"
     head = f"{lead} <b>{esc(sym)}</b>"
     if q.get("name") and q["name"].strip().lower() != sym.strip().lower():
         head += f" · <i>{esc(q['name'])}</i>"
     L = [head]
 
-    top = []
+    # The three things the card is opened for, and nothing else in here.
+    lede = []
+    first = []
     if mcap:
-        top.append(f"<b>{money(mcap)}</b> mcap")
+        first.append(f"💎 <b>{money(mcap)}</b> <i>mcap</i>")
     if chg is not None:
-        top.append(f"<b>{_delta(chg, '24h')}</b>")
+        first.append(f"<b>{_delta(chg, '24h')}</b>")
+    if first:
+        lede.append(" · ".join(first))
+
+    now = []
+    if m.get("change1h") is not None:
+        now.append(f"<b>{_delta(m['change1h'])}</b>")
+    said = _flow(m.get("buys1h"), m.get("sells1h"))
+    if said:
+        now.append(said)
+    if now:
+        lede.append("🕐 <b>1h</b> " + " · ".join(now))
+
     if price:
-        # Sub-cent prices need their zeros; $0.00 is not a price.
+        # Sub-cent prices need their zeros; $0.00 is not a price. Last of the
+        # three because it is the one nobody quotes each other.
         shown = (f"{price:.10f}".rstrip("0") if price < 0.01
                  else f"{price:,.4f}" if price < 1 else f"{price:,.2f}")
-        top.append(f"${shown}")
-    if top:
-        L.append(" · ".join(top))
+        lede.append(f"💵 <i>${shown}</i>")
+    if lede:
+        L += ["", quoted(lede)]
 
-    # What is happening in it.
-    flow = []
+    # Supporting detail, unmarked: read after the block above, not instead.
+    body = []
     if m.get("liquidityUsd"):
         ratio = q.get("liqRatio")
         # Market cap over liquidity: how many times bigger the paper value is
         # than the money that would have to be there to realise it.
-        flow.append(f"💦 <b>Liquidity</b> {money(m['liquidityUsd'])}"
+        body.append(f"💦 <b>Liquidity</b> {money(m['liquidityUsd'])}"
                     + (f" · <i>mcap is {ratio:.0f}x it</i>" if ratio and ratio >= 2 else "")
                     + (" · ⚠️ <i>thin</i>" if m["liquidityUsd"] < 15_000 else ""))
     if m.get("volume24h") is not None:
         vol = f"📊 <b>Volume</b> {_volume(m.get('volume24h'))} <i>24h</i>"
         if m.get("volume1h") is not None:
             vol += f" · {_volume(m['volume1h'])} <i>1h</i>"
-        flow.append(vol)
-    hour = []
-    if m.get("change1h") is not None:
-        hour.append(f"<b>{_delta(m['change1h'])}</b>")
-    said = _flow(m.get("buys1h"), m.get("sells1h"))
-    if said:
-        hour.append(said)
-    if hour:
-        flow.append("🕐 <b>Last hour</b> " + " · ".join(hour))
-    if flow:
-        L += ["", quoted(flow)]
+        body.append(vol)
+    if body:
+        L += [""] + body
 
-    # Who holds it. Jupiter counts holders too, and on a token too new for the
-    # chain read to finish it is the only count there is.
+    # Jupiter counts holders too, and on a token too new for the chain read to
+    # finish it is the only count there is.
     if not h.get("owners") and m.get("holderCount"):
         h = {**h, "owners": m["holderCount"], "capped": False}
     held = _concentration(h)
     if held:
-        L += ["", quoted(held)]
+        L += [""] + held
 
-    # What to know before touching it.
     tail = []
     auth = _authorities(t, m)
     if auth:

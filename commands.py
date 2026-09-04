@@ -290,7 +290,8 @@ async def handle_membership(client: httpx.AsyncClient, mcm: dict) -> None:
     # people who will read it are mostly not whoever added it.
     if not access.is_allowed(cid):
         access.mark_greeted(cid)
-        await reply(client, cid, intro.GREETING.format(owner=OWNER))
+        await reply(client, cid, intro.GREETING.format(owner=OWNER)
+                    + intro.address_hint(chat.get("type")))
     elif not access.has_agreed(cid):
         await reply(client, cid, intro.page(0), None, markup=intro.keyboard(0))
     else:
@@ -475,7 +476,8 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                      and f"@{config.BOT_USERNAME}".lower() in text.lower())
             if (chat.get("type") == "private" or named) and not access.greeted(chat_id):
                 access.mark_greeted(chat_id)
-                await reply(client, chat_id, intro.GREETING.format(owner=OWNER), mid)
+                await reply(client, chat_id, intro.GREETING.format(owner=OWNER)
+                            + intro.address_hint(chat.get("type")), mid)
             return
         # An answer to the Custom-duration prompt, recognised by what it replies
         # to. Checked before the paste handler, which would otherwise see "90m",
@@ -520,9 +522,11 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         if chat.get("type") == "private" or (addressed and cmd in KNOWN):
             if not access.greeted(chat_id):
                 access.mark_greeted(chat_id)
-                await reply(client, chat_id, intro.GREETING.format(owner=OWNER), mid)
+                await reply(client, chat_id, intro.GREETING.format(owner=OWNER)
+                            + intro.address_hint(chat.get("type")), mid)
             else:
-                await reply(client, chat_id, access.locked_message(chat, OWNER), mid)
+                await reply(client, chat_id, access.locked_message(chat, OWNER)
+                            + intro.address_hint(chat.get("type")), mid)
         return
 
     # Unlocked is not the same as set up. Redeeming proves somebody was given
@@ -538,7 +542,9 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         return
 
     if cmd in ("start", "help"):
-        await reply(client, chat_id, helpmenu.panel("home", is_admin=uid in ADMIN_IDS), mid,
+        await reply(client, chat_id,
+                    helpmenu.panel("home", is_admin=uid in ADMIN_IDS)
+                    + intro.address_hint(chat.get("type")), mid,
                     markup=helpmenu.keyboard("home"))
 
     elif cmd in ("status", "stats"):

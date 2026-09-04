@@ -71,6 +71,15 @@ BOT_OWNER_ID    = os.getenv("BOT_OWNER_ID", "").strip()
 # few seconds and for anything that runs outside the app.
 BOT_USERNAME = os.getenv("BOT_USERNAME", "").lstrip("@")
 
+# Whether plain "/command" reaches us in a group, or only "/command@thisbot".
+#
+# Telegram's privacy mode, read from getMe at boot rather than guessed. With it
+# on -- the default -- a bot that is not a group admin never receives a command
+# unless it is addressed by name, so the command does not fail: it never
+# arrives, and nothing can answer it. That is invisible from inside the group,
+# which is why it is worth saying out loud where the bot IS reached.
+BOT_READS_ALL = False
+
 PLATFORM = (os.getenv("PLATFORM", "").strip().lower()
             or ("discord" if DISCORD_TOKEN and not TELEGRAM_TOKEN else "telegram"))
 IS_DISCORD = PLATFORM == "discord"

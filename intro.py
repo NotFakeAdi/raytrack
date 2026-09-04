@@ -120,3 +120,21 @@ NUDGE = (
 
 def nudge_keyboard() -> dict:
     return {"inline_keyboard": [[{"text": "📖 Read it", "callback_data": "su|p|0"}]]}
+
+
+def address_hint(chat_type: str) -> str:
+    """The line that stops a group wondering why nothing happened.
+
+    Only shown where it is true and where it can be read: in a group, when
+    privacy mode means plain commands never arrive. It cannot be shown on the
+    command that failed, because that command was never delivered — so it goes
+    on the messages the bot IS reached by.
+    """
+    import config
+    if chat_type == "private" or config.BOT_READS_ALL:
+        return ""
+    me = config.BOT_USERNAME or "thisbot"
+    return ('\n\n' + "ℹ️ <i>In groups I only receive commands "
+            "addressed to me. Add</i> " + f"<code>@{me}</code>"
+            + "<i> to any command, like</i> " + f"<code>/help@{me}</code>"
+            + "<i> — tap to copy.</i>")

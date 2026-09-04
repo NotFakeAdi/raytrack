@@ -316,7 +316,10 @@ async def _learn_own_name() -> None:
         name = ((me or {}).get("result") or {}).get("username") or ""
         if name:
             config.BOT_USERNAME = name
-            print(f"[boot] I am @{name}")
+            config.BOT_READS_ALL = bool(
+                ((me or {}).get("result") or {}).get("can_read_all_group_messages"))
+            print(f"[boot] I am @{name} · plain group commands reach me: "
+                  f"{config.BOT_READS_ALL}")
     except Exception as e:
         print("[boot] getMe failed", type(e).__name__, e)
 

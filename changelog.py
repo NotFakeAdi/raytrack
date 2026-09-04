@@ -16,6 +16,20 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.04.5",
+        "headline": "The bot now tells a group how to reach it",
+        "added": [
+            "In a group where plain <code>/commands</code> do not arrive, the bot "
+            "says so and gives the form that works — <code>/help@phookabot</code>, "
+            "tap to copy. It appears on the greeting, the locked notice, "
+            "<code>/help</code> and the <code>/terminatebot</code> usage: the "
+            "messages that <i>do</i> reach a group. It cannot appear on the "
+            "command that failed, because that command was never delivered.",
+            "<b>/selftest</b> has a <b>Group reach</b> row saying whether plain "
+            "commands reach the bot in the chat it was run from.",
+        ],
+    },
+    {
         "version": "2026.09.04.4",
         "headline": "The home group cannot be terminated by accident",
         "changed": [

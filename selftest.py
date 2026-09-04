@@ -151,6 +151,23 @@ def _commands() -> tuple[str, str]:
     return OK, f"{len(st.COMMANDS)} commands, all routed"
 
 
+def _group_reach(chat_id) -> tuple[str, str]:
+    """Whether a plain /command in this room reaches the bot at all.
+
+    Worth its own row because the failure is invisible: the command is never
+    delivered, so nothing answers and nothing is logged, and it looks like the
+    bot ignored you.
+    """
+    if chat_id >= 0:
+        return OK, "direct chat — every message reaches me"
+    if config.BOT_READS_ALL:
+        return OK, "privacy off — plain /commands reach me"
+    me = config.BOT_USERNAME or "thisbot"
+    return WARN, (f"privacy on — plain /commands do NOT reach me here. Use "
+                  f"/command@{me}, make me an admin, or turn privacy off in "
+                  "BotFather")
+
+
 def _this_chat(chat_id) -> tuple[str, str]:
     import access
     import alertprefs
@@ -189,11 +206,12 @@ async def run(client, tg, chat_id) -> str:
         except Exception as e:
             icon, detail = BAD, f"{type(e).__name__}: {e}"
         rows.append((icon, name, detail))
-    try:
-        icon, detail = _this_chat(chat_id)
-    except Exception as e:
-        icon, detail = BAD, f"{type(e).__name__}: {e}"
-    rows.append((icon, "This chat", detail))
+    for name, check in (("Group reach", _group_reach), ("This chat", _this_chat)):
+        try:
+            icon, detail = check(chat_id)
+        except Exception as e:
+            icon, detail = BAD, f"{type(e).__name__}: {e}"
+        rows.append((icon, name, detail))
 
     bad = sum(1 for r in rows if r[0] == BAD)
     warn = sum(1 for r in rows if r[0] == WARN)

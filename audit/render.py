@@ -302,41 +302,41 @@ def _flow(buys, sells) -> str:
 def _concentration(h: dict | None) -> list[str]:
     """How many hold it, and how much the biggest few hold.
 
-    Two separate reads presented as one line, and each can fail without the
-    other: the count comes from paging and stops early on a large token, the
-    concentration comes from the twenty largest accounts and is exact at any
-    size. Pools are named separately rather than folded in — on most tokens the
-    largest account is the liquidity pool, and counting it would describe the
-    DEX rather than anybody holding the token.
+    Two separate reads on two lines, and each can fail without the other: the
+    count comes from paging and stops early on a large token, the spread comes
+    from the twenty largest accounts and is exact at any size. Pools are named
+    separately rather than folded in — on most tokens the largest account is
+    the liquidity pool, and counting it would describe the DEX rather than
+    anybody holding the token.
     """
     if not h:
-        return ["👥 <b>Holders</b> — <i>could not read them</i>"]
+        return ["👥 <b>TH:</b> <i>could not read the holders</i>"]
     owners = h.get("owners")
     count = (f"{owners:,}+" if h.get("capped") else f"{owners:,}") if owners else None
     top = h.get("top") or []
+    out = []
 
-    if not top:
-        if not count:
-            return ["👥 <b>Holders</b> — <i>too many accounts to read quickly; "
-                    "/scan counts them properly</i>"]
-        head = f"👥 <b>{count} holders</b>"
-        if (h.get("pooledPct") or 0) >= 1:
-            # Nothing wrong with the read: every one of the biggest accounts is
-            # a pool or a vault, which is itself the answer.
-            return [head, f"    <i>the largest accounts are all pools and "
-                          f"vaults — {h['pooledPct']:.0f}% of supply</i>"]
-        return [head, "    <i>could not work out the concentration</i>"]
+    if top:
+        # No verdict on the number: whether 40% in ten wallets is a treasury, a
+        # locker or one person is what /scan reads, and this has not looked.
+        out.append("👥 <b>TH:</b> " + "-".join(f"{p:.1f}" for p in top[:5])
+                   + f" <b>[{h['top10Pct']:.0f}%]</b>")
+    elif (h.get("pooledPct") or 0) >= 1:
+        # Nothing failed: every one of the biggest accounts is a pool or a
+        # vault, which is itself the answer.
+        out.append("👥 <b>TH:</b> <i>the largest accounts are all pools and "
+                   f"vaults — {h['pooledPct']:.0f}% of supply</i>")
+    elif count:
+        out.append("👥 <b>TH:</b> <i>too many accounts to weigh quickly</i>")
+    else:
+        return ["👥 <b>TH:</b> <i>too many accounts to read quickly — "
+                "/scan counts them properly</i>"]
 
-    head = f"👥 <b>{count} holders</b> · " if count else "👥 "
-    # No verdict on the number: whether 40% in ten wallets is a treasury, a
-    # locker or one person is what /scan reads, and this has not looked.
-    lines = [head + f"top {len(top)} hold <b>{h['top10Pct']:.0f}%</b> "
-             f"<i>of supply</i>",
-             "    <i>largest: " + "·".join(f"{p:.1f}" for p in top[:5]) + "%</i>"]
+    total = f"🏆 <b>Total:</b> {count}" if count else "🏆 <b>Total:</b> <i>not counted</i>"
     if (h.get("pooledPct") or 0) >= 1:
-        lines.append(f"    <i>pools and vaults hold another {h['pooledPct']:.0f}%"
-                     ", not counted above</i>")
-    return lines
+        total += f" · <i>pools hold {h['pooledPct']:.0f}%, not counted above</i>"
+    out.append(total)
+    return out
 
 
 def _authorities(t: dict) -> str | None:
@@ -356,6 +356,11 @@ def _authorities(t: dict) -> str | None:
 def price_card(q: dict) -> str:
     """What a token is, right now, in one read.
 
+    Laid out the way the trading bots everybody already reads lay it out: one
+    fact per line, label first, no blank lines between them. That density is
+    the point -- these cards are skimmed in a fast group, and a card that takes
+    a scroll is a card nobody finishes.
+
     Deliberately the shallow half of a scan. Everything here comes from three
     calls, and the things it does not say -- who the holders are, when they
     bought, how many wallets were made yesterday -- are said by /scan, which is
@@ -369,78 +374,78 @@ def price_card(q: dict) -> str:
                 "exactly like this.</i>")
 
     m, t = q.get("market") or {}, q.get("token") or {}
+    h = q.get("holders") or {}
     sym = q.get("symbol") or "?"
-    name = q.get("name")
     price = m.get("priceUsd")
     mcap = m.get("marketCap") or m.get("fdv")
+    chg = m.get("change24h")
 
-    head = f"💰 <b>{esc(sym)}</b>"
-    if name and name.strip().lower() != sym.strip().lower():
-        head += f" · {esc(name)}"
-    if m.get("change24h") is not None:
-        head += f" · <b>{moved(m['change24h'])}</b> <i>24h</i>"
+    lead = "🐂" if (chg or 0) > 0 else "🐻" if (chg or 0) < 0 else "➖"
+    head = f"{lead} <b>{esc(sym)}</b>"
+    if mcap:
+        head += f" [{money(mcap).lstrip('$')}"
+        head += f"/{moved(chg)}]" if chg is not None else "]"
+    if q.get("name") and q["name"].strip().lower() != sym.strip().lower():
+        head += f" · {esc(q['name'])}"
+    L = [head]
 
-    L = [head, ""]
+    venue = ["Solana"]
+    if m.get("dex"):
+        venue.append("@ " + esc(m["dex"]))
+    if m.get("pairCount"):
+        venue.append(f"· {m['pairCount']} pool" + ("s" if m["pairCount"] != 1 else ""))
+    L.append("🔗 " + " ".join(venue))
 
     if price:
         # Sub-cent prices need their zeros; $0.00 is not a price.
-        shown = (f"${price:.10f}".rstrip("0") if price < 0.01
-                 else f"${price:,.4f}" if price < 1
-                 else f"${price:,.2f}")
-        L.append(f"💵 <b>{shown}</b>")
+        shown = (f"{price:.10f}".rstrip("0") if price < 0.01
+                 else f"{price:,.4f}" if price < 1 else f"{price:,.2f}")
+        L.append(f"💰 <b>USD:</b> {shown}")
     if mcap:
-        L.append(f"📊 <b>{money(mcap)}</b> market cap"
-                 + (f" · FDV {money(m['fdv'])}" if m.get("fdv") and m.get("marketCap")
-                    and abs(m["fdv"] - m["marketCap"]) / m["fdv"] > 0.05 else ""))
+        line = f"💎 <b>MC:</b> {money(mcap)}"
+        if m.get("fdv") and m.get("marketCap") and abs(m["fdv"] - m["marketCap"]) / m["fdv"] > 0.05:
+            line += f" · FDV: {money(m['fdv'])}"
+        L.append(line)
     if m.get("liquidityUsd"):
         ratio = q.get("liqRatio")
         # Market cap over liquidity: how many times bigger the paper value is
         # than the money that would have to be there to realise it.
-        L.append(f"🌊 <b>{money(m['liquidityUsd'])}</b> liquidity"
-                 + (f" · <i>mcap is {ratio:.0f}x it</i>" if ratio and ratio >= 2 else "")
-                 + (" · <i>thin</i>" if m["liquidityUsd"] < 15_000 else ""))
+        L.append(f"💦 <b>Liq:</b> {money(m['liquidityUsd'])}"
+                 + (f" [x{ratio:.0f}]" if ratio and ratio >= 2 else "")
+                 + (" ⚠️ <i>thin</i>" if m["liquidityUsd"] < 15_000 else ""))
 
-    L.append("")
-    L.append(f"📈 <b>Volume</b> 24h {_volume(m.get('volume24h'))}"
-             + (f" · 1h {_volume(m.get('volume1h'))}" if m.get("volume1h") else ""))
-    if m.get("change1h") is not None or m.get("buys1h") is not None:
-        bits = []
+    vol = f"📊 <b>Vol:</b> {_volume(m.get('volume24h'))}"
+    if q.get("ageSeconds") is not None:
+        vol += f" · <b>Age:</b> {_span(q['ageSeconds'])}"
+    L.append(vol)
+
+    if m.get("volume1h") is not None or m.get("change1h") is not None:
+        bits = [_volume(m.get("volume1h"))] if m.get("volume1h") is not None else []
         if m.get("change1h") is not None:
             bits.append(f"<b>{moved(m['change1h'])}</b>")
         flow = _flow(m.get("buys1h"), m.get("sells1h"))
-        if flow:
-            bits.append(flow)
-        L.append("🕐 <b>1h</b> " + " · ".join(bits))
+        L.append("📈 <b>1H:</b> " + " · ".join(bits) + (f"  {flow}" if flow else ""))
 
-    L.append("")
-    L += _concentration(q.get("holders"))
+    L += _concentration(h)
+
     auth = _authorities(t) if t else None
     if auth:
         L.append(auth)
 
-    where = []
-    if m.get("dex"):
-        where.append(esc(m["dex"]))
-    if q.get("ageSeconds") is not None:
-        where.append(f"{_span(q['ageSeconds'])} old")
-    if m.get("pairCount"):
-        where.append(f"{m['pairCount']} pool" + ("s" if m["pairCount"] != 1 else ""))
-    if where:
-        L.append("🏷 " + " · ".join(where))
-
     links = []
     if m.get("website"):
-        links.append(f'<a href="{esc(m["website"])}">site</a>')
+        links.append(f'<a href="{esc(m["website"])}">Site</a>')
     if m.get("twitter"):
-        links.append(f'<a href="{esc(m["twitter"])}">x</a>')
+        links.append(f'<a href="{esc(m["twitter"])}">X</a>')
     if m.get("telegram"):
-        links.append(f'<a href="{esc(m["telegram"])}">tg</a>')
+        links.append(f'<a href="{esc(m["telegram"])}">TG</a>')
+    if m.get("url"):
+        links.append(f'<a href="{esc(m["url"])}">Chart</a>')
     if links:
-        L.append("🔗 " + " · ".join(links))
+        L.append("🔍 <b>More:</b> " + " · ".join(links))
 
-    L += ["", f"<code>{esc(q['mint'])}</code>", "",
-          "<i>Price and pools only. Who is holding it, when they bought and "
-          "how many of them are days old is what /scan reads.</i>"]
+    L.append(f"<code>{esc(q['mint'])}</code>")
+    L.append("<i>Price and pools only — /scan reads who is holding it.</i>")
     return "\n".join(L)[:4096]
 
 

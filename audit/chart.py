@@ -1,0 +1,200 @@
+"""A candlestick image for the quote card.
+
+The bots everybody already reads put a chart at the top of the card, and the
+reason is not decoration: a number says where a token is and a chart says what
+it has been doing, and the second question is usually the real one.
+
+Drawn here rather than linked out to, because a link is a tab and a tab is a
+decision. Candles come from GeckoTerminal, free and keyless -- the same source
+the scanner already prices entries from, so the picture and the entry prices
+agree with each other, which they would not if this pulled from somewhere else.
+
+Never raises. A token with no pool, a pool with no candles, a rate limit, a
+render that fails: all of them return None and the card goes out as text, which
+is what it was before this existed.
+"""
+import asyncio
+import io
+import os
+import tempfile
+
+import httpx
+
+# Matplotlib writes a font cache on first use and warns loudly if it cannot.
+os.environ.setdefault("MPLCONFIGDIR", os.path.join(tempfile.gettempdir(), "mpl"))
+
+HOST = "https://api.geckoterminal.com/api/v2/networks/solana/pools"
+TIMEOUT = 8.0
+CANDLES = 120          # a readable number of candles at any width
+
+
+def _step(age_seconds):
+    """How long a candle should be, given how long the token has existed.
+
+    A token minted this morning wants minutes; a year-old one wants days.
+    Chosen so the chart covers a useful window rather than the token's whole
+    life -- what happened recently is the question being asked.
+    """
+    a = age_seconds or 0
+    if a < 6 * 3600:
+        return "minute", 1, "1m"
+    if a < 2 * 86400:
+        return "minute", 15, "15m"
+    if a < 14 * 86400:
+        return "hour", 1, "1h"
+    if a < 120 * 86400:
+        return "hour", 4, "4h"
+    return "day", 1, "1d"
+
+
+async def candles(client: httpx.AsyncClient, pool: str, age) -> tuple[list, str]:
+    """Up to CANDLES full OHLCV rows, oldest first."""
+    tf, aggregate, label = _step(age)
+    try:
+        r = await client.get(f"{HOST}/{pool}/ohlcv/{tf}",
+                             params={"aggregate": aggregate, "limit": CANDLES,
+                                     "currency": "usd"},
+                             headers={"accept": "application/json"}, timeout=TIMEOUT)
+        if r.status_code != 200:
+            return [], label
+        rows = (((r.json() or {}).get("data") or {})
+                .get("attributes") or {}).get("ohlcv_list") or []
+    except Exception:
+        return [], label
+
+    out = []
+    for c in rows:
+        try:
+            ts, o, hi, lo, cl = (int(c[0]), float(c[1]), float(c[2]),
+                                 float(c[3]), float(c[4]))
+            vol = float(c[5] or 0) if len(c) > 5 else 0.0
+        except (TypeError, ValueError, IndexError):
+            continue
+        if o > 0 and cl > 0 and hi > 0 and lo > 0:
+            out.append((ts, o, hi, lo, cl, vol))
+    out.sort()
+    return out, label
+
+
+def _compact(v, _=None) -> str:
+    v = abs(v)
+    if v >= 1e9:
+        return f"{v / 1e9:.1f}B"
+    if v >= 1e6:
+        return f"{v / 1e6:.1f}M"
+    if v >= 1e3:
+        return f"{v / 1e3:.0f}K"
+    return f"{v:.4g}"
+
+
+def _draw(rows: list, symbol: str, label: str, supply):
+    """Candles and volume, on the dark ground the chat is already using.
+
+    Priced in market cap rather than dollars per token wherever the float is
+    known: nobody reads "$0.000153", and every conversation about one of these
+    is in market cap anyway.
+    """
+    import datetime as dt
+
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.dates as mdates
+    import matplotlib.pyplot as plt
+    from matplotlib.ticker import FuncFormatter
+
+    scale = supply if supply else 1.0
+    times = [dt.datetime.fromtimestamp(r[0], dt.timezone.utc) for r in rows]
+    o = [r[1] * scale for r in rows]
+    hi = [r[2] * scale for r in rows]
+    lo = [r[3] * scale for r in rows]
+    cl = [r[4] * scale for r in rows]
+    vol = [r[5] for r in rows]
+
+    BG, GRID, UP, DOWN, TEXT = "#0e1621", "#1b2733", "#26a69a", "#ef5350", "#8fa6bb"
+
+    fig, (ax, axv) = plt.subplots(
+        2, 1, figsize=(9, 4.8), dpi=110, sharex=True,
+        gridspec_kw={"height_ratios": [4, 1], "hspace": 0.06})
+    fig.patch.set_facecolor(BG)
+
+    # Candle width as a share of the gap between candles, so thirty candles and
+    # a hundred and twenty both look like candles rather than blocks or hairs.
+    span = (times[-1] - times[0]).total_seconds() if len(times) > 1 else 60
+    width = (span / max(1, len(times))) / 86400 * 0.7
+
+    for i, t in enumerate(times):
+        colour = UP if cl[i] >= o[i] else DOWN
+        ax.vlines(t, lo[i], hi[i], color=colour, linewidth=0.8)
+        # A doji has no body to draw, so it gets a line thick enough to see.
+        body = abs(cl[i] - o[i]) or (hi[i] - lo[i]) * 0.02 or hi[i] * 1e-4
+        ax.bar(t, body, bottom=min(o[i], cl[i]), width=width,
+               color=colour, edgecolor=colour, linewidth=0)
+        axv.bar(t, vol[i], width=width, color=colour, alpha=0.55, linewidth=0)
+
+    for a in (ax, axv):
+        a.set_facecolor(BG)
+        a.grid(True, color=GRID, linewidth=0.6)
+        a.tick_params(colors=TEXT, labelsize=8)
+        for s in a.spines.values():
+            s.set_color(GRID)
+        a.yaxis.tick_right()
+        a.yaxis.set_label_position("right")
+        a.yaxis.set_major_formatter(FuncFormatter(_compact))
+
+    # The last price, called out. On a chart read in two seconds it is the only
+    # level anybody looks for.
+    last, first = cl[-1], o[0]
+    move = (last - first) / first * 100 if first else 0.0
+    line = UP if move >= 0 else DOWN
+    ax.axhline(last, color=line, linewidth=0.7, linestyle="--", alpha=0.7)
+    ax.annotate(_compact(last), xy=(1, last), xycoords=("axes fraction", "data"),
+                xytext=(5, 0), textcoords="offset points", color=BG, fontsize=8.5,
+                va="center", fontweight="bold",
+                bbox=dict(boxstyle="round,pad=0.28", fc=line, ec="none"))
+
+    what = "market cap" if supply else "price"
+    ax.set_title(f"{symbol}  ·  {label}  ·  {what}  ·  {move:+.1f}% over the window",
+                 color=TEXT, fontsize=10, loc="left", pad=8)
+    ax.text(0.5, 0.5, "@phookabot", transform=ax.transAxes, color=TEXT,
+            fontsize=22, alpha=0.07, ha="center", va="center")
+
+    # Let matplotlib choose how many dates fit rather than stamping one under
+    # every candle, which ran them into each other: "03 Sep 15:003 Sep 18:00".
+    loc = mdates.AutoDateLocator(minticks=4, maxticks=7)
+    axv.xaxis.set_major_locator(loc)
+    axv.xaxis.set_major_formatter(mdates.ConciseDateFormatter(loc))
+    fig.autofmt_xdate(rotation=0, ha="center")
+
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", facecolor=BG, bbox_inches="tight", pad_inches=0.2)
+    plt.close(fig)
+    return buf.getvalue()
+
+
+async def render(client: httpx.AsyncClient, q: dict):
+    """A PNG for this quote, or None if anything at all is missing."""
+    m = q.get("market") or {}
+    pool = m.get("pairAddress")
+    if not pool:
+        return None
+    rows, label = await candles(client, pool, q.get("ageSeconds"))
+    if len(rows) < 5:
+        return None
+
+    # Anchor the scale so the right-hand edge of the chart equals the market
+    # cap printed on the card. Deriving the float from cap over price instead
+    # left the two disagreeing by 15% -- DexScreener quotes the deepest pool
+    # and GeckoTerminal quotes this one, and a card whose number and picture
+    # contradict each other is worse than a card with no picture.
+    supply = None
+    if m.get("marketCap") and rows[-1][4]:
+        supply = m["marketCap"] / rows[-1][4]
+
+    try:
+        # Drawing is CPU work, and on the event loop it would stall every other
+        # update the bot is handling while it ran.
+        return await asyncio.wait_for(
+            asyncio.to_thread(_draw, rows, q.get("symbol") or "?", label, supply), 15.0)
+    except Exception as e:
+        print("[chart]", type(e).__name__, e)
+        return None

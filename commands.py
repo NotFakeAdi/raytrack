@@ -21,6 +21,7 @@ import chatlist
 import dmusers
 import flaglist
 import flags
+import usage
 import quota
 import selftest
 import trackprefs
@@ -172,7 +173,8 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
         return
     # Audit buttons carry an "a:" prefix so the two keyboards cannot collide.
     if await audit_cmd.handle_callback(client, data, chat_id, mid, tg,
-                                      (cq.get('from') or {}).get('id')):
+                                      (cq.get('from') or {}).get('id'),
+                                      has_photo=bool(msg.get("photo"))):
         return
 
     # /flaglist: paging, removing one, and adding one by hand. Open to
@@ -404,7 +406,7 @@ KNOWN = ("help", "home", "info", "scan", "price", "walletcheck", "wallet", "stat
          "flag", "unflag", "flags",
          "list", "top", "settings", "redeem", "add", "remove", "set",
          "newcode", "chats", "lock", "terminatebot", "selftest", "dmuser",
-         "lockdown")
+         "lockdown", "usage")
 
 
 # Commands that work in a locked chat, because they are how it stops being one.
@@ -456,6 +458,7 @@ ADMIN_UNLOCK_CMDS = {"newcode", "chats", "lock", "terminatebot", "selftest",
 # the chat it is typed in -- which wallets this room follows and where its own
 # thresholds sit -- so the room decides, not the bot's owner.
 ADMIN_ONLY = {"lockdown", "newcode", "chats", "lock", "terminatebot", "selftest", "dmuser",
+              "usage", "credits",
               "dmusers", "users", "leavein", "diagnose", "checkup"}
 
 NOT_ADMIN = ("🔒 <b>That one is not for you.</b>" + '\n\n'
@@ -997,6 +1000,12 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                  for c in rows] or ["Nothing unlocked by code yet."]
         await _privately(client, chat_id, uid, mid,
                          "<b>Unlocked chats</b>" + '\n' + '\n'.join(lines), None)
+
+    elif cmd in ("usage", "credits") and access.is_admin(uid):
+        # Private like every other admin command: what the key is costing is
+        # nobody else's business, and the answer names the plan.
+        usage.flush()
+        await _privately(client, chat_id, uid, mid, usage.card(), None)
 
     elif cmd in ("selftest", "diagnose", "checkup") and access.is_admin(uid):
         sent = await reply(client, chat_id, "🩺 Checking every part…", mid)

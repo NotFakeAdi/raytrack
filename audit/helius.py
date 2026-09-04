@@ -14,6 +14,8 @@ import time
 
 import httpx
 
+import usage
+
 RPC_HOST = "https://mainnet.helius-rpc.com"
 API_HOST = "https://api.helius.xyz"
 
@@ -65,6 +67,13 @@ class Helius:
     async def _post(self, url: str, body: dict, attempt: int = 0) -> dict:
         await self._throttle()
         self.calls += 1
+        if not attempt:
+            # Only the first try: a retry is the same work, and counting it
+            # twice would make a bad network look like heavy usage.
+            try:
+                usage.record(body.get("method") or "parseTransactions")
+            except Exception:
+                pass
         client = self._client
         if client is None:
             raise HeliusError("Helius used outside its context manager")

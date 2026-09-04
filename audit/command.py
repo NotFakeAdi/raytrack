@@ -21,6 +21,7 @@ from .render import check_keyboard, full_list, progress, summary, wallet, wallet
 from .render import esc, price_card, price_keyboard, watch_ask_custom, watch_started
 from .render import watch_offer, watch_offer_keyboard
 from .quote import quote
+from . import chart
 from .scan import run_scan
 from . import watch
 from .wallet import check_wallet
@@ -166,13 +167,88 @@ def _reply_via(tg):
     return reply
 
 
+CAPTION_LIMIT = 1024      # Telegram's, on a photo caption
+
+
+async def _photo(client: httpx.AsyncClient, chat_id: int, png: bytes, caption: str,
+                 markup=None, reply_to=None, edit_mid: int | None = None) -> bool:
+    """Send or replace a photo with the card as its caption.
+
+    Multipart rather than the JSON path everything else uses, because the image
+    is bytes we just drew rather than a URL Telegram can fetch. Returns whether
+    it worked, so the caller can fall back to text -- an image that will not
+    upload must not cost anybody the card.
+    """
+    import config
+    url = f"https://api.telegram.org/bot{config.TELEGRAM_TOKEN}/"
+    files = {"photo": ("chart.png", png, "image/png")}
+    try:
+        if edit_mid:
+            media = {"type": "photo", "media": "attach://photo",
+                     "caption": caption, "parse_mode": "HTML"}
+            data = {"chat_id": str(chat_id), "message_id": str(edit_mid),
+                    "media": json.dumps(media)}
+            if markup:
+                data["reply_markup"] = json.dumps(markup)
+            r = await client.post(url + "editMessageMedia", data=data, files=files,
+                                  timeout=45)
+        else:
+            data = {"chat_id": str(chat_id), "caption": caption, "parse_mode": "HTML"}
+            if reply_to:
+                data["reply_to_message_id"] = str(reply_to)
+                data["allow_sending_without_reply"] = "true"
+            if markup:
+                data["reply_markup"] = json.dumps(markup)
+            r = await client.post(url + "sendPhoto", data=data, files=files, timeout=45)
+        ok = bool((r.json() or {}).get("ok"))
+        if not ok:
+            print("[photo]", r.status_code, r.text[:200])
+        return ok
+    except Exception as e:
+        print("[photo]", type(e).__name__, e)
+        return False
+
+
 async def quote_card(client: httpx.AsyncClient, chat_id: int, mint: str, reply, tg,
-                     reply_to=None, edit_mid: int | None = None) -> None:
+                     reply_to=None, edit_mid: int | None = None,
+                     had_photo: bool = False) -> None:
     """Fetch a quote and put it on screen, either as a new message or over the
-    old one when this is a refresh."""
+    old one when this is a refresh.
+
+    The chart is drawn alongside the quote rather than after it, so a token
+    GeckoTerminal has no candles for costs nothing -- and the card still goes
+    out, as text, exactly as it did before there were charts.
+    """
     q = await quote(client, mint)
     text = price_card(q)
     kb = price_keyboard(mint, q.get("market")) if q.get("found") else None
+
+    png = await chart.render(client, q) if q.get("found") else None
+    if png and len(text) <= CAPTION_LIMIT:
+        if await _photo(client, chat_id, png, text, kb, reply_to,
+                        edit_mid if had_photo else None):
+            # A refresh that started as text cannot become a photo in place --
+            # Telegram will not turn a text message into a media one -- so the
+            # old message is cleared to a pointer rather than left as a stale
+            # duplicate above the new card.
+            if edit_mid and not had_photo:
+                await _safe_edit(client, tg, chat_id, edit_mid,
+                                 "<i>Refreshed below.</i>",
+                                 markup={"inline_keyboard": []})
+            return
+
+    if edit_mid and had_photo:
+        # It was a photo and now there is no image: replace the caption rather
+        # than the text, which is a different Telegram method entirely.
+        try:
+            payload = {"chat_id": chat_id, "message_id": edit_mid, "caption": text,
+                       "parse_mode": "HTML"}
+            if kb:
+                payload["reply_markup"] = kb
+            await tg(client, "editMessageCaption", **payload)
+            return
+        except Exception:
+            pass
     if edit_mid:
         await _safe_edit(client, tg, chat_id, edit_mid, text, markup=kb)
         return
@@ -326,7 +402,7 @@ async def _safe_edit(client, tg, chat_id, mid, text, markup=None):
 
 
 async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
-                          mid: int, tg, user_id=None) -> bool:
+                          mid: int, tg, user_id=None, has_photo: bool = False) -> bool:
     """Handles the audit buttons. Returns True if it owned the callback."""
     if not data.startswith("a:"):
         return False
@@ -347,7 +423,8 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
         if not mint:
             return True
         if what == "r":
-            await quote_card(client, chat_id, mint, None, tg, edit_mid=mid)
+            await quote_card(client, chat_id, mint, _reply_via(tg), tg,
+                             edit_mid=mid, had_photo=has_photo)
             return True
         if what == "w":
             await tg(client, "sendMessage", chat_id=chat_id,

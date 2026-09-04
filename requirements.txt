@@ -10,3 +10,6 @@ openpyxl==3.1.5
 discord.py==2.7.1
 
 # audit scanner: no new dependencies, it uses httpx which is already here
+
+# The quote card draws its own candles.
+matplotlib>=3.10,<4

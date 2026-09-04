@@ -16,6 +16,32 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.02",
+        "headline": "The quote card has a chart, and the key has a meter",
+        "changed": [
+            "<b>/price</b> now draws the chart. Candles from GeckoTerminal, "
+            "priced in market cap rather than dollars per token, with the "
+            "volume underneath and the current cap called out on the axis — "
+            "and the scale is anchored so the right-hand edge equals the "
+            "number printed on the card. A token with no candles still gets "
+            "the card; the picture is never the reason it fails to arrive.",
+            "The card itself is laid out the way the bots everybody already "
+            "reads lay it out: one fact per line, label first, no blank lines. "
+            "It fits in a photo caption, which is what lets the chart and the "
+            "numbers arrive as one message.",
+            "<b>/usage</b> (admin) — what the Helius key has cost this month, "
+            "what is spending it, and whether the pace lasts the month. Helius "
+            "gives an API key no way to read its own usage, so this is counted "
+            "at the one place every call passes rather than fetched: the calls "
+            "are exact, the credits are an estimate from their published "
+            "costs, and the card says so.",
+            "The home group is told when the month crosses 50, 75, 90 and 100 "
+            "percent of the allowance, once each, plus a line every day for "
+            "what the day before cost. The point is a warning with time to act "
+            "— the alternative is finding out because scans started failing.",
+        ],
+    },
+    {
         "version": "2026.09.05.01",
         "headline": "/price — the quick look, before the slow one",
         "changed": [

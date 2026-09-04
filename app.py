@@ -14,6 +14,7 @@ from fastapi import FastAPI, Request, Response
 
 import config, db, alerts, enrich, store, commands
 import access
+import usage
 import changelog
 import trackprefs
 from audit import render as audit_render
@@ -402,6 +403,23 @@ async def followup_worker() -> None:
                     print("[leave]", type(e).__name__, e)
                 access.forget(cid)
 
+            # What the Helius key is costing. A threshold alert is the point
+            # -- finding out by having scans fail is the failure this prevents
+            # -- and the daily line is so the number is familiar before it
+            # matters.
+            usage.flush()
+            for text in (usage.due_alert(),
+                         usage.yesterday_card() if usage.digest_due() else None):
+                if not text:
+                    continue
+                for home in config.CHAT_IDS:
+                    try:
+                        await commands.tg(client, "sendMessage", chat_id=home,
+                                          text=text, parse_mode="HTML",
+                                          disable_web_page_preview=True)
+                    except Exception as e:
+                        print("[usage report]", type(e).__name__, e)
+
             # Top-ups held back during a wallet's quiet window. Without this
             # sweep one is only sent when the NEXT buy arrives, so a wallet that
             # adds twice and stops is never mentioned again.
@@ -430,6 +448,12 @@ async def hook(req: Request):
     except Exception:
         return Response(status_code=400)
     txs = body if isinstance(body, list) else [body]
+    # Deliveries cost credits like calls do, and on a busy watch they are the
+    # larger half of the bill.
+    try:
+        usage.record("webhookEvent", len(txs))
+    except Exception:
+        pass
 
     for tx in txs:
         sig = tx.get("signature")

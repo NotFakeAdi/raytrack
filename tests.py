@@ -758,16 +758,16 @@ def test_the_quote_never_invents_a_number():
     check("the market cap is there", "$168k" in good, True)
     check("liquidity too", "$37.0k" in good, True)
     check("the hour's buys and sells are split out", "🟢 43" in good, True)
-    check("the holder count is exact when it was counted", "962 holders" in good, True)
-    check("pools are named rather than folded in", "pools and vaults" in good, True)
-    check("and the age is readable", "1d old" in good, True)
+    check("the holder count is exact when it was counted", "Total:</b> 962" in good, True)
+    check("pools are named rather than folded in", "pools hold 18%" in good, True)
+    check("and the age is readable", "Age:</b> 1d" in good, True)
 
     # The two bugs, as they would look if they came back.
     capped = render.price_card({**base, "holders": {
         "owners": 3907, "capped": True, "top": [], "top10Pct": None}})
-    check("a capped count is marked as a floor", "3,907+ holders" in capped, True)
+    check("a capped count is marked as a floor", "3,907+" in capped, True)
     check("and claims no concentration it did not measure",
-          "top 10" in capped, False)
+          "[" in capped.split("TH:")[1].split(chr(10))[0], False)
     none_at_all = render.price_card({**base, "holders": {
         "owners": None, "capped": True, "top": []}})
     check("with no count either, it says so plainly",
@@ -805,6 +805,86 @@ def test_the_quote_never_invents_a_number():
     check("its buttons are routed", 'parts[1] == "Q"' in cb, True)
     check("the full-scan button still spends the scan allowance",
           'quota.spend(chat_id, "scan")' in cb, True)
+
+def test_helius_usage_is_counted_not_guessed():
+    """Reported: "fetch how many helius credits have been consumed". Helius
+    gives an API key no way to read its own usage -- every documented path 404s
+    -- so it is metered here instead, at the one place every call passes."""
+    import importlib, inspect, os, tempfile
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    os.environ["HELIUS_MONTHLY_CREDITS"] = "10000"
+    import config; importlib.reload(config)
+    import usage; importlib.reload(usage)
+
+    usage.record("getAccountInfo", 100)          # 100 credits
+    usage.record("getAsset", 10)                 # 100 credits
+    usage.flush()
+    check("calls are counted exactly", usage.month()["calls"], 110)
+    check("and weighted into credits", usage.month()["credits"], 200)
+    check("the share is against the plan", round(usage.share(), 1), 2.0)
+
+    card = usage.card()
+    check("the card says the count is ours, not Helius's",
+          "Counted here, not fetched" in card, True)
+    check("and calls the credit number an estimate", "estimate" in card, True)
+    check("what is spending it is broken out", "getAccountInfo" in card, True)
+
+    # Thresholds fire once each, in order, and never backwards.
+    usage.record("getAsset", 950)                # ~95%
+    first = usage.due_alert()
+    check("crossing a threshold says so", "90%" in (first or ""), True)
+    check("and does not repeat", usage.due_alert(), None)
+    usage.record("getAsset", 200)                # over
+    check("running out is its own message",
+          "allowance for this month is gone" in (usage.due_alert() or ""), True)
+    check("and nothing fires afterwards", usage.due_alert(), None)
+
+    check("the digest is once a day", (usage.digest_due(), usage.digest_due()),
+          (True, False))
+
+    # The meter is only worth anything if it is wired into the client.
+    from audit import helius
+    check("every Helius call is metered",
+          "usage.record(" in inspect.getsource(helius.Helius._post), True)
+    check("but a retry is not counted twice",
+          "if not attempt:" in inspect.getsource(helius.Helius._post), True)
+    import app
+    check("webhook deliveries are counted too",
+          'usage.record("webhookEvent"' in inspect.getsource(app), True)
+    check("the home group is told when a threshold goes",
+          "usage.due_alert()" in inspect.getsource(app.followup_worker), True)
+    import commands
+    check("/usage is admin-only", "usage" in commands.ADMIN_ONLY, True)
+
+
+def test_the_chart_is_optional_and_agrees_with_the_card():
+    """Reported: "add the chart image if possible". It is drawn from
+    GeckoTerminal candles, and it must never be the reason a card fails to
+    arrive."""
+    import inspect
+
+    from audit import chart
+    check("a young token gets minute candles", chart._step(3600)[2], "1m")
+    check("a day-old one gets quarter hours", chart._step(90_000)[2], "15m")
+    check("a week-old one gets hours", chart._step(7 * 86400)[2], "1h")
+    check("an old one gets days", chart._step(400 * 86400)[2], "1d")
+
+    rows = [(1_700_000_000 + i * 900, 1.0, 1.2, 0.9, 1.1, 5.0) for i in range(30)]
+    png = chart._draw(rows, "TEST", "15m", 1_000_000_000)
+    check("it draws a PNG", png[:4], b"\x89PNG")
+    check("of a sane size", 5_000 < len(png) < 400_000, True)
+
+    src = inspect.getsource(chart.render)
+    check("the scale is anchored to the card's market cap, not a second guess",
+          'rows[-1][4]' in src, True)
+    check("and drawing is off the event loop", "to_thread" in src, True)
+
+    from audit import command
+    body = inspect.getsource(command.quote_card)
+    check("no chart still means a card", "if png and len(text)" in body, True)
+    check("the caption limit is respected", "CAPTION_LIMIT" in body, True)
+    check("a refresh knows whether it is editing a photo",
+          "had_photo" in body, True)
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

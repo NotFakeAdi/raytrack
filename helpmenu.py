@@ -162,6 +162,8 @@ def panel(which: str, *, is_admin: bool = False) -> str:
                 "<b>/lockdown</b> — stop the bot everywhere but here, and tell them; "
                 "<code>/lockdown off</code> resumes",
                 "<b>/selftest</b> — probe every dependency and say what is broken",
+                "<b>/usage</b> — what the Helius key has cost this month, what "
+                "is spending it, and whether the pace lasts the month",
                 "<b>/newcode</b> — mint an access code",
                 "<b>/chats</b> — everyone with access, DMs and groups on separate pages, with revoke buttons",
                 "<b>/lock &lt;chat id&gt;</b> — revoke a chat's access",

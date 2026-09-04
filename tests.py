@@ -1092,6 +1092,92 @@ def test_a_scan_waits_only_on_what_it_must():
     from audit import gmgn
     check("the GMGN spacing is untouched", gmgn.MIN_INTERVAL >= 2.0, True)
 
+def test_a_failed_lookup_is_not_reported_as_a_fact():
+    """Reported with a screenshot: an alert saying "Wallet worth could not be
+    priced" and "No trading record found for this wallet". Both were false --
+    the wallet prices fine and GMGN had six buys, two sells, tagged fresh. The
+    lookups had been rate-limited, and the card printed that as findings."""
+    import inspect
+
+    from audit import render, solana, watch
+
+    # The card must not assert absence when it means failure.
+    base = {"kind": "major", "owner": "W", "mint": "M", "labels": ["fresh"],
+            "buyUsd": 323, "mcap": 160_000, "symbol": "P", "sig": "s",
+            "priorTxs": 3, "heldBefore": None, "reasons": ["made 2 days ago"],
+            "usdKnown": False, "usdTotal": 0, "positionCount": 0,
+            "positions": [], "gmgn": None, "token": {}}
+    none = render.watch_alert(base)
+    check("a genuine absence still reads plainly",
+          "No trading record found" in none, True)
+    failed = render.watch_alert({**base, "gmgnError": "timed out",
+                                 "priceError": "HeliusError"})
+    check("a failed record lookup says so instead",
+          "Could not read its trading record" in failed, True)
+    check("and says it is not the same as having none",
+          "not the same as having none" in failed, True)
+    check("a failed pricing says the index did not answer",
+          "not a reading of zero" in failed, True)
+    check("and does not claim absence", "No trading record found" in failed, False)
+
+    # The failure has to be knowable at all.
+    check("pricing keeps the reason it failed",
+          '"priceError": type(e).__name__' in inspect.getsource(solana.SolanaAdapter.portfolio),
+          True)
+    judge = inspect.getsource(watch.judge)
+    check("the record lookup distinguishes empty from unread",
+          "record_error = err" in judge, True)
+    check("and waits long enough for a shared throttle", "timeout=60" in judge, True)
+    check("pricing gets a third attempt", "(1.5, 4.0, 0)" in judge, True)
+
+
+def test_the_bot_goes_back_for_what_it_could_not_read():
+    """Reported: "let the bot learn from its mistakes ... but make sure it
+    doesn't slow up the process". So the alert path only writes the failure
+    down; the going-back happens on the worker that already runs each minute,
+    and what it recovers is in the cache before the wallet's next buy."""
+    import importlib, inspect
+
+    import repairs; importlib.reload(repairs)
+    repairs.DELAY = 0
+
+    repairs.note("W1", ["portfolio", "record"], "M")
+    repairs.note("W1", ["portfolio"], "M")
+    check("one wallet, one row", len(repairs.due()), 1)
+    check("with both failures on it", repairs.due()[0]["missing"],
+          {"portfolio", "record"})
+    repairs.done("W1", ["portfolio"])
+    check("what came back is cleared", repairs.due()[0]["missing"], {"record"})
+    repairs.done("W1", ["record"])
+    check("and the row goes when nothing is left", len(repairs.due()), 0)
+    check("the count of failures and recoveries is kept",
+          repairs.stats()["recovered"], {"portfolio": 1, "record": 1})
+
+    repairs.DELAY = 90.0
+    repairs.note("W2", ["record"])
+    check("a fresh failure is not retried immediately", len(repairs.due()), 0)
+
+    for i in range(500):
+        repairs.note(f"W{i}", ["record"])
+    check("the queue cannot grow without bound",
+          repairs.stats()["waiting"] <= repairs.MAX, True)
+
+    # The alert path must not pay for any of this.
+    from audit import watch
+    judge = inspect.getsource(watch.judge)
+    check("the alert only writes it down", "repairs.note(" in judge, True)
+    check("and awaits nothing to do it",
+          "await repairs" in judge or "repairs.due" in judge, False)
+
+    import app
+    worker = inspect.getsource(app.followup_worker)
+    check("the sweep runs on the existing minute worker",
+          "repairs.due()" in worker, True)
+    check("and puts what it recovers where the next alert reads it",
+          "audit_store.put_wallet(w)" in worker and "put_gmgn(" in worker, True)
+    check("failures are visible rather than silent",
+          '"repairs"' in inspect.getsource(app.health), True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

@@ -248,8 +248,13 @@ class SolanaAdapter:
         """
         try:
             res = await self.h.search_fungible(owner)
-        except Exception:
-            return {"usdKnown": False}  # priced data is a nice-to-have, never fatal
+        except Exception as e:
+            # Which failure it was, kept rather than thrown away. "Could not be
+            # priced" was printed for a wallet whose portfolio prices perfectly
+            # well when asked again -- it had been rate-limited under load, and
+            # the card could not tell that from a wallet holding nothing.
+            print("[portfolio]", owner[:8], type(e).__name__, str(e)[:120])
+            return {"usdKnown": False, "priceError": type(e).__name__}
 
         positions = []
         for it in (res or {}).get("items") or []:

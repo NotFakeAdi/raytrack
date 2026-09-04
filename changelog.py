@@ -16,6 +16,33 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.07",
+        "headline": "Two false statements on alert cards, and a way to go back for what failed",
+        "changed": [
+            "An alert said <i>Wallet worth could not be priced</i> and <i>No "
+            "trading record found for this wallet</i>. Both were untrue: that "
+            "wallet prices fine, and GMGN had six buys, two sells and its own "
+            "<code>fresh_wallet</code> tag on it. Two lookups had been "
+            "rate-limited in the second the alert was built, and the card "
+            "printed the failures as findings.",
+            "Cards now separate the two claims. <i>No trading record found</i> "
+            "means GMGN was asked and had nothing; <i>could not read its "
+            "trading record</i> names what went wrong and says it is not the "
+            "same as having none. Same for pricing.",
+            "The record lookup waited 20 seconds against a throttle that "
+            "spaces every GMGN call in the bot two seconds apart — a busy "
+            "moment put it behind a queue and it gave up. Sixty now, and "
+            "pricing gets a third attempt.",
+            "<b>What could not be read is written down and retried later.</b> "
+            "The alert itself waits for nothing — one line, no extra call — "
+            "and the minute worker goes back for it when nothing is queued. "
+            "What comes back lands in the cache the next alert reads, so the "
+            "same wallet's next buy already has it. Failures and recoveries "
+            "are counted on <code>/health</code>, because a silent failure "
+            "printed as a fact is how this started.",
+        ],
+    },
+    {
         "version": "2026.09.05.06",
         "headline": "Scans move at the speed the rate limit allows",
         "changed": [

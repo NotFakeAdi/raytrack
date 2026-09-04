@@ -4,6 +4,7 @@ Read-only commands work for anyone in an allowed chat. Mutating commands
 (/add, /remove, /tier, /set) require an admin user id.
 """
 import asyncio
+import time
 import difflib, html, re, time
 import httpx
 
@@ -426,9 +427,24 @@ async def handle_membership(client: httpx.AsyncClient, mcm: dict) -> None:
     """
     chat = mcm.get("chat") or {}
     status = ((mcm.get("new_chat_member") or {}).get("status"))
+    was = ((mcm.get("old_chat_member") or {}).get("status"))
     if status not in ("member", "administrator") or not chat.get("id"):
         return
     cid = chat["id"]
+
+    # Promoted in a room it was already in. This is the moment plain commands
+    # start being delivered here -- Telegram withholds them from a privacy-mode
+    # bot that is not an admin -- and it is worth saying out loud, because the
+    # room has probably been typing them into silence.
+    if (status == "administrator" and was in ("member", "restricted")
+            and not config.BOT_READS_ALL):
+        await reply(client, cid,
+                    "✅ <b>Admin here now, so plain commands work.</b>\n\n"
+                    "<code>/price &lt;mint&gt;</code> and the rest no longer need "
+                    "my handle, and pasting a contract address on its own works "
+                    "again.")
+        if access.is_allowed(cid) and access.has_agreed(cid):
+            return
     # The same three steps as a DM, because being added to a group is the same
     # moment: nobody in the room has been told what this is either, and the
     # people who will read it are mostly not whoever added it.
@@ -646,6 +662,23 @@ LOCKDOWN_NOTICE = ("🛑 <b>Temporarily stopped.</b>" + '\n\n'
 LOCKDOWN_LIFTED = ("🟢 <b>Back on.</b>" + '\n\n'
                    + "The pause has been lifted and everything works again. "
                      "<code>/help</code> for what it does.")
+
+
+_said: dict[tuple, float] = {}
+
+
+def _say_once(chat_id, what: str, every: float = 3600.0) -> bool:
+    """True at most once an hour per chat, for things worth saying but not
+    worth repeating at somebody typing the same command twice."""
+    key = (chat_id, what)
+    now = time.time()
+    if now - _said.get(key, 0) < every:
+        return False
+    _said[key] = now
+    if len(_said) > 500:
+        for k in sorted(_said, key=_said.get)[:250]:
+            del _said[k]
+    return True
 
 
 async def propose_broadcast(client: httpx.AsyncClient, kind: str, text: str,
@@ -882,6 +915,12 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             and not (access.is_admin(uid) and cmd in ADMIN_UNLOCK_CMDS)):
         # Answered when it was meant for us, silent otherwise: a bot that
         # replies to every stray command in a room it was added to is noise.
+        #
+        # Note that a PLAIN /price counts as addressed -- `addressed` is false
+        # only when the command carries somebody else's handle. So a delivered
+        # command always gets an answer here, which is how we know a group that
+        # gets no answer at all never had the message delivered: privacy mode,
+        # not this gate.
         if chat.get("type") == "private" or (addressed and cmd in KNOWN):
             if not access.greeted(chat_id):
                 access.mark_greeted(chat_id)

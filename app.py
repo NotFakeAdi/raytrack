@@ -13,11 +13,17 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response
 
 import config, db, alerts, enrich, store, commands
+import os
 import time
 
 import access
 import usage
 import changelog
+from audit.helius import Helius
+from audit.solana import SolanaAdapter
+from audit.gmgn import wallet_records as gmgn_records
+from audit import store as audit_store
+import repairs
 import intro
 from audit import chart as audit_chart
 import trackprefs
@@ -469,6 +475,33 @@ async def followup_worker() -> None:
                     print("[leave]", type(e).__name__, e)
                 access.forget(cid)
 
+            # Go back for what an alert could not read. Off the hot path by
+            # design: the alert already went out, and what this recovers lands
+            # in the cache the next one reads. Capped per sweep, because these
+            # retries share the rate limits that caused the failure.
+            for row in repairs.due():
+                fixed = []
+                try:
+                    if "portfolio" in row["missing"]:
+                        async with Helius(os.getenv("HELIUS_API_KEY", "")) as hh:
+                            got = await SolanaAdapter(hh).portfolio(row["wallet"])
+                        if got.get("usdKnown"):
+                            w = audit_store.get_wallet(row["wallet"]) or {"owner": row["wallet"]}
+                            w.update(got)
+                            audit_store.put_wallet(w)
+                            fixed.append("portfolio")
+                    if "record" in row["missing"]:
+                        got, _err = await gmgn_records(client, [row["wallet"]])
+                        rec = got.get(row["wallet"])
+                        if rec:
+                            audit_store.put_gmgn(row["wallet"], rec)
+                            fixed.append("record")
+                except Exception as e:
+                    print("[repair]", row["wallet"][:8], type(e).__name__, e)
+                repairs.done(row["wallet"], fixed)
+                if fixed:
+                    print(f"[repair] {row['wallet'][:8]} recovered {', '.join(fixed)}")
+
             # What the Helius key is costing. A threshold alert is the point
             # -- finding out by having scans fail is the failure this prevents
             # -- and the daily line is so the number is familiar before it
@@ -624,6 +657,9 @@ async def health():
         # admin of the group rather than by anything in here.
         "reads_groups": bool(getattr(config, "BOT_READS_ALL", False)),
         "chats":       len(access.chats()),
+        # Lookups that failed and what was recovered afterwards. Silent
+        # failures were being printed to readers as facts.
+        "repairs":     repairs.summary(),
     }
     if state["lockdown"]:
         missing.append("LOCKDOWN IS ON (only the home rooms answer)")

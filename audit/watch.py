@@ -33,6 +33,7 @@ import time
 import config
 from . import store
 import flags
+import repairs
 
 from .classify import DEFAULTS, apply_trader_tags
 from .helius import Helius
@@ -830,15 +831,20 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
         # A failed portfolio also used to be remembered as "usdKnown: False",
         # which meant the next buy from that wallet inherited the failure
         # instead of asking again.
-        for attempt in range(2):
+        # Three attempts, widening. Two was not enough under load: the DAS
+        # call is rate-limited alongside everything else the bot is doing, and
+        # an alert that says "could not be priced" about a wallet that prices
+        # fine a minute later is worse than an alert that took four seconds
+        # longer.
+        for attempt, wait in enumerate((1.5, 4.0, 0)):
             if w.get("usdKnown"):
                 break
             w.update(await sol.portfolio(leg["wallet"]))
             if w.get("usdKnown"):
                 store.put_wallet(w)
                 break
-            if attempt == 0:
-                await asyncio.sleep(1.5)
+            if wait:
+                await asyncio.sleep(wait)
 
     labels, reasons = [], []
     p = DEFAULTS
@@ -907,18 +913,31 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
                                         snap.get("price"))
 
     record = store.get_gmgn(leg["wallet"])
+    record_error = None
     if record is None:
-        try:
-            from .gmgn import configured as gmgn_configured
-            from .gmgn import wallet_records
-            if gmgn_configured():
-                got, _ = await asyncio.wait_for(
-                    wallet_records(client, [leg["wallet"]]), timeout=20)
+        from .gmgn import configured as gmgn_configured
+        from .gmgn import wallet_records
+        if not gmgn_configured():
+            record_error = "no key"
+        else:
+            # Sixty seconds, not twenty. Two calls go into a record and the
+            # GMGN throttle spaces every call in the whole bot two seconds
+            # apart, so a busy moment puts this behind a queue -- and twenty
+            # seconds of queue was being reported to the reader as "no trading
+            # record found for this wallet". The wallet in the report had a
+            # record: six buys, two sells, tagged fresh by GMGN itself.
+            try:
+                got, err = await asyncio.wait_for(
+                    wallet_records(client, [leg["wallet"]]), timeout=60)
                 record = got.get(leg["wallet"])
                 if record:
                     store.put_gmgn(leg["wallet"], record)
-        except Exception:
-            record = None  # throttled or down: the alert goes out without it
+                else:
+                    record_error = err        # None here means genuinely none
+            except asyncio.TimeoutError:
+                record_error = "timed out"
+            except Exception as e:
+                record_error = type(e).__name__
 
     # Identity, once the record is in hand. A whale that is also a KOL is a
     # different event from a whale nobody follows -- the entry becomes public
@@ -1014,10 +1033,22 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     # Buys that arrived while this was being judged are kept, not discarded:
     # they are real top-ups and the sweep will report them together.
     _save()
+    # What this card could not read, written down for the sweep to go back for
+    # later. One dictionary write: the alert waits for nothing, and the answer
+    # is in the cache before this wallet's next buy, which for these wallets is
+    # usually minutes away.
+    missing = ([] if w.get("usdKnown") else ["portfolio"]) +               (["record"] if record_error else [])
+    if missing:
+        repairs.note(leg["wallet"], missing, leg["mint"])
+
     return {**w, "kind": "major", "heldBefore": held_before, "priorTxs": prior,
             "labels": labels, "reasons": reasons, "buyUsd": usd,
             "qty": leg.get("qty"), "mcap": mcap, "token": snap,
             "position": position,
             "mcapAtWatch": entry.get("mcapAtWatch"), "gmgn": record,
+            # Carried so the card can tell "this wallet has no record" from "I
+            # could not read its record" -- the second was being printed as the
+            # first, which is an assertion about a wallet nobody checked.
+            "gmgnError": record_error,
             "symbol": entry.get("symbol"), "mint": leg["mint"], "sig": leg["sig"],
             "ts": leg["ts"]}

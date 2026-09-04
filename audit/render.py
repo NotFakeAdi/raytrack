@@ -1312,9 +1312,16 @@ def watch_alert(hit: dict) -> str:
                  f"— not a new position</i>")
     # Always a line here. An absent one is indistinguishable from a card that
     # rendered wrong, and this is the field a reader checks first.
-    L.append(f"Wallet worth <b>{money(hit['usdTotal'])}</b> across "
-             f"{hit.get('positionCount', 0)} positions" if hit.get("usdKnown")
-             else "Wallet worth <i>could not be priced</i>")
+    if hit.get("usdKnown"):
+        L.append(f"Wallet worth <b>{money(hit['usdTotal'])}</b> across "
+                 f"{hit.get('positionCount', 0)} positions")
+    else:
+        # Named, not shrugged at. A pricing call that was rate-limited is a
+        # different fact from a wallet holding nothing priceable, and the
+        # reader can act on the difference: one is worth re-checking.
+        L.append("Wallet worth <i>could not be priced</i>"
+                 + (" <i>— the price index did not answer, not a reading of "
+                    "zero</i>" if hit.get("priceError") else ""))
 
     # The size reason says exactly what the "Wallet worth" line two rows up
     # already said, and the badge said before that. What belongs here is the
@@ -1332,8 +1339,20 @@ def watch_alert(hit: dict) -> str:
     # Whether this wallet has ever been right. Cached where possible, and simply
     # absent when it is not — a missing record is never dressed up as a finding.
     if not g:
+        # "No record" and "I could not read the record" are different claims,
+        # and printing the first when the second is true says something false
+        # about a wallet nobody managed to look up. The wallet in the report
+        # had six buys and two sells on GMGN; the lookup had timed out behind
+        # a throttle.
+        err = hit.get("gmgnError")
+        said = ("<i>No trading record found for this wallet</i>" if not err else
+                "<i>Could not read its trading record — "
+                + ("no GMGN key configured" if err == "no key"
+                   else "the lookup timed out" if err == "timed out"
+                   else f"the lookup failed ({esc(err)})")
+                + ". This is not the same as having none.</i>")
         L += ["", "<b>ITS LAST 30 DAYS</b> <i>— every token, not just this one</i>",
-              quoted(["<i>No trading record found for this wallet</i>"])]
+              quoted([said])]
     if g:
         # Always, never conditionally. Skipping the line when there is no win
         # rate left a record block that opened on "Net -$172" with no hint that

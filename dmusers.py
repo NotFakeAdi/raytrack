@@ -48,16 +48,20 @@ def panel(page: int = 0) -> tuple[str, dict]:
     kb = []
     for r in chunk:
         held = _ago(r.get("added"))
-        seen = _ago(r.get("lastSeen")) if r.get("lastSeen") else "never since"
+        # "last used never since" was the old wording, which parses as nothing.
+        # A blank here means the stamp was never written, not that they did
+        # nothing -- so it says which.
+        seen = f"last used {_ago(r['lastSeen'])}" if r.get("lastSeen") else "no activity recorded"
         state = "set up" if r.get("agreed") else "<b>setup unfinished</b>"
         L.append(f"<b>{_name(r)}</b> — {state}")
-        L.append(f"<i>access {held} · last used {seen} · code "
+        L.append(f"<i>access {held} · {seen} · code "
                  f"{html.escape(str(r.get('viaCode') or '—'))}</i>")
         L.append(f"<code>{r['id']}</code>")
         L.append("")
         kb.append([{"text": f"🚫 Revoke {_name(r)[:24]}",
                     "callback_data": f"du|rev|{r['id']}"}])
 
+    stamp = time.strftime("%H:%M:%S UTC", time.gmtime())
     if pages > 1:
         L.append(f"<i>page {page + 1} of {pages}</i>")
         kb.append([
@@ -66,6 +70,11 @@ def panel(page: int = 0) -> tuple[str, dict]:
             {"text": "Next ›", "callback_data": f"du|p|{(page + 1) % pages}"},
         ])
     L.append("<i>Revoking takes the code back too — they need a new one to return.</i>")
+    # The clock is not decoration. Telegram refuses an edit whose text is
+    # identical to what is there already, so a refresh that found no changes
+    # would fail silently and read as a dead button.
+    L.append(f"<i>as of {stamp}</i>")
+    kb.append([{"text": "🔄 Refresh", "callback_data": f"du|p|{page}"}])
     return "\n".join(L)[:4096], {"inline_keyboard": kb}
 
 

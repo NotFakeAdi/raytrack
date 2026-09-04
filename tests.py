@@ -262,6 +262,64 @@ def test_dmuser_is_admin_only_and_revokes_fully():
           "access.is_admin" in block, True)
 
 
+# --- "last used never since" on people who were plainly using it -----------
+def test_activity_is_recorded_before_any_gate():
+    import re
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "commands.py"), encoding="utf-8").read()
+    body = src[src.index("async def handle(client"):]
+    stamp = body.index("access.touch(")
+    gate = body.index("access.has_agreed(chat_id)")
+    check("the activity stamp is written before the setup gate", stamp < gate, True)
+    check("button presses count as activity too",
+          "access.touch(" in src[src.index("async def handle_callback"):
+                                 src.index("async def handle(client")]
+          or src.count("access.touch(") >= 2, True)
+
+
+def test_dmuser_refresh_always_changes_the_message():
+    import importlib
+    import time as _t
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    os.environ.pop("TELEGRAM_CHAT_IDS", None)
+    import config
+    importlib.reload(config)
+    import access
+    importlib.reload(access)
+    import dmusers
+    importlib.reload(dmusers)
+    access.redeem(access.SEED_CODES[0], {"id": 1, "type": "private", "username": "a"})
+    first, kb = dmusers.panel()
+    labels = [b["text"] for r in kb["inline_keyboard"] for b in r]
+    check("there is a refresh button", any("Refresh" in x for x in labels), True)
+    _t.sleep(1.1)
+    check("a refresh renders different text, so Telegram accepts the edit",
+          dmusers.panel()[0] != first, True)
+
+
+# --- "No /newcode. Did you mean /newcode?" ---------------------------------
+def test_admin_commands_refuse_rather_than_suggest_themselves():
+    import commands
+    check("the suggester never proposes the command just typed",
+          commands._near("newcode"), None)
+    check("a near miss still suggests the real one",
+          commands._near("newcod"), "newcode")
+    missing = [c for c in ("newcode", "chats", "lock", "terminatebot", "selftest",
+                           "dmuser", "add", "remove", "set")
+               if c not in commands.ADMIN_ONLY]
+    check("every admin command is refused explicitly", missing, [])
+
+
+# --- other people's handles rendered into a group --------------------------
+def test_pages_listing_people_never_render_in_a_group():
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "commands.py"), encoding="utf-8").read()
+    for cmd in ("dmuser", "chats"):
+        seg = src[src.index(f'"{cmd}"', src.index("elif cmd in ADMIN_ONLY")):]
+        seg = seg[:seg.index("elif cmd", 20)]
+        check(f"/{cmd} goes to the asker privately", "_privately" in seg, True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

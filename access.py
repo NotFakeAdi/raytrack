@@ -320,6 +320,7 @@ def touch(chat_id, name: str | None = None) -> None:
     if row is None:
         return
     now = int(time.time())
+    row.setdefault("firstSeen", now)
     if name and not row.get("who"):
         row["who"] = name
     if now - int(row.get("lastSeen") or 0) < TOUCH_INTERVAL:

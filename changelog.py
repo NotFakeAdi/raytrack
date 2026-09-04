@@ -16,6 +16,31 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.04.8",
+        "headline": "Admin commands say so, and pages about people stay private",
+        "fixed": [
+            "<code>/newcode</code> from somebody without access answered \"No "
+            "/newcode. Did you mean /newcode?\" — the command fell past its own "
+            "handler into the typo suggester, which then suggested it back. "
+            "Every admin command now refuses plainly, and the suggester never "
+            "proposes the command just typed.",
+            "<code>/dmuser</code> showed \"last used never since\" for people who "
+            "were plainly using the bot. The activity stamp was written below "
+            "the setup gate, so anybody still in setup never recorded any, and "
+            "button presses never counted at all. Both fixed, and a blank now "
+            "reads \"no activity recorded\" rather than a phrase that parses as "
+            "nothing.",
+        ],
+        "added": [
+            "A refresh button on <code>/dmuser</code>, with the time it was read, "
+            "so a refresh that finds no changes still visibly refreshes.",
+            "<code>/dmuser</code> and <code>/chats</code> are delivered to the "
+            "asker privately, even for the owner. They carry other people's "
+            "handles, chat ids and the codes they used, and asking for that in a "
+            "room used to show all of it to the room.",
+        ],
+    },
+    {
         "version": "2026.09.04.7",
         "headline": "See who has private access, and take it back",
         "added": [

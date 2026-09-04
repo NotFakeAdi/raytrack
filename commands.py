@@ -162,6 +162,8 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
     msg = cq.get("message") or {}
     chat_id = (msg.get("chat") or {}).get("id")
     mid = msg.get("message_id")
+    access.touch(chat_id, ((cq.get("from") or {}).get("username")
+                           or (cq.get("from") or {}).get("first_name")))
     await tg(client, "answerCallbackQuery", callback_query_id=cq.get("id"))
     if not chat_id:
         return
@@ -354,6 +356,17 @@ def _stamp(ts) -> str:
 ADMIN_UNLOCK_CMDS = {"newcode", "chats", "lock", "terminatebot", "selftest",
                      "dmuser"}
 
+# Commands only the owner can run. Listed so a stranger typing one gets a plain
+# refusal: falling through to the near-miss handler produced "No /newcode. Did
+# you mean /newcode?", which is worse than silence and worse than a refusal.
+ADMIN_ONLY = {"newcode", "chats", "lock", "terminatebot", "selftest", "dmuser",
+              "dmusers", "users", "leavein", "diagnose", "checkup",
+              "add", "remove", "set"}
+
+NOT_ADMIN = ("🔒 <b>That one is not for you.</b>" + '\n\n'
+             + "It is limited to whoever runs this bot." + '\n\n'
+             + "<i>Everything you can use is in</i> <code>/help</code>.")
+
 
 def _near(cmd: str) -> str | None:
     """The command they probably meant. Prefix matches first — "walletscan" is a
@@ -361,7 +374,7 @@ def _near(cmd: str) -> str | None:
     for k in KNOWN:
         if k != cmd and (k.startswith(cmd[:6]) or cmd.startswith(k[:6])):
             return k
-    hit = difflib.get_close_matches(cmd, KNOWN, n=1, cutoff=0.7)
+    hit = [h for h in difflib.get_close_matches(cmd, KNOWN, n=2, cutoff=0.7) if h != cmd]
     return hit[0] if hit else None
 
 
@@ -482,6 +495,31 @@ async def _run_selftest(client: httpx.AsyncClient, chat_id, mid) -> None:
         await reply(client, chat_id, text)
 
 
+async def _privately(client: httpx.AsyncClient, chat_id, uid, mid, text, kb) -> None:
+    """Send a page that lists other people to the asker alone.
+
+    These carry handles, chat ids and the codes people used. Asked for in a
+    group -- which is where the owner usually is -- rendering it in place shows
+    all of that to the room. So it goes to the asker's own chat, and the room is
+    told only that it went, with nothing about what was in it.
+    """
+    if chat_id == uid:                       # already a direct chat
+        await reply(client, chat_id, text, mid, markup=kb)
+        return
+    try:
+        p = {"chat_id": uid, "text": text, "parse_mode": "HTML",
+             "disable_web_page_preview": True}
+        if kb:
+            p["reply_markup"] = kb
+        await tg(client, "sendMessage", **p)
+        await reply(client, chat_id, "🔒 Sent to your direct messages.", mid)
+    except Exception:
+        await reply(client, chat_id,
+                    "🔒 That one only goes to a direct message, and I could not "
+                    "open one with you. Send me <code>/start</code> privately first.",
+                    mid)
+
+
 async def handle(client: httpx.AsyncClient, msg: dict) -> None:
     chat = msg.get("chat") or {}
     chat_id = chat.get("id")
@@ -526,6 +564,13 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             return
         await _offer_watch(client, chat, text, mid)
         return
+
+    # Note that this chat is alive before any gate can turn it away. Somebody
+    # stuck on the setup page is still somebody using the bot, and they were the
+    # ones showing as "never used it" -- the stamp sat below the gate that was
+    # sending them back.
+    access.touch(chat_id, ((msg.get("from") or {}).get("username")
+                           or (msg.get("from") or {}).get("first_name")))
 
     parts = text.split()
     head = parts[0].lstrip("/")
@@ -573,10 +618,6 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             and not (access.is_admin(uid) and cmd in ADMIN_UNLOCK_CMDS)):
         await reply(client, chat_id, intro.NUDGE, mid, markup=intro.nudge_keyboard())
         return
-
-    # Quietly note that this chat is alive, for the /dmuser list.
-    access.touch(chat_id, ((msg.get("from") or {}).get("username")
-                           or (msg.get("from") or {}).get("first_name")))
 
     if cmd in ("start", "help"):
         await reply(client, chat_id,
@@ -726,15 +767,24 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                       "needs a fresh code. </i><code>/terminatebot cancel</code>"
                       "<i> calls it off.</i>", mid)
 
+    elif cmd in ADMIN_ONLY and not access.is_admin(uid):
+        # One refusal for all of them, before the individual handlers, so none
+        # can fall through to the near-miss suggester.
+        await reply(client, chat_id, NOT_ADMIN, mid)
+
     elif cmd in ("dmuser", "dmusers", "users"):
-        # Refused out loud rather than ignored. An admin command that is silent
-        # for everybody else looks broken to them, and this one is guessable
-        # enough that somebody will try it.
-        if not access.is_admin(uid):
-            await reply(client, chat_id, dmusers.NOT_YOURS, mid)
-            return
-        text, kb = dmusers.panel()
-        await reply(client, chat_id, text, mid, markup=kb)
+        # Never rendered in a group, even for the owner. The page carries other
+        # people's handles, chat ids and the codes they used; asking for it in a
+        # room shows all of that to the room. It goes to the asker's own chat and
+        # the room is told only that it went somewhere.
+        await _privately(client, chat_id, uid, mid, *dmusers.panel())
+
+    elif cmd == "chats" and access.is_admin(uid):
+        rows = access.chats()
+        lines = [f"<code>{c['id']}</code> {html.escape(str(c['title']))} · {c['type']}"
+                 for c in rows] or ["Nothing unlocked by code yet."]
+        await _privately(client, chat_id, uid, mid,
+                         "<b>Unlocked chats</b>" + '\n' + '\n'.join(lines), None)
 
     elif cmd in ("selftest", "diagnose", "checkup") and access.is_admin(uid):
         sent = await reply(client, chat_id, "🩺 Checking every part…", mid)
@@ -748,19 +798,6 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         await reply(client, chat_id,
                     f"Code: <code>{code}</code>\n\nOne use. It unlocks <i>the chat it is "
                     f"redeemed in</i> — in a group, that is everyone in the group.", mid)
-
-    elif cmd == "chats" and access.is_admin(uid):
-        rows = access.chats()
-        unused = access.unused_codes()
-        lines = [f"<code>{c['id']}</code> {html.escape(str(c['title']))} · {c['type']}"
-                 for c in rows] or ["Nothing unlocked by code yet."]
-        if config.CHAT_IDS:
-            lines += ["", f"<i>Plus {len(config.CHAT_IDS)} chat(s) allowed by "
-                          f"TELEGRAM_CHAT_IDS.</i>"]
-        if unused:
-            lines += ["", "<b>Unused codes</b>",
-                      " ".join(f"<code>{c}</code>" for c in unused)]
-        await reply(client, chat_id, "\n".join(lines), mid)
 
     elif cmd == "lock" and access.is_admin(uid):
         target = args[0] if args else str(chat_id)

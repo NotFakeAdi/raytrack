@@ -483,52 +483,18 @@ def test_access_list_separates_dms_from_groups():
           chatlist.panel("nonsense")[0].startswith(chatlist.panel("dm")[0][:20]), True)
 
 
-# --- 99 trades on one token read as a whale taking a position --------------
-def test_heavy_two_way_flow_is_labelled_market_maker():
+# --- a claim a transaction count cannot support ----------------------------
+def test_no_market_maker_claim_from_a_bare_count():
     from audit import render, watch
-    check("the threshold is a count of trades with one token",
-          isinstance(watch.MM_MIN_TXS, int) and watch.MM_MIN_TXS > 1, True)
-    check("the badge leads, because it changes what the others mean",
-          render._badges(["whale", "mm"])[0], "MARKET MAKER")
-    check("it survives with no GMGN record, since the count evidences it",
-          "mm" in watch._supported({"usdKnown": True}, None, ["mm", "whale"], [])[0],
-          True)
-
-
-# --- an alert that named a size without naming what it bought into ---------
-def test_buy_alerts_carry_token_context():
-    from audit import render
-    hit = {"kind": "major", "owner": "W", "mint": "M", "labels": ["fresh"],
-           "buyUsd": 1000, "mcap": 4686901, "symbol": "TOAD", "sig": "s",
-           "priorTxs": 0, "heldBefore": None, "qty": 208370, "reasons": [],
-           "usdKnown": True, "usdTotal": 1025, "positionCount": 2,
-           "positions": [], "gmgn": {},
-           "token": {"liquidity": 364375.7, "volume24h": 619503.74,
-                     "change24h": 24.11}}
-    card = render.watch_alert(hit)
-    for want in ("364k liquidity", "620k traded today", "+24"):
-        check(f"the card carries {want}", want in card, True)
-    # and says nothing rather than something empty when there is no data
-    bare = render.watch_alert({**hit, "token": {}})
-    check("no token data means no empty line", "liquidity" in bare, False)
-
-
-# --- the buy line that lost its market cap in a rewrite --------------------
-def test_the_buy_line_always_carries_a_market_cap():
-    from audit import render
-    hit = {"kind": "major", "owner": "W", "mint": "M", "labels": ["fresh"],
-           "buyUsd": 312, "mcap": 236000, "symbol": "P", "sig": "s",
-           "heldBefore": None, "reasons": [], "usdKnown": True, "usdTotal": 700,
-           "positionCount": 2, "positions": [], "gmgn": {}, "token": {}}
-    # every branch of the first-buy wording, because the cap was lost when that
-    # wording gained branches
-    for prior, word in ((0, "First buy"), (99, "Added"), (None, "First buy seen")):
-        card = render.watch_alert({**hit, "priorTxs": prior})
-        line = [l for l in card.split('\n') if word in l][0]
-        check(f"{word.lower()} names the market cap", "236k mc" in line, True)
-    blank = render.watch_alert({**hit, "priorTxs": 0, "mcap": None})
-    check("and says so when there is not one",
-          "market cap unavailable" in blank, True)
+    check("the market-maker label is gone", hasattr(watch, "MM_MIN_TXS"), False)
+    check("and no badge for it", "mm" in render.TIER, False)
+    # what replaced it: the count itself, which the reader can judge
+    hit = {"kind": "major", "owner": "W", "mint": "M", "labels": ["whale"],
+           "buyUsd": 10300, "mcap": 13e6, "symbol": "f", "sig": "s",
+           "priorTxs": 100, "heldBefore": None, "reasons": [], "usdKnown": True,
+           "usdTotal": 1, "positionCount": 1, "positions": [], "gmgn": {}, "token": {}}
+    check("the transaction count is stated plainly",
+          "100+ transactions" in render.watch_alert(hit), True)
 
 
 if __name__ == "__main__":

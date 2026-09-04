@@ -16,6 +16,25 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.04.16",
+        "headline": "Withdrawing the market-maker label",
+        "fixed": [
+            "<b>The MARKET MAKER label added two releases ago is gone.</b> It "
+            "fired on any wallet with dozens of trades on one token, and the "
+            "wallet it was built for turned out to be an ordinary very active "
+            "trader — 341 tokens in a month, 820 buys against 382 sells. A "
+            "transaction count cannot separate market making from busy trading, "
+            "because what separates them is whether the flow is balanced, and "
+            "counting signatures does not say which direction any of them went. "
+            "The count itself stays on the card, which is the honest version of "
+            "the same observation.",
+            "The history lookup behind that count is tried twice now. A single "
+            "failure cost both the top-up detection and everything built on it, "
+            "which is how a wallet with a hundred prior transactions was called "
+            "a first buyer even after the check existed.",
+        ],
+    },
+    {
         "version": "2026.09.04.15",
         "headline": "The buy market cap is back on the buy line",
         "fixed": [

@@ -66,12 +66,19 @@ MIN_DCA_USD = float(os.getenv("WATCH_MIN_DCA_USD", "100"))
 # be judged, and the quota is shared with every scan and every other watch.
 HOURLY_LOOKUPS = 40
 
-# Transactions with ONE token, by one wallet, past which this is a desk rather
-# than a position. Ninety-nine trades on a single memecoin is two-way flow --
-# somebody quoting both sides -- and reading that as conviction is the opposite
-# of what it means. Counted from the token account's own history, which is
-# already fetched to tell a first buy from a top-up, so it costs nothing extra.
-MM_MIN_TXS = 30
+# There was a MM_MIN_TXS here, and a "market maker" label built on it: dozens of
+# transactions with one token, therefore a desk quoting both sides.
+#
+# It was wrong. A wallet with a hundred trades on one token turned out to be an
+# ordinary very active trader -- 341 tokens in a month, 820 buys against 382
+# sells, and one token it had created. A transaction count cannot separate that
+# from market making, because the thing that separates them is whether the flow
+# is balanced, and counting signatures does not say which direction any of them
+# went.
+#
+# The count itself is on the card, which is the honest version of the same
+# observation: "already 100+ transactions on this token" lets the reader draw
+# the conclusion the data actually supports.
 
 # What the prompt offers when an address is pasted. A watch is a standing cost
 # — it holds a pool on the webhook and spends quota on every qualifying buy —
@@ -281,14 +288,24 @@ async def token_history(owner: str, mint: str, before_ts: int) -> int | None:
     None means the question could not be answered, which is not the same as zero
     and must never be reported as a first buy.
     """
-    try:
-        async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
-            acct = await h.token_account(owner, mint)
-            if not acct:
-                return None
-            sigs = await h.get_signatures(acct, limit=100)
-    except Exception:
-        return None
+    # Tried twice. A None here is not a small loss: it costs the top-up
+    # detection AND the market-maker check, so a single failed lookup turns a
+    # desk quoting both sides into a whale making a first buy -- which is the
+    # most wrong this bot can be about a wallet.
+    sigs = None
+    for attempt in range(2):
+        try:
+            async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
+                acct = await h.token_account(owner, mint)
+                if not acct:
+                    return None
+                sigs = await h.get_signatures(acct, limit=100)
+            if isinstance(sigs, list):
+                break
+        except Exception:
+            sigs = None
+        if attempt == 0:
+            await asyncio.sleep(1.5)
     if not isinstance(sigs, list):
         return None
     return sum(1 for s in sigs
@@ -783,10 +800,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     # The token account's own signature history answers it outright: created by
     # the first buy, touched by every trade after.
     prior = await token_history(leg["wallet"], leg["mint"], leg["ts"])
-    if prior and prior >= MM_MIN_TXS:
-        labels.append("mm")
-        reasons.append(f"{prior}+ transactions on this token already — two-way "
-                       "flow, so the balance is inventory rather than a position")
+
     held_before = None
     if prior:
         sym = (entry.get("symbol") or "").strip().lower()

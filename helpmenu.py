@@ -90,10 +90,7 @@ def panel(which: str, *, is_admin: bool = False) -> str:
             "no upper limit: two years asleep counts, and counts for more. Size and trading "
             "style do not come into it.",
             "<b>Fresh</b> — the wallet is days old with barely any history.",
-            "",
-            "<i>A buyer with dozens of trades already on that one token is "
-            "flagged <b>MARKET MAKER</b>: two-way flow, so the balance is "
-            "inventory rather than a position.</i>",
+
             "<b>Whale</b> — worth six figures across everything it holds. On its own a "
             "reason to look; alongside either of the others, what makes them loud.",
             "",

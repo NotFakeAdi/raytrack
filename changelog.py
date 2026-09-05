@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.13",
+        "headline": "The market cap leads the watch alert, and the watch itself",
+        "changed": [
+            "Setting a watch now tells you the market cap it starts from. It "
+            "never did — which made every alert afterwards measure against a "
+            "number nobody had been shown: <i>up 87% since you started "
+            "watching</i> means nothing without it.",
+            "On the alert, the cap was a clause inside the buy sentence — "
+            "<i>already 6+ transactions on this token at $1.3M mc</i> — and "
+            "then again, differently, four lines below. Two mentions of the "
+            "one number the alert is opened for, neither of them where the eye "
+            "lands. It now leads the card in its own marked line, with the "
+            "move since the watch began beside it.",
+        ],
+    },
+    {
         "version": "2026.09.05.12",
         "headline": "Addresses say which is which, and the credit meter can be corrected",
         "changed": [

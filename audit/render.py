@@ -1106,12 +1106,23 @@ def watch_ask_custom(symbol: str | None = None) -> str:
             "<i>or</i> <code>3d</code> — <i>up to 14 days.</i>")
 
 
-def watch_started(mint: str, symbol: str, until: int, extended: bool = False) -> str:
-    return (f"👀 {'Extended' if extended else 'Watching'} <b>{esc(symbol)}</b> "
-            f"until {_stamp(until)}\n"
-            f"<code>{esc(mint)}</code>\n\n"
+def watch_started(mint: str, symbol: str, until: int, extended: bool = False,
+                  mcap: float | None = None) -> str:
+    """What was just set up, and the valuation it starts from.
+
+    The cap is here because every alert afterwards measures against it: "up 87%
+    since you started watching" means nothing if nobody was ever shown the
+    number it is 87% above. It was not on this card at all.
+    """
+    out = [f"👀 {'Extended' if extended else 'Watching'} <b>{esc(symbol)}</b> "
+           f"until {_stamp(until)}"]
+    if mcap:
+        out.append(f"💎 <b>{money(mcap)}</b> <i>mcap now — alerts measure from "
+                   "here</i>")
+    out += [f"🪙 <b>CA</b> <code>{esc(mint)}</code>", "",
             "<i>Whales, dormant wallets and fresh ones only. "
-            "Stop early with</i> <code>/unwatch</code>")
+            "Stop early with</i> <code>/unwatch</code>"]
+    return "\n".join(out)
 
 
 def watch_list(rows: list[dict], cap: int = 10) -> str:
@@ -1223,7 +1234,7 @@ def _token_line(hit: dict) -> str | None:
     if t.get("volume24h"):
         bits.append(f"{money(t['volume24h'])} traded today")
     if t.get("change24h") is not None:
-        bits.append(f"{moved(t['change24h'])} today")
+        bits.append(f"{_delta(t['change24h'])} today")
     if t.get("pairCreatedAt"):
         age = (time.time() - t["pairCreatedAt"] / 1000)
         if age > 0:
@@ -1287,7 +1298,29 @@ def watch_alert(hit: dict) -> str:
     L = [f"🚨 <b>{esc(' · '.join(tiers))}</b> {verb} "
          f"<b>{esc(_ticker(hit.get('symbol')))}</b>",
          f"🪙 <b>CA</b> <code>{esc(hit.get('mint') or '')}</code>",
-         f"👤 <b>Buyer</b> <code>{esc(addr)}</code>", ""]
+         f"👤 <b>Buyer</b> <code>{esc(addr)}</code>"]
+
+    # The valuation, on its own marked line before anything else.
+    #
+    # It had been a clause inside the buy sentence -- "already 6+ transactions
+    # on this token at $1.3M mc" -- and again, differently, four lines later as
+    # "+87% since you started watching ($712k mcap)". Two mentions of the one
+    # number somebody opens a watch alert to find, neither of them where the
+    # eye lands. Now: what it is worth, and what that is against the cap when
+    # the watch was set.
+    cap = []
+    if hit.get("mcap"):
+        cap.append(f"💎 <b>{money(hit['mcap'])}</b> <i>mcap</i>")
+    if hit.get("mcapAtWatch") and hit.get("mcap"):
+        delta = (hit["mcap"] / hit["mcapAtWatch"] - 1) * 100
+        if abs(delta) >= 5:
+            cap.append(f"<b>{_delta(delta)}</b> <i>since you started watching</i>"
+                       f" <i>({money(hit['mcapAtWatch'])})</i>")
+    if cap:
+        L += ["", quoted([" · ".join(cap)])]
+    elif not hit.get("mcap"):
+        L += ["", "<i>💎 market cap unavailable</i>"]
+    L.append("")
 
     # The headline: how much, at what market cap. Both, because "$4k in" reads
     # very differently at a $200k cap than at $40m.
@@ -1336,21 +1369,14 @@ def watch_alert(hit: dict) -> str:
     # at forty million are not the same event. It was dropped when this line
     # was rewritten to distinguish a first buy from a top-up -- the rewrite
     # replaced the append along with the wording.
-    bought += (f" at {money(hit['mcap'])} mc" if hit.get("mcap")
-               else " — <i>market cap unavailable</i>")
+    # No market cap here any more: it leads the card now, and saying it twice
+    # was how it ended up being seen neither time.
     L.append(bought)
     if hit.get("qty"):
         L.append(f"{_amount(hit['qty'])} {esc(hit.get('symbol') or 'tokens')}"
                  + (f" — {hit['supplyPct']:.2f}% of supply" if hit.get("supplyPct") else ""))
     if line := _token_line(hit):
         L.append(f"<i>{line}</i>")
-
-    # Movement since the watch was set, when there is a before to compare to.
-    if hit.get("mcapAtWatch") and hit.get("mcap"):
-        delta = (hit["mcap"] / hit["mcapAtWatch"] - 1) * 100
-        if abs(delta) >= 5:
-            L.append(f"<i>{moved(delta)} since you started watching "
-                     f"({money(hit['mcapAtWatch'])} mc)</i>")
 
     if hit.get("heldBefore"):
         L.append(f"<i>Already held about {money(hit['heldBefore'])} of it before this "

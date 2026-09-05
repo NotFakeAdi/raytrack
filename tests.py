@@ -1328,6 +1328,43 @@ def test_every_address_on_a_card_says_what_it_is():
                                "token": {}, "holders": {}})
     check("so does the price card", "<b>CA</b>" in quote, True)
 
+def test_the_market_cap_is_where_the_eye_lands():
+    """Reported: "when a user watches for the first time, its hard to see the
+    token's mc". Two problems: the watch confirmation never showed a cap at
+    all, and on the alert the cap was a clause inside the buy sentence and
+    again, differently, four lines below it."""
+    import time as _t
+
+    from audit import render
+
+    started = render.watch_started("M" * 43, "HeeHaw", int(_t.time()) + 86400,
+                                   mcap=712_000)
+    check("the confirmation shows the cap it starts from", "$712k" in started, True)
+    check("and says what it is for", "alerts measure from" in started, True)
+    check("no cap, no claim",
+          "mcap" in render.watch_started("M", "H", int(_t.time()) + 60), False)
+
+    hit = {"kind": "major", "owner": "W", "mint": "M", "labels": ["whale"],
+           "buyUsd": 535, "mcap": 1.3e6, "mcapAtWatch": 712_000, "symbol": "H",
+           "sig": "s", "priorTxs": 6, "heldBefore": 12, "reasons": ["holds a lot"],
+           "usdKnown": True, "usdTotal": 111_000, "positionCount": 4,
+           "positions": [], "gmgn": {}, "token": {}}
+    card = render.watch_alert(hit)
+    marked = card.split("<blockquote>")[1].split("</blockquote>")[0]
+    check("the cap leads the alert in its own block", "$1.3M" in marked, True)
+    check("with the move since the watch began", "since you started watching" in marked, True)
+    check("the starting cap is named there too", "$712k" in marked, True)
+    check("and it is not repeated inside the buy sentence",
+          "at $1.3M mc" in card, False)
+    check("the cap block comes before the buy line",
+          card.index("</blockquote>") < card.index("Added"), True)
+
+    check("an unavailable cap is still said",
+          "market cap unavailable" in render.watch_alert({**hit, "mcap": None}), True)
+    quiet = render.watch_alert({**hit, "mcapAtWatch": 1.28e6})
+    check("a move too small to matter is not printed",
+          "since you started watching" in quiet, False)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

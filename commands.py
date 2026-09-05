@@ -20,6 +20,7 @@ import intro
 import notify
 import chatlist
 import dmusers
+import announce
 import broadcast
 import flaglist
 import flags
@@ -466,7 +467,7 @@ KNOWN = ("help", "home", "info", "scan", "price", "holders", "holdercount", "wal
          "flag", "unflag", "flags",
          "list", "top", "settings", "redeem", "add", "remove", "set",
          "newcode", "chats", "lock", "terminatebot", "selftest", "dmuser",
-         "lockdown", "usage", "health")
+         "lockdown", "usage", "health", "announce")
 
 
 # Commands that work in a locked chat, because they are how it stops being one.
@@ -518,7 +519,7 @@ ADMIN_UNLOCK_CMDS = {"newcode", "chats", "lock", "terminatebot", "selftest",
 # the chat it is typed in -- which wallets this room follows and where its own
 # thresholds sit -- so the room decides, not the bot's owner.
 ADMIN_ONLY = {"lockdown", "newcode", "chats", "lock", "terminatebot", "selftest", "dmuser",
-              "usage", "credits", "health", "state",
+              "usage", "credits", "health", "state", "announce", "post",
               "dmusers", "users", "leavein", "diagnose", "checkup"}
 
 NOT_ADMIN = ("🔒 <b>That one is not for you.</b>" + '\n\n'
@@ -663,22 +664,6 @@ LOCKDOWN_LIFTED = ("🟢 <b>Back on.</b>" + '\n\n'
                    + "The pause has been lifted and everything works again. "
                      "<code>/help</code> for what it does.")
 
-
-_said: dict[tuple, float] = {}
-
-
-def _say_once(chat_id, what: str, every: float = 3600.0) -> bool:
-    """True at most once an hour per chat, for things worth saying but not
-    worth repeating at somebody typing the same command twice."""
-    key = (chat_id, what)
-    now = time.time()
-    if now - _said.get(key, 0) < every:
-        return False
-    _said[key] = now
-    if len(_said) > 500:
-        for k in sorted(_said, key=_said.get)[:250]:
-            del _said[k]
-    return True
 
 
 _admin_here: dict = {}          # chat_id -> (is_admin, checked_at)
@@ -1220,6 +1205,27 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                  for c in rows] or ["Nothing unlocked by code yet."]
         await _privately(client, chat_id, uid, mid,
                          "<b>Unlocked chats</b>" + '\n' + '\n'.join(lines), None)
+
+    elif cmd in ("announce", "post") and access.is_admin(uid):
+        # Written for the rooms rather than for whoever runs this -- the
+        # changelog is the other one, and it goes to the home group per
+        # release. Proposed, never sent: it is the bot addressing every chat
+        # it has, which is the whole reason the gate exists.
+        targets = [int(r["id"]) for r in access.chats()
+                   if str(r.get("id", "")).lstrip("-").isdigit()
+                   and int(r["id"]) not in set(CHAT_IDS)]
+        if not targets:
+            await _privately(client, chat_id, uid, mid,
+                             "Nowhere to post: no chats outside the home "
+                             "rooms have access.", None)
+            return
+        bid = await propose_broadcast(client, "announcement", announce.post(),
+                                      targets, note=announce.preview_note(len(targets)))
+        await _privately(client, chat_id, uid, mid,
+                         f"📤 Queued as <code>{bid}</code>.\n\n"
+                         f"<i>Sent you the note with the exact text and all "
+                         f"{len(targets)} chats. Nothing goes anywhere until "
+                         "you press the button.</i>", None)
 
     elif cmd in ("usage", "credits") and access.is_admin(uid):
         # Private like every other admin command: what the key is costing is

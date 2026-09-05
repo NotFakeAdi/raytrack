@@ -128,6 +128,13 @@ async def token(client: httpx.AsyncClient, mint: str, fresh: bool = False) -> di
     # trying again.
     if out["price_usd"]:
         _cache[mint] = (time.time(), out)
+        # Bounded. One entry per mint ever seen, held for the life of the
+        # process, is a slow leak in something that runs for weeks -- and the
+        # entries are stale long before they are many.
+        if len(_cache) > 500:
+            for old in sorted(_cache, key=lambda k: _cache[k][0])[:250]:
+                if old != "__sol__":
+                    del _cache[old]
     return out
 
 

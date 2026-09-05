@@ -174,19 +174,25 @@ async def _already(value):
     return value
 
 
-async def quote(client: httpx.AsyncClient, mint: str, market=None) -> dict:
+_UNSET = object()
+
+
+async def quote(client: httpx.AsyncClient, mint: str, market=_UNSET) -> dict:
     """Everything the card needs. Never raises: missing halves are said so.
 
     `market` may be passed in by a caller that already fetched it -- the chart
     needs the pool address before it can start, so the caller fetches that one
-    cheap call first and then runs both halves at once.
+    cheap call first and then runs both halves at once. A caller that fetched
+    it and got NOTHING passes None, which is an answer: passing it as "not
+    supplied" made a failed read happen twice, and with the retry and the
+    Jupiter fallback behind it that is six calls to learn the same thing.
     """
     started = time.time()
     # Bounded rather than merely awaited: a token with a million accounts pages
     # forever, and a quote that takes twenty seconds is not a quote. The market
     # half is what people came for, so it ships with or without the other one.
     market, chain = await asyncio.gather(
-        market_for(client, mint) if market is None else _already(market),
+        market_for(client, mint) if market is _UNSET else _already(market),
         asyncio.wait_for(_chain(mint), CHAIN_BUDGET),
         return_exceptions=True,
     )

@@ -489,6 +489,9 @@ async def followup_worker() -> None:
                     if time.time() - _holder_seen.get(mint, 0) < 1800:
                         continue
                     _holder_seen[mint] = time.time()
+                    for old, at in list(_holder_seen.items()):
+                        if time.time() - at > 86400:
+                            del _holder_seen[old]   # watches end; this should too
                     row = await audit_market.jupiter_holders(client, mint)
                     if row:
                         holders.record(mint, row["now"])
@@ -499,28 +502,39 @@ async def followup_worker() -> None:
             # design: the alert already went out, and what this recovers lands
             # in the cache the next one reads. Capped per sweep, because these
             # retries share the rate limits that caused the failure.
-            for row in repairs.due():
-                fixed = []
-                try:
-                    if "portfolio" in row["missing"]:
-                        async with Helius(os.getenv("HELIUS_API_KEY", "")) as hh:
+            due = repairs.due()
+            # One client for the sweep rather than one per wallet: opening a
+            # connection pool to retry a single call is most of the cost of
+            # the call.
+            hh = None
+            if any("portfolio" in r["missing"] for r in due):
+                hh = Helius(os.getenv("HELIUS_API_KEY", ""))
+                await hh.__aenter__()
+            try:
+                for row in due:
+                    fixed = []
+                    try:
+                        if "portfolio" in row["missing"] and hh:
                             got = await SolanaAdapter(hh).portfolio(row["wallet"])
-                        if got.get("usdKnown"):
-                            w = audit_store.get_wallet(row["wallet"]) or {"owner": row["wallet"]}
-                            w.update(got)
-                            audit_store.put_wallet(w)
-                            fixed.append("portfolio")
-                    if "record" in row["missing"]:
-                        got, _err = await gmgn_records(client, [row["wallet"]])
-                        rec = got.get(row["wallet"])
-                        if rec:
-                            audit_store.put_gmgn(row["wallet"], rec)
-                            fixed.append("record")
-                except Exception as e:
-                    print("[repair]", row["wallet"][:8], type(e).__name__, e)
-                repairs.done(row["wallet"], fixed)
-                if fixed:
-                    print(f"[repair] {row['wallet'][:8]} recovered {', '.join(fixed)}")
+                            if got.get("usdKnown"):
+                                w = audit_store.get_wallet(row["wallet"]) or {"owner": row["wallet"]}
+                                w.update(got)
+                                audit_store.put_wallet(w)
+                                fixed.append("portfolio")
+                        if "record" in row["missing"]:
+                            got, _err = await gmgn_records(client, [row["wallet"]])
+                            rec = got.get(row["wallet"])
+                            if rec:
+                                audit_store.put_gmgn(row["wallet"], rec)
+                                fixed.append("record")
+                    except Exception as e:
+                        print("[repair]", row["wallet"][:8], type(e).__name__, e)
+                    repairs.done(row["wallet"], fixed)
+                    if fixed:
+                        print(f"[repair] {row['wallet'][:8]} recovered {', '.join(fixed)}")
+            finally:
+                if hh:
+                    await hh.__aexit__(None, None, None)
 
             # What the Helius key is costing. A threshold alert is the point
             # -- finding out by having scans fail is the failure this prevents

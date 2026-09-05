@@ -1588,6 +1588,44 @@ def test_watching_something_already_watched_asks_first():
     check("stopping also drops the pool from the webhook",
           "sync_webhook(client)" in cb, True)
 
+def test_the_public_note_needs_a_signature():
+    """Reported: "need a public post for whats added and optimised ... it gotta
+    take approval signature from my dms before posting everywhere and in dms".
+    """
+    import importlib, inspect, os, tempfile
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config; importlib.reload(config)
+    import announce, broadcast; importlib.reload(broadcast)
+
+    post = announce.post()
+    check("it names the new commands",
+          all(c in post for c in ("/price", "/holders", "/flag")), True)
+    check("it says what got faster", "→" in post and "/walletcheck" in post, True)
+    check("it carries the testing warning", "do your own research" in post, True)
+    check("and fits a Telegram message", len(post) <= 4096, True)
+    check("it is written for readers, not for the changelog",
+          "commit" in post.lower() or "refactor" in post.lower(), False)
+
+    import commands
+    body = inspect.getsource(commands.handle)
+    check("/announce proposes rather than sends",
+          "propose_broadcast(client, \"announcement\"" in body, True)
+    check("it never sends directly",
+          'tg(client, "sendMessage", chat_id=cid, text=announce' in body, False)
+    check("it is admin only", "announce" in commands.ADMIN_ONLY, True)
+    check("the home rooms are left out — they get the changelog",
+          "not in set(CHAT_IDS)" in body, True)
+    check("and the owner is told it is only queued",
+          "Nothing goes anywhere until" in body, True)
+
+    # The gate itself is what makes the signature real.
+    bid = broadcast.propose("announcement", post, [-1, 2, -3], "note")
+    row = broadcast.get(bid)
+    check("it sits pending until pressed", row["state"], "pending")
+    check("direct messages are included in the reach",
+          any(c > 0 for c in row["chats"]), True)
+    check("the preview carries the whole text", post[:40] in broadcast.card(bid, row), True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

@@ -16,6 +16,33 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.19",
+        "headline": "An optimisation pass, and a public note that needs signing",
+        "changed": [
+            "<b>/announce</b> (admin) writes the public what's-new note — for "
+            "the rooms rather than for whoever runs this — and proposes it "
+            "through the approval gate. It arrives in your DMs with the exact "
+            "text and the exact list of chats, groups and direct messages "
+            "both, and goes nowhere until you press the button.",
+            "A failed market read was being fetched twice. The card fetches it "
+            "first for the chart, and passing the failure along as <i>nothing "
+            "supplied</i> made the quote go and ask again — six calls, with "
+            "the retry and the Jupiter fallback behind each, to learn the same "
+            "thing.",
+            "The repair sweep opened a fresh connection pool per wallet it "
+            "retried; it opens one for the sweep now, and closes it even if "
+            "something throws.",
+            "Two caches had no ceiling: the token cache kept an entry per mint "
+            "ever seen for the life of the process, and the holder-snapshot "
+            "spacing map kept a row per token ever watched. Both are bounded "
+            "now — slow leaks in something that runs for weeks.",
+            "A helper left behind by an earlier fix is gone, found by a sweep "
+            "for functions nothing calls. That is the shape of the bug that "
+            "once left the alert filter defined and never called for four "
+            "releases.",
+        ],
+    },
+    {
         "version": "2026.09.05.18",
         "headline": "The handle notice explains each command, not each room",
         "changed": [

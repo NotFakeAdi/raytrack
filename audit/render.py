@@ -22,6 +22,9 @@ CAP = 4096
 SHOW_TRADES = False
 
 TIER = {
+    # The fallback when a badge is withdrawn for want of evidence: the alert
+    # still happened, and something has to name it.
+    "buyer": "BUYER",
     "whale": "WHALE", "rich": "RICH", "exchange": "MAYBE EXCHANGE", "kol": "KOL",
     "smart_money": "SMART MONEY", "bot": "BOT", "arb": "ARB", "mm": "MARKET MAKER", "scam": "SCAM",
     "fresh": "FRESH",
@@ -1404,7 +1407,17 @@ def watch_alert(hit: dict) -> str:
     """
     g = hit.get("gmgn") or {}
     addr = hit.get("owner") or hit.get("address")
-    tiers = _badges(hit.get("labels") or [])
+    labels = list(hit.get("labels") or [])
+    # A whale badge is a claim about money. If the card cannot show the money,
+    # it cannot make the claim -- whatever it was handed. This is belt and
+    # braces over the same rule in judge(), because a card that says WHALE
+    # above "could not be priced" is two statements and one of them is false,
+    # and the reader has no way to tell which.
+    if "whale" in labels and not hit.get("usdKnown"):
+        labels.remove("whale")
+        if not labels:
+            labels = ["buyer"]
+    tiers = _badges(labels)
 
     # "bought" only when the history says this is the first. Unknown reads the
     # same as a top-up here, because overstating a first buy is the failure that

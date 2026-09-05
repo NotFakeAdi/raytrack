@@ -1402,8 +1402,10 @@ def test_wallet_worth_says_which_of_three_things_it_means():
     src = inspect.getsource(watch.judge)
     check("the chain is asked when the indexer will not answer",
           "h.get_balance(" in src, True)
-    check("and the payload always states whether it knows",
-          '{"usdKnown": False, **w,' in src, True)
+    check("and the payload states it as a field of its own",
+          '"usdKnown": bool(w.get("usdKnown"))' in src, True)
+    check("built from named fields rather than the whole wallet dict",
+          "**w," in src, False)
 
     from audit.helius import Helius
     check("that read exists and is one call",
@@ -1701,6 +1703,50 @@ def test_privacy_mode_is_re_read_while_running():
           "quiet" in src, True)
     check("and it still sets both things it learned",
           "BOT_USERNAME" in src and "BOT_READS_ALL" in src, True)
+
+def test_a_card_cannot_contradict_its_own_badge():
+    """Reported with a screenshot: "🚨 WHALE" printed directly above "Wallet
+    worth could not be priced". Those are two statements and one of them is
+    false, and the reader has no way to tell which.
+
+    The rule already existed in judge() -- a whale label is dropped when the
+    money could not be priced -- but the card trusted whatever it was handed.
+    It no longer does, because the payload reaching it had been assembled by
+    spreading a whole wallet dict, so which key won was a matter of ordering
+    rather than intent.
+    """
+    from audit import render
+
+    base = {"kind": "major", "owner": "W", "mint": "M", "labels": ["whale"],
+            "buyUsd": 510, "mcap": 2.5e6, "symbol": "OTC", "sig": "s",
+            "priorTxs": 16, "heldBefore": None, "reasons": ["holds a lot"],
+            "positionCount": 10, "positions": [], "gmgn": None, "token": {}}
+
+    priced = render.watch_alert({**base, "usdKnown": True, "usdTotal": 230_835})
+    check("a priced whale is still a whale", "WHALE" in priced, True)
+    check("and shows the money", "$231k" in priced, True)
+
+    unpriced = render.watch_alert({**base, "usdKnown": False, "usdTotal": 0})
+    check("an unpriced one does not claim to be a whale",
+          "WHALE" in unpriced, False)
+    check("but the alert still says what happened",
+          "BUYER" in unpriced, True)
+    check("and says the money could not be read",
+          "could not be priced" in unpriced, True)
+
+    sol_only = render.watch_alert({**base, "usdKnown": False, "solOnlyUsd": 2270})
+    check("a floor from the chain is not a whale claim either",
+          "WHALE" in sol_only, False)
+    check("and the floor is shown", "$2.3k" in sol_only, True)
+
+    # The payload is built from named fields now, so no future edit can change
+    # which of them the card sees by changing an ordering.
+    import inspect
+    from audit import watch
+    src = inspect.getsource(watch.judge)
+    for field in ("usdKnown", "usdTotal", "positionCount", "solOnlyUsd",
+                  "priceError", "labels", "priorTxs"):
+        check(f"{field} is named in the payload", f'"{field}":' in src, True)
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

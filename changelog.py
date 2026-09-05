@@ -16,6 +16,26 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.25",
+        "headline": "A card can no longer contradict its own badge",
+        "changed": [
+            "An alert read <b>🚨 WHALE</b> directly above <i>Wallet worth could "
+            "not be priced</i>. Those are two statements and one of them is "
+            "false, with nothing to say which — and that wallet holds $230,835 "
+            "across ten positions, which the same code reads correctly when "
+            "asked now.",
+            "The rule was already in place where the labels are decided: a "
+            "whale claim is dropped when the money cannot be priced. What "
+            "allowed the contradiction through was the alert being assembled "
+            "by spreading the whole wallet record into it, so which value the "
+            "card saw depended on key ordering rather than on intent. Every "
+            "field the card reads is now named explicitly.",
+            "And the card enforces it too, whatever it is handed: no value, no "
+            "whale badge. The alert still goes out — it just says <b>BUYER</b> "
+            "and reports what it actually knows.",
+        ],
+    },
+    {
         "version": "2026.09.05.24",
         "headline": "Privacy mode is re-read while running",
         "changed": [

@@ -1050,14 +1050,26 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     if missing:
         repairs.note(leg["wallet"], missing, leg["mint"])
 
-    # usdKnown is stated rather than left absent: a missing key and a False
-    # one render the same but mean different things, and one of them is a bug.
-    return {"usdKnown": False, **w,
-            "kind": "major", "heldBefore": held_before, "priorTxs": prior,
+    # Every field the card reads, named. Spreading the whole wallet in with
+    # **w meant the payload's shape depended on whichever keys that dict
+    # happened to carry, and which of them a literal before or after the spread
+    # would win -- so a card could disagree with its own badge, claiming a
+    # whale above "could not be priced", and nothing in the code said which
+    # line was the lie. Named fields cannot drift apart like that.
+    return {"kind": "major", "heldBefore": held_before, "priorTxs": prior,
             "labels": labels, "reasons": reasons, "buyUsd": usd,
             "qty": leg.get("qty"), "mcap": mcap, "token": snap,
             "position": position,
             "mcapAtWatch": entry.get("mcapAtWatch"), "gmgn": record,
+            "owner": leg["wallet"],
+            "usdKnown": bool(w.get("usdKnown")),
+            "usdTotal": w.get("usdTotal") or 0,
+            "positionCount": w.get("positionCount") or 0,
+            "positions": w.get("positions") or [],
+            "solOnlyUsd": w.get("solOnlyUsd"),
+            "priceError": w.get("priceError"),
+            "firstTxTs": w.get("firstTxTs"), "lastTxTs": w.get("lastTxTs"),
+            "txCount": w.get("txCount"), "recentTs": w.get("recentTs"),
             # Carried so the card can tell "this wallet has no record" from "I
             # could not read its record" -- the second was being printed as the
             # first, which is an assertion about a wallet nobody checked.

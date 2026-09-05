@@ -1644,6 +1644,37 @@ def test_a_redelivered_update_is_not_a_second_command():
         app._fresh_update({"update_id": 500000 + i})
     check("and the memory of them is bounded", len(app._seen_updates) <= 2000, True)
 
+def test_the_privacy_trap_is_written_down_for_admins():
+    """Reported after the fourth time it came up: "then add that to help for
+    admin only stuff". The explanation had only ever existed in conversation,
+    so it had to be asked for again each time a command went quiet."""
+    import config
+    import helpmenu
+    config.BOT_USERNAME = "phookabot"
+
+    admin = helpmenu.panel("track", is_admin=True)
+    plain = helpmenu.panel("track", is_admin=False)
+
+    check("it says what is actually happening",
+          "never delivered" in admin, True)
+    check("and that nothing here can see it",
+          "or even notice it" in admin, True)
+    check("the immediate workaround is the addressed form",
+          "/scan@phookabot" in admin, True)
+    check("the first permanent fix is admin rights",
+          "admin</b> of that group" in admin, True)
+    check("the second is BotFather",
+          "Group Privacy" in admin and "BotFather" in admin, True)
+    check("with the re-add step, which is the one people miss",
+          "remove and re-add" in admin, True)
+    check("and it names what else privacy costs",
+          "pasting a contract address" in admin, True)
+    check("/health is named as the way to check",
+          "Group reach" in admin, True)
+
+    check("none of it leaks to a non-admin",
+          "never delivered" in plain, False)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

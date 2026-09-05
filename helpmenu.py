@@ -161,6 +161,8 @@ def panel(which: str, *, is_admin: bool = False) -> str:
             "judged.</i>",
         ]
         if is_admin:
+            import config as _c
+            me = _c.BOT_USERNAME or "thisbot"
             lines += [
                 "",
                 "<b>Manage</b> <i>(admins)</i>",
@@ -180,6 +182,31 @@ def panel(which: str, *, is_admin: bool = False) -> str:
                 "<b>/newcode</b> — mint an access code",
                 "<b>/chats</b> — everyone with access, DMs and groups on separate pages, with revoke buttons",
                 "<b>/lock &lt;chat id&gt;</b> — revoke a chat's access",
+                "",
+                # The single most reported "bug", and it is not one: Telegram
+                # withholds plain commands from a privacy-mode bot that is not
+                # an admin, so nothing arrives, nothing answers, and nothing
+                # can be logged. Written down here because the explanation
+                # only ever reached whoever asked about it.
+                "<b>When a command does nothing in a group</b>",
+                "<i>It almost certainly never arrived. Telegram does not show "
+                "a bot plain messages in a group unless the bot is an admin "
+                "there — so</i> <code>/scan &lt;mint&gt;</code> <i>is not "
+                "ignored, it is never delivered, and nothing on this side can "
+                "answer or even notice it.</i>",
+                f"<b>Right now:</b> address it — <code>/scan@{me} "
+                "&lt;mint&gt;</code>. Addressed commands always arrive.",
+                "<b>Permanently, either one:</b>",
+                "• make the bot an <b>admin</b> of that group — immediate, "
+                "nothing else to do",
+                "• BotFather → <code>/mybots</code> → this bot → Bot Settings "
+                "→ <b>Group Privacy</b> → Turn off, <i>then remove and re-add "
+                "the bot to each group</i> — Telegram only applies that on join",
+                "<i>Admin also brings back pasting a contract address on its "
+                "own, which privacy blocks entirely.</i>",
+                "<b>/health</b> <i>says which state you are in:</i> "
+                "<b>Group reach</b> <i>reads</i> privacy off <i>when plain "
+                "commands work everywhere.</i>",
                 "<b>/terminatebot &lt;5d|2h|now|cancel&gt;</b> — schedule this bot to "
                 "leave the chat. Works from any group, admin of it or not.",
             ]

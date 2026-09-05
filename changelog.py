@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.23",
+        "headline": "The privacy trap is written down",
+        "changed": [
+            "<b>When a command does nothing in a group</b> is now a section in "
+            "the admin half of <code>/help</code>: what is actually happening "
+            "(Telegram never delivers it, so nothing here can answer or even "
+            "notice), the addressed form as the immediate workaround, and the "
+            "two permanent fixes — admin rights, or Group Privacy off in "
+            "BotFather followed by removing and re-adding the bot, which is "
+            "the step people miss.",
+            "It also names what else privacy costs — pasting a contract "
+            "address on its own stops working entirely — and points at "
+            "<code>/health</code>, which says which state you are in.",
+        ],
+    },
+    {
         "version": "2026.09.05.22",
         "headline": "Two bugs from one screenshot",
         "changed": [

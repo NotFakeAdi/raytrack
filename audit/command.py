@@ -20,6 +20,7 @@ import config
 from .render import check_keyboard, full_list, progress, summary, wallet, wallet_check
 from .render import esc, price_card, price_keyboard, watch_ask_custom, watch_started
 from .render import _holder_row, holder_card, holder_keyboard
+from .render import watch_already, watch_already_keyboard
 from .render import watch_offer, watch_offer_keyboard
 from .market import jupiter_holders, market_for
 from .quote import quote
@@ -501,6 +502,49 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
     # commands.py because every audit button already routes through this one
     # function, and splitting the prefix across two files is how a callback goes
     # unanswered.
+    # The buttons on "already watching": add time, set a length, stop, or go.
+    if parts[1] == "E":
+        what, mint = parts[2], ":".join(parts[3:])
+        if not mint:
+            return True
+        if what == "n":
+            await _safe_edit(client, tg, chat_id, mid,
+                             "<i>Left as it was.</i>", markup={"inline_keyboard": []})
+            return True
+        if what == "x":
+            gone = await watch.remove(mint, chat_id)
+            await _safe_edit(client, tg, chat_id, mid,
+                             "🛑 <b>Stopped watching.</b>" if gone else
+                             "<i>It was not being watched here.</i>",
+                             markup={"inline_keyboard": []})
+            if gone:
+                from commands import sync_webhook
+                await sync_webhook(client)
+            return True
+        if what == "c":
+            sent = await tg(client, "sendMessage", chat_id=chat_id,
+                            text=watch_ask_custom((watch.entry(mint) or {}).get("symbol")),
+                            parse_mode="HTML", reply_to_message_id=mid,
+                            allow_sending_without_reply=True,
+                            reply_markup={"force_reply": True, "selective": True,
+                                          "input_field_placeholder": "90m"})
+            pid = ((sent or {}).get("result") or {}).get("message_id")
+            if pid:
+                watch.ask_custom(chat_id, pid, mint, user_id)
+            return True
+        secs = watch.parse_duration(what)
+        if secs:
+            # Added to what is left rather than replacing it: "+1d" on a watch
+            # with four days to run means five, which is what adding time means
+            # everywhere else.
+            e = watch.entry(mint) or {}
+            left = max(0, (((e.get("chats") or {}).get(str(chat_id)) or {})
+                           .get("until") or 0) - int(time.time()))
+            asyncio.create_task(
+                start_watch(client, tg, chat_id, user_id, mint, left + secs,
+                            mid=mid, extending=True))
+        return True
+
     # The window buttons under a holder card.
     if parts[1] == "H":
         span, mint = parts[2], ":".join(parts[3:])
@@ -738,8 +782,18 @@ WATCH_GAVE_UP = (
 )
 
 
+async def _token_snapshot_safe(client, mint):
+    """The token's market cap, or nothing. Never the reason a card fails."""
+    try:
+        from .watch import _token_snapshot
+        return (await _token_snapshot(client, mint) or {}).get("mcap")
+    except Exception:
+        return None
+
+
 async def start_watch(client: httpx.AsyncClient, tg, chat_id, user_id, mint: str,
-                      seconds: int, mid: int | None = None, reply_to=None) -> None:
+                      seconds: int, mid: int | None = None, reply_to=None,
+                      extending: bool = False) -> None:
     """Place a watch, and keep trying if it does not take.
 
     Runs detached from whatever asked for it, because it can now spend a minute
@@ -751,6 +805,23 @@ async def start_watch(client: httpx.AsyncClient, tg, chat_id, user_id, mint: str
     message says which attempt it is on, so a wait is visibly a wait rather than
     something that might have died.
     """
+    # Already running here. Silently extending it was the old behaviour and it
+    # took the decision away from whoever asked -- usually somebody who had
+    # forgotten it was on, and who learned nothing from the clock quietly
+    # moving. Say what is set, and offer the choices.
+    if watch.is_watching(mint, chat_id) and not extending:
+        e = watch.entry(mint) or {}
+        until = ((e.get("chats") or {}).get(str(chat_id)) or {}).get("until") or 0
+        snap = await _token_snapshot_safe(client, mint)
+        await tg(client, "sendMessage", chat_id=chat_id, parse_mode="HTML",
+                 disable_web_page_preview=True,
+                 text=watch_already(mint, e.get("symbol"), until,
+                                    snap, e.get("mcapAtWatch")),
+                 reply_markup=watch_already_keyboard(mint),
+                 reply_to_message_id=reply_to,
+                 allow_sending_without_reply=True)
+        return
+
     if mid is None:
         sent = await tg(client, "sendMessage", chat_id=chat_id,
                         text=f"⏳ Setting up a watch on <code>{esc(mint)}</code>",

@@ -1538,6 +1538,44 @@ def test_holder_count_over_a_window():
           '"holders", "holdercount", "hc"' in inspect.getsource(commands.handle), True)
     check("and known to the typo catcher", "holders" in commands.KNOWN, True)
 
+def test_watching_something_already_watched_asks_first():
+    """Reported: "when a ca is already added to watchlist and /watch is done
+    again add a popup that the ca is already added if you wanna edit time go
+    ahead from buttons etc or cancel". It used to reset the clock silently."""
+    import inspect
+    import time as _t
+
+    from audit import command as ac, render
+
+    until = int(_t.time()) + 5 * 86400
+    card = render.watch_already("M" * 43, "POGGERS", until, 205_000, 190_000)
+    check("it says it is already running", "Already watching" in card, True)
+    check("with how long is left", "left" in card, True)
+    check("and when it ends", "until" in card, True)
+    check("the cap now is there", "$205k" in card, True)
+    check("and the cap it began at", "$190k" in card, True)
+    check("nothing was changed by asking", "Nothing has changed" in card, True)
+
+    btns = [b["text"] for row in
+            render.watch_already_keyboard("M" * 43)["inline_keyboard"] for b in row]
+    check("time can be added", "+1d" in btns, True)
+    check("a length can be set by hand", "⏱ Custom" in btns, True)
+    check("it can be stopped", "🛑 Stop watching" in btns, True)
+    check("and left alone", "✕ Leave as is" in btns, True)
+
+    src = inspect.getsource(ac.start_watch)
+    check("the check happens before any watch is placed",
+          "watch.is_watching(mint, chat_id) and not extending" in src, True)
+    check("and an extension is allowed through it",
+          "extending: bool = False" in src, True)
+
+    cb = inspect.getsource(ac.handle_callback)
+    check("the buttons are routed", 'parts[1] == "E"' in cb, True)
+    check("added time is added to what is left, not substituted",
+          "left + secs" in cb, True)
+    check("stopping also drops the pool from the webhook",
+          "sync_webhook(client)" in cb, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

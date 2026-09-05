@@ -16,6 +16,21 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.17",
+        "headline": "Watching something already watched now asks",
+        "changed": [
+            "<code>/watch</code> on a token this chat is already watching used "
+            "to quietly reset the clock. It now says what is set — how long is "
+            "left, when it ends, the cap now against the cap the watch began "
+            "at — and offers <b>+6h</b>, <b>+1d</b>, <b>+3d</b>, a custom "
+            "length, <b>stop watching</b>, or leave it alone.",
+            "Added time is added to what is left rather than replacing it: "
+            "+1d on a watch with four days to run means five.",
+            "Stopping from that card also drops the pool from the webhook, so "
+            "a stopped watch really stops rather than quietly streaming on.",
+        ],
+    },
+    {
         "version": "2026.09.05.16",
         "headline": "/holders — how many hold it, and which way that is going",
         "changed": [

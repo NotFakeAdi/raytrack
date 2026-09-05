@@ -1202,6 +1202,44 @@ def watch_started(mint: str, symbol: str, until: int, extended: bool = False,
     return "\n".join(out)
 
 
+def watch_already(mint: str, symbol: str | None, until: int,
+                  mcap_now=None, mcap_at=None) -> str:
+    """Asking to watch something already being watched.
+
+    It used to extend the watch silently, on the reasoning that asking again is
+    how somebody says "keep going". Which is true sometimes and wrong the rest
+    of the time -- often it is somebody who has forgotten it is running, and
+    quietly resetting the clock tells them nothing and takes the decision away.
+    So it says what is already set and offers the choices.
+    """
+    left = max(0, until - int(time.time()))
+    L = [f"👀 <b>Already watching {esc(_ticker(symbol)) if symbol else 'this token'}</b>",
+         "",
+         quoted([f"⏳ <b>{_left(left)} left</b> · <i>until {_stamp(until)}</i>"]
+                + ([f"💎 <b>{money(mcap_now)}</b> <i>mcap now</i>"
+                    + (f" · <i>watch began at {money(mcap_at)}</i>"
+                       if mcap_at else "")] if mcap_now else []))]
+    L += ["", f"🪙 <b>CA</b> <code>{esc(mint)}</code>", "",
+          "<i>Nothing has changed. Add time, stop it, or leave it as it is.</i>"]
+    return "\n".join(L)
+
+
+def watch_already_keyboard(mint: str) -> dict:
+    """Add time, set a length by hand, stop, or walk away.
+
+    The additions are additions rather than replacements: somebody pressing +1d
+    on a watch with four days left means five days, which is what "add time"
+    reads as everywhere else.
+    """
+    return {"inline_keyboard": [
+        [{"text": "+6h", "callback_data": f"a:E:6h:{mint}"},
+         {"text": "+1d", "callback_data": f"a:E:1d:{mint}"},
+         {"text": "+3d", "callback_data": f"a:E:3d:{mint}"},
+         {"text": "⏱ Custom", "callback_data": f"a:E:c:{mint}"}],
+        [{"text": "🛑 Stop watching", "callback_data": f"a:E:x:{mint}"},
+         {"text": "✕ Leave as is", "callback_data": f"a:E:n:{mint}"}]]}
+
+
 def watch_list(rows: list[dict], cap: int = 10) -> str:
     """What this chat is watching. Ordered by whatever lapses soonest.
 

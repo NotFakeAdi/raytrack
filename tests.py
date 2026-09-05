@@ -1965,6 +1965,51 @@ def test_a_span_reads_in_the_units_it_happened_in():
     check("nothing rounds to zero of anything",
           any(words(s).startswith("0") for s in (30, 90, 600, 3600, 90000)), False)
 
+def test_a_watch_listens_on_every_pool_that_matters():
+    """Asked after a missed buy: "or it bought on a diff pool which the bot
+    didn't watch. could be". It could, and it was: a watch registered ONE pool
+    with Helius. The token in that report trades across 23, and the deepest
+    carried 78.6% of the day's volume -- so about one buy in five happened
+    somewhere the bot was not listening."""
+    import importlib, inspect, os, tempfile
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config; importlib.reload(config)
+    from audit import market
+    import audit.watch as watch; importlib.reload(watch)
+
+    check("the market read returns a list of pools",
+          '"pools": deep' in inspect.getsource(market.get_market), True)
+    check("deepest first", "reverse=True" in inspect.getsource(market.get_market), True)
+    check("and dust pools are left out",
+          "POOL_FLOOR" in inspect.getsource(market.get_market), True)
+    check("bounded, so the webhook is not flooded", market.POOLS_WATCHED <= 8, True)
+
+    watch._db = {"tokens": {
+        "new": {"pool": "p1", "pools": ["p1", "p2", "p3"]},
+        "old": {"pool": "q1"},                       # stored before this existed
+        "empty": {},
+    }}
+    got = watch.pools()
+    check("every pool of a new watch is handed over",
+          all(p in got for p in ("p1", "p2", "p3")), True)
+    check("an older watch still works from its single pool", "q1" in got, True)
+    check("and an entry with none contributes none", len(got), 4)
+
+    src = inspect.getsource(watch.backfill_pools)
+    check("older watches are widened rather than left deaf",
+          "t[\"pools\"] = found" in src, True)
+    check("once per entry, even when the lookup comes back empty",
+          "poolsChecked" in src, True)
+    check("and the caller is told, because the webhook needs re-syncing",
+          "return widened" in src, True)
+
+    import app
+    worker = inspect.getsource(app.followup_worker)
+    check("the backfill runs on the minute worker",
+          "watch.backfill_pools(client)" in worker, True)
+    check("and re-syncs the webhook when it changes something",
+          "sync_webhook(client)" in worker, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

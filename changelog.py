@@ -16,6 +16,29 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.31",
+        "headline": "A watch was listening on one pool out of twenty-three",
+        "changed": [
+            "Asked after a missed buy — <i>or it bought on a different pool "
+            "which the bot didn't watch</i> — and that was right. A watch "
+            "registered a single pool with Helius. The token in question "
+            "trades across <b>23</b>, and the deepest carried <b>78.6%</b> of "
+            "the day's volume, so roughly <b>one buy in five happened where "
+            "the bot was not listening</b> and could never have alerted.",
+            "A watch now listens on the five deepest pools, skipping any with "
+            "under a thousand dollars in them — that is essentially all real "
+            "volume without flooding the webhook with dust.",
+            "Watches made before this are widened automatically on the next "
+            "sweep and the webhook re-synced, so nothing has to be set up "
+            "again.",
+            "Also: <i>woke up 0 days before the buy</i> now reads in the units "
+            "it happened in — moments, minutes, an hour. The rest of that card "
+            "was checked against the chain and was correct: $1,046 across "
+            "three positions, an $18.9M cap, and the 22k bought is the 21k "
+            "held.",
+        ],
+    },
+    {
         "version": "2026.09.05.30",
         "headline": "\"Woke up 0 days before the buy\"",
         "changed": [

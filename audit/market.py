@@ -14,6 +14,13 @@ DEX = "https://api.dexscreener.com/latest/dex/tokens/{}"
 JUP = "https://lite-api.jup.ag/tokens/v2/search"
 TIMEOUT = 8.0
 
+# How many of a token's pools a watch listens on, and how thin one may be
+# before it is not worth the webhook traffic. Five covers essentially all real
+# volume on every token checked; the tail is dust pools with a few hundred
+# dollars in them.
+POOLS_WATCHED = 5
+POOL_FLOOR = 1_000
+
 
 # What the two indexes have been doing lately. A card came back with no price,
 # no market cap and no volume for a token DexScreener lists perfectly well when
@@ -71,6 +78,16 @@ async def get_market(client: httpx.AsyncClient, mint: str, attempt: int = 0) -> 
         earliest = min(dated, key=lambda p: p["pairCreatedAt"]) if dated else None
 
         liq = (best.get("liquidity") or {}).get("usd")
+
+        # Every pool worth listening to, deepest first. A token trades
+        # across more than one -- 23 for one in a report, where the deepest
+        # carried 79% of the volume and the rest carried 21% -- and a watch
+        # registered on one pool is deaf to that other fifth of the buys.
+        by_liq = sorted(pairs, key=lambda p: (p.get("liquidity") or {}).get("usd") or 0,
+                        reverse=True)
+        deep = [p["pairAddress"] for p in by_liq[:POOLS_WATCHED]
+                if p.get("pairAddress")
+                and ((p.get("liquidity") or {}).get("usd") or 0) >= POOL_FLOOR]
         # Kept because they arrive in the same response and cost nothing extra:
         # the short windows are what tells you whether a 24h number is still
         # happening, and the buy/sell split is the cheapest read on pressure.
@@ -97,6 +114,7 @@ async def get_market(client: httpx.AsyncClient, mint: str, attempt: int = 0) -> 
                              if w.get("url")), None),
             "twitter": socials.get("twitter"),
             "telegram": socials.get("telegram"),
+            "pools": deep,
             "earliestPairCreatedAt": earliest.get("pairCreatedAt") if earliest else None,
             "earliestPairAddress": earliest.get("pairAddress") if earliest else None,
             "dex": best.get("dexId"),
@@ -219,6 +237,9 @@ async def jupiter_market(client: httpx.AsyncClient, mint: str) -> dict | None:
         "buys24h": d24.get("numBuys"),
         "sells24h": d24.get("numSells"),
         "pairAddress": (t.get("firstPool") or {}).get("id"),
+        # Jupiter knows one pool; the deeper list comes from DexScreener once
+        # the curve migrates and it is listed there.
+        "pools": [x for x in [(t.get("firstPool") or {}).get("id")] if x],
         "pairCreatedAt": created * 1000 if created else None,
         "dex": t.get("launchpad") or "launchpad",
         "pairCount": 1,

@@ -515,6 +515,14 @@ async def followup_worker() -> None:
                         except Exception as e:
                             print("[identity notice]", type(e).__name__, e)
 
+            # Older watches listened on one pool; the rest of a token's pools
+            # carry real volume, and buys there never arrived at all.
+            try:
+                if await watch.backfill_pools(client):
+                    await commands.sync_webhook(client)
+            except Exception as e:
+                print("[pools backfill]", type(e).__name__, e)
+
             # Anything the per-buy coalescing left unwritten. Bounded loss on
             # a crash: at most a minute of duplicate-suppression bookkeeping,
             # never a watch itself, which always writes through.

@@ -257,7 +257,40 @@ def expire() -> list[str]:
 def pools() -> list[str]:
     """Pool addresses to hand Helius. These join the tracked wallets on the one
     webhook — it takes a flat address list and does not care what each one is."""
-    return [t["pool"] for t in _db["tokens"].values() if t.get("pool")]
+    out = []
+    for t in _db["tokens"].values():
+        # Older entries carry a single pool; both shapes are read.
+        out += list(t.get("pools") or ([t["pool"]] if t.get("pool") else []))
+    return sorted(set(out))
+
+
+async def backfill_pools(client) -> int:
+    """Give older watches the rest of their pools.
+
+    A watch made before this listened on one pool. The others carried a fifth
+    of the volume on the token that prompted it, so those buys simply never
+    arrived. Runs once per entry and reports how many were widened, so the
+    caller knows whether the webhook needs re-syncing.
+    """
+    from .market import market_for
+    widened = 0
+    for mint, t in list(_db["tokens"].items()):
+        if t.get("pools") or t.get("poolsChecked"):
+            continue
+        t["poolsChecked"] = int(time.time())   # once, even if it comes back empty
+        try:
+            m = await market_for(client, mint)
+        except Exception as e:
+            print("[pools]", mint[:8], type(e).__name__, e)
+            continue
+        found = [p for p in ((m or {}).get("pools") or []) if p]
+        if found and set(found) != {t.get("pool")}:
+            t["pools"] = found
+            widened += 1
+            print(f"[pools] {mint[:8]} now listening on {len(found)} pools")
+    if widened:
+        _save(force=True)
+    return widened
 
 
 def mints() -> set[str]:
@@ -590,6 +623,7 @@ async def add(client, mint: str, chat_id, user_id,
                     pass  # a watch without a ticker still works, it just reads worse
             entry = {
                 "pool": pool,
+                "pools": (market or {}).get("pools") or [pool],
                 "symbol": meta.get("symbol") or mint[:4],
                 "name": meta.get("name") or "",
                 "mcapAtWatch": (market or {}).get("marketCap"),

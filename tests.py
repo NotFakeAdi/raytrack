@@ -1187,10 +1187,14 @@ def test_a_card_is_not_empty_because_one_index_said_no():
 
     from audit import chart, market, quote, render
 
-    src = inspect.getsource(market.get_market)
+    src = inspect.getsource(market._fetch_market)
     check("a refused call is retried once", "attempt < 1" in src, True)
     check("and the status is recorded rather than swallowed",
           '_note("dex", False, r.status_code)' in src, True)
+    cached = inspect.getsource(market.get_market)
+    check("the same token twice in a minute is one call",
+          "_CACHE_TTL" in cached, True)
+    check("but a failure is never cached", "if row:" in cached, True)
 
     chain = inspect.getsource(market.market_for)
     check("Jupiter is asked when DexScreener has no price",
@@ -1977,11 +1981,10 @@ def test_a_watch_listens_on_every_pool_that_matters():
     from audit import market
     import audit.watch as watch; importlib.reload(watch)
 
-    check("the market read returns a list of pools",
-          '"pools": deep' in inspect.getsource(market.get_market), True)
-    check("deepest first", "reverse=True" in inspect.getsource(market.get_market), True)
-    check("and dust pools are left out",
-          "POOL_FLOOR" in inspect.getsource(market.get_market), True)
+    fetch = inspect.getsource(market._fetch_market)
+    check("the market read returns a list of pools", '"pools": deep' in fetch, True)
+    check("deepest first", "reverse=True" in fetch, True)
+    check("and dust pools are left out", "POOL_FLOOR" in fetch, True)
     check("bounded, so the webhook is not flooded", market.POOLS_WATCHED <= 8, True)
 
     watch._db = {"tokens": {
@@ -2066,6 +2069,30 @@ def test_since_you_started_watching_means_this_chat():
     add = inspect.getsource(watch.add)
     check("an extension moves the clock, not the mark",
           "Only the clock moves" in add, True)
+
+def test_selftest_separates_degraded_from_broken():
+    """From a live /selftest: "1 broken" was DexScreener returning 429, with
+    Jupiter answering the same question perfectly well beside it, and "1 to
+    look at" was a webhook error Telegram had been holding since the last
+    deploy. Neither was a fault, and both sent somebody looking for one."""
+    import inspect
+
+    import selftest
+
+    dex = inspect.getsource(selftest._dexscreener)
+    check("a rate limit is amber, not red", "429" in dex, True)
+    check("and says what is covering it", "Jupiter is covering it" in dex, True)
+    check("a genuine failure is still red", 'return BAD, f"HTTP' in dex, True)
+
+    tg = inspect.getsource(selftest._telegram)
+    check("an old webhook error with nothing pending is not a fault",
+          "age < 900" in tg, True)
+    check("and it says how old it was", "_ago(age)" in tg, True)
+    check("but a fresh one, or a backlog, still is",
+          "if err and (pending or age < 900)" in tg, True)
+
+    check("ages read in units", [selftest._ago(x) for x in (30, 5000, 90000)],
+          ["1m", "1h", "1d"])
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

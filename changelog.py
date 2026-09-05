@@ -16,6 +16,29 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.33",
+        "headline": "A rate limit is not a broken bot",
+        "changed": [
+            "<code>/selftest</code> reported <b>1 broken</b> for a DexScreener "
+            "<b>429</b> while Jupiter was answering the same question beside "
+            "it — a degraded source, not a fault, and it sent somebody looking "
+            "for a problem that was not there. It reads amber now and says "
+            "what is covering it.",
+            "The amber Telegram line was a webhook error the API had been "
+            "holding since the last deploy, with nothing pending behind it. "
+            "Every deploy makes one: the container is briefly not there. An "
+            "old error with an empty queue now reads green and says how old it "
+            "was; a fresh one, or one with updates backed up, still does not.",
+            "And the cause: market data is now held for twenty-five seconds "
+            "per token. The quote, the chart's scale, an alert's snapshot and a "
+            "scan each asked separately, and eight reads of one token cost "
+            "eight calls against a free index shared with everyone else on "
+            "this address. They cost one now. A failure is never cached, so a "
+            "rate limit does not become half a minute of pretending the token "
+            "does not exist.",
+        ],
+    },
+    {
         "version": "2026.09.05.32",
         "headline": "\"Since you started watching\" now means the room reading it",
         "changed": [

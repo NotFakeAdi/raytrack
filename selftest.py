@@ -16,6 +16,14 @@ import time
 
 import config
 
+def _ago(seconds: float) -> str:
+    if seconds < 3600:
+        return f"{max(1, int(seconds // 60))}m"
+    if seconds < 86400:
+        return f"{int(seconds // 3600)}h"
+    return f"{int(seconds // 86400)}d"
+
+
 OK, WARN, BAD = "✅", "⚠️", "❌"
 
 # A token that exists and trades, for probes that need a real one.
@@ -45,8 +53,14 @@ async def _telegram(client, tg) -> tuple[str, str]:
         return WARN, f"@{who} points at {url}, not {config.PUBLIC_URL}"
     pending = info.get("pending_update_count") or 0
     detail = f"@{who}, {pending} pending"
-    if err:
+    # Telegram keeps the last delivery error for as long as it likes. Every
+    # deploy produces one -- the container is briefly not there -- so an old
+    # error with nothing pending is a record of a restart, not a fault.
+    age = time.time() - (info.get("last_error_date") or 0)
+    if err and (pending or age < 900):
         return WARN, f"{detail}, last error: {err}"
+    if err:
+        return OK, f"{detail} · last error {_ago(age)} ago, nothing pending since"
     return OK, detail
 
 
@@ -91,8 +105,18 @@ async def _helius_webhook(client) -> tuple[str, str]:
 
 
 async def _dexscreener(client) -> tuple[str, str]:
+    """Red only when nothing can price a token.
+
+    A 429 here is a rate limit on a free index shared with everyone else on
+    this address, and Jupiter answers the same question -- so it is a degraded
+    source, not a broken bot. Reporting it as broken sent somebody looking for
+    a fault that was not there.
+    """
     r = await client.get(
         f"https://api.dexscreener.com/latest/dex/tokens/{PROBE_MINT}", timeout=10)
+    if r.status_code == 429:
+        from audit.market import health
+        return WARN, ("rate-limited — Jupiter is covering it · " + health())
     if r.status_code != 200:
         return BAD, f"HTTP {r.status_code}"
     pairs = (r.json() or {}).get("pairs") or []

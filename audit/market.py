@@ -7,6 +7,7 @@ Deliberately non-fatal throughout: a token with no pair yet is still worth
 auditing, and none of the holder analysis depends on any of this.
 """
 import asyncio
+import time
 
 import httpx
 
@@ -48,7 +49,31 @@ def _note(where: str, ok: bool, status=None) -> None:
         STATS["dex_status"][key] = STATS["dex_status"].get(key, 0) + 1
 
 
+# A token asked about twice in the same minute is the same answer. Several
+# things ask independently -- the quote, the chart's scale, an alert's snapshot,
+# the market-cap fallback, a scan -- and each was its own call against a free
+# index shared with everyone else on this address, which is how the probe came
+# back rate-limited.
+_CACHE_TTL = 25.0
+_cache: dict[str, tuple[float, dict | None]] = {}
+
+
 async def get_market(client: httpx.AsyncClient, mint: str, attempt: int = 0) -> dict | None:
+    hit = _cache.get(mint)
+    if hit and time.time() - hit[0] < _CACHE_TTL:
+        return hit[1]
+    row = await _fetch_market(client, mint, attempt)
+    # Only a real answer is cached. Caching a failure would turn one rate limit
+    # into twenty-five seconds of pretending the token does not exist.
+    if row:
+        _cache[mint] = (time.time(), row)
+        if len(_cache) > 200:
+            for old in sorted(_cache, key=lambda k: _cache[k][0])[:100]:
+                del _cache[old]
+    return row
+
+
+async def _fetch_market(client: httpx.AsyncClient, mint: str, attempt: int = 0) -> dict | None:
     try:
         r = await client.get(DEX.format(mint), timeout=TIMEOUT)
         if r.status_code != 200:
@@ -58,7 +83,7 @@ async def get_market(client: httpx.AsyncClient, mint: str, attempt: int = 0) -> 
             # empty card reached somebody for a token with four live pools.
             if attempt < 1:
                 await asyncio.sleep(0.7)
-                return await get_market(client, mint, attempt + 1)
+                return await _fetch_market(client, mint, attempt + 1)
             return None
         pairs = (r.json() or {}).get("pairs") or []
         if not pairs:

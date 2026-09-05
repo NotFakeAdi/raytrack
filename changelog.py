@@ -16,6 +16,30 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.16",
+        "headline": "/holders — how many hold it, and which way that is going",
+        "changed": [
+            "<b>/holders &lt;mint&gt;</b> gives the count now and the change "
+            "over an hour, six hours and a day — arrivals and departures as "
+            "counts, not just percentages, with what the number was at the "
+            "start of each window. Buttons for 6h, 12h, 24h and 3d, and one "
+            "back to the price card.",
+            "<b>/holders &lt;mint&gt; 14h</b> — any window you like. That one "
+            "cannot be fetched: no free index stores a holder series you can "
+            "query at an arbitrary offset. So the bot keeps its own. Every "
+            "time it learns a count — a /price, a /holders, a token being "
+            "watched — it writes the number down, and any window it has a "
+            "snapshot for is answered exactly.",
+            "A token it has never seen says so plainly and starts recording "
+            "from that moment, rather than dressing up the day figure as an "
+            "answer to a fourteen-hour question. Which of the two sources "
+            "answered is always on the card.",
+            "The handle correction now names the command you actually typed. "
+            "It said <code>/watch</code> whatever you had used, which read as "
+            "a correction about something else entirely.",
+        ],
+    },
+    {
         "version": "2026.09.05.15",
         "headline": "The first command in a group explains the one that vanished",
         "changed": [

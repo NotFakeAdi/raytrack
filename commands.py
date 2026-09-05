@@ -461,7 +461,7 @@ async def handle_membership(client: httpx.AsyncClient, mcm: dict) -> None:
 
 
 # Every command the router answers to, so a typo can be pointed at the real one.
-KNOWN = ("help", "home", "info", "scan", "price", "walletcheck", "wallet", "status",
+KNOWN = ("help", "home", "info", "scan", "price", "holders", "holdercount", "walletcheck", "wallet", "status",
          "watch", "unwatch", "watchlist", "walletalerts", "trackedwallets",
          "flag", "unflag", "flags",
          "list", "top", "settings", "redeem", "add", "remove", "set",
@@ -709,7 +709,8 @@ async def _bot_is_admin(client: httpx.AsyncClient, chat_id) -> bool | None:
     return ok
 
 
-async def _explain_the_handle(client: httpx.AsyncClient, chat: dict, mid) -> None:
+async def _explain_the_handle(client: httpx.AsyncClient, chat: dict, mid,
+                              cmd: str = "price") -> None:
     """Say, once, why the command without the handle did nothing.
 
     The bot cannot answer that command -- Telegram never delivers it to a
@@ -734,11 +735,15 @@ async def _explain_the_handle(client: httpx.AsyncClient, chat: dict, mid) -> Non
             return
         access.mark_told(chat_id, "handle")
         me = config.BOT_USERNAME or "phookabot"
+        # Named after the command actually used: the example was hardcoded
+        # to /watch, so it read as a correction about a different command
+        # than the one somebody had just retyped.
+        cmd = cmd if cmd in KNOWN else "price"
         await reply(client, chat_id,
                     "ℹ️ <b>Commands here need my handle</b>\n\n"
-                    f"<code>/watch</code> on its own never reaches me in this "
+                    f"<code>/{cmd}</code> on its own never reaches me in this "
                     f"group — Telegram only delivers commands addressed to me, "
-                    f"like <code>/watch@{me}</code>. Nothing was wrong with "
+                    f"like <code>/{cmd}@{me}</code>. Nothing was wrong with "
                     "what you typed; I was never sent it.\n\n"
                     "<b>Make me an admin here</b> and plain commands start "
                     "working, including pasting a contract address on its own.",
@@ -1015,7 +1020,7 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
     # to explain it: somebody has just retyped it with the handle. Detached, so
     # a membership check never delays the command it is explaining.
     if chat.get("type") != "private":
-        asyncio.create_task(_explain_the_handle(client, chat, mid))
+        asyncio.create_task(_explain_the_handle(client, chat, mid, cmd))
 
     if cmd in ("start", "help"):
         await reply(client, chat_id,
@@ -1276,6 +1281,30 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             return
         asyncio.create_task(
             audit_cmd.quote_card(client, chat_id, args[0], reply, tg, reply_to=mid))
+
+    elif cmd in ("holders", "holdercount", "hc"):
+        # One call, so no quota: this is the cheap question about a token, the
+        # way /price is the cheap question about its market.
+        if not args or not B58.match(args[0]):
+            await reply(client, chat_id,
+                        "usage: <code>/holders &lt;mint&gt;</code> "
+                        "<i>or</i> <code>/holders &lt;mint&gt; 14h</code>\n\n"
+                        "<i>How many wallets hold it, and which way that has "
+                        "been moving. An hour, six hours and a day come from "
+                        "the index; any other window is answered from what I "
+                        "have recorded for that token myself.</i>", mid)
+            return
+        secs = watch.parse_duration(args[1]) if len(args) > 1 else None
+        if len(args) > 1 and not secs:
+            await reply(client, chat_id,
+                        f"I could not read <code>{html.escape(args[1][:16])}</code> "
+                        "as a length of time. Try <code>6h</code>, "
+                        "<code>14h</code> or <code>2d</code>.", mid)
+            return
+        asyncio.create_task(
+            audit_cmd.holder_report(client, chat_id, args[0], secs,
+                                    args[1] if secs else None, reply, tg,
+                                    reply_to=mid))
 
     elif cmd == "scan":
         # A scan is slow and spends a shared Helius quota, so it only ever runs

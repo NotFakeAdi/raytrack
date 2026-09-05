@@ -119,6 +119,38 @@ async def get_market(client: httpx.AsyncClient, mint: str, attempt: int = 0) -> 
         return None
 
 
+async def jupiter_holders(client: httpx.AsyncClient, mint: str) -> dict | None:
+    """The holder count and how it has moved, from the one index that tracks it.
+
+    Jupiter reports the count now and the percentage change over its own fixed
+    windows. The absolute counts those imply are worked out here rather than in
+    the card, and the windows it did not report are simply absent -- a token an
+    hour old has no six-hour number, and inventing one from the day figure
+    would be inventing a fact.
+    """
+    try:
+        r = await client.get(JUP, params={"query": mint}, timeout=TIMEOUT)
+        if r.status_code != 200:
+            return None
+        body = r.json()
+        items = body if isinstance(body, list) else (body.get("tokens") or [body])
+        t = next((x for x in items if x and x.get("id") == mint), None)
+    except Exception:
+        return None
+    if not t or not t.get("holderCount"):
+        return None
+
+    now = int(t["holderCount"])
+    windows = []
+    for key, label in (("stats1h", "1h"), ("stats6h", "6h"), ("stats24h", "24h")):
+        pct = (t.get(key) or {}).get("holderChange")
+        if pct is None or pct <= -100:
+            continue
+        windows.append({"label": label, "then": now / (1 + pct / 100), "pct": pct})
+    return {"now": now, "symbol": t.get("symbol"), "name": t.get("name"),
+            "windows": windows}
+
+
 async def market_for(client: httpx.AsyncClient, mint: str) -> dict | None:
     """The best market data available for this token, from either index.
 

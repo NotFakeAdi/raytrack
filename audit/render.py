@@ -494,6 +494,83 @@ def price_card(q: dict) -> str:
     return "\n".join(L)[:4096]
 
 
+def _people(n) -> str:
+    n = int(n or 0)
+    return f"{n:,}"
+
+
+def _holder_row(label: str, now: int, then: float, extra: str = "") -> str:
+    """One window: what it was, what it is, and which way that is.
+
+    The absolute change leads because that is the question -- "did people
+    arrive or leave" -- and the percentage follows it in brackets for scale.
+    Jupiter reports only the percentage; the count it implies is worked out
+    here and marked as implied wherever it is shown.
+    """
+    delta = now - then
+    arrow = "▲" if delta > 0 else "▼" if delta < 0 else "▬"
+    pct = (delta / then * 100) if then else 0
+    return (f"<b>{label}</b>  {arrow} <b>{delta:+,.0f}</b>"
+            f"  <i>({pct:+.1f}%, was {_people(then)})</i>{extra}")
+
+
+def holder_card(mint: str, symbol: str | None, now: int, windows: list,
+                asked=None, measured=None, span: str | None = None,
+                first_seen=None) -> str:
+    """Holder count, and how it has moved.
+
+    Two sources, never blended. Jupiter's rolling windows are what it reports
+    for every token; the asked-for window is answered from this bot's own
+    snapshots and only when one sits close enough to the moment in question.
+    Each is labelled, because "down 200 in six hours" measured two different
+    ways is two different claims.
+    """
+    tick = esc(_ticker(symbol)) if symbol else "this token"
+    L = [f"👥 <b>HOLDERS</b> · {tick}", ""]
+
+    if now:
+        L.append(quoted([f"👥 <b>{_people(now)}</b> <i>holders right now</i>"]))
+    else:
+        L.append("<i>Could not read the holder count just now.</i>")
+
+    # The window that was asked for, answered from what this bot recorded.
+    if asked:
+        L.append("")
+        if measured:
+            was, age = measured
+            L.append(f"<b>Over the last {span}</b>")
+            L.append(quoted([_holder_row(f"{span}", now, was)]))
+            drift = abs(age - asked)
+            if drift > 300:
+                L.append(f"<i>Measured against my snapshot from "
+                         f"{_left(age)} ago — the nearest I have to {span}.</i>")
+        else:
+            have = f"the oldest I have is {_left(first_seen[1])} ago" \
+                if first_seen else "I have no earlier record of it"
+            L.append(f"<i>I cannot answer {span} for this token yet: "
+                     f"{have}. It is being recorded from now on, so ask again "
+                     "later and it will be exact.</i>")
+
+    if windows:
+        L += ["", "<b>Jupiter's own windows</b>", quoted(windows)]
+
+    L += ["", f"🪙 <b>CA</b> <code>{esc(mint)}</code>",
+          "<i>A rising count is people arriving, not conviction — an airdrop "
+          "and a bid look identical from here.</i>"]
+    return "\n".join(L)[:4096]
+
+
+def holder_keyboard(mint: str) -> dict:
+    """The windows worth one tap, and the way back to the price card."""
+    return {"inline_keyboard": [
+        [{"text": "6h", "callback_data": f"a:H:6h:{mint}"},
+         {"text": "12h", "callback_data": f"a:H:12h:{mint}"},
+         {"text": "24h", "callback_data": f"a:H:24h:{mint}"},
+         {"text": "3d", "callback_data": f"a:H:3d:{mint}"}],
+        [{"text": "🔄 Refresh", "callback_data": f"a:H:-:{mint}"},
+         {"text": "💰 Price", "callback_data": f"a:Q:r:{mint}"}]]}
+
+
 def price_keyboard(mint: str, market: dict | None = None) -> dict:
     """The three things anyone does next after reading a quote.
 

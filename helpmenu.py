@@ -48,6 +48,12 @@ def panel(which: str, *, is_admin: bool = False) -> str:
             "whether mint and freeze are still live. Buttons underneath go "
             "deeper without retyping the address.",
             "",
+            "<b>/holders &lt;mint&gt;</b> · <b>/holders &lt;mint&gt; 14h</b>",
+            "How many wallets hold it and which way that has been going. An "
+            "hour, six hours and a day come back straight away; any other "
+            "window is answered from what I have recorded for that token "
+            "myself, and I start recording the moment anyone asks about it.",
+            "",
             "<b>/scan &lt;mint&gt;</b>",
             "Audit a token's holders. The slow half — who those holders are, "
             "when they got in and what they have done since.",

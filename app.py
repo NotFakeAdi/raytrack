@@ -24,6 +24,7 @@ from audit.helius import Helius
 from audit.solana import SolanaAdapter
 from audit.gmgn import wallet_records as gmgn_records
 from audit import store as audit_store
+import holders
 import repairs
 import intro
 from audit import chart as audit_chart
@@ -430,6 +431,9 @@ async def _sync_webhook_on_boot() -> None:
         print("[boot] webhook sync failed", type(e).__name__, e)
 
 
+_holder_seen: dict = {}
+
+
 async def followup_worker() -> None:
     """Re-price alerted tokens once their follow-up falls due."""
     await asyncio.sleep(10)
@@ -475,6 +479,21 @@ async def followup_worker() -> None:
                 except Exception as e:
                     print("[leave]", type(e).__name__, e)
                 access.forget(cid)
+
+            # A holder point for every token being watched, spaced out. The
+            # series is what lets /holders answer a window nobody thought to
+            # ask for at the time -- and a watched token is exactly the one
+            # somebody will ask about.
+            for mint in list(watch.mints())[:12]:
+                try:
+                    if time.time() - _holder_seen.get(mint, 0) < 1800:
+                        continue
+                    _holder_seen[mint] = time.time()
+                    row = await audit_market.jupiter_holders(client, mint)
+                    if row:
+                        holders.record(mint, row["now"])
+                except Exception as e:
+                    print("[holders]", mint[:8], type(e).__name__, e)
 
             # Go back for what an alert could not read. Off the hot path by
             # design: the alert already went out, and what this recovers lands

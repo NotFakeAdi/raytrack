@@ -1440,29 +1440,30 @@ def test_the_first_command_explains_the_one_that_vanished():
     commands.TELEGRAM_TOKEN = "123:x"
     group = {"id": -900, "type": "supergroup", "title": "G"}
 
-    _a.run(commands._explain_the_handle(None, group, 1))
+    _a.run(commands._explain_the_handle(None, group, 1, "price"))
     check("the first command explains the silence", len(said), 1)
-    check("it names the addressed form", "/watch@phookabot" in said[0], True)
+    check("it names the command actually typed", "/price@phookabot" in said[0], True)
+    check("and not some other one", "/watch" in said[0], False)
     check("it says the message never arrived", "never sent it" in said[0], True)
     check("and gives the permanent fix", "admin" in said[0], True)
 
     said.clear()
-    _a.run(commands._explain_the_handle(None, group, 1))
+    _a.run(commands._explain_the_handle(None, group, 1, "price"))
     check("and does not say it again", said, [])
 
     said.clear(); commands._admin_here.clear()
-    _a.run(commands._explain_the_handle(None, {"id": 7, "type": "private"}, 1))
+    _a.run(commands._explain_the_handle(None, {"id": 7, "type": "private"}, 1, "price"))
     check("a DM is never told this", said, [])
 
     # Where plain commands already work, the notice would be false.
     said.clear(); commands._admin_here.clear()
     status[0] = "administrator"
-    _a.run(commands._explain_the_handle(None, {"id": -901, "type": "supergroup"}, 1))
+    _a.run(commands._explain_the_handle(None, {"id": -901, "type": "supergroup"}, 1, "price"))
     check("a chat where the bot is admin is not told", said, [])
 
     said.clear(); commands._admin_here.clear()
     config.BOT_READS_ALL = True
-    _a.run(commands._explain_the_handle(None, {"id": -902, "type": "supergroup"}, 1))
+    _a.run(commands._explain_the_handle(None, {"id": -902, "type": "supergroup"}, 1, "price"))
     check("and neither is anyone once privacy is off", said, [])
     config.BOT_READS_ALL = False
 
@@ -1471,17 +1472,71 @@ def test_the_first_command_explains_the_one_that_vanished():
     async def broken_tg(client, method, **kw):
         raise RuntimeError("telegram down")
     commands.tg = broken_tg
-    _a.run(commands._explain_the_handle(None, {"id": -903, "type": "supergroup"}, 1))
+    _a.run(commands._explain_the_handle(None, {"id": -903, "type": "supergroup"}, 1, "price"))
     check("an unanswerable check says nothing rather than guessing", said, [])
     commands.tg = fake_tg
 
     body = inspect.getsource(commands.handle)
     check("it runs on the first command through the gates",
-          "_explain_the_handle(client, chat, mid)" in body, True)
+          "_explain_the_handle(client, chat, mid, cmd)" in body, True)
     check("detached, so it never delays that command",
           "asyncio.create_task(_explain_the_handle" in body, True)
     check("the admin check is cached rather than asked every time",
           "_admin_here" in inspect.getsource(commands._bot_is_admin), True)
+
+def test_holder_count_over_a_window():
+    """Reported: "/holdercount ca 14h ... the exact holder count of a memecoin
+    in last x hours i.e. increase decrease". Fixed windows come from the index;
+    an arbitrary one can only come from a series the bot keeps itself."""
+    import importlib, inspect, os, tempfile, time as _t
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config; importlib.reload(config)
+    import holders; importlib.reload(holders)
+
+    M = "M" * 43
+    check("nothing is known about a token never seen", holders.at(M, 3600), None)
+    holders.record(M, 1000)
+    check("a count is kept", holders.series(M)[0][1], 1000)
+    holders.record(M, 1001)
+    check("and two inside ten minutes are one point", len(holders.series(M)), 1)
+
+    holders._db[M] = [[_t.time() - 14 * 3600, 1140], [_t.time(), 949]]
+    got = holders.at(M, 14 * 3600)
+    check("a snapshot near the asked-for moment answers it", got[0], 1140)
+    check("nothing near it answers nothing", holders.at(M, 3 * 86400), None)
+    check("a wider window tolerates more drift",
+          holders.tolerance(86400) > holders.tolerance(3600), True)
+
+    from audit import render
+    card = render.holder_card(M, "POGGERS", 949,
+                              [render._holder_row("24h", 949, 1142)],
+                              asked=14 * 3600, measured=(1140, 14 * 3600),
+                              span="14h")
+    check("the count now leads the card", "949" in card, True)
+    check("the asked-for window is answered", "Over the last 14h" in card, True)
+    check("with the direction and the size", "▼" in card and "-191" in card, True)
+    check("the index windows are named as its own",
+          "Jupiter's own windows" in card, True)
+
+    missing = render.holder_card(M, "P", 949, [], asked=14 * 3600, measured=None,
+                                 span="14h", first_seen=(1000, 600))
+    check("an unanswerable window says so rather than guessing",
+          "cannot answer 14h" in missing, True)
+    check("and says it is recording from now on",
+          "recorded from now on" in missing, True)
+
+    # The series only exists if something writes to it.
+    from audit import command as ac
+    check("a quote records what it learned",
+          "_h.record(mint, got)" in inspect.getsource(ac._quote_and_chart), True)
+    import app
+    check("and watched tokens get their own points",
+          "holders.record(mint, row" in inspect.getsource(app.followup_worker), True)
+
+    import commands
+    check("the command is routed",
+          '"holders", "holdercount", "hc"' in inspect.getsource(commands.handle), True)
+    check("and known to the typo catcher", "holders" in commands.KNOWN, True)
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

@@ -19,8 +19,9 @@ import config
 
 from .render import check_keyboard, full_list, progress, summary, wallet, wallet_check
 from .render import esc, price_card, price_keyboard, watch_ask_custom, watch_started
+from .render import _holder_row, holder_card, holder_keyboard
 from .render import watch_offer, watch_offer_keyboard
-from .market import market_for
+from .market import jupiter_holders, market_for
 from .quote import quote
 from . import chart
 from .scan import run_scan
@@ -246,11 +247,52 @@ async def _quote_and_chart(client: httpx.AsyncClient, mint: str, fresh: bool = F
         quote(client, mint, market=market),
         chart.render_market(client, market) if market else _none(),
     )
+    # A count learned here is a point on the series /holders reads, so a token
+    # somebody has looked at before can be asked about over any window later.
+    try:
+        import holders as _h
+        got = ((q.get("holders") or {}).get("owners")
+               or (q.get("market") or {}).get("holderCount"))
+        if got and not (q.get("holders") or {}).get("capped"):
+            _h.record(mint, got)
+    except Exception:
+        pass
     _quotes[mint] = (now, q, png)
     if len(_quotes) > 64:
         for old in sorted(_quotes, key=lambda k: _quotes[k][0])[:32]:
             del _quotes[old]
     return q, png
+
+
+async def holder_report(client: httpx.AsyncClient, chat_id: int, mint: str,
+                        asked: float | None, span: str | None, reply, tg,
+                        reply_to=None) -> None:
+    """/holders -- how many hold it, and which way that has been going.
+
+    One call. Jupiter's own windows come back with it, and the count is written
+    into the local series on the way past, which is what makes an arbitrary
+    window answerable the next time somebody asks for one.
+    """
+    import holders as store_h
+
+    data = await jupiter_holders(client, mint)
+    if not data:
+        await reply(client, chat_id,
+                    "I could not read a holder count for that address.\n\n"
+                    "<i>Jupiter has no record of it — a token minutes old, or "
+                    "not a token at all.</i>", reply_to)
+        return
+
+    now = data["now"]
+    store_h.record(mint, now)
+
+    rows = [_holder_row(w["label"], now, w["then"]) for w in data["windows"]]
+    measured = store_h.at(mint, asked) if asked else None
+    await reply(client, chat_id,
+                holder_card(mint, data.get("symbol"), now, rows,
+                            asked=asked, measured=measured, span=span,
+                            first_seen=store_h.oldest(mint)),
+                reply_to, holder_keyboard(mint))
 
 
 async def quote_card(client: httpx.AsyncClient, chat_id: int, mint: str, reply, tg,
@@ -459,6 +501,16 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
     # commands.py because every audit button already routes through this one
     # function, and splitting the prefix across two files is how a callback goes
     # unanswered.
+    # The window buttons under a holder card.
+    if parts[1] == "H":
+        span, mint = parts[2], ":".join(parts[3:])
+        if not mint:
+            return True
+        secs = watch.parse_duration(span) if span != "-" else None
+        await holder_report(client, chat_id, mint, secs,
+                            span if secs else None, _reply_via(tg), tg)
+        return True
+
     # The buttons under a quote: refresh it, deepen it, or start watching.
     if parts[1] == "Q":
         what, mint = parts[2], ":".join(parts[3:])

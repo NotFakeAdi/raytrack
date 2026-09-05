@@ -16,6 +16,19 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.20",
+        "headline": "The handle notice is gone",
+        "changed": [
+            "It fired after commands that had worked. Under privacy mode the "
+            "only commands that reach the bot are the addressed ones — so the "
+            "notice only ever appeared in front of somebody already using the "
+            "handle correctly, to tell them about a problem they had solved "
+            "before it spoke. It had no honest trigger and it is removed.",
+            "The information stays where it belongs: in the greeting when the "
+            "bot joins a room, and in <code>/help</code>.",
+        ],
+    },
+    {
         "version": "2026.09.05.19",
         "headline": "An optimisation pass, and a public note that needs signing",
         "changed": [

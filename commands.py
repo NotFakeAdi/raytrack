@@ -666,89 +666,6 @@ LOCKDOWN_LIFTED = ("🟢 <b>Back on.</b>" + '\n\n'
 
 
 
-_admin_here: dict = {}          # chat_id -> (is_admin, checked_at)
-
-
-async def _bot_is_admin(client: httpx.AsyncClient, chat_id) -> bool | None:
-    """Whether the bot is an admin of this chat, cached for a day.
-
-    Admin status is what decides whether Telegram delivers plain commands to a
-    privacy-mode bot, so it is the difference between "your command did not
-    work" and "your command was never sent to me". Cached because it changes
-    about once in a chat's life and this is checked on the way past.
-    """
-    hit = _admin_here.get(chat_id)
-    if hit and time.time() - hit[1] < 86400:
-        return hit[0]
-    ok = None                       # unknown, which is not the same as False
-    try:
-        me = await tg(client, "getChatMember", chat_id=chat_id,
-                      user_id=int(TELEGRAM_TOKEN.split(":")[0]))
-        status = ((me or {}).get("result") or {}).get("status")
-        if status:
-            ok = status in ("administrator", "creator")
-    except Exception as e:
-        print("[admin check]", chat_id, type(e).__name__, e)
-    if ok is not None:
-        _admin_here[chat_id] = (ok, time.time())
-    return ok
-
-
-async def _explain_the_handle(client: httpx.AsyncClient, chat: dict, mid,
-                              cmd: str = "price") -> None:
-    """Say, once, why the command without the handle did nothing.
-
-    The bot cannot answer that command -- Telegram never delivers it to a
-    privacy-mode bot that is not an admin, so there is no message to reply to
-    and no way to notice the silence. What it can do is take the first command
-    that DOES arrive and explain the one that did not, which is the moment
-    somebody has just retyped it with the handle and is wondering why they had
-    to.
-
-    Once a week per chat, and never where plain commands already work.
-    """
-    chat_id = chat.get("id")
-    cmd = cmd if cmd in KNOWN else "price"
-    try:
-        if chat.get("type") == "private" or config.BOT_READS_ALL:
-            return
-        # Per command, not per chat. The first version said this once a week
-        # to a room, so somebody who learned it for /price and then tried
-        # /scan got the same silence with no explanation -- and the notice
-        # names a command, so saying it once for one command explains only
-        # that one.
-        #
-        # Bounded anyway: five a day per room. Enough to cover somebody
-        # working through the commands they use, few enough that a busy room
-        # is not lectured.
-        if time.time() - access.told(chat_id, f"handle:{cmd}") < 7 * 86400:
-            return
-        if access.told_count(chat_id, "handle:", within=86400) >= 5:
-            return
-        # Only an explicit "not an admin" earns the notice. Unknown stays
-        # quiet: telling a room its commands do not work when they do is worse
-        # than saying nothing, and the check failing is not evidence.
-        if await _bot_is_admin(client, chat_id) is not False:
-            return
-        access.mark_told(chat_id, f"handle:{cmd}")
-        me = config.BOT_USERNAME or "phookabot"
-        # Named after the command actually used: the example was hardcoded
-        # to /watch, so it read as a correction about a different command
-        # than the one somebody had just retyped.
-
-        await reply(client, chat_id,
-                    "ℹ️ <b>Commands here need my handle</b>\n\n"
-                    f"<code>/{cmd}</code> on its own never reaches me in this "
-                    f"group — Telegram only delivers commands addressed to me, "
-                    f"like <code>/{cmd}@{me}</code>. Nothing was wrong with "
-                    "what you typed; I was never sent it.\n\n"
-                    "<b>Make me an admin here</b> and plain commands start "
-                    "working, including pasting a contract address on its own.",
-                    mid)
-    except Exception as e:
-        print("[handle hint]", type(e).__name__, e)
-
-
 async def propose_broadcast(client: httpx.AsyncClient, kind: str, text: str,
                             chats: list, note: str = "") -> str | None:
     """Queue a message for other people's chats, and ask the owner first.
@@ -1012,12 +929,6 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             and not (access.is_admin(uid) and cmd in ADMIN_UNLOCK_CMDS)):
         await reply(client, chat_id, intro.NUDGE, mid, markup=intro.nudge_keyboard())
         return
-
-    # The command that failed was never delivered, so this is the first chance
-    # to explain it: somebody has just retyped it with the handle. Detached, so
-    # a membership check never delays the command it is explaining.
-    if chat.get("type") != "private":
-        asyncio.create_task(_explain_the_handle(client, chat, mid, cmd))
 
     if cmd in ("start", "help"):
         await reply(client, chat_id,

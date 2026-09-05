@@ -16,6 +16,20 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.37",
+        "headline": "A running departure timer is shown, not restarted",
+        "changed": [
+            "<code>/terminatebot 3m</code> on a chat that already had a "
+            "departure scheduled quietly moved the clock — so checking on a "
+            "three-minute timer bought three fresh minutes.",
+            "It now shows the one that is running, with the time left on it "
+            "and when it lands, and offers the choice: <b>move it to the new "
+            "time</b>, <b>leave it as is</b>, or <b>cancel the departure</b>. "
+            "With no time given it shows the same card without the move "
+            "button.",
+        ],
+    },
+    {
         "version": "2026.09.05.36",
         "headline": "/watch is fixed — the fault was mine, not the index",
         "changed": [

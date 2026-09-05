@@ -2206,6 +2206,43 @@ def test_joining_a_watch_that_already_exists():
     check("and is not retried, because retrying cannot help",
           "Retrying will not help" in start, True)
 
+def test_a_running_departure_is_shown_not_restarted():
+    """Reported: "I already did once, also set a timer, like if said 2m, it
+    should show on next /terminatebot 2m or any time amount". Running it again
+    silently moved the clock, so checking on a three-minute timer bought three
+    fresh minutes."""
+    import inspect
+    import time as _t
+
+    import commands
+
+    at = int(_t.time()) + 134
+    text, kb = commands._leaving_card("Comeback Szn", at, 180)
+    check("it says one is already running", "already scheduled" in text, True)
+    check("with the time left on it", "left" in text, True)
+    check("and the moment it lands", "UTC" in text, True)
+    labels = [b["text"] for row in kb["inline_keyboard"] for b in row]
+    check("the new time is offered rather than applied",
+          any("Move to" in l for l in labels), True)
+    check("keeping it is a press", any("Leave it as is" in l for l in labels), True)
+    check("so is calling it off", any("Cancel" in l for l in labels), True)
+
+    _t2, kb2 = commands._leaving_card("Room", at, None)
+    plain = [b["text"] for row in kb2["inline_keyboard"] for b in row]
+    check("with no new time asked, nothing offers to move it",
+          any("Move to" in l for l in plain), False)
+
+    body = inspect.getsource(commands.handle)
+    check("the handler checks before scheduling",
+          "standing = access.leaving_at(chat_id)" in body, True)
+    check("and only for a departure still in the future",
+          "standing > time.time()" in body, True)
+
+    cb = inspect.getsource(commands.handle_callback)
+    check("the buttons are routed", 'data.startswith("tb|")' in cb, True)
+    check("and only an admin may press them",
+          "tb|" in cb and "access.is_admin(uid)" in cb, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

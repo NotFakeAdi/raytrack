@@ -11,6 +11,7 @@ import httpx
 import config, store, db
 from audit import market
 from audit import render as audit_render
+from audit.render import _left, quoted
 from audit import watch
 from audit import command as audit_cmd
 import helpmenu
@@ -260,6 +261,38 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
                            + ("" if sent == n else
                               "\n<i>The rest could not be reached — removed, "
                               "blocked, or gone.</i>")))
+        return
+
+    # A departure that is already running: change it, keep it, or call it off.
+    if data.startswith("tb|"):
+        _, what, arg = (data.split("|") + ["", ""])[:3]
+        uid = (cq.get("from") or {}).get("id")
+        if not access.is_admin(uid):
+            return
+        if what == "keep":
+            at = access.leaving_at(chat_id)
+            await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                     parse_mode="HTML", reply_markup={"inline_keyboard": []},
+                     text=(f"✅ <b>Unchanged.</b> Still leaving {_stamp(at)}."
+                           if at else "<i>Nothing is scheduled here.</i>"))
+            return
+        if what == "off":
+            gone = access.cancel_leave(chat_id)
+            await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                     parse_mode="HTML", reply_markup={"inline_keyboard": []},
+                     text=("✅ <b>Cancelled — the bot is staying.</b>" if gone
+                           else "<i>Nothing was scheduled here.</i>"))
+            return
+        if what == "set":
+            try:
+                secs = int(arg)
+            except (TypeError, ValueError):
+                return
+            at = access.schedule_leave(chat_id, secs, by=uid)
+            await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                     parse_mode="HTML", reply_markup={"inline_keyboard": []},
+                     text=f"⏳ <b>Moved.</b> Leaving {_stamp(at)}.\n\n"
+                          "<i>Access here ends when it goes.</i>")
         return
 
     # The access list: two tabs, paging, and taking access back.
@@ -736,6 +769,30 @@ LOCKDOWN_LIFTED = ("🟢 <b>Back on.</b>" + '\n\n'
 
 
 
+def _leaving_card(room: str, at: int, asked: int | None) -> tuple[str, dict]:
+    """A departure that is already scheduled, and what to do about it.
+
+    Running the command again used to move the clock silently, so somebody who
+    had set three minutes and wanted to check on it quietly got three fresh
+    minutes instead. The standing time is shown, with the remaining time
+    spelled out, and changing it takes a press.
+    """
+    left = max(0, at - int(time.time()))
+    L = [f"⏳ <b>{room} is already scheduled to lose the bot</b>", "",
+         quoted([f"<b>{_left(left)} left</b> · <i>{_stamp(at)}</i>"])]
+    kb = [[{"text": "🛑 Cancel departure", "callback_data": f"tb|off|{at}"}]]
+    if asked:
+        when = int(time.time()) + asked
+        L += ["", f"<i>You asked for a new time — that would be "
+                  f"{_stamp(when)}.</i>"]
+        kb.insert(0, [{"text": f"🔁 Move to {_left(asked)}",
+                       "callback_data": f"tb|set|{asked}"},
+                      {"text": "✅ Leave it as is", "callback_data": "tb|keep|0"}])
+    else:
+        kb.insert(0, [{"text": "✅ Leave it as is", "callback_data": "tb|keep|0"}])
+    return "\n".join(L), {"inline_keyboard": kb}
+
+
 async def propose_broadcast(client: httpx.AsyncClient, kind: str, text: str,
                             chats: list, note: str = "") -> str | None:
     """Queue a message for other people's chats, and ask the owner first.
@@ -1183,10 +1240,17 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             return
 
         secs = _leave_span(arg)
+        standing = access.leaving_at(chat_id)
+        if standing and standing > time.time():
+            # One is already running. Say so, with the time left on it,
+            # rather than quietly restarting the clock -- somebody checking
+            # on a three-minute timer got three fresh minutes instead.
+            room = html.escape(chat.get("title") or "this chat")
+            text, kb = _leaving_card(room, standing, secs)
+            await reply(client, chat_id, text, mid, markup=kb)
+            return
         if not secs:
-            at = access.leaving_at(chat_id)
-            standing = f"Currently set to leave {_stamp(at)}." + '\n\n' if at else ""
-            await reply(client, chat_id, standing + USAGE_TERMINATE, mid)
+            await reply(client, chat_id, USAGE_TERMINATE, mid)
             return
 
         at = access.schedule_leave(chat_id, secs, by=uid)

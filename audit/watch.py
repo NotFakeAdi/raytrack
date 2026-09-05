@@ -37,7 +37,7 @@ import repairs
 
 from .classify import DEFAULTS, apply_trader_tags
 from .helius import Helius
-from .market import get_market
+from .market import get_market, market_for
 from .solana import SolanaAdapter, dormancy_gap, waking_span
 
 FILE = config.DATA_DIR / "watches.json"
@@ -576,18 +576,18 @@ async def _resolve_pool(client, mint: str) -> tuple[dict | None, str]:
     """Find the token's pool, and say which kind of failure it was if there is
     one.
 
-    get_market collapses every failure into None -- a timeout, a 429 and a token
-    that genuinely has no pair all look identical. That is fine for a scan,
-    which carries on regardless, but here it produced "I could not find a pool
-    for that address" three times in a row for a token that had one; the fourth
-    attempt worked. Telling someone their token does not exist because
-    DexScreener was slow is worse than telling them nothing.
+    Asks BOTH indexes, which is the whole point. This used to call DexScreener
+    alone through get_market, and when DexScreener rate-limited the address --
+    164 refusals out of 226 calls in one hour, measured -- every /watch in
+    every chat failed with "the price index did not answer", while Jupiter sat
+    there answering the same question. A watch is not a price: any index that
+    knows the pool is enough to place one.
 
-    So: three attempts, and on the last failure one raw request to find out
-    whether the index answered at all.
+    Three attempts, because a single refusal is usually transient, and on the
+    last failure one raw request to tell "no pool" from "no answer".
     """
     for attempt in range(3):
-        market = await get_market(client, mint)
+        market = await market_for(client, mint)
         if (market or {}).get("pairAddress"):
             return market, "ok"
         if attempt < 2:
@@ -601,7 +601,6 @@ async def _resolve_pool(client, mint: str) -> tuple[dict | None, str]:
         return None, "nopool" if not ((r.json() or {}).get("pairs") or []) else "unreachable"
     except Exception:
         return None, "unreachable"
-
 
 async def add(client, mint: str, chat_id, user_id,
               seconds: int = DEFAULT_SECONDS) -> tuple[bool, str, dict | None]:

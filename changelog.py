@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.34",
+        "headline": "/watch works again — one index refusing no longer stops it",
+        "changed": [
+            "<code>/watch</code> was failing in every chat with <i>the price "
+            "index did not answer</i>, after three tries, for tokens that "
+            "exist. DexScreener was rate-limiting this address hard — "
+            "<b>164 refusals out of 226 calls</b> in an hour — and the watch "
+            "resolver was the one caller still asking DexScreener alone, while "
+            "Jupiter answered the same question on the next line of "
+            "<code>/selftest</code>.",
+            "It asks both now. A watch needs to know the pool, not the price, "
+            "and either index knows it. Verified by placing a watch with "
+            "DexScreener forced to fail: same pool, resolved through Jupiter.",
+        ],
+    },
+    {
         "version": "2026.09.05.33",
         "headline": "A rate limit is not a broken bot",
         "changed": [

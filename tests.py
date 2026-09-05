@@ -2094,6 +2094,38 @@ def test_selftest_separates_degraded_from_broken():
     check("ages read in units", [selftest._ago(x) for x in (30, 5000, 90000)],
           ["1m", "1h", "1d"])
 
+def test_a_watch_survives_one_index_refusing():
+    """Reported live: /watch failing in every chat with "the price index did
+    not answer", after three tries, for a token that exists. The instance was
+    reporting 164 rate-limited DexScreener calls out of 226 -- and Jupiter was
+    answering the same question on the line below it in /selftest.
+
+    _resolve_pool was the one caller that never got the fallback: it asked
+    DexScreener alone, so a rate limit on that one index stopped every watch
+    everywhere.
+    """
+    import inspect
+
+    from audit import watch
+
+    src = inspect.getsource(watch._resolve_pool)
+    check("it asks the chain of indexes, not one of them",
+          "market_for(client, mint)" in src, True)
+    check("and no longer only DexScreener",
+          "await get_market(client, mint)" in src, False)
+    check("it still tells no-pool from no-answer", '"nopool"' in src, True)
+    check("and still retries a transient refusal",
+          "for attempt in range(3)" in src, True)
+
+    # Every other caller that decides whether something exists should be on the
+    # chain too, or the same bug reappears somewhere else.
+    from audit import command as ac
+    check("the quote card uses it",
+          "market_for" in inspect.getsource(ac._quote_and_chart), True)
+    from audit import quote as q
+    check("and so does the quote itself",
+          "market_for" in inspect.getsource(q.quote), True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

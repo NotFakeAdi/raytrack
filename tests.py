@@ -1847,6 +1847,54 @@ def test_the_hot_path_does_not_stall_the_loop():
     watch.flush()
     check("until it is flushed", watch._dirty, False)
 
+def test_a_notable_wallet_shows_what_it_actually_paid():
+    """Reported: "it should show avg entry price for all notable wallets as
+    well". The card carried one entry price and it was the FIRST one, which on
+    a wallet that bought 34 times says almost nothing about what the position
+    cost. The average was already computed for the profit figures and simply
+    never printed."""
+    from audit import render
+
+    row = {"rank": 2, "owner": "W" * 44, "labels": ["whale"], "reasons": [],
+           "pct": 1.93, "positionUsd": None, "usdTotal": 483_000,
+           "usdKnown": True, "positionCount": 5, "positions": [],
+           "entryMcap": 1_200_000, "pnlPct": -30.0, "buys": 34, "sells": 1,
+           "pnl": {"avgMcap": 2_400_000, "floatingPct": -12.4, "netUsd": 51_000,
+                   "netPct": 196, "costUsd": 1, "openCostUsd": 1,
+                   "floatingUsd": 1, "realisedUsd": 1, "holdingUsd": 1,
+                   "hasSold": True},
+           "gmgn": {}, "record": None, "tradeDays": []}
+
+    card = render.wallet(row, 0, 1)
+    check("the average entry is shown", "Avg entry" in card, True)
+    check("with the figure", "$2.4M" in card, True)
+    check("and how many buys it averages", "across 34 buys" in card, True)
+    check("measured against what it still holds",
+          "on what it still holds" in card, True)
+    check("the first entry is marked as the first",
+          "<b>Entry</b> <i>first</i>" in card, True)
+
+    # One buy: the average IS the entry, and saying it twice is noise.
+    once = render.wallet({**row, "buys": 1, "sells": 0}, 0, 1)
+    check("a single buy shows one entry", "Avg entry" in once, False)
+    check("and does not call it the first", "<i>first</i>" in once, False)
+    check("and reads properly", "Bought once, never sold" in once, True)
+    check("a single sale reads properly too",
+          "sold once" in render.wallet({**row, "sells": 1}, 0, 1), True)
+
+    # No pricing for the token at all: neither figure can be invented.
+    blind = render.wallet({**row, "entryMcap": None, "pnl": None,
+                           "entryPriceMiss": "no indexed pool for this token"}, 0, 1)
+    check("an unpriced token says so", "no indexed pool" in blind, True)
+    check("and claims no average", "Avg entry" in blind, False)
+
+    # The number itself comes from the valuation pass, priced per event.
+    import inspect
+    from audit import activity
+    src = inspect.getsource(activity.value_activity)
+    check("the average is cost over what was priced",
+          '"avgPrice": cost / priced_in' in src, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

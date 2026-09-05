@@ -16,6 +16,24 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.28",
+        "headline": "Notable wallets show what the position actually cost",
+        "changed": [
+            "A wallet card carried one entry price and it was the <i>first</i> "
+            "one. On a wallet that bought thirty-four times that says almost "
+            "nothing — the first buy can be a hundredth of the size of the "
+            "rest.",
+            "It now shows both: <b>Entry first $1.2M mc</b> and <b>Avg entry "
+            "$2.4M mc across 34 buys</b>, with the move measured against the "
+            "average rather than the first, because the average is what the "
+            "position cost. A wallet that bought once still shows one line.",
+            "The number was already being computed — every buy valued at the "
+            "price when it happened, for the profit figures — and had simply "
+            "never been printed. A token with no indexed pool still says so "
+            "rather than inventing either figure.",
+        ],
+    },
+    {
         "version": "2026.09.05.27",
         "headline": "The event path stops stalling the bot",
         "changed": [

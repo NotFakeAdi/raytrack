@@ -654,15 +654,34 @@ def wallet(h: dict, index: int, total: int) -> str:
         share = _pct_of_wallet(h)
         L.append(f"<b>Holds</b> {money(h['positionUsd'])}" + (f" — {share}" if share else ""))
     L.append(f"<b>Float</b> {h['pct']:.2f}% of circulating supply")
+    # First entry, and what everything after it averaged out to.
+    #
+    # A wallet that bought 34 times has one entry price on this card and it is
+    # the first one, which says almost nothing about what the position cost:
+    # the first buy can be a hundredth of the size of the rest. The average is
+    # already computed for the profit figures -- every buy valued at the price
+    # when it happened -- and was simply never printed.
+    avg = (h.get("pnl") or {}).get("avgMcap")
     if h.get("entryMcap"):
-        L.append(f"<b>Entry</b> {money(h['entryMcap'])} mc, {moved(h.get('pnlPct'))} since")
+        first = "first entry" if (h.get("buys") or 1) > 1 else "Entry"
+        lead = "<b>Entry</b>" if first == "Entry" else "<b>Entry</b> <i>first</i>"
+        L.append(f"{lead} {money(h['entryMcap'])} mc, {moved(h.get('pnlPct'))} since")
     else:
         why = h.get("entryPriceMiss") or "not priced"
         L.append(f"<b>Entry</b> <i>{esc(why)}</i>")
+    if avg and (h.get("buys") or 1) > 1:
+        # Against the average rather than the first, because that is what the
+        # position actually cost and what it is actually up or down against.
+        since = (h.get("pnl") or {}).get("floatingPct")
+        L.append(f"<b>Avg entry</b> {money(avg)} mc <i>across {h['buys']} buys</i>"
+                 + (f", {moved(since)} on what it still holds"
+                    if since is not None else ""))
 
     if h.get("buys") is not None:
         bought = "Bought once" if h["buys"] == 1 else f"Bought {h['buys']} times"
-        sold = "never sold" if h.get("sells") == 0 else f"sold {h.get('sells')} times"
+        sold = ("never sold" if h.get("sells") == 0
+                else "sold once" if h.get("sells") == 1
+                else f"sold {h.get('sells')} times")
         L.append(f"{bought}, {sold}")
 
     if any(l in TIMING for l in h["labels"]):

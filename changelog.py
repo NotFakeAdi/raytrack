@@ -16,6 +16,21 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.24",
+        "headline": "Privacy mode is re-read while running",
+        "changed": [
+            "It is flipped in BotFather, not here, and the bot only asked "
+            "Telegram at boot — so the moment it was turned off the running "
+            "process carried on reporting the old answer on "
+            "<code>/health</code> and in what it told rooms about themselves.",
+            "It is re-read every half hour now, and a change is announced in "
+            "the home rooms rather than quietly corrected — including the part "
+            "Telegram requires and nobody remembers: <b>groups the bot was "
+            "already in need it removed and re-added</b>, because the setting "
+            "only applies when a bot joins.",
+        ],
+    },
+    {
         "version": "2026.09.05.23",
         "headline": "The privacy trap is written down",
         "changed": [

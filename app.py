@@ -402,8 +402,8 @@ async def _register_telegram_webhook() -> None:
         print("[boot] telegram webhook failed", type(e).__name__, e)
 
 
-async def _learn_own_name() -> None:
-    """Ask Telegram what we are called.
+async def _learn_own_name(quiet: bool = False) -> None:
+    """Ask Telegram what we are called, and whether it lets us hear a room.
 
     Needed to tell "/status@phookabot" -- addressed to us -- from the same
     command aimed at another bot in the same room. Guessing either way is wrong:
@@ -417,8 +417,9 @@ async def _learn_own_name() -> None:
             config.BOT_USERNAME = name
             config.BOT_READS_ALL = bool(
                 ((me or {}).get("result") or {}).get("can_read_all_group_messages"))
-            print(f"[boot] I am @{name} · plain group commands reach me: "
-                  f"{config.BOT_READS_ALL}")
+            if not quiet:
+                print(f"[boot] I am @{name} · plain group commands reach me: "
+                      f"{config.BOT_READS_ALL}")
     except Exception as e:
         print("[boot] getMe failed", type(e).__name__, e)
 
@@ -432,6 +433,7 @@ async def _sync_webhook_on_boot() -> None:
 
 
 _holder_seen: dict = {}
+_identity_at = [0.0]
 
 
 async def followup_worker() -> None:
@@ -479,6 +481,31 @@ async def followup_worker() -> None:
                 except Exception as e:
                     print("[leave]", type(e).__name__, e)
                 access.forget(cid)
+
+            # Privacy mode is flipped in BotFather, not here, so the boot-time
+            # answer goes stale the moment somebody changes it -- and the bot
+            # then reports the wrong thing about itself until the next deploy.
+            if time.time() - _identity_at[0] > 1800:
+                _identity_at[0] = time.time()
+                before = config.BOT_READS_ALL
+                await _learn_own_name(quiet=True)
+                if before != config.BOT_READS_ALL:
+                    print("[identity] plain group commands reach me: "
+                          f"{config.BOT_READS_ALL}")
+                    for home in config.CHAT_IDS:
+                        try:
+                            await commands.tg(
+                                client, "sendMessage", chat_id=home, parse_mode="HTML",
+                                text=("✅ <b>Group privacy is off</b> — plain commands "
+                                      "now reach me in groups I am added to from here "
+                                      "on.\n\n<i>Groups I was already in need me removed "
+                                      "and re-added: Telegram only applies the change "
+                                      "when a bot joins.</i>"
+                                      if config.BOT_READS_ALL else
+                                      "⚠️ <b>Group privacy is on again</b> — plain "
+                                      "commands in groups will stop reaching me."))
+                        except Exception as e:
+                            print("[identity notice]", type(e).__name__, e)
 
             # A holder point for every token being watched, spaced out. The
             # series is what lets /holders answer a window nobody thought to

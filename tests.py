@@ -1675,6 +1675,31 @@ def test_the_privacy_trap_is_written_down_for_admins():
     check("none of it leaks to a non-admin",
           "never delivered" in plain, False)
 
+def test_privacy_mode_is_re_read_while_running():
+    """Privacy is flipped in BotFather, not here. The bot read it once at boot,
+    so the moment it was turned off the running process still reported the old
+    answer -- on /health, and in what it told rooms about themselves -- until
+    the next deploy."""
+    import inspect
+
+    import app
+    worker = inspect.getsource(app.followup_worker)
+    check("the identity is re-read on the minute worker",
+          "_learn_own_name(quiet=True)" in worker, True)
+    check("but not every minute", "> 1800" in worker, True)
+    check("a change is announced rather than silently corrected",
+          "Group privacy is off" in worker, True)
+    check("with the re-add step, which Telegram requires",
+          "removed and re-added" in worker, True)
+    check("and it says so if privacy comes back on",
+          "Group privacy is on again" in worker, True)
+
+    src = inspect.getsource(app._learn_own_name)
+    check("the re-read does not repeat the boot line every half hour",
+          "quiet" in src, True)
+    check("and it still sets both things it learned",
+          "BOT_USERNAME" in src and "BOT_READS_ALL" in src, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

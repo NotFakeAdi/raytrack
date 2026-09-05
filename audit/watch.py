@@ -622,6 +622,13 @@ async def add(client, mint: str, chat_id, user_id,
         if len(watching(chat_id)) >= MAX_PER_CHAT and not is_watching(mint, chat_id):
             return False, "full", None
 
+        # Defined before the branch, because the branch below is skipped
+        # whenever the token is already being watched by somebody else -- and
+        # the per-chat mark reads it either way. Leaving it to the branch meant
+        # a second chat joining an existing watch raised UnboundLocalError,
+        # which start_watch caught and reported as "the price index did not
+        # answer": a programming error wearing an outage's clothes, for hours.
+        market = None
         if not entry:
             market, why = await _resolve_pool(client, mint)
             pool = (market or {}).get("pairAddress")
@@ -650,6 +657,15 @@ async def add(client, mint: str, chat_id, user_id,
                 "added": int(time.time()),
             }
             _db["tokens"][mint] = entry
+
+        if entry and market is None:
+            # Joining a watch somebody else placed: this room's mark is the cap
+            # now, not the cap they started from. Cached, so usually free, and
+            # never allowed to stop the watch being placed.
+            try:
+                market = await market_for(client, mint)
+            except Exception as e:
+                print("[watch mark]", mint[:8], type(e).__name__, e)
 
         # The cap this chat started from, kept per chat rather than per token.
         # It was stored once on the token, by whoever watched it first, so a

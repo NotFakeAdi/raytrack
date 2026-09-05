@@ -2153,6 +2153,59 @@ def test_a_failed_watch_says_which_index_refused():
     check("with nothing failing, it still reports honestly",
           "dexscreener 9/9" in watch_gave_up(), True)
 
+def test_joining_a_watch_that_already_exists():
+    """/watch failed for hours with "the price index is not answering", through
+    three unrelated fixes and several deploys. It was not the index. The
+    per-chat mark added in #50 read `market` unconditionally, but `market` is
+    only assigned when the token is NEW -- so any chat watching a token that
+    already had an entry raised UnboundLocalError, which start_watch caught and
+    reported as an outage.
+
+    The first failed attempt created the entry. Every retry after that hit the
+    existing-entry path and failed the same way, which is why it looked like
+    nothing was fixing it.
+    """
+    import asyncio as _a
+    import importlib, inspect, os, tempfile, time
+
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config; importlib.reload(config)
+    import audit.watch as watch; importlib.reload(watch)
+
+    now = int(time.time())
+    watch._db = {"tokens": {"M": {
+        "pool": "p", "pools": ["p"], "symbol": "PURR", "mcapAtWatch": 1_000_000,
+        "chats": {"-999": {"until": now + 9999}}, "alerted": {}, "lookups": []}}}
+
+    async def join():
+        import httpx
+        async with httpx.AsyncClient() as c:
+            return await watch.add(c, "M", -900, 7, 3600)
+
+    added, why, entry = _a.run(join())
+    check("a second chat can join a watch that exists", why, "ok")
+    check("and gets a mark of its own",
+          watch.mcap_at_watch("M", -900) is not None, True)
+    check("the chat that was already there is untouched",
+          "-999" in entry["chats"], True)
+
+    added, why, _e = _a.run(join())
+    check("and asking again extends rather than crashing", why, "extended")
+
+    src = inspect.getsource(watch.add)
+    check("market is bound before the branch that may skip it",
+          "market = None" in src, True)
+    check("and a failed mark lookup cannot stop the watch",
+          "[watch mark]" in src, True)
+
+    # The disguise mattered as much as the bug.
+    from audit import command as ac
+    start = inspect.getsource(ac.start_watch)
+    check("a crash is reported as a crash", 'crash:' in start, True)
+    check("with the exception named", "type(e).__name__" in start, True)
+    check("and is not retried, because retrying cannot help",
+          "Retrying will not help" in start, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

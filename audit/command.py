@@ -854,8 +854,13 @@ async def start_watch(client: httpx.AsyncClient, tg, chat_id, user_id, mint: str
         except asyncio.TimeoutError:
             added, why, entry = False, "unreachable", None
         except Exception as e:
+            # Named, not folded into "unreachable". A bug in here spent hours
+            # looking like a rate limit, because both produced the same
+            # sentence and that sentence blamed somebody else's service.
             print("[watch add]", type(e).__name__, e)
-            added, why, entry = False, "unreachable", None
+            import traceback
+            traceback.print_exc()
+            added, why, entry = False, "crash:" + type(e).__name__, None
 
         if entry and why in ("ok", "extended"):
             until = entry["chats"][str(chat_id)]["until"]
@@ -874,6 +879,15 @@ async def start_watch(client: httpx.AsyncClient, tg, chat_id, user_id, mint: str
 
         # A full chat is not a transient failure and no amount of waiting fixes
         # it, so it is answered immediately rather than retried three times.
+        if str(why).startswith("crash:"):
+            await _safe_edit(client, tg, chat_id, mid,
+                             "❌ <b>That failed inside the bot, not upstream.</b>\n\n"
+                             "<code>" + str(why).split(":", 1)[1] + "</code>\n\n"
+                             "<i>Retrying will not help. Send this on — it is "
+                             "logged with a traceback.</i>",
+                             markup={"inline_keyboard": []})
+            return
+
         if why == "full":
             await _safe_edit(client, tg, chat_id, mid,
                              f"This chat is already watching {watch.MAX_PER_CHAT} "

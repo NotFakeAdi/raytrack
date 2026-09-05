@@ -16,6 +16,26 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.36",
+        "headline": "/watch is fixed — the fault was mine, not the index",
+        "changed": [
+            "<code>/watch</code> failed for hours saying <i>the price index is "
+            "not answering</i>. It was not the index. The per-chat starting cap "
+            "added two releases ago read a variable that only exists when the "
+            "token is <b>new</b>, so watching a token that already had an entry "
+            "raised an error — which was caught and reported as an outage.",
+            "The first failed attempt created that entry, so every retry "
+            "afterwards took the broken path. That is why nothing appeared to "
+            "fix it, and why the two releases in between — a fallback for the "
+            "resolver and a better error message — were both aimed at the "
+            "wrong thing. They were worth having; they were not this.",
+            "A crash inside the bot now says so, names the exception, and says "
+            "retrying will not help. Reporting a bug in here as somebody "
+            "else's service being down is what made this take as long as it "
+            "did.",
+        ],
+    },
+    {
         "version": "2026.09.05.35",
         "headline": "A failed watch says which index refused",
         "changed": [

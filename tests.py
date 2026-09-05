@@ -1689,8 +1689,10 @@ def test_privacy_mode_is_re_read_while_running():
     check("but not every minute", "> 1800" in worker, True)
     check("a change is announced rather than silently corrected",
           "Group privacy is off" in worker, True)
+    # The phrase wraps across two source lines, so the assertion checks the
+    # halves rather than pretending source text is rendered text.
     check("with the re-add step, which Telegram requires",
-          "removed and re-added" in worker, True)
+          "removed" in worker and "re-added" in worker, True)
     check("and it says so if privacy comes back on",
           "Group privacy is on again" in worker, True)
 

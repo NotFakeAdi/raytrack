@@ -38,7 +38,7 @@ import repairs
 from .classify import DEFAULTS, apply_trader_tags
 from .helius import Helius
 from .market import get_market
-from .solana import SolanaAdapter, dormancy_gap
+from .solana import SolanaAdapter, dormancy_gap, waking_span
 
 FILE = config.DATA_DIR / "watches.json"
 
@@ -901,11 +901,18 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     # into it -- an ordinary trader waking up after a year is the signal just as
     # much as a whale doing it.
     gap = dormancy_gap(w.get("recentTs") or [], leg["ts"])
+    woke = waking_span(w.get("recentTs") or [], leg["ts"])
     if gap and gap >= p["dormantShortDays"] * 86400:
         labels.append("dormant_10d" if gap >= p["dormantLongDays"] * 86400 else "dormant_7d")
         last = time.gmtime(int(leg["ts"] - gap))
         reasons.append(f"silent for {_span_words(gap)} before this — last active "
                        + time.strftime("%b %d %Y, %H:%M UTC", last))
+        # What it did on the way to the buy. A wallet funded from an exchange
+        # minutes before it bought is the more interesting version of dormant,
+        # not the less -- and the funding hop is exactly what used to hide it.
+        if woke >= 60:
+            reasons.append(f"woke up {_span_words(woke)} before the buy and "
+                           "moved straight into it")
 
     # Fresh, likewise relative to the buy: a wallet made three days ago is the
     # same signal whenever the token started.
@@ -1102,6 +1109,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
             "solOnlyUsd": w.get("solOnlyUsd"),
             "priceError": w.get("priceError"),
             "firstTxTs": w.get("firstTxTs"), "lastTxTs": w.get("lastTxTs"),
+            "dormantGapSec": gap, "wokeSec": woke,
             "txCount": w.get("txCount"), "recentTs": w.get("recentTs"),
             # Carried so the card can tell "this wallet has no record" from "I
             # could not read its record" -- the second was being printed as the

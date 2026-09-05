@@ -16,6 +16,30 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.29",
+        "headline": "A wallet funding itself no longer hides that it was dormant",
+        "changed": [
+            "Reported with the wallet and the token: one silent for <b>15 "
+            "days</b> was funded from Kraken, bought twenty-one minutes later, "
+            "and no alert fired. Dormancy was measured to the wallet's most "
+            "recent transaction — which was its own funding — so the gap came "
+            "out as <b>thirty seconds</b> and the wallet read as busy.",
+            "It now measures the quiet before the wallet <i>woke up</i>, "
+            "stepping over the run of transactions the buy belongs to: funded, "
+            "wrapped, swapped. A wallet dormant for weeks that is funded from "
+            "an exchange and buys minutes later is the more interesting "
+            "version of dormant, not the less.",
+            "The step-over is bounded — an episode is at most an hour between "
+            "transactions, three hours end to end, twelve transactions — so a "
+            "wallet trading every half hour all week is still not dormant. "
+            "That limit was the risk, and it is tested from both sides.",
+            "Cards say both halves now: <i>silent for 15 days</i> and <i>woke "
+            "up 21 minutes before the buy and moved straight into it</i>. "
+            "Without the second line the first contradicts a transaction list "
+            "with activity minutes before the buy.",
+        ],
+    },
+    {
         "version": "2026.09.05.28",
         "headline": "Notable wallets show what the position actually cost",
         "changed": [

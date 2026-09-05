@@ -1895,6 +1895,56 @@ def test_a_notable_wallet_shows_what_it_actually_paid():
     check("the average is cost over what was priced",
           '"avgPrice": cost / priced_in' in src, True)
 
+def test_a_funding_hop_does_not_hide_a_dormant_wallet():
+    """Reported with the wallet and the token: a wallet silent for fifteen days
+    was funded from Kraken, bought twenty-one minutes later, and no alert
+    fired. The gap was measured to the wallet's most recent transaction --
+    which was its own funding -- and came out as thirty seconds.
+
+    "I was watching the chart so I saw the buy, otherwise would have missed it
+    completely."
+    """
+    from audit.solana import dormancy_gap, waking_span
+    D, buy = 86400, 1_000_000
+
+    check("the funding hop no longer resets the clock",
+          dormancy_gap([buy - 1200, buy - 15 * D], buy), 15 * D)
+    check("a whole waking episode is stepped over",
+          dormancy_gap([buy - 30, buy - 900, buy - 1260, buy - 15 * D], buy),
+          15 * D)
+    check("a wallet with no episode is unchanged",
+          dormancy_gap([buy - 15 * D], buy), 15 * D)
+    check("and one whose first action is this buy still says nothing",
+          dormancy_gap([], buy), None)
+
+    # The limits matter more than the feature: collapsing without them would
+    # call a wallet that trades all week "dormant since last week".
+    weekly = [buy - i * 1800 for i in range(1, 200)]
+    check("a wallet trading every half hour is not dormant",
+          (dormancy_gap(weekly, buy) or 0) < D, True)
+    burst = [buy - i * 1800 for i in range(1, 9)] + [buy - 10 * D]
+    check("and a four-hour burst is not collapsed into ten days",
+          (dormancy_gap(burst, buy) or 0) < D, True)
+
+    check("how long it had been awake is reported",
+          waking_span([buy - 1200, buy - 15 * D], buy), 1200)
+    check("zero when the buy was the first thing it did",
+          waking_span([buy - 15 * D], buy), 0)
+
+    # And the card says both, or "idle 15 days" contradicts a transaction list
+    # showing activity twenty minutes before the buy.
+    from audit import render
+    card = render.watch_alert({
+        "kind": "major", "owner": "W", "mint": "M", "labels": ["dormant_10d"],
+        "buyUsd": 4200, "mcap": 900_000, "symbol": "Z", "sig": "s",
+        "priorTxs": 0, "heldBefore": None, "usdKnown": True, "usdTotal": 23_366,
+        "positionCount": 2, "positions": [], "gmgn": None, "token": {},
+        "dormantGapSec": 15 * D, "wokeSec": 1260,
+        "reasons": ["silent for 15 days before this",
+                    "woke up 21 minutes before the buy and moved straight into it"]})
+    check("the alert fires at all", "DORMANT" in card, True)
+    check("and says what it did on the way in", "woke up 21 minutes" in card, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

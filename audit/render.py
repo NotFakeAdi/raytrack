@@ -687,6 +687,12 @@ def wallet(h: dict, index: int, total: int) -> str:
     if any(l in TIMING for l in h["labels"]):
         if h.get("dormantGapSec"):
             L.append(f"<b>Idle</b> {_idle_for(h['dormantGapSec'])} before buying")
+            if (h.get("wokeSec") or 0) >= 60:
+                # The gap is measured to before the wallet woke, so say what it
+                # did once awake -- otherwise "idle 15 days" sits next to a
+                # transaction list with activity twenty minutes before the buy
+                # and reads as a contradiction.
+                L.append(f"Then active for {_idle_for(h['wokeSec'])} before the buy")
             if h.get("lastActiveBeforeTs"):
                 L.append(f"Last active before that: {_stamp(h['lastActiveBeforeTs'])}")
         elif h.get("firstEverAction"):

@@ -323,15 +323,63 @@ def exclusion_kind(address: str, account_info: dict | None) -> str | None:
     return None
 
 
+# A wallet waking up does several things in a row: it is funded, it wraps SOL,
+# it swaps. Those are one episode, minutes long, and measuring dormancy to the
+# most recent of them says the wallet was active thirty seconds ago -- which is
+# true and useless. A wallet silent for fifteen days that is funded from an
+# exchange and buys twenty minutes later is the signal, and it was being
+# dropped for looking busy.
+#
+# So the walk steps back through the episode the buy belongs to and reports the
+# quiet before it. The limits stop that swallowing genuine activity: a wallet
+# trading every half hour all week is not dormant, and collapsing its whole
+# week would say it was.
+EPISODE_STEP = 3600          # a gap this small is the same waking episode
+EPISODE_SPAN = 3 * 3600      # but an episode cannot be longer than this
+EPISODE_TXS = 12             # nor cover more transactions than this
+
+
 def dormancy_gap(recent_ts: list[int], entry_ts: int) -> int | None:
-    """Gap between the wallet's last activity and its entry into this token.
+    """How long the wallet was quiet before it woke up and made this buy.
 
     Returns None when the answer is not knowable from what we cached, which is
     better than reporting a confident wrong number.
     """
     if not entry_ts or not recent_ts:
         return None
-    prior = [t for t in recent_ts if t < entry_ts]
+    prior = sorted((t for t in recent_ts if t < entry_ts), reverse=True)
     if not prior:
         return None  # the wallet's first-ever action was this buy
-    return entry_ts - max(prior)
+
+    cursor, collapsed = entry_ts, 0
+    for t in prior:
+        contiguous = (cursor - t <= EPISODE_STEP
+                      and entry_ts - t <= EPISODE_SPAN
+                      and collapsed < EPISODE_TXS)
+        if contiguous:
+            cursor, collapsed = t, collapsed + 1
+            continue
+        return entry_ts - t
+    # Everything visible belongs to this episode: the wallet has been busy for
+    # as long as we can see, which is not a dormancy claim.
+    return None
+
+
+def waking_span(recent_ts: list[int], entry_ts: int) -> int:
+    """How long the wallet had been awake before the buy, within its episode.
+
+    Zero when the buy was the first thing it did. This is what makes the card
+    able to say "funded 21 minutes before buying" rather than leaving the
+    reader to wonder why a fifteen-day-idle wallet had a transaction in it.
+    """
+    if not entry_ts or not recent_ts:
+        return 0
+    prior = sorted((t for t in recent_ts if t < entry_ts), reverse=True)
+    cursor, collapsed, oldest = entry_ts, 0, entry_ts
+    for t in prior:
+        if (cursor - t <= EPISODE_STEP and entry_ts - t <= EPISODE_SPAN
+                and collapsed < EPISODE_TXS):
+            cursor, collapsed, oldest = t, collapsed + 1, t
+            continue
+        break
+    return max(0, entry_ts - oldest)

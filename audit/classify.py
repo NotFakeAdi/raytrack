@@ -9,7 +9,7 @@ Labels are not exclusive. A wallet can be fresh AND bundled AND insider-linked,
 which is the loudest signal there is. primary_label picks the most damning one
 for grouping; the full set is shown on the row.
 """
-from .solana import dormancy_gap
+from .solana import dormancy_gap, waking_span
 
 DAY = 86400
 
@@ -225,6 +225,7 @@ def classify_all(holders: list[dict], token: dict, params: dict, insider_hops: d
 
         # Dormant: silence, then it woke up for this specific token.
         gap = dormancy_gap(h.get("recentTs") or [], h.get("entryTs") or 0)
+        h["wokeSec"] = waking_span(h.get("recentTs") or [], h.get("entryTs") or 0)
         h["dormantGapSec"] = gap
         h["dormantGapDays"] = gap // DAY if gap else None
         h["lastActiveBeforeTs"] = (h["entryTs"] - gap) if gap else None

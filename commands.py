@@ -723,22 +723,34 @@ async def _explain_the_handle(client: httpx.AsyncClient, chat: dict, mid,
     Once a week per chat, and never where plain commands already work.
     """
     chat_id = chat.get("id")
+    cmd = cmd if cmd in KNOWN else "price"
     try:
         if chat.get("type") == "private" or config.BOT_READS_ALL:
             return
-        if time.time() - access.told(chat_id, "handle") < 7 * 86400:
+        # Per command, not per chat. The first version said this once a week
+        # to a room, so somebody who learned it for /price and then tried
+        # /scan got the same silence with no explanation -- and the notice
+        # names a command, so saying it once for one command explains only
+        # that one.
+        #
+        # Bounded anyway: five a day per room. Enough to cover somebody
+        # working through the commands they use, few enough that a busy room
+        # is not lectured.
+        if time.time() - access.told(chat_id, f"handle:{cmd}") < 7 * 86400:
+            return
+        if access.told_count(chat_id, "handle:", within=86400) >= 5:
             return
         # Only an explicit "not an admin" earns the notice. Unknown stays
         # quiet: telling a room its commands do not work when they do is worse
         # than saying nothing, and the check failing is not evidence.
         if await _bot_is_admin(client, chat_id) is not False:
             return
-        access.mark_told(chat_id, "handle")
+        access.mark_told(chat_id, f"handle:{cmd}")
         me = config.BOT_USERNAME or "phookabot"
         # Named after the command actually used: the example was hardcoded
         # to /watch, so it read as a correction about a different command
         # than the one somebody had just retyped.
-        cmd = cmd if cmd in KNOWN else "price"
+
         await reply(client, chat_id,
                     "ℹ️ <b>Commands here need my handle</b>\n\n"
                     f"<code>/{cmd}</code> on its own never reaches me in this "

@@ -358,6 +358,19 @@ def told(chat_id, what: str) -> int:
     return int(((_db.get("told") or {}).get(str(chat_id)) or {}).get(what) or 0)
 
 
+def told_count(chat_id, prefix: str, within: float) -> int:
+    """How many of these a chat has been sent lately.
+
+    A cap on top of the per-item memory: the items are per command, and
+    somebody working through a list of them should get a few notices rather
+    than one for every command they try.
+    """
+    now = time.time()
+    rows = (_db.get("told") or {}).get(str(chat_id)) or {}
+    return sum(1 for k, at in rows.items()
+               if k.startswith(prefix) and now - (at or 0) < within)
+
+
 def mark_told(chat_id, what: str) -> None:
     global _db
     _db = _load()

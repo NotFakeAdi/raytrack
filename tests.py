@@ -1449,7 +1449,19 @@ def test_the_first_command_explains_the_one_that_vanished():
 
     said.clear()
     _a.run(commands._explain_the_handle(None, group, 1, "price"))
-    check("and does not say it again", said, [])
+    check("and does not say it again for that command", said, [])
+
+    # Per command, because the notice names one. Somebody who learned it for
+    # /price and then tried /scan got the same silence with no explanation.
+    said.clear()
+    _a.run(commands._explain_the_handle(None, group, 1, "scan"))
+    check("a different command is explained too", len(said), 1)
+    check("naming that one", "/scan@phookabot" in said[0], True)
+
+    said.clear()
+    for c in ("holders", "watch", "walletcheck", "flags"):
+        _a.run(commands._explain_the_handle(None, group, 1, c))
+    check("but a room is not lectured all day", len(said) <= 3, True)
 
     said.clear(); commands._admin_here.clear()
     _a.run(commands._explain_the_handle(None, {"id": 7, "type": "private"}, 1, "price"))

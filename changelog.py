@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.18",
+        "headline": "The handle notice explains each command, not each room",
+        "changed": [
+            "It was sent once per group per week, so somebody who learned it "
+            "for <code>/price</code> and then typed <code>/scan</code> got the "
+            "same silence with nothing to explain it. The notice names a "
+            "command, so it now fires once for each command a room tries — up "
+            "to five a day, which covers working through the ones you use "
+            "without lecturing a busy room.",
+        ],
+    },
+    {
         "version": "2026.09.05.17",
         "headline": "Watching something already watched now asks",
         "changed": [

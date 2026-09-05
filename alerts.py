@@ -107,8 +107,14 @@ def _market(tok: dict, seen_ts: int | None) -> str:
 
 
 def _wallet_block(wallet: str) -> list[str]:
+    """Who bought, labelled.
+
+    Two bare base58 strings on one card -- the wallet at the top and the mint
+    at the bottom -- are indistinguishable from each other at a glance, and
+    somebody pasted the wrong one. Both are named now.
+    """
     w = store.get(wallet) or {}
-    out = [f"<code>{wallet}</code>"]
+    out = [f"👤 <b>Buyer</b>  <code>{wallet}</code>"]
     tag = f"{w.get('tier', '?')}-tier"
     st = stats_line(w)
     out.append(f"{tag}  ·  {st}" if st else tag)
@@ -220,7 +226,7 @@ def buy_card(wallet: str, tok: dict, sol: float, usd: float, qty: float,
             out.append(f"      avg {fmt_usd(avg_usd)} over {pos['buys']} buys "
                        f"({delta:+.1f}%)  <i>watched only</i>")
 
-    out += ["", f"<code>{tok['mint']}</code>"]
+    out += ["", f"🪙 <b>CA</b>  <code>{tok['mint']}</code>"]
     return "\n".join(out)
 
 
@@ -257,7 +263,7 @@ def sell_card(wallet: str, tok: dict, sol: float, usd: float, qty: float,
     else:
         out += ["", "📉  Position closed  <i>(opened before tracking)</i>"]
 
-    out += ["", f"<code>{tok['mint']}</code>"]
+    out += ["", f"🪙 <b>CA</b>  <code>{tok['mint']}</code>"]
     return "\n".join(out)
 
 
@@ -285,7 +291,7 @@ def cluster(members: list[dict], tok: dict, sol_px: float,
                 f"<code>{m['wallet']}</code>"]
     if n > 6:
         out += ["", f"…and {n - 6} more"]
-    out += ["", f"<code>{tok['mint']}</code>"]
+    out += ["", f"🪙 <b>CA</b>  <code>{tok['mint']}</code>"]
     return "\n".join(out)
 
 

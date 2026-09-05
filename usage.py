@@ -105,6 +105,8 @@ def _prune() -> None:
 def record(method: str, n: int = 1) -> None:
     """One Helius call. Cheap enough to sit in the hot path."""
     global _dirty
+    if not _db.get("startedAt"):
+        _db["startedAt"] = int(time.time())
     method = method or "rpc"
     credits = WEIGHTS.get(method, DEFAULT_WEIGHT) * n
     for row in (_bucket("days", _day()), _bucket("months", _month())):
@@ -151,6 +153,58 @@ def _bar(pct: float, width: int = 12) -> str:
     return "█" * filled + "░" * (width - filled)
 
 
+def started_at() -> int:
+    """When this meter first counted anything. Not when the billing month began.
+
+    The distinction is the whole point: a tally that has been running for two
+    hours and a dashboard counting a thirty-day cycle are answering different
+    questions, and printing them as one number invites exactly the comparison
+    that made this look broken -- 11.8k here against 140,598 there, most of
+    which was spent before this existed.
+    """
+    return int(_db.get("startedAt") or 0)
+
+
+def set_reading(credits: int) -> dict:
+    """Record what the Helius dashboard actually says, right now.
+
+    Two of these bracket an interval the tally also measured, and the ratio
+    between the two deltas is the real cost of the calls this bot makes -- the
+    weights below are published figures applied by hand, and the only way to
+    know whether they are right is to check them against the bill.
+    """
+    global _db
+    _db = _load()
+    row = {"at": int(time.time()), "credits": int(credits),
+           "tally": month().get("credits", 0)}
+    _db.setdefault("readings", []).append(row)
+    _db["readings"] = _db["readings"][-6:]
+    _write()
+    return row
+
+
+def calibration() -> dict | None:
+    """What the dashboard says our estimate is worth, from the last two readings.
+
+    None until there are two, because one reading cannot separate "our weights
+    are wrong" from "the cycle started before we did".
+    """
+    rows = (_load().get("readings") or [])[-2:]
+    if len(rows) < 2:
+        return None
+    spent = rows[1]["credits"] - rows[0]["credits"]
+    counted = rows[1]["tally"] - rows[0]["tally"]
+    if spent <= 0 or counted <= 0:
+        return None
+    return {"factor": spent / counted, "spent": spent, "counted": counted,
+            "hours": max(0.01, (rows[1]["at"] - rows[0]["at"]) / 3600)}
+
+
+def latest_reading() -> dict | None:
+    rows = _load().get("readings") or []
+    return rows[-1] if rows else None
+
+
 def card(days: int = 1) -> str:
     """The usage card. Also what /status shows and what the digest posts."""
     m, d = month(), day()
@@ -164,12 +218,34 @@ def card(days: int = 1) -> str:
     in_month = 30.44
     pace = (m.get("credits", 0) / elapsed * in_month) if elapsed > 0.2 else None
 
+    since = started_at()
+    hours = max(0.1, (time.time() - since) / 3600) if since else None
+    cal = calibration()
+    est = m.get("credits", 0) * (cal["factor"] if cal else 1)
+
     L = [f"🔑 <b>HELIUS USAGE</b> · {now.strftime('%b %Y')}", "",
          f"{_bar(pct)} <b>{pct:.1f}%</b>",
          f"<b>{_num(m.get('credits'))}</b> of {_num(PLAN)} credits · "
          f"{_num(left)} left",
          f"<i>{_num(m.get('calls'))} calls this month · "
          f"{_num(d.get('calls'))} today ({_num(d.get('credits'))} credits)</i>"]
+
+    # Said plainly, because it is the difference between this number and the
+    # dashboard's: the meter counts from the moment it was switched on, and the
+    # billing cycle does not.
+    if hours:
+        L.append(f"<i>counted over the last {hours:.0f}h — the dashboard "
+                 "counts the whole billing cycle, so it will read higher</i>")
+
+    if cal:
+        L += ["", f"📐 <b>Against your dashboard:</b> ×{cal['factor']:.1f}",
+              f"<i>{_num(cal['spent'])} real credits over an interval this "
+              f"counted as {_num(cal['counted'])} — so the estimate above is "
+              f"nearer <b>{_num(est)}</b>.</i>"]
+    elif latest_reading():
+        L += ["", "<i>One dashboard reading recorded. Send "
+              "<code>/usage &lt;number&gt;</code> again later and the gap "
+              "between the two becomes a correction factor.</i>"]
 
     if pace:
         verdict = ("on pace to run out" if pace > PLAN
@@ -187,7 +263,9 @@ def card(days: int = 1) -> str:
 
     L += ["", "<i>Counted here, not fetched: Helius gives an API key no way to "
           "read its own usage. Calls are exact; credits are an estimate from "
-          "their published costs, and the dashboard is the authority.</i>"]
+          "their published costs, and the dashboard is the authority — send "
+          "<code>/usage &lt;number&gt;</code> with what it shows to correct "
+          "this against it.</i>"]
     return "\n".join(L)
 
 

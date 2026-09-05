@@ -489,7 +489,7 @@ def price_card(q: dict) -> str:
     if tail:
         L += [""] + tail
 
-    L += ["", f"<code>{esc(q['mint'])}</code>",
+    L += ["", f"🪙 <b>CA</b> <code>{esc(q['mint'])}</code>",
           "<i>Price and pools only — /scan reads who is holding it.</i>"]
     return "\n".join(L)[:4096]
 
@@ -1204,8 +1204,8 @@ def watch_dca(hit: dict) -> str:
         # large add and four small ones is somebody working an order, and the
         # total alone cannot tell those apart.
         *(( [_clips(hit["clips"])] ) if len(hit.get("clips") or []) > 1 else []),
-        f"<b>Token</b> <code>{esc(hit.get('mint') or '')}</code>",
-        f"<b>Buyer</b> <code>{esc(hit['owner'])}</code>",
+        f"🪙 <b>CA</b> <code>{esc(hit.get('mint') or '')}</code>",
+        f"👤 <b>Buyer</b> <code>{esc(hit['owner'])}</code>",
     ] + _position_block(hit))
 
 
@@ -1286,8 +1286,8 @@ def watch_alert(hit: dict) -> str:
     verb = "bought" if hit.get("priorTxs") == 0 else "added to"
     L = [f"🚨 <b>{esc(' · '.join(tiers))}</b> {verb} "
          f"<b>{esc(_ticker(hit.get('symbol')))}</b>",
-         f"<b>Token</b> <code>{esc(hit.get('mint') or '')}</code>",
-         f"<b>Buyer</b> <code>{esc(addr)}</code>", ""]
+         f"🪙 <b>CA</b> <code>{esc(hit.get('mint') or '')}</code>",
+         f"👤 <b>Buyer</b> <code>{esc(addr)}</code>", ""]
 
     # The headline: how much, at what market cap. Both, because "$4k in" reads
     # very differently at a $200k cap than at $40m.

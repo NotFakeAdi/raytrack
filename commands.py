@@ -1136,6 +1136,22 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         # Private like every other admin command: what the key is costing is
         # nobody else's business, and the answer names the plan.
         usage.flush()
+        # A number means "this is what the dashboard says". Two of those
+        # bracket an interval the tally also measured, and the ratio between
+        # them is the real cost of these calls -- the only way to find out
+        # whether the published per-call figures hold for this key.
+        if args and args[0].replace(",", "").replace("_", "").isdigit():
+            row = usage.set_reading(int(args[0].replace(",", "").replace("_", "")))
+            cal = usage.calibration()
+            note = (f"📐 Recorded: dashboard <b>{row['credits']:,}</b>, this "
+                    f"meter <b>{row['tally']:,}</b>.")
+            note += (f"\n\nTwo readings now: real usage is running at "
+                     f"<b>×{cal['factor']:.1f}</b> what this counts."
+                     if cal else
+                     "\n\n<i>Send it again in a few hours and the gap between "
+                     "the two becomes a correction factor.</i>")
+            await _privately(client, chat_id, uid, mid, note, None)
+            return
         await _privately(client, chat_id, uid, mid, usage.card(), None)
 
     elif cmd in ("health", "state") and access.is_admin(uid):

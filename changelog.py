@@ -16,6 +16,27 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.12",
+        "headline": "Addresses say which is which, and the credit meter can be corrected",
+        "changed": [
+            "Every address on every card is now labelled <b>🪙 CA</b> or "
+            "<b>👤 Buyer</b>. A tracked-wallet alert carried two bare base58 "
+            "strings, one at the top and one at the bottom, which look "
+            "identical at a glance — and the watch alert called the same thing "
+            "<i>Token</i>, so there were two names for one field.",
+            "The Helius meter read 11.8k against a dashboard showing 140,598, "
+            "which is mostly one thing: the meter counts from the moment it was "
+            "switched on and the dashboard counts the whole billing cycle. The "
+            "card now says how many hours it has actually measured.",
+            "The rest is that per-call credit costs are published figures "
+            "applied by hand. <b>/usage &lt;number&gt;</b> records what the "
+            "dashboard says; two of those bracket an interval this also "
+            "measured, and the ratio between them is the real cost of these "
+            "calls. After the second reading the card carries the correction "
+            "and applies it.",
+        ],
+    },
+    {
         "version": "2026.09.05.11",
         "headline": "The card leads with what it is opened for",
         "changed": [

@@ -1288,6 +1288,46 @@ def test_the_card_leads_with_what_it_is_opened_for():
           card.index("</blockquote>") < card.index("Liquidity"), True)
     check("and the ticker still leads the card", card.index("<b>T</b>") < card.index("<blockquote>"), True)
 
+def test_every_address_on_a_card_says_what_it_is():
+    """Reported: "mention as ca- and buyer - to avoid confusion". A tracked
+    wallet alert carried two bare base58 strings -- the buyer at the top, the
+    mint at the bottom -- which look identical at a glance."""
+    import html as _h
+
+    import alerts
+    from audit import render
+
+    W = "HbMMxhuU4CHTqnBA9SLToViJkHU8jzAbZ3d7hBTDh7PT"
+    M = "FZqdw6oSDCbHtKYxmhnfbi97SnyVy8jaYpdCoMrrjKa2"
+    card = alerts.buy_card(W, {"symbol": "Pistacio", "mint": M, "price_usd": 0.000487,
+                               "supply": 1e9}, 5.0, 508.6, 1.01e6, "PumpSwap",
+                           {}, 0, None, 101.0)
+    check("the buyer is named", "<b>Buyer</b>" in card, True)
+    check("the contract is named", "<b>CA</b>" in card, True)
+    check("and neither address is bare",
+          card.count(f"<code>{W}</code>") == 1 and f"<b>Buyer</b>  <code>{W}" in card,
+          True)
+
+    sell = alerts.sell_card(W, {"symbol": "P", "mint": M, "price_usd": 1.0},
+                            1.0, 100.0, 10.0, "PumpSwap", {}, 0, None, 101.0)
+    check("the sell card too", "<b>CA</b>" in sell, True)
+
+    # One name for one thing, across every card the bot sends.
+    hit = {"kind": "major", "owner": W, "mint": M, "labels": ["fresh"],
+           "buyUsd": 323, "mcap": 160_000, "symbol": "P", "sig": "s",
+           "priorTxs": 0, "heldBefore": None, "reasons": ["made 2 days ago"],
+           "usdKnown": True, "usdTotal": 321, "positionCount": 2,
+           "positions": [], "gmgn": None, "token": {}}
+    watch = render.watch_alert(hit)
+    check("the watch alert uses the same two words",
+          "<b>CA</b>" in watch and "<b>Buyer</b>" in watch, True)
+    check("and does not still say Token", "<b>Token</b>" in watch, False)
+
+    quote = render.price_card({"mint": M, "found": True, "symbol": "P",
+                               "market": {"priceUsd": 1.0, "marketCap": 1000},
+                               "token": {}, "holders": {}})
+    check("so does the price card", "<b>CA</b>" in quote, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

@@ -64,8 +64,10 @@ def panel(kind: str = "dm", page: int = 0) -> tuple[str, dict]:
                      f"{html.escape(str(r.get('viaCode') or '—'))}</i>")
             L.append(f"<code>{r['id']}</code>")
             L.append("")
-            kb.append([{"text": f"🚫 Revoke {_name(r)[:22]}",
-                        "callback_data": f"cl|rev|{kind}|{page}|{r['id']}"}])
+            kb.append([{"text": f"🚫 Revoke {_name(r)[:14]}",
+                        "callback_data": f"cl|rev|{kind}|{page}|{r['id']}"},
+                       {"text": "⏳ Terminate",
+                        "callback_data": f"cl|term|{kind}|{page}|{r['id']}"}])
         if pages > 1:
             L.append(f"<i>page {page + 1} of {pages}</i>")
             kb.append([
@@ -80,10 +82,30 @@ def panel(kind: str = "dm", page: int = 0) -> tuple[str, dict]:
                 "callback_data": f"cl|p|{other}|0"},
                {"text": "🔄 Refresh", "callback_data": f"cl|p|{kind}|{page}"}])
 
-    L.append("<i>Revoking takes the code with it — they need a new one to return."
+    L.append("<i>Revoke ends access now. Terminate schedules the bot out of the "
+             "chat, which it can do without being an admin there."
              + ("" if kind == "dm" else " Everyone in the group loses access.")
              + "</i>")
     # Telegram refuses an edit whose text has not changed, so a refresh that
     # found nothing new would fail silently and read as a dead button.
     L.append(f"<i>as of {time.strftime('%H:%M:%S UTC', time.gmtime())}</i>")
     return "\n".join(L)[:4096], {"inline_keyboard": kb}
+
+
+def leave_options(kind: str, page: int, chat_id, name: str) -> tuple[str, dict]:
+    """How long before the bot walks out of a room it cannot be typed in.
+
+    /terminatebot only ever worked from inside the chat, which is no use for a
+    private server somebody is testing the bot in and the owner is not a member
+    of. Same schedule, driven from the access list instead.
+    """
+    text = (f"⏳ <b>Leave {html.escape(str(name))}?</b>\n\n"
+            "<i>The bot says so in the room, then leaves on schedule and "
+            "forgets the chat — coming back needs a fresh code. It does not "
+            "have to be an admin there to go.</i>")
+    kb = [[{"text": lbl, "callback_data": f"cl|go|{kind}|{page}|{chat_id}|{d}"}
+           for lbl, d in (("Now", "now"), ("1d", "1d"), ("3d", "3d"))],
+          [{"text": lbl, "callback_data": f"cl|go|{kind}|{page}|{chat_id}|{d}"}
+           for lbl, d in (("7d", "7d"), ("14d", "14d"), ("30d", "30d"))],
+          [{"text": "✕ Cancel", "callback_data": f"cl|p|{kind}|{page}"}]]
+    return text, {"inline_keyboard": kb}

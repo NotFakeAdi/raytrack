@@ -16,6 +16,23 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.21",
+        "headline": "Schedule the bot out of a chat you are not in",
+        "changed": [
+            "<code>/terminatebot</code> only worked from inside the room, "
+            "which is no use for a private server somebody is testing the bot "
+            "in. It now takes a chat: <code>/terminatebot Jeets Always Win "
+            "5d</code>, by name or by id, from anywhere. An ambiguous name "
+            "lists the matches with their ids rather than guessing, and the "
+            "home rooms are never a target.",
+            "<b>/chats</b> has a <b>⏳ Terminate</b> button on every row for "
+            "the same thing without typing an id — it asks how long, from now "
+            "to thirty days.",
+            "Either way the room is told before the clock starts, and access "
+            "there ends when the bot goes, so coming back needs a fresh code.",
+        ],
+    },
+    {
         "version": "2026.09.05.20",
         "headline": "The handle notice is gone",
         "changed": [

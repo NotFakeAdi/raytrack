@@ -265,11 +265,65 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
     # The access list: two tabs, paging, and taking access back.
     if data.startswith("cl|"):
         parts = data.split("|")
-        if not access.is_admin((cq.get("from") or {}).get("id")):
+        uid = (cq.get("from") or {}).get("id")
+        if not access.is_admin(uid):
             return
         if parts[1] == "noop":
             return
         kind, page = parts[2], int(parts[3])
+
+        # Schedule a departure from a chat the owner is not in. /terminatebot
+        # only ever worked from inside the room, which is no use for a private
+        # server somebody is testing the bot in.
+        if parts[1] == "term":
+            target = parts[4]
+            row = next((r for r in access.chats() if str(r["id"]) == str(target)), {})
+            text, kb = chatlist.leave_options(
+                kind, page, target, row.get("title") or row.get("who") or target)
+            await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                     text=text, parse_mode="HTML", reply_markup=kb)
+            return
+        if parts[1] == "go":
+            target, span = parts[4], parts[5]
+            try:
+                cid = int(target)
+            except (TypeError, ValueError):
+                return
+            if config.CHAT_IDS and cid in config.CHAT_IDS:
+                # The home rooms are where the alerts land. Removing the bot
+                # from one should be a deliberate act in Telegram, not a tap.
+                await tg(client, "answerCallbackQuery", callback_query_id=cq.get("id"),
+                         text="That is a home room.", show_alert=True)
+                return
+            if span == "now":
+                try:
+                    await tg(client, "sendMessage", chat_id=cid, text=LEAVING_NOW,
+                             parse_mode="HTML")
+                except Exception:
+                    pass          # say goodbye if we can; leave either way
+                try:
+                    await tg(client, "leaveChat", chat_id=cid)
+                except Exception as e:
+                    print("[leave now]", cid, type(e).__name__, e)
+                access.forget(cid)
+            else:
+                secs = _leave_span(span)
+                if not secs:
+                    return
+                at = access.schedule_leave(cid, secs, by=uid)
+                try:
+                    await tg(client, "sendMessage", chat_id=cid, parse_mode="HTML",
+                             text=f"⏳ <b>This bot is leaving on {_stamp(at)}.</b>\n\n"
+                                  "<i>Access here ends when it goes. Ask "
+                                  f"{OWNER} if that is not what you expected.</i>")
+                except Exception as e:
+                    print("[leave notice]", cid, type(e).__name__, e)
+            text, kb = chatlist.panel(kind, page)
+            await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                     text=text, parse_mode="HTML", disable_web_page_preview=True,
+                     reply_markup=kb)
+            return
+
         if parts[1] == "rev":
             target = parts[4]
             access.forget(target)
@@ -1039,6 +1093,55 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         # invited and can be uninvited from; TELEGRAM_CHAT_IDS is where it
         # lives, where the alerts land, and where a mistyped duration would be
         # discovered five days later by its absence.
+        # Naming a chat targets that one instead of this one. A room the owner
+        # is not in cannot be typed in, and that is exactly the room worth
+        # scheduling out of -- somebody else's server, testing the bot.
+        if len(args) >= 2:
+            wanted, span = " ".join(args[:-1]).strip(), args[-1]
+            rows = [r for r in access.chats()
+                    if str(r["id"]) == wanted
+                    or wanted.lower() in str(r.get("title") or r.get("who") or "").lower()]
+            rows = [r for r in rows
+                    if not (config.CHAT_IDS and int(r["id"]) in config.CHAT_IDS)]
+            if not rows:
+                await _privately(client, chat_id, uid, mid,
+                                 f"No chat matching <b>{html.escape(wanted)}</b>."
+                                 "\n\n<i>Names come from </i><code>/chats</code>"
+                                 "<i>, and home rooms cannot be scheduled out.</i>",
+                                 None)
+                return
+            if len(rows) > 1:
+                listed = "\n".join(f"• <b>{html.escape(str(r.get('title') or r.get('who') or r['id']))}</b> "
+                                  f"<code>{r['id']}</code>" for r in rows[:8])
+                await _privately(client, chat_id, uid, mid,
+                                 f"<b>{len(rows)} chats match that.</b> Use the id:"
+                                 "\n\n" + listed, None)
+                return
+            target = int(rows[0]["id"])
+            name = html.escape(str(rows[0].get("title") or rows[0].get("who") or target))
+            if span.lower() in ("cancel", "off", "stop"):
+                await _privately(client, chat_id, uid, mid,
+                                 f"✅ Cancelled — staying in <b>{name}</b>."
+                                 if access.cancel_leave(target)
+                                 else f"Nothing was scheduled for <b>{name}</b>.", None)
+                return
+            secs = _leave_span(span)
+            if not secs:
+                await _privately(client, chat_id, uid, mid, USAGE_TERMINATE, None)
+                return
+            at = access.schedule_leave(target, secs, by=uid)
+            try:
+                await tg(client, "sendMessage", chat_id=target, parse_mode="HTML",
+                         text=f"⏳ <b>This bot is leaving on {_stamp(at)}.</b>\n\n"
+                              "<i>Access here ends when it goes. Ask "
+                              f"{OWNER} if that is not what you expected.</i>")
+            except Exception as e:
+                print("[leave notice]", target, type(e).__name__, e)
+            await _privately(client, chat_id, uid, mid,
+                             f"⏳ <b>{name}</b> is scheduled to lose the bot on "
+                             f"<b>{_stamp(at)}</b>, and has been told.", None)
+            return
+
         if config.CHAT_IDS and chat_id in config.CHAT_IDS:
             await reply(client, chat_id,
                         "🏠 This is a home chat — <code>/terminatebot</code> does not "

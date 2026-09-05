@@ -1539,6 +1539,79 @@ def test_the_public_note_needs_a_signature():
           any(c > 0 for c in row["chats"]), True)
     check("the preview carries the whole text", post[:40] in broadcast.card(bid, row), True)
 
+def test_a_chat_can_be_scheduled_out_from_outside_it():
+    """Reported: "/terminatebot server name cuz if its private I cant access
+    ... through /chats add a button to terminate then ask for how many days".
+    It only ever worked from inside the room, which is no use for somebody
+    else's server."""
+    import asyncio as _a
+    import importlib, inspect, os, re, tempfile
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    os.environ["TELEGRAM_ADMIN_IDS"] = "42"
+    os.environ["TELEGRAM_CHAT_IDS"] = "-900"
+    os.environ["TELEGRAM_BOT_TOKEN"] = "x"
+    import config; importlib.reload(config)
+    import access; importlib.reload(access)
+    access.config.ADMIN_IDS = config.ADMIN_IDS
+    import chatlist, commands
+    commands.access = access
+    for cid, title in ((-1001, "Jeets Always Win"), (-1002, "Association"),
+                       (-1003, "Jeets Fan Club"), (-900, "Home")):
+        access.redeem(access.mint(), {"id": cid, "type": "supergroup", "title": title})
+        access.set_agreed(cid)
+
+    said, sent = [], []
+    async def fr(client, chat_id, text, mid=None, markup=None):
+        said.append(re.sub("<[^>]+>", "", text)); return {"result": {"message_id": 1}}
+    async def ft(client, method, **kw):
+        sent.append((method, kw)); return {"ok": True, "result": {"message_id": 1}}
+    commands.reply, commands.tg = fr, ft
+
+    async def run(text):
+        said.clear()
+        import httpx
+        async with httpx.AsyncClient() as c:
+            await commands.handle(c, {"chat": {"id": 42, "type": "private"},
+                                      "from": {"id": 42}, "text": text,
+                                      "message_id": 3})
+        return said[-1] if said else ""
+
+    check("a chat can be named", "scheduled to lose the bot"
+          in _a.run(run("/terminatebot Jeets Always Win 5d")), True)
+    check("the room itself is told",
+          any(k.get("chat_id") == -1001 and "leaving" in str(k.get("text", ""))
+              for _m, k in sent), True)
+    check("and it is actually scheduled", access.leaving_at(-1001) is not None, True)
+    check("an id works too", "Association"
+          in _a.run(run("/terminatebot -1002 3d")), True)
+    check("an ambiguous name lists the matches rather than guessing",
+          "2 chats match" in _a.run(run("/terminatebot Jeets 5d")), True)
+    check("an unknown name says so", "No chat matching"
+          in _a.run(run("/terminatebot Nope 5d")), True)
+    check("a home room is never a target", "No chat matching"
+          in _a.run(run("/terminatebot Home 5d")), True)
+    check("and it can be called off",
+          "Cancelled" in _a.run(run("/terminatebot Association cancel")), True)
+
+    # The same thing from the access list, for somebody who does not want to
+    # type an id.
+    _t, kb = chatlist.panel("group", 0)
+    labels = [b["text"] for row in kb["inline_keyboard"] for b in row]
+    check("every row offers it", any("Terminate" in l for l in labels), True)
+    _t2, kb2 = chatlist.leave_options("group", 0, -1001, "Jeets Always Win")
+    spans = [b["text"] for row in kb2["inline_keyboard"] for b in row]
+    check("with the lengths worth one tap", spans[:3], ["Now", "1d", "3d"])
+    check("and a way out", "✕ Cancel" in spans, True)
+    check("all inside Telegram's callback limit",
+          max(len(b["callback_data"].encode())
+              for row in kb2["inline_keyboard"] for b in row) <= 64, True)
+
+    cb = inspect.getsource(commands.handle_callback)
+    check("the button path refuses a home room",
+          "That is a home room." in cb, True)
+    check("and tells the chat before the clock starts",
+          "This bot is leaving on" in cb, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

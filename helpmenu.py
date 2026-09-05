@@ -167,6 +167,9 @@ def panel(which: str, *, is_admin: bool = False) -> str:
                 "<b>/dmuser</b> — the same list, opened on the direct-messages page",
                 "<b>/lockdown</b> — stop the bot everywhere but here, and tell them; "
                 "<code>/lockdown off</code> resumes",
+                "<b>/terminatebot &lt;chat&gt; &lt;when&gt;</b> — schedule the "
+                "bot out of any chat by name or id, from anywhere; "
+                "<b>/chats</b> has a ⏳ Terminate button that does the same",
                 "<b>/announce</b> — propose the public what's-new note to "
                 "every chat; it arrives in your DMs for approval first",
                 "<b>/health</b> — lockdown, group reach, storage and the "

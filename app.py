@@ -82,8 +82,15 @@ async def lifespan(_: FastAPI):
     asyncio.create_task(_recover_scans())
     _worker = asyncio.create_task(followup_worker())
     yield
-    # Shutdown. Running scans are told before the process goes, so a redeploy
-    # does not leave a progress bar frozen mid-scan looking like a hang.
+    # Shutdown. Anything the per-buy coalescing was holding is written first --
+    # a graceful stop should lose nothing, and a redeploy is the common case.
+    try:
+        watch.flush()
+        usage.flush()
+    except Exception as e:
+        print("[shutdown] flush", type(e).__name__, e)
+    # Running scans are told before the process goes, so a redeploy does not
+    # leave a progress bar frozen mid-scan looking like a hang.
     try:
         from audit.command import abort_inflight
         await asyncio.wait_for(abort_inflight("the bot restarted"), timeout=5)
@@ -92,6 +99,7 @@ async def lifespan(_: FastAPI):
     if _worker:
         _worker.cancel()
     await client.aclose()
+    db.close()
 
 
 async def _explain_addressing() -> None:
@@ -506,6 +514,11 @@ async def followup_worker() -> None:
                                       "commands in groups will stop reaching me."))
                         except Exception as e:
                             print("[identity notice]", type(e).__name__, e)
+
+            # Anything the per-buy coalescing left unwritten. Bounded loss on
+            # a crash: at most a minute of duplicate-suppression bookkeeping,
+            # never a watch itself, which always writes through.
+            watch.flush()
 
             # A holder point for every token being watched, spaced out. The
             # series is what lets /holders answer a window nobody thought to

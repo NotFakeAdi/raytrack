@@ -150,16 +150,49 @@ def _load() -> dict:
         return {"tokens": {}}
 
 
-def _save() -> None:
+# The state written here is two very different things. A watch itself -- which
+# tokens this chat is following, until when -- must survive a restart or the
+# feature is broken. The per-wallet bookkeeping under it, which wallets have
+# already been alerted on, is a duplicate-suppression cache: losing a few
+# seconds of it costs at most one repeated alert.
+#
+# They were written the same way: a full re-serialisation of the file on every
+# buy of a watched token. At a realistic size that is 21ms of blocking CPU
+# inside the event loop, per buy, which stalls every Telegram reply and every
+# other webhook behind it. The cheap half is now coalesced and the durable
+# half still writes through.
+_SAVE_EVERY = 2.0
+_dirty = False
+_saved_at = 0.0
+
+
+def _save(force: bool = True) -> None:
     """Written and renamed, so a crash mid-write cannot leave a half-written
-    file that silently drops every watch on the next boot."""
+    file that silently drops every watch on the next boot.
+
+    force=False marks it dirty and writes only if the last write was a moment
+    ago; flush() catches whatever is left on the minute worker.
+    """
+    global _dirty, _saved_at
+    if not force and time.time() - _saved_at < _SAVE_EVERY:
+        _dirty = True
+        return
     try:
         tmp = FILE.with_suffix(".tmp")
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(_db, f, indent=2)
+            # No indent: the file is machine-read, and at this size the
+            # whitespace is a quarter of the write time and half the bytes.
+            json.dump(_db, f, separators=(",", ":"))
         os.replace(tmp, FILE)
+        _dirty, _saved_at = False, time.time()
     except Exception:
         pass  # a watch that cannot be persisted still works until restart
+
+
+def flush() -> None:
+    """Write anything the coalescing left behind."""
+    if _dirty:
+        _save(force=True)
 
 
 _db = _load()
@@ -682,7 +715,7 @@ async def _note(client, mint: str, wallet: str) -> dict | None:
     rec["pendingBuys"] = 0
     rec["pendingClips"] = []
     rec["lastNote"] = int(time.time())
-    _save()
+    _save(force=False)
 
     snap = await _token_snapshot(client, mint)
     return {"kind": "dca", "owner": wallet, "labels": rec.get("labels") or [],
@@ -777,7 +810,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
             # worked on right now. Hold this one rather than dropping it -- the
             # labels land in a moment and the sweep turns it into a top-up.
             _hold(prior, usd, leg)
-            _save()
+            _save(force=False)
             return None
         if usd < MIN_DCA_USD:
             return None
@@ -788,7 +821,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
         # bot having missed them. They are summed instead, and reported as one
         # line covering the lot.
         _hold(prior, usd, leg)
-        _save()
+        _save(force=False)
 
         if time.time() - (prior.get("lastNote") or prior.get("at") or 0) < DCA_COOLDOWN:
             return None  # still quiet; the sweep will send it when the window ends
@@ -816,7 +849,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     entry.setdefault("alerted", {})[leg["wallet"]] = {
         "at": int(time.time()), "labels": [], "claimed": True, "buys": 1,
         "lastNote": 0, "pendingUsd": 0.0, "pendingBuys": 0}
-    _save()
+    _save(force=False)
 
     async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
         sol = SolanaAdapter(h)
@@ -903,7 +936,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
         rec = entry["alerted"][leg["wallet"]]
         rec.update({"claimed": False, "labels": [], "pendingUsd": 0.0,
                     "pendingBuys": 0, "pendingClips": []})
-        _save()
+        _save(force=False)
         return None
 
     # Only now, once the wallet has earned an alert, is it worth paying for the
@@ -990,7 +1023,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     # from scratch instead of inheriting this failure.
     if prior is None:
         entry.setdefault("alerted", {}).pop(leg["wallet"], None)
-        _save()
+        _save(force=False)
         print(f"[watch] {leg['wallet'][:8]} on {entry.get('symbol')}: could not "
               "read its history with this token, so not alerting")
         return None
@@ -1024,7 +1057,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     if not labels:
         rec = entry["alerted"][leg["wallet"]]
         rec.update({"claimed": False, "labels": []})
-        _save()
+        _save(force=False)
         print(f"[watch] {leg['wallet'][:8]}: nothing left after the evidence "
               f"check, not alerting")
         return None
@@ -1041,7 +1074,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
                 "lastNote": int(time.time())})
     # Buys that arrived while this was being judged are kept, not discarded:
     # they are real top-ups and the sweep will report them together.
-    _save()
+    _save(force=False)
     # What this card could not read, written down for the sweep to go back for
     # later. One dictionary write: the alert waits for nothing, and the answer
     # is in the cache before this wallet's next buy, which for these wallets is

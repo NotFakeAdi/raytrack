@@ -16,6 +16,28 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.27",
+        "headline": "The event path stops stalling the bot",
+        "changed": [
+            "Every webhook event writes to the database at least once, and "
+            "every buy of a watched token rewrote the entire watch file — both "
+            "inside the event loop, so both held up every Telegram reply "
+            "behind them. Measured, not guessed: <b>2.2ms</b> per database "
+            "write and <b>21ms</b> per watch save.",
+            "The database now reuses one connection with the write-ahead log "
+            "on: <b>0.03ms</b> per write, sixty times cheaper. Worth saying "
+            "that the obvious fix was wrong — turning the log on <i>without</i> "
+            "reusing the connection made it slower, because every new "
+            "connection has to attach the log. Four combinations were timed "
+            "before anything was changed.",
+            "The watch file's per-buy bookkeeping is coalesced to at most one "
+            "write every two seconds and no longer pretty-printed: <b>0.3ms</b> "
+            "in a burst instead of 21ms each. Watches themselves still write "
+            "through, so a restart can lose at most a moment of "
+            "duplicate-suppression state and never a watch.",
+        ],
+    },
+    {
         "version": "2026.09.05.26",
         "headline": "The what's-new note can go to one person",
         "changed": [

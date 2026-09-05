@@ -1794,6 +1794,59 @@ def test_two_proposals_in_one_second_stay_separate():
     check("still short enough for a callback",
           max(len(f"bc|ok|{b}".encode()) for b in ids) <= 64, True)
 
+def test_the_hot_path_does_not_stall_the_loop():
+    """An optimisation pass, measured rather than guessed. Every webhook event
+    writes to SQLite at least once and every buy of a watched token rewrote the
+    whole watch file -- both inside the event loop, so both stall every
+    Telegram reply behind them."""
+    import inspect
+    import os
+    import tempfile
+    import time
+
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+
+    import db
+    src = inspect.getsource(db.conn)
+    check("one connection is reused", "_shared is None" in src, True)
+    check("with the write-ahead log on", "journal_mode=WAL" in src, True)
+    check("and it is safe to share, because the lock is what serialises",
+          "check_same_thread=False" in src, True)
+    check("a failed write does not leave a transaction open",
+          "rollback()" in src, True)
+    check("and the file is let go on the way down", hasattr(db, "close"), True)
+
+    from audit import watch
+    save = inspect.getsource(watch._save)
+    check("the per-buy write can be coalesced", "force: bool = True" in save, True)
+    check("and does not pretty-print a machine-read file",
+          'separators=(",", ":")' in save, True)
+    check("what coalescing holds is flushed later", hasattr(watch, "flush"), True)
+
+    body = inspect.getsource(watch.judge)
+    check("judge's bookkeeping is the coalesced kind",
+          "_save(force=False)" in body, True)
+    add = inspect.getsource(watch.add)
+    check("but a watch itself still writes through",
+          "_save(force=False)" in add, False)
+
+    import app
+    worker = inspect.getsource(app.followup_worker)
+    check("the worker flushes what is left", "watch.flush()" in worker, True)
+
+    # And the behaviour, not just the shape.
+    watch._db = {"tokens": {}}
+    watch._saved_at = 0.0
+    watch._save(force=True)
+    started = time.time()
+    for _ in range(50):
+        watch._save(force=False)
+    check("fifty coalesced saves cost less than one forced one",
+          time.time() - started < 0.05, True)
+    check("and the last one is remembered as unwritten", watch._dirty, True)
+    watch.flush()
+    check("until it is flushed", watch._dirty, False)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

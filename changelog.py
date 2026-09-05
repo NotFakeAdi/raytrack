@@ -16,6 +16,24 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.15",
+        "headline": "The first command in a group explains the one that vanished",
+        "changed": [
+            "Typing <code>/watch &lt;mint&gt; 5d</code> in a group where the "
+            "bot is not an admin does nothing at all, because Telegram never "
+            "delivers it — there is no message to answer and no silence to "
+            "notice. What the bot can do is take the first command that <i>does"
+            "</i> arrive, which is somebody having just retyped it with the "
+            "handle, and explain why they had to.",
+            "So it does, once per group: plain commands never reach me here, "
+            "address them as <code>/watch@phookabot</code>, and making me an "
+            "admin fixes it for good. Never in a direct message, never where "
+            "the bot is already an admin, and never when the check itself "
+            "fails — telling a room its commands do not work when they do is "
+            "worse than saying nothing.",
+        ],
+    },
+    {
         "version": "2026.09.05.14",
         "headline": "\"Wallet worth\" now says which of three things it means",
         "changed": [

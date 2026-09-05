@@ -1409,6 +1409,80 @@ def test_wallet_worth_says_which_of_three_things_it_means():
     check("that read exists and is one call",
           inspect.getsource(Helius.get_balance).count("await"), 1)
 
+def test_the_first_command_explains_the_one_that_vanished():
+    """Reported: "on the first time, it should popup with a correction if it
+    doesn't start watching that I have to use with @phooka on the command".
+
+    The command that failed cannot be answered -- Telegram never delivers a
+    plain /watch to a privacy-mode bot that is not an admin, so there is no
+    message to reply to. The first command that DOES arrive is the moment to
+    explain it, because that is somebody having just retyped it with the
+    handle and wondering why they had to.
+    """
+    import asyncio as _a
+    import importlib, inspect, os, tempfile
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    os.environ["TELEGRAM_BOT_TOKEN"] = "123:x"
+    import config; importlib.reload(config)
+    config.BOT_USERNAME = "phookabot"
+    config.BOT_READS_ALL = False
+    import access; importlib.reload(access)
+    import commands
+    commands.access = access
+
+    said = []
+    async def fake_reply(client, chat_id, text, mid=None, markup=None):
+        said.append(text); return {"result": {"message_id": 1}}
+    status = ["member"]
+    async def fake_tg(client, method, **kw):
+        return {"ok": True, "result": {"status": status[0]}}
+    commands.reply, commands.tg = fake_reply, fake_tg
+    commands.TELEGRAM_TOKEN = "123:x"
+    group = {"id": -900, "type": "supergroup", "title": "G"}
+
+    _a.run(commands._explain_the_handle(None, group, 1))
+    check("the first command explains the silence", len(said), 1)
+    check("it names the addressed form", "/watch@phookabot" in said[0], True)
+    check("it says the message never arrived", "never sent it" in said[0], True)
+    check("and gives the permanent fix", "admin" in said[0], True)
+
+    said.clear()
+    _a.run(commands._explain_the_handle(None, group, 1))
+    check("and does not say it again", said, [])
+
+    said.clear(); commands._admin_here.clear()
+    _a.run(commands._explain_the_handle(None, {"id": 7, "type": "private"}, 1))
+    check("a DM is never told this", said, [])
+
+    # Where plain commands already work, the notice would be false.
+    said.clear(); commands._admin_here.clear()
+    status[0] = "administrator"
+    _a.run(commands._explain_the_handle(None, {"id": -901, "type": "supergroup"}, 1))
+    check("a chat where the bot is admin is not told", said, [])
+
+    said.clear(); commands._admin_here.clear()
+    config.BOT_READS_ALL = True
+    _a.run(commands._explain_the_handle(None, {"id": -902, "type": "supergroup"}, 1))
+    check("and neither is anyone once privacy is off", said, [])
+    config.BOT_READS_ALL = False
+
+    # A check that fails is not evidence of anything.
+    said.clear(); commands._admin_here.clear()
+    async def broken_tg(client, method, **kw):
+        raise RuntimeError("telegram down")
+    commands.tg = broken_tg
+    _a.run(commands._explain_the_handle(None, {"id": -903, "type": "supergroup"}, 1))
+    check("an unanswerable check says nothing rather than guessing", said, [])
+    commands.tg = fake_tg
+
+    body = inspect.getsource(commands.handle)
+    check("it runs on the first command through the gates",
+          "_explain_the_handle(client, chat, mid)" in body, True)
+    check("detached, so it never delays that command",
+          "asyncio.create_task(_explain_the_handle" in body, True)
+    check("the admin check is cached rather than asked every time",
+          "_admin_here" in inspect.getsource(commands._bot_is_admin), True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

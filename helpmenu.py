@@ -173,7 +173,8 @@ def panel(which: str, *, is_admin: bool = False) -> str:
                 "bot out of any chat by name or id, from anywhere; "
                 "<b>/chats</b> has a ⏳ Terminate button that does the same",
                 "<b>/announce</b> — propose the public what's-new note to "
-                "every chat; it arrives in your DMs for approval first",
+                "every chat; <b>/announce &lt;id or name&gt;</b> sends it to "
+                "one. Either way it arrives in your DMs for approval first",
                 "<b>/health</b> — lockdown, group reach, storage and the "
                 "running release, instantly",
                 "<b>/selftest</b> — probe every dependency and say what is broken",

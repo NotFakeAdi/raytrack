@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.26",
+        "headline": "The what's-new note can go to one person",
+        "changed": [
+            "<b>/announce &lt;id or name&gt;</b> proposes it to that one chat "
+            "instead of every chat — an id nobody has redeemed a code with is "
+            "allowed too, since somebody who has only ever talked to the bot "
+            "has no row on the access list. It still arrives in your DMs with "
+            "the exact text and recipient, and still goes nowhere until you "
+            "press the button.",
+            "Found while building it: proposal ids came from the clock alone, "
+            "so two made in the same second shared one and the second quietly "
+            "replaced the first — approving what you had just read would have "
+            "sent something else. Each proposal gets its own id now.",
+        ],
+    },
+    {
         "version": "2026.09.05.25",
         "headline": "A card can no longer contradict its own badge",
         "changed": [

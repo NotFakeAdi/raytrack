@@ -65,8 +65,15 @@ def propose(kind: str, text: str, chats: list, note: str = "") -> str:
     global _db
     _db = _load()
     _prune()
-    # Short, because it rides in callback data alongside a verb and a prefix.
-    bid = f"{int(time.time()) % 100000:05d}"
+    # Short, because it rides in callback data alongside a verb and a prefix --
+    # but unique, which the clock alone is not: two proposals made in the same
+    # second took the same id, and the second quietly replaced the first, so
+    # approving what you had read sent something else.
+    import secrets
+    while True:
+        bid = f"{int(time.time()) % 100000:05d}{secrets.choice('abcdefghjkmnpqrstuvwxyz')}"
+        if bid not in _db:
+            break
     _db[bid] = {"kind": kind, "text": text, "chats": [int(c) for c in chats],
                 "note": note, "at": int(time.time()), "state": "pending"}
     _save()

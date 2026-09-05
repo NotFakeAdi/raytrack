@@ -1531,7 +1531,9 @@ def test_the_public_note_needs_a_signature():
     check("the home rooms are left out — they get the changelog",
           "not in set(CHAT_IDS)" in body, True)
     check("and the owner is told it is only queued",
-          "Nothing goes anywhere until" in body, True)
+          "Nothing goes " in body and "until you press the button" in body, True)
+    check("a single recipient can be named",
+          "_same_chat(c, wanted)" in body, True)
 
     # The gate itself is what makes the signature real.
     bid = broadcast.propose("announcement", post, [-1, 2, -3], "note")
@@ -1747,6 +1749,50 @@ def test_a_card_cannot_contradict_its_own_badge():
     for field in ("usdKnown", "usdTotal", "positionCount", "solOnlyUsd",
                   "priceError", "labels", "priorTxs"):
         check(f"{field} is named in the payload", f'"{field}":' in src, True)
+
+def test_the_note_can_be_sent_to_one_person():
+    """Reported: "send the major update log to 5359526260 userid, on my
+    approval ofc". The note went to everybody or nobody."""
+    import importlib, inspect, os, tempfile
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config; importlib.reload(config)
+    import broadcast; importlib.reload(broadcast)
+    import commands
+
+    body = inspect.getsource(commands.handle)
+    check("a target can be named", "_same_chat(c, wanted)" in body, True)
+    check("an id nobody has redeemed is still allowed",
+          'wanted.lstrip("-").isdigit()' in body, True)
+    check("with no target it is still everyone",
+          "targets = everyone" in body, True)
+    check("and it still goes through the gate",
+          'propose_broadcast(client, "announcement"' in body, True)
+
+    one = broadcast.propose("announcement", "hello", [5359526260], "one chat")
+    row = broadcast.get(one)
+    check("one recipient reads as one", "1 chat?" in broadcast.card(one, row), True)
+    check("and the button says so",
+          "Send to 1" in str(broadcast.keyboard(one, 1)), True)
+
+
+def test_two_proposals_in_one_second_stay_separate():
+    """Found while testing the above: proposal ids came from the clock alone,
+    so three made in the same second shared one id and the last quietly
+    replaced the other two. Approving what you had read would have sent
+    something else."""
+    import importlib, os, tempfile
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config; importlib.reload(config)
+    import broadcast; importlib.reload(broadcast)
+
+    ids = [broadcast.propose("announcement", f"text {i}", [i], "n")
+           for i in range(8)]
+    check("every proposal gets its own id", len(set(ids)), 8)
+    check("and keeps its own text",
+          all(broadcast.get(b)["text"] == f"text {i}" for i, b in enumerate(ids)),
+          True)
+    check("still short enough for a callback",
+          max(len(f"bc|ok|{b}".encode()) for b in ids) <= 64, True)
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

@@ -1241,9 +1241,32 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         # changelog is the other one, and it goes to the home group per
         # release. Proposed, never sent: it is the bot addressing every chat
         # it has, which is the whole reason the gate exists.
-        targets = [int(r["id"]) for r in access.chats()
-                   if str(r.get("id", "")).lstrip("-").isdigit()
-                   and int(r["id"]) not in set(CHAT_IDS)]
+        everyone = [int(r["id"]) for r in access.chats()
+                    if str(r.get("id", "")).lstrip("-").isdigit()
+                    and int(r["id"]) not in set(CHAT_IDS)]
+        if args:
+            # Naming somebody sends it to them alone. An id that is not on the
+            # access list is still allowed -- somebody who has talked to the
+            # bot but never redeemed a code has no row here, and Telegram will
+            # refuse the send if they have never opened a chat with it, which
+            # the result reports honestly rather than this guessing.
+            wanted = " ".join(args).strip()
+            named = [c for c in everyone if _same_chat(c, wanted)]
+            if not named:
+                named = [int(r["id"]) for r in access.chats()
+                         if wanted.lower() in
+                         str(r.get("title") or r.get("who") or "").lower()
+                         and int(r["id"]) not in set(CHAT_IDS)]
+            if not named and wanted.lstrip("-").isdigit():
+                named = [int(wanted)]
+            if not named:
+                await _privately(client, chat_id, uid, mid,
+                                 f"No chat or user matching "
+                                 f"<b>{html.escape(wanted)}</b>.", None)
+                return
+            targets = named
+        else:
+            targets = everyone
         if not targets:
             await _privately(client, chat_id, uid, mid,
                              "Nowhere to post: no chats outside the home "
@@ -1253,9 +1276,10 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                                       targets, note=announce.preview_note(len(targets)))
         await _privately(client, chat_id, uid, mid,
                          f"📤 Queued as <code>{bid}</code>.\n\n"
-                         f"<i>Sent you the note with the exact text and all "
-                         f"{len(targets)} chats. Nothing goes anywhere until "
-                         "you press the button.</i>", None)
+                         f"<i>Sent you the note with the exact text and the "
+                         f"{len(targets)} recipient"
+                         f"{'' if len(targets) == 1 else 's'}. Nothing goes "
+                         "anywhere until you press the button.</i>", None)
 
     elif cmd in ("usage", "credits") and access.is_admin(uid):
         # Private like every other admin command: what the key is costing is

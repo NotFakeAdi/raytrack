@@ -70,4 +70,5 @@ def post() -> str:
 
 
 def preview_note(n: int) -> str:
-    return f"public note about what's new, to {n} chat" + ("s" if n != 1 else "")
+    who = "one chat" if n == 1 else f"{n} chats"
+    return f"public note about what's new, to {who}"

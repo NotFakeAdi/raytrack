@@ -2010,6 +2010,63 @@ def test_a_watch_listens_on_every_pool_that_matters():
     check("and re-syncs the webhook when it changes something",
           "sync_webhook(client)" in worker, True)
 
+def test_since_you_started_watching_means_this_chat():
+    """Reported: "this +-xy% since u started watching ... should not be global,
+    it should be with respect to the group or dm its being watched in". The
+    starting cap was stored once on the token by whoever watched it first, and
+    every other room was told the move since somebody else's decision."""
+    import importlib, inspect, os, tempfile, time
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config; importlib.reload(config)
+    import audit.watch as watch; importlib.reload(watch)
+    from audit import render
+
+    now = int(time.time())
+    watch._db = {"tokens": {"M": {
+        "pool": "p", "symbol": "HEE", "mcapAtWatch": 712_000, "alerted": {},
+        "chats": {"-100": {"until": now + 9999, "mcapAt": 712_000},
+                  "-200": {"until": now + 9999, "mcapAt": 3_100_000},
+                  "-300": {"until": now + 9999}}}}}
+
+    check("each chat keeps its own mark",
+          (watch.mcap_at_watch("M", -100), watch.mcap_at_watch("M", -200)),
+          (712_000, 3_100_000))
+    check("a watch placed before this falls back to the old figure",
+          watch.mcap_at_watch("M", -300), 712_000)
+
+    hit = {"kind": "major", "owner": "W", "mint": "M", "labels": ["fresh"],
+           "buyUsd": 507, "mcap": 3_140_000, "symbol": "HEE", "sig": "s",
+           "priorTxs": 0, "heldBefore": None, "reasons": [], "usdKnown": True,
+           "usdTotal": 499, "positionCount": 2, "positions": [], "gmgn": None,
+           "token": {}}
+    early = render.watch_alert({**hit, "mcapAtWatch": watch.mcap_at_watch("M", -100)})
+    late = render.watch_alert({**hit, "mcapAtWatch": watch.mcap_at_watch("M", -200)})
+    check("the room that watched early is told it is up 341%",
+          "341%" in early, True)
+    check("the room that watched at the top is not told the same",
+          "341%" in late, False)
+    check("and is told nothing, because a 1% move is not news",
+          "since you started watching" in late, False)
+
+    # The watchlist reads per chat too.
+    rows = watch.watching(-200)
+    check("the list row carries this chat's mark",
+          rows[0]["mcapAtWatch"], 3_100_000)
+
+    # And every card has to be built per chat, or none of the above matters.
+    import app
+    src = inspect.getsource(app.watch_buys)
+    check("the alert is rendered inside the per-chat loop",
+          "mcap_at_watch(leg[\"mint\"], chat_id)" in src, True)
+    worker = inspect.getsource(app.followup_worker)
+    check("and so is the top-up note",
+          'mcap_at_watch(note["mint"], chat_id)' in worker, True)
+
+    # Extending must not quietly re-mark the room at today's price.
+    add = inspect.getsource(watch.add)
+    check("an extension moves the clock, not the mark",
+          "Only the clock moves" in add, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

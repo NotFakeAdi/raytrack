@@ -16,6 +16,23 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.32",
+        "headline": "\"Since you started watching\" now means the room reading it",
+        "changed": [
+            "The starting market cap was stored once on the token, by whichever "
+            "chat watched it first — so a room that started watching at $3.1M "
+            "was told the move since somebody else's $712k. A number about a "
+            "decision it never made.",
+            "Each chat records its own mark now, alerts and top-up notes are "
+            "rendered per chat rather than once for everybody, and the "
+            "watchlist reads the same way. Extending a watch moves the clock "
+            "and leaves the mark alone: it is not a new decision at a new "
+            "price.",
+            "Watches placed before this fall back to the old figure rather "
+            "than losing it.",
+        ],
+    },
+    {
         "version": "2026.09.05.31",
         "headline": "A watch was listening on one pool out of twenty-three",
         "changed": [

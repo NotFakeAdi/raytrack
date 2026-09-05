@@ -1294,8 +1294,11 @@ def watch_list(rows: list[dict], cap: int = 10) -> str:
             line.append(f"{money(t['mcap'])} mc")
             # Only when it has actually moved. "+0.0% since watched" on a watch
             # set four minutes ago is a line that says nothing.
-            if t.get("mcapAtWatch"):
-                delta = (t["mcap"] / t["mcapAtWatch"] - 1) * 100
+            # Per chat: watching() puts this room's own starting cap on the
+            # row, because the move is about the room reading the list.
+            started = t.get("mcapAtWatch")
+            if started:
+                delta = (t["mcap"] / started - 1) * 100
                 if abs(delta) >= 1:
                     line.append(f"{moved(delta)} since watched")
         hits = t.get("alerts") or 0

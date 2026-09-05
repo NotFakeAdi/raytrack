@@ -220,6 +220,10 @@ def watching(chat_id) -> list[dict]:
     to lapse is the one worth seeing."""
     now = time.time()
     out = [{**t, "mint": m, "until": t["chats"][str(chat_id)].get("until"),
+            # This room's own starting cap wins over the token-wide one, which
+            # belongs to whichever chat watched it first.
+            "mcapAtWatch": (t["chats"][str(chat_id)].get("mcapAt")
+                            or t.get("mcapAtWatch")),
             "alerts": sum(1 for v in (t.get("alerted") or {}).values()
                           if not isinstance(v, dict) or v.get("labels"))}
            for m, t in _db["tokens"].items()
@@ -299,6 +303,17 @@ def mints() -> set[str]:
 
 def entry(mint: str) -> dict | None:
     return _db["tokens"].get(mint)
+
+
+def mcap_at_watch(mint: str, chat_id) -> float | None:
+    """The market cap when THIS chat started watching.
+
+    Falls back to the token-wide figure for watches placed before this was
+    recorded per chat, which is the old behaviour rather than nothing.
+    """
+    entry = _db["tokens"].get(mint) or {}
+    row = (entry.get("chats") or {}).get(str(chat_id)) or {}
+    return row.get("mcapAt") or entry.get("mcapAtWatch")
 
 
 def chats_for(mint: str) -> list[int]:
@@ -598,6 +613,9 @@ async def add(client, mint: str, chat_id, user_id,
         if entry and is_watching(mint, chat_id):
             # Extending rather than refusing: asking again is how someone says
             # "keep going", and making them unwatch first to do it is a chore.
+            # Only the clock moves. The cap this room started from is the one
+            # its alerts are measured against, and extending a watch is not a
+            # new decision at a new price.
             entry["chats"][str(chat_id)]["until"] = int(time.time()) + seconds
             _save()
             return False, "extended", entry
@@ -634,8 +652,16 @@ async def add(client, mint: str, chat_id, user_id,
             }
             _db["tokens"][mint] = entry
 
+        # The cap this chat started from, kept per chat rather than per token.
+        # It was stored once on the token, by whoever watched it first, so a
+        # room that started watching at $3M was told the move since somebody
+        # else's $712k -- a number about a different room's decision.
+        started_at = ((market or {}).get("marketCap")
+                      or (market or {}).get("fdv")
+                      or entry.get("mcapAtWatch"))
         entry["chats"][str(chat_id)] = {"by": user_id, "at": int(time.time()),
-                                        "until": int(time.time()) + seconds}
+                                        "until": int(time.time()) + seconds,
+                                        "mcapAt": started_at}
         _save()
         return True, "ok", entry
 

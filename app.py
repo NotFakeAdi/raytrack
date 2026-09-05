@@ -605,8 +605,10 @@ async def followup_worker() -> None:
             # sweep one is only sent when the NEXT buy arrives, so a wallet that
             # adds twice and stops is never mentioned again.
             for note in await watch.flush_notes(client):
-                text = audit_render.watch_dca(note)
                 for chat_id in watch.chats_for(note["mint"]):
+                    text = audit_render.watch_dca(
+                        {**note, "mcapAtWatch":
+                         watch.mcap_at_watch(note["mint"], chat_id)})
                     try:
                         await commands.tg(client, "sendMessage", chat_id=chat_id,
                                           text=text, parse_mode="HTML",
@@ -674,8 +676,12 @@ async def watch_buys(tx: dict) -> None:
         hit = await watch.judge(client, leg, px)
         if not hit:
             continue
-        text = audit_render.watch_alert(hit)
+        # Rendered per chat rather than once: "up 340% since you started
+        # watching" is a statement about that room's own starting point, and
+        # one render for everybody handed every room the first room's number.
         for chat_id in watch.chats_for(leg["mint"]):
+            text = audit_render.watch_alert(
+                {**hit, "mcapAtWatch": watch.mcap_at_watch(leg["mint"], chat_id)})
             try:
                 await commands.tg(client, "sendMessage", chat_id=chat_id, text=text,
                                   parse_mode="HTML", disable_web_page_preview=True)

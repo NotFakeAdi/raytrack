@@ -682,6 +682,22 @@ async def _start_watch(client: httpx.AsyncClient, chat_id, uid, mint: str,
         audit_cmd.start_watch(client, tg, chat_id, uid, mint, seconds, reply_to=mid))
 
 
+def _same_chat(candidate, wanted: str) -> bool:
+    """Whether these two name the same chat.
+
+    Ids get copied around in several shapes: with the minus, without it, and
+    sometimes as the bare internal id with the -100 supergroup prefix dropped.
+    Comparing them as strings meant "1003707400468" did not match
+    "-1003707400468", which is the same chat with the sign missing.
+    """
+    import re as _re
+    a = _re.sub(r"\D", "", str(candidate))
+    b = _re.sub(r"\D", "", str(wanted))
+    if not a or not b:
+        return False
+    return a == b or a.removeprefix("100") == b or b.removeprefix("100") == a
+
+
 def _leave_span(text: str) -> int | None:
     """A departure delay. Wider than a watch's: leaving in a month is a sensible
     thing to schedule, watching a token for one is not."""
@@ -1099,7 +1115,7 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         if len(args) >= 2:
             wanted, span = " ".join(args[:-1]).strip(), args[-1]
             rows = [r for r in access.chats()
-                    if str(r["id"]) == wanted
+                    if _same_chat(r["id"], wanted)
                     or wanted.lower() in str(r.get("title") or r.get("who") or "").lower()]
             rows = [r for r in rows
                     if not (config.CHAT_IDS and int(r["id"]) in config.CHAT_IDS)]

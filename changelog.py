@@ -16,6 +16,24 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.22",
+        "headline": "Two bugs from one screenshot",
+        "changed": [
+            "<code>/terminatebot 1003707400468 4d</code> answered <i>no chat "
+            "matching</i> for a chat whose id is <code>-1003707400468</code>. "
+            "Ids were compared as text, so a dropped minus sign made it a "
+            "different chat. All three shapes people copy now match: with the "
+            "sign, without it, and the bare internal id.",
+            "The refusal was also printed twice. The webhook waits for the "
+            "handler before answering Telegram, and a slow one — a cold "
+            "container just after a deploy is enough — gets the whole update "
+            "redelivered, so the command runs again. Update ids are remembered "
+            "now and a repeat is ignored. That was never only cosmetic: a "
+            "scheduled departure would have been set twice, and a redelivered "
+            "flag or watch the same.",
+        ],
+    },
+    {
         "version": "2026.09.05.21",
         "headline": "Schedule the bot out of a chat you are not in",
         "changed": [

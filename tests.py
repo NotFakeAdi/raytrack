@@ -1612,6 +1612,38 @@ def test_a_chat_can_be_scheduled_out_from_outside_it():
     check("and tells the chat before the clock starts",
           "This bot is leaving on" in cb, True)
 
+def test_a_chat_id_matches_in_every_shape_it_gets_copied_in():
+    """Reported with a screenshot: /terminatebot 1003707400468 4d answered "no
+    chat matching" for a chat whose id is -1003707400468. The sign had been
+    dropped somewhere between the screen and the keyboard, and the ids were
+    compared as strings."""
+    import commands
+    check("the sign being missing is not a different chat",
+          commands._same_chat(-1003707400468, "1003707400468"), True)
+    check("the sign being present still works",
+          commands._same_chat(-1003707400468, "-1003707400468"), True)
+    check("and so does the bare internal id",
+          commands._same_chat(-1003707400468, "3707400468"), True)
+    check("a different chat is still a different chat",
+          commands._same_chat(-1003707400468, "1003707400469"), False)
+    check("and nothing matches nothing", commands._same_chat(-1002, ""), False)
+
+
+def test_a_redelivered_update_is_not_a_second_command():
+    """Same screenshot: the refusal was printed twice. The webhook awaits the
+    handler before answering Telegram, so a slow one -- a cold container after
+    a deploy will do it -- gets the whole update redelivered and the command
+    runs again."""
+    import app
+    check("a new update is handled", app._fresh_update({"update_id": 77}), True)
+    check("the same one again is not", app._fresh_update({"update_id": 77}), False)
+    check("a different one is", app._fresh_update({"update_id": 78}), True)
+    check("an update without an id is never dropped", app._fresh_update({}), True)
+
+    for i in range(2500):
+        app._fresh_update({"update_id": 500000 + i})
+    check("and the memory of them is bounded", len(app._seen_updates) <= 2000, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

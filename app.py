@@ -635,6 +635,26 @@ async def watch_buys(tx: dict) -> None:
                 print("[watch send]", type(e).__name__, e)
 
 
+# Update ids already handled. Telegram redelivers an update whose webhook did
+# not answer quickly enough -- a cold container after a deploy is enough -- and
+# a redelivered command is a command run twice. Somebody saw the same refusal
+# printed at them twice; a scheduled departure would have been set twice.
+_seen_updates: dict = {}
+
+
+def _fresh_update(upd: dict) -> bool:
+    uid = upd.get("update_id")
+    if uid is None:
+        return True
+    if uid in _seen_updates:
+        return False
+    _seen_updates[uid] = time.time()
+    if len(_seen_updates) > 2000:
+        for old in sorted(_seen_updates, key=_seen_updates.get)[:1000]:
+            del _seen_updates[old]
+    return True
+
+
 @app.post("/telegram")
 async def telegram(req: Request):
     if TG_SECRET and req.headers.get("x-telegram-bot-api-secret-token") != TG_SECRET:
@@ -643,6 +663,9 @@ async def telegram(req: Request):
         upd = await req.json()
     except Exception:
         return Response(status_code=400)
+    if not _fresh_update(upd):
+        print("[telegram] ignored a redelivered update", upd.get("update_id"))
+        return {"ok": True}
     try:
         if cq := upd.get("callback_query"):
             await commands.handle_callback(client, cq)

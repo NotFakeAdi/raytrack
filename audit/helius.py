@@ -137,6 +137,20 @@ class Helius:
         vals = (res or {}).get("value") or []
         return vals[0].get("pubkey") if vals else None
 
+    async def get_balance(self, owner: str) -> int | None:
+        """Lamports held, from the chain itself.
+
+        The cheapest possible read, and the one that still answers when the
+        indexer does not: DAS has to have indexed a wallet before it will
+        price it, and a wallet minutes old has not been. One credit.
+        """
+        try:
+            res = await self.rpc("getBalance", [owner])
+        except Exception:
+            return None
+        v = (res or {}).get("value")
+        return int(v) if isinstance(v, (int, float)) else None
+
     async def get_supply(self, mint: str) -> dict:
         return (await self.rpc("getTokenSupply", [mint]) or {}).get("value") or {}
 

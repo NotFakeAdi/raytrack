@@ -1365,6 +1365,50 @@ def test_the_market_cap_is_where_the_eye_lands():
     check("a move too small to matter is not printed",
           "since you started watching" in quiet, False)
 
+def test_wallet_worth_says_which_of_three_things_it_means():
+    """Reported with a screenshot: "Wallet worth could not be priced" on a
+    wallet that reads perfectly well -- it holds nothing at all, having sold
+    out. Holding nothing and being unreadable are different facts, and they
+    were printed as the same one."""
+    import inspect
+
+    from audit import render, watch
+
+    base = {"kind": "major", "owner": "W", "mint": "M", "labels": ["fresh"],
+            "buyUsd": 720, "mcap": 1.6e6, "symbol": "OTC", "sig": "s",
+            "priorTxs": 0, "heldBefore": None, "reasons": [], "positionCount": 0,
+            "positions": [], "gmgn": None, "token": {}, "usdTotal": 0}
+
+    def worth(extra):
+        card = render.watch_alert({**base, **extra})
+        return next(l for l in card.split("\n") if "Wallet" in l)
+
+    check("a wallet with holdings shows them",
+          "$111k" in worth({"usdKnown": True, "usdTotal": 111_000,
+                            "positionCount": 4}), True)
+    check("a wallet that holds nothing says so",
+          "empty" in worth({"usdKnown": True}), True)
+    check("and does not claim it could not be read",
+          "could not be priced" in worth({"usdKnown": True}), False)
+    check("SOL alone is a floor worth printing",
+          "$41" in worth({"usdKnown": False, "solOnlyUsd": 41.2}), True)
+    check("and says what is missing from it",
+          "token holdings could not be priced"
+          in worth({"usdKnown": False, "solOnlyUsd": 41.2}), True)
+    check("a refused lookup still says it was refused",
+          "the price index did not answer"
+          in worth({"usdKnown": False, "priceError": "HeliusError"}), True)
+
+    src = inspect.getsource(watch.judge)
+    check("the chain is asked when the indexer will not answer",
+          "h.get_balance(" in src, True)
+    check("and the payload always states whether it knows",
+          '{"usdKnown": False, **w,' in src, True)
+
+    from audit.helius import Helius
+    check("that read exists and is one call",
+          inspect.getsource(Helius.get_balance).count("await"), 1)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

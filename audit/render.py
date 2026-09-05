@@ -1383,9 +1383,17 @@ def watch_alert(hit: dict) -> str:
                  f"— not a new position</i>")
     # Always a line here. An absent one is indistinguishable from a card that
     # rendered wrong, and this is the field a reader checks first.
-    if hit.get("usdKnown"):
+    # Three different states, and they were being printed as two. A wallet
+    # that holds nothing is not a wallet that could not be read, and one that
+    # sold out an hour ago is the most interesting of the three.
+    if hit.get("usdKnown") and (hit.get("usdTotal") or 0) > 0:
         L.append(f"Wallet worth <b>{money(hit['usdTotal'])}</b> across "
                  f"{hit.get('positionCount', 0)} positions")
+    elif hit.get("usdKnown"):
+        L.append("Wallet is <b>empty</b> — <i>nothing priced in it right now</i>")
+    elif hit.get("solOnlyUsd") is not None:
+        L.append(f"Wallet holds <b>{money(hit['solOnlyUsd'])}</b> in SOL"
+                 " — <i>token holdings could not be priced</i>")
     else:
         # Named, not shrugged at. A pricing call that was rate-limited is a
         # different fact from a wallet holding nothing priceable, and the

@@ -16,6 +16,26 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.14",
+        "headline": "\"Wallet worth\" now says which of three things it means",
+        "changed": [
+            "An alert read <i>Wallet worth could not be priced</i> about a "
+            "wallet that reads perfectly well — it holds nothing at all, "
+            "having bought and sold out. Holding nothing and being unreadable "
+            "are different facts and were printed as the same one.",
+            "Four states now, each said plainly: <b>$111k across 4 "
+            "positions</b>; <b>empty</b> — nothing priced in it right now; "
+            "<b>$41 in SOL</b> when only the token side failed; and <i>could "
+            "not be priced</i>, which is now reserved for a lookup that "
+            "actually failed.",
+            "When the indexer will not answer, the chain is asked directly — "
+            "one <code>getBalance</code>, one credit, a definite number about "
+            "SOL. A floor beats a shrug, and the indexer needs a wallet to be "
+            "indexed before it will price it, which a wallet minutes old is "
+            "not.",
+        ],
+    },
+    {
         "version": "2026.09.05.13",
         "headline": "The market cap leads the watch alert, and the watch itself",
         "changed": [

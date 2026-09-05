@@ -846,6 +846,15 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
             if wait:
                 await asyncio.sleep(wait)
 
+        # The indexer would not answer. The chain still will: one getBalance
+        # is a definite number about SOL, and a definite floor beats "could
+        # not be priced" -- which was printed for a wallet that had simply
+        # sold everything and held nothing at all.
+        if not w.get("usdKnown"):
+            lamports = await h.get_balance(leg["wallet"])
+            if lamports is not None and sol_price:
+                w["solOnlyUsd"] = lamports / 1e9 * sol_price
+
     labels, reasons = [], []
     p = DEFAULTS
 
@@ -1041,7 +1050,10 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     if missing:
         repairs.note(leg["wallet"], missing, leg["mint"])
 
-    return {**w, "kind": "major", "heldBefore": held_before, "priorTxs": prior,
+    # usdKnown is stated rather than left absent: a missing key and a False
+    # one render the same but mean different things, and one of them is a bug.
+    return {"usdKnown": False, **w,
+            "kind": "major", "heldBefore": held_before, "priorTxs": prior,
             "labels": labels, "reasons": reasons, "buyUsd": usd,
             "qty": leg.get("qty"), "mcap": mcap, "token": snap,
             "position": position,

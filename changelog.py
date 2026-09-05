@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.35",
+        "headline": "A failed watch says which index refused",
+        "changed": [
+            "<i>The price index is not answering</i> named no index, so one "
+            "sentence covered a rate limit, an outage and a token that does "
+            "not exist — and telling them apart cost a screenshot and a round "
+            "trip every time. The message now carries what each index has "
+            "actually been doing, the same line <code>/health</code> reports: "
+            "<i>dexscreener 3/44 · 429×40 · jupiter fallback 0/6</i>.",
+        ],
+    },
+    {
         "version": "2026.09.05.34",
         "headline": "/watch works again — one index refusing no longer stops it",
         "changed": [

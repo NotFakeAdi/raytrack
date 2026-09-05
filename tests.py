@@ -2126,6 +2126,33 @@ def test_a_watch_survives_one_index_refusing():
     check("and so does the quote itself",
           "market_for" in inspect.getsource(q.quote), True)
 
+def test_a_failed_watch_says_which_index_refused():
+    """After /watch failed repeatedly: the message said "the price index is not
+    answering", which names no index and covers a rate limit, an outage and a
+    token that does not exist equally well. Every occurrence cost a screenshot
+    and a round trip to tell those apart."""
+    import re
+
+    from audit import market
+    from audit.command import watch_gave_up
+
+    market.STATS.update(dex_ok=3, dex_fail=41, jup_ok=0, jup_fail=6)
+    market.STATS["dex_status"] = {"429": 40}
+    said = watch_gave_up()
+    check("it names DexScreener", "dexscreener" in said, True)
+    check("and Jupiter", "jupiter" in said, True)
+    check("and the status codes behind the refusals", "429" in said, True)
+    check("it still says the token is probably fine",
+          "still catches everything" in said, True)
+    check("and asks for the message rather than a fresh diagnosis",
+          "send this message on" in said, True)
+
+    # A healthy instance should not accuse anything.
+    market.STATS.update(dex_ok=9, dex_fail=0, jup_ok=0, jup_fail=0)
+    market.STATS["dex_status"] = {}
+    check("with nothing failing, it still reports honestly",
+          "dexscreener 9/9" in watch_gave_up(), True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

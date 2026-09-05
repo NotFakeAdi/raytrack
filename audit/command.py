@@ -774,12 +774,23 @@ async def recover_interrupted(client: httpx.AsyncClient, tg) -> int:
 WATCH_TRIES = 3
 WATCH_BACKOFF = (8, 20)
 
-WATCH_GAVE_UP = (
-    "I could not set that watch up after three tries.\n\n"
-    "The price index is not answering for that address right now. It is worth "
-    "sending <code>/watch</code> again in a minute — nothing is wrong with the "
-    "token, and a watch placed later still catches everything from that point on."
-)
+def watch_gave_up() -> str:
+    """Why it failed, in enough detail to act on.
+
+    "The price index is not answering" was true and useless: it named no index,
+    so the same sentence covered a rate limit, an outage and a token that does
+    not exist -- and every occurrence cost a screenshot and a round trip to
+    tell apart. It now carries what each index has actually been doing, which
+    is the same line /health reports.
+    """
+    from .market import health
+    return ("I could not set that watch up after three tries.\n\n"
+            "Neither price index would name a pool for that address just now."
+            "\n\n<i>What they have been doing: " + health() + "</i>\n\n"
+            "It is worth sending <code>/watch</code> again in a minute — a "
+            "watch placed later still catches everything from that point on. "
+            "If it keeps failing, send this message on: the line above says "
+            "which index is refusing.")
 
 
 async def _token_snapshot_safe(client, mint):
@@ -884,7 +895,7 @@ async def start_watch(client: httpx.AsyncClient, tg, chat_id, user_id, mint: str
                 markup={"inline_keyboard": []})
             await asyncio.sleep(wait)
 
-    await _safe_edit(client, tg, chat_id, mid, WATCH_GAVE_UP,
+    await _safe_edit(client, tg, chat_id, mid, watch_gave_up(),
                      markup={"inline_keyboard": []})
 
 async def _check_into(client: httpx.AsyncClient, tg, chat_id: int, mid: int,

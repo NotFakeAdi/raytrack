@@ -281,7 +281,20 @@ def _span_words(seconds: float) -> str:
     years is as valid a gap as eight days, and more interesting -- but "silent
     for 730 days" makes the reader do the division.
     """
+    # Below a day it has to say minutes and hours. The waking span uses this
+    # too, and "woke up 0 days before the buy" was the result of rounding a
+    # minute into days -- which read as nonsense on the one line that explains
+    # why a two-month-dormant wallet had a transaction in it moments earlier.
+    if seconds < 90:
+        return "moments"
+    if seconds < 3600:
+        return f"{round(seconds / 60)} minutes"
+    if seconds < 86400:
+        hours = seconds / 3600
+        return "an hour" if hours < 1.5 else f"{round(hours)} hours"
     days = seconds / 86400
+    if days < 2:
+        return "a day"
     if days >= 365:
         years = days / 365
         return "about a year" if years < 1.5 else f"{years:.0f} years"

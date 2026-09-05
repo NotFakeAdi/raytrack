@@ -16,6 +16,21 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.05.30",
+        "headline": "\"Woke up 0 days before the buy\"",
+        "changed": [
+            "The waking span is usually minutes — a wallet is funded and buys "
+            "straight after — and it was being rounded into days. It reads in "
+            "the units it happened in now: <i>moments</i>, <i>21 minutes</i>, "
+            "<i>an hour</i>, <i>2 hours</i>, then days, months and years as "
+            "before.",
+            "The numbers on that card were checked against the chain and were "
+            "right: the wallet holds <b>$1,046</b> across three priced "
+            "positions, the token's cap is <b>$18.9M</b>, and the buy of 22k "
+            "ZCAT is the 21k it holds now. Only the wording was wrong.",
+        ],
+    },
+    {
         "version": "2026.09.05.29",
         "headline": "A wallet funding itself no longer hides that it was dormant",
         "changed": [

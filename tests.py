@@ -1945,6 +1945,26 @@ def test_a_funding_hop_does_not_hide_a_dormant_wallet():
     check("the alert fires at all", "DORMANT" in card, True)
     check("and says what it did on the way in", "woke up 21 minutes" in card, True)
 
+def test_a_span_reads_in_the_units_it_happened_in():
+    """Reported from a live card: "woke up 0 days before the buy". The waking
+    span is usually minutes -- the wallet is funded and buys straight after --
+    and it was being rounded into days, which read as nonsense on the one line
+    that explains why a two-month-dormant wallet had a transaction in it
+    moments earlier."""
+    from audit.watch import _span_words as words
+
+    check("under a minute and a half is not a number at all",
+          words(45), "moments")
+    check("minutes read as minutes", words(1260), "21 minutes")
+    check("an hour reads as an hour", words(3600), "an hour")
+    check("hours read as hours", words(7200), "2 hours")
+    check("just over a day is a day", words(86400 * 1.2), "a day")
+    check("days still read as days", words(86400 * 15), "15 days")
+    check("months still read as months", words(86400 * 62), "2 months")
+    check("and years as years", words(86400 * 900), "2 years")
+    check("nothing rounds to zero of anything",
+          any(words(s).startswith("0") for s in (30, 90, 600, 3600, 90000)), False)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

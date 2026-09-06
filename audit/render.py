@@ -1425,11 +1425,28 @@ def dormant_card(symbol, mint: str, rows: list[dict],
                  "clear the size floor.</i>"]
         return "\n".join(head), dormant_keyboard(mint)
 
-    head += ["", f"<b>{len(rows)}</b> woke up for this, longest sleep first.", ""]
+    # Only the ones nothing has been spent on yet. A wallet the chain has
+    # already been read for and had no gap to give is answered, not pending,
+    # and offering to go and read it again is offering to buy the same nothing.
+    blank = sum(1 for r in rows if not r["gapSec"] and not r.get("checked"))
+    head += ["", f"<b>{len(rows)}</b> woke up for this, longest sleep first."]
+    if blank:
+        # Say what happened, rather than printing a blank at somebody twenty
+        # seven times. The alert DID say how long each had slept -- the record
+        # kept the label and dropped the sentence, so the number went to the
+        # chat and nowhere else. It is still readable off the chain.
+        head.append(f"<i>{blank} of them alerted before the sleep length was "
+                    "being kept. The alert said it at the time; the record did "
+                    "not. Press <b>Read the chain</b> and it will go and work "
+                    "them out.</i>")
+    head.append("")
+
     for i, r in enumerate(rows[:12], 1):
         # The sleep is the headline of every row, so it leads the line.
         slept = (f"<b>{_span_words(r['gapSec'])}</b> asleep" if r["gapSec"]
-                 else "<b>asleep</b> <i>— for how long is no longer on record</i>")
+                 else ("<b>asleep</b> <i>— length not recorded, and the chain "
+                       "no longer shows a gap</i>" if r.get("checked")
+                       else "<b>asleep</b> <i>— length not yet read back</i>"))
         line = [f"{i}. {slept}"]
         bits = []
         if r.get("buyUsd"):
@@ -1444,18 +1461,29 @@ def dormant_card(symbol, mint: str, rows: list[dict],
             bits.append(_stamp(r["at"]))
         if bits:
             line.append("<i>" + " · ".join(bits) + "</i>")
+        # What the alert itself said, when it was kept. The bot already wrote
+        # this sentence once; rebuilding a worse one from the parts was the
+        # bug, not the missing number.
+        for why in (r.get("why") or [])[:2]:
+            if why and not why.startswith("wallet holds"):
+                line.append(f"<i>“{esc(why)}”</i>")
         line.append(f"<code>{esc(r['wallet'])}</code>")
         head += line + [""]
 
     if len(rows) > 12:
         head.append(f"<i>and {len(rows) - 12} more</i>")
-    return "\n".join(head)[:CAP], dormant_keyboard(mint)
+    return "\n".join(head)[:CAP], dormant_keyboard(mint, blank)
 
 
-def dormant_keyboard(mint: str) -> dict:
-    return {"inline_keyboard": [
+def dormant_keyboard(mint: str, missing: int = 0) -> dict:
+    rows = []
+    if missing:
+        rows.append([{"text": f"🔍 Read the chain ({missing})",
+                      "callback_data": f"a:D:f:{mint}"}])
+    rows.append(
         [{"text": "↩ All tokens", "callback_data": "a:D:-"},
-         {"text": "🔄 Refresh", "callback_data": f"a:D:{mint}"}]]}
+         {"text": "🔄 Refresh", "callback_data": f"a:D:{mint}"}])
+    return {"inline_keyboard": rows}
 
 
 def _left(seconds) -> str:

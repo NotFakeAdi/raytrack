@@ -2428,7 +2428,7 @@ def test_dormant_buyers_are_listed_longest_asleep_first():
     check("the funding hop is shown when there was one",
           "before buying" in card, True)
     check("an unknown gap is named, not invented",
-          "no longer on record" in card, True)
+          "length not yet read back" in card, True)
 
     asyncio.run(press("a:D:MINT1"))
     check("a token with no sleepers says that plainly",
@@ -2441,6 +2441,7 @@ def test_dormant_buyers_are_listed_longest_asleep_first():
     import inspect
     src = inspect.getsource(watch.judge)
     check("the gap is written down at alert time", '"gapSec": gap or 0' in src, True)
+    check("and so is what the alert actually said", '"why": [r[:160]' in src, True)
 
     import commands
     import helpmenu
@@ -2448,6 +2449,84 @@ def test_dormant_buyers_are_listed_longest_asleep_first():
           '"dormantlist"' in inspect.getsource(commands._watch_command), True)
     check("and documented",
           "/dormantlist" in helpmenu.panel("watch", is_admin=False), True)
+
+
+def test_a_missing_sleep_length_is_recoverable_not_a_shrug():
+    """Reported with a screenshot of 27 rows all reading "for how long is no
+    longer on record". The alert HAD said it -- "silent for 15 days before
+    this" went out to the chat and nowhere else, because the record kept the
+    label and dropped the sentence.
+
+    Two answers. The sentence is kept from now on, and the ones already
+    written can be read back off the chain, because the wallet and roughly
+    when it bought are both on the record.
+    """
+    import asyncio
+    import inspect
+    import time as _time
+
+    from audit import render, watch
+
+    CHAT = -100777
+    now = int(_time.time())
+    MINT = "M"
+    watch._db = {"tokens": {MINT: {
+        "symbol": "ZCAT", "pool": "p",
+        "chats": {str(CHAT): {"until": now + 86400, "at": now - 86400}},
+        "alerted": {
+            # Alerted since the fix: carries its own words.
+            "Wnew": {"at": now - 100, "labels": ["dormant_10d"],
+                     "gapSec": 90 * 86400, "buyUsd": 4100,
+                     "why": ["silent for 3 months before this — last active "
+                             "Jun 07 2026, 11:20 UTC",
+                             "wallet holds $412,000 across everything"]},
+            # Alerted before it: nothing to sort on, nothing tried yet.
+            "Wold": {"at": now - 200, "labels": ["dormant_7d"], "buyUsd": 300},
+            # Read back already, and the chain had no gap to give.
+            "Wdone": {"at": now - 300, "labels": ["dormant_7d"], "buyUsd": 500,
+                      "gapChecked": now - 50}}}}}
+    watch._save = lambda force=True: None
+
+    rows = watch.dormant_buyers(MINT, CHAT)
+    by = {r["wallet"]: r for r in rows}
+    check("the alert's own sentence is carried",
+          "silent for 3 months" in by["Wnew"]["why"][0], True)
+
+    text, kb = render.dormant_card("ZCAT", MINT, rows)
+    check("and printed on the card", "silent for 3 months before this" in text, True)
+    check("but not the size line, which the row already says",
+          "$412,000" in text, False)
+
+    check("an unread row says it has not been read yet",
+          "length not yet read back" in text, True)
+    check("a read one that had no gap says that instead",
+          "no longer shows a gap" in text, True)
+    check("the card explains the blanks rather than repeating them",
+          "before the sleep length was being kept" in text, True)
+
+    labels = [b["text"] for r in kb["inline_keyboard"] for b in r]
+    check("and offers to go and read them",
+          any("Read the chain (1)" in l for l in labels), True)
+    check("counting only what has not been tried",
+          any("(2)" in l for l in labels), False)
+
+    check("the backfill skips what was already read",
+          [r["wallet"] for r in watch.dormant_buyers(MINT, CHAT)
+           if not r["gapSec"] and not r.get("checked")], ["Wold"])
+
+    # Nothing left to read means no button at all.
+    watch._db["tokens"][MINT]["alerted"]["Wold"]["gapChecked"] = now
+    _, kb2 = render.dormant_card("ZCAT", MINT, watch.dormant_buyers(MINT, CHAT))
+    check("the button retires when everything has been tried",
+          any("Read the chain" in b["text"]
+              for r in kb2["inline_keyboard"] for b in r), False)
+    check("and a second press would cost nothing",
+          asyncio.run(watch.backfill_gaps(MINT, CHAT)), 0)
+
+    src = inspect.getsource(watch.backfill_gaps)
+    check("what it read is written back, so it is paid for once",
+          '"gapChecked"' in src, True)
+    check("and bounded per press", "[:limit]" in src, True)
 
 
 def test_a_whole_watchlist_can_be_cleared_in_two_presses():

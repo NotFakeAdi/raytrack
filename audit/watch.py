@@ -287,6 +287,10 @@ def dormant_buyers(mint: str, chat_id) -> list[dict]:
                     "wokeSec": rec.get("wokeSec") or 0,
                     "at": at, "buyUsd": rec.get("buyUsd") or 0,
                     "buys": rec.get("buys") or 1,
+                    "buyTs": rec.get("buyTs") or 0,
+                    "checked": rec.get("gapChecked") or 0,
+                    # The alert's own sentences, when it kept them.
+                    "why": rec.get("why") or [],
                     "labels": rec.get("labels") or []})
     # Longest sleep first; an unknown gap sorts last rather than as zero days.
     return sorted(out, key=lambda r: (r["gapSec"] or -1), reverse=True)
@@ -296,6 +300,84 @@ def dormant_counts(chat_id) -> dict:
     """{mint: how many dormant buyers} for every token this chat watches."""
     return {t["mint"]: len(dormant_buyers(t["mint"], chat_id))
             for t in watching(chat_id)}
+
+
+# How many wallets one press of the fill button will go and read. Each is a
+# handful of signature pages, so this is the difference between a card that
+# fills in and a card that spends the hour's Helius budget answering a
+# question nobody asked twice.
+BACKFILL_BATCH = 12
+
+
+async def backfill_gaps(mint: str, chat_id, limit: int = BACKFILL_BATCH) -> int:
+    """Work out, from the chain, how long the sleepers on this token had slept.
+
+    For alerts that fired before the gap was being written down. The alert
+    said it at the time -- "silent for 15 days before this" -- and then the
+    sentence went out to the chat and nowhere else, so the list built from
+    those records has nothing to sort on and nothing to show.
+
+    The wallet address and roughly when it bought are both on the record, and
+    the wallet's signature history still answers the question, so it is
+    recoverable. It is just not free, which is why it is a button and why it
+    stops after `limit` wallets.
+
+    Returns how many were filled in.
+    """
+    # Already-read wallets are skipped, not read again: one that came back with
+    # no gap has been answered, and paying for that answer twice is how a
+    # button that looks free stops being free.
+    rows = [r for r in dormant_buyers(mint, chat_id)
+            if not r["gapSec"] and not r.get("checked")][:limit]
+    if not rows:
+        return 0
+
+    filled = 0
+    async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
+        sol = SolanaAdapter(h)
+        for r in rows:
+            wallet = r["wallet"]
+            try:
+                w = store.get_wallet(wallet)
+                if not (w or {}).get("recentTs"):
+                    w = await sol.enrich(wallet)
+                    store.put_wallet(w)
+                # The buy time when it was kept, the alert time otherwise --
+                # they are seconds apart, which does not move a gap measured
+                # in days.
+                when = r.get("buyTs") or r["at"]
+                gap = dormancy_gap(w.get("recentTs") or [], when)
+                woke = waking_span(w.get("recentTs") or [], when)
+            except Exception as e:
+                print("[backfill]", wallet[:8], type(e).__name__, e)
+                continue
+            if not gap:
+                # Read successfully, and the history does not support a gap any
+                # more -- the wallet has been busy since. Marked so the next
+                # press does not pay to learn the same thing again.
+                async with _lock:
+                    rec = ((_db["tokens"].get(mint) or {}).get("alerted") or {}).get(wallet)
+                    if isinstance(rec, dict):
+                        rec["gapChecked"] = int(time.time())
+                        _save(force=False)
+                continue
+            async with _lock:
+                rec = ((_db["tokens"].get(mint) or {}).get("alerted") or {}).get(wallet)
+                if isinstance(rec, dict):
+                    rec.update({"gapSec": gap, "wokeSec": woke or 0,
+                                "gapChecked": int(time.time())})
+                    filled += 1
+        _save()
+    return filled
+
+
+def missing_gaps(mint: str, chat_id) -> int:
+    """How many rows still have nothing to sort on and have not been tried."""
+    entry = _db["tokens"].get(mint) or {}
+    alerted = entry.get("alerted") or {}
+    return sum(1 for r in dormant_buyers(mint, chat_id)
+               if not r["gapSec"]
+               and not (alerted.get(r["wallet"]) or {}).get("gapChecked"))
 
 
 def expire() -> list[str]:
@@ -1309,7 +1391,13 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
                 # falls out of cache in six hours, and by then the answer is
                 # gone. One integer at the moment it is known.
                 "gapSec": gap or 0, "wokeSec": woke or 0,
-                "buyUsd": round(usd), "buyTs": leg["ts"]})
+                "buyUsd": round(usd), "buyTs": leg["ts"],
+                # What the alert actually said about this wallet, in the words
+                # it said it. The card that lists these afterwards was
+                # rebuilding a worse version of a sentence the bot had already
+                # written and thrown away -- and for anything alerted before
+                # the gap was kept, could not rebuild it at all.
+                "why": [r[:160] for r in reasons[:3]]})
     # Buys that arrived while this was being judged are kept, not discarded:
     # they are real top-ups and the sweep will report them together.
     _save(force=False)

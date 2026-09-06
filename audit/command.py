@@ -589,6 +589,33 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
     # Both directions edit the one message rather than sending a new card, so
     # flipping between tokens does not bury the chat.
     if parts[1] == "D":
+        # Reading the chain for gaps the record never kept. A dozen wallets is
+        # a dozen signature walks, so the card says it is working rather than
+        # sitting there looking broken for fifteen seconds.
+        if len(parts) > 3 and parts[2] == "f":
+            mint = ":".join(parts[3:])
+            entry = watch.entry(mint) or {}
+            await _safe_edit(client, tg, chat_id, mid,
+                             "🔍 <b>Reading the chain…</b>\n\n"
+                             "<i>Working out how long each of them had been "
+                             "asleep. A few seconds.</i>",
+                             markup={"inline_keyboard": []})
+            try:
+                filled = await watch.backfill_gaps(mint, chat_id)
+            except Exception as e:
+                print("[dormant backfill]", type(e).__name__, e)
+                filled = 0
+            seat = (entry.get("chats") or {}).get(str(chat_id)) or {}
+            text, kb = dormant_card(entry.get("symbol"), mint,
+                                    watch.dormant_buyers(mint, chat_id),
+                                    since=seat.get("at"))
+            if not filled:
+                text += ("\n<i>Nothing came back this time — either the "
+                         "index would not answer, or those wallets have been "
+                         "active since and no longer read as dormant.</i>")
+            await _safe_edit(client, tg, chat_id, mid, text, markup=kb)
+            return True
+
         target = ":".join(parts[2:])
         if not target or target == "-":
             text, kb = dormant_picker(watch.watching(chat_id),

@@ -32,6 +32,7 @@ import time
 
 import config
 from . import store
+from . import worth as _worth
 import flags
 import repairs
 
@@ -47,6 +48,11 @@ FILE = config.DATA_DIR / "watches.json"
 # exactly the thing worth seeing, and it is the BUY that is small, not the
 # wallet. Tunable per deployment, not per chat — it protects a shared quota.
 MIN_BUY_USD = float(os.getenv("WATCH_MIN_BUY_USD", "250"))
+
+# Longest the whole pricing effort may take before the card falls back to
+# the chain balance. The webhook is answered from this call path, and
+# Helius redelivers what it is not answered about.
+PRICE_BUDGET = float(os.getenv("WATCH_PRICE_BUDGET", "25"))
 
 # A wallet gets one full card per token: its first buy. Everything after that is
 # the same wallet adding to a position it already took, which is a smaller fact
@@ -839,12 +845,18 @@ async def flush_notes(client) -> list[dict]:
     return [n for n in [await _note(client, m, w) for m, w in due_notes()] if n]
 
 
-def _supported(w: dict, record, labels: list, reasons: list) -> tuple[list, list]:
-    """Drop any label the data going out cannot evidence."""
+def _supported(w: dict, record, labels: list, reasons: list,
+               position: dict | None = None) -> tuple[list, list]:
+    """Drop any label the data going out cannot evidence.
+
+    Given the same position the card will be rendered with, so this and the
+    card reach the same verdict. When they were computed from different inputs
+    a badge could survive one check and not the other.
+    """
     out = list(labels)
-    if "whale" in out and not w.get("usdKnown"):
+    if "whale" in out and not _worth.is_whale(w, position):
         out.remove("whale")
-        reasons = [r for r in reasons if not r.startswith("wallet holds $")]
+        reasons = [r for r in reasons if not r.startswith("wallet holds ")]
     # "mm" is not in this list because nothing here infers it: it arrives only
     # when a person has flagged the wallet, and that assertion is its own
     # evidence.
@@ -957,11 +969,32 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
         # an alert that says "could not be priced" about a wallet that prices
         # fine a minute later is worse than an alert that took four seconds
         # longer.
+        #
+        # Each attempt is capped, and so is the lot. The DAS client backs off
+        # on its own -- five doublings, up to half a minute for one call -- so
+        # three uncapped attempts could sit here for a minute and a half while
+        # Helius, hearing nothing back from the webhook, redelivered the same
+        # transaction and started the whole judgement again alongside this one.
+        # A bounded failure that falls through to the chain balance below beats
+        # an unbounded wait that produces a duplicate card.
+        deadline = time.time() + PRICE_BUDGET
         for attempt, wait in enumerate((1.5, 4.0, 0)):
-            if w.get("usdKnown"):
+            if w.get("usdKnown") or time.time() >= deadline:
                 break
-            w.update(await sol.portfolio(leg["wallet"]))
+            try:
+                w.update(await asyncio.wait_for(
+                    sol.portfolio(leg["wallet"]),
+                    timeout=max(2.0, deadline - time.time())))
+            except asyncio.TimeoutError:
+                w["usdKnown"] = False
+                w["priceError"] = "timed out"
+                break
             if w.get("usdKnown"):
+                # The failed attempt's reason, dropped. It was left behind on a
+                # success, so a wallet that priced fine on the second try still
+                # carried "ReadTimeout" into the card, where it reads as a
+                # failure that did not happen.
+                w.pop("priceError", None)
                 store.put_wallet(w)
                 break
             if wait:
@@ -972,7 +1005,12 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
         # not be priced" -- which was printed for a wallet that had simply
         # sold everything and held nothing at all.
         if not w.get("usdKnown"):
-            lamports = await h.get_balance(leg["wallet"])
+            lamports = None
+            try:
+                lamports = await asyncio.wait_for(
+                    h.get_balance(leg["wallet"]), timeout=8)
+            except Exception:
+                pass          # a floor of nothing is still better than a stall
             if lamports is not None and sol_price:
                 w["solOnlyUsd"] = lamports / 1e9 * sol_price
 
@@ -1014,16 +1052,27 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
 
     # Size last. On its own it is a reason to look; alongside either of the
     # above it is what makes them worth interrupting a room for.
-    if w.get("usdKnown") and (w.get("usdTotal") or 0) >= p["whaleUsd"]:
+    # From the largest figure the card can stand behind, not from the index
+    # alone. When the index refuses, the chain's own SOL balance is still a
+    # definite number, and a wallet sitting on three hundred SOL is a whale
+    # whether or not anything will price the rest of it. Refusing to say so
+    # meant one rate limit could silence the alert entirely.
+    known = _worth.reading(w)
+    if known["usd"] and known["usd"] >= p["whaleUsd"]:
         labels.append("whale")
-        reasons.append(f"wallet holds ${round(w['usdTotal']):,} across everything")
+        reasons.append(
+            f"wallet holds ${round(known['usd']):,} across everything"
+            if known["kind"] == "exact" else
+            f"wallet holds at least ${round(known['usd']):,} — in "
+            + " and ".join(known.get("parts") or ["what it holds"])
+            + " alone, with the rest unpriced")
 
     # A label the card cannot stand behind is worse than no alert. Whale is a
     # claim about money, and if the money could not be priced by now the claim
     # has nothing under it.
-    if "whale" in labels and not w.get("usdKnown"):
+    if "whale" in labels and not _worth.is_whale(w):
         labels.remove("whale")
-        reasons = [r for r in reasons if not r.startswith("wallet holds $")]
+        reasons = [r for r in reasons if not r.startswith("wallet holds ")]
 
     if not labels:
         # Remembered as looked-at-and-passed, so its next buy costs nothing to
@@ -1040,14 +1089,6 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     # record prints nothing. Neither is invented.
     snap = await _token_snapshot(client, leg["mint"])
     mcap = snap.get("mcap") or await _mcap(client, leg["mint"])
-
-    # Where the wallet actually stands on this token, when it has a history to
-    # stand on. Read from the same transactions that produced the count, so it
-    # costs one parse call and answers the question the count only raises.
-    position = None
-    if prior:
-        position = await token_position(leg["wallet"], leg["mint"], sol_price,
-                                        snap.get("price"))
 
     record = store.get_gmgn(leg["wallet"])
     record_error = None
@@ -1123,6 +1164,23 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
               "read its history with this token, so not alerting")
         return None
 
+    # Where the wallet actually stands on this token, when it has a history to
+    # stand on. Read from the same transactions that produced the count, so it
+    # costs one parse call and answers the question the count only raises.
+    #
+    # It has to come after that count. It used to sit fifty lines above, where
+    # `prior` still held the previous alert record rather than the transaction
+    # count -- and on this path that record is always None, because a wallet
+    # with one goes to the top-up branch and never reaches here. So the guard
+    # was never true, the call never ran, and the position panel had been
+    # silently missing from every first-alert card since it was added. Nothing
+    # failed; the block just rendered empty, which is the kind of bug that
+    # survives because it looks like a design decision.
+    position = None
+    if prior:
+        position = await token_position(leg["wallet"], leg["mint"], sol_price,
+                                        snap.get("price"))
+
     held_before = None
     if prior:
         sym = (entry.get("symbol") or "").strip().lower()
@@ -1148,7 +1206,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
         reasons.append(f"flagged as {flags.KINDS[f['kind']]['name']} by {who}"
                        + (f" — {f['note']}" if f.get("note") else ""))
 
-    labels, reasons = _supported(w, record, labels, reasons)
+    labels, reasons = _supported(w, record, labels, reasons, position)
     if not labels:
         rec = entry["alerted"][leg["wallet"]]
         rec.update({"claimed": False, "labels": []})

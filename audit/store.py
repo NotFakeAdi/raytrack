@@ -51,6 +51,25 @@ def put_wallet(wallet: dict) -> None:
     if not wallet or not wallet.get("address"):
         return
     wallet = dict(wallet)   # store a copy too, so the caller can keep mutating
+
+    # A failure never overwrites a success.
+    #
+    # Several things write here -- a scan, a watch, the repair sweep -- and one
+    # of them arriving with a rate-limited lookup used to erase a good reading
+    # the others had already paid for. The next card then read the failure out
+    # of the cache and printed "could not be priced" about a wallet that had
+    # been priced correctly a minute earlier. Prices go stale, not wrong; the
+    # older good number is kept and the reader is told when it was taken.
+    old = _wallets.get(wallet["address"])
+    if old and old.get("usdKnown") and not wallet.get("usdKnown"):
+        for k in ("usdKnown", "usdTotal", "positionCount", "positions",
+                  "stableUsd", "pricedAt"):
+            if k in old:
+                wallet[k] = old[k]
+        wallet.pop("priceError", None)
+    elif wallet.get("usdKnown"):
+        wallet["pricedAt"] = int(time.time())
+
     _evict(_wallets)
     _wallets[wallet["address"]] = wallet
 

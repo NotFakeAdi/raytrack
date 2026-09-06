@@ -62,10 +62,18 @@ def test_labels_need_evidence():
     from audit.watch import _supported
     check("whale is dropped when the wallet could not be priced",
           _supported({"usdKnown": False}, {"r": 1}, ["whale", "fresh"], [])[0], ["fresh"])
+    # A whale-sized figure, not merely a successful lookup. The fixture used
+    # to say usdKnown alone, which asserted that a priced but EMPTY wallet
+    # could keep a WHALE badge -- and the code agreed with it, because the
+    # guard asked whether the money was readable and never whether it was big.
+    rich = {"usdKnown": True, "usdTotal": 250_000}
     check("bot and kol are dropped with no GMGN record",
-          _supported({"usdKnown": True}, None, ["whale", "bot", "kol"], [])[0], ["whale"])
+          _supported(rich, None, ["whale", "bot", "kol"], [])[0], ["whale"])
     check("supported labels survive",
-          _supported({"usdKnown": True}, {"r": 1}, ["whale", "bot"], [])[0], ["whale", "bot"])
+          _supported(rich, {"r": 1}, ["whale", "bot"], [])[0], ["whale", "bot"])
+    check("and a priced but empty wallet is not a whale",
+          _supported({"usdKnown": True, "usdTotal": 0}, {"r": 1},
+                     ["whale", "fresh"], [])[0], ["fresh"])
 
 
 # --- the cache handing out shared dicts -------------------------------------
@@ -1397,7 +1405,7 @@ def test_wallet_worth_says_which_of_three_things_it_means():
     check("SOL alone is a floor worth printing",
           "$41" in worth({"usdKnown": False, "solOnlyUsd": 41.2}), True)
     check("and says what is missing from it",
-          "token holdings could not be priced"
+          "would not value the rest"
           in worth({"usdKnown": False, "solOnlyUsd": 41.2}), True)
     check("a refused lookup still says it was refused",
           "the price index did not answer"
@@ -2242,6 +2250,128 @@ def test_a_running_departure_is_shown_not_restarted():
     check("the buttons are routed", 'data.startswith("tb|")' in cb, True)
     check("and only an admin may press them",
           "tb|" in cb and "access.is_admin(uid)" in cb, True)
+
+def test_a_card_never_says_unpriced_about_money_it_is_showing():
+    """A card read "Wallet worth could not be priced" four lines above "Still
+    holding $57.0k" of the token it was reporting on. Both were true readings
+    of different sources; together they were nonsense. The wallet, checked by
+    hand afterwards, priced in under a second at $92,218.
+    """
+    from audit import worth, render
+
+    exact = worth.reading({"usdKnown": True, "usdTotal": 92218,
+                           "positionCount": 2})
+    check("a priced wallet is exact", exact["kind"], "exact")
+
+    empty = worth.reading({"usdKnown": True, "usdTotal": 0})
+    check("a wallet holding nothing is a finding, not a failure",
+          empty["kind"], "empty")
+
+    # The case from the report: the index refused, but the card is holding the
+    # position it is about.
+    floored = worth.reading({"usdKnown": False, "priceError": "timed out"},
+                            {"openUsd": 57_000}, "TOAD")
+    check("what the card can see is a floor", floored["kind"], "floor")
+    check("and the floor is that money", round(floored["usd"]), 57_000)
+    check("named as the token it came from", "TOAD" in floored["parts"], True)
+
+    both = worth.reading({"usdKnown": False, "solOnlyUsd": 31_046},
+                         {"openUsd": 61_172}, "TOAD")
+    check("SOL and the position add up", round(both["usd"]), 92_218)
+
+    nothing = worth.reading({"usdKnown": False, "priceError": "timed out"})
+    check("only with neither is it unknown", nothing["kind"], "unknown")
+
+    # And the line each of those renders as.
+    check("a floor never reads as a total",
+          "at least" in render.worth_line(floored), True)
+    check("a floor never says it could not be priced",
+          "could not be priced" in render.worth_line(floored), False)
+    check("an unknown still says so",
+          "could not be priced" in render.worth_line(nothing), True)
+
+    base = {"kind": "major", "owner": "W", "mint": "M", "labels": ["whale"],
+            "buyUsd": 4100, "mcap": 3.5e6, "symbol": "TOAD", "sig": "s",
+            "priorTxs": 16, "reasons": [], "gmgn": None, "token": {},
+            "usdKnown": False, "priceError": "timed out",
+            "position": {"buys": 16, "sells": 0, "boughtUsd": 74_300,
+                         "soldUsd": 0, "openUsd": 57_000, "openCostUsd": 74_300,
+                         "realisedUsd": 0, "unrealisedUsd": -17_200,
+                         "netUsd": -17_200, "txs": 16, "partial": False}}
+    card = render.watch_alert(base)
+    check("the card built from the report does not contradict itself",
+          "could not be priced" in card, False)
+    check("it shows the floor instead", "at least $57.0k" in card, True)
+    # $57k is showable and not whale-sized, so the badge goes and the figure
+    # stays. That is the pair that used to be impossible: the card could keep
+    # the badge or keep a number, never withdraw one and print the other.
+    check("a floor under the bar withdraws the badge", "WHALE" in card, False)
+    check("without withdrawing the money", "at least $57.0k" in card, True)
+
+    big = render.watch_alert({**base, "solOnlyUsd": 70_000})
+    check("a floor over it keeps the badge", "WHALE" in big, True)
+    check("and says it is a floor", "at least $127k" in big, True)
+
+
+def test_the_position_panel_is_actually_reachable():
+    """It never rendered. The call was guarded by `prior`, which fifty lines
+    above its reassignment still held the previous alert record -- and on that
+    path there is never one, because a wallet with a record goes to the top-up
+    branch. So the guard was never true and the panel was silently missing
+    from every first-alert card. Nothing errored; it just was not there.
+    """
+    import inspect
+    from audit import watch
+    src = inspect.getsource(watch.judge)
+    count = src.index("prior = await token_history")
+    call = src.index("position = await token_position")
+    check("the position is read after the count that guards it",
+          call > count, True)
+    held = src.index("held_before = None")
+    check("and before the payload that carries it", call < held, True)
+
+
+def test_a_failed_price_never_overwrites_a_good_one():
+    """A scan, a watch and the repair sweep all write the same wallet. One of
+    them arriving with a rate-limited lookup erased a reading the others had
+    already paid for, and the next card printed "could not be priced" about a
+    wallet priced correctly a minute earlier.
+    """
+    from audit import store
+    store.put_wallet({"address": "WW", "usdKnown": True, "usdTotal": 92_218,
+                      "positionCount": 2, "enrichedAt": 9e9})
+    store.put_wallet({"address": "WW", "usdKnown": False,
+                      "priceError": "timed out", "enrichedAt": 9e9})
+    got = store.get_wallet("WW")
+    check("the good reading survives the failed one", got["usdKnown"], True)
+    check("with its figure intact", round(got["usdTotal"]), 92_218)
+    check("and no failure hung on it", got.get("priceError"), None)
+    check("when it was taken is recorded", bool(got.get("pricedAt")), True)
+
+    # A better reading still replaces the old one.
+    store.put_wallet({"address": "WW", "usdKnown": True, "usdTotal": 5,
+                      "positionCount": 1, "enrichedAt": 9e9})
+    check("a fresh success does replace it",
+          round(store.get_wallet("WW")["usdTotal"]), 5)
+
+
+def test_pricing_cannot_stall_the_webhook():
+    """Three uncapped attempts, each of which lets the Helius client back off
+    five times, is ninety seconds inside the call that answers the webhook.
+    Helius stops waiting and redelivers, and the same buy is judged twice.
+    """
+    import inspect
+    from audit import watch
+    src = inspect.getsource(watch.judge)
+    check("the pricing effort has a deadline",
+          "deadline = time.time() + PRICE_BUDGET" in src, True)
+    check("every attempt is capped by it",
+          "asyncio.wait_for(" in src and "sol.portfolio(" in src, True)
+    check("so is the chain fallback",
+          "h.get_balance(leg[\"wallet\"]), timeout=8" in src, True)
+    check("and the budget is under half a minute",
+          watch.PRICE_BUDGET <= 30, True)
+
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

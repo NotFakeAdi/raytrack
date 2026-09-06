@@ -14,6 +14,7 @@ import html
 import time
 
 from .classify import NOISE_TAGS
+from . import worth as _worth
 
 CAP = 4096
 
@@ -1389,6 +1390,33 @@ def _token_line(hit: dict) -> str | None:
     return " · ".join(bits) if bits else None
 
 
+def worth_line(read: dict) -> str:
+    """The one line about what the wallet is worth. Always exactly one.
+
+    An absent line is indistinguishable from a card that rendered wrong, and
+    this is the field a reader checks first.
+    """
+    kind = read["kind"]
+    if kind == "exact":
+        return (f"Wallet worth <b>{money(read['usd'])}</b> across "
+                f"{read.get('positions') or 0} positions")
+    if kind == "empty":
+        return "Wallet is <b>empty</b> — <i>nothing priced in it right now</i>"
+    if kind == "floor":
+        # "At least", and then what that at-least is made of. A floor read as a
+        # total is the mistake this wording exists to stop.
+        held = " and ".join(read.get("parts") or []) or "what it holds"
+        return (f"Wallet holds <b>at least {money(read['usd'])}</b> "
+                f"<i>— {held} alone; the price index would not value the "
+                "rest</i>")
+    # Named, not shrugged at. A pricing call that was rate-limited is a
+    # different fact from a wallet holding nothing priceable, and the reader
+    # can act on the difference: one is worth re-checking.
+    return ("Wallet worth <i>could not be priced</i>"
+            + (" <i>— the price index did not answer, not a reading of "
+               "zero</i>" if read.get("error") else ""))
+
+
 def _position_block(hit: dict) -> list[str]:
     """Everything this wallet has done with this token, and where it stands.
 
@@ -1436,12 +1464,14 @@ def watch_alert(hit: dict) -> str:
     g = hit.get("gmgn") or {}
     addr = hit.get("owner") or hit.get("address")
     labels = list(hit.get("labels") or [])
-    # A whale badge is a claim about money. If the card cannot show the money,
-    # it cannot make the claim -- whatever it was handed. This is belt and
-    # braces over the same rule in judge(), because a card that says WHALE
-    # above "could not be priced" is two statements and one of them is false,
-    # and the reader has no way to tell which.
-    if "whale" in labels and not hit.get("usdKnown"):
+    # A whale badge is a claim about money, so it stands exactly as long as the
+    # card can show money. Not "as long as the index answered": a wallet whose
+    # index lookup failed but which demonstrably holds $92k is a whale, and the
+    # card can say so and show the $92k. What it may not do is wear the badge
+    # over a line that says nothing is known -- that is two statements with one
+    # of them false and no way for the reader to tell which.
+    read = _worth.reading(hit, hit.get("position"), hit.get("symbol"))
+    if "whale" in labels and not _worth.is_whale(hit, hit.get("position")):
         labels.remove("whale")
         if not labels:
             labels = ["buyer"]
@@ -1542,21 +1572,7 @@ def watch_alert(hit: dict) -> str:
     # Three different states, and they were being printed as two. A wallet
     # that holds nothing is not a wallet that could not be read, and one that
     # sold out an hour ago is the most interesting of the three.
-    if hit.get("usdKnown") and (hit.get("usdTotal") or 0) > 0:
-        L.append(f"Wallet worth <b>{money(hit['usdTotal'])}</b> across "
-                 f"{hit.get('positionCount', 0)} positions")
-    elif hit.get("usdKnown"):
-        L.append("Wallet is <b>empty</b> — <i>nothing priced in it right now</i>")
-    elif hit.get("solOnlyUsd") is not None:
-        L.append(f"Wallet holds <b>{money(hit['solOnlyUsd'])}</b> in SOL"
-                 " — <i>token holdings could not be priced</i>")
-    else:
-        # Named, not shrugged at. A pricing call that was rate-limited is a
-        # different fact from a wallet holding nothing priceable, and the
-        # reader can act on the difference: one is worth re-checking.
-        L.append("Wallet worth <i>could not be priced</i>"
-                 + (" <i>— the price index did not answer, not a reading of "
-                    "zero</i>" if hit.get("priceError") else ""))
+    L.append(worth_line(read))
 
     # The size reason says exactly what the "Wallet worth" line two rows up
     # already said, and the badge said before that. What belongs here is the

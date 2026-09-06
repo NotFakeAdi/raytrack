@@ -16,6 +16,40 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.06.38",
+        "headline": "A card can no longer say it cannot price money it is showing",
+        "fixed": [
+            "An alert read <i>Wallet worth could not be priced</i> four lines "
+            "above <i>Still holding $57.0k</i> of the very token it was "
+            "reporting on. Checked by hand afterwards, the wallet priced in "
+            "under a second at <b>$94k</b>. Both lines were true readings of "
+            "different sources; together they were nonsense.",
+            "Worth is no longer yes-or-no. When the price index refuses, the "
+            "card adds up what is definite anyway — the chain's own SOL "
+            "balance and the position it is already reporting — and says "
+            "<b>holds at least $88.0k — SOL and TOAD alone</b>. "
+            "<i>Could not be priced</i> is now printed only when genuinely "
+            "nothing is known.",
+            "<b>The position panel had never rendered.</b> Its call was "
+            "guarded by a variable that, fifty lines above where it is set, is "
+            "always empty on that path — so every first-alert card had been "
+            "silently missing <i>ITS POSITION</i> since the panel was written. "
+            "Nothing errored; the block just came out blank.",
+            "A rate-limited lookup could overwrite a good price already in the "
+            "cache, so the next card reported a wallet as unpriceable minutes "
+            "after pricing it correctly. A failure no longer overwrites a "
+            "success.",
+            "Pricing now has a deadline. Three uncapped attempts, each letting "
+            "the index client back off five times, could hold the webhook open "
+            "for ninety seconds — long enough for Helius to give up and "
+            "redeliver the same buy, which is where duplicate cards came from.",
+            "The size badge and the worth line are decided by one function "
+            "instead of two, so <b>WHALE</b> above <i>could not be priced</i> "
+            "is no longer expressible — and the badge now checks that the "
+            "money is whale-sized, not merely readable.",
+        ],
+    },
+    {
         "version": "2026.09.05.37",
         "headline": "A running departure timer is shown, not restarted",
         "changed": [

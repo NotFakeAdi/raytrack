@@ -2348,6 +2348,108 @@ def test_every_card_reports_worth_the_same_way():
           '"solOnlyUsd": subject.get("solOnlyUsd")' in src, True)
 
 
+def test_dormant_buyers_are_listed_longest_asleep_first():
+    """Asked for: a /dormantlist card that picks a watched token and shows how
+    many dormant wallets bought it after it went on the watchlist, sorted by
+    dormancy.
+
+    The sort is the whole point, and it was not storable before: the alert
+    record kept the LABEL (dormant_7d) but never the gap behind it, and the
+    signature history the gap is computed from falls out of cache in six hours.
+    So the number is written down at alert time.
+    """
+    import asyncio
+    import time as _time
+
+    from audit import render, watch
+    from audit import command as ac
+
+    CHAT = -100777
+    now = int(_time.time())
+    MINT = "A13oRB9FFaiUjfi6LdCg6p9ka1u8SfGkUFs4SKvPpump"
+    watch._db = {"tokens": {
+        MINT: {"symbol": "TOAD", "pool": "p0",
+               "chats": {str(CHAT): {"until": now + 86400, "at": now - 3 * 86400}},
+               "alerted": {
+                   "Wshort": {"at": now - 3600, "labels": ["dormant_7d"],
+                              "gapSec": 9 * 86400, "buyUsd": 1200, "buys": 1},
+                   "Wlong": {"at": now - 7200, "labels": ["dormant_10d", "whale"],
+                             "gapSec": 430 * 86400, "wokeSec": 1260,
+                             "buyUsd": 41000, "buys": 3},
+                   "Wmid": {"at": now - 600, "labels": ["dormant_10d"],
+                            "gapSec": 47 * 86400, "buyUsd": 5200, "buys": 1},
+                   # Alerted before this chat joined the watch.
+                   "Wold": {"at": now - 5 * 86400, "labels": ["dormant_7d"],
+                            "gapSec": 900 * 86400, "buyUsd": 99999},
+                   "Wfresh": {"at": now - 300, "labels": ["fresh"], "buyUsd": 700},
+                   # Alerted before the gap was recorded, nothing cached.
+                   "Wlegacy": {"at": now - 900, "labels": ["dormant_7d"],
+                               "buyUsd": 300}}},
+        "MINT1": {"symbol": "PURR", "pool": "p1", "alerted": {},
+                  "chats": {str(CHAT): {"until": now + 86400, "at": now - 100}}}}}
+    watch._save = lambda force=True: None
+
+    rows = watch.dormant_buyers(MINT, CHAT)
+    check("longest asleep first",
+          [r["wallet"] for r in rows], ["Wlong", "Wmid", "Wshort", "Wlegacy"])
+    check("a buyer that woke before this chat was watching is not counted",
+          "Wold" in [r["wallet"] for r in rows], False)
+    check("nor one that was never dormant",
+          "Wfresh" in [r["wallet"] for r in rows], False)
+    check("an unrecorded gap sorts last rather than as zero days",
+          rows[-1]["wallet"], "Wlegacy")
+
+    counts = watch.dormant_counts(CHAT)
+    check("the count is per token", counts[MINT], 4)
+    check("and a token nobody woke for counts zero", counts["MINT1"], 0)
+
+    text, kb = render.dormant_picker(watch.watching(CHAT), counts)
+    labels = [b["text"] for r in kb["inline_keyboard"] for b in r]
+    check("the count is on the button, not behind it",
+          any("4" in l and "TOAD" in l for l in labels), True)
+    check("a token with none says so on its button",
+          any("PURR" in l and "—" in l for l in labels), True)
+
+    sent = []
+
+    async def fake_tg(client, method, **kw):
+        sent.append(kw)
+        return {"result": {"message_id": 1}}
+
+    async def press(d):
+        return await ac.handle_callback(None, d, CHAT, 5, fake_tg, 42)
+
+    check("the picker button fits a callback", len(f"a:D:{MINT}") <= 64, True)
+    check("the token card is owned by the audit handler",
+          asyncio.run(press(f"a:D:{MINT}")), True)
+    card = sent[-1]["text"]
+    check("it counts them", "4</b> woke up for this" in card, True)
+    check("the longest sleep leads", card.index("Wlong") < card.index("Wmid"), True)
+    check("the funding hop is shown when there was one",
+          "before buying" in card, True)
+    check("an unknown gap is named, not invented",
+          "no longer on record" in card, True)
+
+    asyncio.run(press("a:D:MINT1"))
+    check("a token with no sleepers says that plainly",
+          "No dormant wallet has bought this" in sent[-1]["text"], True)
+
+    asyncio.run(press("a:D:-"))
+    check("and the back button returns to the picker",
+          "across 2 watched" in sent[-1]["text"], True)
+
+    import inspect
+    src = inspect.getsource(watch.judge)
+    check("the gap is written down at alert time", '"gapSec": gap or 0' in src, True)
+
+    import commands
+    import helpmenu
+    check("the command is routed",
+          '"dormantlist"' in inspect.getsource(commands._watch_command), True)
+    check("and documented",
+          "/dormantlist" in helpmenu.panel("watch", is_admin=False), True)
+
+
 def test_a_whole_watchlist_can_be_cleared_in_two_presses():
     """Asked for: an unwatch-all button on the /watchlist card. Clearing eight
     watches by typing /unwatch eight times is the kind of chore people stop

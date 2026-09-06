@@ -98,6 +98,9 @@ def panel(which: str, *, is_admin: bool = False) -> str:
             "<b>/watchlist</b>",
             "Tokens on watch here, what each is worth now against when you started, and how many alerts it has fired. Up to 10 at once. It carries an <b>Unwatch all</b> button when there is more than one to stop — it asks first, and names what would go.",
             "",
+            "<b>/dormantlist</b>",
+            "Which sleepers woke up for what. Pick a watched token and it lists every dormant wallet that bought it since you started watching — <b>longest asleep first</b>, with what it spent and whether it was funded just before buying. The count sits on each button, so you can see which token the sleepers went for without opening anything.",
+            "",
             "<b>What sets off an alert</b>",
             "Three kinds of buyer, and nothing else:",
             "<b>Dormant</b> — silent for a week or more, then woke up for this. There is "

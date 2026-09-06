@@ -16,6 +16,27 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.06.40",
+        "headline": "/dormantlist — which sleepers woke up for what",
+        "added": [
+            "<b>/dormantlist</b> opens a card of the tokens this chat is "
+            "watching, with the number of dormant buyers on each button — "
+            "so you can see which token the sleepers went for without opening "
+            "anything.",
+            "Pick one and it lists them <b>longest asleep first</b>: how long "
+            "each had been silent, what it spent, how many times it has come "
+            "back, and whether it was funded shortly before buying. Only "
+            "buyers since <b>your</b> chat started watching, not since whoever "
+            "watched it first.",
+            "The sleep length is now written down when the alert fires. It "
+            "never was — the record kept the label and not the number, and "
+            "the history it is worked out from falls out of cache within six "
+            "hours, so by the time anyone asked, the answer was gone. Older "
+            "alerts show as dormant with the length marked as no longer on "
+            "record, rather than sorted as though they slept for nothing.",
+        ],
+    },
+    {
         "version": "2026.09.06.39",
         "headline": "Clear a whole watchlist from the card",
         "added": [

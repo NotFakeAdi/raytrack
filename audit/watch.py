@@ -244,6 +244,60 @@ def is_watching(mint: str, chat_id) -> bool:
     return bool(seat and (seat.get("until") or 0) > time.time())
 
 
+DORMANT_LABELS = ("dormant_7d", "dormant_10d")
+
+
+def dormant_buyers(mint: str, chat_id) -> list[dict]:
+    """Every dormant wallet that bought this token since THIS chat started.
+
+    Since this chat, not since the token was first watched: the alert record
+    lives on the token and is shared by every room watching it, so a room that
+    joined yesterday would otherwise be shown a week of buys it never saw.
+
+    Sorted by how long each wallet had been asleep, longest first. That is the
+    ordering the list exists for -- a wallet that woke after two years is a
+    different event from one that woke after eight days, and by alert time they
+    are indistinguishable.
+    """
+    entry = _db["tokens"].get(mint) or {}
+    since = ((entry.get("chats") or {}).get(str(chat_id)) or {}).get("at") or 0
+
+    out = []
+    for wallet, rec in (entry.get("alerted") or {}).items():
+        if not isinstance(rec, dict):
+            continue
+        if not any(l in DORMANT_LABELS for l in (rec.get("labels") or [])):
+            continue
+        at = rec.get("at") or 0
+        if since and at < since:
+            continue
+        gap = rec.get("gapSec") or 0
+        if not gap:
+            # Alerted before the gap was recorded. The wallet's own history can
+            # still answer it while the enrichment cache is warm; when it is
+            # not, the row says so rather than sorting on a zero it invented.
+            try:
+                from .solana import dormancy_gap
+                w = store.get_wallet(wallet) or {}
+                gap = dormancy_gap(w.get("recentTs") or [],
+                                   rec.get("buyTs") or at) or 0
+            except Exception:
+                gap = 0
+        out.append({"wallet": wallet, "gapSec": gap,
+                    "wokeSec": rec.get("wokeSec") or 0,
+                    "at": at, "buyUsd": rec.get("buyUsd") or 0,
+                    "buys": rec.get("buys") or 1,
+                    "labels": rec.get("labels") or []})
+    # Longest sleep first; an unknown gap sorts last rather than as zero days.
+    return sorted(out, key=lambda r: (r["gapSec"] or -1), reverse=True)
+
+
+def dormant_counts(chat_id) -> dict:
+    """{mint: how many dormant buyers} for every token this chat watches."""
+    return {t["mint"]: len(dormant_buyers(t["mint"], chat_id))
+            for t in watching(chat_id)}
+
+
 def expire() -> list[str]:
     """Drop every watch whose time is up. Returns the mints that went away
     entirely, so the caller knows whether the webhook needs resyncing."""
@@ -1247,7 +1301,15 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
 
     rec = entry["alerted"][leg["wallet"]]
     rec.update({"at": int(time.time()), "labels": labels, "claimed": False,
-                "lastNote": int(time.time())})
+                "lastNote": int(time.time()),
+                # How long it had been asleep, kept rather than recomputed.
+                # The label says a wallet was dormant; only the number says
+                # which of them was dormant longest, and it is expensive to
+                # work out again later -- the signature history it comes from
+                # falls out of cache in six hours, and by then the answer is
+                # gone. One integer at the moment it is known.
+                "gapSec": gap or 0, "wokeSec": woke or 0,
+                "buyUsd": round(usd), "buyTs": leg["ts"]})
     # Buys that arrived while this was being judged are kept, not discarded:
     # they are real top-ups and the sweep will report them together.
     _save(force=False)

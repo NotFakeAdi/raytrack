@@ -557,7 +557,7 @@ async def handle_membership(client: httpx.AsyncClient, mcm: dict) -> None:
 
 # Every command the router answers to, so a typo can be pointed at the real one.
 KNOWN = ("help", "home", "info", "scan", "price", "holders", "holdercount", "walletcheck", "wallet", "status",
-         "watch", "unwatch", "watchlist", "walletalerts", "trackedwallets",
+         "watch", "unwatch", "watchlist", "dormantlist", "walletalerts", "trackedwallets",
          "flag", "unflag", "flags",
          "list", "top", "settings", "redeem", "add", "remove", "set",
          "newcode", "chats", "lock", "terminatebot", "selftest", "dmuser",
@@ -677,6 +677,14 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
         await reply(client, chat_id,
                     audit_render.watch_list(rows, watch.MAX_PER_CHAT), mid,
                     markup=audit_render.watch_list_keyboard(rows))
+        return
+
+    # Who woke up for what. Costs nothing to open: it reads alerts this chat
+    # has already been sent, so there is no lookup and no rate limit behind it.
+    if cmd in ("dormantlist", "dormants", "sleepers"):
+        text, kb = audit_render.dormant_picker(watch.watching(chat_id),
+                                               watch.dormant_counts(chat_id))
+        await reply(client, chat_id, text, mid, markup=kb)
         return
 
     if not args or not B58.match(args[0]):
@@ -1476,7 +1484,8 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         text, kb = tracked.panel(chat_id)
         await reply(client, chat_id, text, mid, markup=kb)
 
-    elif cmd in ("watch", "unwatch", "watchlist", "watcherlist", "watching", "watches"):
+    elif cmd in ("watch", "unwatch", "watchlist", "watcherlist", "watching", "watches",
+                 "dormantlist", "dormants", "sleepers"):
         await _watch_command(client, cmd, args, chat, uid, mid)
 
     elif cmd == "settings":

@@ -1366,6 +1366,98 @@ def watch_list_stopped(symbols: list[str], who: str) -> str:
         "<code>/watch &lt;mint&gt;</code>"])
 
 
+def dormant_picker(rows: list[dict], counts: dict) -> tuple[str, dict | None]:
+    """Which watched token to look at, with the count on the button itself.
+
+    The count belongs on the button, not behind it. Half the value of this list
+    is seeing at a glance which token the sleepers went for, and a picker that
+    makes you open six cards to find that out is a worse version of scrolling
+    the chat.
+    """
+    if not rows:
+        return ("<b>😴 DORMANT BUYERS</b>\n\n"
+                "Nothing is being watched here.\n\n"
+                "<i>Start with</i> <code>/watch &lt;mint&gt;</code>", None)
+
+    total = sum(counts.get(t["mint"], 0) for t in rows)
+    L = [f"<b>😴 DORMANT BUYERS</b> <i>— {total} across "
+         f"{len(rows)} watched token{'' if len(rows) == 1 else 's'}</i>", ""]
+    if total:
+        L.append("<i>Wallets that had been silent for a week or more, then "
+                 "woke up for one of these. Pick one to see who, longest "
+                 "asleep first.</i>")
+    else:
+        L.append("<i>No dormant wallet has bought any of these since you "
+                 "started watching. That is a real answer, not a missing "
+                 "one.</i>")
+
+    buttons = []
+    for t in rows:
+        n = counts.get(t["mint"], 0)
+        sym = _ticker(t.get("symbol")) if t.get("symbol") else t["mint"][:4]
+        buttons.append({"text": f"{sym} · {n}" if n else f"{sym} · —",
+                        "callback_data": f"a:D:{t['mint']}"})
+    kb = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    return "\n".join(L)[:CAP], {"inline_keyboard": kb}
+
+
+def dormant_card(symbol, mint: str, rows: list[dict],
+                 since: int | None = None) -> tuple[str, dict]:
+    """Who slept, how long, and what they did when they woke up.
+
+    Ordered by the sleep rather than by the buy, because that is the question:
+    the wallet that had been quiet for fourteen months is the one to look at
+    first even if it spent less than the one that woke after eight days.
+    """
+    # Imported here rather than at the top: watch reads its file on import, and
+    # render is imported by things that have no business loading a watch db.
+    from .watch import _span_words
+
+    name = _ticker(symbol) if symbol else mint[:6]
+    head = [f"<b>😴 DORMANT BUYERS</b> <i>— {esc(name)}</i>"]
+    if since:
+        head.append(f"<i>Since you started watching, {_stamp(since)}</i>")
+
+    if not rows:
+        head += ["", "No dormant wallet has bought this since you started "
+                 "watching.", "",
+                 "<i>Every buyer so far was either active recently or did not "
+                 "clear the size floor.</i>"]
+        return "\n".join(head), dormant_keyboard(mint)
+
+    head += ["", f"<b>{len(rows)}</b> woke up for this, longest sleep first.", ""]
+    for i, r in enumerate(rows[:12], 1):
+        # The sleep is the headline of every row, so it leads the line.
+        slept = (f"<b>{_span_words(r['gapSec'])}</b> asleep" if r["gapSec"]
+                 else "<b>asleep</b> <i>— for how long is no longer on record</i>")
+        line = [f"{i}. {slept}"]
+        bits = []
+        if r.get("buyUsd"):
+            bits.append(f"bought {money(r['buyUsd'])}")
+        if (r.get("buys") or 1) > 1:
+            bits.append(f"{r['buys']} buys since")
+        if r.get("wokeSec"):
+            # The funding hop. A wallet funded twenty minutes before it bought
+            # is the more interesting kind of dormant, not the less.
+            bits.append(f"moved {_left(r['wokeSec'])} before buying")
+        if r.get("at"):
+            bits.append(_stamp(r["at"]))
+        if bits:
+            line.append("<i>" + " · ".join(bits) + "</i>")
+        line.append(f"<code>{esc(r['wallet'])}</code>")
+        head += line + [""]
+
+    if len(rows) > 12:
+        head.append(f"<i>and {len(rows) - 12} more</i>")
+    return "\n".join(head)[:CAP], dormant_keyboard(mint)
+
+
+def dormant_keyboard(mint: str) -> dict:
+    return {"inline_keyboard": [
+        [{"text": "↩ All tokens", "callback_data": "a:D:-"},
+         {"text": "🔄 Refresh", "callback_data": f"a:D:{mint}"}]]}
+
+
 def _left(seconds) -> str:
     seconds = int(seconds or 0)
     if seconds >= 86400:

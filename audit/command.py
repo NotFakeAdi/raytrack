@@ -23,6 +23,7 @@ from .render import _holder_row, holder_card, holder_keyboard
 from .render import watch_already, watch_already_keyboard
 from .render import watch_offer, watch_offer_keyboard
 from .render import watch_list_confirm, watch_list_stopped
+from .render import dormant_picker, dormant_card
 from .market import jupiter_holders, market_for
 from .quote import quote
 from . import chart
@@ -582,6 +583,24 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
                 else "<i>Nothing was being watched here.</i>",
                 markup={"inline_keyboard": []})
             return True
+        return True
+
+    # /dormantlist: pick a watched token, then the sleepers that bought it.
+    # Both directions edit the one message rather than sending a new card, so
+    # flipping between tokens does not bury the chat.
+    if parts[1] == "D":
+        target = ":".join(parts[2:])
+        if not target or target == "-":
+            text, kb = dormant_picker(watch.watching(chat_id),
+                                      watch.dormant_counts(chat_id))
+            await _safe_edit(client, tg, chat_id, mid, text, markup=kb)
+            return True
+        entry = watch.entry(target) or {}
+        seat = (entry.get("chats") or {}).get(str(chat_id)) or {}
+        text, kb = dormant_card(entry.get("symbol"), target,
+                                watch.dormant_buyers(target, chat_id),
+                                since=seat.get("at"))
+        await _safe_edit(client, tg, chat_id, mid, text, markup=kb)
         return True
 
     # The window buttons under a holder card.

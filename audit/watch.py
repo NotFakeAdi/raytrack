@@ -291,9 +291,50 @@ def dormant_buyers(mint: str, chat_id) -> list[dict]:
                     "checked": rec.get("gapChecked") or 0,
                     # The alert's own sentences, when it kept them.
                     "why": rec.get("why") or [],
-                    "labels": rec.get("labels") or []})
+                    "labels": rec.get("labels") or [],
+                    # The position, kept price-free. What it is worth today is
+                    # worked out at the render, from one price for the card,
+                    # rather than stored per wallet and wrong within the hour.
+                    "posAt": rec.get("posAt") or 0,
+                    "heldTokens": rec.get("heldTokens") or 0,
+                    "costUsd": rec.get("costUsd") or 0,
+                    "boughtUsd": rec.get("boughtUsd") or 0,
+                    "soldUsd": rec.get("soldUsd") or 0,
+                    "realisedUsd": rec.get("realisedUsd") or 0,
+                    "posBuys": rec.get("posBuys") or 0,
+                    "posSells": rec.get("posSells") or 0,
+                    "posPartial": rec.get("posPartial") or False})
     # Longest sleep first; an unknown gap sorts last rather than as zero days.
     return sorted(out, key=lambda r: (r["gapSec"] or -1), reverse=True)
+
+
+def value_positions(rows: list[dict], spot: float | None,
+                    supply: float | None = None) -> list[dict]:
+    """Price each stored position at today's number, once, for the whole card.
+
+    Average entry is given as a market cap rather than a price per token,
+    because that is the unit every other line on these cards uses and the one
+    people actually compare -- "got in at $340k" means something on sight,
+    "$0.00000034 a token" does not.
+    """
+    for r in rows:
+        held, cost = r.get("heldTokens") or 0, r.get("costUsd") or 0
+        # Zero held is a reading, not a gap: the wallet is out. Only an unread
+        # position or a missing price leaves this unknown -- a sold-out sleeper
+        # that printed nothing looked the same as one nobody had checked.
+        read = bool(r.get("posAt")) and spot
+        r["bagUsd"] = (held * spot) if read else None
+        # Realised is money already out. Unrealised is only knowable with a
+        # price; without one the row shows what is certain and says so.
+        r["unrealUsd"] = ((r["bagUsd"] - cost) if r["bagUsd"] is not None
+                          else None)
+        r["pnlUsd"] = ((r.get("realisedUsd") or 0) + r["unrealUsd"]
+                       if r["unrealUsd"] is not None else None)
+        # Cost per token, then the cap that price implies.
+        avg = (cost / held) if (held and cost) else None
+        r["avgEntryUsd"] = avg
+        r["avgEntryMc"] = (avg * supply) if (avg and supply) else None
+    return rows
 
 
 def dormant_counts(chat_id) -> dict:
@@ -325,8 +366,13 @@ async def backfill_gaps(mint: str, chat_id, limit: int = BACKFILL_BATCH) -> int:
     Returns how many were filled in.
     """
     # Already-read wallets are skipped, not read again: one that came back with
-    # no gap has been answered, and paying for that answer twice is how a
-    # button that looks free stops being free.
+    # no gap has been answered, and paying for that answer twice is how a read
+    # that looks free stops being free.
+    #
+    # These facts are about the wallet, not about the room asking, so they are
+    # cached on the token's own record and every chat watching it gets the
+    # benefit. What is per-chat is which rows you are shown, which comes from
+    # your own start time.
     rows = [r for r in dormant_buyers(mint, chat_id)
             if not r["gapSec"] and not r.get("checked")][:limit]
     if not rows:
@@ -378,6 +424,66 @@ def missing_gaps(mint: str, chat_id) -> int:
     return sum(1 for r in dormant_buyers(mint, chat_id)
                if not r["gapSec"]
                and not (alerted.get(r["wallet"]) or {}).get("gapChecked"))
+
+
+# Only the rows a card actually shows. Reading a position is a signature walk
+# and a parse per wallet, so doing it for a hundred sleepers to print twelve of
+# them would be paying for eighty-eight answers nobody reads.
+POSITION_ROWS = 12
+POSITION_TTL = 6 * 3600
+
+
+async def backfill_positions(mint: str, chat_id, sol_price: float | None = None,
+                             limit: int = POSITION_ROWS) -> int:
+    """What each sleeper actually did with the token: cost, bag, realised.
+
+    Stored in the price-independent form -- tokens still held, what they cost,
+    what was taken out -- so the card can value the bag at today's price
+    without going back to the chain. A stored dollar figure would be wrong
+    within the hour; a stored token count stays right until they trade again.
+
+    Read only for the rows that get shown, and only once every few hours.
+    """
+    rows = [r for r in dormant_buyers(mint, chat_id)][:limit]
+    now = int(time.time())
+    todo = [r for r in rows if now - (r.get("posAt") or 0) > POSITION_TTL]
+    if not todo:
+        return 0
+
+    px = sol_price or sol_price_hint()
+    done = 0
+    # Four at a time. Serial made a twelve-row card take half a minute; all
+    # twelve at once is twelve concurrent signature walks into the same rate
+    # limit, which is how the whole batch comes back empty.
+    for i in range(0, len(todo), 4):
+        chunk = todo[i:i + 4]
+        got = await asyncio.gather(
+            *(token_position(r["wallet"], mint, px) for r in chunk),
+            return_exceptions=True)
+        async with _lock:
+            alerted = (_db["tokens"].get(mint) or {}).get("alerted") or {}
+            for r, p in zip(chunk, got):
+                rec = alerted.get(r["wallet"])
+                if not isinstance(rec, dict):
+                    continue
+                if not isinstance(p, dict):
+                    # Marked anyway, so a wallet whose history will not parse
+                    # is not retried on every open.
+                    rec["posAt"] = now
+                    continue
+                rec.update({
+                    "posAt": now,
+                    "heldTokens": p.get("heldTokens") or 0,
+                    "costUsd": round(p.get("openCostUsd") or 0, 2),
+                    "boughtUsd": round(p.get("boughtUsd") or 0, 2),
+                    "soldUsd": round(p.get("soldUsd") or 0, 2),
+                    "realisedUsd": round(p.get("realisedUsd") or 0, 2),
+                    "posBuys": p.get("buys") or 0,
+                    "posSells": p.get("sells") or 0,
+                    "posPartial": bool(p.get("partial"))})
+                done += 1
+        _save()
+    return done
 
 
 def expire() -> list[str]:

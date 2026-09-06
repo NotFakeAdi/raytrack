@@ -312,6 +312,13 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
             return
         kind, page = parts[2], int(parts[3])
 
+        if parts[1] == "home":
+            text, kb = chatlist.chooser()
+            await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                     text=text, parse_mode="HTML", disable_web_page_preview=True,
+                     reply_markup=kb)
+            return
+
         # Schedule a departure from a chat the owner is not in. /terminatebot
         # only ever worked from inside the room, which is no use for a private
         # server somebody is testing the bot in.
@@ -1317,14 +1324,14 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         # people's handles, chat ids and the codes they used; asking for it in a
         # room shows all of that to the room. It goes to the asker's own chat and
         # the room is told only that it went somewhere.
-        await _privately(client, chat_id, uid, mid, *chatlist.panel("dm"))
+        await _privately(client, chat_id, uid, mid, *chatlist.chooser())
 
     elif cmd == "chats" and access.is_admin(uid):
-        # The same panel /dmuser opens, on the groups tab. It used to print a
-        # flat list of ids and titles with no buttons on it, so the one thing
-        # somebody opens this to do -- take an access back -- meant reading an
-        # id off the screen and going to find another command.
-        await _privately(client, chat_id, uid, mid, *chatlist.panel("group"))
+        # Groups or direct messages first, then the list with its buttons.
+        # It used to print a flat list of ids and titles with nothing to press,
+        # so the one thing somebody opens this to do -- take an access back --
+        # meant reading an id off the screen and finding another command.
+        await _privately(client, chat_id, uid, mid, *chatlist.chooser())
 
     elif cmd in ("announce", "post") and access.is_admin(uid):
         # Written for the rooms rather than for whoever runs this -- the

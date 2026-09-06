@@ -2362,12 +2362,12 @@ def test_access_can_be_taken_back_from_the_list_it_is_shown_on():
     import helpmenu
 
     src = inspect.getsource(commands.handle)
-    check("/chats opens the panel, not a flat list",
-          'chatlist.panel("group")' in src, True)
+    check("/chats asks which list before showing one",
+          "chatlist.chooser()" in src, True)
     check("and the old id-and-title dump is gone",
           "Unlocked chats" in src, False)
     check("it still only goes to a direct message",
-          "_privately(client, chat_id, uid, mid, *chatlist.panel" in src, True)
+          "_privately(client, chat_id, uid, mid, *chatlist.chooser())" in src, True)
 
     panel_src = inspect.getsource(chatlist.panel)
     check("revoke asks before it acts", "cl|revq|" in panel_src, True)
@@ -2498,6 +2498,74 @@ def test_dormant_buyers_are_listed_longest_asleep_first():
           '"dormantlist"' in inspect.getsource(commands._watch_command), True)
     check("and documented",
           "/dormantlist" in helpmenu.panel("watch", is_admin=False), True)
+
+
+def test_a_sleeper_row_says_what_the_position_did():
+    """Asked for: average entry, current bag worth and cumulative P&L on each
+    dormant buyer.
+
+    Stored price-free -- tokens held and what they cost -- so one price values
+    the whole card and a stored dollar figure cannot go stale. Average entry is
+    quoted as a market cap, which is the unit every other line uses.
+    """
+    import inspect
+
+    from audit import render, watch
+
+    rows = [
+        {"wallet": "Win", "gapSec": 90 * 86400, "at": 0, "posAt": 1,
+         "heldTokens": 1_274_827, "costUsd": 67_623, "realisedUsd": 0,
+         "posSells": 0},
+        {"wallet": "Wout", "gapSec": 60 * 86400, "at": 0, "posAt": 1,
+         "heldTokens": 0, "costUsd": 0, "realisedUsd": 41_200, "posSells": 3},
+        {"wallet": "Wdown", "gapSec": 30 * 86400, "at": 0, "posAt": 1,
+         "heldTokens": 500_000, "costUsd": 90_000, "realisedUsd": -2_000,
+         "posSells": 1},
+        {"wallet": "Wunread", "gapSec": 10 * 86400, "at": 0},
+    ]
+    spot = 0.06982
+    watch.value_positions(rows, spot, 69_829_300 / spot)
+    line = {r["wallet"]: render._dormant_position(r) for r in rows}
+
+    check("a holder shows entry, bag and P&L",
+          all(w in line["Win"] for w in ("in at", "bag", "P&amp;L")), True)
+    check("the bag is the tokens at today's price",
+          "$89.0k" in line["Win"], True)
+    check("and P&L is what that is against the cost",
+          "+$21.4k" in line["Win"], True)
+    check("entry is a market cap, not a price per token",
+          "in at <b>$53M</b> mc" in line["Win"], True)
+
+    check("a wallet that sold out says so", "sold out" in line["Wout"], True)
+    check("and still shows what it took out", "+$41.2k" in line["Wout"], True)
+    check("a loss is signed as one", "−$57.1k" in line["Wdown"], True)
+    check("an unread position claims nothing at all", line["Wunread"], "")
+
+    # No price: what is certain still prints, what is not does not.
+    watch.value_positions(rows, None, None)
+    dry = {r["wallet"]: render._dormant_position(r) for r in rows}
+    check("with no price there is no bag", "bag" in dry["Win"], False)
+    check("nor an invented P&L", "P&amp;L" in dry["Win"], False)
+    check("but the cost is still known",
+          "paid <b>$67.6k</b>" in dry["Win"], True)
+    check("and so is anything realised",
+          "+$41.2k realised" in dry["Wout"], True)
+
+    src = inspect.getsource(watch.backfill_positions)
+    check("positions are stored price-free", '"heldTokens"' in src, True)
+    check("no dollar figure that would go stale is stored",
+          '"bagUsd"' in src or '"pnlUsd"' in src, False)
+    check("only the rows a card shows are read", "[:limit]" in src, True)
+    check("and not on every open", "POSITION_TTL" in src, True)
+    check("read a few at a time, not all at once or one by one",
+          "range(0, len(todo), 4)" in src, True)
+
+    from audit import command as ac
+    price = inspect.getsource(ac._dormant_rows)
+    check("one price lookup values the whole card",
+          price.count("market_for(") , 1)
+    check("and it reads the field the market row actually carries",
+          'm.get("priceUsd")' in price, True)
 
 
 def test_a_missing_sleep_length_is_recoverable_not_a_shrug():

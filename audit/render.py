@@ -1462,6 +1462,11 @@ def dormant_card(symbol, mint: str, rows: list[dict],
             bits.append(_stamp(r["at"]))
         if bits:
             line.append("<i>" + " · ".join(bits) + "</i>")
+        # Where the wallet stands on this token: what it paid, what the bag is
+        # worth now, and everything realised and on paper added together. The
+        # sleep says who woke up; this says whether they were right.
+        if pos := _dormant_position(r):
+            line.append(pos)
         # What the alert itself said, when it was kept. The bot already wrote
         # this sentence once; rebuilding a worse one from the parts was the
         # bug, not the missing number.
@@ -1474,6 +1479,38 @@ def dormant_card(symbol, mint: str, rows: list[dict],
     if len(rows) > 12:
         head.append(f"<i>and {len(rows) - 12} more</i>")
     return "\n".join(head)[:CAP], dormant_keyboard(mint, blank)
+
+
+def _dormant_position(r: dict) -> str:
+    """Average entry, what the bag is worth now, and cumulative P&L.
+
+    One line, in that order, because that is the order the questions come in:
+    what did they pay, what is it worth, are they up. Anything not known is
+    left out rather than printed as a zero -- a wallet whose position has not
+    been read yet has no P&L, and "$0" is a claim.
+    """
+    if not r.get("posAt"):
+        return ""
+    bits = []
+    if r.get("avgEntryMc"):
+        bits.append(f"in at <b>{money(r['avgEntryMc'])}</b> mc")
+    elif r.get("costUsd"):
+        bits.append(f"paid <b>{money(r['costUsd'])}</b>")
+    if r.get("bagUsd") is not None:
+        # Sold out reads differently from still being in, and both read
+        # differently from a position nobody has read yet.
+        bits.append(f"bag <b>{money(r['bagUsd'])}</b>" if r["bagUsd"] > 0
+                    else "<b>sold out</b>")
+    if r.get("pnlUsd") is not None:
+        bits.append(f"P&amp;L <b>{signed(r['pnlUsd'])}</b>")
+    elif r.get("realisedUsd"):
+        bits.append(f"{signed(r['realisedUsd'])} realised")
+    if r.get("posSells"):
+        bits.append(f"{r['posSells']} sell{'' if r['posSells'] == 1 else 's'}")
+    if not bits:
+        return ""
+    tail = " <i>· last 100 txs</i>" if r.get("posPartial") else ""
+    return "▸ " + " · ".join(bits) + tail
 
 
 def dormant_keyboard(mint: str, missing: int = 0) -> dict:

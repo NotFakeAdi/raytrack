@@ -16,6 +16,31 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.06.42",
+        "headline": "Sleepers show their position; access is revoked from the list",
+        "added": [
+            "Each row of <b>/dormantlist</b> now says what the wallet got in "
+            "at, what its bag is worth today and its cumulative P&amp;L — "
+            "<i>in at $53M mc · bag $89.0k · P&amp;L +$21.4k</i>. A wallet that "
+            "sold out says so and shows what it took out.",
+            "<b>/chats</b> and <b>/dmuser</b> now open by asking which list you "
+            "want, groups or direct messages, and every row there carries "
+            "<b>🚫 Revoke</b> and <b>⏳ Terminate</b>. Revoke asks first: it is "
+            "one tap from Terminate on a phone and it is not a pause — "
+            "access, schedule and greeting all go and coming back needs a new "
+            "code.",
+        ],
+        "fixed": [
+            "The groups page listed <b>people</b> where the room names should "
+            "have been. It showed whoever redeemed the code, so three rows read "
+            "as handles and there was no way to tell which room a Revoke button "
+            "belonged to.",
+            "<b>/chats</b> printed a flat list of ids with nothing to press, "
+            "while the help page had been describing the panel with the buttons "
+            "for releases. Only the command had drifted.",
+        ],
+    },
+    {
         "version": "2026.09.06.41",
         "headline": "The sleep length is read back on its own",
         "fixed": [

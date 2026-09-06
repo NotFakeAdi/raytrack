@@ -494,6 +494,29 @@ async def _safe_edit(client, tg, chat_id, mid, text, markup=None):
 _dormant_filling: set = set()
 
 
+async def _dormant_rows(client, mint: str, chat_id: int) -> list[dict]:
+    """The sleepers, with their positions priced at today's number.
+
+    One market lookup for the whole card rather than one per wallet: what each
+    holds is stored as a token count, so the same price values all of them.
+    """
+    rows = watch.dormant_buyers(mint, chat_id)
+    spot = supply = None
+    try:
+        m = await market_for(client, mint) or {}
+        # priceUsd is what the market row carries; `price` is the name the
+        # watch snapshot uses. Reading only the second one gave every row a
+        # cost and no bag, which reads as a wallet that spent and got nothing.
+        spot = m.get("priceUsd") or m.get("price")
+        # Supply from the two figures the index already returned, so the
+        # average entry can be quoted as a market cap without another call.
+        if spot and m.get("marketCap"):
+            supply = m["marketCap"] / spot
+    except Exception as e:
+        print("[dormant price]", mint[:8], type(e).__name__, e)
+    return watch.value_positions(rows, spot, supply)
+
+
 async def _dormant_fill(client, tg, chat_id: int, mid: int, mint: str,
                         edit_now: bool = True) -> None:
     """Work out the missing sleep lengths and rewrite the card with them.
@@ -518,14 +541,20 @@ async def _dormant_fill(client, tg, chat_id: int, mid: int, mint: str,
                              "🔍 <b>Reading the chain…</b>\n\n"
                              "<i>Working out how long each of them had been "
                              "asleep.</i>", markup={"inline_keyboard": []})
+        filled = 0
         try:
+            # Sleep lengths first: they decide the order, and the order decides
+            # which twelve rows are worth reading a position for.
             filled = await watch.backfill_gaps(mint, chat_id)
         except Exception as e:
             print("[dormant fill]", mint[:8], type(e).__name__, e)
-            filled = 0
+        try:
+            filled += await watch.backfill_positions(mint, chat_id)
+        except Exception as e:
+            print("[dormant positions]", mint[:8], type(e).__name__, e)
         seat = (entry.get("chats") or {}).get(str(chat_id)) or {}
         text, kb = dormant_card(entry.get("symbol"), mint,
-                                watch.dormant_buyers(mint, chat_id),
+                                await _dormant_rows(client, mint, chat_id),
                                 since=seat.get("at"))
         if not filled:
             text += ("\n<i>Nothing came back — either the index would not "
@@ -657,11 +686,13 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
             return True
         entry = watch.entry(target) or {}
         seat = (entry.get("chats") or {}).get(str(chat_id)) or {}
-        rows = watch.dormant_buyers(target, chat_id)
+        rows = await _dormant_rows(client, target, chat_id)
         # Anything still unread gets read now, in the background. The card goes
         # up immediately saying so, and rewrites itself when the numbers land:
         # a card that answers in one step is worth thirty seconds of "reading".
-        if any(not r["gapSec"] and not r.get("checked") for r in rows):
+        stale = int(time.time()) - watch.POSITION_TTL
+        if any((not r["gapSec"] and not r.get("checked"))
+               or (r.get("posAt") or 0) < stale for r in rows[:watch.POSITION_ROWS]):
             asyncio.create_task(
                 _dormant_fill(client, tg, chat_id, mid, target, edit_now=False))
         text, kb = dormant_card(entry.get("symbol"), target, rows,

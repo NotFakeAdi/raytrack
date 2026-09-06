@@ -30,7 +30,16 @@ def _ago(ts) -> str:
 
 
 def _name(row: dict) -> str:
-    return html.escape(str(row.get("who") or row.get("title") or row.get("id")))
+    """What to call this row: the room for a group, the person for a DM.
+
+    It was `who or title` for both, and `who` on a group row is whoever
+    redeemed the code -- so the groups page listed three people's handles where
+    the room names should have been, and there was no way to tell which room a
+    Revoke button belonged to. On a direct message the two are the same thing.
+    """
+    if row.get("type") == "private":
+        return html.escape(str(row.get("who") or row.get("title") or row.get("id")))
+    return html.escape(str(row.get("title") or row.get("who") or row.get("id")))
 
 
 def _rows(kind: str) -> list[dict]:
@@ -38,6 +47,26 @@ def _rows(kind: str) -> list[dict]:
     rows = [r for r in access.chats()
             if (r.get("type") == "private") == want_private]
     return sorted(rows, key=lambda r: -(r.get("lastSeen") or r.get("added") or 0))
+
+
+def chooser() -> tuple[str, dict]:
+    """Which list, before any list.
+
+    Landing straight on one of them means whoever asked is looking at half the
+    answer and has to notice a tab button to find the other half. Two rooms and
+    two people are different questions -- "where has this ended up" and "who is
+    using it" -- and picking one is a fair first step.
+    """
+    counts = {k: len(_rows(k)) for k, _ in TABS}
+    total = counts["dm"] + counts["group"]
+    L = [f"<b>🔑 Access</b> · {total} in total", "",
+         f"<b>{counts['group']}</b> group{'' if counts['group'] == 1 else 's'} · "
+         f"<b>{counts['dm']}</b> direct message{'' if counts['dm'] == 1 else 's'}",
+         "", "<i>Pick one. Every row there has a button to take its access "
+         "back, or to schedule the bot out of it.</i>"]
+    kb = [[{"text": f"👥 Groups ({counts['group']})", "callback_data": "cl|p|group|0"}],
+          [{"text": f"💬 Direct messages ({counts['dm']})", "callback_data": "cl|p|dm|0"}]]
+    return "\n".join(L), {"inline_keyboard": kb}
 
 
 def panel(kind: str = "dm", page: int = 0) -> tuple[str, dict]:
@@ -81,10 +110,12 @@ def panel(kind: str = "dm", page: int = 0) -> tuple[str, dict]:
             ])
 
     # The other tab always, with its count, so switching is a decision rather
-    # than a guess about whether anything is over there.
+    # than a guess about whether anything is over there. Back returns to the
+    # chooser, which is where both commands now start.
     kb.append([{"text": f"{dict(TABS)[other]} ({counts[other]})",
                 "callback_data": f"cl|p|{other}|0"},
                {"text": "🔄 Refresh", "callback_data": f"cl|p|{kind}|{page}"}])
+    kb.append([{"text": "↩ Back", "callback_data": "cl|home|dm|0"}])
 
     L.append("<i>Revoke ends access now. Terminate schedules the bot out of the "
              "chat, which it can do without being an admin there."

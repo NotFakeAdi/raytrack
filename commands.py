@@ -364,6 +364,16 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
                      reply_markup=kb)
             return
 
+        # Ask, then act. Revoke sits one tap from Terminate and takes access
+        # back for good -- the row, the schedule and the greeting all go, and
+        # returning needs a code somebody has to issue.
+        if parts[1] == "revq":
+            text, kb = chatlist.revoke_confirm(kind, page, parts[4])
+            await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                     text=text, parse_mode="HTML", disable_web_page_preview=True,
+                     reply_markup=kb)
+            return
+
         if parts[1] == "rev":
             target = parts[4]
             access.forget(target)
@@ -1310,11 +1320,11 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         await _privately(client, chat_id, uid, mid, *chatlist.panel("dm"))
 
     elif cmd == "chats" and access.is_admin(uid):
-        rows = access.chats()
-        lines = [f"<code>{c['id']}</code> {html.escape(str(c['title']))} · {c['type']}"
-                 for c in rows] or ["Nothing unlocked by code yet."]
-        await _privately(client, chat_id, uid, mid,
-                         "<b>Unlocked chats</b>" + '\n' + '\n'.join(lines), None)
+        # The same panel /dmuser opens, on the groups tab. It used to print a
+        # flat list of ids and titles with no buttons on it, so the one thing
+        # somebody opens this to do -- take an access back -- meant reading an
+        # id off the screen and going to find another command.
+        await _privately(client, chat_id, uid, mid, *chatlist.panel("group"))
 
     elif cmd in ("announce", "post") and access.is_admin(uid):
         # Written for the rooms rather than for whoever runs this -- the

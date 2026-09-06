@@ -184,7 +184,7 @@ def panel(which: str, *, is_admin: bool = False) -> str:
                 "<b>/usage</b> — what the Helius key has cost this month, what "
                 "is spending it, and whether the pace lasts the month",
                 "<b>/newcode</b> — mint an access code",
-                "<b>/chats</b> — everyone with access, DMs and groups on separate pages, with revoke buttons",
+                "<b>/chats</b> — everyone with access, DMs and groups on separate pages, five at a time. Each row has <b>🚫 Revoke</b> (asks first, then ends access and tells them) and <b>⏳ Terminate</b> (schedules the bot out of the room). Goes to your DMs, never to the room you asked in",
                 "<b>/lock &lt;chat id&gt;</b> — revoke a chat's access",
                 "",
                 # The single most reported "bug", and it is not one: Telegram

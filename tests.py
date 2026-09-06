@@ -2348,6 +2348,55 @@ def test_every_card_reports_worth_the_same_way():
           '"solOnlyUsd": subject.get("solOnlyUsd")' in src, True)
 
 
+def test_access_can_be_taken_back_from_the_list_it_is_shown_on():
+    """Asked for: a button to revoke access per chat. The panel that has those
+    buttons already existed -- /dmuser opened it -- but /chats printed a flat
+    list of ids and titles with no buttons at all, so the one thing somebody
+    opens it to do meant reading an id off the screen and finding another
+    command. The help page had been describing the panel for releases.
+    """
+    import inspect
+
+    import chatlist
+    import commands
+    import helpmenu
+
+    src = inspect.getsource(commands.handle)
+    check("/chats opens the panel, not a flat list",
+          'chatlist.panel("group")' in src, True)
+    check("and the old id-and-title dump is gone",
+          "Unlocked chats" in src, False)
+    check("it still only goes to a direct message",
+          "_privately(client, chat_id, uid, mid, *chatlist.panel" in src, True)
+
+    panel_src = inspect.getsource(chatlist.panel)
+    check("revoke asks before it acts", "cl|revq|" in panel_src, True)
+    check("terminate is still one step, because it is reversible",
+          "cl|term|" in panel_src, True)
+
+    text, kb = chatlist.revoke_confirm("group", 0, -100777)
+    labels = [b["text"] for r in kb["inline_keyboard"] for b in r]
+    check("the confirm offers both ways out",
+          ["Yes, revoke" in l or "Keep access" in l for l in labels], [True, True])
+    check("only the yes button actually revokes",
+          [b["callback_data"] for r in kb["inline_keyboard"] for b in r][0],
+          "cl|rev|group|0|-100777")
+    check("and it says what cannot be undone", "needs a new code" in text, True)
+    check("and that it is not the same as removing the bot",
+          "Terminate" in text, True)
+
+    cb = inspect.getsource(commands.handle_callback)
+    check("the question is routed", 'parts[1] == "revq"' in cb, True)
+    check("only an admin reaches any of it",
+          cb.index('data.startswith("cl|")') < cb.index('parts[1] == "revq"')
+          and "access.is_admin(uid)" in cb, True)
+
+    pages = " ".join(helpmenu.panel(w, is_admin=True)
+                     for w in ("home", "audit", "watch", "track"))
+    check("the help describes what the command now does",
+          "🚫 Revoke" in pages and "asks first" in pages, True)
+
+
 def test_dormant_buyers_are_listed_longest_asleep_first():
     """Asked for: a /dormantlist card that picks a watched token and shows how
     many dormant wallets bought it after it went on the watchlist, sorted by

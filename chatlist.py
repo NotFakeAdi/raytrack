@@ -64,8 +64,12 @@ def panel(kind: str = "dm", page: int = 0) -> tuple[str, dict]:
                      f"{html.escape(str(r.get('viaCode') or '—'))}</i>")
             L.append(f"<code>{r['id']}</code>")
             L.append("")
+            # Revoke asks first. It is one tap from Terminate in a two-column
+            # keyboard, and it is not undoable -- access, schedule and greeting
+            # all go, and coming back needs a fresh code. A slip on a phone
+            # should not be able to do that silently.
             kb.append([{"text": f"🚫 Revoke {_name(r)[:14]}",
-                        "callback_data": f"cl|rev|{kind}|{page}|{r['id']}"},
+                        "callback_data": f"cl|revq|{kind}|{page}|{r['id']}"},
                        {"text": "⏳ Terminate",
                         "callback_data": f"cl|term|{kind}|{page}|{r['id']}"}])
         if pages > 1:
@@ -89,6 +93,38 @@ def panel(kind: str = "dm", page: int = 0) -> tuple[str, dict]:
     # Telegram refuses an edit whose text has not changed, so a refresh that
     # found nothing new would fail silently and read as a dead button.
     L.append(f"<i>as of {time.strftime('%H:%M:%S UTC', time.gmtime())}</i>")
+    return "\n".join(L)[:4096], {"inline_keyboard": kb}
+
+
+def revoke_confirm(kind: str, page: int, chat_id, row: dict | None = None) -> tuple[str, dict]:
+    """Asked before access is taken back, because it cannot be given back.
+
+    Revoke is not a pause. access.forget() drops the row, the schedule and the
+    greeting, so returning needs a code somebody has to be issued — which is
+    the intended behaviour and exactly why one stray tap should not reach it.
+    """
+    row = row or next((r for r in access.chats()
+                       if str(r["id"]) == str(chat_id)), {})
+    name = _name(row) if row else html.escape(str(chat_id))
+    where = "person" if row.get("type") == "private" else "group"
+    L = [f"🚫 <b>Take back access for {name}?</b>", ""]
+    if row:
+        L.append(f"<i>{where} · access {_ago(row.get('added'))} · "
+                 + (f"last used {_ago(row['lastSeen'])}" if row.get("lastSeen")
+                    else "no activity recorded")
+                 + f" · code {html.escape(str(row.get('viaCode') or '—'))}</i>")
+    L.append(f"<code>{chat_id}</code>")
+    L += ["",
+          "<i>Access, schedule and greeting all go, and they are told. Coming "
+          "back needs a new code."
+          + ("" if where == "person" else
+             " Everyone in the group loses access, not just whoever redeemed "
+             "the code.")
+          + " The bot stays in the chat — use <b>Terminate</b> for that.</i>"]
+    kb = [[{"text": "🚫 Yes, revoke",
+            "callback_data": f"cl|rev|{kind}|{page}|{chat_id}"},
+           {"text": "✕ Keep access",
+            "callback_data": f"cl|p|{kind}|{page}"}]]
     return "\n".join(L)[:4096], {"inline_keyboard": kb}
 
 

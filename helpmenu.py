@@ -96,7 +96,7 @@ def panel(which: str, *, is_admin: bool = False) -> str:
             "Stop early.",
             "",
             "<b>/watchlist</b>",
-            "Tokens on watch here, what each is worth now against when you started, and how many alerts it has fired. Up to 10 at once.",
+            "Tokens on watch here, what each is worth now against when you started, and how many alerts it has fired. Up to 10 at once. It carries an <b>Unwatch all</b> button when there is more than one to stop — it asks first, and names what would go.",
             "",
             "<b>What sets off an alert</b>",
             "Three kinds of buyer, and nothing else:",

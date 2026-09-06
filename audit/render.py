@@ -1317,6 +1317,55 @@ def watch_list(rows: list[dict], cap: int = 10) -> str:
     return "\n".join(L)[:CAP]
 
 
+def watch_list_keyboard(rows: list[dict]) -> dict | None:
+    """One button, and only when there is more than one thing to stop.
+
+    Offering "unwatch all" over a list of one is /unwatch with extra steps, and
+    a button that does what the line above it already says is how a card stops
+    being read.
+    """
+    n = len(rows or [])
+    if n < 2:
+        return None
+    return {"inline_keyboard": [
+        [{"text": f"🛑 Unwatch all {n}", "callback_data": "a:W:ask"}]]}
+
+
+def watch_list_confirm(rows: list[dict], who: str) -> tuple[str, dict]:
+    """Asked before it happens, because it cannot be taken back.
+
+    Stopping eight watches loses eight starting market caps and eight alert
+    counts, and in a group anybody can press it. Naming what goes and who is
+    asking costs one tap and turns a misfire into something the room can see.
+    """
+    names = ", ".join(esc(t.get("symbol") or "?") for t in rows[:12])
+    if len(rows) > 12:
+        names += f" and {len(rows) - 12} more"
+    text = "\n".join([
+        f"🛑 <b>Stop watching all {len(rows)}?</b>", "",
+        quoted([names]), "",
+        "<i>Their starting market caps and alert counts go with them. Nothing "
+        "brings those back — you would be setting each watch again from "
+        "today's price.</i>",
+        "", f"<i>Asked by {esc(who)}.</i>"])
+    kb = {"inline_keyboard": [
+        [{"text": f"✅ Stop all {len(rows)}", "callback_data": "a:W:all"},
+         {"text": "✕ Keep them", "callback_data": "a:W:no"}]]}
+    return text, kb
+
+
+def watch_list_stopped(symbols: list[str], who: str) -> str:
+    names = ", ".join(esc(s) for s in symbols[:12])
+    if len(symbols) > 12:
+        names += f" and {len(symbols) - 12} more"
+    return "\n".join([
+        f"🛑 <b>Stopped watching {len(symbols)} "
+        f"token{'' if len(symbols) == 1 else 's'}</b>", "",
+        quoted([names]), "",
+        f"<i>Stopped by {esc(who)}. Start again with</i> "
+        "<code>/watch &lt;mint&gt;</code>"])
+
+
 def _left(seconds) -> str:
     seconds = int(seconds or 0)
     if seconds >= 86400:

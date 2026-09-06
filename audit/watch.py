@@ -702,6 +702,29 @@ async def remove(mint: str, chat_id) -> bool:
         return True
 
 
+async def remove_all(chat_id) -> list[str]:
+    """Stop every watch in one chat. Returns the symbols that were stopped.
+
+    One pass and one write rather than a loop over remove(): eight watches was
+    eight file writes and eight chances to be interrupted half-done, which
+    would leave the room with a list it had asked to be rid of.
+    """
+    async with _lock:
+        stopped = []
+        for mint, entry in list(_db["tokens"].items()):
+            if str(chat_id) not in (entry.get("chats") or {}):
+                continue
+            stopped.append(entry.get("symbol") or mint[:4])
+            del entry["chats"][str(chat_id)]
+            # The last chat to leave takes the token with it, so the pool stops
+            # costing the webhook its address budget.
+            if not entry["chats"]:
+                del _db["tokens"][mint]
+        if stopped:
+            _save()
+        return stopped
+
+
 def _may_look_up(entry: dict) -> bool:
     now = time.time()
     entry["lookups"] = [t for t in (entry.get("lookups") or []) if now - t < 3600]

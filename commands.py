@@ -175,9 +175,16 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
     await tg(client, "answerCallbackQuery", callback_query_id=cq.get("id"))
     if not chat_id:
         return
+    # Who pressed it, for the buttons that take something away from a whole
+    # room. A press is anonymous otherwise, and "somebody cleared the
+    # watchlist" is not an answer anyone can act on.
+    _from = cq.get("from") or {}
+    pressed_by = ("@" + _from["username"] if _from.get("username")
+                  else html.escape(_from.get("first_name") or "someone"))
+
     # Audit buttons carry an "a:" prefix so the two keyboards cannot collide.
     if await audit_cmd.handle_callback(client, data, chat_id, mid, tg,
-                                      (cq.get('from') or {}).get('id'),
+                                      _from.get('id'), who=pressed_by,
                                       has_photo=bool(msg.get("photo"))):
         return
 
@@ -668,7 +675,8 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
                     pass
             await asyncio.gather(*(price(t) for t in rows[:watch.MAX_PER_CHAT]))
         await reply(client, chat_id,
-                    audit_render.watch_list(rows, watch.MAX_PER_CHAT), mid)
+                    audit_render.watch_list(rows, watch.MAX_PER_CHAT), mid,
+                    markup=audit_render.watch_list_keyboard(rows))
         return
 
     if not args or not B58.match(args[0]):

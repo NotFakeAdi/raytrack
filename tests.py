@@ -2348,6 +2348,81 @@ def test_every_card_reports_worth_the_same_way():
           '"solOnlyUsd": subject.get("solOnlyUsd")' in src, True)
 
 
+def test_a_whole_watchlist_can_be_cleared_in_two_presses():
+    """Asked for: an unwatch-all button on the /watchlist card. Clearing eight
+    watches by typing /unwatch eight times is the kind of chore people stop
+    doing, so watches sit there firing at tokens nobody is trading any more.
+
+    Two presses, not one. In a group anybody can reach the button, and what it
+    takes away includes every starting market cap and alert count. And it must
+    only clear THIS chat -- the same token watched in another room is that
+    room's watch.
+    """
+    import asyncio
+    import time as _time
+
+    from audit import render, watch
+    from audit import command as ac
+
+    CHAT, OTHER = -100777, -100888
+    soon = int(_time.time()) + 86400
+    watch._db = {"tokens": {
+        "MINT0": {"symbol": "POGGERS", "pool": "p0", "alerted": {},
+                  "chats": {str(CHAT): {"until": soon, "mcapAt": 1e6},
+                            str(OTHER): {"until": soon}}},
+        "MINT1": {"symbol": "PURR", "pool": "p1", "alerted": {},
+                  "chats": {str(CHAT): {"until": soon}}},
+        "MINT2": {"symbol": "RAYCAT", "pool": "p2", "alerted": {},
+                  "chats": {str(CHAT): {"until": soon}}}}}
+    watch._save = lambda force=True: None
+
+    rows = watch.watching(CHAT)
+    kb = render.watch_list_keyboard(rows)
+    check("the card carries the button",
+          kb["inline_keyboard"][0][0]["callback_data"], "a:W:ask")
+    check("named with the count", "3" in kb["inline_keyboard"][0][0]["text"], True)
+    check("and not offered over a single watch",
+          render.watch_list_keyboard(rows[:1]), None)
+
+    sent = []
+
+    async def fake_tg(client, method, **kw):
+        sent.append(kw)
+        return {"result": {"message_id": 1}}
+
+    async def press(data):
+        return await ac.handle_callback(None, data, CHAT, 5, fake_tg, 42,
+                                        who="@breeze")
+
+    check("the button is owned by the audit handler",
+          asyncio.run(press("a:W:ask")), True)
+    check("the first press only asks", "Stop watching all 3?" in sent[-1]["text"], True)
+    check("naming what would go", "POGGERS, PURR, RAYCAT" in sent[-1]["text"], True)
+    check("and who is asking", "@breeze" in sent[-1]["text"], True)
+    check("nothing is stopped by asking", len(watch.watching(CHAT)), 3)
+
+    asyncio.run(press("a:W:no"))
+    check("backing out leaves them alone", len(watch.watching(CHAT)), 3)
+
+    import commands
+    import helpmenu
+    commands.sync_webhook = lambda c: asyncio.sleep(0)
+    asyncio.run(press("a:W:all"))
+    check("confirming clears this chat", watch.watching(CHAT), [])
+    check("another room keeps its own watch",
+          [r["symbol"] for r in watch.watching(OTHER)], ["POGGERS"])
+    check("the receipt names them", "POGGERS, PURR, RAYCAT" in sent[-1]["text"], True)
+    check("and the buttons are taken away",
+          sent[-1]["reply_markup"], {"inline_keyboard": []})
+
+    asyncio.run(press("a:W:ask"))
+    check("pressing it again on an empty list says so",
+          "Nothing is being watched" in sent[-1]["text"], True)
+
+    check("the button is documented",
+          "Unwatch all" in helpmenu.panel("watch", is_admin=False), True)
+
+
 def test_the_position_panel_is_actually_reachable():
     """It never rendered. The call was guarded by `prior`, which fifty lines
     above its reassignment still held the previous alert record -- and on that

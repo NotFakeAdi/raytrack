@@ -22,6 +22,7 @@ from .render import esc, price_card, price_keyboard, watch_ask_custom, watch_sta
 from .render import _holder_row, holder_card, holder_keyboard
 from .render import watch_already, watch_already_keyboard
 from .render import watch_offer, watch_offer_keyboard
+from .render import watch_list_confirm, watch_list_stopped
 from .market import jupiter_holders, market_for
 from .quote import quote
 from . import chart
@@ -487,7 +488,8 @@ async def _safe_edit(client, tg, chat_id, mid, text, markup=None):
 
 
 async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
-                          mid: int, tg, user_id=None, has_photo: bool = False) -> bool:
+                          mid: int, tg, user_id=None, has_photo: bool = False,
+                          who: str | None = None) -> bool:
     """Handles the audit buttons. Returns True if it owned the callback."""
     if not data.startswith("a:"):
         return False
@@ -543,6 +545,43 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
             asyncio.create_task(
                 start_watch(client, tg, chat_id, user_id, mint, left + secs,
                             mid=mid, extending=True))
+        return True
+
+    # Clearing a whole watchlist, in two presses.
+    #
+    # One press would be wrong. In a group anybody can reach this button, and
+    # what it takes away is not just the watches: every starting market cap and
+    # every alert count goes with them, and re-watching starts the "since you
+    # started watching" line again from today. So the first press asks, names
+    # what would go, and says who is asking.
+    if parts[1] == "W":
+        what = parts[2] if len(parts) > 2 else ""
+        rows = watch.watching(chat_id)
+        if what == "no":
+            await _safe_edit(client, tg, chat_id, mid,
+                             "<i>Kept. Nothing was stopped.</i>",
+                             markup={"inline_keyboard": []})
+            return True
+        if what == "ask":
+            if not rows:
+                await _safe_edit(client, tg, chat_id, mid,
+                                 "<i>Nothing is being watched here any more.</i>",
+                                 markup={"inline_keyboard": []})
+                return True
+            text, kb = watch_list_confirm(rows, who or "someone")
+            await _safe_edit(client, tg, chat_id, mid, text, markup=kb)
+            return True
+        if what == "all":
+            stopped = await watch.remove_all(chat_id)
+            if stopped:
+                from commands import sync_webhook
+                await sync_webhook(client)
+            await _safe_edit(
+                client, tg, chat_id, mid,
+                watch_list_stopped(stopped, who or "someone") if stopped
+                else "<i>Nothing was being watched here.</i>",
+                markup={"inline_keyboard": []})
+            return True
         return True
 
     # The window buttons under a holder card.

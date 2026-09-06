@@ -16,6 +16,23 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.06.39",
+        "headline": "Clear a whole watchlist from the card",
+        "added": [
+            "<code>/watchlist</code> now carries an <b>Unwatch all</b> button "
+            "when there is more than one token to stop. Eight watches used to "
+            "mean typing <code>/unwatch</code> eight times, which is the kind "
+            "of chore nobody does — so watches sat there firing at tokens "
+            "no one was trading any more.",
+            "It asks first. The button names every token that would go and who "
+            "is asking, because in a group anybody can press it and what it "
+            "takes away includes each token's starting market cap and alert "
+            "count. Second press clears them; <b>Keep them</b> backs out.",
+            "It only clears the room you press it in. The same token watched "
+            "somewhere else stays that room's watch.",
+        ],
+    },
+    {
         "version": "2026.09.06.38",
         "headline": "A card can no longer say it cannot price money it is showing",
         "fixed": [

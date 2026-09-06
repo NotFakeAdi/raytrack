@@ -54,6 +54,23 @@ SOLIDLY_SWAP = "0xb3e2773606abfd36b5bd91394b3a54d1398336c65005baf7bf7a05efeffaf7
 SWAP_TOPICS = (V3_SWAP, V2_SWAP, SOLIDLY_SWAP)
 
 
+# What Base pools quote in, and to how many places. USDC has six, not
+# eighteen, and defaulting to eighteen would price every USDC-quoted buy at a
+# trillionth of its size -- which reads as no buys at all rather than as an
+# error.
+QUOTES = {
+    "0x4200000000000000000000000000000000000006": ("WETH", 18),
+    "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913": ("USDC", 6),
+    "0xd9aaec86b65d86f6a7b5b1b0c42ffa531710b6ca": ("USDbC", 6),
+    "0x50c5725949a6f0c72e6c4a641f24049a917db0cb": ("DAI", 18),
+    "0xc1cba3fcea344f92d9239c08c0568f6f2f0ee452": ("wstETH", 18),
+}
+
+
+def quote_decimals(address: str) -> int:
+    return QUOTES.get((address or "").lower(), ("", 18))[1]
+
+
 def chain_of(address: str) -> str | None:
     """"base", "solana", or None when it is not an address at all."""
     a = (address or "").strip()

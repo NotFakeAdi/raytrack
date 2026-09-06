@@ -2421,6 +2421,57 @@ def test_a_base_swap_log_reads_as_a_buy_of_the_right_size():
                           TOKEN, WETH, 18, 18, eth), [])
 
 
+def test_a_watch_survives_dexscreener_refusing_on_either_chain():
+    """Reported: /watch on a Base contract answered "the price index did not
+    answer", three attempts running, for a token DexScreener lists perfectly
+    well. It was rate-limiting this one IP -- 48 refusals out of 49 calls in an
+    hour, off the live health line -- and the only fallback behind it, Jupiter,
+    knows Solana and nothing else. So Base had nothing behind DexScreener at
+    all, while Solana was riding a fallback that was itself returning nothing
+    fifteen times out of fifteen.
+    """
+    import inspect
+
+    from audit import market
+
+    src = inspect.getsource(market.market_for)
+    check("a third index is asked when the first two have nothing",
+          "gecko_market(" in src, True)
+    check("and Jupiter is not asked about an EVM address, which it cannot know",
+          "if not _is_evm(mint)" in src, True)
+
+    g = inspect.getsource(market.gecko_market)
+    check("it asks the network the address belongs to",
+          'net = "base" if _is_evm(mint) else "solana"' in g, True)
+    check("and its results are counted like the others",
+          '"gecko_ok"' in inspect.getsource(market.health)
+          or "gecko" in inspect.getsource(market.health), True)
+
+    # The trap in this index: the pool's "base token" is not necessarily the
+    # token that was asked about. Taking it on trust returned another token's
+    # symbol and another token's price -- $1,079 for one worth a fraction of a
+    # cent -- and on Base would have handed the swap parser the wrong quote
+    # address, mispricing every buy.
+    check("which side of the pair we are on is checked",
+          "ours_is_base" in g, True)
+    check("the price follows that side",
+          '"base_token_price_usd" if ours_is_base' in g, True)
+    check("and a valuation that belongs to the other token is dropped",
+          "if ours_is_base else None" in g, True)
+
+    from audit import evm
+    check("a stablecoin quote is not read as eighteen decimals",
+          evm.quote_decimals("0x833589FCD6eDb6E08f4c7C32D4f71b54bdA02913"), 6)
+    check("WETH is", evm.quote_decimals(
+        "0x4200000000000000000000000000000000000006"), 18)
+    check("and an unknown quote falls back to the common case",
+          evm.quote_decimals("0xdead"), 18)
+
+    w = inspect.getsource(evm)
+    check("the watch and the sweep read one table, not two",
+          w.count("QUOTES = {"), 1)
+
+
 def test_a_base_watch_does_not_reach_the_solana_webhook():
     """Helius takes a flat address list and does not check what is on it, so a
     Base pool would be accepted, match nothing ever, and hold one of the

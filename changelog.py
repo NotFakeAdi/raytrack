@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.06.44",
+        "headline": "A third index, so one rate limit stops nothing",
+        "fixed": [
+            "<code>/watch</code> on a Base contract answered <i>the price index "
+            "did not answer</i>, three attempts running, for a token that is "
+            "listed perfectly well. DexScreener rate-limits by IP and this bot "
+            "is one address — <b>48 refusals out of 49 calls</b> in an hour "
+            "— and the only fallback behind it knows Solana and nothing "
+            "else. Base had nothing behind DexScreener at all.",
+            "<b>GeckoTerminal</b> now sits behind both, free and keyless, and "
+            "it answers for Solana and Base alike. Solana gains from it too: "
+            "its existing fallback was returning nothing <b>fifteen times out "
+            "of fifteen</b>, and there was no third thing to ask.",
+        ],
+    },
+    {
         "version": "2026.09.06.43",
         "headline": "/watch now works on Base as well as Solana",
         "added": [

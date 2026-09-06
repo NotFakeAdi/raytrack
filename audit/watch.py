@@ -908,7 +908,8 @@ async def add(client, mint: str, chat_id, user_id,
                 # turn a Base swap log into dollars, and free here because the
                 # pool lookup already returned it.
                 "quote": (market or {}).get("quoteAddress"),
-                "quoteDecimals": (market or {}).get("quoteDecimals") or 18,
+                "quoteDecimals": evm.quote_decimals(
+                    (market or {}).get("quoteAddress") or ""),
                 "decimals": (market or {}).get("decimals") or 18,
                 "pool": pool,
                 "pools": (market or {}).get("pools") or [pool],

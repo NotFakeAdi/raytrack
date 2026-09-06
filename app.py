@@ -674,11 +674,7 @@ async def hook(req: Request):
 # What a Base swap was paid in, priced. WETH and the two stables cover very
 # nearly every pool on the chain, and one lookup each serves every pool that
 # quotes in them.
-_QUOTES = {
-    "0x4200000000000000000000000000000000000006": ("WETH", 18),
-    "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913": ("USDC", 6),
-    "0xd9aaec86b65d86f6a7b5b1b0c42ffa531710b6ca": ("USDbC", 6),
-}
+_QUOTES = audit_evm.QUOTES
 _quote_px: dict = {}
 _quote_at = 0.0
 

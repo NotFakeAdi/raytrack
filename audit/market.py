@@ -27,7 +27,8 @@ POOL_FLOOR = 1_000
 # no market cap and no volume for a token DexScreener lists perfectly well when
 # asked from anywhere else, and there was no way to tell from outside whether
 # the call had failed, been rate-limited, or been answered with nothing.
-STATS = {"dex_ok": 0, "dex_fail": 0, "dex_status": {}, "jup_ok": 0, "jup_fail": 0}
+STATS = {"dex_ok": 0, "dex_fail": 0, "dex_status": {},
+         "jup_ok": 0, "jup_fail": 0, "gecko_ok": 0, "gecko_fail": 0}
 
 
 def health() -> str:
@@ -39,6 +40,9 @@ def health() -> str:
     if STATS["jup_ok"] or STATS["jup_fail"]:
         bits.append(f"jupiter fallback {STATS['jup_ok']}/"
                     f"{STATS['jup_ok'] + STATS['jup_fail']}")
+    if STATS["gecko_ok"] or STATS["gecko_fail"]:
+        bits.append(f"gecko fallback {STATS['gecko_ok']}/"
+                    f"{STATS['gecko_ok'] + STATS['gecko_fail']}")
     return " · ".join(bits)
 
 
@@ -209,9 +213,111 @@ async def market_for(client: httpx.AsyncClient, mint: str) -> dict | None:
     m = await get_market(client, mint)
     if (m or {}).get("priceUsd"):
         return m
-    j = await jupiter_market(client, mint)
-    _note("jup", bool(j))
-    return j or m
+    # Jupiter knows Solana and nothing else, so there is no point asking it
+    # about a Base contract -- and a watch that failed here used to fail with
+    # DexScreener's wording, which named the wrong culprit.
+    if not _is_evm(mint):
+        j = await jupiter_market(client, mint)
+        _note("jup", bool(j))
+        if j:
+            return j
+    g = await gecko_market(client, mint)
+    _note("gecko", bool(g))
+    return g or m
+
+
+GECKO = "https://api.geckoterminal.com/api/v2/networks/{}/tokens/{}/pools"
+
+
+def _is_evm(address: str) -> bool:
+    a = (address or "").strip()
+    return len(a) == 42 and a[:2] == "0x"
+
+
+async def gecko_market(client: httpx.AsyncClient, mint: str) -> dict | None:
+    """The same market shape again, from a third index that answers both chains.
+
+    Two sources was one too few. DexScreener rate-limits by IP and this bot
+    runs from one address -- measured at 48 refusals out of 49 calls in an
+    hour -- and the only fallback behind it, Jupiter, covers Solana alone. So a
+    Base watch had nothing behind DexScreener at all and failed outright, while
+    Solana watches were riding on a fallback that was itself returning nothing
+    fifteen times out of fifteen.
+
+    GeckoTerminal is free, needs no key, and knows both networks. It is asked
+    last because its pool list is shallower than DexScreener's, which matters
+    for a card and does not matter at all for the one thing a watch needs: an
+    address to listen to.
+    """
+    net = "base" if _is_evm(mint) else "solana"
+    try:
+        r = await client.get(GECKO.format(net, mint), timeout=TIMEOUT)
+        if r.status_code != 200:
+            return None
+        rows = (r.json() or {}).get("data") or []
+    except Exception:
+        return None
+    if not rows:
+        return None
+
+    def liq(p):
+        try:
+            return float((p.get("attributes") or {}).get("reserve_in_usd") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    best = max(rows, key=liq)
+    a = best.get("attributes") or {}
+    rel = best.get("relationships") or {}
+
+    def token_of(side):
+        # Ids come back as "base_0x42..." or "solana_<mint>"; the address is
+        # whatever follows the network name, which itself contains no
+        # underscore on either of the two networks asked for here.
+        raw = ((rel.get(side) or {}).get("data") or {}).get("id") or ""
+        return raw.split("_", 1)[1] if "_" in raw else None
+
+    def num(v):
+        try:
+            return float(v) if v is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    # Which side of the pair the token we asked about is on.
+    #
+    # Not always the base side, and assuming so is not a small error: for one
+    # Solana pool it returned the OTHER token's symbol and the OTHER token's
+    # price -- $1,079 for a token worth a fraction of a cent -- and on Base it
+    # would have handed the swap parser the wrong quote address, mispricing
+    # every buy on the token.
+    ours_is_base = (token_of("base_token") or "").lower() == mint.lower()
+    name = a.get("name") or ""
+    halves = [h.strip() for h in name.split("/")]
+    return {
+        "symbol": (halves[0] if ours_is_base else
+                   (halves[1] if len(halves) > 1 else halves[0])) or None,
+        "name": name,
+        "chainId": net,
+        "dex": ((rel.get("dex") or {}).get("data") or {}).get("id"),
+        "pairAddress": a.get("address"),
+        "quoteAddress": token_of("quote_token" if ours_is_base else "base_token"),
+        "priceUsd": num(a.get("base_token_price_usd" if ours_is_base
+                              else "quote_token_price_usd")),
+        "liquidityUsd": num(a.get("reserve_in_usd")),
+        # Both of these describe the pool's base token, so they only belong to
+        # us when we are it. Better absent than another token's valuation.
+        "marketCap": (num(a.get("market_cap_usd")) or num(a.get("fdv_usd"))
+                      if ours_is_base else None),
+        "fdv": num(a.get("fdv_usd")) if ours_is_base else None,
+        "volume24h": num((a.get("volume_usd") or {}).get("h24")),
+        "change24h": num((a.get("price_change_percentage") or {}).get("h24")),
+        "buys1h": ((a.get("transactions") or {}).get("h1") or {}).get("buys"),
+        "sells1h": ((a.get("transactions") or {}).get("h1") or {}).get("sells"),
+        "pools": [p.get("attributes", {}).get("address") for p in rows[:POOLS_WATCHED]
+                  if liq(p) >= POOL_FLOOR and p.get("attributes", {}).get("address")],
+        "pairCreatedAt": None,
+        "source": "geckoterminal",
+    }
 
 
 async def jupiter_market(client: httpx.AsyncClient, mint: str) -> dict | None:

@@ -302,11 +302,11 @@ def dormant_counts(chat_id) -> dict:
             for t in watching(chat_id)}
 
 
-# How many wallets one press of the fill button will go and read. Each is a
-# handful of signature pages, so this is the difference between a card that
-# fills in and a card that spends the hour's Helius budget answering a
-# question nobody asked twice.
-BACKFILL_BATCH = 12
+# How many wallets one open of the card will go and read. Each is a handful of
+# signature pages at roughly a second and a half, so this is a bound on how
+# long the card takes to fill itself in -- and on what one open can cost when
+# a token has had two hundred sleepers through it.
+BACKFILL_BATCH = 30
 
 
 async def backfill_gaps(mint: str, chat_id, limit: int = BACKFILL_BATCH) -> int:

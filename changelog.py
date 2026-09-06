@@ -17,19 +17,22 @@ tool somebody was handed, and release notes for it are noise.
 RELEASES = [
     {
         "version": "2026.09.06.41",
-        "headline": "The sleep length is recoverable, not a shrug",
+        "headline": "The sleep length is read back on its own",
         "fixed": [
             "<code>/dormantlist</code> came back with twenty seven rows all "
             "reading <i>for how long is no longer on record</i>, which says "
             "nothing about anything. The alert had said it at the time — "
             "<i>silent for 15 days before this</i> — and that sentence went "
             "to the chat and nowhere else.",
-            "<b>🔍 Read the chain</b> now sits on the card and works them out "
-            "from the wallets themselves, a dozen at a time. Tested against "
+            "Opening a token now reads them off the chain by itself — no "
+            "button, because the button sat below twelve rows of wallet "
+            "addresses, which is a long way to scroll to be told that the "
+            "thing you asked for needs asking for again. The card goes up "
+            "at once and rewrites itself when the numbers land. Tested against "
             "the wallets from the report: <b>3 months</b>, <b>2 months</b>, "
             "<b>8 days</b>, recovered in five seconds. What it reads is "
-            "written down, so it is paid for once, and the button retires "
-            "when there is nothing left to read.",
+            "written down, so it is paid for once and reopening the card "
+            "costs nothing.",
             "A wallet the chain has already been read for and had no gap to "
             "give now says <i>the chain no longer shows a gap</i> rather than "
             "sitting in the queue forever. That is an answer, not a blank.",

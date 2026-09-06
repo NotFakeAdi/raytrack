@@ -488,6 +488,54 @@ async def _safe_edit(client, tg, chat_id, mid, text, markup=None):
         pass
 
 
+# Tokens whose sleep lengths are being read right now. Opening the same card
+# twice while the first read is in flight would pay for the same signature
+# walks twice and have the two of them fight over the message.
+_dormant_filling: set = set()
+
+
+async def _dormant_fill(client, tg, chat_id: int, mid: int, mint: str,
+                        edit_now: bool = True) -> None:
+    """Work out the missing sleep lengths and rewrite the card with them.
+
+    This used to be a button, on the reasoning that reading a signature history
+    per wallet is not free and spending somebody's credits should be their
+    call. In practice the button sat below twelve rows of wallet addresses, so
+    the answer to "how long were they asleep" was another instruction to scroll
+    and press -- which is not an answer.
+
+    It costs a few Helius calls per wallet, once, and what it reads is written
+    down. That is cheap enough to just do.
+    """
+    key = (chat_id, mint)
+    if key in _dormant_filling:
+        return
+    _dormant_filling.add(key)
+    try:
+        entry = watch.entry(mint) or {}
+        if edit_now:
+            await _safe_edit(client, tg, chat_id, mid,
+                             "🔍 <b>Reading the chain…</b>\n\n"
+                             "<i>Working out how long each of them had been "
+                             "asleep.</i>", markup={"inline_keyboard": []})
+        try:
+            filled = await watch.backfill_gaps(mint, chat_id)
+        except Exception as e:
+            print("[dormant fill]", mint[:8], type(e).__name__, e)
+            filled = 0
+        seat = (entry.get("chats") or {}).get(str(chat_id)) or {}
+        text, kb = dormant_card(entry.get("symbol"), mint,
+                                watch.dormant_buyers(mint, chat_id),
+                                since=seat.get("at"))
+        if not filled:
+            text += ("\n<i>Nothing came back — either the index would not "
+                     "answer, or those wallets have been active since and no "
+                     "longer read as dormant.</i>")
+        await _safe_edit(client, tg, chat_id, mid, text, markup=kb)
+    finally:
+        _dormant_filling.discard(key)
+
+
 async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
                           mid: int, tg, user_id=None, has_photo: bool = False,
                           who: str | None = None) -> bool:
@@ -588,32 +636,17 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
     # /dormantlist: pick a watched token, then the sleepers that bought it.
     # Both directions edit the one message rather than sending a new card, so
     # flipping between tokens does not bury the chat.
+    #
+    # See _dormant_fill for why the reading is automatic.
     if parts[1] == "D":
-        # Reading the chain for gaps the record never kept. A dozen wallets is
-        # a dozen signature walks, so the card says it is working rather than
-        # sitting there looking broken for fifteen seconds.
+        # "f" was a button. It is kept because older cards still carry it, but
+        # nothing needs to press it any more: opening a token reads the chain
+        # on its own. The button sat under twelve rows of wallets, which is a
+        # long way to scroll to find out that the thing you asked for needs
+        # asking for again.
         if len(parts) > 3 and parts[2] == "f":
             mint = ":".join(parts[3:])
-            entry = watch.entry(mint) or {}
-            await _safe_edit(client, tg, chat_id, mid,
-                             "🔍 <b>Reading the chain…</b>\n\n"
-                             "<i>Working out how long each of them had been "
-                             "asleep. A few seconds.</i>",
-                             markup={"inline_keyboard": []})
-            try:
-                filled = await watch.backfill_gaps(mint, chat_id)
-            except Exception as e:
-                print("[dormant backfill]", type(e).__name__, e)
-                filled = 0
-            seat = (entry.get("chats") or {}).get(str(chat_id)) or {}
-            text, kb = dormant_card(entry.get("symbol"), mint,
-                                    watch.dormant_buyers(mint, chat_id),
-                                    since=seat.get("at"))
-            if not filled:
-                text += ("\n<i>Nothing came back this time — either the "
-                         "index would not answer, or those wallets have been "
-                         "active since and no longer read as dormant.</i>")
-            await _safe_edit(client, tg, chat_id, mid, text, markup=kb)
+            await _dormant_fill(client, tg, chat_id, mid, mint)
             return True
 
         target = ":".join(parts[2:])
@@ -624,8 +657,14 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
             return True
         entry = watch.entry(target) or {}
         seat = (entry.get("chats") or {}).get(str(chat_id)) or {}
-        text, kb = dormant_card(entry.get("symbol"), target,
-                                watch.dormant_buyers(target, chat_id),
+        rows = watch.dormant_buyers(target, chat_id)
+        # Anything still unread gets read now, in the background. The card goes
+        # up immediately saying so, and rewrites itself when the numbers land:
+        # a card that answers in one step is worth thirty seconds of "reading".
+        if any(not r["gapSec"] and not r.get("checked") for r in rows):
+            asyncio.create_task(
+                _dormant_fill(client, tg, chat_id, mid, target, edit_now=False))
+        text, kb = dormant_card(entry.get("symbol"), target, rows,
                                 since=seat.get("at"))
         await _safe_edit(client, tg, chat_id, mid, text, markup=kb)
         return True

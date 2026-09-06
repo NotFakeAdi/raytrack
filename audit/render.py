@@ -1434,11 +1434,12 @@ def dormant_card(symbol, mint: str, rows: list[dict],
         # Say what happened, rather than printing a blank at somebody twenty
         # seven times. The alert DID say how long each had slept -- the record
         # kept the label and dropped the sentence, so the number went to the
-        # chat and nowhere else. It is still readable off the chain.
-        head.append(f"<i>{blank} of them alerted before the sleep length was "
-                    "being kept. The alert said it at the time; the record did "
-                    "not. Press <b>Read the chain</b> and it will go and work "
-                    "them out.</i>")
+        # chat and nowhere else. It is still readable off the chain, and
+        # opening this card starts reading it.
+        head.append(f"<i>🔍 {blank} of them alerted before the sleep length "
+                    "was being kept. Reading those off the chain now — this "
+                    "card fills itself in when they land, in under a "
+                    "minute.</i>")
     head.append("")
 
     for i, r in enumerate(rows[:12], 1):
@@ -1476,14 +1477,17 @@ def dormant_card(symbol, mint: str, rows: list[dict],
 
 
 def dormant_keyboard(mint: str, missing: int = 0) -> dict:
-    rows = []
-    if missing:
-        rows.append([{"text": f"🔍 Read the chain ({missing})",
-                      "callback_data": f"a:D:f:{mint}"}])
-    rows.append(
+    """Two buttons, and no "go and read it" button among them.
+
+    There was one. It sat under twelve rows of wallet addresses, which is a
+    long way to scroll to be told that the thing you asked for needs asking
+    for again -- so the reading happens on open instead, and Refresh (which
+    re-opens) is what picks up anything a first pass did not reach.
+    """
+    return {"inline_keyboard": [
         [{"text": "↩ All tokens", "callback_data": "a:D:-"},
-         {"text": "🔄 Refresh", "callback_data": f"a:D:{mint}"}])
-    return {"inline_keyboard": rows}
+         {"text": "🔄 Refresh" if not missing else f"🔄 Refresh ({missing} left)",
+          "callback_data": f"a:D:{mint}"}]]}
 
 
 def _left(seconds) -> str:

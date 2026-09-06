@@ -2504,11 +2504,25 @@ def test_a_missing_sleep_length_is_recoverable_not_a_shrug():
     check("the card explains the blanks rather than repeating them",
           "before the sleep length was being kept" in text, True)
 
+    check("the card says it is reading them now, not that you must ask again",
+          "Reading those off the chain now" in text, True)
+    check("and never tells anyone to press a button for it",
+          "Press" in text, False)
+
     labels = [b["text"] for r in kb["inline_keyboard"] for b in r]
-    check("and offers to go and read them",
-          any("Read the chain (1)" in l for l in labels), True)
+    check("refresh says how many are still coming",
+          any("(1 left)" in l for l in labels), True)
     check("counting only what has not been tried",
-          any("(2)" in l for l in labels), False)
+          any("(2 left)" in l for l in labels), False)
+
+    import inspect
+    from audit import command as ac
+    body = inspect.getsource(ac.handle_callback)
+    check("opening a token starts the read on its own",
+          "_dormant_fill(client, tg, chat_id, mid, target, edit_now=False)"
+          in body, True)
+    check("and two opens do not pay for it twice",
+          "_dormant_filling" in inspect.getsource(ac._dormant_fill), True)
 
     check("the backfill skips what was already read",
           [r["wallet"] for r in watch.dormant_buyers(MINT, CHAT)

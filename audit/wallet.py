@@ -300,6 +300,21 @@ async def check_wallet(address: str, on_progress=None) -> dict:
         w = got_hist if isinstance(got_hist, dict) else (cached or {"owner": address})
         if isinstance(got_hold, dict):
             w.update(got_hold)
+
+        # The index would not answer. The chain still will, and one getBalance
+        # is a definite number: /walletcheck used to print "could not be
+        # priced" at somebody who had explicitly asked how much a wallet was
+        # worth, when the answer was sitting one cheap call away.
+        if not w.get("usdKnown"):
+            try:
+                import enrich as _enrich
+                lam, px = await asyncio.gather(h.get_balance(address),
+                                               _enrich.sol_price(web))
+                if lam is not None and px:
+                    w["solOnlyUsd"] = lam / 1e9 * px
+            except Exception:
+                pass
+
         store.put_wallet(w)
 
         if isinstance(got_rec, tuple):
@@ -317,6 +332,7 @@ async def check_wallet(address: str, on_progress=None) -> dict:
             "firstTxTs": w.get("firstTxTs") or 0, "lastTxTs": w.get("lastTxTs") or 0,
             "txCount": w.get("txCount") or 0, "txCountExact": w.get("txCountExact") is not False,
             "usdKnown": w.get("usdKnown") is True, "usdTotal": w.get("usdTotal") or 0,
+            "solOnlyUsd": w.get("solOnlyUsd"), "priceError": w.get("priceError"),
             "stableUsd": w.get("stableUsd") or 0, "positionCount": w.get("positionCount") or 0,
             "positions": w.get("positions") or [], "positionUsd": None, "buys": None,
             "gmgn": gmgn,
@@ -338,6 +354,9 @@ async def check_wallet(address: str, on_progress=None) -> dict:
             "txExact": subject["txCountExact"],
             "usdKnown": subject["usdKnown"],
             "usdTotal": round(subject["usdTotal"]),
+            # Carried so the card can print a floor rather than a shrug.
+            "solOnlyUsd": subject.get("solOnlyUsd"),
+            "priceError": subject.get("priceError"),
             "stableUsd": round(subject["stableUsd"]),
             "positionCount": subject["positionCount"],
             "positions": [{"symbol": p["symbol"], "usd": round(p["usd"])}

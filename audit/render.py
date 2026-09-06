@@ -754,7 +754,8 @@ def wallet(h: dict, index: int, total: int) -> str:
     # pool and every token-relative number above is a dash — which is exactly
     # when knowing the holder is worth $2M matters most.
     L.append("")
-    if h.get("usdKnown"):
+    _w = _worth.reading(h)
+    if _w["kind"] == "exact":
         L.append(f"<b>Net worth</b> {money(h['usdTotal'])} across "
                  f"{h['positionCount']} priced position{'' if h['positionCount'] == 1 else 's'}")
         if h.get("stableUsd", 0) > 0 and h["usdTotal"] > 0:
@@ -762,7 +763,10 @@ def wallet(h: dict, index: int, total: int) -> str:
             L.append(f"<b>In stables</b> {money(h['stableUsd'])}"
                      + (f" — {pct}% of it" if pct else ""))
     else:
-        L.append("<b>Net worth</b> could not be priced")
+        # Same three readings as an alert card. A wallet that has sold out is
+        # not a wallet nobody could read, and printing them as one sentence is
+        # the bug this file has been fixed for twice.
+        L.append("<b>Net worth</b> " + _worth_tail(_w))
 
     # A holding worth less than a thousandth of the wallet is an airdrop, not a
     # holding. A flat dollar cutoff left five rows of $1-to-$143 dust under the
@@ -977,7 +981,8 @@ def _check_main(r: dict) -> str:
     L.append(f"{esc(r['style'])} — {esc(r['styleWhy'])}")
 
     L += ["", "<b>💰 MONEY</b>"]
-    if r["usdKnown"]:
+    _w = _worth.reading(r)
+    if _w["kind"] == "exact":
         L.append(f"Net worth <b>{money(r['usdTotal'])}</b> across "
                  f"{r['positionCount']} priced position{'' if r['positionCount'] == 1 else 's'}")
         if r["stableUsd"] > 0:
@@ -985,7 +990,7 @@ def _check_main(r: dict) -> str:
             L.append(f"In stables {money(r['stableUsd'])}"
                      + (f" — {pct}% of it" if pct else ""))
     else:
-        L.append("Net worth <i>could not be priced</i>")
+        L.append("Net worth " + _worth_tail(_w))
 
     pos = r.get("positions") or []
     held = [p for p in pos if p["usd"] >= max(50, (r.get("usdTotal") or 0) * 0.001)]
@@ -1388,6 +1393,20 @@ def _token_line(hit: dict) -> str | None:
             bits.append(("pool " + _left(age) + " old") if age < 86400
                         else f"pool {round(age / 86400)}d old")
     return " · ".join(bits) if bits else None
+
+
+def _worth_tail(read: dict) -> str:
+    """The non-exact half of a worth statement, for cards that print their own
+    label in front of it ("Net worth ...")."""
+    if read["kind"] == "empty":
+        return "<b>nothing</b> — <i>it holds no priced position right now</i>"
+    if read["kind"] == "floor":
+        held = " and ".join(read.get("parts") or []) or "what it holds"
+        return (f"<b>at least {money(read['usd'])}</b> <i>— {held} alone; "
+                "the price index would not value the rest</i>")
+    return ("<i>could not be priced</i>"
+            + (" <i>— the price index did not answer, not a reading of "
+               "zero</i>" if read.get("error") else ""))
 
 
 def worth_line(read: dict) -> str:

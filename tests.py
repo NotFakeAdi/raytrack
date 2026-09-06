@@ -2313,6 +2313,41 @@ def test_a_card_never_says_unpriced_about_money_it_is_showing():
     check("and says it is a floor", "at least $127k" in big, True)
 
 
+def test_every_card_reports_worth_the_same_way():
+    """Three cards printed this and two of them still had the old two-state
+    version: "Net worth could not be priced" on a wallet that had simply sold
+    out. Somebody asking /walletcheck how much a wallet is worth deserves the
+    same four readings an alert gets.
+    """
+    from audit import render
+    r = {"address": "W", "labels": [], "style": "quiet", "styleWhy": "x",
+         "usdTotal": 0, "stableUsd": 0, "positionCount": 0, "positions": [],
+         "txCount": 5, "txExact": True, "firstTxTs": 0, "lastTxTs": 0}
+
+    def worth(extra):
+        card = render.wallet_check({**r, **extra})
+        return next(l for l in card.splitlines() if "Net worth" in l)
+
+    check("/walletcheck says empty when it means empty",
+          "nothing" in worth({"usdKnown": True}), True)
+    check("and does not call that unreadable",
+          "could not be priced" in worth({"usdKnown": True}), False)
+    check("a chain floor is printed there too",
+          "at least $31.0k" in worth({"usdKnown": False, "solOnlyUsd": 31_046}),
+          True)
+    check("and only a real blank says so",
+          "could not be priced"
+          in worth({"usdKnown": False, "priceError": "timed out"}), True)
+
+    import inspect
+    from audit import wallet
+    src = inspect.getsource(wallet)
+    check("the chain is asked when the index will not answer",
+          "h.get_balance(address)" in src, True)
+    check("and the floor reaches the card",
+          '"solOnlyUsd": subject.get("solOnlyUsd")' in src, True)
+
+
 def test_the_position_panel_is_actually_reachable():
     """It never rendered. The call was guarded by `prior`, which fifty lines
     above its reassignment still held the previous alert record -- and on that

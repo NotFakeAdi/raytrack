@@ -43,6 +43,11 @@ RELEASES = [
             "the index client back off five times, could hold the webhook open "
             "for ninety seconds — long enough for Helius to give up and "
             "redeliver the same buy, which is where duplicate cards came from.",
+            "<code>/walletcheck</code> and the scan cards said the same "
+            "thing the same wrong way — <i>Net worth could not be priced</i> "
+            "for a wallet that had simply sold out. All three cards now read "
+            "the one function, and <code>/walletcheck</code> asks the chain "
+            "for a floor before it gives up.",
             "The size badge and the worth line are decided by one function "
             "instead of two, so <b>WHALE</b> above <i>could not be priced</i> "
             "is no longer expressible — and the badge now checks that the "

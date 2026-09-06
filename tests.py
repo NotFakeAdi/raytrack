@@ -2529,6 +2529,92 @@ def test_a_top_up_is_rendered_as_a_top_up():
     check("a first buy still gets the full card", "First buy" in first, True)
 
 
+def test_a_bridge_solver_is_not_a_whale():
+    """Reported with a screenshot: "WHALE added to $CUBE" about an address
+    tagged "Relay: Solver" -- a bridge filler. Nothing available said no. It is
+    an EOA, so asking the chain whether it is a contract says no. It holds real
+    money, so the size test says whale. It trades constantly, so there is no
+    dormancy to disqualify it.
+
+    The one unambiguous thing about it: it had sent 16,874,608 transactions.
+    An active trader might reach twenty thousand across years.
+    """
+    import inspect
+
+    from audit import watch
+
+    check("the line is far above a person and far below a solver",
+          20_000 < watch.MACHINE_TXS < 1_000_000, True)
+
+    src = inspect.getsource(watch.judge_base)
+    check("machinery is refused before anything is decided about it",
+          src.index("MACHINE_TXS") < src.index("labels, reasons = [], []"), True)
+    check("and only on a count the chain actually confirmed",
+          'w.get("txCountExact") and sent >= MACHINE_TXS' in src, True)
+
+    # The nonce has to be read whatever the explorer does. The explorer 500s on
+    # exactly these wallets -- too much history to page -- so reading it only
+    # after the history succeeded left the busiest addresses, the ones most in
+    # need of disqualifying, as the ones it could not measure.
+    from audit import evm
+    en = inspect.getsource(evm.Base.enrich)
+    check("the nonce is read before the history page",
+          en.index("eth_getTransactionCount") < en.index("/transactions"), True)
+    check("and a failed history still carries the count out",
+          '"txCount": count, "txCountExact": exact' in en, True)
+
+    scan = inspect.getsource(evm.Base._scan)
+    check("a server error is retried once", "attempt >= 1" in scan, True)
+    check("but not forever", scan.count("await asyncio.sleep") == 1, True)
+
+
+def test_a_token_amount_is_read_at_the_token_s_own_decimals():
+    """The same card said "0 CUBE" for a real $680 buy. CUBE divides into nine
+    places, not eighteen, and no price index returns that -- so the quantity
+    was divided by a billion too many. The dollar figure was right, which is
+    what let it through: the wrong number was the one nobody checks first.
+    """
+    import inspect
+
+    from audit import evm, watch
+
+    TOKEN = "0x9a26F5433671751C3276a065f57e5a02D2817973"
+    WETH = "0x4200000000000000000000000000000000000006"
+
+    def word(v):
+        return f"{v & ((1 << 256) - 1):064x}"
+
+    def swap(dec):
+        # 0.271 WETH in, 861 tokens out, at `dec` decimals.
+        return {"topics": [evm.V3_SWAP, "0x" + "11" * 32, "0x" + "ab" * 32],
+                "data": "0x" + word(int(0.271 * 1e18))
+                        + word(-int(861 * 10 ** dec)) + word(0) * 3,
+                "transactionHash": "0xfeed", "blockNumber": "0x64"}
+
+    right = evm.parse_swaps([swap(9)], TOKEN, WETH, 9, 18, 2507.0)
+    check("read at the token's own decimals it is the real amount",
+          round(right[0]["qty"]), 861)
+    wrong = evm.parse_swaps([swap(9)], TOKEN, WETH, 18, 18, 2507.0)
+    check("read at eighteen it rounds to nothing",
+          round(wrong[0]["qty"]), 0)
+    check("while the dollar value is right either way — which is why it hid",
+          round(right[0]["usd"]) == round(wrong[0]["usd"]), True)
+
+    src = inspect.getsource(evm.Base.token_decimals)
+    check("decimals come from the token contract itself",
+          evm.Base.DECIMALS_SELECTOR, "0x313ce567")
+    check("by calling it", "eth_call" in src, True)
+    check("and an absurd answer is refused", "0 <= d <= 36" in src, True)
+
+    add = inspect.getsource(watch.add)
+    check("a new watch does not assume eighteen", '"decimals": None' in add, True)
+    poll = inspect.getsource(watch.poll_base)
+    check("the first sweep reads it, repairing watches already placed",
+          "b.token_decimals(mint)" in poll, True)
+    check("and a token whose decimals will not read is skipped, not guessed",
+          "skipping until it answers" in poll, True)
+
+
 def test_a_base_sweep_cannot_stall_the_worker_or_blame_a_router():
     """Two things found reviewing the Base support after it shipped.
 

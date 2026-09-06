@@ -144,6 +144,32 @@ class Base:
             "fromBlock": hex(from_block),
             "toBlock": hex(to_block)}]) or []
 
+    # keccak("decimals()")[:4]. The one thing about an ERC-20 that cannot be
+    # guessed and that no price index returns.
+    DECIMALS_SELECTOR = "0x313ce567"
+
+    async def token_decimals(self, token: str) -> int | None:
+        """How many places this token divides into, from the token itself.
+
+        Assuming eighteen is right most of the time and silently catastrophic
+        the rest: a token with nine decimals had every buy quantity divided by
+        a billion too many, so an alert about a real $680 purchase said
+        "0 CUBE". The dollar figure was right, which is what made it survive --
+        the wrong number was the one nobody checks first.
+
+        One eth_call, once per token, kept on the watch.
+        """
+        try:
+            raw = await self.rpc("eth_call", [
+                {"to": token, "data": self.DECIMALS_SELECTOR}, "latest"])
+            if not raw or raw == "0x":
+                return None
+            d = int(raw, 16)
+            return d if 0 <= d <= 36 else None
+        except Exception as e:
+            print("[base decimals]", token[:10], type(e).__name__, str(e)[:80])
+            return None
+
     async def tx_sender(self, tx_hash: str) -> str | None:
         """Who signed the swap.
 
@@ -158,11 +184,25 @@ class Base:
 
     # ---------------- explorer ----------------
 
-    async def _scan(self, path: str, **params):
+    async def _scan(self, path: str, attempt: int = 0, **params):
+        """One explorer call, retried once on a server error.
+
+        A free explorer returns the occasional 500, and every one of those
+        costs a real answer: no history means no dormancy, which means a
+        dormant wallet buys and nothing is said. One retry after a pause turns
+        most of them into an answer; more than one would just queue behind
+        whatever is actually wrong.
+        """
         self.calls += 1
-        r = await self.c.get(f"{SCAN}{path}", params=params, timeout=25)
-        r.raise_for_status()
-        return r.json()
+        try:
+            r = await self.c.get(f"{SCAN}{path}", params=params, timeout=25)
+            r.raise_for_status()
+            return r.json()
+        except Exception:
+            if attempt >= 1:
+                raise
+            await asyncio.sleep(2)
+            return await self._scan(path, attempt + 1, **params)
 
     async def coin_price(self) -> float | None:
         """What ETH is worth, from the explorer that is already being asked.
@@ -187,6 +227,22 @@ class Base:
         runs over it, so a Base wallet and a Solana wallet are judged by
         identical rules rather than by two sets that drift apart.
         """
+        # The nonce first, and never conditional on the explorer.
+        #
+        # It is the wallet's own count of transactions sent, straight from the
+        # chain, and it is the one number that identifies machinery: a bridge
+        # solver had sent sixteen million. The explorer 500s on exactly those
+        # wallets -- too much history to page -- so reading the nonce only
+        # after the history succeeded meant the busiest addresses, the ones
+        # most in need of disqualifying, were the ones it could not measure.
+        count, exact = 0, False
+        try:
+            count = int(await self.rpc("eth_getTransactionCount",
+                                       [owner, "latest"]), 16)
+            exact = True
+        except Exception as e:
+            print("[base nonce]", owner[:10], type(e).__name__, str(e)[:80])
+
         rows = []
         try:
             page = await self._scan(f"/addresses/{owner}/transactions",
@@ -194,20 +250,13 @@ class Base:
             rows = (page or {}).get("items") or []
         except Exception as e:
             print("[base enrich]", owner[:10], type(e).__name__, str(e)[:90])
-            return {"address": owner, "txCount": 0, "txCountExact": False,
-                    "recentTs": []}
+            return {"address": owner, "txCount": count, "txCountExact": exact,
+                    "recentTs": [], "enrichedAt": int(time.time())}
 
         ts = sorted((_when(r.get("timestamp")) for r in rows), reverse=True)
         ts = [t for t in ts if t]
-        # The nonce is the wallet's own count of transactions it has sent, from
-        # the chain rather than from a page of history -- exact, and one call.
-        count, exact = len(ts), False
-        try:
-            count = int(await self.rpc("eth_getTransactionCount",
-                                       [owner, "latest"]), 16)
-            exact = True
-        except Exception:
-            pass
+        if not exact:
+            count = len(ts)
 
         return {
             "address": owner,

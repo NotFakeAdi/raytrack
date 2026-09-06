@@ -16,6 +16,35 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.07.47",
+        "headline": "A bridge solver is not a whale, and 861 is not 0",
+        "fixed": [
+            "An alert read <b>WHALE added to $CUBE</b> about an address tagged "
+            "<i>Relay: Solver</i> — a bridge filler. Nothing available said "
+            "no: it is a plain wallet, not a contract; it holds real money, so "
+            "the size test passed; it trades constantly, so there was no "
+            "dormancy to rule it out. The one unambiguous thing about it was "
+            "that it had sent <b>16,874,608 transactions</b>. Above fifty "
+            "thousand a wallet is machinery and gets no alert at all — an "
+            "alert is about somebody who <i>chose</i> to buy, and a solver "
+            "filling an order did not choose anything.",
+            "The same card said <b>0 CUBE</b> for a real $680 buy. CUBE "
+            "divides into nine places and no price index says so, so the "
+            "amount was divided by a billion too many. Decimals now come from "
+            "the token contract, once, and every watch already placed repairs "
+            "itself on its next sweep. The dollar figure was right throughout, "
+            "which is exactly why it went unnoticed.",
+            "The transaction count is now read from the chain before the "
+            "explorer is asked for anything. The explorer times out on "
+            "precisely the busiest wallets — the ones that most need ruling "
+            "out — so reading it afterwards meant a solver could not be "
+            "measured at all.",
+            "A server error from the explorer is retried once. Each one used "
+            "to cost a real answer: no history means no dormancy, which means "
+            "a dormant wallet buys and nothing is said.",
+        ],
+    },
+    {
         "version": "2026.09.06.46",
         "headline": "A top-up is a top-up again, not a first buy",
         "fixed": [

@@ -355,6 +355,20 @@ BACKFILL_BATCH = 30
 # named -- so the cap costs coverage, never correctness.
 BASE_SIGNERS = 8
 
+# Above this many transactions sent, a wallet is machinery.
+#
+# A card went out reading "WHALE added to $CUBE" about an address tagged
+# "Relay: Solver" -- a bridge filler. It is an EOA, so asking the chain whether
+# it is a contract says no; it holds real money, so the size test says whale;
+# it trades constantly, so there is no dormancy to disqualify it. The one
+# unambiguous thing about it is that it had sent SIXTEEN MILLION transactions,
+# and no person has. An active trader might reach twenty thousand over years.
+#
+# The point of an alert is somebody who CHOSE to buy this token. A solver
+# filling an order did not choose it, and a room reading these has no use for
+# knowing that a bridge routed through the pool.
+MACHINE_TXS = int(os.getenv("WATCH_MACHINE_TXS", "50000"))
+
 
 async def backfill_gaps(mint: str, chat_id, limit: int = BACKFILL_BATCH) -> int:
     """Work out, from the chain, how long the sleepers on this token had slept.
@@ -922,7 +936,10 @@ async def add(client, mint: str, chat_id, user_id,
                 "quote": (market or {}).get("quoteAddress"),
                 "quoteDecimals": evm.quote_decimals(
                     (market or {}).get("quoteAddress") or ""),
-                "decimals": (market or {}).get("decimals") or 18,
+                # Filled from the token contract on the first sweep. Left
+                # unset rather than defaulted, so a missing value is visibly
+                # missing instead of being eighteen and wrong.
+                "decimals": None,
                 "pool": pool,
                 "pools": (market or {}).get("pools") or [pool],
                 "symbol": meta.get("symbol") or mint[:4],
@@ -1245,8 +1262,21 @@ async def poll_base(client, quote_usd: dict | None = None) -> list[dict]:
         px = (quote_usd or {}).get(quote.lower())
         if not px:
             continue        # no price for the quote side: nothing to value in
-        found = evm.parse_swaps(rows, mint, quote,
-                                int(entry.get("decimals") or 18),
+        dec = entry.get("decimals")
+        if dec is None:
+            # Read once, off the token itself, and kept. Guessing eighteen was
+            # wrong for a nine-decimal token by a factor of a billion, which
+            # printed a real $680 buy as "0 CUBE" -- and repairs every watch
+            # placed before this, without anyone having to re-place it.
+            dec = await b.token_decimals(mint)
+            if dec is None:
+                print(f"[base poll] {entry.get('symbol')}: could not read "
+                      "decimals; skipping until it answers")
+                continue
+            entry["decimals"] = dec
+            _save(force=False)
+            print(f"[base poll] {entry.get('symbol')}: {dec} decimals")
+        found = evm.parse_swaps(rows, mint, quote, int(dec),
                                 int(entry.get("quoteDecimals") or 18), px)
         big = [l for l in found if l["usd"] >= MIN_BUY_USD]
         if not big:
@@ -1342,6 +1372,19 @@ async def judge_base(client, leg: dict, entry: dict) -> dict | None:
             print("[base judge] worth", wallet[:10], repr(money)[:80])
         if w.get("recentTs") is not None:
             store.put_wallet(w)
+
+    # Machinery, before anything is decided about it. Checked here rather than
+    # inside the size test because it disqualifies the wallet entirely: a
+    # solver is not a fresh wallet, not a dormant one, and not a whale worth
+    # interrupting a room for, whatever its balance says.
+    sent = w.get("txCount") or 0
+    if w.get("txCountExact") and sent >= MACHINE_TXS:
+        rec = entry["alerted"][wallet]
+        rec.update({"claimed": False, "labels": [], "machine": sent})
+        _save(force=False)
+        print(f"[base] {wallet[:10]}: {sent:,} transactions sent — machinery, "
+              "not a buyer; not alerting")
+        return None
 
     labels, reasons = [], []
     p = DEFAULTS

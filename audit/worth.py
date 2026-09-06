@@ -39,10 +39,12 @@ def reading(w: dict, position: dict | None = None, symbol: str | None = None) ->
     # refuse: the chain's own SOL balance, and the open value of the position
     # this very card is about.
     parts, usd = [], 0.0
-    sol = w.get("solOnlyUsd")
-    if isinstance(sol, (int, float)) and sol > 0:
-        usd += float(sol)
-        parts.append("SOL")
+    native = w.get("solOnlyUsd")
+    if isinstance(native, (int, float)) and native > 0:
+        usd += float(native)
+        # Whatever the chain's own coin is called. It was the literal "SOL",
+        # which on a Base card is a statement about the wrong chain.
+        parts.append(w.get("nativeSymbol") or "SOL")
     open_usd = (position or {}).get("openUsd")
     if isinstance(open_usd, (int, float)) and open_usd > 0:
         usd += float(open_usd)

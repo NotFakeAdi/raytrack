@@ -1,0 +1,305 @@
+"""Base, answering the same three questions Solana does.
+
+The watch asks three things about whoever just bought: how long had this wallet
+been asleep, how new is it, and how much is it worth. On Solana all three come
+from Helius. On Base none of them do, and every vendor that offers the
+equivalent wants an account and a card.
+
+So this uses two things that need neither:
+
+  Blockscout   base.blockscout.com, an Etherscan-shaped explorer API. A
+               wallet's transaction list with timestamps answers dormancy and
+               age; the address endpoint carries the native balance and the
+               ETH price alongside it, which is the size floor.
+  Public RPC   mainnet.base.org, for eth_getLogs against a pool. Base has no
+               webhook the way Helius does, so buys are polled rather than
+               pushed -- one call per pool per sweep, whatever the volume.
+
+Both are rate-limited and free, which is the trade being made: a watch on Base
+notices a buy within about half a minute rather than within a second, and the
+size floor is a floor rather than a full portfolio. Everything the cards say
+about that is already written for it -- worth.reading() has had a "floor" state
+since the Solana index started refusing.
+"""
+import asyncio
+import os
+import re
+import time
+
+import httpx
+
+# 0x and forty hex digits, which no base58 mint can look like -- so one regex
+# each is enough to tell the two chains apart without asking anybody.
+EVM_ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
+B58_ADDRESS = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+
+RPC = os.getenv("BASE_RPC_URL", "https://mainnet.base.org")
+SCAN = os.getenv("BASE_SCAN_URL", "https://base.blockscout.com/api/v2")
+
+# Base makes a block every two seconds, so a sweep covers a few hundred. The
+# cap is what one eth_getLogs will answer for without being refused.
+MAX_BLOCK_SPAN = 2000
+BLOCK_SECONDS = 2
+
+# What a swap looks like on the three pool shapes Base actually trades on.
+#
+#   V3      Swap(sender, recipient, int256 amount0, int256 amount1, ...)
+#           Aerodrome's concentrated pools use this ABI too, which is most of
+#           Base's volume in one topic.
+#   V2      Swap(sender, amount0In, amount1In, amount0Out, amount1Out, to)
+#   Solidly Aerodrome's basic pools: same fields, `to` indexed as well.
+V3_SWAP = "0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67"
+V2_SWAP = "0xd78ad95fa46c994b6551d0da85fc275fe613ce37657fb8d5e3d130840159d822"
+SOLIDLY_SWAP = "0xb3e2773606abfd36b5bd91394b3a54d1398336c65005baf7bf7a05efeffaf75b"
+SWAP_TOPICS = (V3_SWAP, V2_SWAP, SOLIDLY_SWAP)
+
+
+def chain_of(address: str) -> str | None:
+    """"base", "solana", or None when it is not an address at all."""
+    a = (address or "").strip()
+    if EVM_ADDRESS.match(a):
+        return "base"
+    if B58_ADDRESS.match(a):
+        return "solana"
+    return None
+
+
+def is_evm(address: str) -> bool:
+    return bool(EVM_ADDRESS.match((address or "").strip()))
+
+
+def _u256(word: str) -> int:
+    return int(word, 16)
+
+
+def _i256(word: str) -> int:
+    """Two's complement. V3 reports one side of a swap as negative -- the side
+    the pool paid out -- and reading it unsigned turns a small sell into a
+    number with seventy digits."""
+    v = int(word, 16)
+    return v - (1 << 256) if v >= (1 << 255) else v
+
+
+def _words(data: str) -> list[str]:
+    d = (data or "0x")[2:]
+    return [d[i:i + 64] for i in range(0, len(d), 64)]
+
+
+def _addr(topic: str) -> str:
+    return "0x" + topic[-40:]
+
+
+class Base:
+    """One client for both endpoints, so a sweep opens no connections of its own."""
+
+    def __init__(self, client: httpx.AsyncClient):
+        self.c = client
+        self.calls = 0
+
+    # ---------------- chain ----------------
+
+    async def rpc(self, method: str, params: list):
+        self.calls += 1
+        r = await self.c.post(RPC, json={"jsonrpc": "2.0", "id": 1,
+                                         "method": method, "params": params},
+                              timeout=20)
+        r.raise_for_status()
+        data = r.json()
+        if data.get("error"):
+            raise RuntimeError(f"{method}: {str(data['error'])[:120]}")
+        return data.get("result")
+
+    async def block_number(self) -> int:
+        return int(await self.rpc("eth_blockNumber", []), 16)
+
+    async def logs(self, pool: str, from_block: int, to_block: int) -> list[dict]:
+        return await self.rpc("eth_getLogs", [{
+            "address": pool,
+            "fromBlock": hex(from_block),
+            "toBlock": hex(to_block)}]) or []
+
+    async def tx_sender(self, tx_hash: str) -> str | None:
+        """Who signed the swap.
+
+        A pool log names the recipient, which on Base is usually a router
+        rather than the person -- so the alert would be about Uniswap. The
+        signer is the wallet. Only asked for swaps that already cleared the
+        size floor, the same way the Solana side only enriches wallets worth
+        enriching.
+        """
+        tx = await self.rpc("eth_getTransactionByHash", [tx_hash])
+        return (tx or {}).get("from")
+
+    # ---------------- explorer ----------------
+
+    async def _scan(self, path: str, **params):
+        self.calls += 1
+        r = await self.c.get(f"{SCAN}{path}", params=params, timeout=25)
+        r.raise_for_status()
+        return r.json()
+
+    async def coin_price(self) -> float | None:
+        """What ETH is worth, from the explorer that is already being asked.
+
+        DexScreener was the obvious place and it was the wrong one: WETH has
+        pairs on a dozen chains, so the "best" pair for it is a lottery and
+        came back without a price at all -- which left every WETH-quoted pool
+        unvalued, which is nearly all of Base. One number, one call, same
+        source as the balance it is multiplied against.
+        """
+        try:
+            row = await self._scan("/stats")
+            return float((row or {}).get("coin_price") or 0) or None
+        except Exception as e:
+            print("[base coin price]", type(e).__name__, str(e)[:90])
+            return None
+
+    async def enrich(self, owner: str) -> dict:
+        """Age, activity and recent timestamps -- the Solana adapter's shape.
+
+        recentTs is what makes dormancy answerable: the same dormancy_gap walk
+        runs over it, so a Base wallet and a Solana wallet are judged by
+        identical rules rather than by two sets that drift apart.
+        """
+        rows = []
+        try:
+            page = await self._scan(f"/addresses/{owner}/transactions",
+                                    filter="from")
+            rows = (page or {}).get("items") or []
+        except Exception as e:
+            print("[base enrich]", owner[:10], type(e).__name__, str(e)[:90])
+            return {"address": owner, "txCount": 0, "txCountExact": False,
+                    "recentTs": []}
+
+        ts = sorted((_when(r.get("timestamp")) for r in rows), reverse=True)
+        ts = [t for t in ts if t]
+        # The nonce is the wallet's own count of transactions it has sent, from
+        # the chain rather than from a page of history -- exact, and one call.
+        count, exact = len(ts), False
+        try:
+            count = int(await self.rpc("eth_getTransactionCount",
+                                       [owner, "latest"]), 16)
+            exact = True
+        except Exception:
+            pass
+
+        return {
+            "address": owner,
+            # Only the first page came back, so the oldest timestamp here is
+            # the wallet's first only when the page was not full. Claiming an
+            # age from a truncated page is how a two-year-old wallet gets
+            # called fresh.
+            "firstTxTs": (ts[-1] if len(rows) < 50 and ts else 0),
+            "lastTxTs": ts[0] if ts else 0,
+            "txCount": count,
+            "txCountExact": exact,
+            "funder": None,
+            "recentTs": ts,
+            "enrichedAt": int(time.time()),
+        }
+
+    async def portfolio(self, owner: str) -> dict:
+        """What the wallet is worth, as far as a free explorer will say.
+
+        The native balance and the ETH price come back in one call. Token
+        holdings do not, so this is a floor rather than a total -- which the
+        cards already know how to say, because the Solana side has had to say
+        it whenever its index refused.
+        """
+        try:
+            row = await self._scan(f"/addresses/{owner}")
+        except Exception as e:
+            print("[base portfolio]", owner[:10], type(e).__name__, str(e)[:90])
+            return {"usdKnown": False, "priceError": type(e).__name__}
+
+        wei = int((row or {}).get("coin_balance") or 0)
+        rate = float((row or {}).get("exchange_rate") or 0)
+        if not rate:
+            return {"usdKnown": False, "priceError": "no ETH price"}
+        # Reported as a floor, never as a total: usdKnown stays false and the
+        # figure goes in as the native-balance floor, which is exactly the
+        # state worth.reading() calls "floor".
+        return {"usdKnown": False, "priceError": None,
+                "solOnlyUsd": wei / 1e18 * rate, "nativeSymbol": "ETH"}
+
+
+def _when(stamp) -> int:
+    """Blockscout hands back ISO-8601; everything here works in epoch seconds."""
+    if not stamp:
+        return 0
+    try:
+        import calendar
+        return calendar.timegm(time.strptime(stamp[:19], "%Y-%m-%dT%H:%M:%S"))
+    except Exception:
+        return 0
+
+
+def parse_swaps(logs: list[dict], token: str, quote: str,
+                token_decimals: int, quote_decimals: int,
+                quote_usd: float) -> list[dict]:
+    """Buys of `token` out of one pool's logs.
+
+    A buy is the pool receiving the quote asset and paying out the token. Which
+    side is which comes from the addresses themselves: Uniswap orders a pair by
+    the two token addresses, so the smaller one is token0 on every pool shape
+    here, and no extra call is needed to find out.
+    """
+    token_is_0 = token.lower() < quote.lower()
+    out = []
+    for lg in logs:
+        topics = lg.get("topics") or []
+        if not topics or topics[0] not in SWAP_TOPICS:
+            continue
+        w = _words(lg.get("data"))
+        try:
+            if topics[0] == V3_SWAP:
+                if len(w) < 2:
+                    continue
+                a0, a1 = _i256(w[0]), _i256(w[1])
+                token_delta = a0 if token_is_0 else a1
+                quote_delta = a1 if token_is_0 else a0
+                # The pool paying the token out is somebody buying it.
+                if token_delta >= 0 or quote_delta <= 0:
+                    continue
+                got, paid = -token_delta, quote_delta
+            else:
+                if len(w) < 4:
+                    continue
+                in0, in1, out0, out1 = (_u256(w[0]), _u256(w[1]),
+                                        _u256(w[2]), _u256(w[3]))
+                got = out0 if token_is_0 else out1
+                paid = in1 if token_is_0 else in0
+                if got <= 0 or paid <= 0:
+                    continue
+        except Exception:
+            continue
+
+        usd = paid / (10 ** quote_decimals) * quote_usd
+        out.append({
+            "wallet": None,                  # the signer, fetched only if big
+            "recipient": _addr(topics[-1]) if len(topics) > 2 else None,
+            "mint": token,
+            "qty": got / (10 ** token_decimals),
+            "usd": usd,
+            "sig": lg.get("transactionHash"),
+            "block": int(lg.get("blockNumber"), 16) if lg.get("blockNumber") else 0,
+            "chain": "base",
+        })
+    return out
+
+
+async def resolve_signers(base: "Base", legs: list[dict], limit: int = 8) -> list[dict]:
+    """Turn recipients into signers, for the few legs worth alerting on.
+
+    One call each, so it runs only over legs that already cleared the floor.
+    Anything that will not resolve keeps the recipient, which is wrong often
+    enough to be worth saying and right often enough to be worth keeping.
+    """
+    todo = legs[:limit]
+    got = await asyncio.gather(*(base.tx_sender(l["sig"]) for l in todo),
+                               return_exceptions=True)
+    for leg, who in zip(todo, got):
+        leg["wallet"] = who if isinstance(who, str) else leg.get("recipient")
+    for leg in legs[limit:]:
+        leg["wallet"] = leg.get("recipient")
+    return [l for l in legs if l.get("wallet")]

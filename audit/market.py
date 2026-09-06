@@ -143,6 +143,11 @@ async def _fetch_market(client: httpx.AsyncClient, mint: str, attempt: int = 0) 
             "earliestPairCreatedAt": earliest.get("pairCreatedAt") if earliest else None,
             "earliestPairAddress": earliest.get("pairAddress") if earliest else None,
             "dex": best.get("dexId"),
+            "chainId": best.get("chainId"),
+            # The other side of the pair, which an EVM watch needs to read a
+            # swap log: which of the two amounts was paid, and in what.
+            "quoteAddress": (best.get("quoteToken") or {}).get("address"),
+            "quoteSymbol": (best.get("quoteToken") or {}).get("symbol"),
             "pairAddress": best.get("pairAddress"),
             "priceUsd": float(best["priceUsd"]) if best.get("priceUsd") else None,
             "liquidityUsd": liq,

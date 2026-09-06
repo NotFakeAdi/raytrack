@@ -16,6 +16,32 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.06.43",
+        "headline": "/watch now works on Base as well as Solana",
+        "added": [
+            "Paste a Base contract into <b>/watch</b> and it works. The bot "
+            "reads which chain from the address itself — <code>0x</code> and "
+            "forty hex digits is not a shape any Solana mint can take — so "
+            "there is nothing to configure and nothing to choose.",
+            "Same three signals, same rules, same cards: <b>dormant</b>, "
+            "<b>fresh</b> and <b>whale</b>, judged by the identical dormancy "
+            "walk rather than a second set that could drift from the first.",
+            "Two honest differences, both said on the card. Base has no free "
+            "push feed, so its pools are <b>read once a minute</b> instead of "
+            "streamed — an alert lands within about a minute of the buy "
+            "rather than within a second. And a wallet’s worth is a "
+            "<b>floor</b> from its ETH balance, not a full portfolio, so a "
+            "Base card says <i>holds at least $X — ETH alone</i>.",
+            "A Base card also will not claim a first buy. Whether a wallet had "
+            "traded the token before is not readable there for free, so it "
+            "says what it saw rather than announcing an entry it cannot "
+            "verify.",
+            "<code>/scan</code>, <code>/price</code> and <code>/holders</code> "
+            "stay Solana only — they read indexes that do not cover Base, "
+            "and they refuse at the door rather than failing three calls deep.",
+        ],
+    },
+    {
         "version": "2026.09.06.42",
         "headline": "Sleepers show their position; access is revoked from the list",
         "added": [

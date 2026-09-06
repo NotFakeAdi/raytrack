@@ -2348,6 +2348,133 @@ def test_every_card_reports_worth_the_same_way():
           '"solOnlyUsd": subject.get("solOnlyUsd")' in src, True)
 
 
+def test_watch_reads_which_chain_an_address_is_on():
+    """Asked for: /watch on Base, same three signals, told apart from Solana by
+    the address alone. 0x plus forty hex is not a shape any base58 mint can
+    take, so nothing has to be asked and nothing configured.
+    """
+    from audit import evm
+    import commands
+
+    check("an EVM contract reads as base",
+          evm.chain_of("0x532f27101965dd16442E59d40670FaF5eBB142E4"), "base")
+    check("a mint reads as solana",
+          evm.chain_of("HcRLc9VDgjLeK154xDawfb1dmVJ98DoSqcwTHGqiDeJR"), "solana")
+    check("and nonsense reads as neither", evm.chain_of("hello"), None)
+    check("a short hex string is not an address", evm.chain_of("0xdead"), None)
+
+    check("/watch accepts both",
+          [bool(commands.CA.match(a)) for a in
+           ("0x532f27101965dd16442E59d40670FaF5eBB142E4",
+            "HcRLc9VDgjLeK154xDawfb1dmVJ98DoSqcwTHGqiDeJR", "0xdead")],
+          [True, True, False])
+    check("but /scan and /price stay Solana-only",
+          bool(commands.B58.match("0x532f27101965dd16442E59d40670FaF5eBB142E4")),
+          False)
+
+
+def test_a_base_swap_log_reads_as_a_buy_of_the_right_size():
+    """The pool says amount0 and amount1 and nothing about which is which.
+    Uniswap orders a pair by the two addresses, so the smaller one is token0 on
+    every pool shape here -- no extra call to find out, and one sign error away
+    from reporting every sell as a buy.
+    """
+    from audit import evm
+
+    TOKEN = "0x9a26F5433671751C3276a065f57e5a02D2817973"   # sorts after WETH
+    WETH = "0x4200000000000000000000000000000000000006"
+
+    def word(v):
+        return f"{v & ((1 << 256) - 1):064x}"
+
+    def v3(amount0, amount1):
+        return {"topics": [evm.V3_SWAP, "0x" + "11" * 32, "0x" + "ab" * 32],
+                "data": "0x" + word(amount0) + word(amount1) + word(0) * 3,
+                "transactionHash": "0xfeed", "blockNumber": "0x64"}
+
+    eth = 2507.13
+    # The pool takes 0.15 WETH and pays out 455,574 tokens: a buy.
+    buy = v3(int(0.15 * 1e18), -int(455_574 * 1e18))
+    # The mirror image is a sell and must not be counted.
+    sell = v3(-int(0.15 * 1e18), int(455_574 * 1e18))
+
+    legs = evm.parse_swaps([buy, sell], TOKEN, WETH, 18, 18, eth)
+    check("one of the two is a buy", len(legs), 1)
+    check("valued from the side that was paid in",
+          round(legs[0]["usd"]), round(0.15 * eth))
+    check("with the token amount it bought", round(legs[0]["qty"]), 455_574)
+
+    # Negative amounts are two's complement; read unsigned they become numbers
+    # with seventy digits, and every sell looks like a colossal buy.
+    check("a negative amount is read as negative", evm._i256(word(-5)), -5)
+
+    v2 = {"topics": [evm.V2_SWAP, "0x" + "11" * 32, "0x" + "22" * 32],
+          "data": "0x" + word(int(0.15 * 1e18)) + word(0)
+                  + word(0) + word(int(455_574 * 1e18)),
+          "transactionHash": "0xbeef", "blockNumber": "0x64"}
+    legs2 = evm.parse_swaps([v2], TOKEN, WETH, 18, 18, eth)
+    check("a v2 swap reads too", len(legs2), 1)
+    check("and values the same way", round(legs2[0]["usd"]), round(0.15 * eth))
+
+    check("anything that is not a swap is ignored",
+          evm.parse_swaps([{"topics": ["0xdead"], "data": "0x"}],
+                          TOKEN, WETH, 18, 18, eth), [])
+
+
+def test_a_base_watch_does_not_reach_the_solana_webhook():
+    """Helius takes a flat address list and does not check what is on it, so a
+    Base pool would be accepted, match nothing ever, and hold one of the
+    webhook's address slots for as long as the watch ran.
+    """
+    import inspect
+    import time as _time
+
+    from audit import watch
+
+    soon = _time.time() + 3600
+    watch._db = {"tokens": {
+        "SOLMINT": {"chain": "solana", "pool": "solpool", "pools": ["solpool"],
+                    "chats": {"-1": {"until": soon, "at": 0}}},
+        "0xabc": {"chain": "base", "pool": "0xpool", "pools": ["0xpool"],
+                  "quote": "0xweth", "chats": {"-1": {"until": soon, "at": 0}}}}}
+    watch._save = lambda force=True: None
+
+    check("only the Solana pool is handed to Helius", watch.pools(), ["solpool"])
+    check("and the Base one is what the poller reads", watch.base_mints(), ["0xabc"])
+
+    src = inspect.getsource(watch.backfill_pools)
+    check("the Solana pool widener skips other chains",
+          'chain") not in (None, "solana")' in src, True)
+
+    poll = inspect.getsource(watch.poll_base)
+    check("one sweep cannot ask for an unbounded range",
+          "MAX_BLOCK_SPAN" in poll, True)
+    check("only buys over the floor cost a signer lookup",
+          poll.index("MIN_BUY_USD") < poll.index("resolve_signers"), True)
+
+    judged = inspect.getsource(watch.judge_base)
+    check("a Base card does not claim a first buy it cannot read",
+          '"priorTxs": None' in judged, True)
+    check("nor that a wallet has no trading record",
+          '"gmgnError": "not on this chain"' in judged, True)
+    check("the same dormancy walk decides both chains",
+          "dormancy_gap(" in judged, True)
+
+
+def test_the_native_coin_is_named_for_its_own_chain():
+    """"Wallet holds at least $7.9k - SOL alone" on a Base card is a statement
+    about the wrong chain."""
+    from audit import worth, render
+
+    base = worth.reading({"usdKnown": False, "solOnlyUsd": 7850,
+                          "nativeSymbol": "ETH"})
+    check("a Base floor says ETH", "ETH" in base["parts"], True)
+    check("and the line reads right", "ETH alone" in render.worth_line(base), True)
+
+    sol = worth.reading({"usdKnown": False, "solOnlyUsd": 7850})
+    check("a Solana floor still says SOL", "SOL" in sol["parts"], True)
+
+
 def test_access_can_be_taken_back_from_the_list_it_is_shown_on():
     """Asked for: a button to revoke access per chat. The panel that has those
     buttons already existed -- /dmuser opened it -- but /chats printed a flat

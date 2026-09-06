@@ -20,6 +20,7 @@ import access
 import usage
 import changelog
 from audit import market as audit_market
+from audit import evm as audit_evm
 from audit.helius import Helius
 from audit.solana import SolanaAdapter
 from audit.gmgn import wallet_records as gmgn_records
@@ -601,6 +602,15 @@ async def followup_worker() -> None:
                     except Exception as e:
                         print("[usage report]", type(e).__name__, e)
 
+            # Base, pulled rather than pushed. Helius holds a webhook open for
+            # Solana; nothing free does that for Base, so its pools are read
+            # forward once a sweep. Costs one call per pool, and nothing at all
+            # when no Base token is being watched.
+            try:
+                await base_sweep()
+            except Exception as e:
+                print("[base sweep]", type(e).__name__, e)
+
             # Top-ups held back during a wallet's quiet window. Without this
             # sweep one is only sent when the NEXT buy arrives, so a wallet that
             # adds twice and stops is never mentioned again.
@@ -659,6 +669,58 @@ async def hook(req: Request):
         except Exception as e:
             print("[watch]", type(e).__name__, e)
     return {"ok": True, "n": len(txs)}
+
+
+# What a Base swap was paid in, priced. WETH and the two stables cover very
+# nearly every pool on the chain, and one lookup each serves every pool that
+# quotes in them.
+_QUOTES = {
+    "0x4200000000000000000000000000000000000006": ("WETH", 18),
+    "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913": ("USDC", 6),
+    "0xd9aaec86b65d86f6a7b5b1b0c42ffa531710b6ca": ("USDbC", 6),
+}
+_quote_px: dict = {}
+_quote_at = 0.0
+
+
+async def _quote_prices() -> dict:
+    """Priced every few minutes, not every sweep. ETH does not move enough in
+    sixty seconds to be worth a call, and the stables move less than that."""
+    global _quote_px, _quote_at
+    if _quote_px and time.time() - _quote_at < 300:
+        return _quote_px
+    px = {a: 1.0 for a, (sym, _d) in _QUOTES.items() if sym.startswith("USD")}
+    eth = await audit_evm.Base(client).coin_price()
+    if eth:
+        px["0x4200000000000000000000000000000000000006"] = eth
+    if px:
+        _quote_px, _quote_at = px, time.time()
+    return _quote_px
+
+
+async def base_sweep() -> None:
+    """One pass over the Base pools, and a card for anything that earns one."""
+    if not watch.base_mints():
+        return
+    legs = await watch.poll_base(client, await _quote_prices())
+    for leg in legs:
+        entry = watch.entry(leg["mint"]) or {}
+        try:
+            hit = await watch.judge_base(client, leg, entry)
+        except Exception as e:
+            print("[base judge]", leg.get("wallet", "?")[:10], type(e).__name__, e)
+            continue
+        if not hit:
+            continue
+        for chat_id in watch.chats_for(leg["mint"]):
+            text = audit_render.watch_alert(
+                {**hit, "mcapAtWatch": watch.mcap_at_watch(leg["mint"], chat_id)})
+            try:
+                await commands.tg(client, "sendMessage", chat_id=chat_id,
+                                  text=text, parse_mode="HTML",
+                                  disable_web_page_preview=True)
+            except Exception as e:
+                print("[base send]", type(e).__name__, e)
 
 
 async def watch_buys(tx: dict) -> None:

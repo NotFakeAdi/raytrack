@@ -40,6 +40,7 @@ from .classify import DEFAULTS, apply_trader_tags
 from .helius import Helius
 from .market import get_market, market_for
 from .solana import SolanaAdapter, dormancy_gap, waking_span
+from . import evm
 
 FILE = config.DATA_DIR / "watches.json"
 
@@ -511,6 +512,11 @@ def pools() -> list[str]:
     webhook — it takes a flat address list and does not care what each one is."""
     out = []
     for t in _db["tokens"].values():
+        # Solana only. Helius takes a flat address list and does not check what
+        # is on it, so a Base pool would be accepted, never match anything, and
+        # quietly spend one of the webhook's address slots forever.
+        if t.get("chain") not in (None, "solana"):
+            continue
         # Older entries carry a single pool; both shapes are read.
         out += list(t.get("pools") or ([t["pool"]] if t.get("pool") else []))
     return sorted(set(out))
@@ -527,6 +533,8 @@ async def backfill_pools(client) -> int:
     from .market import market_for
     widened = 0
     for mint, t in list(_db["tokens"].items()):
+        if t.get("chain") not in (None, "solana"):
+            continue
         if t.get("pools") or t.get("poolsChecked"):
             continue
         t["poolsChecked"] = int(time.time())   # once, even if it comes back empty
@@ -887,13 +895,21 @@ async def add(client, mint: str, chat_id, user_id,
             # it cost three more calls -- one of them DAS, at ten times the
             # credits -- to learn something already in hand.
             meta = {"symbol": (market or {}).get("symbol")}
-            if not meta["symbol"]:
+            chain = evm.chain_of(mint) or "solana"
+            if not meta["symbol"] and chain == "solana":
                 try:
                     async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
                         meta = await SolanaAdapter(h).get_token(mint) or {}
                 except Exception:
                     pass  # a watch without a ticker still works, it just reads worse
             entry = {
+                "chain": chain,
+                # What the pool is priced in, and to how many places. Needed to
+                # turn a Base swap log into dollars, and free here because the
+                # pool lookup already returned it.
+                "quote": (market or {}).get("quoteAddress"),
+                "quoteDecimals": (market or {}).get("quoteDecimals") or 18,
+                "decimals": (market or {}).get("decimals") or 18,
                 "pool": pool,
                 "pools": (market or {}).get("pools") or [pool],
                 "symbol": meta.get("symbol") or mint[:4],
@@ -1133,6 +1149,227 @@ def _supported(w: dict, record, labels: list, reasons: list,
             if l in out:
                 out.remove(l)
     return out, reasons
+
+
+def base_mints() -> list[str]:
+    """Watched tokens on Base. Empty on a bot nobody has pointed at one, and
+    then the poller costs nothing at all."""
+    now = time.time()
+    return [m for m, t in _db["tokens"].items()
+            if t.get("chain") == "base"
+            and any((v.get("until") or 0) > now
+                    for v in (t.get("chats") or {}).values())]
+
+
+async def poll_base(client, quote_usd: dict | None = None) -> list[dict]:
+    """Read every Base pool forward from where it was last read.
+
+    Solana pushes: Helius holds a webhook open and the bot is told. Base has no
+    such thing for free, so this pulls -- one eth_getLogs per pool per sweep,
+    the same one call whether the pool did two swaps or two thousand.
+
+    The cost of that is latency, and it is bounded and stated: a sweep a minute
+    means a buy is seen within a minute of it happening rather than within a
+    second. The cost of NOT doing it is a chain nobody can watch at all.
+    """
+    mints = base_mints()
+    if not mints:
+        return []
+
+    b = evm.Base(client)
+    try:
+        head = await b.block_number()
+    except Exception as e:
+        print("[base poll] head", type(e).__name__, str(e)[:90])
+        return []
+
+    legs: list[dict] = []
+    for mint in mints:
+        entry = _db["tokens"].get(mint) or {}
+        pool = entry.get("pool")
+        quote = entry.get("quote")
+        if not pool or not quote:
+            continue
+        # First sweep for a pool starts at the head, not at its creation: the
+        # watch is about what happens from now on, and walking back a token's
+        # whole history to say so would be thousands of calls for nothing.
+        since = entry.get("lastBlock") or (head - 1)
+        if head <= since:
+            continue
+        frm = max(since + 1, head - evm.MAX_BLOCK_SPAN)
+        try:
+            logs = await b.logs(pool, frm, head)
+        except Exception as e:
+            print("[base poll]", mint[:10], type(e).__name__, str(e)[:90])
+            continue
+        entry["lastBlock"] = head
+        _save(force=False)
+
+        px = (quote_usd or {}).get(quote.lower())
+        if not px:
+            continue        # no price for the quote side: nothing to value in
+        found = evm.parse_swaps(logs, mint, quote,
+                                int(entry.get("decimals") or 18),
+                                int(entry.get("quoteDecimals") or 18), px)
+        # Only the ones that could possibly alert get a signer lookup. On a
+        # busy pool that is two of four hundred.
+        big = [l for l in found if l["usd"] >= MIN_BUY_USD]
+        if big:
+            big.sort(key=lambda l: -l["usd"])
+            await evm.resolve_signers(b, big)
+            now = int(time.time())
+            for l in big:
+                # Block time rather than wall clock: dormancy is measured
+                # against when the buy happened, and a sweep can be a minute
+                # behind it.
+                l["ts"] = now - max(0, (head - l["block"])) * evm.BLOCK_SECONDS
+            legs += big
+    _save()
+    return legs
+
+
+async def judge_base(client, leg: dict, entry: dict) -> dict | None:
+    """The same three questions, asked of a Base wallet.
+
+    A separate function rather than a chain switch threaded through judge().
+    judge() is the path that works today and the one every alert goes through;
+    the useful thing about a second chain is that it cannot break the first,
+    and a shared function with eleven `if chain ==` branches gives that up for
+    nothing. What is shared is what should be: the dormancy walk, the label
+    rules, the evidence check and the card.
+
+    Three differences from Solana, all of them things Base will not tell us
+    cheaply, and all of them said rather than papered over:
+
+      - Worth is a floor from the native balance, not a full portfolio.
+      - Whether this is the wallet's first buy of the token is not read, so
+        the card says what it saw rather than claiming a first entry.
+      - There is no trading record; GMGN is asked for Solana wallets.
+    """
+    wallet, mint = leg["wallet"], leg["mint"]
+    usd = leg.get("usd") or 0
+    if usd < MIN_BUY_USD:
+        return None
+
+    prior = _prior(entry, wallet)
+    if prior:
+        # Already reported on this token: accumulate, same as Solana.
+        if not prior.get("labels"):
+            return None
+        if usd < MIN_DCA_USD:
+            return None
+        _hold(prior, usd, leg)
+        _save(force=False)
+        if time.time() - (prior.get("lastNote") or prior.get("at") or 0) < DCA_COOLDOWN:
+            return None
+        return await _note(client, mint, wallet)
+
+    if not _may_look_up(entry):
+        return None
+    entry.setdefault("alerted", {})[wallet] = {
+        "at": int(time.time()), "labels": [], "claimed": True, "buys": 1,
+        "lastNote": 0, "pendingUsd": 0.0, "pendingBuys": 0}
+    _save(force=False)
+
+    b = evm.Base(client)
+    w = store.get_wallet(wallet)
+    if not (w or {}).get("recentTs"):
+        try:
+            w = await asyncio.wait_for(b.enrich(wallet), timeout=PRICE_BUDGET)
+            store.put_wallet(w)
+        except Exception as e:
+            print("[base judge] enrich", wallet[:10], type(e).__name__, e)
+            w = {"address": wallet, "recentTs": [], "txCount": 0}
+    if not w.get("usdKnown") and w.get("solOnlyUsd") is None:
+        try:
+            w.update(await asyncio.wait_for(b.portfolio(wallet), timeout=PRICE_BUDGET))
+            store.put_wallet(w)
+        except Exception as e:
+            print("[base judge] worth", wallet[:10], type(e).__name__, e)
+
+    labels, reasons = [], []
+    p = DEFAULTS
+
+    gap = dormancy_gap(w.get("recentTs") or [], leg["ts"])
+    woke = waking_span(w.get("recentTs") or [], leg["ts"])
+    if gap and gap >= p["dormantShortDays"] * 86400:
+        labels.append("dormant_10d" if gap >= p["dormantLongDays"] * 86400
+                      else "dormant_7d")
+        last = time.gmtime(int(leg["ts"] - gap))
+        reasons.append(f"silent for {_span_words(gap)} before this — last active "
+                       + time.strftime("%b %d %Y, %H:%M UTC", last))
+        if woke >= 60:
+            reasons.append(f"woke up {_span_words(woke)} before the buy and "
+                           "moved straight into it")
+
+    age = leg["ts"] - (w.get("firstTxTs") or 0)
+    if w.get("firstTxTs") and 0 <= age <= p["freshAgeDays"] * 86400             and (w.get("txCount") or 0) < p["freshMaxTx"]:
+        labels.append("fresh")
+        days = max(1, round(age / 86400))
+        txs = w.get("txCount", 0)
+        reasons.append(f"wallet is {days} day{'' if days == 1 else 's'} old, "
+                       f"{txs} transaction{'' if txs == 1 else 's'} all in")
+
+    known = _worth.reading(w)
+    if known["usd"] and known["usd"] >= p["whaleUsd"]:
+        labels.append("whale")
+        reasons.append(
+            f"wallet holds at least ${round(known['usd']):,} — in "
+            + " and ".join(known.get("parts") or ["what it holds"])
+            + " alone, with the rest unpriced")
+
+    labels, reasons = _supported(w, None, labels, reasons)
+    if not labels:
+        rec = entry["alerted"][wallet]
+        rec.update({"claimed": False, "labels": [], "pendingUsd": 0.0,
+                    "pendingBuys": 0, "pendingClips": []})
+        _save(force=False)
+        return None
+
+    snap = await _token_snapshot(client, mint)
+    mcap = snap.get("mcap") or await _mcap(client, mint)
+
+    if (f := flags.get(wallet)):
+        lbl = flags.KINDS[f["kind"]]["label"]
+        if lbl not in labels:
+            labels.append(lbl)
+        reasons.append(f"flagged as {flags.KINDS[f['kind']]['name']} by "
+                       f"{f.get('by') or 'someone'}"
+                       + (f" — {f['note']}" if f.get("note") else ""))
+
+    rec = entry["alerted"][wallet]
+    rec.update({"at": int(time.time()), "labels": labels, "claimed": False,
+                "lastNote": int(time.time()), "gapSec": gap or 0,
+                "wokeSec": woke or 0, "buyUsd": round(usd),
+                "buyTs": leg["ts"], "why": [r[:160] for r in reasons[:3]]})
+    _save(force=False)
+
+    print(f"[base] {wallet[:10]} on {entry.get('symbol')}: usd={round(usd)} "
+          f"labels={labels} floor={round(known.get('usd') or 0)}")
+
+    return {"kind": "major", "chain": "base",
+            # Not read on Base, and not guessed: None makes the card say what
+            # it saw -- "Bought $4.1k" -- instead of announcing a first entry
+            # it has no way to know is one.
+            "priorTxs": None, "heldBefore": None,
+            "labels": labels, "reasons": reasons, "buyUsd": usd,
+            "qty": leg.get("qty"), "mcap": mcap, "token": snap, "position": None,
+            "mcapAtWatch": entry.get("mcapAtWatch"), "gmgn": None,
+            "owner": wallet,
+            "usdKnown": bool(w.get("usdKnown")),
+            "usdTotal": w.get("usdTotal") or 0,
+            "positionCount": w.get("positionCount") or 0, "positions": [],
+            "solOnlyUsd": w.get("solOnlyUsd"),
+            "nativeSymbol": w.get("nativeSymbol") or "ETH",
+            "priceError": w.get("priceError"),
+            "firstTxTs": w.get("firstTxTs"), "lastTxTs": w.get("lastTxTs"),
+            "dormantGapSec": gap, "wokeSec": woke,
+            "txCount": w.get("txCount"), "recentTs": w.get("recentTs"),
+            # Absent rather than "none found": nobody looked, because the
+            # record service this reads only covers Solana.
+            "gmgnError": "not on this chain",
+            "symbol": entry.get("symbol"), "mint": mint, "sig": leg["sig"],
+            "ts": leg["ts"]}
 
 
 async def judge(client, leg: dict, sol_price: float) -> dict | None:

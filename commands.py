@@ -34,6 +34,10 @@ from config import CHAT_IDS, ADMIN_IDS, TELEGRAM_TOKEN, short
 from config import BOT_OWNER as OWNER
 
 B58 = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+# Either chain. Only /watch takes this: the scanner, the price card and
+# the holder series all read Solana-only indexes, and accepting a Base
+# address into them would fail three calls deep instead of at the door.
+CA = re.compile(r"^(?:[1-9A-HJ-NP-Za-km-z]{32,44}|0x[0-9a-fA-F]{40})$")
 API = "https://api.telegram.org/bot{}/{}"
 
 # The old single-message help lived here. It is helpmenu.py now: two pages,
@@ -704,10 +708,12 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
         await reply(client, chat_id, text, mid, markup=kb)
         return
 
-    if not args or not B58.match(args[0]):
+    if not args or not CA.match(args[0]):
         await reply(client, chat_id,
-                    f"usage: <code>/{cmd} &lt;mint address&gt;</code>"
-                    + (" <code>[30m|6h|3d]</code>" if cmd == "watch" else ""), mid)
+                    f"usage: <code>/{cmd} &lt;contract address&gt;</code>"
+                    + (" <code>[30m|6h|3d]</code>" if cmd == "watch" else "")
+                    + "\n\n<i>Solana or Base — it reads which from the "
+                      "address.</i>", mid)
         return
     mint = args[0]
 

@@ -92,6 +92,16 @@ def panel(which: str, *, is_admin: bool = False) -> str:
             "The same thing typed out. Up to 14 days. Asking again on a token "
             "already being watched extends it.",
             "",
+            "<b>Solana and Base</b>",
+            "Paste either — it reads which chain from the address. Base gets "
+            "the same three signals with two honest differences: buys are "
+            "polled rather than pushed, so an alert lands within about a "
+            "minute rather than a second, and a wallet’s worth is a "
+            "<b>floor</b> from its ETH balance rather than a full portfolio. "
+            "The card says so on its face. Everything else — "
+            "<code>/scan</code>, <code>/price</code>, <code>/holders</code> "
+            "— is Solana only.",
+            "",
             "<b>/unwatch &lt;mint&gt;</b>",
             "Stop early.",
             "",

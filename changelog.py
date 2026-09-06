@@ -16,6 +16,36 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.06.45",
+        "headline": "Base watching, checked over and made faster",
+        "fixed": [
+            "<b>An alert could have named a router as the buyer.</b> A pool log "
+            "says who received the tokens, and on Base that is usually "
+            "Uniswap’s router — which holds real ETH and trades "
+            "constantly, so it reads exactly like a whale. A buy whose real "
+            "signer cannot be read is now dropped rather than blamed on "
+            "whatever the log named, and ten known routers are refused "
+            "outright.",
+            "The card’s own market cap, price and liquidity were still "
+            "asking one index. With that index refusing 48 calls in 49, an "
+            "alert that had been earned could go out with its numbers blank. "
+            "It uses the full chain now, same as the watch itself.",
+            "<i>Could not read its trading record — the lookup failed</i> on a "
+            "Base card. Nothing failed: that record covers Solana. It now says "
+            "so instead of inviting a retry that can never work.",
+        ],
+        "changed": [
+            "<b>Every Base pool is now read in one request.</b> Watching thirty "
+            "Base tokens costs the same two calls a sweep as watching one.",
+            "Judging got <b>4× faster</b> — the two explorer reads run at "
+            "once rather than in turn — and buys are judged in parallel "
+            "batches with a hard cap, so a slow explorer can no longer hold up "
+            "everything else the bot does on its minute.",
+            "A sweep that falls behind its window now says so in the log "
+            "rather than skipping the blocks in silence.",
+        ],
+    },
+    {
         "version": "2026.09.06.44",
         "headline": "A third index, so one rate limit stops nothing",
         "fixed": [

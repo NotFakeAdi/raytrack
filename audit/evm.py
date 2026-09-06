@@ -129,9 +129,18 @@ class Base:
     async def block_number(self) -> int:
         return int(await self.rpc("eth_blockNumber", []), 16)
 
-    async def logs(self, pool: str, from_block: int, to_block: int) -> list[dict]:
+    async def logs(self, pools, from_block: int, to_block: int) -> list[dict]:
+        """One call for every pool, not one call per pool.
+
+        eth_getLogs takes an address array, so watching thirty Base tokens
+        costs the same single request as watching one. Splitting them back out
+        afterwards is free -- every log names the address it came from.
+        """
+        addr = pools if isinstance(pools, str) else list(pools)
+        if not addr:
+            return []
         return await self.rpc("eth_getLogs", [{
-            "address": pool,
+            "address": addr,
             "fromBlock": hex(from_block),
             "toBlock": hex(to_block)}]) or []
 
@@ -305,18 +314,44 @@ def parse_swaps(logs: list[dict], token: str, quote: str,
     return out
 
 
+# Contracts that receive tokens on somebody else's behalf. A pool log names
+# the recipient, and on Base that is usually one of these -- so a leg whose
+# signer could not be read must be dropped rather than attributed to whatever
+# the log said. Routers hold real ETH balances and transact constantly, which
+# is exactly the shape of a wallet this bot would call a whale.
+NOT_A_PERSON = {
+    "0x2626664c2603336e57b271c5c0b26f421741e481",  # Uniswap SwapRouter02
+    "0x6ff5693b99212da76ad316178a184ab56d299b43",  # Uniswap UniversalRouter
+    "0x198ef79f1f515f02dfe9e3115ed9fc07183f02fc",  # Uniswap UniversalRouter v1.2
+    "0xcf77a3ba9a5ca399b7c97c74d54e5b1beb874e43",  # Aerodrome Router
+    "0x6cb442acf35158d5eda88fe602221b67b400be3e",  # Aerodrome Slipstream Router
+    "0x3fc91a3afd70395cd496c647d5a6cc9d4b2b7fad",  # Universal Router (multichain)
+    "0x1111111254eeb25477b68fb85ed929f73a960582",  # 1inch v5
+    "0x6a000f20005980200259b80c5102003040001068",  # ParaSwap v6
+    "0x0000000000001ff3684f28c67538d4d072c22734",  # 0x AllowanceHolder
+    "0xdef1c0ded9bec7f1a1670819833240f027b25eff",  # 0x Exchange Proxy
+}
+
+
+def is_contract_like(address: str) -> bool:
+    return (address or "").lower() in NOT_A_PERSON
+
+
 async def resolve_signers(base: "Base", legs: list[dict], limit: int = 8) -> list[dict]:
     """Turn recipients into signers, for the few legs worth alerting on.
 
-    One call each, so it runs only over legs that already cleared the floor.
-    Anything that will not resolve keeps the recipient, which is wrong often
-    enough to be worth saying and right often enough to be worth keeping.
+    One call each, so it runs only over legs that already cleared the size
+    floor. A leg whose signer will not read is DROPPED, not attributed to the
+    recipient: the recipient is usually a router, a router holds real ETH and
+    trades constantly, and the alert would have announced Uniswap as a whale
+    that just bought. Missing a buy is a cost; naming the wrong buyer is a lie.
     """
     todo = legs[:limit]
     got = await asyncio.gather(*(base.tx_sender(l["sig"]) for l in todo),
                                return_exceptions=True)
     for leg, who in zip(todo, got):
-        leg["wallet"] = who if isinstance(who, str) else leg.get("recipient")
+        leg["wallet"] = who if isinstance(who, str) else None
     for leg in legs[limit:]:
-        leg["wallet"] = leg.get("recipient")
-    return [l for l in legs if l.get("wallet")]
+        leg["wallet"] = None      # past the cap: not read, so not claimed
+    return [l for l in legs
+            if l.get("wallet") and not is_contract_like(l["wallet"])]

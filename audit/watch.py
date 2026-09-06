@@ -350,6 +350,11 @@ def dormant_counts(chat_id) -> dict:
 # a token has had two hundred sleepers through it.
 BACKFILL_BATCH = 30
 
+# Signers read per pool per sweep. Each is one call, and past this the
+# buy is left unattributed rather than blamed on the router the log
+# named -- so the cap costs coverage, never correctness.
+BASE_SIGNERS = 8
+
 
 async def backfill_gaps(mint: str, chat_id, limit: int = BACKFILL_BATCH) -> int:
     """Work out, from the chain, how long the sleepers on this token had slept.
@@ -680,7 +685,11 @@ async def _token_snapshot(client, mint: str) -> dict:
     was a field access away the whole time.
     """
     try:
-        m = await get_market(client, mint) or {}
+        # market_for, not get_market: this is the card's own numbers, and going
+        # to DexScreener alone means a rate limit blanks the market cap,
+        # liquidity and price on an alert that has already been earned. The
+        # fallbacks exist; this call was not using them.
+        m = await market_for(client, mint) or {}
     except Exception:
         return {}
     return {"mcap": m.get("marketCap") or m.get("fdv"),
@@ -807,7 +816,10 @@ async def _mcap(client, mint: str) -> float | None:
     """
     for attempt in range(2):
         try:
-            m = await get_market(client, mint) or {}
+            # Every index, in order, rather than one of them twice. The
+            # hand-written Jupiter call below predates market_for and cannot
+            # answer for Base; this reaches GeckoTerminal, which can.
+            m = await market_for(client, mint) or {}
             if cap := (m.get("marketCap") or m.get("fdv")):
                 return float(cap)
         except Exception:
@@ -1163,18 +1175,30 @@ def base_mints() -> list[str]:
 
 
 async def poll_base(client, quote_usd: dict | None = None) -> list[dict]:
-    """Read every Base pool forward from where it was last read.
+    """Read every watched Base pool forward from where the last sweep stopped.
 
     Solana pushes: Helius holds a webhook open and the bot is told. Base has no
-    such thing for free, so this pulls -- one eth_getLogs per pool per sweep,
-    the same one call whether the pool did two swaps or two thousand.
+    such thing for free, so this pulls -- and it pulls every pool in ONE
+    request, because eth_getLogs takes an address array. Thirty Base tokens
+    cost the same two calls as one, which is what makes this affordable to
+    leave running.
 
-    The cost of that is latency, and it is bounded and stated: a sweep a minute
-    means a buy is seen within a minute of it happening rather than within a
-    second. The cost of NOT doing it is a chain nobody can watch at all.
+    The cost is latency, bounded and stated: a sweep a minute means a buy is
+    seen within a minute of it happening rather than within a second.
     """
     mints = base_mints()
     if not mints:
+        return []
+
+    pools, by_pool = [], {}
+    for mint in mints:
+        entry = _db["tokens"].get(mint) or {}
+        pool = (entry.get("pool") or "").lower()
+        if not pool or not entry.get("quote"):
+            continue
+        pools.append(pool)
+        by_pool[pool] = mint
+    if not pools:
         return []
 
     b = evm.Base(client)
@@ -1184,49 +1208,67 @@ async def poll_base(client, quote_usd: dict | None = None) -> list[dict]:
         print("[base poll] head", type(e).__name__, str(e)[:90])
         return []
 
-    legs: list[dict] = []
-    for mint in mints:
-        entry = _db["tokens"].get(mint) or {}
-        pool = entry.get("pool")
-        quote = entry.get("quote")
-        if not pool or not quote:
-            continue
-        # First sweep for a pool starts at the head, not at its creation: the
-        # watch is about what happens from now on, and walking back a token's
-        # whole history to say so would be thousands of calls for nothing.
-        since = entry.get("lastBlock") or (head - 1)
-        if head <= since:
-            continue
-        frm = max(since + 1, head - evm.MAX_BLOCK_SPAN)
-        try:
-            logs = await b.logs(pool, frm, head)
-        except Exception as e:
-            print("[base poll]", mint[:10], type(e).__name__, str(e)[:90])
-            continue
-        entry["lastBlock"] = head
-        _save(force=False)
+    # One cursor for the sweep rather than one per pool: they are all read in
+    # the same request, so they are all at the same block afterwards.
+    since = _db.get("baseBlock") or (head - 1)
+    if head <= since:
+        return []
+    frm = max(since + 1, head - evm.MAX_BLOCK_SPAN)
+    if frm > since + 1:
+        # Said out loud. The alternative is a gap nobody can see: a sweep that
+        # was stalled for two hours quietly skips everything before its window
+        # and the buys inside it are simply never mentioned.
+        skipped = frm - (since + 1)
+        print(f"[base poll] behind by {skipped} blocks "
+              f"(~{skipped * evm.BLOCK_SECONDS // 60}m); reading from {frm}")
 
+    try:
+        logs = await b.logs(pools, frm, head)
+    except Exception as e:
+        print("[base poll]", type(e).__name__, str(e)[:90])
+        return []
+    _db["baseBlock"] = head
+    _save(force=False)
+
+    grouped: dict[str, list] = {}
+    for lg in logs:
+        grouped.setdefault((lg.get("address") or "").lower(), []).append(lg)
+
+    legs: list[dict] = []
+    now = int(time.time())
+    for pool, rows in grouped.items():
+        mint = by_pool.get(pool)
+        if not mint:
+            continue
+        entry = _db["tokens"].get(mint) or {}
+        quote = entry.get("quote") or ""
         px = (quote_usd or {}).get(quote.lower())
         if not px:
             continue        # no price for the quote side: nothing to value in
-        found = evm.parse_swaps(logs, mint, quote,
+        found = evm.parse_swaps(rows, mint, quote,
                                 int(entry.get("decimals") or 18),
                                 int(entry.get("quoteDecimals") or 18), px)
-        # Only the ones that could possibly alert get a signer lookup. On a
-        # busy pool that is two of four hundred.
         big = [l for l in found if l["usd"] >= MIN_BUY_USD]
-        if big:
-            big.sort(key=lambda l: -l["usd"])
-            await evm.resolve_signers(b, big)
-            now = int(time.time())
-            for l in big:
-                # Block time rather than wall clock: dormancy is measured
-                # against when the buy happened, and a sweep can be a minute
-                # behind it.
-                l["ts"] = now - max(0, (head - l["block"])) * evm.BLOCK_SECONDS
-            legs += big
+        if not big:
+            continue
+        big.sort(key=lambda l: -l["usd"])
+        if len(big) > BASE_SIGNERS:
+            print(f"[base poll] {entry.get('symbol')}: {len(big)} buys over the "
+                  f"floor, reading the largest {BASE_SIGNERS}")
+        resolved = await evm.resolve_signers(b, big, limit=BASE_SIGNERS)
+        for l in resolved:
+            # Block time rather than wall clock: dormancy is measured against
+            # when the buy happened, and a sweep can be a minute behind it.
+            l["ts"] = now - max(0, (head - l["block"])) * evm.BLOCK_SECONDS
+        legs += resolved
     _save()
     return legs
+
+
+async def _nothing():
+    """A completed coroutine, so gather() can hold a slot for a read that is
+    already cached without branching the call apart."""
+    return None
 
 
 async def judge_base(client, leg: dict, entry: dict) -> dict | None:
@@ -1273,20 +1315,33 @@ async def judge_base(client, leg: dict, entry: dict) -> dict | None:
     _save(force=False)
 
     b = evm.Base(client)
-    w = store.get_wallet(wallet)
-    if not (w or {}).get("recentTs"):
+    w = store.get_wallet(wallet) or {}
+    # Together, not one after the other. They are two independent reads of the
+    # same explorer and running them in turn made a judgement take twenty-five
+    # seconds -- long enough that a wallet buying twice in a minute could be
+    # judged twice before the first finished.
+    need_history = not w.get("recentTs")
+    need_worth = not w.get("usdKnown") and w.get("solOnlyUsd") is None
+    if need_history or need_worth:
         try:
-            w = await asyncio.wait_for(b.enrich(wallet), timeout=PRICE_BUDGET)
+            hist, money = await asyncio.wait_for(asyncio.gather(
+                b.enrich(wallet) if need_history else _nothing(),
+                b.portfolio(wallet) if need_worth else _nothing(),
+                return_exceptions=True), timeout=PRICE_BUDGET)
+        except asyncio.TimeoutError:
+            hist = money = None
+        if isinstance(hist, dict):
+            w = {**w, **hist}
+        elif need_history:
+            print("[base judge] history", wallet[:10], repr(hist)[:80])
+            w.setdefault("address", wallet)
+            w.setdefault("recentTs", [])
+        if isinstance(money, dict):
+            w.update(money)
+        elif need_worth:
+            print("[base judge] worth", wallet[:10], repr(money)[:80])
+        if w.get("recentTs") is not None:
             store.put_wallet(w)
-        except Exception as e:
-            print("[base judge] enrich", wallet[:10], type(e).__name__, e)
-            w = {"address": wallet, "recentTs": [], "txCount": 0}
-    if not w.get("usdKnown") and w.get("solOnlyUsd") is None:
-        try:
-            w.update(await asyncio.wait_for(b.portfolio(wallet), timeout=PRICE_BUDGET))
-            store.put_wallet(w)
-        except Exception as e:
-            print("[base judge] worth", wallet[:10], type(e).__name__, e)
 
     labels, reasons = [], []
     p = DEFAULTS

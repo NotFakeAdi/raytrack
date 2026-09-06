@@ -699,13 +699,34 @@ async def base_sweep() -> None:
     if not watch.base_mints():
         return
     legs = await watch.poll_base(client, await _quote_prices())
-    for leg in legs:
-        entry = watch.entry(leg["mint"]) or {}
+    if not legs:
+        return
+
+    # Judged together, not one after another.
+    #
+    # A first-time wallet costs a Blockscout read, and Blockscout answers in
+    # seven to thirteen seconds -- so seven buys judged in turn is two minutes
+    # inside the sweep that every other periodic job shares. Four at a time
+    # keeps that near the cost of the slowest one, and the whole batch is
+    # capped so a hanging explorer cannot hold the worker at all.
+    async def judged(leg):
         try:
-            hit = await watch.judge_base(client, leg, entry)
+            return leg, await watch.judge_base(client, leg,
+                                               watch.entry(leg["mint"]) or {})
         except Exception as e:
-            print("[base judge]", leg.get("wallet", "?")[:10], type(e).__name__, e)
-            continue
+            print("[base judge]", str(leg.get("wallet"))[:10], type(e).__name__, e)
+            return leg, None
+
+    hits = []
+    for i in range(0, len(legs), 4):
+        try:
+            hits += await asyncio.wait_for(
+                asyncio.gather(*(judged(l) for l in legs[i:i + 4])), timeout=90)
+        except asyncio.TimeoutError:
+            print("[base judge] batch timed out; the rest wait for next sweep")
+            break
+
+    for leg, hit in hits:
         if not hit:
             continue
         for chat_id in watch.chats_for(leg["mint"]):

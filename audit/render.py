@@ -1825,12 +1825,20 @@ def watch_alert(hit: dict) -> str:
         # had six buys and two sells on GMGN; the lookup had timed out behind
         # a throttle.
         err = hit.get("gmgnError")
-        said = ("<i>No trading record found for this wallet</i>" if not err else
-                "<i>Could not read its trading record — "
-                + ("no GMGN key configured" if err == "no key"
-                   else "the lookup timed out" if err == "timed out"
-                   else f"the lookup failed ({esc(err)})")
-                + ". This is not the same as having none.</i>")
+        if err == "not on this chain":
+            # Nothing failed and nothing is missing: the record service covers
+            # Solana and this buy was on Base. Printing that as a failed lookup
+            # invites somebody to retry a thing that will never work.
+            said = ("<i>Not available on this chain — the trading record "
+                    "covers Solana wallets only.</i>")
+        elif err:
+            said = ("<i>Could not read its trading record — "
+                    + ("no GMGN key configured" if err == "no key"
+                       else "the lookup timed out" if err == "timed out"
+                       else f"the lookup failed ({esc(err)})")
+                    + ". This is not the same as having none.</i>")
+        else:
+            said = "<i>No trading record found for this wallet</i>"
         L += ["", "<b>ITS LAST 30 DAYS</b> <i>— every token, not just this one</i>",
               quoted([said])]
     if g:

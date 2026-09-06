@@ -2472,6 +2472,85 @@ def test_a_watch_survives_dexscreener_refusing_on_either_chain():
           w.count("QUOTES = {"), 1)
 
 
+def test_a_base_sweep_cannot_stall_the_worker_or_blame_a_router():
+    """Two things found reviewing the Base support after it shipped.
+
+    A pool log names the recipient, which on Base is usually a router. The
+    first version fell back to that when the signer would not read -- and a
+    router holds real ETH and transacts constantly, which is the exact shape
+    of a wallet this bot calls a whale. It would have announced Uniswap.
+
+    And judging is slow on Base: a first-time wallet costs a Blockscout read
+    that takes seven to thirteen seconds, so seven buys judged in turn is two
+    minutes inside the sweep every other periodic job shares.
+    """
+    import inspect
+
+    from audit import evm
+
+    check("a known router is not a person",
+          evm.is_contract_like("0x2626664c2603336E57B271c5C0b26F421741e481"), True)
+    check("case does not matter",
+          evm.is_contract_like("0X2626664C2603336E57B271C5C0B26F421741E481".lower()),
+          True)
+    check("an ordinary wallet is",
+          evm.is_contract_like("0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045"), False)
+
+    src = inspect.getsource(evm.resolve_signers)
+    check("an unread signer is dropped, not guessed at",
+          'leg["wallet"] = None' in src, True)
+    check("and routers are filtered out of what is left",
+          "is_contract_like" in src, True)
+
+    import app
+    sweep = inspect.getsource(app.base_sweep)
+    check("legs are judged together, not in turn", "asyncio.gather(" in sweep, True)
+    check("in bounded batches", "range(0, len(legs), 4)" in sweep, True)
+    check("and the batch cannot hang the worker",
+          "asyncio.wait_for(" in sweep and "timeout=90" in sweep, True)
+
+    from audit import watch
+    jb = inspect.getsource(watch.judge_base)
+    check("the two explorer reads run at once",
+          "asyncio.gather(" in jb, True)
+
+    poll = inspect.getsource(watch.poll_base)
+    check("every pool is read in one request", "b.logs(pools," in poll, True)
+    check("with one cursor for the sweep", '_db["baseBlock"]' in poll, True)
+    check("and a gap in coverage is said out loud", "behind by" in poll, True)
+
+    snap = inspect.getsource(watch._token_snapshot)
+    check("the card's own numbers use every index, not just the first",
+          "market_for(client, mint)" in snap, True)
+
+
+def test_a_base_card_does_not_call_a_missing_service_a_failure():
+    """"Could not read its trading record - the lookup failed (not on this
+    chain)" reads as something to retry. Nothing failed: the record covers
+    Solana and the buy was on Base."""
+    from audit import render
+
+    base = {"kind": "major", "owner": "0xabc", "mint": "0xdef", "labels": ["dormant_7d"],
+            "buyUsd": 3000, "mcap": 777_000, "symbol": "CUBE", "sig": "s",
+            "priorTxs": None, "reasons": ["silent for 4 months before this"],
+            "gmgn": None, "token": {}, "usdKnown": False, "solOnlyUsd": 7829,
+            "nativeSymbol": "ETH"}
+
+    card = render.watch_alert({**base, "gmgnError": "not on this chain"})
+    check("it says the service does not cover this chain",
+          "covers Solana wallets only" in card, True)
+    check("and does not call it a failure", "lookup failed" in card, False)
+
+    timed = render.watch_alert({**base, "gmgnError": "timed out"})
+    check("a real failure still reads as one", "timed out" in timed, True)
+    none = render.watch_alert(base)
+    check("and a genuine absence still reads as one",
+          "No trading record found" in none, True)
+
+    check("the ETH floor is named for its own chain",
+          "ETH alone" in card, True)
+
+
 def test_a_base_watch_does_not_reach_the_solana_webhook():
     """Helius takes a flat address list and does not check what is on it, so a
     Base pool would be accepted, match nothing ever, and hold one of the

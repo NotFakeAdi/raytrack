@@ -16,6 +16,27 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.06.46",
+        "headline": "A top-up is a top-up again, not a first buy",
+        "fixed": [
+            "A card read <b>WHALE added to $ZCAT</b> at the top and "
+            "<b>Bought $10.7k</b> in the body, over a position block listing "
+            "nine earlier buys. The alert knew which of the two it was — it "
+            "says so in the message it hands over — and nothing was reading "
+            "that, so <b>every</b> top-up past the quiet window went out "
+            "wearing a first-buy card: the wrong verb, the thirty-day record "
+            "block repeated for no reason, and the top-up’s own context "
+            "(<i>buy 9 of 9</i>) dropped.",
+            "Top-ups now read <i>Topped up $10.7k at $94M mc "
+            "(▲ 370% since you started watching) — 2 buys, now 9 in "
+            "total</i>. The move since <b>your</b> room started watching is on "
+            "the short card now as well, which it never was.",
+            "One place decides which card a message gets, so the live path and "
+            "the sweep that catches held-back top-ups cannot disagree about "
+            "the same note.",
+        ],
+    },
+    {
         "version": "2026.09.06.45",
         "headline": "Base watching, checked over and made faster",
         "fixed": [

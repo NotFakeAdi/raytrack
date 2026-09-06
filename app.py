@@ -616,9 +616,9 @@ async def followup_worker() -> None:
             # adds twice and stops is never mentioned again.
             for note in await watch.flush_notes(client):
                 for chat_id in watch.chats_for(note["mint"]):
-                    text = audit_render.watch_dca(
-                        {**note, "mcapAtWatch":
-                         watch.mcap_at_watch(note["mint"], chat_id)})
+                    # One place decides which card a hit gets, so the sweep and
+                    # the live path cannot disagree about the same note.
+                    text = _watch_card(note, chat_id)
                     try:
                         await commands.tg(client, "sendMessage", chat_id=chat_id,
                                           text=text, parse_mode="HTML",
@@ -669,6 +669,22 @@ async def hook(req: Request):
         except Exception as e:
             print("[watch]", type(e).__name__, e)
     return {"ok": True, "n": len(txs)}
+
+
+def _watch_card(hit: dict, chat_id: int) -> str:
+    """The right card for what judge() actually returned.
+
+    judge() answers with one of two things -- a full card for a wallet's first
+    buy of a token, and a one-line top-up note for every buy after it -- and
+    the note says so in its "kind". Nothing here read that, so every top-up
+    past the quiet window was rendered as a first-buy card: "Bought $10.7k"
+    above a position block showing nine earlier buys, with the thirty-day
+    record block repeated underneath. Three statements, one of them false, on
+    a card that already knew better.
+    """
+    payload = {**hit, "mcapAtWatch": watch.mcap_at_watch(hit["mint"], chat_id)}
+    return (audit_render.watch_dca(payload) if hit.get("kind") == "dca"
+            else audit_render.watch_alert(payload))
 
 
 # What a Base swap was paid in, priced. WETH and the two stables cover very
@@ -730,8 +746,7 @@ async def base_sweep() -> None:
         if not hit:
             continue
         for chat_id in watch.chats_for(leg["mint"]):
-            text = audit_render.watch_alert(
-                {**hit, "mcapAtWatch": watch.mcap_at_watch(leg["mint"], chat_id)})
+            text = _watch_card(hit, chat_id)
             try:
                 await commands.tg(client, "sendMessage", chat_id=chat_id,
                                   text=text, parse_mode="HTML",
@@ -759,8 +774,7 @@ async def watch_buys(tx: dict) -> None:
         # watching" is a statement about that room's own starting point, and
         # one render for everybody handed every room the first room's number.
         for chat_id in watch.chats_for(leg["mint"]):
-            text = audit_render.watch_alert(
-                {**hit, "mcapAtWatch": watch.mcap_at_watch(leg["mint"], chat_id)})
+            text = _watch_card(hit, chat_id)
             try:
                 await commands.tg(client, "sendMessage", chat_id=chat_id, text=text,
                                   parse_mode="HTML", disable_web_page_preview=True)

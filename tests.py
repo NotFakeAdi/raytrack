@@ -2066,12 +2066,17 @@ def test_since_you_started_watching_means_this_chat():
 
     # And every card has to be built per chat, or none of the above matters.
     import app
+    card = inspect.getsource(app._watch_card)
+    check("the card is built against the asking chat's own mark",
+          'mcap_at_watch(hit["mint"], chat_id)' in card, True)
     src = inspect.getsource(app.watch_buys)
-    check("the alert is rendered inside the per-chat loop",
-          "mcap_at_watch(leg[\"mint\"], chat_id)" in src, True)
+    check("and it is built inside the per-chat loop",
+          "_watch_card(hit, chat_id)" in src, True)
     worker = inspect.getsource(app.followup_worker)
-    check("and so is the top-up note",
-          'mcap_at_watch(note["mint"], chat_id)' in worker, True)
+    check("the top-up note goes through the same place",
+          "_watch_card(note, chat_id)" in worker, True)
+    check("so the two paths cannot disagree about one note",
+          "watch_dca(" in card and "watch_alert(" in card, True)
 
     # Extending must not quietly re-mark the room at today's price.
     add = inspect.getsource(watch.add)
@@ -2470,6 +2475,58 @@ def test_a_watch_survives_dexscreener_refusing_on_either_chain():
     w = inspect.getsource(evm)
     check("the watch and the sweep read one table, not two",
           w.count("QUOTES = {"), 1)
+
+
+def test_a_top_up_is_rendered_as_a_top_up():
+    """Reported with a screenshot: a card headed "WHALE added to $ZCAT" whose
+    body read "Bought $10.7k" above a position block listing nine earlier buys.
+
+    judge() answers with one of two things and says which in "kind" -- a full
+    card for a wallet's first buy, a one-line note for every buy after it.
+    Nothing read that field, so every top-up past the quiet window was rendered
+    as a first-buy card: the wrong verb, the thirty-day record block repeated,
+    and the top-up's own context ("buy 9 of 9") dropped.
+    """
+    import inspect
+    import os
+    import tempfile
+
+    os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
+    import app
+    from audit import render, watch
+
+    MINT = "HcRLc9VDgjLeK154xDawfb1dmVJ98DoSqcwTHGqiDeJR"
+    watch._db = {"tokens": {MINT: {"symbol": "ZCAT",
+                                   "chats": {"-1": {"until": 9e9, "at": 0,
+                                                    "mcapAt": 20e6}}}}}
+    note = {"kind": "dca", "owner": "HhP8Kzv", "mint": MINT, "symbol": "ZCAT",
+            "labels": ["whale"], "buyUsd": 10700, "buys": 2, "nth": 9,
+            "mcap": 94e6, "clips": [],
+            "position": {"buys": 9, "sells": 0, "boughtUsd": 96200,
+                         "soldUsd": 0, "openUsd": 113000, "openCostUsd": 96200,
+                         "realisedUsd": 0, "unrealisedUsd": 16600,
+                         "netUsd": 16600, "txs": 10, "partial": False}}
+
+    card = app._watch_card(note, -1)
+    check("a top-up says it topped up", "Topped up" in card, True)
+    check("and never says it bought", "Bought" in card, False)
+    check("it says which buy this is", "now 9 in total" in card, True)
+    check("and does not repeat the thirty-day block",
+          "ITS LAST 30 DAYS" in card, False)
+    check("the position still rides along", "9 buys" in card, True)
+
+    # And what the wrong card did carry that was worth keeping.
+    check("the move since this room started watching is on it",
+          "since you started watching" in card, True)
+    quiet = app._watch_card({**note, "mcap": 20.5e6}, -1)
+    check("but not when the cap has barely moved",
+          "since you started watching" in quiet, False)
+
+    first = app._watch_card({**note, "kind": "major", "priorTxs": 0, "sig": "s",
+                             "reasons": [], "gmgn": None, "token": {},
+                             "position": None,
+                             "usdKnown": True, "usdTotal": 260000}, -1)
+    check("a first buy still gets the full card", "First buy" in first, True)
 
 
 def test_a_base_sweep_cannot_stall_the_worker_or_blame_a_router():

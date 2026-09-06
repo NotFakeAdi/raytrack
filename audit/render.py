@@ -1548,6 +1548,23 @@ def _clips(clips: list) -> str:
     return line
 
 
+def _since_watched(hit: dict) -> str:
+    """How far the cap has moved since THIS room started watching.
+
+    On the full card it leads; here it rides on the market cap it modifies.
+    A top-up at $94M means one thing on a watch that began at $20M and quite
+    another on one that began at $120M, and the short card was dropping the
+    difference entirely.
+    """
+    started, now = hit.get("mcapAtWatch"), hit.get("mcap")
+    if not (started and now):
+        return ""
+    delta = (now / started - 1) * 100
+    if abs(delta) < 5:
+        return ""
+    return f" <i>({_delta(delta)} since you started watching)</i>"
+
+
 def watch_dca(hit: dict) -> str:
     """A wallet adding to a position already reported.
 
@@ -1565,8 +1582,8 @@ def watch_dca(hit: dict) -> str:
         f"➕ <b>{esc(' · '.join(tiers))}</b> added to "
         f"<b>{esc(_ticker(hit.get('symbol')))}</b>",
         f"<b>Topped up {money(hit['buyUsd'])}</b>"
-        + (f" at {money(hit['mcap'])} mc" if hit.get("mcap")
-           else " — <i>market cap unavailable</i>")
+        + (f" at {money(hit['mcap'])} mc" + _since_watched(hit)
+           if hit.get("mcap") else " — <i>market cap unavailable</i>")
         # One line can cover several buys, because buys inside the quiet window
         # are summed rather than dropped. Say how many, so the figure is not
         # mistaken for a single order.

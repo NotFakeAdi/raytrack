@@ -71,6 +71,51 @@ terminate. One tap on a phone should not be able to do something unrecoverable.
 
 ## Traps that have bitten more than once
 
+**Never slice a card to fit.** `"\n".join(L)[:CAP]` looks like a safety net and
+is a live bug. Telegram parses the HTML, so a cut landing inside a tag makes it
+reject the **whole message** — the card does not arrive short, it does not
+arrive at all, and from the outside that is a dead button. Reported as "$ZCAT
+dormant list won't open" and "showed 12, didn't go forward after 7". Measured
+2026-09-07: twelve dormant rows come to **4096 characters exactly**, leaving 74
+opening tags against 73 closing ones; nine rows came to 3166 and were fine. So
+it breaks at a row count nobody would think to test, and only for the busiest
+tokens — the ones most worth opening. `render.fit()` is the only way a card may
+end now, and it drops whole lines and says how many.
+
+**Base's Blockscout refuses at random; Ethereum's does not.** Six identical
+calls per endpoint, 2026-09-07:
+
+| Endpoint | base.blockscout.com | eth.blockscout.com |
+|---|---|---|
+| `/addresses/W` | 200×5, 500×1 | 200×6 |
+| `/addresses/W/token-balances` | 200×5, 500×1 | 200×6 |
+| `/addresses/W/transactions` | 200×3, **500×3** | 200×6 |
+
+It is not load — the same test at concurrency 8 refused *fewer* than at
+concurrency 1 — and it is not the address. It is a bad backend having bad
+minutes. One retry left one history read in four unanswered, which is a dormant
+wallet buying in silence. Four attempts fixes it and costs almost nothing,
+because the refusals return in about a second.
+
+**But a timeout is not a 500, and must not be retried as often.** Making the
+refusals better made the slow calls four times worse: `SCAN_TRIES = 4` turned a
+25s timeout into a 101s one. `TIMEOUT_TRIES = 2` is separate for that reason.
+
+**`token_entry` is the most expensive call in an EVM scan.** Filtering one
+holder's transfers down to one token is cheap on a small token and brutal on a
+large one. Measured on DEGEN (1.2M holders): 18, 19, 20, 22, 57, 58, **101**
+seconds per holder — a Base scan read twelve wallets in four minutes and timed
+out, where the same scan on Ethereum finished in 105s. It is bounded by
+`ENTRY_DEADLINE` now and returns `None`, which is a state the labels already
+handle because a full first page produces the same `None`.
+
+**`portfolio_priced` is not slow — one kind of wallet is.** CLAUDE.md said it
+was unusable in the alert path, on one timing taken against vitalik.eth. Re-timed
+against ordinary buyers: **0.8s** on Ethereum, **1.4s** on Base, against 27.4s
+for vitalik and 125s for WETH's own contract. So the rule is a clock
+(`EvmChain.worth`), not a ban, and reading the floor unconditionally was
+printing "at least $1.0k — ETH alone" about a wallet holding $9,275.
+
 **Bash heredocs eat backslashes here.** Writing Python via `<<'PY'` turns `\\n`
 into a real newline and produces unterminated string literals. Use the Write or
 Edit tool for anything containing escapes, or build them with `chr(92)`.
@@ -126,11 +171,19 @@ exists to avoid. A BNB row would be a chain whose wallets cannot be read: no
 dormancy, no age, no worth, so two of the three signals an alert reports would
 be permanently absent. It was evaluated and deliberately left out.
 
-**Base** has watch only — the three signals and the alert card. It runs on free
-sources with no API key: Blockscout (`base.blockscout.com/api/v2`) for wallet
-history and balances, the public RPC (`mainnet.base.org`) for `eth_getLogs` and
-`eth_call`, GeckoTerminal for pools. Buys are polled once a minute, all pools
-in one `eth_getLogs` (it takes an address array).
+**Base and Ethereum** have watch, scan, price, holders and walletcheck. The
+alert card carries a real net worth, the buyer categories (dormant / fresh /
+whale, and combinations of them) and a 30-day track record rebuilt from token
+transfers. Both run on free sources with no API key: Blockscout
+(`base.blockscout.com/api/v2`, `eth.blockscout.com/api/v2`) for wallet history
+and balances, the public RPC for `eth_getLogs` and `eth_call`, GeckoTerminal
+for pools. Buys are polled once a minute, all pools in one `eth_getLogs` (it
+takes an address array).
+
+The two are not equally reliable and the difference is the explorer, not the
+code — see the refusal table above. Anything that reads slowly or fails
+intermittently on Base and never on Ethereum is that, and the fix is a budget
+or a retry rather than a rewrite.
 
 Known gaps on Base, all real work rather than config:
 - `position` is hardcoded `None` — no avg entry / bag / P&L on Base cards.
@@ -141,19 +194,26 @@ Known gaps on Base, all real work rather than config:
   The other two Solscan links live in `wallet` and `_check_main`, which only
   Solana paths reach, and are correct. `_EXPLORERS` / `_link` is now the one
   place a chain becomes a URL — add a row there, don't branch at a call site.
-- Worth is reported as a native-balance floor in the **alert path**, and that
-  is now deliberate rather than a gap. `/addresses/{w}/token-balances` does
-  return priced positions — "verified working" was true and left out the cost.
-  Measured 2026-09-07: vitalik.eth is **7,990 rows / 3.2MB / 34.3s** on
-  Ethereum and 3,496 rows / 30.1s on Base, because every airdrop of dust comes
-  back too. `PRICE_BUDGET` for the whole judge is 30s, so one call would spend
-  it and stall the sweep. `EvmChain.portfolio_priced` exists for on-demand
-  commands where somebody is waiting; `portfolio` stays the alert path's read.
-  Unpriced holdings are counted and never valued — one real wallet came back
-  44 priced against **2,127 unpriced**, and calling those zero would have
-  reported a confident total that was mostly guesswork.
-- `/scan`, `/price`, `/holders`, `/walletcheck` refuse EVM addresses at the
-  door (`commands.B58` vs `commands.CA`).
+- ~~Worth is a native-balance floor in the alert path~~ — fixed in
+  `2026.09.07.59`, and the note it replaces is worth keeping because it was
+  *wrong in a specific way*. It said the priced read cost 34.3s and so could
+  never run inside the judge's 30s budget. That was one timing, taken against
+  vitalik.eth. Re-measured against the wallets this actually reads — addresses
+  that just bought off a pool — it is **0.8s on Ethereum and 1.4s on Base**.
+  So the answer was a clock rather than a ban: `EvmChain.worth` tries the
+  priced read inside `WORTH_BUDGET` and falls back to the floor past it. One
+  measurement of a worst case is not a measurement of the common case.
+  Unpriced holdings are still counted and never valued — one real wallet came
+  back 44 priced against **2,127 unpriced**. A wallet whose holdings are *all*
+  unpriced now reads as "unknown, holds N tokens" rather than "empty"; it was
+  saying empty about a wallet holding six.
+- ~~`/scan`, `/price`, `/holders`, `/walletcheck` refuse EVM addresses~~ — all
+  answer on Ethereum and Base now. The last one left was the **paste handler**,
+  which is not a command and so was missed: `_offer_watch` matched every word
+  against `B58`, so a pasted `0x…` matched nothing and got silence. Reported as
+  "it is not taking the ca pasted to scan on base", which reads like a Base
+  fault and was one line in `commands.py`. It uses `CA` now, and
+  `evm.identify()` is the EVM counterpart of `watch.identify`.
 
 For adding **ETH**, the data all exists free on the same Blockscout pattern —
 holder lists (`/tokens/{ca}/holders`), holder counts (`holders_count`), priced

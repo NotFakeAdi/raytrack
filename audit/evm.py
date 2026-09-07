@@ -78,6 +78,56 @@ HOLDER_DEADLINE = 150.0
 MAX_BLOCK_SPAN = 2000
 BLOCK_SECONDS = chains.BASE.block_seconds
 
+# How many times an explorer call is worth repeating, and how long to wait.
+#
+# One retry was not enough, and the number comes from a measurement rather than
+# a feeling. Six identical calls to base.blockscout.com on 2026-09-07, per
+# endpoint:
+#
+#   base      /addresses/W                  200x5  500x1
+#   base      /addresses/W/token-balances   200x5  500x1
+#   base      /addresses/W/transactions     200x3  500x3
+#   ethereum  all three                     200x6
+#
+# So Base's instance refuses somewhere between one call in six and one in two,
+# at random, while Ethereum's does not refuse at all -- which is exactly the
+# shape of "base keeps on failing" as reported. At a 50% refusal rate two
+# attempts still leave one history read in four unanswered, and an unanswered
+# history read means no dormancy, which means a dormant wallet buys and the
+# room is told nothing.
+#
+# The refusals are cheap: every 500 above came back in about a second, against
+# successes of one to four. So attempts are nearly free and four of them take
+# the /transactions failure rate from 50% to about 6%. The pauses are short for
+# the same reason -- this is a backend picking a random request to drop, not a
+# rate limit that needs waiting out, and the old flat two-second sleep was
+# spending more time asleep than the call itself takes.
+SCAN_TRIES = 4
+SCAN_BACKOFF = (0.5, 1.2, 2.5)
+
+# ...but a TIMEOUT is not a 500 and must not be repeated as often.
+#
+# The two failures cost completely different amounts. A refusal comes back in
+# about a second, so four attempts cost four seconds and buy nearly every
+# answer. A timeout costs the full request timeout before it fails at all, so
+# four attempts cost four times the timeout -- measured at 101 seconds for a
+# single token_entry call on Base, against 25 before this retry rule existed.
+# Making the refusals better made the slow calls four times worse, which is the
+# opposite of the trade this was for.
+#
+# Twice, then. A request that took twenty-five seconds and did not finish is
+# telling us something about the query, not about luck.
+TIMEOUT_TRIES = 2
+
+# What one holder's entry point may cost before a scan gives up on it. See
+# token_entry: the field is optional by design and the scan is not.
+ENTRY_TIMEOUT = 8.0
+ENTRY_DEADLINE = 20.0
+
+# How long a priced-portfolio read may take before the alert path gives up on
+# it and prints a floor instead. See EvmChain.worth for the timings.
+WORTH_BUDGET = 12.0
+
 # What a swap looks like on the three pool shapes Base actually trades on.
 #
 #   V3      Swap(sender, recipient, int256 amount0, int256 amount1, ...)
@@ -202,6 +252,44 @@ async def resolve_chain(client, ca: str, market: dict | None = None):
     return known[0][0]
 
 
+async def identify(client, address: str, market: dict | None = None) -> tuple:
+    """"mint", "wallet" or "unknown" for an EVM address, and which chain.
+
+    The counterpart of watch.identify, which asks Solana the same question and
+    could not be asked this one: a pasted `0x...` fell through the base58 test
+    that guards the paste handler, so sharing a Base contract in a chat got
+    silence. Reported as "it is not taking the ca pasted to scan on base", and
+    it was not a Base fault at all -- the address never reached any chain code.
+
+    Two questions, in the cheap order. Does any chain's explorer know it as a
+    token? If so it is a token, and which chain comes free with the answer. If
+    not, does it have code on any chain? An address with no code anywhere is an
+    ordinary wallet and worth offering a wallet check for; one with code that
+    is not a token is a router, a proxy or a pool, and gets no offer rather
+    than a wrong one.
+    """
+    on = await resolve_chain(client, address, market)
+    if on:
+        return "mint", on
+
+    async def code(chain):
+        try:
+            got = await EvmChain(client, chain).rpc("eth_getCode", [address, "latest"])
+            return len(got or "0x") > 2
+        except Exception:
+            return False
+
+    got = await asyncio.gather(*(code(c) for c in chains.EVM_CHAINS),
+                               return_exceptions=True)
+    if any(g is True for g in got):
+        return "unknown", None
+    # Every chain answered "no code", or none answered at all. Both read as a
+    # plain address here, and the wallet check itself asks which chain -- the
+    # one question this genuinely cannot settle, because the same forty hex
+    # digits are live on both at once.
+    return "wallet", None
+
+
 def _chain_from_market(market: dict | None):
     return chains.from_index((market or {}).get("chainId"))
 
@@ -319,13 +407,18 @@ class EvmChain:
     # ---------------- explorer ----------------
 
     async def _scan(self, path: str, attempt: int = 0, timeout: float = 25.0, **params):
-        """One explorer call, retried once on a server error.
+        """One explorer call, repeated while the failure is the explorer's.
 
-        A free explorer returns the occasional 500, and every one of those
-        costs a real answer: no history means no dormancy, which means a
-        dormant wallet buys and nothing is said. One retry after a pause turns
-        most of them into an answer; more than one would just queue behind
-        whatever is actually wrong.
+        See SCAN_TRIES for the measurement that set the count. The short
+        version: Base's Blockscout drops a random share of requests with a 500,
+        it does it fast, and repeating is the only thing that turns those back
+        into answers.
+
+        A 404 is NOT repeated, and that distinction is the point of separating
+        the two. "This chain has never heard of that address" is an answer --
+        it is how resolve_chain tells the chains apart -- and asking four times
+        makes every chain probe four times as slow to reach the same conclusion.
+        Only a refusal is worth repeating.
         """
         self.calls += 1
         try:
@@ -333,11 +426,22 @@ class EvmChain:
                                  timeout=timeout)
             r.raise_for_status()
             return r.json()
-        except Exception:
-            if attempt >= 1:
+        except httpx.HTTPStatusError as e:
+            code = e.response.status_code
+            # 404 and the other 4xx are the server answering. 429 is the one
+            # exception: it is a refusal wearing a client-error code.
+            if code < 500 and code != 429:
                 raise
-            await asyncio.sleep(2)
-            return await self._scan(path, attempt + 1, timeout, **params)
+            if attempt >= SCAN_TRIES - 1:
+                raise
+        except Exception:
+            # A timeout or a dropped connection, and priced differently -- see
+            # TIMEOUT_TRIES. Repeating a call that already burned the full
+            # timeout is the expensive kind of hope.
+            if attempt >= TIMEOUT_TRIES - 1:
+                raise
+        await asyncio.sleep(SCAN_BACKOFF[min(attempt, len(SCAN_BACKOFF) - 1)])
+        return await self._scan(path, attempt + 1, timeout, **params)
 
     async def coin_price(self) -> float | None:
         """What ETH is worth, from the explorer that is already being asked.
@@ -536,10 +640,30 @@ class EvmChain:
         The same rule as enrich's firstTxTs, which only claims an age when the
         page it read was not full.
         """
+        # Bounded by a clock, because on Base this is the single most expensive
+        # call in a scan and nothing else was stopping it.
+        #
+        # Measured on DEGEN, per holder: 18, 19, 20, 22, 57, 58, 101 seconds.
+        # A fifty-holder scan spends most of an hour here, which is why a Base
+        # /scan timed out having read twelve wallets in four minutes while the
+        # same scan on Ethereum finished in 105 seconds. The query is the
+        # reason -- filtering one holder's transfers down to one token is cheap
+        # on a token with thousands of transfers and brutal on one with
+        # millions, and Base's popular tokens are all the second kind.
+        #
+        # Giving up early costs a field that is ALREADY allowed to be missing:
+        # None here means "not knowable", the labels that read it skip the
+        # holder, and that path is exercised constantly because a full first
+        # page produces the same None. So the deadline degrades a scan; the
+        # absence of one was killing it.
+        deadline = time.time() + ENTRY_DEADLINE
         params, oldest = {"token": ca, "filter": "to"}, None
         for _ in range(max_pages):
+            if time.time() > deadline:
+                return None
             try:
-                page = await self._scan(f"/addresses/{holder}/token-transfers", **params)
+                page = await self._scan(f"/addresses/{holder}/token-transfers",
+                                        timeout=ENTRY_TIMEOUT, **params)
             except Exception:
                 return None
             items = (page or {}).get("items") or []
@@ -726,10 +850,55 @@ class EvmChain:
             params = dict(nxt)
         return out
 
+    async def worth(self, owner: str, budget: float = WORTH_BUDGET) -> dict:
+        """What the wallet is worth: the real total when it can be had in time,
+        the native floor when it cannot.
+
+        This exists because the alert path was reading the floor ALWAYS, on the
+        strength of one measurement taken on the worst wallet available. An
+        Ethereum card went out reading "Wallet holds at least $1.0k -- ETH
+        alone" about a wallet holding $9,275, most of it the token the card was
+        reporting on. Both sentences were true; only one of them was useful,
+        and the reader had no way to get from the first to the second.
+
+        The measurement was right about vitalik.eth and wrong about everybody
+        else. Re-timed on 2026-09-07 against ordinary buyers rather than the
+        most airdropped address on the chain:
+
+            ordinary wallet, Ethereum      0.8s   3 priced holdings
+            ordinary wallet, Base          1.4s   0 priced, 6 unpriced
+            vitalik.eth, Base             27.4s   thousands of dust rows
+            WETH's own contract          125.5s   gave up with a 524
+
+        So the expensive case is real and rare, and a clock separates it from
+        the ordinary one better than a blanket refusal does. Inside the budget
+        the card gets a total and a holdings list; past it, the floor -- which
+        is the same sentence the card printed before, now reserved for the
+        wallets that actually earn it.
+
+        The budget is deliberately well under the judge's PRICE_BUDGET, because
+        the floor read still has to happen afterwards and the sweep is shared
+        with every other watch on the chain.
+        """
+        try:
+            full = await asyncio.wait_for(self.portfolio_priced(owner), budget)
+            # A floor coming back from the priced read is still a better floor
+            # than the native one -- it carries the holdings list.
+            if full.get("usdKnown") or full.get("pricedTokensUsd"):
+                return full
+        except asyncio.TimeoutError:
+            print(f"[{self.chain.key} worth] {owner[:10]} priced read past "
+                  f"{budget:.0f}s — falling back to the native floor")
+        except Exception as e:
+            print(f"[{self.chain.key} worth]", owner[:10], type(e).__name__, str(e)[:90])
+        return await self.portfolio(owner)
+
     async def portfolio_priced(self, owner: str) -> dict:
         """Everything the wallet holds, priced. For the paths that can wait.
 
-        Not for the alert path, and that is a measurement rather than caution.
+        Slow on one kind of wallet, and `worth` above is what decides whether
+        this path or the floor is the one an alert gets. The measurement that
+        made this look unusable everywhere:
         On 2026-09-07 this endpoint answered for vitalik.eth with 7,990 token
         rows and 3.2MB in 34.3 seconds on Ethereum, and 3,496 rows in 30.1
         seconds on Base. The judge's ENTIRE price budget is thirty seconds, so
@@ -742,9 +911,11 @@ class EvmChain:
         it holds. CLAUDE.md called this "verified working", which was true and
         left out the part that decides where it can be used.
 
-        So: `portfolio` stays the alert path's read -- one call, native balance,
-        honestly a floor. This is the on-demand read, for a command where
-        somebody is waiting and the card can say it is reading.
+        What it left out in the other direction is that the wallets in that
+        measurement are not the wallets this reads. An address that has just
+        bought a token off a pool is usually three or four priced rows and
+        under two seconds -- so the rule is a clock, not a ban, and it lives in
+        `worth` so one function decides it for every caller.
 
         Unpriced tokens are counted, never valued. A holding the explorer has
         no rate for is not worth zero; it is worth an unknown amount, and the
@@ -777,12 +948,30 @@ class EvmChain:
                               "qty": qty, "usd": usd})
 
         positions.sort(key=lambda p: -p["usd"])
-        total = sum(p["usd"] for p in positions)
+        held = sum(p["usd"] for p in positions)
 
         # The native balance is not in this endpoint and has to be added, or a
         # wallet holding nothing but ETH reads as worth nothing at all.
         native = await self.portfolio(owner)
-        total += native.get("solOnlyUsd") or 0
+
+        if native.get("solOnlyUsd") is None:
+            # Half the answer, reported as half. The token side read and the
+            # native side did not, so the sum is short by an unknown amount of
+            # ETH -- which makes it a floor, not a total, and floor is a state
+            # worth.reading() already has. Returning usdKnown here would print
+            # "Wallet worth $9,275 across 3 positions" for a wallet that also
+            # holds ten ETH nobody managed to read.
+            return {
+                "usdKnown": False,
+                "priceError": native.get("priceError") or f"no {self.native} balance",
+                "pricedTokensUsd": held,
+                "positions": positions,
+                "positionCount": len(positions),
+                "unpricedCount": unpriced,
+                "nativeSymbol": self.native,
+            }
+
+        total = held + (native.get("solOnlyUsd") or 0)
 
         return {
             "usdKnown": True,

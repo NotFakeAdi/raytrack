@@ -95,8 +95,12 @@ def put_wallet(wallet: dict) -> None:
     _wallets[key] = wallet
 
 
-def get_gmgn(address: str) -> dict | None:
-    r = _gmgn.get(address)
+def get_gmgn(address: str, chain: str | None = None) -> dict | None:
+    # Namespaced by chain for the same reason the wallet cache is, and using
+    # the same key function so the two cannot drift apart: a record rebuilt
+    # from Ethereum transfers is not this address's record on Base, and stored
+    # under the bare address the first chain to look would answer for both.
+    r = _gmgn.get(_key(address, chain))
     if not r:
         return None
     if time.time() - r.get("fetchedAt", 0) > GMGN_TTL:
@@ -104,11 +108,11 @@ def get_gmgn(address: str) -> dict | None:
     return r
 
 
-def put_gmgn(address: str, record: dict) -> None:
+def put_gmgn(address: str, record: dict, chain: str | None = None) -> None:
     if not address or not record:
         return
     _evict(_gmgn)
-    _gmgn[address] = {**record, "fetchedAt": int(time.time())}
+    _gmgn[_key(address, chain)] = {**record, "fetchedAt": int(time.time())}
 
 
 def cache_size() -> int:

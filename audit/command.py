@@ -25,6 +25,7 @@ from .render import watch_offer, watch_offer_keyboard
 from .render import watch_list_confirm, watch_list_stopped
 from .render import scan_busy, scan_busy_keyboard, scan_cancelled
 from .render import dormant_picker, dormant_card
+from .render import wallet_chain_ask, wallet_chain_keyboard
 from . import chains
 from . import evm as _evm
 from .market import jupiter_holders, market_for
@@ -948,6 +949,17 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
     if parts[1] == "C":
         addr = ":".join(parts[2:])
         if not addr:
+            return True
+        # Which chain, before anything is read. The same forty hex digits are
+        # live on Ethereum and Base at once holding different things, so this
+        # asks -- exactly as /walletcheck does. Before the paste handler
+        # accepted EVM addresses this branch could only ever be reached with a
+        # base58 one, and it ran the Solana path unconditionally; the moment a
+        # pasted 0x address could get here, that would have read the wrong
+        # chain and headed the card with the right address.
+        if _evm.is_evm(addr):
+            await _safe_edit(client, tg, chat_id, mid, wallet_chain_ask(addr),
+                             markup=wallet_chain_keyboard(addr))
             return True
         import quota
         allowed, _ = quota.spend(chat_id, "walletcheck")

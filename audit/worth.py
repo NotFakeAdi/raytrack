@@ -39,6 +39,18 @@ def reading(w: dict, position: dict | None = None, symbol: str | None = None) ->
         if total > 0:
             return {"kind": "exact", "usd": total,
                     "positions": int(w.get("positionCount") or 0)}
+        # A wallet holding six tokens nobody will price is not an empty wallet.
+        #
+        # Measured on a live Base address: 0 priced holdings, 6 unpriced, and
+        # the card read "Wallet is empty — nothing priced in it right now".
+        # The second half was true and the first half was a finding the data
+        # does not support — the explorer answered, it simply has no rate for
+        # anything this wallet holds, and "empty" is the one word that tells
+        # the reader to stop looking.
+        unpriced = int(w.get("unpricedCount") or 0)
+        if unpriced:
+            return {"kind": "unpriced", "usd": None, "positions": 0,
+                    "unpriced": unpriced}
         return {"kind": "empty", "usd": 0.0, "positions": 0}
 
     # The index refused. Add up what is known anyway, from sources that cannot
@@ -51,6 +63,15 @@ def reading(w: dict, position: dict | None = None, symbol: str | None = None) ->
         # Whatever the chain's own coin is called. It was the literal "SOL",
         # which on a Base card is a statement about the wrong chain.
         parts.append(w.get("nativeSymbol") or "SOL")
+    # The token side of an EVM portfolio when the native side would not read.
+    # Definite money, from a source that answered, and without it the reading
+    # falls all the way back to "could not be priced" for a wallet whose
+    # holdings are sitting right there in `positions`.
+    held = w.get("pricedTokensUsd")
+    if isinstance(held, (int, float)) and held > 0:
+        usd += float(held)
+        parts.append("its priced tokens")
+
     open_usd = (position or {}).get("openUsd")
     if isinstance(open_usd, (int, float)) and open_usd > 0:
         usd += float(open_usd)

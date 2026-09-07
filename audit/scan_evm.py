@@ -46,7 +46,14 @@ BATCH = 8
 # Per-wallet ceiling on the priced read. A wallet holding thousands of airdrops
 # returns thousands of rows; past this it falls back to the native-balance
 # floor, which costs one call and is honest about being a floor.
-PRICED_BUDGET = 45.0
+#
+# Was 45, and 45 is a batch's whole pace. Holders are read eight at a time, so
+# one wallet spending the full budget holds up seven others that had already
+# answered -- measured at 104 seconds for a single priced read on Base once
+# retries were counted. Twenty still covers every ordinary wallet (0.8s on
+# Ethereum, 1.4s on Base, 27s for the worst address on the chain) and stops one
+# outlier from setting the pace for the whole scan.
+PRICED_BUDGET = 20.0
 
 # What this chain cannot answer, said once and carried on the result so the
 # card can print it rather than leaving a reader to assume the checks passed.
@@ -396,14 +403,18 @@ async def _priced(x, owner: str) -> dict:
     than with what it holds -- and one wallet with nine thousand airdrops must
     not hold up the other forty-nine. Falling back to the floor costs one call
     and is a state the cards already know how to say.
+
+    The bound and the fallback both live in EvmChain.worth now. They were
+    written twice, once here and once for the alert path, and the two copies
+    had already drifted to different budgets -- which is exactly the situation
+    CLAUDE.md keeps a note about. One function decides; this passes the budget
+    a scan can afford, which is longer than an alert's because a scan is
+    allowed to take minutes and somebody is watching a progress bar.
     """
     try:
-        return await asyncio.wait_for(x.portfolio_priced(owner), PRICED_BUDGET)
+        return await x.worth(owner, budget=PRICED_BUDGET)
     except Exception:
-        try:
-            return await x.portfolio(owner)
-        except Exception:
-            return {}
+        return {}
 
 
 def _counts(holders: list[dict]) -> dict:

@@ -464,6 +464,12 @@ async def check_wallet_evm(address: str, chain, on_progress=None) -> dict:
             "positionCount": int(priced.get("positionCount") or 0),
             "positions": priced.get("positions") or [],
             "solOnlyUsd": priced.get("solOnlyUsd"),
+            # The token half of a portfolio whose native half would not read.
+            # Without it the card falls all the way back to "could not be
+            # priced" for a wallet whose holdings are sitting in `positions`
+            # right underneath the sentence.
+            "pricedTokensUsd": priced.get("pricedTokensUsd"),
+            "unpricedCount": priced.get("unpricedCount") or 0,
             "nativeSymbol": chain.native,
             "priceError": priced.get("priceError"),
             "labels": [],

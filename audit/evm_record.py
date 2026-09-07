@@ -29,6 +29,11 @@ from collections import defaultdict
 
 WINDOW = 30 * 86400
 
+# How many closed trades before a win rate is a rate rather than an anecdote.
+# The same floor the GMGN adapter applies to the figure it reports, so "win
+# rate" means one thing across the bot whichever chain produced it.
+MIN_SCORED = 5
+
 # Anything whose symbol is one of these is a dollar. Checked against the chain's
 # own quote table FIRST, by address, because anyone can deploy a token called
 # USDC; this is the fallback for the stables a chain row does not list.
@@ -243,7 +248,24 @@ def build(transfers, wallet, chain, native_usd, now=None):
         "closed": len(closed),
         "wins": wins,
         "losses": losses,
-        "winrate": wins / len(closed) * 100,
+        # The card's field names, not this file's preferred ones.
+        #
+        # These were "winrate", and the card reads g["winRate"] because that is
+        # what the GMGN adapter emits. A record with a perfectly good 100% in
+        # it therefore rendered as "Win rate N/A -- only 2 tokens traded, too
+        # few to score", on every EVM wallet card, because the key the renderer
+        # looked for was never there. Nothing failed and nothing said so.
+        #
+        # `buys` and `sells` matter for the same reason: _winrate uses them to
+        # tell "sold nothing yet" from "lost every trade", and GMGN reports
+        # both as zero.
+        #
+        # Withheld under five closed trades, matching the rule the GMGN adapter
+        # applies to its own figure. One closed trade is a 0% or a 100% and
+        # neither is a record; _winrate already has the sentence for it.
+        "winRate": (wins / len(closed) * 100) if len(closed) >= MIN_SCORED else None,
+        "buys": sum(p["buys"] for p in pos.values()),
+        "sells": sum(p["sells"] for p in pos.values()),
         "realisedUsd": realised,
         "netUsd": realised,
         "avgHoldSec": int(sum(holds) / len(holds)) if holds else None,

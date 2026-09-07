@@ -661,14 +661,21 @@ async def _offer_watch(client: httpx.AsyncClient, chat: dict, text: str, mid) ->
     "this is so-and-so", which got asked how long to watch it for. One RPC call
     settles which it is, and the offer follows.
     """
-    found = [w for w in re.split(r"[\s,]+", text) if B58.match(w)]
+    # CA, not B58. A pasted Ethereum or Base contract used to fall through this
+    # test and get silence -- reported as "it is not taking the ca pasted to
+    # scan on base", which read like a Base fault and was really this line:
+    # `0x...` is not base58, so the address never reached any chain code at all.
+    found = [w for w in re.split(r"[\s,]+", text) if CA.match(w)]
     if len(found) != 1:
         return  # two addresses, or none: a guess would be worse than silence
     addr = found[0]
     if watch.is_watching(addr, chat["id"]):
         return
 
-    kind = await watch.identify(addr)
+    if audit_evm.is_evm(addr):
+        kind, _on = await audit_evm.identify(client, addr)
+    else:
+        kind = await watch.identify(addr)
     if kind == "mint":
         await reply(client, chat["id"], audit_render.watch_offer(addr), mid,
                     markup=audit_render.watch_offer_keyboard(addr, watch.OFFERS))

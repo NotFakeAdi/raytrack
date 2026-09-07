@@ -2587,9 +2587,20 @@ def test_a_bridge_solver_is_not_a_whale():
     check("and a failed history still carries the count out",
           '"txCount": count, "txCountExact": exact' in en, True)
 
-    scan = inspect.getsource(evm.Base._scan)
-    check("a server error is retried once", "attempt >= 1" in scan, True)
-    check("but not forever", scan.count("await asyncio.sleep") == 1, True)
+    # One retry was the old rule and it was measured to be too few. Six
+    # identical calls to base.blockscout.com refused three of them on
+    # /transactions, so two attempts still lost one history read in four --
+    # and a lost history read is a dormant wallet buying in silence.
+    scan = inspect.getsource(evm.EvmChain._scan)
+    check("a server error is retried more than once", evm.SCAN_TRIES >= 3, True)
+    check("but not forever", evm.SCAN_TRIES <= 6, True)
+    check("and the pauses stay short, because a refusal is not a rate limit",
+          max(evm.SCAN_BACKOFF) <= 5, True)
+    # A 404 is the server ANSWERING. resolve_chain tells the chains apart by
+    # which one 404s, so retrying those makes every chain probe four times as
+    # slow to reach the same conclusion.
+    check("a 404 is an answer, not a refusal to repeat",
+          "code < 500 and code != 429" in scan, True)
 
 
 def test_a_token_amount_is_read_at_the_token_s_own_decimals():
@@ -2772,8 +2783,18 @@ def test_a_base_watch_does_not_reach_the_solana_webhook():
     judged = inspect.getsource(watch.judge_base)
     check("a Base card does not claim a first buy it cannot read",
           '"priorTxs": None' in judged, True)
-    check("nor that a wallet has no trading record",
-          '"gmgnError": "not on this chain"' in judged, True)
+    # Was: the card said "Not available on this chain -- the trading record
+    # covers Solana wallets only", and the test pinned that literal string.
+    # True of GMGN, and it stopped being true of the bot when evm_record
+    # arrived: the record is rebuilt from token transfers now. What must not
+    # come back is the older bug underneath both -- printing one sentence for
+    # "the read failed" and "the wallet has not sold anything", which are
+    # different facts and only one of them is a finding.
+    check("the record is built rather than declared unavailable",
+          "_evm_record(" in judged, True)
+    check("a failed read and a finding leave by different doors",
+          '"gmgnError": record_error if record_error in _READ_FAILED' in judged
+          and '"gmgnWhy"' in judged, True)
     check("the same dormancy walk decides both chains",
           "dormancy_gap(" in judged, True)
 
@@ -3388,8 +3409,34 @@ def test_an_evm_wallet_has_a_trading_record_of_its_own():
     check("the cost is both chunks added up", round(rec["realisedUsd"]), 300)
     check("one closed position", rec["closed"], 1)
     check("counted as a win", rec["wins"], 1)
-    check("so the win rate is a hundred percent", round(rec["winrate"]), 100)
     check("and it lands in the right bucket", rec["small"], 1)
+
+    # The key the CARD reads, not the one this file would pick.
+    #
+    # These came out as "winrate" and every renderer reads g["winRate"], which
+    # is what the GMGN adapter emits. So a record holding a perfectly good win
+    # rate rendered as "Win rate N/A - only 2 tokens traded, too few to score"
+    # on every EVM wallet card. Nothing failed, nothing was logged, and the
+    # card looked like a wallet with no history instead of a missing key.
+    from audit.render import _winrate
+    check("the record uses the field name the card reads",
+          "winRate" in rec and "winrate" not in rec, True)
+    check("one closed trade is not a win rate", rec["winRate"], None)
+    check("and the card says so rather than showing 100%",
+          "too few to score" in _winrate(rec), True)
+    check("the buy and sell counts travel too, so N/A can be explained",
+          (rec["buys"], rec["sells"]), (1, 1))
+
+    # Five closed trades is a rate, and it has to reach the card as one.
+    many = []
+    for n in range(5):
+        many += [leg(f"0xt{n}", f"T{n}", 100, 18, True, f"b{n}", now - 86400 * 9),
+                 leg(USDC, "USDC", 100, 6, False, f"b{n}", now - 86400 * 9, addr=USDC),
+                 leg(f"0xt{n}", f"T{n}", 100, 18, False, f"s{n}", now - 86400 * 3),
+                 leg(USDC, "USDC", 200, 6, True, f"s{n}", now - 86400 * 3, addr=USDC)]
+    rec5, _ = evm_record.build(many, ME, chains.ETHEREUM, 2500.0, now=now)
+    check("five closed trades do score", round(rec5["winRate"]), 100)
+    check("and the card prints the number", "100%" in _winrate(rec5), True)
     check("the hold is measured end to end", rec["avgHoldSec"] > 86400 * 7, True)
 
     # A partial sell realises only the part that was sold.
@@ -4544,6 +4591,230 @@ def test_the_watchlist_prices_through_every_index():
     for name in ("jupiter_market", "gecko_market"):
         check(f"{name} carries the market cap the row reads",
               '"marketCap"' in inspect.getsource(getattr(market, name)), True)
+
+
+def test_a_pasted_evm_contract_is_not_dropped_on_the_floor():
+    """Reported as "it is not taking the ca pasted to scan on base".
+
+    It read like a Base fault and was not one. The paste handler tested every
+    word in the message against the base58 pattern, and `0x...` is not base58,
+    so a pasted Ethereum or Base contract matched nothing, offered nothing, and
+    never reached any chain code at all. Solana addresses worked, which is what
+    made it look chain-specific.
+    """
+    import inspect
+    import commands
+
+    src = inspect.getsource(commands._offer_watch)
+    check("the paste handler accepts both address shapes",
+          "CA.match(w)" in src, True)
+    check("and an EVM address is identified on an EVM chain",
+          "audit_evm.identify(" in src, True)
+
+    # The regex itself, because the guard is only as good as what it matches.
+    check("an EVM contract matches", bool(commands.CA.match(
+        "0xf280B16EF293D8e534e370794ef26bF312694126")), True)
+    check("a Solana mint still matches", bool(commands.CA.match(
+        "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263")), True)
+    check("and half an address does not",
+          bool(commands.CA.match("0xf280B16EF29")), False)
+
+    # And the button that follows it. This branch could only ever be reached
+    # with a base58 address before, so it ran the Solana wallet check with no
+    # chain test at all -- the moment a pasted 0x address could get here, that
+    # would have read Ethereum's balances for a Base wallet, or the reverse,
+    # under a card headed with the right address and nothing on it looking
+    # wrong.
+    from audit import command as audit_cmd
+    cb = inspect.getsource(audit_cmd.handle_callback)
+    where = cb.index('parts[1] == "C"')
+    check("the wallet-check button asks which chain first",
+          cb.index("wallet_chain_ask", where) < cb.index("_check_into", where), True)
+
+
+def test_an_evm_wallet_is_worth_what_it_holds_not_what_it_holds_in_eth():
+    """A live Ethereum alert read "Wallet holds at least $1.0k -- ETH alone;
+    the price index would not value the rest" about a wallet holding $9,275,
+    most of it the very token the card was reporting on.
+
+    Nothing was wrong with the sentence. The alert path read the native balance
+    only -- on the strength of one timing taken against vitalik.eth, the most
+    airdropped address on the chain -- and never asked for the rest. Re-timed
+    against ordinary buyers the priced read is 0.8s on Ethereum and 1.4s on
+    Base, so the rule is a clock, not a ban.
+    """
+    import asyncio
+    import inspect
+    from audit import evm, watch, worth
+
+    check("the judge asks for the wallet's worth, not its coin balance",
+          "b.worth(wallet)" in inspect.getsource(watch.judge_base), True)
+    check("and the budget leaves room for the floor read after it",
+          0 < evm.WORTH_BUDGET < watch.PRICE_BUDGET, True)
+
+    class Slow(evm.EvmChain):
+        def __init__(self):
+            self.chain = evm.chains.BASE
+            self.calls = 0
+
+        async def portfolio_priced(self, owner):
+            await asyncio.sleep(5)
+            return {"usdKnown": True, "usdTotal": 999999}
+
+        async def portfolio(self, owner):
+            return {"usdKnown": False, "solOnlyUsd": 1000, "nativeSymbol": "ETH"}
+
+    got = asyncio.run(Slow().worth("0xdead", budget=0.05))
+    check("a wallet too slow to price falls back to the floor",
+          got.get("solOnlyUsd"), 1000)
+    check("and does not claim a total it never received",
+          got.get("usdKnown"), False)
+
+    class Quick(Slow):
+        async def portfolio_priced(self, owner):
+            return {"usdKnown": True, "usdTotal": 9275, "positionCount": 3,
+                    "positions": [{"symbol": "ASTEROID", "usd": 8758}]}
+
+    got = asyncio.run(Quick().worth("0xdead"))
+    check("an ordinary wallet gets its real total", got.get("usdTotal"), 9275)
+    read = worth.reading(got)
+    check("which the card states as a total, not a floor", read["kind"], "exact")
+
+    # The positions have to travel with the total or the card can name a
+    # number and not one of the things making it up -- ALSO HOLDS reads this.
+    check("and the alert carries the holdings behind it",
+          '"positions": w.get("positions")' in inspect.getsource(watch.judge_base), True)
+
+
+def test_half_a_portfolio_is_a_floor_not_a_total():
+    """Base's explorer refuses about one call in six at random, so the two
+    halves of a priced read do not always both arrive.
+
+    Reporting the token half alone as `usdKnown` would print "Wallet worth
+    $9,275 across 3 positions" for a wallet that also holds ten ETH nobody
+    managed to read. It is a floor -- a state the cards already have wording
+    for -- and it still carries the holdings list, which is strictly better
+    than falling back to the native balance and losing them.
+    """
+    from audit import render, worth
+
+    read = worth.reading({"usdKnown": False, "pricedTokensUsd": 8758,
+                          "nativeSymbol": "ETH",
+                          "priceError": "no ETH balance"})
+    check("the token side alone is a floor", read["kind"], "floor")
+    check("worth at least what did read", round(read["usd"]), 8758)
+    check("and the line says what it is made of",
+          "its priced tokens" in render.worth_line(read), True)
+    check("never calling it a total",
+          "across" in render.worth_line(read), False)
+
+
+def test_a_wallet_that_has_not_sold_is_not_a_wallet_nobody_read():
+    """The alert card printed "Not available on this chain -- the trading
+    record covers Solana wallets only" on every Ethereum and Base alert, long
+    after the record was being rebuilt from token transfers for the wallet
+    card.
+
+    Wiring it in brought back the older hazard in a new place: build() returns
+    plain-English reasons like "no swaps in the last 30 days", and feeding
+    those into the card's failure branch would have printed "Could not read its
+    trading record -- the lookup failed (no swaps in the last 30 days)". A
+    finding rendered as a broken lookup is the same lie as a broken lookup
+    rendered as a finding.
+    """
+    from audit import render, watch
+
+    check("a timeout is a read failure", "timed out" in watch._READ_FAILED, True)
+    check("having sold nothing is not",
+          "no swaps in the last 30 days" in watch._READ_FAILED, False)
+
+    hit = {"kind": "major", "chain": "base", "owner": "0x" + "ab" * 20,
+           "labels": ["dormant_10d"], "reasons": ["silent for 53 days"],
+           "buyUsd": 481, "symbol": "ASTEROID", "mint": "0x" + "cd" * 20,
+           "sig": "0x" + "ef" * 32, "ts": 1757000000, "gmgn": None,
+           "usdKnown": True, "usdTotal": 9275, "positionCount": 3,
+           "positions": [], "priorTxs": None, "heldBefore": None,
+           "gmgnWhy": "no swaps in the last 30 days", "gmgnError": None}
+    card = render.watch_alert(hit)
+    check("the card prints the finding", "No swaps in the last 30 days" in card, True)
+    check("and does not dress it as a failure",
+          "Could not read its trading record" in card, False)
+    check("nor as a chain that is not covered",
+          "covers Solana wallets only" in card, False)
+
+    card = render.watch_alert({**hit, "gmgnWhy": None, "gmgnError": "timed out"})
+    check("while a real failure still reads as one",
+          "Could not read its trading record" in card, True)
+
+    # And the record must be cached per chain, or the first chain to look
+    # answers for both -- the same bug the wallet cache was namespaced for.
+    import inspect
+    from audit import store
+    check("records are keyed by chain as well as address",
+          "_key(address, chain)" in inspect.getsource(store.get_gmgn), True)
+    check("and the judge passes the chain in",
+          "store.get_gmgn(wallet, on.key)" in inspect.getsource(watch.judge_base), True)
+
+
+def test_a_long_card_comes_back_short_never_broken():
+    """Reported as bugged buttons: "$ZCAT dormant list won't open up", and a
+    list that "showed 12 and didn't go forward after 7".
+
+    Neither button was bugged. Every card in render.py ended with a blind
+    `[:CAP]` slice, and Telegram PARSES the HTML it is sent -- so a cut landing
+    inside a tag makes it reject the whole message. The card does not arrive
+    short, it does not arrive at all, and from the outside that is exactly a
+    dead button.
+
+    Measured on the real renderer before the fix: twelve dormant rows came to
+    4,096 characters on the nose, leaving 74 opening tags against 73 closing
+    ones. Nine rows came to 3,166 and worked. So it broke at a row count nobody
+    would think to test, and only for the busiest tokens -- the ones most worth
+    opening.
+    """
+    import re
+    from audit import render
+
+    def balanced(text):
+        return (len(re.findall(r"<(b|i|code|a|blockquote)\b", text))
+                == len(re.findall(r"</(b|i|code|a|blockquote)>", text)))
+
+    long_line = "<i>" + "x" * 300 + "</i>"
+    out = render.fit([long_line] * 40)
+    check("a card too long for Telegram is cut on a line boundary",
+          balanced(out), True)
+    check("and still fits", len(out) <= render.CAP, True)
+    check("and says something was left out", "more line" in out, True)
+
+    # The card that was actually reported. Built at the size that broke it and
+    # at the size that could not open at all.
+    def row(i):
+        return {"wallet": "So1anaWa11et" + str(i).zfill(4) + "y" * 28,
+                "gapSec": 86400 * (400 - i), "wokeSec": 900, "at": 1757000000,
+                "buyUsd": 4820, "buys": 3, "buyTs": 1757000000, "checked": 1,
+                "labels": ["dormant_10d"], "posAt": 1757000000,
+                "why": ["silent for 412 days before this — last active "
+                        "Jul 15 2024, 21:40 UTC",
+                        "woke up 15 minutes before the buy and moved "
+                        "straight into it"],
+                "costUsd": 4820, "qty": 22800000, "soldUsd": 0}
+
+    for n in (7, 12, 94):
+        text, kb = render.dormant_card("ZCAT", "So1Mint" + "z" * 30,
+                                       [row(i) for i in range(n)])
+        shown = len(re.findall(r"(?m)^\d+\. ", text))
+        check(f"{n} dormant buyers still render", balanced(text), True)
+        check(f"{n} fits inside Telegram's limit", len(text) <= render.CAP, True)
+        check(f"{n} shows at least some of them", shown >= 7, True)
+        if n > shown:
+            check(f"{n} says how many it left out",
+                  f"and {n - shown} more" in text, True)
+
+    # The whole point of the helper is that no card can reach Telegram broken,
+    # so no card may go back to slicing.
+    src = open("audit/render.py", encoding="utf-8").read()
+    check("no card slices itself blind any more",
+          src.count("[:CAP]"), 1)   # the one inside fit() itself
 
 
 if __name__ == "__main__":

@@ -280,7 +280,12 @@ def dormant_buyers(mint: str, chat_id) -> list[dict]:
             # not, the row says so rather than sorting on a zero it invented.
             try:
                 from .solana import dormancy_gap
-                w = store.get_wallet(wallet) or {}
+                # The token's chain, not the default. The wallet cache is keyed
+                # by chain now, so asking without one looks in Solana's
+                # namespace and finds nothing for every Ethereum and Base
+                # wallet -- which read as "length not yet read back" forever on
+                # exactly the rows this list is sorted by.
+                w = store.get_wallet(wallet, entry.get("chain")) or {}
                 gap = dormancy_gap(w.get("recentTs") or [],
                                    rec.get("buyTs") or at) or 0
             except Exception:
@@ -1409,6 +1414,49 @@ async def _nothing():
     return None
 
 
+# The record-read outcomes that are a failure rather than a finding. Everything
+# else evm_record.build returns is a sentence about the wallet.
+_READ_FAILED = ("timed out", "TimeoutError", "HTTPStatusError", "ReadTimeout",
+                "ConnectError", "the explorer returned no token transfers "
+                "for this wallet")
+
+
+async def _evm_record(b, wallet: str) -> tuple:
+    """This wallet's last thirty days, rebuilt from its token transfers.
+
+    The alert card used to say "Not available on this chain — the trading
+    record covers Solana wallets only", which was true of GMGN and stopped
+    being true of the bot when evm_record was written. The wallet card has been
+    reading it since; the alert path was still printing the old sentence, so
+    the most useful block on the card was blank on two chains out of three.
+
+    Returns (record, why_not) exactly as evm_record.build does, so the caller
+    never has to guess whether an absent record means the wallet does not trade
+    or the read failed. Those print differently.
+    """
+    from . import evm_record as _rec
+    moves = await b.transfers(wallet, since=int(time.time()) - _rec.WINDOW)
+    for m in moves:
+        m["_ts"] = _iso_ts(m.get("timestamp"))
+    # Today's coin price, for the trades quoted in wrapped native. Free: it is
+    # the same /stats call the balance read already makes, and the card says
+    # the figure is approximate because of it.
+    coin = await b.coin_price()
+    return _rec.build(moves, wallet, b.chain, coin)
+
+
+def _iso_ts(stamp) -> int:
+    """Blockscout's ISO-8601 into epoch seconds. The record builder works in
+    seconds and a string sorts as a string."""
+    if not stamp:
+        return 0
+    try:
+        import calendar
+        return calendar.timegm(time.strptime(str(stamp)[:19], "%Y-%m-%dT%H:%M:%S"))
+    except Exception:
+        return 0
+
+
 async def judge_base(client, leg: dict, entry: dict) -> dict | None:
     """The same three questions, asked of a Base wallet.
 
@@ -1469,15 +1517,28 @@ async def judge_base(client, leg: dict, entry: dict) -> dict | None:
     # seconds -- long enough that a wallet buying twice in a minute could be
     # judged twice before the first finished.
     need_history = not w.get("recentTs")
-    need_worth = not w.get("usdKnown") and w.get("solOnlyUsd") is None
-    if need_history or need_worth:
+    # Tried once per cache entry, not once per wallet forever. `worth` reads
+    # the whole priced portfolio when it can and the native floor when it
+    # cannot, so "we already have a floor" is not a reason to stop asking for a
+    # total -- but it is a reason not to spend the twelve-second budget again
+    # on the same alert-storm minute. The stamp expires with the entry.
+    need_worth = not w.get("usdKnown") and not w.get("worthTriedAt")
+    # The cross-token record, rebuilt from the chain. Cached per chain, because
+    # the same forty hex digits trade differently on Ethereum and on Base and a
+    # shared key would report one wallet's record under the other's address.
+    record = store.get_gmgn(wallet, on.key)
+    record_error = None
+    need_record = record is None
+    if need_history or need_worth or need_record:
         try:
-            hist, money = await asyncio.wait_for(asyncio.gather(
+            hist, money, rec = await asyncio.wait_for(asyncio.gather(
                 b.enrich(wallet) if need_history else _nothing(),
-                b.portfolio(wallet) if need_worth else _nothing(),
+                b.worth(wallet) if need_worth else _nothing(),
+                _evm_record(b, wallet) if need_record else _nothing(),
                 return_exceptions=True), timeout=PRICE_BUDGET)
         except asyncio.TimeoutError:
-            hist = money = None
+            hist = money = rec = None
+            record_error = "timed out"
         if isinstance(hist, dict):
             w = {**w, **hist}
         elif need_history:
@@ -1488,6 +1549,15 @@ async def judge_base(client, leg: dict, entry: dict) -> dict | None:
             w.update(money)
         elif need_worth:
             print(f"[{on.key} judge] worth", wallet[:10], repr(money)[:80])
+        if need_worth:
+            w["worthTriedAt"] = int(time.time())
+        if isinstance(rec, tuple):
+            record, record_error = rec
+            if record:
+                store.put_gmgn(wallet, record, on.key)
+        elif need_record and record_error is None:
+            record_error = type(rec).__name__ if rec is not None else None
+            print(f"[{on.key} judge] record", wallet[:10], repr(rec)[:80])
         if w.get("recentTs") is not None:
             store.put_wallet(w)
 
@@ -1530,12 +1600,19 @@ async def judge_base(client, leg: dict, entry: dict) -> dict | None:
     known = _worth.reading(w)
     if known["usd"] and known["usd"] >= p["whaleUsd"]:
         labels.append("whale")
+        # Worded off the reading, exactly as the Solana judge does. It used to
+        # be the "at least" sentence unconditionally, because the only reading
+        # an EVM wallet could get was a floor -- now that `worth` returns a real
+        # total for most of them, printing "at least" over an exact figure
+        # would understate a number this can stand behind.
         reasons.append(
+            f"wallet holds ${round(known['usd']):,} across everything"
+            if known["kind"] == "exact" else
             f"wallet holds at least ${round(known['usd']):,} — in "
             + " and ".join(known.get("parts") or ["what it holds"])
             + " alone, with the rest unpriced")
 
-    labels, reasons = _supported(w, None, labels, reasons)
+    labels, reasons = _supported(w, record, labels, reasons)
     if not labels:
         rec = entry["alerted"][wallet]
         rec.update({"claimed": False, "labels": [], "pendingUsd": 0.0,
@@ -1561,8 +1638,9 @@ async def judge_base(client, leg: dict, entry: dict) -> dict | None:
                 "buyTs": leg["ts"], "why": [r[:160] for r in reasons[:3]]})
     _save(force=False)
 
-    print(f"[base] {wallet[:10]} on {entry.get('symbol')}: usd={round(usd)} "
-          f"labels={labels} floor={round(known.get('usd') or 0)}")
+    print(f"[{on.key}] {wallet[:10]} on {entry.get('symbol')}: usd={round(usd)} "
+          f"labels={labels} worth={known['kind']}:{round(known.get('usd') or 0)} "
+          f"record={'yes' if record else (record_error or 'none')}")
 
     return {"kind": "major", "chain": on.key,
             # Not read on Base, and not guessed: None makes the card say what
@@ -1571,20 +1649,32 @@ async def judge_base(client, leg: dict, entry: dict) -> dict | None:
             "priorTxs": None, "heldBefore": None,
             "labels": labels, "reasons": reasons, "buyUsd": usd,
             "qty": leg.get("qty"), "mcap": mcap, "token": snap, "position": None,
-            "mcapAtWatch": entry.get("mcapAtWatch"), "gmgn": None,
+            "mcapAtWatch": entry.get("mcapAtWatch"), "gmgn": record,
             "owner": wallet,
             "usdKnown": bool(w.get("usdKnown")),
             "usdTotal": w.get("usdTotal") or 0,
-            "positionCount": w.get("positionCount") or 0, "positions": [],
+            # Carried, not dropped. This was the empty list, so a card that had
+            # just been told the wallet is worth $9,275 across three positions
+            # could not name one of them -- the ALSO HOLDS block reads this and
+            # had nothing to read.
+            "positionCount": w.get("positionCount") or 0,
+            "positions": w.get("positions") or [],
+            "unpricedCount": w.get("unpricedCount") or 0,
             "solOnlyUsd": w.get("solOnlyUsd"),
+            "pricedTokensUsd": w.get("pricedTokensUsd"),
             "nativeSymbol": w.get("nativeSymbol") or on.native,
             "priceError": w.get("priceError"),
             "firstTxTs": w.get("firstTxTs"), "lastTxTs": w.get("lastTxTs"),
             "dormantGapSec": gap, "wokeSec": woke,
             "txCount": w.get("txCount"), "recentTs": w.get("recentTs"),
-            # Absent rather than "none found": nobody looked, because the
-            # record service this reads only covers Solana.
-            "gmgnError": "not on this chain",
+            # Two different absences, kept apart. `gmgnError` means the read
+            # failed and is the card's "could not read" branch; `gmgnWhy` is a
+            # finding about the wallet -- "no swaps in the last 30 days",
+            # "3 tokens bought and none sold yet" -- which is an answer and
+            # must not be printed as a failure. Collapsing them is how "no
+            # trading record found" got said about a wallet nobody looked up.
+            "gmgnError": record_error if record_error in _READ_FAILED else None,
+            "gmgnWhy": None if record_error in _READ_FAILED else record_error,
             "symbol": entry.get("symbol"), "mint": mint, "sig": leg["sig"],
             "ts": leg["ts"]}
 

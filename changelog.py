@@ -16,6 +16,55 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.07.59",
+        "headline": "Base stops failing, and an EVM wallet card shows what the wallet is worth",
+        "fixed": [
+            "<b>Dormant lists would not open.</b> A list of 94 buyers opened "
+            "nothing at all and a list of 12 showed 7. Nothing was wrong with "
+            "the buttons: every card was cut to Telegram's length limit with a "
+            "blind slice, and a cut landing inside a tag makes Telegram reject "
+            "the <i>whole</i> message. Measured — twelve dormant rows come to "
+            "4,096 characters exactly, one tag short of balanced. Cards drop "
+            "whole lines now and say how many they left out.",
+            "<b>Base kept failing.</b> Its explorer refuses somewhere between "
+            "one call in six and one in two, at random, where Ethereum's "
+            "refuses none — measured over six identical calls per endpoint. "
+            "One retry was not enough for that; four is, and the refusals come "
+            "back in about a second so they cost almost nothing.",
+            "<b>A Base /scan could not finish.</b> It read twelve wallets in "
+            "four minutes and gave up, while the same scan on Ethereum "
+            "finished in 105 seconds. One call was the whole difference: "
+            "reading when a holder first got the token cost 18 to 101 seconds "
+            "each on Base. It is bounded now, and a Base scan of the chain's "
+            "busiest token — 1.2 million holders — finishes in five minutes.",
+            "<b>A pasted Ethereum or Base contract did nothing.</b> The paste "
+            "handler tested every address against the Solana pattern, so an "
+            "<code>0x…</code> address was never recognised at all. Pasting one "
+            "now offers to watch it, exactly as a Solana mint does.",
+        ],
+        "added": [
+            "<b>Alert cards on Ethereum and Base show what the wallet is "
+            "worth</b> — a real total across its positions, not the "
+            "<i>“at least $1.0k — ETH alone”</i> floor. A live card said that "
+            "about a wallet holding <b>$9,275</b>. Both sentences were true; "
+            "only one of them tells you what you are dealing with.",
+            "Which means <b>WHALE</b> can now appear beside <b>DORMANT</b> and "
+            "<b>FRESH</b> on those chains. The badge is a claim about money, "
+            "so it was never allowed to fire while the money was a floor.",
+            "<b>The 30-day track record is on the alert card too</b>, rebuilt "
+            "from the chain. It read <i>“the trading record covers Solana "
+            "wallets only”</i> on every Ethereum and Base alert.",
+        ],
+        "known": [
+            "A wallet holding only tokens the explorer has no price for now "
+            "reads as <b>unknown</b>, naming how many it holds — not as "
+            "<i>empty</i>. It was saying empty about a wallet holding six.",
+            "Base's explorer still refuses calls at random; the retries hide "
+            "most of that, and a scan of a very large token can take five "
+            "minutes.",
+        ],
+    },
+    {
         "version": "2026.09.07.58",
         "headline": "Ethereum and Base wallets have a track record now",
         "added": [

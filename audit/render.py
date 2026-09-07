@@ -19,9 +19,54 @@ from . import worth as _worth
 
 CAP = 4096
 
+
+def fit(lines, cap: int = CAP, note: str | None = None) -> str:
+    """Join lines, and drop whole lines rather than cut one in half.
+
+    Every card in this file used to end `"\\n".join(L)[:CAP]`, and that slice
+    is a live bug rather than a safety net. Telegram parses the HTML it is
+    sent, so a cut landing inside a tag makes it reject the WHOLE message --
+    the card does not come back short, it does not come back at all.
+
+    Reported live, and reproduced exactly: a dormant list with 94 buyers would
+    not open, and one with 12 opened showing 7. Measured on the real renderer,
+    twelve dormant rows come to 4,096 characters on the nose and the cut lands
+    mid-sentence inside an `<i>`, leaving 74 opening tags against 73 closing
+    ones. Nine rows came to 3,166 and worked perfectly. So the failure appeared
+    at a row count nobody would think to test, looked like a broken button, and
+    the button was fine.
+
+    Dropping whole lines cannot leave a tag open, because every line here is
+    balanced on its own. When something is dropped the reader is told, because
+    a card that quietly ends early is the other half of this bug.
+    """
+    out, used, dropped = [], 0, 0
+    room = cap - (len(note) + 1 if note else 0) - 40
+    for line in lines:
+        n = len(line) + 1
+        if dropped or used + n > room:
+            dropped += 1
+            continue
+        out.append(line)
+        used += n
+    if dropped:
+        out.append(note or f"<i>… and {dropped} more line"
+                           f"{'' if dropped == 1 else 's'} that did not fit</i>")
+    return "\n".join(out)[:cap]
+
 # The day-by-day trade list is off by default: it was the densest block on a card
 # and pushed everything else below the fold on a phone.
 SHOW_TRADES = False
+
+# How much of a card the rows of a list may use. The rest is the heading, the
+# "and N more" line and the margin fit() keeps -- a card that spends every byte
+# on rows has nowhere to say what it left out.
+ROOM = CAP - 400
+
+# A ceiling on the dormant rows regardless of size, so a token with 94 sleepers
+# does not spend a second building rows the card has no room to print. The real
+# limit is ROOM; this only stops the work.
+MAX_DORMANT_ROWS = 30
 
 TIER = {
     # The fallback when a badge is withdrawn for want of evidence: the alert
@@ -690,7 +735,7 @@ def summary(data: dict) -> str:
     if data.get("gmgnStatus"):
         L += ["", f"<i>Trader records unavailable: {esc(data['gmgnStatus'])}.</i>"]
 
-    return "\n".join(L)[:CAP]
+    return fit(L)
 
 
 # ---------------- one wallet ----------------
@@ -855,7 +900,7 @@ def wallet(h: dict, index: int, total: int) -> str:
     L += ["", f'<a href="{_link(_chain, "address", h["owner"])}">'
               f'Open in {esc(chains.get(_chain).name)} explorer</a>'
               f' · wallet {index + 1} of {total}']
-    return "\n".join(L)[:CAP]
+    return fit(L)
 
 
 # ---------------- progress ----------------
@@ -1096,7 +1141,7 @@ def _check_main(r: dict) -> str:
     _chain = r.get("chain")
     L += ["", f'<a href="{_link(_chain, "address", r["address"])}">'
               f'Open in {esc(chains.get(_chain).name)} explorer</a>']
-    return "\n".join(L)[:CAP]
+    return fit(L)
 
 
 def _check_verdict(r: dict) -> str:
@@ -1131,7 +1176,7 @@ def _check_verdict(r: dict) -> str:
 
     L += ["", "<i>A verdict on the wallet, not on any one token. It weighs age, "
                "what the money is spread across, and the cross-token record.</i>"]
-    return "\n".join(L)[:CAP]
+    return fit(L)
 
 
 def _check_record(r: dict) -> str:
@@ -1202,7 +1247,7 @@ def _check_record(r: dict) -> str:
     L += ["", f'<a href="{_link(_chain, "address", r["address"])}">'
               + ("Open in GMGN</a>" if chains.get(_chain).key == "solana"
                  else f'Open in {esc(chains.get(_chain).name)} explorer</a>')]
-    return "\n".join(L)[:CAP]
+    return fit(L)
 
 
 def _check_performance(r: dict) -> str:
@@ -1217,7 +1262,7 @@ def _check_performance(r: dict) -> str:
     if not (r.get("wins") or r.get("losses")):
         L.append("<i>No closed trades in the recent activity read. A wallet that "
                  "has only been buying has nothing realised to show.</i>")
-        return "\n".join(L)[:CAP]
+        return fit(L)
 
     L.append("<b>Best</b>")
     L.append(quoted([f"{esc(t['symbol'].strip() or '?')} {signed(t['pnl'])}"
@@ -1244,7 +1289,7 @@ def _check_performance(r: dict) -> str:
     seen = r.get("tradesSeen") or 0
     L += ["", f"<i>From the {seen} token{'' if seen == 1 else 's'} in its recent "
               "activity, not its whole history.</i>"]
-    return "\n".join(L)[:CAP]
+    return fit(L)
 
 
 # ---------------- /watch ----------------
@@ -1406,7 +1451,7 @@ def watch_list(rows: list[dict], cap: int = 10) -> str:
         L.append("")
 
     L.append("<i>Stop one with</i> <code>/unwatch &lt;mint&gt;</code>")
-    return "\n".join(L)[:CAP]
+    return fit(L)
 
 
 def watch_list_keyboard(rows: list[dict]) -> dict | None:
@@ -1490,7 +1535,7 @@ def dormant_picker(rows: list[dict], counts: dict) -> tuple[str, dict | None]:
         buttons.append({"text": f"{sym} · {n}" if n else f"{sym} · —",
                         "callback_data": f"a:D:{t['mint']}"})
     kb = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
-    return "\n".join(L)[:CAP], {"inline_keyboard": kb}
+    return fit(L), {"inline_keyboard": kb}
 
 
 def dormant_card(symbol, mint: str, rows: list[dict],
@@ -1534,7 +1579,15 @@ def dormant_card(symbol, mint: str, rows: list[dict],
                     "minute.</i>")
     head.append("")
 
-    for i, r in enumerate(rows[:12], 1):
+    # Twelve was the cap and twelve does not fit. Measured on the real
+    # renderer: twelve dormant rows come to 4,096 characters exactly, so the
+    # card was cut mid-tag and Telegram refused the message -- which is why a
+    # list of 94 would not open at all while a list of nine was fine. The rows
+    # are built here and `fit` decides how many survive, so the limit is the
+    # space a row actually takes rather than a number that was right once.
+    shown = 0
+    used = sum(len(x) + 1 for x in head)
+    for i, r in enumerate(rows[:MAX_DORMANT_ROWS], 1):
         # The sleep is the headline of every row, so it leads the line.
         slept = (f"<b>{_span_words(r['gapSec'])}</b> asleep" if r["gapSec"]
                  else ("<b>asleep</b> <i>— length not recorded, and the chain "
@@ -1566,11 +1619,23 @@ def dormant_card(symbol, mint: str, rows: list[dict],
             if why and not why.startswith("wallet holds"):
                 line.append(f"<i>“{esc(why)}”</i>")
         line.append(f"<code>{esc(r['wallet'])}</code>")
+        # Measured before it is added, not trimmed after. `fit` is the safety
+        # net that stops a broken card reaching Telegram; counting here is what
+        # lets the card say honestly how many wallets it left out, because by
+        # the time fit() drops a line it is counting lines and the reader is
+        # asking about wallets.
+        cost = sum(len(x) + 1 for x in line) + 1
+        if used + cost > ROOM:
+            break
         head += line + [""]
+        used += cost
+        shown += 1
 
-    if len(rows) > 12:
-        head.append(f"<i>and {len(rows) - 12} more</i>")
-    return "\n".join(head)[:CAP], dormant_keyboard(mint, blank)
+    if len(rows) > shown:
+        left = len(rows) - shown
+        head.append(f"<i>and {left} more — the longest asleep are shown "
+                    "first</i>")
+    return fit(head), dormant_keyboard(mint, blank)
 
 
 def _dormant_position(r: dict) -> str:
@@ -1719,6 +1784,10 @@ def _worth_tail(read: dict) -> str:
     label in front of it ("Net worth ...")."""
     if read["kind"] == "empty":
         return "<b>nothing</b> — <i>it holds no priced position right now</i>"
+    if read["kind"] == "unpriced":
+        n = read.get("unpriced") or 0
+        return (f"<i>unknown — it holds {n} token{'' if n == 1 else 's'} and "
+                "the explorer has a price for none of them</i>")
     if read["kind"] == "floor":
         held = " and ".join(read.get("parts") or []) or "what it holds"
         return (f"<b>at least {money(read['usd'])}</b> <i>— {held} alone; "
@@ -1740,6 +1809,15 @@ def worth_line(read: dict) -> str:
                 f"{read.get('positions') or 0} positions")
     if kind == "empty":
         return "Wallet is <b>empty</b> — <i>nothing priced in it right now</i>"
+    if kind == "unpriced":
+        # Not "empty". The explorer answered and the wallet holds things; what
+        # is missing is a rate for any of them, which is a statement about the
+        # index rather than about the wallet. Saying "empty" here told the
+        # reader to stop looking at a wallet holding six tokens.
+        n = read.get("unpriced") or 0
+        return (f"Wallet holds <b>{n} token{'' if n == 1 else 's'}</b> "
+                "<i>— none of them priced, so what it is worth is unknown "
+                "rather than nothing</i>")
     if kind == "floor":
         # "At least", and then what that at-least is made of. A floor read as a
         # total is the mistake this wording exists to stop.
@@ -1964,12 +2042,20 @@ def watch_alert(hit: dict) -> str:
         # had six buys and two sells on GMGN; the lookup had timed out behind
         # a throttle.
         err = hit.get("gmgnError")
+        why = hit.get("gmgnWhy")
         if err == "not on this chain":
-            # Nothing failed and nothing is missing: the record service covers
-            # Solana and this buy was on Base. Printing that as a failed lookup
-            # invites somebody to retry a thing that will never work.
+            # Kept for records written before the EVM record builder existed:
+            # an alert already on screen re-renders through here. New alerts on
+            # Ethereum and Base carry a real reason now, below.
             said = ("<i>Not available on this chain — the trading record "
                     "covers Solana wallets only.</i>")
+        elif why:
+            # An answer, not a failure. The wallet was read and this is what
+            # the reading said -- "no swaps in the last 30 days", "2 tokens
+            # bought and none sold yet". Printing it through the "could not
+            # read" branch would turn a finding into a broken lookup, which is
+            # the same mistake in the opposite direction.
+            said = f"<i>{esc(why[0].upper() + why[1:])}</i>"
         elif err:
             said = ("<i>Could not read its trading record — "
                     + ("no GMGN key configured" if err == "no key"
@@ -2023,7 +2109,7 @@ def watch_alert(hit: dict) -> str:
     L += ["", f'<a href="{_link(chain, "chart", hit.get("mint"))}">Chart</a>'
               f' · <a href="{_link(chain, "tx", hit["sig"])}">Transaction</a>'
               f' · <a href="{_link(chain, "address", addr)}">Wallet</a>']
-    return "\n".join(L)[:CAP]
+    return fit(L)
 
 
 def _amount(n) -> str:
@@ -2101,7 +2187,7 @@ def scan_busy(running_ca: str | None, wanted_ca: str, running_for: int) -> str:
         L.append(f"<i>started {_span_short(running_for)} ago</i>")
     L += ["", "<i>One at a time, because they share the same rate limits. You "
               "can stop that one and start this one instead.</i>"]
-    return "\n".join(L)[:CAP]
+    return fit(L)
 
 
 def scan_busy_keyboard(wanted_ca: str, top_n: int = 50) -> dict:

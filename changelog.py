@@ -16,6 +16,21 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.07.67",
+        "headline": "/remove and /unwatch stop being confusable in silence",
+        "fixed": [
+            "<b>/remove</b> on a watched token answered <i>“no longer followed "
+            "here”</i> and changed nothing — a success-shaped reply for an "
+            "address it had never tracked. It checks the wallet registry "
+            "first now, and says what actually happened.",
+            "The two commands take the same shaped address and do different "
+            "jobs, so the one that cannot help names the one that can: "
+            "<b>/remove</b> on a watched token points at <code>/unwatch</code>, "
+            "and <b>/unwatch</b> on a tracked wallet points at "
+            "<code>/remove</code>.",
+        ],
+    },
+    {
         "version": "2026.09.07.66",
         "headline": "A scan costs a third fewer requests",
         "fixed": [

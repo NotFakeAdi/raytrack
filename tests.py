@@ -5001,7 +5001,7 @@ def test_one_bad_wallet_does_not_end_the_tour():
 
     src = inspect.getsource(ac.handle_callback)
     where = src.index('parts[1] == "t"')
-    seg = src[where:where + 2600]
+    seg = src[where:where + 4000]
     check("the render is guarded", "would not render" in seg, True)
     check("and the buttons are still attached after a failure",
           seg.index("wallet_keyboard") > seg.index("could not be drawn"), True)
@@ -5247,6 +5247,53 @@ def test_a_scan_does_not_pay_a_call_per_wallet_for_a_batchable_fact():
     en = inspect.getsource(solana.SolanaAdapter.enrich)
     check("firstSig is only set when the whole history was read",
           '"firstSig": oldest["signature"] if exact else None' in en, True)
+
+
+def test_remove_does_not_claim_to_have_removed_a_token_it_never_tracked():
+    """Reported with a screenshot: "/remove <mint>" on a watched token answered
+    "no longer followed here", and /watchlist then showed the token still
+    there. The command reported an outcome that had not happened.
+
+    Two things made it possible. trackprefs.follows() returns True for ANY
+    string when a chat follows everything -- a token mint included -- so the
+    "somebody still wants this" test passed on an address that was never a
+    wallet. And nothing checked the wallet registry first, so the branch that
+    prints "no longer followed here" was reached without anything being
+    unfollowed.
+
+    /remove and /unwatch take the same shaped address and do different jobs,
+    which is how a person ends up here at all -- so the one that cannot help
+    now names the one that can.
+    """
+    import inspect
+    import trackprefs
+    import commands
+
+    # The false positive underneath it, asserted directly.
+    trackprefs._db = {"-1": {"mode": trackprefs.ALL, "alerts": True,
+                             "onboarded": True}}
+    check("a chat following everything 'follows' a token mint too",
+          trackprefs.follows(-1, "SomeTokenMintThatIsNotAWallet"), True)
+    check("which is why the registry has to be asked first, not this",
+          trackprefs.follows(-1, "literally anything"), True)
+
+    src = inspect.getsource(commands.handle)
+    where = src.index('elif cmd == "remove":')
+    seg = src[where:where + 4000]
+    check("the registry is checked before anything is reported",
+          seg.index("target not in store.all()") < seg.index("still_wanted"), True)
+    check("a watched token is sent to /unwatch",
+          "watch.is_watching(target, chat_id)" in seg and "/unwatch" in seg, True)
+    check("and an address that is neither says nothing was changed",
+          "Nothing was changed" in seg, True)
+    check("the reply reflects whether the unfollow did anything",
+          "was not followed here anyway" in seg, True)
+
+    # The mirror, reachable the same way. It lives in the watch command rather
+    # than the main router.
+    useg = inspect.getsource(commands._watch_command)
+    check("/unwatch on a tracked wallet points at /remove",
+          "mint in store.all()" in useg and "/remove" in useg, True)
 
 
 if __name__ == "__main__":

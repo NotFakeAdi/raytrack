@@ -777,9 +777,21 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
         ok = await watch.remove(mint, chat_id)
         if ok:
             await sync_webhook(client)
-        await reply(client, chat_id,
-                    "👀 Stopped watching that token." if ok
-                    else "That token is not being watched here.", mid)
+            await reply(client, chat_id, "👀 Stopped watching that token.", mid)
+            return
+        # The mirror of the /remove case, and reachable the same way: these two
+        # commands take the same shaped address and do different jobs, so the
+        # one that cannot help says which one can rather than a flat refusal.
+        if mint in store.all():
+            await reply(client, chat_id,
+                        f"⚠️ <code>{short(mint, 5)}</code> is a <b>tracked "
+                        "wallet</b>, not a watched token." + NL2
+                        + "<i>Stop following it with</i> "
+                          f"<code>/remove {html.escape(mint)}</code>"
+                          "<i>, or see them all with</i> "
+                          "<code>/tracked</code><i>.</i>", mid)
+            return
+        await reply(client, chat_id, "That token is not being watched here.", mid)
         return
 
     # Duration is optional and defaults to a few hours. Anything unparseable is
@@ -1610,16 +1622,60 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         elif cmd == "remove":
             if not args:
                 await reply(client, chat_id, "usage: /remove &lt;address&gt;", mid); return
+            target = args[0]
+
+            # Is this a tracked wallet at all? Asked FIRST, because everything
+            # below assumes it is.
+            #
+            # Reported: "/remove <mint>" on a watched token answered "no longer
+            # followed here" and changed nothing. Two things made that possible.
+            # trackprefs.follows() returns True for ANY string when a chat
+            # follows everything -- a mint included -- so the "somebody still
+            # wants it" test passed on an address that was never a wallet. And
+            # nothing checked the registry, so the reply described an outcome
+            # that had not happened.
+            if target not in store.all():
+                # If it is a token being watched here, say the command they
+                # actually want rather than a bare refusal. /remove and
+                # /unwatch take the same shaped address and do different jobs,
+                # which is exactly how this was reached.
+                if watch.is_watching(target, chat_id):
+                    await reply(client, chat_id,
+                                f"⚠️ <code>{short(target, 5)}</code> is a "
+                                "<b>watched token</b>, not a tracked wallet."
+                                + NL2
+                                + "<i>Stop watching it with</i> "
+                                  f"<code>/unwatch {html.escape(target)}</code>"
+                                  "<i>, or see them all with</i> "
+                                  "<code>/watchlist</code><i>.</i>", mid)
+                    return
+                await reply(client, chat_id,
+                            f"⚠️ <code>{short(target, 5)}</code> is not a "
+                            "tracked wallet." + NL2
+                            + "<i>Nothing was changed.</i> <code>/tracked</code>"
+                              "<i> lists what is, and</i> <code>/watchlist</code>"
+                              "<i> lists watched tokens.</i>", mid)
+                return
+
             # Unfollowed here first. A wallet is only dropped from the shared
             # registry -- and from the webhook -- when no chat is left following
             # it, because one room losing interest is not the same as everybody
             # losing interest.
-            trackprefs.unfollow(chat_id, args[0], sorted(store.all()))
-            still_wanted = any(trackprefs.follows(c, args[0]) for c in CHAT_IDS)
-            ok, why = (False, "no longer followed here") if still_wanted                 else store.remove(args[0])
+            dropped_here = trackprefs.unfollow(chat_id, target, sorted(store.all()))
+            still_wanted = any(trackprefs.follows(c, target) for c in CHAT_IDS)
+            if still_wanted:
+                # Said as what happened, not as a fixed sentence. This printed
+                # "no longer followed here" even when the unfollow had done
+                # nothing at all, which is how a command that changed nothing
+                # read like a command that worked.
+                ok, why = dropped_here, ("no longer followed here"
+                                         if dropped_here
+                                         else "was not followed here anyway")
+            else:
+                ok, why = store.remove(target)
             note = await sync_webhook(client) if ok else ""
             await reply(client, chat_id,
-                        f"{'✅' if ok else '⚠️'} <code>{short(args[0], 5)}</code> {why}"
+                        f"{'✅' if ok else '⚠️'} <code>{short(target, 5)}</code> {why}"
                         + (f"\n{note}" if note else ""), mid)
 
         elif cmd == "set":

@@ -685,22 +685,53 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
 
     if cmd in ("watchlist", "watcherlist", "watching", "watches"):
         rows = watch.watching(chat_id)
-        # Priced on demand, concurrently, and only when someone actually asks --
-        # the alternative is storing a cap that goes stale the moment it is
-        # written.
+        # Priced on demand, and only when someone actually asks -- the
+        # alternative is storing a cap that goes stale the moment it is written.
         #
-        # market_for, not get_market: this asked DexScreener alone, and
-        # DexScreener rate-limits by IP. On a refusal every row lost its cap AND
-        # its "since watched" move -- the whole reason the list is opened -- and
-        # the card said nothing about why. It also priced Base rows down the
-        # Solana path; market_for is the one that knows the difference.
+        # Every index gets asked, as it must: this used to be DexScreener alone,
+        # which refuses most calls from this one IP, and a refused row loses
+        # both its cap and its "since watched" move -- the reason the list is
+        # opened at all -- while reading exactly like a token with no market.
+        #
+        # But asking each row through the whole chain made a ten-row list up to
+        # thirty calls. So: DexScreener per row first, because a row it answers
+        # carries the same numbers that token's own card will show. Then ONE
+        # GeckoTerminal call for every row it refused, instead of a call each.
+        # Then Jupiter for whatever is still blank, per row, because Jupiter is
+        # the only index that has a launchpad token before its curve migrates
+        # and those are exactly the tokens a watchlist is full of -- there are
+        # usually none left by this point, and dropping it would regress the
+        # newest tokens to keep the oldest ones cheap.
         if rows:
-            async def price(t):
+            shown = rows[:watch.MAX_PER_CHAT]
+
+            async def dex(t):
                 try:
-                    t["mcap"] = (await market.market_for(client, t["mint"]) or {}).get("marketCap")
+                    t["mcap"] = (await market.get_market(client, t["mint"]) or {}).get("marketCap")
+                except Exception:
+                    t["mcap"] = None
+            await asyncio.gather(*(dex(t) for t in shown))
+
+            if blanks := [t for t in shown if not t.get("mcap")]:
+                try:
+                    caps = await market.gecko_caps(client, [t["mint"] for t in blanks])
+                except Exception:
+                    caps = {}
+                for t in blanks:
+                    t["mcap"] = caps.get(t["mint"])
+
+            async def jup(t):
+                try:
+                    t["mcap"] = (await market.jupiter_market(client, t["mint"]) or {}).get("marketCap")
                 except Exception:
                     pass
-            await asyncio.gather(*(price(t) for t in rows[:watch.MAX_PER_CHAT]))
+            # Solana only, for the same reason market_for skips it: Jupiter
+            # knows nothing about a Base contract, and asking is a wasted call
+            # that reports its silence as if the token were the problem. Read
+            # off the watch's own recorded chain, and a row written before that
+            # field existed has no chain and is Solana.
+            await asyncio.gather(*(jup(t) for t in shown
+                                   if not t.get("mcap") and t.get("chain") != "base"))
         await reply(client, chat_id,
                     audit_render.watch_list(rows, watch.MAX_PER_CHAT), mid,
                     markup=audit_render.watch_list_keyboard(rows))

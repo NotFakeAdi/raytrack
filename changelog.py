@@ -16,6 +16,20 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.07.49",
+        "headline": "The watchlist fills itself in, on one call instead of thirty",
+        "fixed": [
+            "<b>/watchlist</b> asked every index separately for every row, so a "
+            "ten-token list was up to thirty calls against an index that "
+            "refuses most of what this bot sends it — fixing yesterday's blank "
+            "rows by asking harder, which earns more refusals. DexScreener is "
+            "still asked first for each row, so anything it answers matches "
+            "that token's own card exactly; every row it refuses is now priced "
+            "by <b>one</b> GeckoTerminal call between all of them, and Jupiter "
+            "still covers the brand-new tokens neither of the others has yet.",
+        ],
+    },
+    {
         "version": "2026.09.07.48",
         "headline": "Base links go to Base, and the watchlist has its numbers back",
         "fixed": [

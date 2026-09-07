@@ -320,6 +320,79 @@ async def gecko_market(client: httpx.AsyncClient, mint: str) -> dict | None:
     }
 
 
+# One entry per token, up to thirty, per network.
+GECKO_MULTI = "https://api.geckoterminal.com/api/v2/networks/{}/tokens/multi/{}"
+GECKO_MULTI_MAX = 30
+
+
+async def gecko_caps(client: httpx.AsyncClient, mints: list) -> dict:
+    """Market cap for many tokens, in one call per network. Caps, not rows.
+
+    Deliberately not a market row, and not a pool list. This endpoint answers
+    with token attributes and no pools at all, so it cannot fill the shape
+    _fetch_market produces -- and a half-filled row is how a watch ends up
+    registered against pools that came from nowhere. It returns {mint: cap} so
+    it cannot be mistaken for the full read.
+
+    It exists because the obvious version of this does not work. DexScreener's
+    endpoint also takes a comma-separated list, but caps the response at thirty
+    PAIRS across every address, so each token comes back with an arbitrary
+    subset of its pools -- and the deepest pool, which every number on a card
+    is read from, is often not in it. Measured on BONK: $330k deepest when
+    asked alone, $155k when asked alongside two other tokens, and a third token
+    dropped entirely. GeckoTerminal's is a real batch: one entry per token, no
+    pair budget, and it agreed with DexScreener on BONK to within 0.05%.
+
+    Only what came back is in the result, so a caller can still tell a token
+    this could not price from one it priced at nothing.
+    """
+    out: dict[str, float] = {}
+    want = [m for m in dict.fromkeys(mints) if m]
+    if not want:
+        return out
+
+    by_net: dict[str, list] = {}
+    for m in want:
+        by_net.setdefault("base" if _is_evm(m) else "solana", []).append(m)
+
+    def num(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return None
+
+    for net, group in by_net.items():
+        for i in range(0, len(group), GECKO_MULTI_MAX):
+            chunk = group[i:i + GECKO_MULTI_MAX]
+            # Keyed by lowercase: EVM addresses come back checksummed, and the
+            # result is keyed the way the caller spelled it.
+            asked = {m.lower(): m for m in chunk}
+            try:
+                r = await client.get(GECKO_MULTI.format(net, ",".join(chunk)),
+                                     timeout=TIMEOUT)
+                if r.status_code != 200:
+                    _note("gecko", False)
+                    continue
+                rows = (r.json() or {}).get("data") or []
+            except Exception:
+                _note("gecko", False)
+                continue
+
+            _note("gecko", bool(rows))
+            for t in rows:
+                a = t.get("attributes") or {}
+                addr = (a.get("address") or "").lower()
+                if addr not in asked:
+                    continue
+                # Market cap first, FDV only in its absence -- the same order
+                # and the same preference as the single-token read, so the two
+                # cannot report different valuations for one token.
+                cap = num(a.get("market_cap_usd")) or num(a.get("fdv_usd"))
+                if cap:
+                    out[asked[addr]] = cap
+    return out
+
+
 async def jupiter_market(client: httpx.AsyncClient, mint: str) -> dict | None:
     """The same market shape, from Jupiter instead of DexScreener.
 

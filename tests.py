@@ -3242,6 +3242,89 @@ def test_a_base_alert_does_not_link_to_solana():
           "solscan.io/tx/5xSig" in older, True)
 
 
+def test_the_watchlist_falls_back_in_one_call_not_one_each():
+    """Follows the fix below. Pricing every row through the whole chain made a
+    ten-row list up to thirty calls against an index that refuses roughly 48 in
+    49 -- answering the blank rows by asking harder, which on a shared IP earns
+    more refusals.
+
+    The first attempt at this batched DexScreener itself, which does take a
+    comma-separated list. It is not a batch: the response is capped at thirty
+    PAIRS across every address, so each token comes back with a subset of its
+    pools and the deepest one -- which every number is read from -- is often
+    missing. Measured on BONK: $330,173 deepest asked alone, $154,553 asked
+    with two others, and the third token returned nothing at all. That would
+    have halved a market cap and handed a watch a pool list off a truncated
+    read. GeckoTerminal's multi endpoint is a real batch, one entry per token.
+    """
+    import asyncio
+    import inspect
+
+    from audit import market
+
+    calls = []
+
+    class Resp:
+        status_code = 200
+
+        def __init__(self, body):
+            self._body = body
+
+        def json(self):
+            return self._body
+
+    def tok(addr, symbol, mcap, fdv=None):
+        return {"attributes": {"address": addr, "symbol": symbol,
+                               "market_cap_usd": mcap, "fdv_usd": fdv}}
+
+    # Checksummed going out, lowercase coming back -- which is how a real EVM
+    # address behaves and why the result is keyed off a lowercase match.
+    EVM = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+
+    class Client:
+        async def get(self, url, **kw):
+            calls.append(url)
+            if "/base/" in url:
+                return Resp({"data": [tok(EVM.lower(), "BBB", "222000")]})
+            return Resp({"data": [tok("MintA", "AAA", "111000"),
+                                  tok("MintB", "BBB", None, "90000")]})
+
+    got = asyncio.run(market.gecko_caps(Client(), ["MintA", "MintB", EVM]))
+
+    check("one call per network, not one per token", len(calls), 2)
+    check("the Solana mints went in a single URL",
+          "MintA,MintB" in "".join(calls), True)
+    check("a market cap comes back as a number", got.get("MintA"), 111_000.0)
+    check("FDV stands in only where there is no market cap",
+          got.get("MintB"), 90_000.0)
+    check("an EVM address is asked on its own network",
+          any("/base/" in c for c in calls), True)
+    check("and matches despite the case changing in transit",
+          got.get(EVM), 222_000.0)
+
+    # Caps, not rows: nothing here can be mistaken for a market read, because a
+    # pool list off this endpoint is the bug the docstring above describes.
+    check("it returns plain numbers, never a half-filled market row",
+          all(isinstance(v, float) for v in got.values()), True)
+
+    # A token it cannot price is absent, not zero.
+    empty = asyncio.run(market.gecko_caps(Client(), []))
+    check("nothing asked is nothing returned", empty, {})
+
+    # The CALL, in order. A cheaper fallback that nothing routes through is a
+    # faster way to produce the same blank rows.
+    import commands
+    src = inspect.getsource(commands._watch_command)
+    check("DexScreener is still asked first, per row",
+          "market.get_market(client, t[\"mint\"])" in src, True)
+    check("the rows it refused are batched into one Gecko call",
+          "market.gecko_caps(client," in src, True)
+    check("and Jupiter still covers what neither had",
+          "market.jupiter_market(client, t[\"mint\"])" in src, True)
+    check("but is not asked about Base, which it does not index",
+          't.get("chain") != "base"' in src, True)
+
+
 def test_the_watchlist_prices_through_every_index():
     """/watchlist rows showed no market cap and no "since watched" move -- the
     two numbers the list is opened to read. It priced each row with get_market,
@@ -3254,11 +3337,16 @@ def test_the_watchlist_prices_through_every_index():
     import commands
 
     # The CALL, not the helper: the chain of indexes existed the whole time.
+    #
+    # Asserted as "all three are reachable" rather than "it calls market_for",
+    # because the batched fallback replaced that one call with a cheaper
+    # sequence that must still end up asking all three. Naming the function
+    # would have passed a list that reached DexScreener and stopped.
     src = inspect.getsource(commands._watch_command)
-    check("the list prices through every index",
-          'market.market_for(client, t["mint"])' in src, True)
-    check("and no longer through DexScreener alone",
-          "market.get_market(" in src, False)
+    for index in ("get_market", "gecko_caps", "jupiter_market"):
+        check(f"the list can still reach {index}", f"market.{index}(" in src, True)
+    check("and does not stop at the first one that answers nothing",
+          src.count("if not t.get(\"mcap\")") >= 1, True)
 
     # And the fallbacks must carry the field the row actually reads, or this
     # moves the blank somewhere else rather than filling it.

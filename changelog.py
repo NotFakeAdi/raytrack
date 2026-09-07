@@ -16,6 +16,40 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.07.53",
+        "headline": "Ethereum alerts were being judged on Base. They are not now",
+        "fixed": [
+            "An <b>Ethereum</b> buy was judged against <b>Base</b>: Base "
+            "history for how long the wallet had been quiet, a Base balance "
+            "for what it is worth, and Base explorer links on a card about an "
+            "Ethereum transaction. Every number on it looked reasonable. A "
+            "wallet silent on Base and busy on Ethereum would have been "
+            "announced as a dormant whale waking up.",
+            "Worse underneath: a wallet was remembered by its address alone, "
+            "so the <i>same</i> address on Ethereum and on Base shared one "
+            "record and whichever was read first answered for both. One real "
+            "address has <b>18,168,610</b> transactions on Ethereum and "
+            "<b>25</b> on Base — so the Base reading would have walked a "
+            "bridge wallet straight past the machinery filter and announced an "
+            "exchange as somebody who chose to buy. Wallets are now remembered "
+            "per chain.",
+            "On a Base or Ethereum token, <i>“read the gaps”</i> asked Solana "
+            "about the wallets, found nothing, and reported <i>“the chain no "
+            "longer shows a gap”</i>. The chain shows it perfectly well — the "
+            "wrong one was asked, and the answer was printed as a finding.",
+            "The third price index was asked about Base for every Ethereum "
+            "token, so it answered nothing — which reads exactly like a token "
+            "nobody lists. It is the index that covers for the other two being "
+            "rate-limited, so this only ever showed up at the worst moment.",
+            "A brand-new token could not be found at all: the chain lookup "
+            "treated <i>“this chain knows it but reports no holders yet”</i> "
+            "as <i>“never heard of it”</i>, which is exactly the shape of a "
+            "token deployed an hour ago.",
+            "A scan on Ethereum or Base can now name the wallet that "
+            "<b>deployed</b> the token, which it never could before.",
+        ],
+    },
+    {
         "version": "2026.09.07.52",
         "headline": "Ethereum and Base do everything Solana does, minus what they cannot",
         "added": [

@@ -11,6 +11,8 @@ import time
 
 import httpx
 
+from . import chains as _chains
+
 DEX = "https://api.dexscreener.com/latest/dex/tokens/{}"
 JUP = "https://lite-api.jup.ag/tokens/v2/search"
 TIMEOUT = 8.0
@@ -234,7 +236,7 @@ def _is_evm(address: str) -> bool:
     return len(a) == 42 and a[:2] == "0x"
 
 
-async def gecko_market(client: httpx.AsyncClient, mint: str) -> dict | None:
+async def gecko_market(client: httpx.AsyncClient, mint: str, chain=None) -> dict | None:
     """The same market shape again, from a third index that answers both chains.
 
     Two sources was one too few. DexScreener rate-limits by IP and this bot
@@ -249,17 +251,37 @@ async def gecko_market(client: httpx.AsyncClient, mint: str) -> dict | None:
     for a card and does not matter at all for the one thing a watch needs: an
     address to listen to.
     """
-    net = "base" if _is_evm(mint) else "solana"
-    try:
-        r = await client.get(GECKO.format(net, mint), timeout=TIMEOUT)
-        if r.status_code != 200:
-            return None
-        rows = (r.json() or {}).get("data") or []
-    except Exception:
-        return None
+    # Every EVM network, not just Base.
+    #
+    # This read "base" for anything starting 0x, so GeckoTerminal -- the LAST
+    # index, the one reached only because DexScreener already refused -- was
+    # asked about the Base network for Ethereum tokens and answered nothing.
+    # The fallback that exists for exactly the rate-limited case was broken on
+    # one of the two chains it was added to cover, and silently: no answer from
+    # the last index is indistinguishable from a token nobody lists.
+    #
+    # Two calls at worst, on a path that only runs when the first index has
+    # already failed. Caller passes `chain` when it knows, and then it is one.
+    nets = ([chain.gecko] if chain is not None
+            else ([c.gecko for c in _chains.EVM_CHAINS] if _is_evm(mint)
+                  else ["solana"]))
+    rows = []
+    for net in nets:
+        try:
+            r = await client.get(GECKO.format(net, mint), timeout=TIMEOUT)
+            if r.status_code != 200:
+                continue
+            rows = (r.json() or {}).get("data") or []
+            if rows:
+                break
+        except Exception:
+            continue
     if not rows:
         return None
 
+    # `net` is the one that answered, and the row below reports it as chainId
+    # so the caller learns which chain this token is on rather than being told
+    # the one that was guessed.
     def liq(p):
         try:
             return float((p.get("attributes") or {}).get("reserve_in_usd") or 0)
@@ -325,7 +347,7 @@ GECKO_MULTI = "https://api.geckoterminal.com/api/v2/networks/{}/tokens/multi/{}"
 GECKO_MULTI_MAX = 30
 
 
-async def gecko_caps(client: httpx.AsyncClient, mints: list) -> dict:
+async def gecko_caps(client: httpx.AsyncClient, mints: list, on: dict | None = None) -> dict:
     """Market cap for many tokens, in one call per network. Caps, not rows.
 
     Deliberately not a market row, and not a pool list. This endpoint answers
@@ -351,9 +373,23 @@ async def gecko_caps(client: httpx.AsyncClient, mints: list) -> dict:
     if not want:
         return out
 
+    # Grouped by the chain the CALLER knows, because this cannot be derived.
+    # It read "base" for every 0x address, so an Ethereum token in a watchlist
+    # was priced against Gecko's Base network and came back with nothing --
+    # rendering as a row with no market cap, which is what this whole fallback
+    # exists to prevent. `on` maps mint -> chain key; anything missing from it
+    # falls back to probing both EVM networks rather than assuming one.
+    on = on or {}
     by_net: dict[str, list] = {}
     for m in want:
-        by_net.setdefault("base" if _is_evm(m) else "solana", []).append(m)
+        named = _chains.get(on.get(m)) if on.get(m) else None
+        if named is not None:
+            by_net.setdefault(named.gecko, []).append(m)
+        elif _is_evm(m):
+            for c in _chains.EVM_CHAINS:
+                by_net.setdefault(c.gecko, []).append(m)
+        else:
+            by_net.setdefault("solana", []).append(m)
 
     def num(v):
         try:

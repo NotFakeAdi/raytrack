@@ -2446,8 +2446,17 @@ def test_a_watch_survives_dexscreener_refusing_on_either_chain():
           "if not _is_evm(mint)" in src, True)
 
     g = inspect.getsource(market.gecko_market)
-    check("it asks the network the address belongs to",
-          'net = "base" if _is_evm(mint) else "solana"' in g, True)
+    # This used to assert the literal 'net = "base" if _is_evm(mint)', which
+    # pinned a BUG in place: GeckoTerminal was asked about Base for every 0x
+    # address, so the last-resort index answered nothing at all for Ethereum
+    # tokens -- and silence from the last index is indistinguishable from a
+    # token nobody lists. A test can hold a bug still as easily as a fix.
+    check("the network follows the chain rather than assuming one",
+          'net = "base" if _is_evm(mint) else "solana"' in g, False)
+    check("it tries every EVM network when nobody has said which",
+          "for c in _chains.EVM_CHAINS" in g, True)
+    check("and uses the one it was told when it was told",
+          "[chain.gecko] if chain is not None" in g, True)
     check("and its results are counted like the others",
           '"gecko_ok"' in inspect.getsource(market.health)
           or "gecko" in inspect.getsource(market.health), True)
@@ -3850,7 +3859,12 @@ def test_the_watchlist_falls_back_in_one_call_not_one_each():
             return Resp({"data": [tok("MintA", "AAA", "111000"),
                                   tok("MintB", "BBB", None, "90000")]})
 
-    got = asyncio.run(market.gecko_caps(Client(), ["MintA", "MintB", EVM]))
+    # With the chains known, one call per network. Without them, gecko_caps
+    # must probe every EVM network per token -- which is why the watchlist
+    # passes the map it already has.
+    got = asyncio.run(market.gecko_caps(
+        Client(), ["MintA", "MintB", EVM],
+        on={"MintA": "solana", "MintB": "solana", EVM: "base"}))
 
     check("one call per network, not one per token", len(calls), 2)
     check("the Solana mints went in a single URL",
@@ -3879,11 +3893,19 @@ def test_the_watchlist_falls_back_in_one_call_not_one_each():
     check("DexScreener is still asked first, per row",
           "market.get_market(client, t[\"mint\"])" in src, True)
     check("the rows it refused are batched into one Gecko call",
-          "market.gecko_caps(client," in src, True)
+          "market.gecko_caps(" in src, True)
+    check("and it is told which chain each row is on, so it need not probe",
+          'on={t["mint"]: t.get("chain") for t in blanks}' in src, True)
     check("and Jupiter still covers what neither had",
           "market.jupiter_market(client, t[\"mint\"])" in src, True)
-    check("but is not asked about Base, which it does not index",
-          't.get("chain") != "base"' in src, True)
+    # Asserted as "Solana only" rather than "not Base". The guard read
+    # != "base", which was the whole truth while Base was the only other chain
+    # and silently wrong the day Ethereum arrived: every Ethereum row went to
+    # Jupiter, which is the exact call the line exists to prevent.
+    check("but is asked only about Solana, not merely 'not Base'",
+          '(t.get("chain") or "solana") == "solana"' in src, True)
+    check("and no longer excludes one named chain",
+          't.get("chain") != "base"' in src, False)
 
 
 def test_the_watchlist_prices_through_every_index():

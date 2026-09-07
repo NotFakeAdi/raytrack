@@ -715,7 +715,13 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
 
             if blanks := [t for t in shown if not t.get("mcap")]:
                 try:
-                    caps = await market.gecko_caps(client, [t["mint"] for t in blanks])
+                    # The chains are known here -- each watch recorded one --
+                    # so pass them. Without the map gecko_caps has to probe
+                    # every EVM network per token, which is the call it exists
+                    # to avoid.
+                    caps = await market.gecko_caps(
+                        client, [t["mint"] for t in blanks],
+                        on={t["mint"]: t.get("chain") for t in blanks})
                 except Exception:
                     caps = {}
                 for t in blanks:
@@ -727,12 +733,17 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
                 except Exception:
                     pass
             # Solana only, for the same reason market_for skips it: Jupiter
-            # knows nothing about a Base contract, and asking is a wasted call
-            # that reports its silence as if the token were the problem. Read
-            # off the watch's own recorded chain, and a row written before that
-            # field existed has no chain and is Solana.
+            # knows nothing about an EVM contract, and asking is a wasted call
+            # that reports its silence as if the token were the problem.
+            #
+            # Tested for Solana rather than against Base. It read `!= "base"`,
+            # which was the whole truth while Base was the only other chain and
+            # became wrong the day Ethereum arrived -- every Ethereum row went
+            # to Jupiter, which is exactly the call the line exists to prevent.
+            # A row written before the field existed has no chain and is Solana.
             await asyncio.gather(*(jup(t) for t in shown
-                                   if not t.get("mcap") and t.get("chain") != "base"))
+                                   if not t.get("mcap")
+                                   and (t.get("chain") or "solana") == "solana"))
         await reply(client, chat_id,
                     audit_render.watch_list(rows, watch.MAX_PER_CHAT), mid,
                     markup=audit_render.watch_list_keyboard(rows))

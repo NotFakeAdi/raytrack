@@ -3215,6 +3215,120 @@ def test_pricing_cannot_stall_the_webhook():
           watch.PRICE_BUDGET <= 30, True)
 
 
+def test_an_erc20_is_never_told_its_authorities_are_revoked():
+    """The most dangerous sentence in the EVM work.
+
+    On Solana an empty mintAuthority MEANS revoked, and the cards print
+    "Mint and freeze authority both revoked" -- a padlock, a reassurance, the
+    first thing anybody checks. An ERC-20 has no such authorities, so a token
+    dict without those keys would have collected that reassurance for free, on
+    a chain where it is not true, not false, but meaningless: an ERC-20 can
+    carry an owner-only mint function and there is no authority to revoke.
+
+    A green tick nobody earned is worse than no tick.
+    """
+    from audit import render
+
+    clean = {"authorityModel": "erc20", "verified": True, "proxy": False}
+    said = render._authorities(clean)
+    check("a clean ERC-20 is not told anything was revoked",
+          "revoked" in said and "no mint or freeze authority" not in said, False)
+    check("it says what was actually checked", "Verified" in said, True)
+    check("and names the thing that does not apply here",
+          "no mint or freeze authority to revoke" in said, True)
+
+    proxied = render._authorities({**clean, "proxy": True})
+    check("an upgradeable contract is a warning", "Upgradeable" in proxied, True)
+    unverified = render._authorities({**clean, "verified": False})
+    check("and so is unpublished source", "Source not published" in unverified, True)
+
+    # Solana is untouched: empty authorities still mean revoked there.
+    sol = render._authorities({"mintAuthority": None, "freezeAuthority": None})
+    check("a Solana token with both empty still reads as revoked",
+          "Mint and freeze revoked" in sol, True)
+    live = render._authorities({"mintAuthority": "someone", "freezeAuthority": None})
+    check("and a live one still warns", "still live" in live, True)
+
+    # The scan card takes the same branch, not just the quote card -- this is
+    # the CALL, and the scan card had its own copy of the sentence.
+    import inspect
+    src = inspect.getsource(render)
+    card = src.split("def scan_card")[-1] if "def scan_card" in src else src
+    check("the scan card asks the authority model before claiming revocation",
+          'authorityModel") == "erc20"' in src, True)
+
+
+def test_an_evm_holder_read_tells_refusal_from_emptiness():
+    """BRETT has 948,041 holders. Blockscout's holders endpoint 500s on Base
+    intermittently -- four calls, one failure, measured -- and _scan's single
+    retry does not always win. The first version returned an empty page when
+    that happened, which sends scan.py down "No holders found. Check the mint
+    address." about a token with nearly a million of them.
+
+    A failed lookup is not a finding.
+    """
+    import asyncio
+
+    from audit import chains, evm
+
+    class Boom:
+        async def get(self, url, **kw):
+            raise RuntimeError("500 Internal Server Error")
+
+    raised = None
+    try:
+        asyncio.run(evm.EvmChain(Boom(), chains.BASE).get_holders("0xabc"))
+    except Exception as e:
+        raised = str(e)
+    check("a refusal raises rather than returning nothing", bool(raised), True)
+    check("and says it was the explorer, not the token",
+          "refusing, not a token with no holders" in (raised or ""), True)
+
+    # An answer that really is empty still comes back empty, not as an error.
+    class Empty:
+        async def get(self, url, **kw):
+            class R:
+                status_code = 200
+
+                def raise_for_status(self):
+                    return None
+
+                def json(self):
+                    return {"items": []}
+            return R()
+
+    page = asyncio.run(evm.EvmChain(Empty(), chains.BASE).get_holders("0xabc"))
+    check("a token that genuinely has no holders is not an error",
+          len(page.holders), 0)
+
+    # Contracts are excluded, or the top holder of every token is its own pool.
+    class Pooled:
+        async def get(self, url, **kw):
+            class R:
+                status_code = 200
+
+                def raise_for_status(self):
+                    return None
+
+                def json(self):
+                    return {"items": [
+                        {"value": "900", "address": {"hash": "0xpool",
+                                                     "is_contract": True,
+                                                     "name": "Uniswap V3 Pool"}},
+                        {"value": "100", "address": {"hash": "0xperson",
+                                                     "is_contract": False}},
+                    ]}
+            return R()
+
+    got = asyncio.run(evm.EvmChain(Pooled(), chains.BASE).get_holders("0xabc"))
+    check("the pool is not ranked as a holder",
+          [h.owner for h in got.holders], ["0xperson"])
+    check("but it is recorded as excluded, by name",
+          got.excluded[0]["kind"], "Uniswap V3 Pool")
+    check("and its supply is counted as excluded",
+          got.excluded_amount, 900)
+
+
 def test_a_priced_evm_portfolio_counts_what_it_cannot_price():
     """The priced read for EVM wallets, and why it is not in the alert path.
 

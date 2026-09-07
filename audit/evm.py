@@ -36,6 +36,12 @@ import time
 import httpx
 
 from . import chains
+# The holder shapes are defined on the Solana side because that is where they
+# were needed first, and a scan reads that shape whichever chain filled it.
+# Importing rather than redeclaring: two dataclasses that "should" match is the
+# same trap as two functions that should, and audit/scan.py would only find out
+# on the chain nobody tested.
+from .solana import Holder, HolderPage
 
 # 0x and forty hex digits, which no base58 mint can look like -- so one regex
 # each is enough to tell an EVM address from a Solana one without asking
@@ -365,6 +371,136 @@ class EvmChain:
         # state worth.reading() calls "floor".
         return {"usdKnown": False, "priceError": None,
                 "solOnlyUsd": wei / 1e18 * rate, "nativeSymbol": self.native}
+
+    # ---------------- token ----------------
+
+    async def get_token(self, ca: str) -> dict:
+        """The token itself, in the shape the Solana adapter returns.
+
+        Deliberately WITHOUT mintAuthority and freezeAuthority, and that is the
+        whole point of this method rather than an omission.
+
+        On Solana those two being empty MEANS revoked, and the cards render it
+        as "Mint and freeze authority both revoked" -- a padlock and a
+        reassurance. An ERC-20 has no such authorities to revoke, so returning
+        them empty would print that reassurance over a token where it is not
+        true, not false, but meaningless: an ERC-20 can carry an owner-only
+        mint function and there is no authority field to check.
+
+        What this chain CAN answer goes in instead. Whether the contract is
+        verified, and whether it sits behind a proxy and can therefore be
+        swapped out under whoever holds it -- which is the nearest real
+        equivalent of the question "can this rug me from the inside".
+        authorityModel tells a card which set of questions it is looking at, so
+        it asks the right one rather than answering the wrong one confidently.
+        """
+        meta, addr = await asyncio.gather(
+            self._scan(f"/tokens/{ca}"),
+            self._scan(f"/addresses/{ca}"),
+            return_exceptions=True)
+        if not isinstance(meta, dict) or not meta.get("address_hash"):
+            raise ValueError(f"That contract does not answer on {self.chain.name}.")
+        addr = addr if isinstance(addr, dict) else {}
+
+        dec = int(meta.get("decimals") or 18)
+        supply = int(meta.get("total_supply") or 0)
+        return {
+            "mint": ca,
+            "chain": self.chain.key,
+            "decimals": dec,
+            "supply": supply,
+            "uiSupply": supply / (10 ** dec) if dec else supply,
+            "name": meta.get("name"),
+            "symbol": meta.get("symbol"),
+            # Free here and expensive anywhere else: the count comes back with
+            # the metadata, so /holders on this chain costs one call.
+            "holderCount": int(meta.get("holders_count") or 0) or None,
+            "authorityModel": "erc20",
+            "verified": bool(addr.get("is_verified")),
+            "proxy": bool(addr.get("proxy_type") or addr.get("implementations")),
+        }
+
+    async def get_holders(self, ca: str, *, top_n: int = 50,
+                          max_pages: int = 3) -> "HolderPage":
+        """The biggest holders, in the shape a scan already reads.
+
+        Contracts are excluded rather than ranked. The largest holder of almost
+        every ERC-20 is its own liquidity pool, and the ones after it are
+        bridges, staking contracts and the router -- so a card that ranked them
+        would open by reporting that Uniswap owns 40% of the token, which is
+        true, useless, and reads as a concentration warning.
+
+        Blockscout 500s on this endpoint intermittently -- four calls, one
+        failure, measured on Base -- so _scan's single retry is doing real work
+        here rather than being defensive for its own sake.
+
+        There are no token accounts on an EVM chain: a holder is an address, so
+        n_accounts is always one and there is no owner-to-account collapse to
+        do. native_balance is left at zero rather than guessed; it would cost
+        one call per holder, and nothing on an EVM card reads it yet.
+        """
+        rows, params, answered = [], {}, False
+        for _ in range(max_pages):
+            try:
+                page = await self._scan(f"/tokens/{ca}/holders", **params)
+                answered = True
+            except Exception as e:
+                print(f"[{self.chain.key} holders]", ca[:10], type(e).__name__, str(e)[:80])
+                break
+            items = (page or {}).get("items") or []
+            rows += items
+            nxt = (page or {}).get("next_page_params")
+            # Enough to fill the page once contracts are dropped, and no more:
+            # each page is another explorer call against a free endpoint.
+            if not items or not nxt or len(rows) >= top_n * 3:
+                break
+            params = dict(nxt)
+
+        # Not one page answered, which is a refusal and not an empty token.
+        #
+        # Returning an empty page here sent scan.py down its "No holders found.
+        # Check the mint address." path -- about BRETT, which has 948,041 of
+        # them. This endpoint 500s intermittently on Base (four calls, one
+        # failure, measured) and _scan's retry does not always win, so the
+        # difference has to be raised rather than inferred from an empty list.
+        if not answered:
+            raise RuntimeError(
+                f"{self.chain.name}'s explorer would not answer for this "
+                "token's holders — that is the explorer refusing, not a token "
+                "with no holders. Worth trying again in a moment.")
+
+        out = HolderPage(total_accounts=len(rows), unique_owners=len(rows))
+        for row in rows:
+            who = row.get("address") or {}
+            addr = who.get("hash")
+            if not addr:
+                continue
+            try:
+                amount = int(row.get("value") or 0)
+            except (TypeError, ValueError):
+                continue
+            if amount <= 0:
+                continue
+
+            kind = None
+            if who.get("is_contract"):
+                # Named where the explorer knows the name, so the excluded list
+                # reads as "the pool" rather than as an address nobody can place.
+                kind = (who.get("name") or "").strip() or "contract"
+            elif is_contract_like(addr):
+                kind = "router"
+            if kind:
+                out.excluded_amount += amount
+                if len(out.excluded) < 12:
+                    out.excluded.append({"owner": addr, "kind": kind, "amount": amount})
+                continue
+
+            out.holders.append(Holder(owner=addr, amount=amount,
+                                      token_account=addr, n_accounts=1,
+                                      native_balance=0))
+            if len(out.holders) >= top_n:
+                break
+        return out
 
     async def portfolio_priced(self, owner: str) -> dict:
         """Everything the wallet holds, priced. For the paths that can wait.

@@ -366,6 +366,28 @@ def _concentration(h: dict | None) -> list[str]:
 
 
 def _authorities(t: dict, m: dict | None = None) -> str | None:
+    # An ERC-20 first, because the Solana answer is actively wrong here.
+    #
+    # Below, an empty mintAuthority MEANS revoked and prints a padlock reading
+    # "Mint and freeze revoked". An ERC-20 has neither authority to revoke, so
+    # a token with no such fields would have collected that reassurance for
+    # free -- a safety claim about a question the chain does not ask, on a
+    # token that may well have an owner-only mint function.
+    #
+    # So this answers the questions that chain CAN answer instead.
+    if (t or {}).get("authorityModel") == "erc20":
+        warn = []
+        if t.get("proxy"):
+            warn.append("⚠️ <b>Upgradeable</b> — <i>the code behind this address "
+                        "can be replaced</i>")
+        if not t.get("verified"):
+            warn.append("⚠️ <b>Source not published</b> — <i>nobody outside can "
+                        "read what it does</i>")
+        if warn:
+            return "\n".join(warn)
+        return ("📄 <b>Verified, not upgradeable</b> — <i>note this chain has no "
+                "mint or freeze authority to revoke</i>")
+
     # Jupiter states both as disabled or not; used when the mint account could
     # not be read, so a card built from the index alone still answers the first
     # question anybody asks about a new token.
@@ -618,10 +640,17 @@ def summary(data: dict) -> str:
     if mk:
         L.append(" · ".join(mk))
 
-    # The two authorities are the first thing to check on any token.
-    live = [n for n, v in (("mint", t.get("mintAuthority")), ("freeze", t.get("freezeAuthority"))) if v]
-    L.append(f"⚠️ <b>{' and '.join(live)} authority still live</b>" if live
-             else "Mint and freeze authority both revoked")
+    # The two authorities are the first thing to check on any token -- on a
+    # chain that has them. _authorities answers a different question on an
+    # ERC-20, because "both revoked" over a token with no authorities at all is
+    # a reassurance nobody earned.
+    if t.get("authorityModel") == "erc20":
+        L.append(_authorities(t) or "")
+    else:
+        live = [n for n, v in (("mint", t.get("mintAuthority")),
+                               ("freeze", t.get("freezeAuthority"))) if v]
+        L.append(f"⚠️ <b>{' and '.join(live)} authority still live</b>" if live
+                 else "Mint and freeze authority both revoked")
 
     L += ["", f"<b>{s['notable']}</b> notable of {s['scanned']} scanned, holding "
               f"<b>{s['notablePct']}%</b> of circulating supply.", ""]

@@ -14,58 +14,67 @@ import html
 
 
 def post() -> str:
-    """What is new, for everyone. Kept short enough to be read in a group."""
+    """What is new, for everyone. Kept short enough to be read in a group.
+
+    Rewritten for the multi-chain release. Written in the second person and
+    around what somebody can go and do, not around what changed in the code --
+    "Ethereum and Base now work" is the news; the chain registry underneath it
+    is not, however much of the work it was.
+
+    The limits are in here on purpose. A room that finds out on its own that
+    /scan checks fewer things on Ethereum has learned two things: that, and
+    that the bot did not mention it.
+    """
     return "\n".join([
         "📣 <b>What's new in Phooka</b>", "",
 
-        "<b>💰 /price &lt;ca&gt;</b>",
-        "The quick look at any token, in about two seconds: market cap and the "
-        "day's move up top, then liquidity, volume, the last hour's buys "
-        "against its sells, how many hold it and how much the biggest few "
-        "have, and whether mint and freeze are still live.",
-        "<b>It draws the chart too</b> — candles and volume, priced in market "
-        "cap. Buttons take you to a full scan, a watch, or a refresh without "
-        "retyping the address.", "",
+        "<b>⛓ Ethereum and Base, not just Solana</b>",
+        "Paste any contract from the three and everything works the same way: "
+        "<code>/scan</code>, <code>/price</code>, <code>/holders</code>, "
+        "<code>/walletcheck</code> and <code>/watch</code>. You do not say "
+        "which chain — the bot works it out from the token itself.", "",
 
-        "<b>👥 /holders &lt;ca&gt;</b> · <b>/holders &lt;ca&gt; 14h</b>",
-        "How many wallets hold it and which way that is going — arrivals and "
-        "departures as counts, not just percentages. An hour, six hours and a "
-        "day come back straight away. Any other window is answered from what "
-        "the bot has recorded for that token itself, and it starts recording "
-        "the moment anyone asks.", "",
+        "<b>🚨 Alerts on all three</b>",
+        "The same three buyers worth waking up for — a whale, a wallet that "
+        "went quiet for weeks and came back, a brand-new one — now on "
+        "Ethereum and Base too. Buys there are checked once a minute rather "
+        "than the instant they land, so an alert arrives within about a "
+        "minute.", "",
 
-        "<b>🏷 /flag &lt;wallet&gt; &lt;what&gt;</b>",
-        "The bot cannot tell a named caller from any other whale. You can. "
-        "Flag one as <code>kol</code>, <code>smart</code>, <code>bot</code>, "
-        "<code>mm</code>, <code>exchange</code>, <code>insider</code>, "
-        "<code>team</code> or <code>scam</code> and every alert from that "
-        "wallet says so afterwards. Flagging one as a bot, market maker, "
-        "exchange or scam silences it entirely — which is how you stop hearing "
-        "from wallets you have already judged. <b>/flaglist</b> shows them all "
-        "with a button to take any back.", "",
+        "<b>🔍 What a scan tells you there</b>",
+        "Who holds it, how much, how long each wallet had been asleep before "
+        "it bought, what it is worth, and <b>what the token cost when they "
+        "walked in</b> — <i>“Entry $23M mc, −62% since”</i> tells you whether "
+        "the wallet you are looking at is up or deeply under water.", "",
 
-        "<b>👀 Watching</b>",
-        "Setting a watch now tells you the market cap it starts from, and "
-        "every alert leads with the cap and how far it has moved since. "
-        "Watching something already being watched asks what you want rather "
-        "than quietly resetting the clock — add time, stop it, or leave it.", "",
+        "<b>🛑 A scan you can stop</b>",
+        "If one is already running you now get a button to cancel it and "
+        "start yours, instead of being told to wait. A scan stuck on a slow "
+        "explorer no longer holds the room up.", "",
 
-        "<b>⚡ Faster</b>",
-        "<b>/price</b> 4.5s → 2.2s · <b>/walletcheck</b> 13s → 5s · "
-        "<b>/watch</b> setup 1.3s → 0.1s · <b>/scan</b> 75s → 69s. Mostly work "
-        "that was being done twice, or waited on in turn when it could run at "
-        "once.", "",
+        "<b>🎯 Things it will no longer say</b>",
+        "An Ethereum token used to be told its <i>mint and freeze authority "
+        "were revoked</i> — a Solana idea that does not exist there, so it was "
+        "a reassurance nobody had earned. It now reports what can actually be "
+        "checked on that chain: whether the contract's code is published, and "
+        "whether it can be swapped out underneath you.",
+        "A card also used to say a wallet <i>added to</i> a position when it "
+        "had never checked whether the wallet held any, and <i>holds at least "
+        "$0</i>, and <i>holds nothing but this token</i> about wallets holding "
+        "plenty. All gone.", "",
 
-        "<b>🎯 Straighter answers</b>",
-        "Cards used to print a failed lookup as a finding: <i>no trading "
-        "record found</i> for a wallet whose record simply had not loaded, "
-        "<i>could not be priced</i> for a wallet that holds nothing. Those are "
-        "different facts and now read differently. What the bot could not "
-        "read, it goes back for on its own and has ready by the next alert.",
+        "<b>📋 Straight about the gaps</b>",
+        "A scan on Ethereum or Base runs <b>fewer checks</b> than on Solana: "
+        "no sniper, no bundle, no insider trace. All three are measured in "
+        "Solana's own clock and there is no equivalent — so the card says they "
+        "did not run rather than showing a green tick.",
+        "<b>BNB is not supported</b> and is not a setting away: nothing free "
+        "will say what a BNB wallet has done, so two of the three signals "
+        "would be missing. It was tried and left out.",
+        "The wallets the bot follows on its own are still <b>Solana only</b>.",
         "",
-        "<i>Everything is in</i> <code>/help</code><i>. The tracked wallets "
-        "are still being tested — do your own research before buying "
-        "anything.</i>",
+        "<i>Everything is in</i> <code>/help</code><i>. Do your own research "
+        "before buying anything.</i>",
     ])
 
 

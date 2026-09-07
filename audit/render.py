@@ -1699,6 +1699,36 @@ def _position_block(hit: dict) -> list[str]:
     return L
 
 
+# Where a link goes, per chain. A table rather than three f-strings at the call
+# site, because the alert card is not the only thing that will ever need this
+# and two places deciding one URL is how the Solscan links survived Base
+# support landing: the card knew the chain the whole time and never read it.
+#
+# Blockscout for a Base wallet rather than GMGN: GMGN's record does not cover
+# Base -- the same card says so, three lines up -- and a link to a page with
+# nothing on it is worse than one to the explorer the card's own numbers came
+# from.
+_EXPLORERS = {
+    "solana": {"chart": "https://dexscreener.com/solana/{}",
+               "tx": "https://solscan.io/tx/{}",
+               "address": "https://gmgn.ai/sol/address/{}"},
+    "base": {"chart": "https://dexscreener.com/base/{}",
+             "tx": "https://base.blockscout.com/tx/{}",
+             "address": "https://base.blockscout.com/address/{}"},
+}
+
+
+def _link(chain, kind: str, value) -> str:
+    """A chain and an id in, a URL out.
+
+    Unknown chains fall back to Solana because that is what every card was
+    before Base existed, and a card that renders a wrong link is still better
+    than one that raises on an unexpected value in the alert path.
+    """
+    table = _EXPLORERS.get((chain or "solana").lower(), _EXPLORERS["solana"])
+    return table[kind].format(esc(value or ""))
+
+
 def watch_alert(hit: dict) -> str:
     """One buyer, worth interrupting a group for.
 
@@ -1892,9 +1922,15 @@ def watch_alert(hit: dict) -> str:
     # No /scan and /walletcheck lines: both spelled the two addresses out in
     # full a second time, and both are already tap-to-copy at the top of the
     # card. Three links on one row instead.
-    L += ["", f'<a href="https://dexscreener.com/solana/{esc(hit.get("mint") or "")}">Chart</a>'
-              f' · <a href="https://solscan.io/tx/{esc(hit["sig"])}">Transaction</a>'
-              f' · <a href="https://gmgn.ai/sol/address/{esc(addr)}">Wallet</a>']
+    # Per chain, not per hope. All three of these were hardcoded to Solana, so
+    # every Base alert offered a Solscan page for a transaction Solscan has
+    # never heard of, a DexScreener path under /solana/, and a GMGN wallet page
+    # for a chain it does not index -- three dead links on a card that was
+    # otherwise correct, and judge_base had been setting "chain" all along.
+    chain = hit.get("chain")
+    L += ["", f'<a href="{_link(chain, "chart", hit.get("mint"))}">Chart</a>'
+              f' · <a href="{_link(chain, "tx", hit["sig"])}">Transaction</a>'
+              f' · <a href="{_link(chain, "address", addr)}">Wallet</a>']
     return "\n".join(L)[:CAP]
 
 

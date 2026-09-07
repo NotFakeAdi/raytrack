@@ -15,6 +15,7 @@ watches.json
 bot-data/
 alertprefs.json
 quota.json
+usage.json
 access.json.bak
 trackprefs.json
 version.json

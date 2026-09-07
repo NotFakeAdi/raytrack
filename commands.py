@@ -685,13 +685,19 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
 
     if cmd in ("watchlist", "watcherlist", "watching", "watches"):
         rows = watch.watching(chat_id)
-        # Priced on demand, concurrently. A list of ten is ten DexScreener calls
-        # against a free endpoint, and only when someone actually asks -- the
-        # alternative is storing a cap that goes stale the moment it is written.
+        # Priced on demand, concurrently, and only when someone actually asks --
+        # the alternative is storing a cap that goes stale the moment it is
+        # written.
+        #
+        # market_for, not get_market: this asked DexScreener alone, and
+        # DexScreener rate-limits by IP. On a refusal every row lost its cap AND
+        # its "since watched" move -- the whole reason the list is opened -- and
+        # the card said nothing about why. It also priced Base rows down the
+        # Solana path; market_for is the one that knows the difference.
         if rows:
             async def price(t):
                 try:
-                    t["mcap"] = (await market.get_market(client, t["mint"]) or {}).get("marketCap")
+                    t["mcap"] = (await market.market_for(client, t["mint"]) or {}).get("marketCap")
                 except Exception:
                     pass
             await asyncio.gather(*(price(t) for t in rows[:watch.MAX_PER_CHAT]))

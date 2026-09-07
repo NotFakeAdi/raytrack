@@ -3195,6 +3195,79 @@ def test_pricing_cannot_stall_the_webhook():
           watch.PRICE_BUDGET <= 30, True)
 
 
+def test_a_base_alert_does_not_link_to_solana():
+    """Every link on a Base alert card was a Solana link: a Solscan page for a
+    transaction Solscan has never heard of, a DexScreener path under /solana/,
+    and a GMGN wallet page for a chain GMGN does not index. Three dead links,
+    on the card that fires most often, under numbers that were all correct.
+
+    The hit had "chain": "base" on it the whole time -- judge_base sets it --
+    and the renderer never read it.
+    """
+    from audit import render
+
+    base = {"kind": "major", "chain": "base", "owner": "0xfeed", "mint": "0xbeef",
+            "labels": ["whale"], "buyUsd": 4100, "mcap": 2_100_000,
+            "symbol": "CUBE", "sig": "0x9a", "priorTxs": None,
+            "reasons": ["holds $412k"], "gmgn": None, "token": {},
+            "usdKnown": True, "usdTotal": 412_000, "nativeSymbol": "ETH"}
+
+    card = render.watch_alert(base)
+    check("the transaction opens on a Base explorer",
+          "base.blockscout.com/tx/0x9a" in card, True)
+    check("the chart opens the Base pair",
+          "dexscreener.com/base/0xbeef" in card, True)
+    check("the wallet opens somewhere that has the wallet",
+          "base.blockscout.com/address/0xfeed" in card, True)
+    check("and nothing on it points at Solscan", "solscan.io" in card, False)
+    check("or at a Solana chart", "/solana/" in card, False)
+    check("or at GMGN, which does not cover this chain",
+          "gmgn.ai" in card, False)
+
+    # The chain that was already right stays right.
+    sol = render.watch_alert({**base, "chain": "solana", "owner": "So1Wallet",
+                              "mint": "So1Mint", "sig": "5xSig",
+                              "nativeSymbol": "SOL"})
+    check("a Solana card still opens Solscan",
+          "solscan.io/tx/5xSig" in sol, True)
+    check("its chart is still the Solana pair",
+          "dexscreener.com/solana/So1Mint" in sol, True)
+    check("and its wallet is still GMGN",
+          "gmgn.ai/sol/address/So1Wallet" in sol, True)
+
+    # Records written before "chain" existed have no chain on them, and an
+    # alert is not the place to raise on an unexpected value.
+    older = render.watch_alert({**base, "chain": None, "sig": "5xSig"})
+    check("a card with no chain falls back to Solana rather than failing",
+          "solscan.io/tx/5xSig" in older, True)
+
+
+def test_the_watchlist_prices_through_every_index():
+    """/watchlist rows showed no market cap and no "since watched" move -- the
+    two numbers the list is opened to read. It priced each row with get_market,
+    DexScreener alone, and DexScreener rate-limits by IP: measured at 48
+    refusals in 49 calls. A refused row renders exactly like a token with no
+    market at all, so the card blamed the token for the index declining.
+    """
+    import inspect
+
+    import commands
+
+    # The CALL, not the helper: the chain of indexes existed the whole time.
+    src = inspect.getsource(commands._watch_command)
+    check("the list prices through every index",
+          'market.market_for(client, t["mint"])' in src, True)
+    check("and no longer through DexScreener alone",
+          "market.get_market(" in src, False)
+
+    # And the fallbacks must carry the field the row actually reads, or this
+    # moves the blank somewhere else rather than filling it.
+    from audit import market
+    for name in ("jupiter_market", "gecko_market"):
+        check(f"{name} carries the market cap the row reads",
+              '"marketCap"' in inspect.getsource(getattr(market, name)), True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

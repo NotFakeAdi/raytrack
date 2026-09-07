@@ -16,6 +16,27 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.07.48",
+        "headline": "Base links go to Base, and the watchlist has its numbers back",
+        "fixed": [
+            "Every link on a Base alert opened to nothing. The transaction went "
+            "to <b>Solscan</b>, which has never heard of it; the chart went to a "
+            "DexScreener page under <code>/solana/</code>; the wallet went to "
+            "<b>GMGN</b>, which does not cover Base — the same card says so four "
+            "lines higher. The numbers on those cards were right the whole time, "
+            "so this only ever showed up on a tap. Base cards now open a Base "
+            "explorer, the Base pair, and the wallet on that explorer.",
+            "<b>/watchlist</b> showed no market cap and no <i>since watched</i> "
+            "move on any row — the two numbers the list is opened to read. It "
+            "asked DexScreener alone, which rate-limits this bot by IP at "
+            "roughly <b>48 refusals in 49 calls</b>, and a refused row renders "
+            "exactly like a token with no market: the card was blaming the token "
+            "for the index declining. It now falls through to Jupiter and "
+            "GeckoTerminal like every other card, and prices Base rows on the "
+            "index that actually covers them.",
+        ],
+    },
+    {
         "version": "2026.09.07.47",
         "headline": "A bridge solver is not a whale, and 861 is not 0",
         "fixed": [

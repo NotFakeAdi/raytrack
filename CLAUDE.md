@@ -102,8 +102,13 @@ in one `eth_getLogs` (it takes an address array).
 
 Known gaps on Base, all real work rather than config:
 - `position` is hardcoded `None` — no avg entry / bag / P&L on Base cards.
-- Explorer links in `render.py` are hardcoded to **Solscan**, so they are wrong
-  on Base cards. ~3 places, worth fixing early.
+- ~~Explorer links hardcoded to Solscan~~ — fixed in `2026.09.07.48`. The note
+  was close but wrong in a way worth keeping: the problem was not three Solscan
+  links spread over `render.py`, it was **one** link row in `watch_alert` whose
+  three links were *all* Solana (Solscan, DexScreener `/solana/`, GMGN `/sol/`).
+  The other two Solscan links live in `wallet` and `_check_main`, which only
+  Solana paths reach, and are correct. `_EXPLORERS` / `_link` is now the one
+  place a chain becomes a URL — add a row there, don't branch at a call site.
 - Worth is reported as a native-balance floor. It need not be: Blockscout's
   `/addresses/{w}/token-balances` returns priced positions. Verified working.
 - `/scan`, `/price`, `/holders`, `/walletcheck` refuse EVM addresses at the

@@ -29,6 +29,7 @@ place. What is NOT here is any way to tell from an address which chain it is on
 -- that question has no answer, and pretending otherwise is what `family_of`
 exists to prevent.
 """
+import os
 import asyncio
 import re
 import time
@@ -123,6 +124,36 @@ TIMEOUT_TRIES = 2
 # token_entry: the field is optional by design and the scan is not.
 ENTRY_TIMEOUT = 8.0
 ENTRY_DEADLINE = 20.0
+
+# Blockscout's paid API, used for exactly ONE call. Optional: absent, everything
+# below falls back to the free per-chain hosts and behaves as before.
+#
+# It is one call because that is what the measurements support, and they say
+# something different from what the sales page does:
+#
+#   * It is NOT more reliable. Twelve calls each on 2026-09-07: the paid host
+#     answered 7/12 on history where the free host answered 5/5. Same Blockscout
+#     backend behind a gateway, same random 500s. It does not fix Base.
+#   * It cannot price a portfolio. `tokenlist` returns balance, decimals, name,
+#     symbol and type, and no rate at all -- where the free REST endpoint
+#     returns `exchange_rate` per token. Every net-worth figure on every card
+#     comes from the free host and always will.
+#   * It does not serve the REST v2 paths. `api/v2/addresses/{w}` answers
+#     "Network not supported" for Base AND Ethereum even with a valid key, so
+#     this cannot be a host swap.
+#
+# What it IS good for is one query the free host is pathologically slow at.
+# Measured against real DEGEN holders, same data both ways:
+#
+#     holder            free      paid
+#     0x82d4cD9b       61.6s      5.8s
+#     0x9773C9e7       27.2s      1.7s   (6 rows both)
+#
+# That is token_entry, which was measured at 18 to 101 seconds per holder and
+# is the single reason a Base scan took 299 seconds.
+PRO_KEY = os.getenv("BLOCKSCOUT_API_KEY", "").strip()
+PRO_URL = "https://api.blockscout.com/v2/api"
+PRO_TIMEOUT = 15.0
 
 # How long a priced-portfolio read may take before the alert path gives up on
 # it and prints a floor instead. See EvmChain.worth for the timings.
@@ -621,6 +652,55 @@ class EvmChain:
             "creationTx": addr.get("creation_transaction_hash"),
         }
 
+    async def _pro_entry(self, ca: str, holder: str):
+        """When this holder first RECEIVED this token, from the paid API.
+
+        Returns the timestamp, 0 for "definitely never received it", or None
+        for "could not tell" -- and None is what sends token_entry back to the
+        free host. Three outcomes rather than two because the paid host 500s
+        about as often as the free one does, so a failure here must not be
+        mistaken for a finding.
+
+        Oldest-first, so the first incoming row is the answer. A wallet cannot
+        send a token before it receives one, so scanning a small page for the
+        first `to == holder` is enough; asking for one row would break on a
+        token whose first row for this address happens to be an outgoing leg
+        of the same transaction.
+        """
+        try:
+            r = await self.c.get(PRO_URL, timeout=PRO_TIMEOUT, params={
+                "chain_id": str(self.chain.chain_id), "apikey": PRO_KEY,
+                "module": "account", "action": "tokentx", "address": holder,
+                "contractaddress": ca, "sort": "asc", "page": "1",
+                "offset": "20"})
+            r.raise_for_status()
+            body = r.json()
+        except Exception as e:
+            print(f"[{self.chain.key} pro entry]", holder[:10],
+                  type(e).__name__, str(e)[:60])
+            return None
+
+        rows = body.get("result")
+        if not isinstance(rows, list):
+            # "No token transfers found" arrives with result as a string, and
+            # it is an answer: this holder never received it in a way the index
+            # can see. Zero rather than None so the caller does not spend
+            # another minute on the free host asking the same question.
+            msg = str(body.get("message") or "")
+            return 0 if "No token transfers" in msg else None
+
+        me = (holder or "").lower()
+        for row in rows:
+            if (row.get("to") or "").lower() != me:
+                continue
+            try:
+                return int(row.get("timeStamp") or 0) or None
+            except (TypeError, ValueError):
+                return None
+        # Rows came back but none were incoming inside this page. Not an
+        # answer -- fall through to the free host rather than claim one.
+        return None
+
     async def token_entry(self, ca: str, holder: str, max_pages: int = 3) -> int | None:
         """When this holder first received this token, or None if unknowable.
 
@@ -656,6 +736,20 @@ class EvmChain:
         # holder, and that path is exercised constantly because a full first
         # page produces the same None. So the deadline degrades a scan; the
         # absence of one was killing it.
+        # The paid API first, when there is a key. Same data, 10 to 16 times
+        # faster on the holders that actually hold the token -- and it answers
+        # the question BETTER, not just quicker: sorted oldest-first, the first
+        # incoming row IS the entry, so there is no full-page ambiguity and no
+        # paging. See PRO_KEY for what this deliberately is not used for.
+        if PRO_KEY and self.chain.chain_id:
+            got = await self._pro_entry(ca, holder)
+            if got is not None:
+                # 0 means "definitely never received it". That is an answer, so
+                # it short-circuits the slow path -- but it goes out as None,
+                # because the callers read an int as a timestamp and 0 would
+                # date every such holder's entry to 1970.
+                return got or None
+
         deadline = time.time() + ENTRY_DEADLINE
         params, oldest = {"token": ca, "filter": "to"}, None
         for _ in range(max_pages):

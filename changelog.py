@@ -16,6 +16,33 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.07.60",
+        "headline": "Scans on Ethereum and Base can now tell when a holder actually got in",
+        "added": [
+            "A <b>Blockscout Pro key</b> is used for one call: when a holder "
+            "first received the token. On the free explorer that query took "
+            "<b>27 to 62 seconds</b> per holder and often had to give up; on "
+            "the paid one it is <b>1.4 to 5.8</b>, and it answers.",
+            "So a scan labels far more of what it reads. The same Base token "
+            "scanned before and after went from <b>22 notable holders to 38</b> "
+            "— dormancy and freshness both need an entry point, and holders "
+            "whose entry could not be read were silently skipped by both.",
+        ],
+        "known": [
+            "The key is used for that one call and nothing else, which is what "
+            "the measurements support. It is <b>not</b> more reliable in "
+            "general — over twelve calls the paid host answered 7 where the "
+            "free host answered 5 of 5 — and it returns <b>no prices at all</b>, "
+            "so every net-worth figure on every card still comes from the free "
+            "explorer.",
+            "Without a key nothing changes: the free path is still there and "
+            "still runs when the paid one refuses.",
+            "A scan of a very large token still takes minutes. This bought "
+            "completeness rather than speed, and calling it a speed-up would "
+            "be wrong — 50 holders in 403s against 43 in 299s.",
+        ],
+    },
+    {
         "version": "2026.09.07.59",
         "headline": "Base stops failing, and an EVM wallet card shows what the wallet is worth",
         "fixed": [

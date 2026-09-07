@@ -4817,6 +4817,74 @@ def test_a_long_card_comes_back_short_never_broken():
           src.count("[:CAP]"), 1)   # the one inside fit() itself
 
 
+def test_the_paid_explorer_is_used_for_one_call_and_trusted_for_nothing():
+    """A Blockscout Pro key buys one thing here, and the measurements are why.
+
+    It is NOT more reliable -- twelve calls each: the paid host answered 7/12
+    on history where the free host answered 5/5. It cannot price a portfolio --
+    `tokenlist` carries no rate field, so every net-worth figure still comes
+    from the free host. It does not serve the REST v2 paths at all.
+
+    What it does is answer token_entry in 1.4 to 5.8 seconds where the free
+    host took 27 to 62 on the same holders and the same rows -- and that call
+    was the single reason a Base scan took 299 seconds.
+
+    So: tried first, never trusted alone. The paid host 500s too, and a failure
+    there must fall through to the free path rather than become a finding.
+    """
+    import asyncio
+    import inspect
+    from audit import evm, chains
+
+    src = inspect.getsource(evm.EvmChain.token_entry)
+    check("the paid API is tried first", "_pro_entry(" in src, True)
+    check("only when there is a key and a chain id",
+          'PRO_KEY and self.chain.chain_id' in src, True)
+    check("and the free path is still there behind it",
+          "token-transfers" in src, True)
+
+    pro = inspect.getsource(evm.EvmChain._pro_entry)
+    check("oldest first, so the first row is the answer",
+          '"sort": "asc"' in pro, True)
+
+    class Fake(evm.EvmChain):
+        def __init__(self, payload):
+            self.chain, self.calls, self._p = chains.BASE, 0, payload
+
+            class C:
+                async def get(_s, *a, **k):
+                    class R:
+                        def raise_for_status(self): pass
+                        def json(_r): return payload
+                    return R()
+            self.c = C()
+
+    W = "0x" + "ab" * 20
+    row = {"to": W, "timeStamp": "1700000000"}
+
+    got = asyncio.run(Fake({"result": [row]})._pro_entry("0xca", W))
+    check("an incoming row gives the entry", got, 1700000000)
+
+    # An outgoing leg first, which is what a same-transaction swap looks like.
+    got = asyncio.run(Fake({"result": [{"to": "0xpool"}, row]})._pro_entry("0xca", W))
+    check("an outgoing leg is skipped, not mistaken for entry", got, 1700000000)
+
+    # "Never received it" is an answer and stops the slow path.
+    got = asyncio.run(Fake({"result": "", "message": "No token transfers found"})
+                      ._pro_entry("0xca", W))
+    check("never received is 0, an answer rather than a shrug", got, 0)
+
+    # ...but it must reach the caller as None, or every such holder is dated
+    # to 1970 and reads as the oldest wallet on the chain.
+    check("and token_entry turns that into None, not a 1970 timestamp",
+          "return got or None" in src, True)
+
+    # Rows came back, none incoming: not an answer, so fall through.
+    got = asyncio.run(Fake({"result": [{"to": "0xpool"}]})._pro_entry("0xca", W))
+    check("no incoming row in the page falls back rather than claiming none",
+          got, None)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

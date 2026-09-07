@@ -20,6 +20,8 @@ import time
 import httpx
 
 from . import store
+from . import evm_record as _rec
+from .evm import _when as _when_iso
 from .classify import apply_trader_tags, classify_all, normalise_params
 from .gmgn import configured as gmgn_configured
 from .gmgn import wallet_records
@@ -402,11 +404,53 @@ async def check_wallet_evm(address: str, chain, on_progress=None) -> dict:
         x = _evm.EvmChain(web, chain)
 
         progress(stage=f"Reading the wallet on {chain.name}")
-        history, priced = await asyncio.gather(
+        history, priced, moves, coin = await asyncio.gather(
             x.enrich(address), x.portfolio_priced(address),
+            x.transfers(address, since=int(time.time()) - _rec.WINDOW),
+            x.coin_price(),
             return_exceptions=True)
-        history = history if isinstance(history, dict) else {}
-        priced = priced if isinstance(priced, dict) else {}
+
+        # Why each read failed, per read, rather than one shrug for the card.
+        # Asked for after a card came back with most of its values empty and no
+        # way to tell which service had refused, which had answered with
+        # nothing, and which was never going to work on this chain.
+        misses: dict = {}
+
+        def _took(name, value, default):
+            if isinstance(value, BaseException):
+                misses[name] = f"{type(value).__name__}: {str(value)[:90]}"
+                print(f"[{chain.key} walletcheck] {address[:10]} {name}: "
+                      f"{type(value).__name__} {str(value)[:90]}")
+                return default
+            return value
+
+        history = _took("history", history, {}) or {}
+        priced = _took("worth", priced, {}) or {}
+        moves = _took("transfers", moves, []) or []
+        coin = _took("coin price", coin, None)
+
+        if history and not history.get("firstTxTs"):
+            # Not a failure, and worth saying which. The explorer pages fifty
+            # transactions at a time and enrich only claims an age when the
+            # page it read was NOT full -- otherwise the oldest row it saw is
+            # just where it stopped looking, and dating a wallet from that
+            # turns a two-year-old wallet into a fresh one.
+            misses["age"] = ("the wallet has more than one page of history, so "
+                             "its first transaction was not read back")
+        if history.get("historyUnknown"):
+            misses["history"] = ("the explorer returned transactions with no "
+                                 "timestamps on them")
+        if priced.get("priceError"):
+            misses["worth"] = f"the explorer would not price it: {priced['priceError']}"
+
+        # The cross-token record, rebuilt from the chain rather than asked of a
+        # service that does not cover it.
+        for m in moves:
+            m["_ts"] = _when_iso(m.get("timestamp"))
+        record, why_no_record = _rec.build(moves, address, chain, coin)
+        if why_no_record:
+            misses["record"] = why_no_record
+            print(f"[{chain.key} walletcheck] {address[:10]} record: {why_no_record}")
 
         subject = {
             "owner": address,
@@ -440,8 +484,12 @@ async def check_wallet_evm(address: str, chain, on_progress=None) -> dict:
             "chainName": chain.name,
             "elapsed": round(time.time() - started),
             "apiCalls": x.calls,
-            # Absent, not failed. The record covers Solana and this is not it.
-            "gmgnStatus": "not on this chain",
+            # A record built from the chain, when the chain had enough to
+            # build one. The reason it did not, when it did not -- "nothing has
+            # closed yet" and "the explorer refused" are different facts and
+            # the card prints whichever applies.
+            "gmgnStatus": None if record else (why_no_record or "not on this chain"),
+            "misses": misses,
             "style": None,
             "styleWhy": None,
             "labels": subject["labels"],
@@ -464,7 +512,7 @@ async def check_wallet_evm(address: str, chain, on_progress=None) -> dict:
             "losses": [],
             "tradesSeen": None,
             "cycle": None,
-            "gmgn": None,
+            "gmgn": record,
             "historyUnknown": bool(history.get("historyUnknown")),
             "unpricedCount": int(priced.get("unpricedCount") or 0),
             "rating": rate_holder(subject, record=None, params=params, gmgn=None),

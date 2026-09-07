@@ -16,6 +16,39 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.07.58",
+        "headline": "Ethereum and Base wallets have a track record now",
+        "added": [
+            "<b>/walletcheck</b> on Ethereum and Base shows a real <b>track "
+            "record</b> — win rate, what it actually took in profit, average "
+            "hold, and how its positions ended. Every one of those pages read "
+            "<i>“No cross-token record for this wallet”</i> before, because "
+            "the service that answers it covers Solana only. This is rebuilt "
+            "from the chain itself: a swap moves two tokens in one "
+            "transaction, and the side paid in dollars says what the trade was "
+            "worth.",
+            "When there is no record, the card now says <b>which</b> reason — "
+            "nothing sold yet, no swaps in the window, or trades it could not "
+            "put a price on. Those are different facts and read differently.",
+        ],
+        "fixed": [
+            "The record page linked to <b>GMGN</b> for Ethereum and Base "
+            "wallets, which does not index either.",
+            "Every page header began with a stray <b>·</b> on those chains.",
+        ],
+        "known": [
+            "The record covers swaps quoted in a stablecoin or in wrapped ETH. "
+            "A token-for-token swap is <b>skipped</b>, not guessed at, and the "
+            "count of what was skipped is kept. Trades quoted in ETH are "
+            "valued at today's ETH price, so treat those as approximate; "
+            "stablecoin trades are exact.",
+            "A wallet with more than one page of history does not get a "
+            "<i>first seen</i> date — the explorer pages fifty at a time and "
+            "the oldest row read is only where it stopped looking, not where "
+            "the wallet began.",
+        ],
+    },
+    {
         "version": "2026.09.07.57",
         "headline": "The Base holder read was being cut off by its own stopwatch",
         "fixed": [

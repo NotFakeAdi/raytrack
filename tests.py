@@ -3344,6 +3344,125 @@ def test_an_evm_scan_prices_the_entries_it_can():
           "-62% since" in render.wallet({**priced, "pnlPct": -62.0}, 0, 1), True)
 
 
+def test_an_evm_wallet_has_a_trading_record_of_its_own():
+    """Every Ethereum and Base wallet card read "No cross-token record for this
+    wallet". True -- GMGN answers that on Solana and covers no other chain --
+    and it is the most useful half of the card missing.
+
+    It is reconstructable from the chain. A swap moves two tokens in one
+    transaction, and the side that is a known quote token says what the trade
+    was worth. The shape that matters was found by looking at a real wallet: a
+    single buy arrives as "IN ASTEROID, OUT USDC, OUT USDC", because the
+    payment leaves in two pieces when a fee is split off. Matching leg against
+    leg discarded most real trades; netting per token does not.
+    """
+    import time as _t
+
+    from audit import chains, evm_record
+
+    now = int(_t.time())
+    USDC = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+    TOKEN = "0xtoken"
+    ME = "0xme"
+
+    def leg(token, sym, qty, dec, to_me, tx, ts, addr=None):
+        who = {"hash": ME if to_me else "0xpool"}
+        other = {"hash": "0xpool" if to_me else ME}
+        return {"transaction_hash": tx, "_ts": ts,
+                "to": who, "from": other,
+                "total": {"value": str(int(qty * 10 ** dec)), "decimals": str(dec)},
+                "token": {"address_hash": addr or token, "symbol": sym,
+                          "decimals": str(dec)}}
+
+    # A buy paid for in two chunks, then a full sell at a profit.
+    moves = [
+        leg(TOKEN, "TKN", 1000, 18, True, "t1", now - 86400 * 10),
+        leg(USDC, "USDC", 400, 6, False, "t1", now - 86400 * 10, addr=USDC),
+        leg(USDC, "USDC", 100, 6, False, "t1", now - 86400 * 10, addr=USDC),
+        leg(TOKEN, "TKN", 1000, 18, False, "t2", now - 86400 * 2),
+        leg(USDC, "USDC", 800, 6, True, "t2", now - 86400 * 2, addr=USDC),
+    ]
+    rec, why = evm_record.build(moves, ME, chains.ETHEREUM, 2500.0, now=now)
+    check("a fee-split buy is one trade, not a shape to give up on",
+          why, None)
+    check("the cost is both chunks added up", round(rec["realisedUsd"]), 300)
+    check("one closed position", rec["closed"], 1)
+    check("counted as a win", rec["wins"], 1)
+    check("so the win rate is a hundred percent", round(rec["winrate"]), 100)
+    check("and it lands in the right bucket", rec["small"], 1)
+    check("the hold is measured end to end", rec["avgHoldSec"] > 86400 * 7, True)
+
+    # A partial sell realises only the part that was sold.
+    partial = moves[:3] + [
+        leg(TOKEN, "TKN", 500, 18, False, "t3", now - 86400),
+        leg(USDC, "USDC", 400, 6, True, "t3", now - 86400, addr=USDC),
+    ]
+    rec2, _ = evm_record.build(partial, ME, chains.ETHEREUM, 2500.0, now=now)
+    check("half the bag sold realises against half the cost",
+          round(rec2["realisedUsd"]), 150)
+
+    # An open position is not a loss.
+    rec3, why3 = evm_record.build(moves[:3], ME, chains.ETHEREUM, 2500.0, now=now)
+    check("a position still open produces no record", rec3, None)
+    check("and says why, rather than reporting a zero win rate",
+          "none sold yet" in why3, True)
+
+    # Every "no record" reason is a different sentence, because they are
+    # different facts and a reader would act on them differently.
+    reasons = set()
+    reasons.add(evm_record.build([], ME, chains.ETHEREUM, 1.0, now=now)[1])
+    old = [leg(TOKEN, "TKN", 1, 18, True, "old", now - 86400 * 200)]
+    reasons.add(evm_record.build(old, ME, chains.ETHEREUM, 1.0, now=now)[1])
+    tok4tok = [leg(TOKEN, "TKN", 1, 18, True, "x", now - 100),
+               leg("0xother", "OTHER", 1, 18, False, "x", now - 100)]
+    reasons.add(evm_record.build(tok4tok, ME, chains.ETHEREUM, 1.0, now=now)[1])
+    check("no-record reasons are distinct, not one shrug", len(reasons), 3)
+    check("and none of them is silence", all(bool(r) for r in reasons), True)
+
+    # A record built from stablecoin legs alone needs no coin price.
+    rec4, _ = evm_record.build(moves, ME, chains.ETHEREUM, None, now=now)
+    check("stablecoin trades are exact without an ETH price",
+          round(rec4["realisedUsd"]), 300)
+
+
+def test_a_wallet_card_says_which_read_failed():
+    """Asked for after a card came back with most of its values empty and no
+    way to tell which service refused, which answered with nothing, and which
+    was never going to work on this chain.
+
+    Every read is now named in the log and on the record, so "why is this
+    blank" is answerable without running the command again with a debugger.
+    """
+    import inspect
+
+    from audit import render, wallet
+
+    src = inspect.getsource(wallet.check_wallet_evm)
+    check("each read is taken separately, not as one blob",
+          "def _took(" in src, True)
+    check("a failure is written down against the read that failed",
+          "misses[name]" in src, True)
+    check("and printed, so it is in the logs",
+          "walletcheck]" in src, True)
+    for named in ("history", "worth", "transfers", "coin price"):
+        check(f"the {named} read is named", f'"{named}"' in src, True)
+    check("an unreadable history is a miss even when nothing raised",
+          'misses["history"] = (' in src, True)
+    check("and so is a wallet the explorer would not price",
+          'misses["worth"] = f' in src, True)
+
+    # The card prints the reason rather than the same sentence for every cause.
+    card = render.wallet_check(
+        {"address": "0xa", "chain": "ethereum", "gmgn": None, "labels": [], "style": None, "styleWhy": None,
+         "gmgnStatus": "no swaps in the last 30 days", "usdKnown": False,
+         "usdTotal": 0, "positionCount": 0, "positions": [], "stableUsd": 0,
+         "txCount": 1, "txExact": True, "rating": None}, "r")
+    check("the record page says why there is no record",
+          "no swaps in the last 30 days" in card, True)
+    check("rather than the old catch-all",
+          "No cross-token record for this wallet." in card, False)
+
+
 def test_a_slow_explorer_is_not_a_broken_one():
     """Reported four times: "Base's explorer would not answer for this token's
     holders", about Basecat, which reads perfectly well.

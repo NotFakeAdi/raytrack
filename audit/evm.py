@@ -694,6 +694,38 @@ class EvmChain:
                 break
         return out
 
+
+    async def transfers(self, wallet: str, max_pages: int = 3,
+                        since: int = 0) -> list[dict]:
+        """This wallet's token movements, newest first.
+
+        The raw material for a trading record. Bounded by pages rather than by
+        time because the explorer pages newest-first and there is no way to ask
+        it for a window -- so `since` stops the walk early once the rows are
+        older than the window being asked about, and the page cap stops it on a
+        wallet that trades a hundred times a day.
+        """
+        out, params = [], {}
+        for _ in range(max_pages):
+            try:
+                page = await self._scan(f"/addresses/{wallet}/token-transfers",
+                                        timeout=HOLDER_TIMEOUT, **params)
+            except Exception as e:
+                print(f"[{self.chain.key} transfers]", wallet[:10],
+                      type(e).__name__, str(e)[:70])
+                break
+            items = (page or {}).get("items") or []
+            out += items
+            if since and items:
+                oldest = min((_when(i.get("timestamp")) or 0) for i in items)
+                if oldest and oldest < since:
+                    break
+            nxt = (page or {}).get("next_page_params")
+            if not items or not nxt:
+                break
+            params = dict(nxt)
+        return out
+
     async def portfolio_priced(self, owner: str) -> dict:
         """Everything the wallet holds, priced. For the paths that can wait.
 

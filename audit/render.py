@@ -1021,9 +1021,15 @@ def _check_head(r: dict, brief: bool = True) -> list[str]:
     # Identity only. Every figure that was on this line is also the headline of
     # one of the four pages, so the brief was repeating whichever page you were
     # about to read. Each number now appears in exactly one place.
-    bits = [esc(r["style"])]
+    # Only the parts that exist. `style` comes from a trading record, which
+    # covers Solana wallets, so on an EVM one this built [None, "worth $9.3k"]
+    # and joined it into " · worth $9.3k" -- a separator with nothing on the
+    # left of it, on every page of the card.
+    bits = [esc(r["style"])] if r.get("style") else []
     if r["usdKnown"]:
         bits.append(f"worth {money(r['usdTotal'])}")
+    if not bits:
+        return L
     return L + ["", "<i>" + " · ".join(bits) + "</i>"]
 
 
@@ -1137,7 +1143,13 @@ def _check_record(r: dict) -> str:
     L += ["", "<b>📊 TRACK RECORD</b> <i>— last 30 days, every token</i>"]
     Q: list[str] = []
     if not g:
-        Q.append("<i>No cross-token record for this wallet.</i>")
+        # The reason, when there is one. "No cross-token record" covers a
+        # wallet that has never traded, a wallet whose trades could not be
+        # valued, and a service that was down -- three different facts a reader
+        # would act on differently, printed identically.
+        why = r.get("gmgnStatus")
+        Q.append(f"<i>No record to show — {esc(why)}.</i>" if why
+                 else "<i>No cross-token record for this wallet.</i>")
     else:
         Q.append(_winrate(g))
         parts = []
@@ -1182,7 +1194,14 @@ def _check_record(r: dict) -> str:
     if who:
         L += ["", "<b>WHO IT IS</b>"] + who
 
-    L += ["", f'<a href="https://gmgn.ai/sol/address/{esc(r["address"])}">Open in GMGN</a>']
+    # The fourth renderer to hardcode a Solana destination. GMGN is where a
+    # Solana record comes from, so it is the right place to send somebody
+    # looking at one -- and it indexes no other chain, so on an EVM wallet it
+    # is a link to a page about nothing. Sent to that chain's explorer instead.
+    _chain = r.get("chain")
+    L += ["", f'<a href="{_link(_chain, "address", r["address"])}">'
+              + ("Open in GMGN</a>" if chains.get(_chain).key == "solana"
+                 else f'Open in {esc(chains.get(_chain).name)} explorer</a>')]
     return "\n".join(L)[:CAP]
 
 

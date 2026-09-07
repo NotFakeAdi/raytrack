@@ -279,6 +279,84 @@ async def _price_entries(web, holders, token, market):
             "basis": "marketcap" if (mc and price) else "supply"}
 
 
+
+def entry_summary(holders: list[dict], spot: float | None = None,
+                  basis: float | None = None) -> dict | None:
+    """What the holders on this card paid, averaged. None when nobody can say.
+
+    Asked for as "the average entry of all the holders being watched", and the
+    honest version of that answer needs three numbers rather than one:
+
+      * The average itself, size-weighted. A plain mean lets a wallet holding
+        0.02% of the float count as much as one holding 20%, which describes
+        the roster rather than the money. Weighted by what each still holds,
+        this is the price the visible float actually came in at -- and the
+        plain mean is carried alongside, because they diverge exactly when one
+        whale is dragging the number and that divergence is worth seeing.
+
+      * How many holders it covers. Entry prices go missing for real reasons --
+        no indexed pool, or a buy older than the ~190 days of candles the index
+        keeps -- and on some tokens that is most of the list. An average over
+        6 of 50 is a different sentence from an average over 48, and the card
+        prints the count so nobody reads the first as the second.
+
+      * Where the price is now against it. That is the question the average is
+        being asked for: are the people holding this up or down.
+
+    Returns None rather than a dict of zeros when nothing could be priced, so
+    the card can leave the block out instead of printing an average of nothing.
+    """
+    priced = [h for h in holders
+              if isinstance(h.get("entryPriceUsd"), (int, float))
+              and h["entryPriceUsd"] > 0]
+    if not priced:
+        return None
+
+    # Weight by what each holder still has, in whole tokens. `amount` is raw on
+    # the Solana path and already scaled on the EVM one, but the weights are
+    # only ever compared against each other, so the units cancel.
+    def weight(h):
+        w = h.get("amount") or 0
+        return w if isinstance(w, (int, float)) and w > 0 else 0.0
+
+    total_w = sum(weight(h) for h in priced)
+    if total_w > 0:
+        avg = sum(h["entryPriceUsd"] * weight(h) for h in priced) / total_w
+    else:
+        avg = sum(h["entryPriceUsd"] for h in priced) / len(priced)
+    mean = sum(h["entryPriceUsd"] for h in priced) / len(priced)
+
+    ordered = sorted(h["entryPriceUsd"] for h in priced)
+    mid = len(ordered) // 2
+    median = (ordered[mid] if len(ordered) % 2
+              else (ordered[mid - 1] + ordered[mid]) / 2)
+
+    out = {
+        "avgPriceUsd": avg,
+        "meanPriceUsd": mean,
+        "medianPriceUsd": median,
+        "priced": len(priced),
+        "of": len(holders),
+        # Market caps, because that is the unit the rest of the card speaks in
+        # -- and only when the basis that made the other caps is known, so this
+        # figure is comparable to them rather than an FDV in disguise.
+        "avgMcap": avg * basis if basis else None,
+        "medianMcap": median * basis if basis else None,
+    }
+    # Up or down since, from the same spot price every other line uses.
+    if spot and avg > 0:
+        out["sinceAvgPct"] = (spot / avg - 1) * 100
+    # Why the rest are missing, counted. One reason usually dominates and it
+    # explains the coverage better than the bare fraction does.
+    misses: dict = {}
+    for h in holders:
+        if h.get("entryPriceMiss"):
+            misses[h["entryPriceMiss"]] = misses.get(h["entryPriceMiss"], 0) + 1
+    if misses:
+        out["missReason"] = max(misses, key=misses.get)
+        out["missing"] = sum(misses.values())
+    return out
+
 def _by_day(trades):
     """Trades rolled up by day, newest first.
 
@@ -427,6 +505,16 @@ def _serialise(*, token, market, holders, page, circulating, params, pricing,
             "cacheSize": store.cache_size(),
             "elapsed": elapsed,
         },
+        # What the notable holders paid, averaged. The notable ones rather than
+        # all fifty, because those are the wallets the card is about and the
+        # ones a reader is deciding on -- an average that included every dust
+        # account would answer a question nobody asked.
+        "entry": entry_summary(
+            notable,
+            spot=(market or {}).get("priceUsd"),
+            basis=(((market or {}).get("marketCap") / (market or {}).get("priceUsd"))
+                   if ((market or {}).get("marketCap") and (market or {}).get("priceUsd"))
+                   else (token.get("uiSupply") or None))),
         "excluded": [{"owner": e["owner"], "kind": e["kind"],
                       "pct": round(_pct(e["amount"], max(1, token["supply"])), 2)}
                      for e in page.excluded],

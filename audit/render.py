@@ -117,6 +117,23 @@ def money(n) -> str:
     return f"{sign}${round(a)}"
 
 
+
+def token_price(v) -> str:
+    """A token price, at a readable number of digits.
+
+    Extracted from price_card, which had it inline. money() is wrong for this:
+    it renders anything under a dollar as "<$1", which is true of almost every
+    token anybody scans and tells the reader nothing. Shared so the entry
+    average and the price card cannot disagree about how a price looks.
+    """
+    v = float(v or 0)
+    if v <= 0:
+        return "$0"
+    if v < 0.01:
+        return "$" + (f"{v:.10f}".rstrip("0") or "0")
+    return f"${v:,.4f}" if v < 1 else f"${v:,.2f}"
+
+
 def signed(n) -> str:
     return ("+" if float(n or 0) >= 0 else "−") + money(abs(float(n or 0)))
 
@@ -517,8 +534,7 @@ def price_card(q: dict) -> str:
     if price:
         # Sub-cent prices need their zeros; $0.00 is not a price. Last of the
         # three because it is the one nobody quotes each other.
-        shown = (f"{price:.10f}".rstrip("0") if price < 0.01
-                 else f"{price:,.4f}" if price < 1 else f"{price:,.2f}")
+        shown = token_price(price).lstrip("$")
         lede.append(f"💵 <i>${shown}</i>")
     if lede:
         L += ["", quoted(lede)]
@@ -667,6 +683,42 @@ def price_keyboard(mint: str, market: dict | None = None) -> dict:
 
 # ---------------- the scan summary ----------------
 
+
+def _entry_block(e: dict | None) -> list[str]:
+    """The average entry line, or nothing at all.
+
+    Nothing at all is the common case on an old token and it is not a failure:
+    GeckoTerminal keeps about 190 days of candles, so a holder who bought a
+    year ago has no price to look up and never will. A block that printed
+    "average entry unknown" on every mature token would be noise; a block that
+    printed a number over two holders out of forty would be worse.
+    """
+    if not e or not e.get("priced"):
+        return []
+
+    lead = (f"<b>Average entry</b> {money(e['avgMcap'])} mc" if e.get("avgMcap")
+            else f"<b>Average entry</b> {token_price(e['avgPriceUsd'])}")
+    # Weighted against plain. They only diverge when one large holder is
+    # dragging the average, and that divergence is the interesting part.
+    if e.get("meanPriceUsd") and e.get("avgPriceUsd"):
+        gap = abs(e["meanPriceUsd"] / e["avgPriceUsd"] - 1)
+        if gap >= 0.25:
+            lead += (" <i>— weighted by size; unweighted it is "
+                     + (f"{money(e['meanPriceUsd'] * (e['avgMcap'] / e['avgPriceUsd']))} mc"
+                        if e.get("avgMcap") else token_price(e["meanPriceUsd"]))
+                     + "</i>")
+
+    out = [lead]
+    if e.get("sinceAvgPct") is not None:
+        out.append(f"<b>They are</b> {moved(e['sinceAvgPct'])} on that, at today's price")
+    # The coverage, always. This is the line that stops the average being read
+    # as a statement about everybody.
+    cover = f"<i>Across {e['priced']} of {e['of']} notable holders"
+    if e.get("missing"):
+        cover += f" — {e['missing']} had no price: {esc(e['missReason'])}"
+    out.append(cover + "</i>")
+    return ["", *out]
+
 def summary(data: dict) -> str:
     t, m, s = data["token"], data.get("market") or {}, data["stats"]
     L = [
@@ -704,7 +756,16 @@ def summary(data: dict) -> str:
                  else "Mint and freeze authority both revoked")
 
     L += ["", f"<b>{s['notable']}</b> notable of {s['scanned']} scanned, holding "
-              f"<b>{s['notablePct']}%</b> of circulating supply.", ""]
+              f"<b>{s['notablePct']}%</b> of circulating supply."]
+
+    # What those holders paid, averaged, with the coverage stated on the same
+    # line. An entry price goes missing for real reasons -- no indexed pool, or
+    # a buy older than the roughly 190 days of candles the index keeps -- and on
+    # some tokens that is most of the list. "Average entry $2.1M mc" over 6 of
+    # 40 holders is a different claim from the same words over 39 of 40, and
+    # only the count tells them apart.
+    L += _entry_block(data.get("entry"))
+    L.append("")
 
     # A green light only where somebody actually looked.
     #

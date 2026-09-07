@@ -16,6 +16,29 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.07.65",
+        "headline": "/scan says what the holders paid",
+        "added": [
+            "<b>Average entry</b> across the notable holders, on the scan "
+            "summary — weighted by what each still holds, so one wallet with "
+            "0.02% of the float does not count the same as one with 20%. The "
+            "unweighted figure appears beside it when the two disagree, which "
+            "is exactly when a single large holder is dragging the average.",
+            "With <b>how far the price has moved since</b>, so the line answers "
+            "the question it is really being asked: are the people holding this "
+            "up or down.",
+            "And <b>how many holders it covers</b>, always. An entry price goes "
+            "missing for real reasons — no indexed pool, or a buy older than "
+            "the roughly 190 days of candles the index keeps — so on some "
+            "tokens it is most of the list. <i>“Average entry $711k mc”</i> "
+            "over 6 holders of 40 is a different claim from the same words "
+            "over 39 of 40. The dominant reason for the missing ones is named.",
+            "Where nothing can be priced at all — a token minutes old, with no "
+            "candles yet — the block is left out rather than printed as an "
+            "average of nothing.",
+        ],
+    },
+    {
         "version": "2026.09.07.64",
         "headline": "Cards no longer die on a value that did not read",
         "fixed": [

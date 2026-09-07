@@ -33,6 +33,7 @@ import httpx
 from . import chains as _chains
 from . import evm as _evm
 from .classify import classify_all, is_notable, normalise_params
+from .scan import entry_summary
 from . import prices
 from .market import market_for
 from .rating import rate_holder
@@ -334,6 +335,11 @@ async def run_scan_evm(ca: str, chain=None, raw_params: dict | None = None,
                 "holderCount": token.get("holderCount"),
             },
             "market": market,
+            # Same helper the Solana scan uses, deliberately. Two functions
+            # computing "average entry" would drift, and this one already
+            # carries the rules that make the number honest -- weighted by
+            # holding, and stated against how many holders it could cover.
+            "entry": entry_summary(notable, spot=spot, basis=basis),
             "absent": ABSENT,
             "stats": {
                 "uniqueOwners": token.get("holderCount") or page.unique_owners,

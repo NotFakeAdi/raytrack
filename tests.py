@@ -5107,6 +5107,61 @@ def test_no_card_dies_on_a_field_that_did_not_read():
         check(f"{mod.__name__} has no get(key, 0) used as a number", bad, [])
 
 
+def test_the_average_entry_says_how_many_holders_it_covers():
+    """Asked for as "the average entry of all the holders being watched".
+
+    The number alone would be a claim the data usually cannot support. Entry
+    prices go missing for real reasons -- no indexed pool, or a buy older than
+    the roughly 190 days of candles the index keeps -- and on a mature token
+    that is most of the list. "Average entry $2.1M mc" over 6 holders of 40 is
+    a different sentence from the same words over 39 of 40, and only the count
+    tells them apart.
+
+    Weighted by holding, too: a plain mean lets a wallet holding 0.02% of the
+    float count as much as one holding 20%, which describes the roster rather
+    than the money.
+    """
+    from audit.scan import entry_summary
+    from audit import render
+
+    holders = [{"entryPriceUsd": 0.000002, "amount": 1000},
+               {"entryPriceUsd": 0.000006, "amount": 9000},
+               {"amount": 500, "entryPriceMiss": "older than price history"}]
+
+    e = entry_summary(holders, spot=0.000012, basis=1e9)
+    check("weighted by what each still holds", round(e["avgPriceUsd"], 9), 5.6e-06)
+    check("the plain mean is carried too", round(e["meanPriceUsd"], 9), 4e-06)
+    check("counted against the holders it was given", (e["priced"], e["of"]), (2, 3))
+    check("and against today's price", round(e["sinceAvgPct"]), 114)
+    check("the dominant reason for the misses is named",
+          e["missReason"], "older than price history")
+
+    card = "\n".join(render._entry_block(e))
+    check("the card states the coverage", "2 of 3 notable holders" in card, True)
+    check("and names why the rest are missing",
+          "older than price history" in card, True)
+    check("and shows the unweighted figure when they disagree",
+          "unweighted" in card, True)
+
+    # Nothing priced is not an average of zero -- the block disappears.
+    none = entry_summary([{"amount": 5, "entryPriceMiss": "no indexed pool"}])
+    check("nothing priced produces no summary at all", none, None)
+    check("and no block on the card", render._entry_block(none), [])
+
+    # A price under a cent must not render as "<$1", which is true of nearly
+    # every token anybody scans and says nothing.
+    check("a sub-cent price keeps its digits",
+          render.token_price(0.0000023).startswith("$0.0000023"), True)
+    check("and money() is still the wrong tool for it",
+          render.money(0.0000023), "<$1")
+
+    # One helper, both chains. Two would drift.
+    import inspect
+    from audit import scan_evm
+    check("the EVM scan uses the same function",
+          "entry_summary(notable" in inspect.getsource(scan_evm.run_scan_evm), True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

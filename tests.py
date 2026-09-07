@@ -5011,6 +5011,102 @@ def test_one_bad_wallet_does_not_end_the_tour():
     check("and reports success", ok, True)
 
 
+def test_no_card_dies_on_a_field_that_did_not_read():
+    """The class of bug behind "after the 8th it won't go further".
+
+    A card is built BEFORE it is sent, so a KeyError or a TypeError in a
+    renderer throws out of the whole button press: logged, message unchanged,
+    button apparently dead. Every failed read in this bot leaves a field either
+    absent or None, so any renderer that subscripts one is a card a single odd
+    wallet can silence.
+
+    Found by dropping each key from a full fixture in turn, then setting each
+    to None. That surfaced nine hard subscripts in the wallet cards -- `pct`,
+    `usdTotal`, `labels`, `owner`, `rank`, `positionCount`, `stableUsd`,
+    `address`, `txExact` -- plus `buyUsd` and `sig` in the alert card, where
+    the cost is not a blank card but a MISSED ALERT.
+
+    Also caught the reason two of them were reachable at all: dict.get(k, 0)
+    returns None when the key EXISTS and is null. The default only applies to
+    an absent key, so `h.get("usdTotal", 0) > 0` raises the moment a price read
+    fails. That pattern was live in classify.py and rating.py too, where it
+    would take down a whole scan rather than one card.
+
+    `pct` is deliberately NOT defaulted to zero. A float share of 0.00% is a
+    claim about the supply; the line is dropped instead.
+    """
+    from audit import render
+
+    holder = {
+        "owner": "D" * 44, "rank": 24, "labels": ["dormant_10d", "whale"],
+        "notable": True, "amount": 25400.0, "pct": 0.59, "pctSupply": 0.59,
+        "pctCirculating": 0.59, "usdKnown": True, "usdTotal": 25500.0,
+        "positionUsd": 25400.0, "positionCount": 5, "stableUsd": 0.0,
+        "nativeSol": 0.2, "address": "D" * 44, "txExact": True,
+        "positions": [{"symbol": "TOAD", "usd": 25400.0}],
+        "firstTxTs": 1735000000, "lastTxTs": 1757000000, "txCount": 26,
+        "txCountExact": True, "nAccounts": 1, "slot": 0, "entryMcap": 6_700_000,
+        "avgEntryMcap": 6_500_000, "buys": 26, "sells": 14, "idleSec": 3110400,
+        "costUsd": 33100.0, "soldUsd": 31300.0, "openUsd": 25400.0, "score": 26,
+        "verdict": "Do not lean on it", "style": "swing", "styleWhy": "weeks",
+        "chain": "solana", "symbol": "FISH", "solOnlyUsd": None,
+        "nativeSymbol": "SOL", "priceError": None, "unpricedCount": 0,
+        "pricedTokensUsd": None, "reasons": ["silent for 53 days"],
+        "why": ["silent for 53 days"], "excluded": None, "flags": [],
+        "gmgn": {"statsKnown": True, "winRate": 14.0, "tokens": 22,
+                 "realisedUsd": -11900, "netUsd": -23200, "avgHoldSec": 1987200,
+                 "sells": 14, "buys": 26, "tags": ["dormant"], "twitter": None,
+                 "followers": 0, "createdTokens": 0, "moon": 0, "good": 1,
+                 "small": 3, "losers": 9, "rugged": 9},
+    }
+    hit = {**holder, "kind": "major", "buyUsd": 481.0, "qty": 22800000.0,
+           "mcap": 8_800_000, "token": {"symbol": "FISH", "supply": 1e9},
+           "position": None, "priorTxs": None, "heldBefore": None,
+           "mint": "D" * 44, "sig": "5" * 64, "ts": 1757000000,
+           "mcapAtWatch": 6_000_000, "gmgnError": None, "gmgnWhy": None,
+           "dormantGapSec": 4_500_000, "wokeSec": 900, "recentTs": [1757000000]}
+
+    cards = [
+        ("the scan pager", lambda d: render.wallet(d, 7, 11), holder),
+        ("the alert card", render.watch_alert, hit),
+        ("walletcheck overview", lambda d: render.wallet_check(d, "o"), holder),
+        ("walletcheck money", lambda d: render.wallet_check(d, "m"), holder),
+        ("walletcheck record", lambda d: render.wallet_check(d, "r"), holder),
+        ("walletcheck trades", lambda d: render.wallet_check(d, "p"), holder),
+    ]
+
+    for name, fn, base in cards:
+        missing, nulled = [], []
+        for k in base:
+            try:
+                fn({kk: vv for kk, vv in base.items() if kk != k})
+            except Exception as e:
+                missing.append(f"{k}({type(e).__name__})")
+            try:
+                fn({**base, k: None})
+            except Exception as e:
+                nulled.append(f"{k}({type(e).__name__})")
+        check(f"{name} survives any field being absent",
+              missing, [])
+        check(f"{name} survives any field being null",
+              nulled, [])
+
+    # An unread float share prints nothing rather than "0.00%", because a
+    # percentage of the supply is a claim and zero is the wrong one.
+    card = render.wallet({**holder, "pct": None}, 0, 1)
+    check("an unread float share is omitted, not printed as zero",
+          "0.00%" in card, False)
+
+    # And the get(k, 0) trap that made two of these reachable.
+    import inspect
+    from audit import classify, rating
+    for mod in (render, classify, rating):
+        src = inspect.getsource(mod)
+        import re as _re
+        bad = _re.findall(r'\.get\("[a-zA-Z_]+", 0\)\s*[<>=+\-*/:,]', src)
+        check(f"{mod.__name__} has no get(key, 0) used as a number", bad, [])
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

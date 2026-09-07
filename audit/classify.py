@@ -152,7 +152,7 @@ def is_notable(h: dict, params: dict) -> bool:
     """
     if any(l in NOTABLE_REGARDLESS for l in h["labels"]):
         return True
-    return h.get("usdKnown") is True and h.get("usdTotal", 0) >= params["minNotableUsd"]
+    return h.get("usdKnown") is True and (h.get("usdTotal") or 0) >= params["minNotableUsd"]
 
 
 def is_unremarkable(h: dict) -> bool:
@@ -219,7 +219,7 @@ def classify_all(holders: list[dict], token: dict, params: dict, insider_hops: d
         # Fresh: created just before the launch and barely used since.
         if h.get("firstTxTs") and (h.get("entryTs") or launch_ts):
             age_at_entry = (h.get("entryTs") or launch_ts) - h["firstTxTs"]
-            if 0 <= age_at_entry <= p["freshAgeDays"] * DAY and h.get("txCount", 0) < p["freshMaxTx"]:
+            if 0 <= age_at_entry <= p["freshAgeDays"] * DAY and (h.get("txCount") or 0) < p["freshMaxTx"]:
                 _add(h, "fresh", f"wallet was {_days(age_at_entry)} old when it bought,"
                                  f" {h.get('txCount', 0)} txs total")
 
@@ -258,7 +258,7 @@ def classify_all(holders: list[dict], token: dict, params: dict, insider_hops: d
         if h.get("usdKnown"):
             worth = _money(h["usdTotal"])
             in_stables = (f", {_money(h['stableUsd'])} of it in stables"
-                          if h.get("stableUsd", 0) >= p["whaleUsd"] else "")
+                          if (h.get("stableUsd") or 0) >= p["whaleUsd"] else "")
             if h["usdTotal"] >= p["whaleUsd"]:
                 _add(h, "whale", f"{worth} across all holdings{in_stables}")
             elif h["usdTotal"] >= p["richUsd"]:

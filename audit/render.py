@@ -310,7 +310,7 @@ def _pct_of_wallet(h) -> str:
     # Capped at 100: the numerator is the balance at the DexScreener price and
     # the denominator is Helius pricing the same position, and on a thin token
     # they disagree enough to print "104% of wallet".
-    if h.get("usdTotal", 0) > 0 and h.get("positionUsd") is not None:
+    if (h.get("usdTotal") or 0) > 0 and h.get("positionUsd") is not None:
         return f"{min(100, h['positionUsd'] / h['usdTotal'] * 100):.0f}% of wallet"
     return ""
 
@@ -742,11 +742,16 @@ def summary(data: dict) -> str:
 
 def wallet(h: dict, index: int, total: int) -> str:
     L = []
-    tiers = _badges(h["labels"])
-    L.append(f"<b>#{h['rank']}</b> · {esc(' · '.join(tiers))}" if tiers else f"<b>#{h['rank']}</b>")
+    tiers = _badges(h.get("labels") or [])
+    # Every one of these was a hard subscript, and any of them missing
+    # threw out of the button press that drew the card -- which is a
+    # Next button that does nothing rather than a card with a gap in it.
+    rank = h.get("rank")
+    head = f"<b>#{rank}</b>" if rank is not None else "<b>This wallet</b>"
+    L.append(f"{head} · {esc(' · '.join(tiers))}" if tiers else head)
     # Full address, alone, in a code span. Telegram makes those tap-to-copy, and
     # a truncated one copies as "FZ8p…eBeZ" — useless the moment you paste it.
-    L += [f"<code>{esc(h['owner'])}</code>", ""]
+    L += [f"<code>{esc(h.get('owner') or 'address not recorded')}</code>", ""]
 
     if h.get("positionUsd") is None:
         # A bare dash reads as a bug. It means the token has no market price to
@@ -755,7 +760,8 @@ def wallet(h: dict, index: int, total: int) -> str:
     else:
         share = _pct_of_wallet(h)
         L.append(f"<b>Holds</b> {money(h['positionUsd'])}" + (f" — {share}" if share else ""))
-    L.append(f"<b>Float</b> {h['pct']:.2f}% of circulating supply")
+    if isinstance(h.get("pct"), (int, float)):
+        L.append(f"<b>Float</b> {h['pct']:.2f}% of circulating supply")
     # First entry, and what everything after it averaged out to.
     #
     # A wallet that bought 34 times has one entry price on this card and it is
@@ -791,7 +797,7 @@ def wallet(h: dict, index: int, total: int) -> str:
                 else f"sold {h.get('sells')} times")
         L.append(f"{bought}, {sold}")
 
-    if any(l in TIMING for l in h["labels"]):
+    if any(l in TIMING for l in (h.get("labels") or [])):
         if h.get("dormantGapSec"):
             L.append(f"<b>Idle</b> {_idle_for(h['dormantGapSec'])} before buying")
             if (h.get("wokeSec") or 0) >= 60:
@@ -841,7 +847,7 @@ def wallet(h: dict, index: int, total: int) -> str:
             Q.append(f"Tagged: {esc(', '.join(_shown_tags(g)))}")
         if g.get("twitter"):
             Q.append(f'<a href="https://x.com/{esc(g["twitter"])}">@{esc(g["twitter"])}</a>'
-                     f' · {g.get("followers", 0):,} followers')
+                     f' · {g.get("followers") or 0:,} followers')
     else:
         Q.append("<i>No cross-token record for this wallet.</i>")
     L.append(quoted(Q))
@@ -862,9 +868,10 @@ def wallet(h: dict, index: int, total: int) -> str:
     L.append("")
     _w = _worth.reading(h)
     if _w["kind"] == "exact":
-        L.append(f"<b>Net worth</b> {money(h['usdTotal'])} across "
-                 f"{h['positionCount']} priced position{'' if h['positionCount'] == 1 else 's'}")
-        if h.get("stableUsd", 0) > 0 and h["usdTotal"] > 0:
+        _n = h.get("positionCount") or 0
+        L.append(f"<b>Net worth</b> {money(h.get('usdTotal') or 0)} across "
+                 f"{_n} priced position{'' if _n == 1 else 's'}")
+        if (h.get("stableUsd") or 0) > 0 and (h.get("usdTotal") or 0) > 0:
             pct = round(h["stableUsd"] / h["usdTotal"] * 100)
             L.append(f"<b>In stables</b> {money(h['stableUsd'])}"
                      + (f" — {pct}% of it" if pct else ""))
@@ -897,7 +904,7 @@ def wallet(h: dict, index: int, total: int) -> str:
     # offered a Solscan page for every one of its holders. A link that is
     # correct because of who calls it is a link waiting for a new caller.
     _chain = h.get("chain")
-    L += ["", f'<a href="{_link(_chain, "address", h["owner"])}">'
+    L += ["", f'<a href="{_link(_chain, "address", h.get("owner") or "")}">'
               f'Open in {esc(chains.get(_chain).name)} explorer</a>'
               f' · wallet {index + 1} of {total}']
     return fit(L)
@@ -980,24 +987,28 @@ CHUNK = 3400
 
 def _condensed(h: dict) -> str:
     L = []
-    tiers = _badges(h["labels"])
-    L.append(f"<b>#{h['rank']}</b>  {esc(' · '.join(tiers))}")
-    L.append(f"<code>{esc(h['owner'])}</code>")
+    tiers = _badges(h.get("labels") or [])
+    _r = h.get("rank")
+    L.append((f"<b>#{_r}</b>  " if _r is not None else "")
+             + esc(" · ".join(tiers)))
+    L.append(f"<code>{esc(h.get('owner') or '?')}</code>")
 
     held = "—" if h.get("positionUsd") is None else money(h["positionUsd"])
     share = _pct_of_wallet(h)
+    _pct = f" · {h['pct']:.2f}% of float" if isinstance(h.get("pct"), (int, float)) else ""
     L.append(f"holds {held}" + (f" ({share.replace(' of wallet', '')})" if share else "")
-             + f" · {h['pct']:.2f}% of float")
+             + _pct)
     L.append((f"in at {money(h['entryMcap'])} mc" if h.get("entryMcap") else "entry unknown")
              + f" · {moved(h.get('pnlPct'))} since")
 
     if h.get("buys") is not None:
         L.append(f"{h['buys']} buy{'' if h['buys'] == 1 else 's'}, "
                  + ("never sold" if h.get("sells") == 0 else f"{h.get('sells')} sells"))
-    if any(l in TIMING for l in h["labels"]) and (h.get("dormantGapSec") or 0) >= 86400:
+    if any(l in TIMING for l in (h.get("labels") or [])) and (h.get("dormantGapSec") or 0) >= 86400:
         L.append(f"idle {_idle_for(h['dormantGapSec'])} first")
     if h.get("usdKnown"):
-        L.append(f"wallet worth {money(h['usdTotal'])} over {h.get('positionCount', 0)} positions")
+        L.append(f"wallet worth {money(h.get('usdTotal') or 0)} over "
+                 f"{h.get('positionCount') or 0} positions")
     if h.get("pnl"):
         m = "" if h["pnl"].get("floatingPct") is None else f" ({moved(h['pnl']['floatingPct'])})"
         L.append(f"floating {signed(h['pnl']['floatingUsd'])}{m}")
@@ -1058,9 +1069,9 @@ def check_keyboard(sid: str, page: str) -> dict:
 
 def _check_head(r: dict, brief: bool = True) -> list[str]:
     """Who this is, in three lines, on every page."""
-    tiers = _badges(r["labels"])
+    tiers = _badges(r.get("labels") or [])
     L = [f"<b>WALLET</b> · {esc(' · '.join(tiers))}" if tiers else "<b>WALLET</b>",
-         f"<code>{esc(r['address'])}</code>"]
+         f"<code>{esc(r.get('address') or 'address not recorded')}</code>"]
     if not brief:
         return L
     # Identity only. Every figure that was on this line is also the headline of
@@ -1071,8 +1082,8 @@ def _check_head(r: dict, brief: bool = True) -> list[str]:
     # and joined it into " · worth $9.3k" -- a separator with nothing on the
     # left of it, on every page of the card.
     bits = [esc(r["style"])] if r.get("style") else []
-    if r["usdKnown"]:
-        bits.append(f"worth {money(r['usdTotal'])}")
+    if r.get("usdKnown"):
+        bits.append(f"worth {money(r.get('usdTotal') or 0)}")
     if not bits:
         return L
     return L + ["", "<i>" + " · ".join(bits) + "</i>"]
@@ -1106,11 +1117,13 @@ def _check_main(r: dict) -> str:
     L += ["", "<b>💰 MONEY</b>"]
     _w = _worth.reading(r)
     if _w["kind"] == "exact":
-        L.append(f"Net worth <b>{money(r['usdTotal'])}</b> across "
-                 f"{r['positionCount']} priced position{'' if r['positionCount'] == 1 else 's'}")
-        if r["stableUsd"] > 0:
-            pct = round(r["stableUsd"] / r["usdTotal"] * 100) if r["usdTotal"] else 0
-            L.append(f"In stables {money(r['stableUsd'])}"
+        L.append(f"Net worth <b>{money(r.get('usdTotal') or 0)}</b> across "
+                 f"{r.get('positionCount') or 0} priced position"
+                 f"{'' if (r.get('positionCount') or 0) == 1 else 's'}")
+        if (r.get("stableUsd") or 0) > 0:
+            pct = (round((r.get("stableUsd") or 0) / r["usdTotal"] * 100)
+                   if r.get("usdTotal") else 0)
+            L.append(f"In stables {money(r.get('stableUsd') or 0)}"
                      + (f" — {pct}% of it" if pct else ""))
     else:
         L.append("Net worth " + _worth_tail(_w))
@@ -1130,8 +1143,10 @@ def _check_main(r: dict) -> str:
                  else f"Active since at least {_stamp(r['firstTxTs'])}")
     if r.get("lastTxTs"):
         L.append(f"Last active {_stamp(r['lastTxTs'])}")
-    L.append(f"Transactions {r['txCount']:,}{'' if r['txExact'] else '+'}"
-             + ("" if r["txExact"] else " <i>— older history not read</i>"))
+    if r.get("txCount") is not None:
+        _exact = r.get("txExact") is not False
+        L.append(f"Transactions {r['txCount']:,}{'' if _exact else '+'}"
+                 + ("" if _exact else " <i>— older history not read</i>"))
 
     # Per chain. This was hardcoded to Solscan and was correct for exactly as
     # long as /walletcheck refused EVM addresses at the door -- the moment it
@@ -1139,7 +1154,7 @@ def _check_main(r: dict) -> str:
     # for an address Solscan has never heard of. The alert card learned this
     # first; this is the same lesson arriving at the second renderer.
     _chain = r.get("chain")
-    L += ["", f'<a href="{_link(_chain, "address", r["address"])}">'
+    L += ["", f'<a href="{_link(_chain, "address", r.get("address") or "")}">'
               f'Open in {esc(chains.get(_chain).name)} explorer</a>']
     return fit(L)
 
@@ -1232,7 +1247,7 @@ def _check_record(r: dict) -> str:
         who.append(f"Tagged <b>{esc(', '.join(_shown_tags(g)))}</b>")
     if g.get("twitter"):
         who.append(f'<a href="https://x.com/{esc(g["twitter"])}">@{esc(g["twitter"])}</a>'
-                   f' · {g.get("followers", 0):,} followers')
+                   f' · {g.get("followers") or 0:,} followers')
     if g.get("createdTokens"):
         who.append(f"Deployed {g['createdTokens']} token"
                    f"{'' if g['createdTokens'] == 1 else 's'} of its own")
@@ -1244,7 +1259,7 @@ def _check_record(r: dict) -> str:
     # looking at one -- and it indexes no other chain, so on an EVM wallet it
     # is a link to a page about nothing. Sent to that chain's explorer instead.
     _chain = r.get("chain")
-    L += ["", f'<a href="{_link(_chain, "address", r["address"])}">'
+    L += ["", f'<a href="{_link(_chain, "address", r.get("address") or "")}">'
               + ("Open in GMGN</a>" if chains.get(_chain).key == "solana"
                  else f'Open in {esc(chains.get(_chain).name)} explorer</a>')]
     return fit(L)
@@ -1738,7 +1753,7 @@ def watch_dca(hit: dict) -> str:
     return "\n".join([
         f"➕ <b>{esc(' · '.join(tiers))}</b> added to "
         f"<b>{esc(_ticker(hit.get('symbol')))}</b>",
-        f"<b>Topped up {money(hit['buyUsd'])}</b>"
+        f"<b>Topped up {money(hit.get('buyUsd') or 0)}</b>"
         + (f" at {money(hit['mcap'])} mc" + _since_watched(hit)
            if hit.get("mcap") else " — <i>market cap unavailable</i>")
         # One line can cover several buys, because buys inside the quiet window
@@ -1752,7 +1767,7 @@ def watch_dca(hit: dict) -> str:
         # total alone cannot tell those apart.
         *(( [_clips(hit["clips"])] ) if len(hit.get("clips") or []) > 1 else []),
         f"🪙 <b>CA</b> <code>{esc(hit.get('mint') or '')}</code>",
-        f"👤 <b>Buyer</b> <code>{esc(hit['owner'])}</code>",
+        f"👤 <b>Buyer</b> <code>{esc(hit.get('owner') or '?')}</code>",
     ] + _position_block(hit))
 
 
@@ -1981,10 +1996,10 @@ def watch_alert(hit: dict) -> str:
         pos = hit.get("position") or {}
         exact = (pos.get("txs") - 1) if (pos.get("txs") and not pos.get("partial")) else None
         count = f"{exact}" if exact is not None else f"{prior}+"
-        bought = (f"<b>Added {money(hit['buyUsd'])}</b>"
+        bought = (f"<b>Added {money(hit.get('buyUsd') or 0)}</b>"
                   f" — <i>already {count} transactions on this token</i>")
     elif prior == 0:
-        bought = f"<b>First buy — {money(hit['buyUsd'])}</b>"
+        bought = f"<b>First buy — {money(hit.get('buyUsd') or 0)}</b>"
     else:
         # priorTxs is None: the history lookup did not answer. It is NOT zero,
         # and it is not "the first buy I saw" either -- both of those are claims
@@ -1994,7 +2009,7 @@ def watch_alert(hit: dict) -> str:
         # reports: a wallet with a hundred prior transactions kept being
         # announced as a first buyer, and every fix so far addressed why the
         # lookup failed rather than what to print when it does.
-        bought = f"<b>Bought {money(hit['buyUsd'])}</b>"
+        bought = f"<b>Bought {money(hit.get('buyUsd') or 0)}</b>"
     # The market cap the buy happened at, on the same line as the size.
     #
     # This is the number the whole alert is for: $312 at a $200k cap and $312
@@ -2107,7 +2122,7 @@ def watch_alert(hit: dict) -> str:
     # otherwise correct, and judge_base had been setting "chain" all along.
     chain = hit.get("chain")
     L += ["", f'<a href="{_link(chain, "chart", hit.get("mint"))}">Chart</a>'
-              f' · <a href="{_link(chain, "tx", hit["sig"])}">Transaction</a>'
+              f' · <a href="{_link(chain, "tx", hit.get("sig") or "")}">Transaction</a>'
               f' · <a href="{_link(chain, "address", addr)}">Wallet</a>']
     return fit(L)
 

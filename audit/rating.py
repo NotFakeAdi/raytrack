@@ -191,11 +191,11 @@ def rate_holder(h: dict, *, record=None, params=None, gmgn=None) -> dict:
     # Size and spread. Money that survived being spread across a portfolio has
     # been managed; a single position is a bet.
     if h.get("usdKnown"):
-        if h.get("usdTotal", 0) >= params.get("whaleUsd", 100000):
+        if (h.get("usdTotal") or 0) >= params.get("whaleUsd", 100000):
             add(10, "carries whale-scale capital")
-        if h.get("positionCount", 0) >= 8:
+        if (h.get("positionCount") or 0) >= 8:
             add(8, f"holds {h['positionCount']} priced positions")
-        elif h.get("positionCount", 0) <= 1 and not h.get("unpricedCount"):
+        elif (h.get("positionCount") or 0) <= 1 and not h.get("unpricedCount"):
             # Only when there is genuinely nothing else. positionCount counts
             # the holdings that could be PRICED, and on an EVM chain a wallet
             # routinely carries thousands of unpriced airdrops alongside them --
@@ -208,7 +208,7 @@ def rate_holder(h: dict, *, record=None, params=None, gmgn=None) -> dict:
         pos, total = h.get("positionUsd"), h.get("usdTotal") or 0
         if pos and total and pos / total > 0.9:
             add(-10, "almost the whole wallet is in this one token")
-        if h.get("stableUsd", 0) > total * 0.1:
+        if (h.get("stableUsd") or 0) > total * 0.1:
             add(5, "keeps a stable reserve")
 
     # Only worth saying when there is no cross-token record to say it better.

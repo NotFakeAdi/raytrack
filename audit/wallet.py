@@ -344,6 +344,14 @@ async def check_wallet(address: str, on_progress=None) -> dict:
 
         return {
             "address": address,
+            # Stamped, like the EVM report has been. Absent, every reader fell
+            # back to chains.DEFAULT -- which IS Solana, so the links happened
+            # to come out right and nothing looked wrong. That is the shape of
+            # the bug this file keeps hitting: a default that is correct today
+            # and silently wrong the moment a second chain reaches the same
+            # renderer. The two wallet paths now describe themselves the same
+            # way rather than one of them relying on the fallback.
+            "chain": "solana",
             "elapsed": round(time.time() - started),
             "apiCalls": h.calls,
             "gmgnStatus": gmgn_status,

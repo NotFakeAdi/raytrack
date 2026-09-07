@@ -50,7 +50,7 @@ def get_wallet(address: str, chain: str | None = None) -> dict | None:
     w = _wallets.get(_key(address, chain))
     if not w:
         return None
-    if time.time() - w.get("enrichedAt", 0) > WALLET_TTL:
+    if time.time() - (w.get("enrichedAt") or 0) > WALLET_TTL:
         return None
     # A copy, not the stored object.
     #
@@ -103,7 +103,7 @@ def get_gmgn(address: str, chain: str | None = None) -> dict | None:
     r = _gmgn.get(_key(address, chain))
     if not r:
         return None
-    if time.time() - r.get("fetchedAt", 0) > GMGN_TTL:
+    if time.time() - (r.get("fetchedAt") or 0) > GMGN_TTL:
         return None
     return r
 

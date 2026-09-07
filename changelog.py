@@ -16,6 +16,31 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.07.64",
+        "headline": "Cards no longer die on a value that did not read",
+        "fixed": [
+            "A deep pass over every card, dropping each field in turn and then "
+            "setting each to null. <b>Eleven</b> places would throw rather than "
+            "leave a gap — and because a card is built before it is sent, a "
+            "throw means the message never changes and the <b>button looks "
+            "dead</b>. That is the same failure as the scan pager stopping at "
+            "the 8th wallet, and it could have hit the alert card too, where "
+            "the cost is a missed alert rather than a blank line.",
+            "The reason two of them were reachable: <code>get(key, 0)</code> "
+            "returns <b>null</b> when the key exists and is empty — the default "
+            "only applies to a missing key. That pattern was also live in the "
+            "scan's own classifier and rating, where it would take down a whole "
+            "scan rather than one card.",
+            "A wallet whose share of supply could not be read no longer prints "
+            "<b>0.00% of circulating supply</b>. That is a claim, and zero is "
+            "the wrong one — the line is dropped instead.",
+            "The Solana wallet report now states its chain, like the Ethereum "
+            "and Base ones do. It was relying on the default being Solana, "
+            "which was right today and silently wrong the moment a second "
+            "chain reached the same card.",
+        ],
+    },
+    {
         "version": "2026.09.07.63",
         "headline": "Buttons that did nothing now either work or say why",
         "fixed": [

@@ -19,6 +19,17 @@ the EVM chains and never will.
 Adding a chain should be a row and a test, not a subclass. If you find yourself
 wanting `if chain == ...` outside this file, the thing you are branching on
 probably wants to be a field here instead.
+
+BNB is deliberately absent, and it is not an oversight to correct. The note that
+used to be in CLAUDE.md said ETH and BNB both come free on the Blockscout
+pattern. Half of that is true: eth.blockscout.com answers, and BNB has no
+Blockscout instance at all -- bsc., bnb. and binance.blockscout.com all returned
+404 on 2026-09-07. Its free alternative, BscScan, needs an API key, which is the
+one thing the Base work was built to avoid. Adding a row for it would mean a
+chain whose wallets cannot be read: no dormancy, no age, no worth, which is two
+of the three signals an alert exists to report. If a keyless BNB index ever
+appears, it is a row here and a set of tests -- not a URL bolted onto this
+comment.
 """
 import os
 from dataclasses import dataclass, field
@@ -40,32 +51,24 @@ class Chain:
     chain_id: int | None = None   # EIP-155 id, EVM only
     block_seconds: int = 2        # how long one block takes, for block<->time
     max_block_span: int = 2000    # how wide one eth_getLogs may reach
-    # What pools quote in, and to how many places. Not cosmetic: BNB's USDT has
-    # EIGHTEEN decimals where Ethereum's has six, and defaulting to eighteen
-    # would price every USDC-quoted buy at a trillionth of its size -- which
-    # reads as no buys at all rather than as an error. This is the same lesson
-    # the CUBE "0 tokens" alert taught, one level up.
+    # What pools quote in, and to how many places. Not cosmetic, and per chain
+    # rather than per symbol: USDC has six decimals against WETH's eighteen, and
+    # defaulting to eighteen prices every USDC-quoted buy at a trillionth of its
+    # size -- which reads as no buys at all rather than as an error. The same
+    # symbol is not the same number of places on every chain either, so this
+    # table is keyed by address and cannot be shared between rows. It is the
+    # CUBE "0 tokens" alert one level up.
     quotes: dict = field(default_factory=dict)
 
     @property
     def is_evm(self) -> bool:
         return self.family == "evm"
 
-    @property
-    def indexed(self) -> bool:
-        """Whether a wallet's history can be read at all on this chain.
-
-        Without an explorer API there is no transaction list, and without that
-        there is no dormancy, no wallet age and no holder list -- two of the
-        three signals an alert exists to report. A chain that is not indexed
-        can still be watched for buys over RPC, but a card about one must not
-        imply it looked at history and found none.
-
-        Only ever an open question for EVM chains: Solana's history comes from
-        Helius rather than from a Blockscout-shaped API, so keying this off
-        `scan` alone would have called the best-covered chain unreadable.
-        """
-        return bool(self.scan) if self.is_evm else True
+    # There is deliberately no `indexed` flag. Every chain here can have its
+    # wallets read -- Solana through Helius, the EVM chains through Blockscout
+    # -- so a flag would be True everywhere and would only ever be a place for
+    # false confidence to hide. The chain that could not be read was BNB, and
+    # the answer to that was to leave it out rather than to carry a boolean.
 
 
 def _env(key: str, suffix: str, fallback: str | None) -> str | None:
@@ -128,37 +131,7 @@ BASE = Chain(
     },
 )
 
-# BNB has no `scan`, and that is a measured fact rather than a gap waiting for
-# a URL. Blockscout runs no BNB instance: bsc.blockscout.com, bnb.blockscout.com
-# and binance.blockscout.com all answer 404 (checked 2026-09-07), so the pattern
-# Ethereum and Base share does not reach it. The free alternative is BscScan,
-# which needs an API key -- the one thing Base support was built to avoid.
-#
-# The row is here so the links and the price lookups are right, and so that
-# `indexed` is False rather than the code assuming an explorer that is not
-# there. Until a key or an index exists, BNB can be watched over RPC but its
-# wallets cannot be read, and a card must say so rather than report an empty
-# history as a quiet wallet.
-BNB = Chain(
-    key="bnb", name="BNB Chain", family="evm", native="BNB", chain_id=56,
-    gecko="bsc", dexscreener="bsc",
-    rpc=_env("bnb", "RPC_URL", "https://bsc-rpc.publicnode.com"),
-    scan=_env("bnb", "SCAN_URL", None),
-    tx_url="https://bscscan.com/tx/{}",
-    address_url="https://bscscan.com/address/{}",
-    chart_url="https://dexscreener.com/bsc/{}",
-    block_seconds=3,
-    quotes={
-        "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c": ("WBNB", 18),
-        # Eighteen, not six. BNB's stablecoins are the reason `quotes` carries
-        # decimals per chain instead of per symbol.
-        "0x55d398326f99059ff775485246999027b3197955": ("USDT", 18),
-        "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d": ("USDC", 18),
-        "0xe9e7cea3dedca5984780bafc599bd69add087d56": ("BUSD", 18),
-    },
-)
-
-ALL = (SOLANA, ETHEREUM, BASE, BNB)
+ALL = (SOLANA, ETHEREUM, BASE)
 BY_KEY = {c.key: c for c in ALL}
 
 # The EVM chains a bare 0x address could be on, in the order worth asking. An

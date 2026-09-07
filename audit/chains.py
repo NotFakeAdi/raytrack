@@ -162,7 +162,24 @@ def get(key: str | None) -> Chain:
     return BY_KEY.get((key or "").lower()) or DEFAULT
 
 
-def for_dexscreener(chain_id: str | None) -> Chain | None:
-    """Whatever a price index called the network, as a chain of ours."""
-    want = (chain_id or "").lower()
-    return next((c for c in ALL if c.dexscreener == want), None)
+def from_index(chain_id: str | None) -> Chain | None:
+    """Whatever a price index called the network, as a chain of ours.
+
+    This is the only way to learn which chain a TOKEN is on, and it works
+    because the indexes are asked about the token anyway -- the answer is
+    already in the market row a watch just fetched, so it costs no extra call.
+
+    Both vocabularies are matched because the indexes disagree with each other:
+    DexScreener says "ethereum" where GeckoTerminal says "eth", and a market
+    row can arrive from either one depending on which answered first. Matching
+    only DexScreener's would have quietly resolved every Gecko-sourced
+    Ethereum token to nothing, and nothing falls back to Base.
+
+    None when the row carries no chain or names one this bot does not read --
+    the caller decides what to do about that, because "no answer" and "a chain
+    we do not support" want different sentences.
+    """
+    want = (chain_id or "").strip().lower()
+    if not want:
+        return None
+    return next((c for c in ALL if want in (c.dexscreener, c.gecko)), None)

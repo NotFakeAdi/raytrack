@@ -20,6 +20,7 @@ import access
 import usage
 import changelog
 from audit import market as audit_market
+from audit import chains as audit_chains
 from audit import evm as audit_evm
 from audit.helius import Helius
 from audit.solana import SolanaAdapter
@@ -701,20 +702,41 @@ async def _quote_prices() -> dict:
     global _quote_px, _quote_at
     if _quote_px and time.time() - _quote_at < 300:
         return _quote_px
+    # A stablecoin is a dollar on every chain.
     px = {a: 1.0 for a, (sym, _d) in _QUOTES.items() if sym.startswith("USD")}
-    eth = await audit_evm.Base(client).coin_price()
-    if eth:
-        px["0x4200000000000000000000000000000000000006"] = eth
+
+    # The wrapped native, per chain, and NOT just Base's.
+    #
+    # This priced 0x4200…0006 alone, which is Base's WETH. Ethereum's WETH is a
+    # different address for the same asset, and poll_evm drops any leg whose
+    # quote side it cannot value -- without a word, because an unpriced quote
+    # is not an error, it is just nothing to report. So every WETH-quoted buy
+    # on Ethereum, which is nearly all of them, would have been swept, parsed,
+    # and then silently thrown away.
+    for chain in audit_chains.EVM_CHAINS:
+        wrapped = [a for a, (sym, _d) in chain.quotes.items()
+                   if sym.lower() == "w" + chain.native.lower()]
+        if not wrapped:
+            continue
+        rate = await audit_evm.EvmChain(client, chain).coin_price()
+        if rate:
+            for a in wrapped:
+                px[a] = rate
     if px:
         _quote_px, _quote_at = px, time.time()
     return _quote_px
 
 
 async def base_sweep() -> None:
-    """One pass over the Base pools, and a card for anything that earns one."""
-    if not watch.base_mints():
+    """One pass over every EVM chain's pools, and a card for what earns one.
+
+    Still called base_sweep because that is what schedules it and what the logs
+    say, but it is no longer Base alone: poll_all_evm walks the chains and a
+    chain nobody is watching returns without a call.
+    """
+    if not any(watch.evm_mints(c.key) for c in audit_chains.EVM_CHAINS):
         return
-    legs = await watch.poll_base(client, await _quote_prices())
+    legs = await watch.poll_all_evm(client, await _quote_prices())
     if not legs:
         return
 

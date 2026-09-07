@@ -2608,7 +2608,11 @@ def test_a_token_amount_is_read_at_the_token_s_own_decimals():
 
     add = inspect.getsource(watch.add)
     check("a new watch does not assume eighteen", '"decimals": None' in add, True)
-    poll = inspect.getsource(watch.poll_base)
+    # poll_base is a one-line wrapper now; poll_evm owns the sweep. Both are
+    # checked, because a guard the entry point no longer reaches is not a guard.
+    poll = inspect.getsource(watch.poll_evm)
+    check("Base's sweep still goes through it",
+          "poll_evm(client, chains.BASE" in inspect.getsource(watch.poll_base), True)
     check("the first sweep reads it, repairing watches already placed",
           "b.token_decimals(mint)" in poll, True)
     check("and a token whose decimals will not read is skipped, not guessed",
@@ -2657,9 +2661,21 @@ def test_a_base_sweep_cannot_stall_the_worker_or_blame_a_router():
     check("the two explorer reads run at once",
           "asyncio.gather(" in jb, True)
 
-    poll = inspect.getsource(watch.poll_base)
+    # poll_base is a one-line wrapper now; poll_evm owns the sweep. Both are
+    # checked, because a guard the entry point no longer reaches is not a guard.
+    poll = inspect.getsource(watch.poll_evm)
+    check("Base's sweep still goes through it",
+          "poll_evm(client, chains.BASE" in inspect.getsource(watch.poll_base), True)
     check("every pool is read in one request", "b.logs(pools," in poll, True)
-    check("with one cursor for the sweep", '_db["baseBlock"]' in poll, True)
+    check("with one cursor for the sweep", "_db[cursor] = head" in poll, True)
+    # Base's cursor key is literally "baseBlock" and must stay that way: the
+    # running instance has one on its volume with a real block number in it,
+    # and a rename resets it to head -- which silently skips every buy between
+    # the last sweep and the deploy.
+    check("and Base's cursor keeps the name the volume already holds",
+          watch._cursor_key("base"), "baseBlock")
+    check("while a new chain gets its own",
+          watch._cursor_key("ethereum"), "ethereumBlock")
     check("and a gap in coverage is said out loud", "behind by" in poll, True)
 
     snap = inspect.getsource(watch._token_snapshot)
@@ -2719,7 +2735,11 @@ def test_a_base_watch_does_not_reach_the_solana_webhook():
     check("the Solana pool widener skips other chains",
           'chain") not in (None, "solana")' in src, True)
 
-    poll = inspect.getsource(watch.poll_base)
+    # poll_base is a one-line wrapper now; poll_evm owns the sweep. Both are
+    # checked, because a guard the entry point no longer reaches is not a guard.
+    poll = inspect.getsource(watch.poll_evm)
+    check("Base's sweep still goes through it",
+          "poll_evm(client, chains.BASE" in inspect.getsource(watch.poll_base), True)
     check("one sweep cannot ask for an unbounded range",
           "MAX_BLOCK_SPAN" in poll, True)
     check("only buys over the floor cost a signer lookup",
@@ -3193,6 +3213,54 @@ def test_pricing_cannot_stall_the_webhook():
           "h.get_balance(leg[\"wallet\"]), timeout=8" in src, True)
     check("and the budget is under half a minute",
           watch.PRICE_BUDGET <= 30, True)
+
+
+def test_a_token_is_filed_on_the_chain_the_index_names():
+    """Ethereum support. A watch used to take the chain from the address, and
+    an 0x address is valid on Ethereum and Base at once -- so every EVM token
+    was filed as Base. Correct while Base was the only EVM chain, and a silent
+    mis-file the moment it was not: the sweep would read Base's chain for a
+    pool that is not on it and report, truthfully and forever, no buyers.
+
+    The market row already carries chainId, so the right answer costs nothing.
+    """
+    import inspect
+
+    from audit import chains, watch
+
+    # Both vocabularies. DexScreener says "ethereum", GeckoTerminal says "eth",
+    # and a row arrives from whichever answered -- matching only one of them
+    # resolves half the Ethereum tokens to nothing, and nothing falls back.
+    for named, want in (("ethereum", "ethereum"), ("eth", "ethereum"),
+                        ("base", "base"), ("solana", "solana")):
+        got = chains.from_index(named)
+        check(f"{named} resolves to {want}", got.key if got else None, want)
+    check("a chain this bot does not read resolves to nothing",
+          chains.from_index("bsc"), None)
+    check("and so does a row with no chain on it", chains.from_index(""), None)
+
+    src = inspect.getsource(watch.add)
+    check("the chain comes from the index, not the address",
+          "chains.from_index(" in src, True)
+    check("an unsupported chain is refused by name, not filed as Base",
+          'does not read' in src, True)
+
+    # The sweep must actually visit the new chain, or a watch on it is a row
+    # in a file that nothing reads.
+    check("every EVM chain is swept",
+          "for chain in chains.EVM_CHAINS" in inspect.getsource(watch.poll_all_evm), True)
+    check("and one chain failing does not stop the others",
+          "except Exception" in inspect.getsource(watch.poll_all_evm), True)
+    check("Ethereum is one of them", "ethereum" in [c.key for c in chains.EVM_CHAINS], True)
+
+    # The quote side has to be priced per chain or the legs are dropped in
+    # silence -- poll_evm skips any leg whose quote it cannot value.
+    import app
+    q = inspect.getsource(app._quote_prices)
+    check("every chain's wrapped native is priced, not just Base's",
+          "for chain in audit_chains.EVM_CHAINS" in q, True)
+    check("and it is found by symbol rather than a pasted address",
+          '"w" + chain.native.lower()' in q, True)
 
 
 def test_a_chain_is_a_row_and_every_row_is_complete():

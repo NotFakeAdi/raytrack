@@ -24,7 +24,7 @@ import httpx
 from . import chains as _chains
 from . import evm as _evm
 from .helius import Helius
-from .market import market_for
+from .market import jupiter_holders, market_for
 from .solana import SolanaAdapter, exclusion_kind
 
 COUNT_PAGES = 3        # 3,000 token accounts, purely to count holders
@@ -176,7 +176,7 @@ async def _chain_evm(client, mint: str, chain) -> dict:
     return out
 
 
-async def _chain(mint: str) -> dict:
+async def _chain(mint: str, client=None) -> dict:
     """The mint account, the biggest holders and the holder count.
 
     All three start together. They used to run one after another -- and the
@@ -201,6 +201,27 @@ async def _chain(mint: str) -> dict:
             and the rest fetched together only when the first comes back full,
             so a token with under a thousand holders costs a single call.
             """
+            # Jupiter first, because it answers this exactly and for free.
+            #
+            # Counted on /price for BONK: paging Helius cost THREE
+            # getTokenAccounts calls and produced a floor ("4,000+"), because
+            # a full first page means there are more and the cap stops at
+            # three thousand. Jupiter returns the real number in one call,
+            # 0.1s, and no Helius credits at all -- and /holders has been
+            # reading it that way all along, so the two commands were paying
+            # different prices for the same fact and printing different
+            # answers for it.
+            #
+            # The paging stays as the fallback: Jupiter does not know a token
+            # minutes old, which is exactly the kind people paste.
+            if client is not None:
+                try:
+                    jup = await asyncio.wait_for(
+                        jupiter_holders(client, mint), COUNT_BUDGET)
+                    if jup and jup.get("now"):
+                        return int(jup["now"]), False
+                except Exception:
+                    pass
             try:
                 first = await asyncio.wait_for(
                     h.get_token_accounts(mint, page=1), COUNT_BUDGET)
@@ -293,7 +314,7 @@ async def quote(client: httpx.AsyncClient, mint: str, market=_UNSET) -> dict:
         # the other one.
         market, chain = await asyncio.gather(
             market_for(client, mint) if market is _UNSET else _already(market),
-            asyncio.wait_for(_chain(mint), CHAIN_BUDGET),
+            asyncio.wait_for(_chain(mint, client), CHAIN_BUDGET),
             return_exceptions=True,
         )
     if isinstance(market, BaseException):

@@ -4933,6 +4933,37 @@ def test_the_coin_price_is_fetched_once_per_chain_not_once_per_wallet():
     evm._COIN_CACHE.clear()
 
 
+def test_price_does_not_pay_helius_for_a_number_jupiter_gives_away():
+    """Counted across the whole bot, not just the EVM side: /price for BONK
+    made seven Helius calls and three of them were getTokenAccounts, paging
+    for a holder count -- which then came out as a FLOOR, because a full first
+    page means there are more and the cap stops at three thousand.
+
+    /holders had been reading that same number from Jupiter all along: one
+    call, 0.1s, free, and exact. So two commands were paying different prices
+    for the same fact and printing different answers for it.
+
+    After: four calls, and 1,013,759 holders instead of "3,000+".
+    """
+    import inspect
+    from audit import quote
+
+    src = inspect.getsource(quote._chain)
+    check("the free index is asked first", "jupiter_holders(client, mint)" in src, True)
+    check("and its answer is exact, not a floor",
+          'return int(jup["now"]), False' in src, True)
+    # The paging must stay. Jupiter does not know a token minutes old, which is
+    # exactly the kind people paste into a chat.
+    check("Helius paging is still there behind it",
+          "get_token_accounts(mint, page=1)" in src, True)
+    check("and it is only reached when Jupiter gave nothing",
+          src.index("jupiter_holders") < src.index("get_token_accounts"), True)
+    # The client has to actually arrive, or the whole branch is dead code that
+    # passes this test by never running.
+    check("quote passes its client down",
+          "_chain(mint, client)" in inspect.getsource(quote.quote), True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

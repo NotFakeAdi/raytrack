@@ -16,6 +16,21 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.07.62",
+        "headline": "/price got cheaper and its holder count got real",
+        "fixed": [
+            "<b>/price</b> was paging Helius three times for a holder count "
+            "and then reporting it as a floor — <i>“3,000+”</i> — because a "
+            "full page means there are more. <b>/holders</b> has been reading "
+            "the same number from Jupiter all along: one call, free, exact. So "
+            "the two commands were paying different prices for the same fact "
+            "and printing different answers for it.",
+            "BONK now reads <b>1,013,759 holders</b> instead of “3,000+”, and "
+            "the card costs <b>four Helius calls instead of seven</b>. A token "
+            "too new for Jupiter still falls back to the old paging.",
+        ],
+    },
+    {
         "version": "2026.09.07.61",
         "headline": "Fewer requests per wallet",
         "fixed": [

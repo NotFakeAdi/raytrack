@@ -95,7 +95,11 @@ async def run_scan_evm(ca: str, chain=None, raw_params: dict | None = None,
         dec = int(token.get("decimals") or 18)
 
         progress(stage="Reading the holder list")
-        page = await x.get_holders(ca, top_n=top_n)
+        # Its own progress, forwarded. This step is the flakiest read in the
+        # scan and it was the one with no feedback at all: a Base retry sat at
+        # 0% under one unchanging line for minutes and read as a hang.
+        page = await x.get_holders(ca, top_n=top_n,
+                                   on_progress=lambda msg: progress(stage=msg))
         if not page.holders:
             raise ValueError(
                 "The explorer returned no holders for that contract. That is "
@@ -104,6 +108,9 @@ async def run_scan_evm(ca: str, chain=None, raw_params: dict | None = None,
 
         supply = max(1, int(token.get("supply") or 0))
         circulating = max(1, supply - page.excluded_amount)
+        # Read here rather than after the loop: every holder's worth is
+        # corrected against it, so it has to exist before the first one runs.
+        spot = market.get("priceUsd")
 
         total = len(page.holders)
         progress(stage=f"Reading {total} wallets", total=total, done=0)
@@ -118,6 +125,7 @@ async def run_scan_evm(ca: str, chain=None, raw_params: dict | None = None,
                 return_exceptions=True)
             w = w if isinstance(w, dict) else {}
             priced = priced if isinstance(priced, dict) else {}
+            priced = _reprice(priced, ca, spot)
 
             # The entry point costs up to three explorer calls, and it is worth
             # exactly nothing without a history to measure against: dormancy is
@@ -195,7 +203,6 @@ async def run_scan_evm(ca: str, chain=None, raw_params: dict | None = None,
         }
         classify_all(holders, for_classify, params)
 
-        spot = market.get("priceUsd")
         elapsed = round(time.time() - started, 1)
         notable = [h for h in holders if is_notable(h, params)]
 
@@ -231,6 +238,13 @@ async def run_scan_evm(ca: str, chain=None, raw_params: dict | None = None,
                 "positionCount": h["positionCount"],
                 "positions": [{"symbol": p["symbol"], "usd": round(p["usd"])}
                               for p in h["positions"][:8]],
+                # What this holding is worth at the price this scan ran at.
+                # It was passed to the rating and never put on the row, so the
+                # card printed "Holds -- no market price for this token" three
+                # lines above "HOLDINGS / ASTEROID -- $846k". One scan, one
+                # token, two answers, and the reader cannot tell which is the
+                # broken one.
+                "positionUsd": round(ui_amount * spot) if spot else None,
                 "notable": is_notable(h, params),
                 "wokeSec": h.get("wokeSec"),
                 # Carried per holder because it is per holder: a full first page
@@ -287,6 +301,45 @@ async def run_scan_evm(ca: str, chain=None, raw_params: dict | None = None,
                          for e in page.excluded],
             "holders": [one(h, i + 1) for i, h in enumerate(holders)],
         }
+
+
+def _reprice(priced: dict, ca: str, spot) -> dict:
+    """Value the scanned token at the market price, not the explorer's.
+
+    The card shows this one holding twice -- "Holds $X" from the market price,
+    and a HOLDINGS row from the priced portfolio -- and they disagreed by 4.5x
+    on the first token this was pointed at:
+
+        ASTEROID   market  $0.00002091   (8.8M cap / 420.69B supply, checks out)
+                   explorer $0.00009349
+
+    Blockscout carries its own exchange_rate per token and it is not the market
+    price. For a liquid token they agree; for a thin one the explorer's number
+    can be stale by multiples, and it feeds net worth, which feeds the whale
+    and rich labels. The same holding read $846k on one line and $189k on
+    another, and nothing on the card said which to believe.
+
+    So the token being scanned -- the only one here with a market read to check
+    against -- is valued at the market price in both places, and the total is
+    adjusted by the difference. Every OTHER holding still carries the
+    explorer's rate, because there is nothing free to check those against; that
+    is a real limit on how precise a net worth on this chain can be, and it is
+    why the total is a figure rather than a guarantee.
+    """
+    if not spot or not priced.get("usdKnown"):
+        return priced
+    out = dict(priced)
+    rows, delta = [], 0.0
+    for p in (out.get("positions") or []):
+        if (p.get("address") or "").lower() == (ca or "").lower() and p.get("qty"):
+            fixed = p["qty"] * float(spot)
+            delta += fixed - (p.get("usd") or 0)
+            p = {**p, "usd": fixed}
+        rows.append(p)
+    rows.sort(key=lambda p: -(p.get("usd") or 0))
+    out["positions"] = rows
+    out["usdTotal"] = max(0.0, float(out.get("usdTotal") or 0) + delta)
+    return out
 
 
 async def _priced(x, owner: str) -> dict:

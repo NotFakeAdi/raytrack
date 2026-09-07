@@ -16,6 +16,36 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.07.55",
+        "headline": "A stuck scan can be stopped, and a scan card stops arguing with itself",
+        "added": [
+            "When a scan is already running, the reply now carries a "
+            "<b>🛑 Cancel it and scan this</b> button — and says what is "
+            "running and for how long. <i>“One at a time”</i> was true and had "
+            "no way out of itself: a scan wedged on an explorer that would not "
+            "answer held the slot until it timed out minutes later. Works the "
+            "same on Solana, Ethereum and Base.",
+        ],
+        "fixed": [
+            "A scan card said <b>“Holds — no market price for this token”</b> "
+            "and then listed that same token at <b>$846k</b> four lines below. "
+            "Both came from one scan and only one could be right.",
+            "It was neither, quite. The explorer carries its own price per "
+            "token and it is not the market price — for that token it was "
+            "<b>4.5× too high</b>, which is what produced the $846k. The token "
+            "being scanned is now valued at the market price everywhere on the "
+            "card, and the real figure was $189k.",
+            "A wallet was told it <b>“holds nothing but this token”</b>, and "
+            "docked points for it, when the explorer had simply failed to put "
+            "a price on the 2,127 other things it held. Unknown holdings are "
+            "not absent holdings.",
+            "Holder cards on Ethereum and Base offered <b>“Open in Solscan”</b>.",
+            "A scan that hit a refusing explorer sat at 0% without a word. It "
+            "now says which page it is reading, says when it is retrying, and "
+            "gives up on a clock instead of going quiet for minutes.",
+        ],
+    },
+    {
         "version": "2026.09.07.54",
         "headline": "Two things an alert card was saying that it did not know",
         "fixed": [

@@ -538,8 +538,8 @@ class EvmChain:
         # Ran out of pages with more still behind them.
         return None
 
-    async def get_holders(self, ca: str, *, top_n: int = 50,
-                          max_pages: int = 3) -> "HolderPage":
+    async def get_holders(self, ca: str, *, top_n: int = 50, max_pages: int = 3,
+                          deadline: float = 90.0, on_progress=None) -> "HolderPage":
         """The biggest holders, in the shape a scan already reads.
 
         Contracts are excluded rather than ranked. The largest holder of almost
@@ -557,14 +557,43 @@ class EvmChain:
         do. native_balance is left at zero rather than guessed; it would cost
         one call per holder, and nothing on an EVM card reads it yet.
         """
+        # Bounded in wall-clock, and it says what it is doing.
+        #
+        # Reported live: a /scan on Base failed with the explorer refusing, and
+        # the retry then sat at 0% under "Reading the holder list" for long
+        # enough to look dead. It was not dead -- this endpoint 500s
+        # intermittently on Base, each attempt waits 25 seconds, _scan retries
+        # once, and three pages of that is over two minutes of silence. A bar
+        # that has not moved is indistinguishable from a bot that has stopped,
+        # so this now reports every page and gives up on a clock rather than
+        # only on a page count.
+        say = on_progress or (lambda _msg: None)
+        started = time.time()
         rows, params, answered = [], {}, False
-        for _ in range(max_pages):
+        for page_no in range(1, max_pages + 1):
+            if time.time() - started > deadline:
+                print(f"[{self.chain.key} holders] {ca[:10]} out of time after "
+                      f"{page_no - 1} page(s)")
+                break
+            say(f"Reading the holder list (page {page_no})")
             try:
                 page = await self._scan(f"/tokens/{ca}/holders", **params)
                 answered = True
             except Exception as e:
                 print(f"[{self.chain.key} holders]", ca[:10], type(e).__name__, str(e)[:80])
-                break
+                # A refusal on a later page is not a refusal of the read: the
+                # rows already in hand are real, and returning them beats
+                # throwing away two good pages over a bad third.
+                if answered:
+                    break
+                say("The explorer refused — trying once more")
+                try:
+                    page = await self._scan(f"/tokens/{ca}/holders", **params)
+                    answered = True
+                except Exception as e2:
+                    print(f"[{self.chain.key} holders]", ca[:10], "retry",
+                          type(e2).__name__, str(e2)[:80])
+                    break
             items = (page or {}).get("items") or []
             rows += items
             nxt = (page or {}).get("next_page_params")

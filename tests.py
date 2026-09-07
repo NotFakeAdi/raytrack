@@ -3224,6 +3224,225 @@ def test_pricing_cannot_stall_the_webhook():
           watch.PRICE_BUDGET <= 30, True)
 
 
+def test_a_scan_card_values_one_holding_once():
+    """From a scan card for an Ethereum token, four things wrong at once:
+
+        Holds  no market price for this token     <- while HOLDINGS said $846k
+        HOLDINGS  ASTEROID -- $846k               <- 4.5x the market price
+        - holds nothing but this token            <- over 2,127 unpriced ones
+        Open in Solscan                           <- an Ethereum wallet
+
+    The valuations are the interesting one. Blockscout carries its own
+    exchange_rate per token and it is NOT the market price: for ASTEROID it
+    read 0.00009349 against a market 0.00002091, and the market one is right
+    ($8.8M cap over 420.69B supply). That number feeds net worth, which feeds
+    the whale and rich labels, and the same holding printed as $846k on one
+    line and $189k on another with nothing to say which to believe.
+    """
+    import inspect
+
+    from audit import rating, render, scan_evm
+    from audit.classify import normalise_params
+
+    priced = {"usdKnown": True, "usdTotal": 846000,
+              "positions": [{"symbol": "ASTEROID", "address": "0xCA",
+                             "qty": 9044652460, "usd": 845585}]}
+    fixed = scan_evm._reprice(priced, "0xca", 2.091e-05)
+    check("the scanned holding is repriced from the market",
+          round(fixed["positions"][0]["usd"]), 189124)
+    check("and the total moves with it", round(fixed["usdTotal"]), 189539)
+    check("a scan with no market price changes nothing",
+          scan_evm._reprice(priced, "0xca", None)["usdTotal"], 846000)
+    check("and another token in the wallet is left alone",
+          scan_evm._reprice(priced, "0xother", 1.0)["usdTotal"], 846000)
+
+    # The row carries what the card prints, so "Holds" cannot contradict it.
+    check("positionUsd is on the row, not only in the rating",
+          '"positionUsd": round(ui_amount * spot)' in
+          inspect.getsource(scan_evm.run_scan_evm), True)
+
+    # Unpriced holdings are not absent holdings.
+    p = normalise_params({})
+    lonely = {"usdKnown": True, "usdTotal": 200000, "positionCount": 1,
+              "unpricedCount": 2127, "txCount": 5, "labels": ["whale"]}
+    notes = " ".join(n["text"] for n in rating.rate_holder(
+        lonely, record=None, params=p, gmgn=None)["notes"])
+    check("a wallet with unpriced holdings is not called empty",
+          "holds nothing but this token" in notes, False)
+    notes = " ".join(n["text"] for n in rating.rate_holder(
+        {**lonely, "unpricedCount": 0}, record=None, params=p, gmgn=None)["notes"])
+    check("but one that genuinely holds nothing else still says so",
+          "holds nothing but this token" in notes, True)
+
+    # The third renderer that hardcoded Solscan.
+    card = render.wallet({"rank": 2, "owner": "0xabc", "chain": "ethereum",
+                          "labels": ["whale"], "reasons": [], "pct": 2.44,
+                          "pctSupply": 2.44, "uiAmount": 1,
+                          "positionUsd": 189000, "usdKnown": True,
+                          "usdTotal": 190000, "positionCount": 1,
+                          "positions": [], "txCount": 5, "txExact": True,
+                          "nativeSol": 0}, 0, 9)
+    check("a scan holder card opens the right chain's explorer",
+          "eth.blockscout.com/address/0xabc" in card, True)
+    check("and never Solscan", "solscan.io" in card, False)
+
+
+def test_a_stuck_scan_can_be_cancelled_and_restarted():
+    """Reported with three screenshots in a row. A /scan on Base failed with
+    the explorer refusing; the retry sat at 0% under "Reading the holder list";
+    and every attempt after that answered:
+
+        You already have a scan running. One at a time.
+
+    All three sentences were true. Together they are a dead end: the rule that
+    protects the rate limits had no way out of itself, so a scan wedged on an
+    explorer that would not answer took the chat's only slot until it timed out
+    minutes later.
+
+    The task is cancelled rather than flagged. What wedges a scan is an await on
+    something that will not answer, and a cooperative flag is not read until
+    that await returns -- which is exactly the moment nobody needs it any more.
+    That also makes it chain-agnostic: Helius, Blockscout or a price index, it
+    is the same task either way.
+    """
+    import asyncio
+    import time as _t
+
+    from audit import command as ac, render
+
+    sent, edits = [], []
+
+    async def reply(client, chat_id, text, reply_to=None, markup=None):
+        sent.append((text, markup))
+        return {"result": {"message_id": 4242}}
+
+    async def tg(client, method, **kw):
+        if method == "editMessageText":
+            edits.append((kw.get("message_id"), kw.get("text")))
+        return {"ok": True}
+
+    async def scenario(ca):
+        sent.clear()
+        edits.clear()
+        ac._active.clear()
+        ac._inflight.clear()
+
+        async def wedged():
+            await ac.run(None, 1, ca, reply, tg)
+
+        task = asyncio.create_task(wedged())
+        await asyncio.sleep(0.05)
+        ac._inflight[1] = {"mid": 111, "mint": ca, "at": int(_t.time())}
+
+        await ac.run(None, 1, ca, reply, tg)     # the second attempt
+        busy, kb = sent[-1]
+        data = kb["inline_keyboard"][0][0]["callback_data"]
+        owned = await ac.handle_callback(None, data, 1, 999, tg)
+        await asyncio.sleep(0.05)
+        done = task.cancelled() or task.done()
+        for t in asyncio.all_tasks():
+            if t is not asyncio.current_task():
+                t.cancel()
+        return busy, kb, owned, done, list(edits)
+
+    # A Solana mint and an EVM contract, because "one at a time" is per chat
+    # and has nothing to do with which chain is in the way.
+    for label, ca in (("solana", "MukLDtJ8Cx9DxLbeyLRSWPSposTMWuwHANbuaudpump"),
+                      ("evm", "0xf280B16EF293D8e534e370794ef26bF312694126")):
+        busy, kb, owned, done, seen = asyncio.run(scenario(ca))
+        buttons = [b["text"] for row in kb["inline_keyboard"] for b in row]
+        check(f"{label}: the second attempt offers a way out rather than a refusal",
+              any("Cancel" in b for b in buttons), True)
+        check(f"{label}: and a way to leave it alone",
+              any("Leave it" in b for b in buttons), True)
+        check(f"{label}: it names what is already running", ca in busy, True)
+        check(f"{label}: the button is routed", owned, True)
+        check(f"{label}: the wedged scan is actually stopped", done, True)
+        check(f"{label}: the abandoned progress message says so, not nothing",
+              any(mid == 111 and "Scan stopped" in txt for mid, txt in seen), True)
+
+    ac._active.clear()
+    ac._inflight.clear()
+
+    # Leaving it running must not cancel anything.
+    check("the other button cancels nothing",
+          "a:sk" in str(render.scan_busy_keyboard("0xabc")), True)
+
+    # And the busy card is about THIS chat's scan, so it says how long.
+    said = render.scan_busy("0xabc", "0xdef", 380)
+    check("it says how long the running one has been going", "6m 20s" in said, True)
+    check("and points out when it is the very token asked for",
+          "the same token you just asked for" in render.scan_busy("0xa", "0xA", 5), True)
+
+
+def test_a_flaky_holder_read_is_bounded_and_says_so():
+    """Reported with two screenshots: a /scan on Base failed with "the
+    explorer would not answer", and the retry then sat at 0% under "Reading
+    the holder list" until it looked like it had never started.
+
+    It had started. Base's holders endpoint 500s intermittently, each attempt
+    waits 25 seconds, _scan retries once, and three pages of that is over two
+    minutes of one unchanging line -- which is indistinguishable from a bot
+    that has died, which is the thing the progress bar exists to prevent.
+    """
+    import asyncio
+    import time as _t
+
+    from audit import chains, evm
+
+    class Dead:
+        def __init__(self):
+            self.n = 0
+
+        async def get(self, url, **kw):
+            self.n += 1
+            raise RuntimeError("500 Internal Server Error")
+
+    seen, dead = [], Dead()
+    started = _t.time()
+    raised = None
+    try:
+        asyncio.run(evm.EvmChain(dead, chains.BASE).get_holders(
+            "0xabc", top_n=50, deadline=5.0, on_progress=seen.append))
+    except Exception as e:
+        raised = str(e)
+    check("a refusing explorer still raises", bool(raised), True)
+    check("and says it was the explorer, not the token",
+          "refusing, not a token with no holders" in (raised or ""), True)
+    check("it gives up on a clock, not only a page count",
+          _t.time() - started < 30, True)
+    check("the reader is told which page it is on",
+          any("page 1" in m for m in seen), True)
+    check("and told when it is retrying rather than left at 0%",
+          any("refused" in m for m in seen), True)
+
+    # A later page failing must not throw away the pages that worked.
+    class Partial:
+        def __init__(self):
+            self.n = 0
+
+        async def get(self, url, **kw):
+            self.n += 1
+            if self.n == 1:
+                class R:
+                    status_code = 200
+
+                    def raise_for_status(self):
+                        return None
+
+                    def json(self):
+                        return {"items": [
+                            {"value": "9", "address": {"hash": "0x1",
+                                                       "is_contract": False}}],
+                            "next_page_params": {"k": "2"}}
+                return R()
+            raise RuntimeError("500")
+
+    page = asyncio.run(evm.EvmChain(Partial(), chains.BASE).get_holders(
+        "0xabc", top_n=80))
+    check("a good page survives a bad one after it", len(page.holders), 1)
+
+
 def test_an_alert_never_claims_money_it_cannot_show():
     """From a real Ethereum alert card:
 

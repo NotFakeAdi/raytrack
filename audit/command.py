@@ -23,6 +23,7 @@ from .render import _holder_row, holder_card, holder_keyboard
 from .render import watch_already, watch_already_keyboard
 from .render import watch_offer, watch_offer_keyboard
 from .render import watch_list_confirm, watch_list_stopped
+from .render import scan_busy, scan_busy_keyboard, scan_cancelled
 from .render import dormant_picker, dormant_card
 from . import chains
 from . import evm as _evm
@@ -38,10 +39,16 @@ _queue_lock = asyncio.Lock()
 _waiting = 0
 _running_for: int | None = None
 
-# Chats with a scan in flight. Marked before the first await rather than inside
-# the queue lock: a scan takes minutes, and two commands arriving in that window
-# both got past a check that only set the flag once the lock was won.
-_active: set[int] = set()
+# Chats with a scan in flight, and the task running it. Marked before the first
+# await rather than inside the queue lock: a scan takes minutes, and two
+# commands arriving in that window both got past a check that only set the flag
+# once the lock was won.
+#
+# It holds the task, not just the chat id, because "one at a time" is only a
+# fair rule if there is a way to end the one. Reported live: a scan stalled on
+# a flaky explorer, and every retry for the next several minutes answered "You
+# already have a scan running" with nothing the reader could do about it.
+_active: dict[int, dict] = {}
 
 # Scans currently running, so a shutdown can tell them what happened. A redeploy
 # kills the process mid-scan and the progress message simply stops updating,
@@ -396,17 +403,55 @@ async def run(client: httpx.AsyncClient, chat_id: int, mint: str, reply, tg,
     so all Telegram I/O stays in one place."""
     global _waiting, _running_for
 
-    if chat_id in _active:
-        await reply(client, chat_id, "You already have a scan running. One at a time.", reply_to)
+    running = _active.get(chat_id)
+    if running:
+        # An offer, not a refusal. Naming what is already running matters: the
+        # answer to "can I scan this" is different when the thing in the way is
+        # the same token you just asked about.
+        await reply(client, chat_id,
+                    scan_busy(running.get("mint"), mint,
+                              int(time.time() - (running.get("at") or 0))),
+                    reply_to, scan_busy_keyboard(mint, top_n))
         return
-    _active.add(chat_id)
+    _active[chat_id] = {"task": asyncio.current_task(), "mint": mint,
+                        "at": int(time.time())}
 
     try:
         await _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n)
+    except asyncio.CancelledError:
+        # Cancelled on purpose, by the button. The progress message is left
+        # saying so by whoever pressed it -- rewriting it here would race with
+        # that edit and the reader would see whichever landed second.
+        raise
     finally:
-        _active.discard(chat_id)
+        _active.pop(chat_id, None)
         _inflight.pop(chat_id, None)
         _write_inflight()
+
+
+async def cancel_scan(chat_id: int) -> dict:
+    """Stop the scan running for this chat.
+
+    Returns what it was scanning and which message was showing its progress, so
+    the caller can leave that message saying what happened. A progress bar that
+    simply stops updating reads as a crash, and this one stopped because
+    somebody asked it to.
+
+    The task is cancelled rather than flagged, because what hangs a scan is an
+    await on an explorer that will not answer -- a cooperative flag would not be
+    read until that await returned, which is exactly the moment nobody is
+    waiting for any more.
+    """
+    running = _active.pop(chat_id, None)
+    inflight = _inflight.pop(chat_id, None)
+    _write_inflight()
+    if not running:
+        return {}
+    task = running.get("task")
+    if task and not task.done():
+        task.cancel()
+    return {"mint": running.get("mint"),
+            "mid": (inflight or {}).get("mid")}
 
 
 async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n):
@@ -629,6 +674,39 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
     parts = data.split(":")
 
     if parts[1] == "noop":
+        return True
+
+    # Leave the running scan alone.
+    if parts[1] == "sk":
+        await _safe_edit(client, tg, chat_id, mid,
+                         "<i>Left it running.</i>", markup={"inline_keyboard": []})
+        return True
+
+    # Stop the running scan and start the one that was asked for.
+    #
+    # Works the same on every chain because it acts on the TASK, not on
+    # anything chain-specific: whatever a scan is waiting for -- Helius, a
+    # Blockscout page, a market index -- cancelling the task unwinds it.
+    if parts[1] == "sx":
+        wanted = ":".join(parts[2:])
+        if not wanted:
+            return True
+        stopped = await cancel_scan(chat_id)
+        # The old progress message, left saying what happened. It is a
+        # different message from this one, and a bar that just stops updating
+        # reads as a crash.
+        old_mid = stopped.get("mid")
+        if old_mid and old_mid != mid:
+            await _safe_edit(client, tg, chat_id, old_mid,
+                             scan_cancelled(stopped.get("mint")))
+        await _safe_edit(client, tg, chat_id, mid,
+                         scan_cancelled(stopped.get("mint"),
+                                        "stopped to start the next one"),
+                         markup={"inline_keyboard": []})
+        # Detached, exactly as the command path starts one: this callback is
+        # answered inside the webhook request and a scan takes minutes.
+        asyncio.create_task(
+            run(client, chat_id, wanted, _reply_via(tg), tg))
         return True
 
     # Which chain the pasted wallet meant. The address is not in the callback:

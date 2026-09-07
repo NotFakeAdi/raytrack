@@ -836,7 +836,17 @@ def wallet(h: dict, index: int, total: int) -> str:
         for n in h["rating"]["notes"][:4]:
             L.append(f"{'+' if n['points'] >= 0 else '−'} {esc(n['text'])}")
 
-    L += ["", f'<a href="https://solscan.io/account/{esc(h["owner"])}">Open in Solscan</a>'
+    # Per chain, and this is the THIRD renderer to need saying so.
+    #
+    # When the alert card was fixed the note read: the other two Solscan links
+    # live in `wallet` and `_check_main`, "which only Solana paths reach, and
+    # are correct". That was true when it was written and stopped being true
+    # the moment /scan accepted an 0x address -- so a scan of an Ethereum token
+    # offered a Solscan page for every one of its holders. A link that is
+    # correct because of who calls it is a link waiting for a new caller.
+    _chain = h.get("chain")
+    L += ["", f'<a href="{_link(_chain, "address", h["owner"])}">'
+              f'Open in {esc(chains.get(_chain).name)} explorer</a>'
               f' · wallet {index + 1} of {total}']
     return "\n".join(L)[:CAP]
 
@@ -2039,3 +2049,60 @@ def wallet_chain_keyboard(address: str) -> dict:
         {"text": c.name, "callback_data": f"a:wc:{c.key}:{address}"}
         for c in chains.EVM_CHAINS
     ]]}
+
+
+def _span_short(secs: int) -> str:
+    m, s = divmod(max(0, int(secs)), 60)
+    return f"{m}m {s}s" if m else f"{s}s"
+
+
+def scan_busy(running_ca: str | None, wanted_ca: str, running_for: int) -> str:
+    """One scan at a time, with a way out of the one.
+
+    Reported live: a scan stalled on an explorer that would not answer, and
+    every attempt for the next several minutes replied "You already have a scan
+    running. One at a time." -- true, unhelpful, and with nothing on it the
+    reader could press. A rule that cannot be escaped is a hang with better
+    manners.
+
+    Says WHAT is running and for how long, because the answer to "should I
+    cancel this" is completely different when the thing in the way is the same
+    token you just asked about, or has been going twenty seconds rather than
+    six minutes.
+    """
+    same = (running_ca or "").lower() == (wanted_ca or "").lower()
+    L = ["⏳ <b>A scan is already running here</b>", ""]
+    if running_ca:
+        L.append(f"<code>{esc(running_ca)}</code>")
+        L.append(f"<i>running for {_span_short(running_for)}"
+                 + (" — the same token you just asked for" if same else "")
+                 + "</i>")
+    else:
+        L.append(f"<i>started {_span_short(running_for)} ago</i>")
+    L += ["", "<i>One at a time, because they share the same rate limits. You "
+              "can stop that one and start this one instead.</i>"]
+    return "\n".join(L)[:CAP]
+
+
+def scan_busy_keyboard(wanted_ca: str, top_n: int = 50) -> dict:
+    """Stop the running scan and start this one, or leave it alone.
+
+    The address rides in the callback: "a:sx:" plus a Solana mint is fifty
+    bytes of Telegram's sixty-four, so it fits on every chain this reads.
+    """
+    return {"inline_keyboard": [
+        [{"text": "🛑 Cancel it and scan this", "callback_data": f"a:sx:{wanted_ca}"}],
+        [{"text": "Leave it running", "callback_data": "a:sk"}],
+    ]}
+
+
+def scan_cancelled(ca: str | None, because: str = "you cancelled it") -> str:
+    """What the abandoned progress message becomes.
+
+    Left saying what happened rather than deleted. A progress bar that simply
+    vanishes reads as a crash, and this one stopped for a reason somebody chose.
+    """
+    head = "🛑 <b>Scan stopped</b>"
+    if ca:
+        head += f" — <code>{esc(ca)}</code>"
+    return f"{head}\n\n<i>{esc(because)}. Nothing was changed.</i>"

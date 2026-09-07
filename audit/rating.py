@@ -195,7 +195,14 @@ def rate_holder(h: dict, *, record=None, params=None, gmgn=None) -> dict:
             add(10, "carries whale-scale capital")
         if h.get("positionCount", 0) >= 8:
             add(8, f"holds {h['positionCount']} priced positions")
-        elif h.get("positionCount", 0) <= 1:
+        elif h.get("positionCount", 0) <= 1 and not h.get("unpricedCount"):
+            # Only when there is genuinely nothing else. positionCount counts
+            # the holdings that could be PRICED, and on an EVM chain a wallet
+            # routinely carries thousands of unpriced airdrops alongside them --
+            # one real wallet came back 44 priced against 2,127 unpriced. Saying
+            # "holds nothing but this token" over those is a claim about a
+            # portfolio nobody could read, and it took eight points off the
+            # score for it. Unknown holdings are not absent holdings.
             add(-8, "holds nothing but this token")
 
         pos, total = h.get("positionUsd"), h.get("usdTotal") or 0

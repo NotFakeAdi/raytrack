@@ -16,6 +16,23 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.07.63",
+        "headline": "Buttons that did nothing now either work or say why",
+        "fixed": [
+            "<b>Paging through a scan's wallets stopped at one of them.</b> "
+            "Reported as <i>“after the 8th it won't go further”</i>. The card "
+            "is built before it is sent, so one wallet whose data broke the "
+            "renderer threw out of the whole button press — logged, and the "
+            "message on screen never changed. That wallet now shows a short "
+            "note instead, and <b>Next still works past it</b>.",
+            "Underneath it, a second silence: a card <b>Telegram refused</b> "
+            "was being dropped without a word, because the sender returns "
+            "<code>ok: false</code> rather than raising. Refusals are logged "
+            "now, and the card is re-sent as plain text so the reader gets "
+            "something rather than a dead button.",
+        ],
+    },
+    {
         "version": "2026.09.07.62",
         "headline": "/price got cheaper and its holder count got real",
         "fixed": [

@@ -4964,6 +4964,53 @@ def test_price_does_not_pay_helius_for_a_number_jupiter_gives_away():
           "_chain(mint, client)" in inspect.getsource(quote.quote), True)
 
 
+def test_one_bad_wallet_does_not_end_the_tour():
+    """Reported as "after the 8th it won't go further" on a scan pager.
+
+    Two silences stacked. The card is rendered BEFORE _safe_edit is called, so
+    an exception in the renderer left the callback entirely -- app.py catches
+    it so Telegram is never handed a 500, which means it was logged and the
+    message on screen never changed. And _safe_edit itself was a bare `pass`
+    over a tg() that does not raise: it returns {"ok": false, "description":
+    ...}, so a card Telegram REFUSED was dropped on the floor too.
+
+    Either way the reader sees a Next button that does nothing, forever, with
+    no way past that wallet to the ones after it.
+    """
+    import asyncio, inspect
+    from audit import command as ac
+
+    src = inspect.getsource(ac.handle_callback)
+    where = src.index('parts[1] == "t"')
+    seg = src[where:where + 2600]
+    check("the render is guarded", "would not render" in seg, True)
+    check("and the buttons are still attached after a failure",
+          seg.index("wallet_keyboard") > seg.index("could not be drawn"), True)
+
+    edit = inspect.getsource(ac._safe_edit)
+    check("a refusal is noticed rather than passed over",
+          'got.get("ok")' in edit, True)
+    check("'not modified' is not treated as a failure",
+          '"not modified" in why' in edit, True)
+    check("and a refused card falls back to plain text",
+          'payload.pop("parse_mode", None)' in edit, True)
+
+    # The fallback must actually be reachable: tg() returning ok:false is the
+    # normal path, not an exception, and that is what the old code missed.
+    sent = []
+
+    async def fake_tg(client, method, **payload):
+        sent.append(payload)
+        return {"ok": False, "description": "Bad Request: can't parse entities"} \
+            if len(sent) == 1 else {"ok": True}
+
+    ok = asyncio.run(ac._safe_edit(None, fake_tg, 1, 2, "<b>x</b> &amp; y"))
+    check("it retried", len(sent), 2)
+    check("the retry dropped the parse mode", "parse_mode" in sent[1], False)
+    check("and unescaped the entities", sent[1]["text"], "x & y")
+    check("and reports success", ok, True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

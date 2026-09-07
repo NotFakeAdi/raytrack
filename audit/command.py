@@ -12,6 +12,7 @@ that has silently stopped because something else is spending the credits.
 import asyncio
 import json
 import time
+import re as _re
 
 import httpx
 
@@ -583,10 +584,53 @@ async def _safe_edit(client, tg, chat_id, mid, text, markup=None):
     if markup:
         payload["reply_markup"] = markup
     try:
-        await tg(client, "editMessageText", **payload)
-    except Exception:
-        # An unchanged message, or a rate limit. Neither is worth failing a scan.
-        pass
+        got = await tg(client, "editMessageText", **payload) or {}
+    except Exception as e:
+        print("[edit]", type(e).__name__, str(e)[:90])
+        return False
+
+    # A response with no "ok" field at all is not a Telegram answer -- it is a
+    # stub, or a sender that returns something else -- and guessing "refused"
+    # there would put every such caller through the plain-text fallback for no
+    # reason. Only an explicit false is a refusal.
+    if got.get("ok") or "ok" not in got:
+        return True
+
+    # Everything below exists because this used to be a bare `pass`.
+    #
+    # tg() does not RAISE on a Telegram error -- it returns
+    # {"ok": false, "description": ...} -- so the try/except above caught
+    # nothing and the description was dropped on the floor. A card Telegram
+    # refused therefore left the old message on screen with its buttons
+    # intact, which is indistinguishable from a button that does nothing.
+    #
+    # Reported as "after the 8th it won't go further" on a scan pager, and
+    # before that as a dormant list that would not open. Two reports, months
+    # apart, same silence.
+    why = str(got.get("description") or "")
+    if "not modified" in why:
+        return True          # the card already says this. Nothing failed.
+
+    print(f"[edit] refused: {why[:120]} (len={len(text)})")
+
+    # A refusal is usually the text: an entity Telegram will not parse, or a
+    # length its own counting makes longer than ours. Neither is worth a dead
+    # button, so fall back to the same card as plain text -- no parse_mode, no
+    # tags to be unbalanced -- keeping the markup so navigation still works.
+    plain = _re.sub(r"<[^>]+>", "", text)
+    plain = (plain.replace("&lt;", "<").replace("&gt;", ">")
+                  .replace("&amp;", "&").replace("&quot;", '"'))
+    payload.pop("parse_mode", None)
+    payload["text"] = plain[:3500]
+    try:
+        got = await tg(client, "editMessageText", **payload) or {}
+    except Exception as e:
+        print("[edit] plain fallback failed", type(e).__name__, str(e)[:60])
+        return False
+    if not got.get("ok"):
+        print(f"[edit] plain fallback refused too: "
+              f"{str(got.get('description'))[:90]}")
+    return bool(got.get("ok"))
 
 
 # Tokens whose sleep lengths are being read right now. Opening the same card
@@ -1024,7 +1068,25 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
         if not rows:
             return True
         i = min(idx, len(rows) - 1)
-        await _safe_edit(client, tg, chat_id, mid, wallet(rows[i], i, len(rows)),
+        # One wallet that will not draw must not end the tour.
+        #
+        # Reported as "after the 8th it won't go further". The render is
+        # evaluated before _safe_edit, so an exception in it -- one holder
+        # missing a field every other holder has -- propagated out of the
+        # callback entirely. app.py catches it so Telegram is not handed a 500,
+        # which means it was logged and the message on screen never changed:
+        # a Next button that does nothing, forever, with no way for the reader
+        # to get past that wallet to the ones after it.
+        try:
+            text = wallet(rows[i], i, len(rows))
+        except Exception as e:
+            print(f"[pager] wallet {i + 1}/{len(rows)} would not render:",
+                  type(e).__name__, str(e)[:120])
+            text = (f"⚠️ <b>Wallet {i + 1} of {len(rows)}</b> could not be drawn."
+                    + "\n\n" + f"<code>{esc(rows[i].get('owner') or '?')}</code>"
+                    + "\n\n" + "<i>Something in this one's data broke the card. "
+                      "It is logged, and the rest still open — use Next.</i>")
+        await _safe_edit(client, tg, chat_id, mid, text,
                          markup=wallet_keyboard(sid, tier, i, len(rows)))
         return True
 

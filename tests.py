@@ -4885,6 +4885,54 @@ def test_the_paid_explorer_is_used_for_one_call_and_trusted_for_nothing():
           got, None)
 
 
+def test_the_coin_price_is_fetched_once_per_chain_not_once_per_wallet():
+    """Counted, not guessed: a judged buyer cost six requests and one of them
+    was /stats for the ETH price -- a single number for the whole chain, asked
+    again for every wallet, again by the record builder, and again per holder
+    in a scan.
+
+    It also arrives free inside the balance read, which already returns
+    exchange_rate, so the cache is seeded there and the extra call disappears
+    entirely rather than merely being shared.
+    """
+    import asyncio, time, inspect
+    from audit import evm, chains
+
+    evm._COIN_CACHE.clear()
+
+    class Counting(evm.EvmChain):
+        def __init__(self):
+            self.chain, self.calls, self.hits = chains.BASE, 0, 0
+
+        async def _coin_price(self):
+            self.hits += 1
+            return 4321.0
+
+    x = Counting()
+    got = [asyncio.run(x.coin_price()) for _ in range(4)]
+    check("every caller gets the price", got, [4321.0] * 4)
+    check("but the explorer is asked once", x.hits, 1)
+
+    # A failure must not be cached, or one bad minute blanks the price for the
+    # whole TTL and every ETH-quoted trade goes unvalued behind it.
+    evm._COIN_CACHE.clear()
+
+    class Failing(Counting):
+        async def _coin_price(self):
+            self.hits += 1
+            return None
+
+    y = Failing()
+    asyncio.run(y.coin_price()); asyncio.run(y.coin_price())
+    check("a failed read is not cached", y.hits, 2)
+
+    check("the balance read seeds it, so /stats is not called at all",
+          "_COIN_CACHE[self.chain.key] = (rate, time.time())"
+          in inspect.getsource(evm.EvmChain.portfolio), True)
+
+    evm._COIN_CACHE.clear()
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

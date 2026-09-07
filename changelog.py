@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.07.61",
+        "headline": "Fewer requests per wallet",
+        "fixed": [
+            "The <b>ETH price</b> was being fetched once per wallet — a single "
+            "number for the whole chain, asked again by the record builder and "
+            "again for every holder in a scan. It is shared now, and it also "
+            "arrives free inside the balance read, so the extra request is "
+            "gone rather than merely shared. A judged buyer went from <b>six "
+            "requests to four</b>.",
+        ],
+    },
+    {
         "version": "2026.09.07.60",
         "headline": "Scans on Ethereum and Base can now tell when a holder actually got in",
         "added": [

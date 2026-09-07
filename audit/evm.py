@@ -151,6 +151,11 @@ ENTRY_DEADLINE = 20.0
 #
 # That is token_entry, which was measured at 18 to 101 seconds per holder and
 # is the single reason a Base scan took 299 seconds.
+# The chain's coin price, per chain. One number shared by every caller: see
+# coin_price. Two minutes is well inside how long a card stays on screen.
+_COIN_CACHE: dict = {}
+COIN_TTL = 120.0
+
 PRO_KEY = os.getenv("BLOCKSCOUT_API_KEY", "").strip()
 PRO_URL = "https://api.blockscout.com/v2/api"
 PRO_TIMEOUT = 15.0
@@ -475,6 +480,24 @@ class EvmChain:
         return await self._scan(path, attempt + 1, timeout, **params)
 
     async def coin_price(self) -> float | None:
+        """Cached, because this is one number for a whole chain and it was
+        being fetched once per wallet.
+
+        Measured: a judged buyer costs six calls and one of them was /stats.
+        A sweep that alerts on ten wallets asked ten times for the same ETH
+        price -- and the record builder asks again, and the scan asks per
+        holder. The price moves in cents over the TTL and every caller already
+        treats it as approximate, so this is free.
+        """
+        hit = _COIN_CACHE.get(self.chain.key)
+        if hit and time.time() - hit[1] < COIN_TTL:
+            return hit[0]
+        got = await self._coin_price()
+        if got:
+            _COIN_CACHE[self.chain.key] = (got, time.time())
+        return got
+
+    async def _coin_price(self) -> float | None:
         """What ETH is worth, from the explorer that is already being asked.
 
         DexScreener was the obvious place and it was the wrong one: WETH has
@@ -584,6 +607,10 @@ class EvmChain:
         rate = float((row or {}).get("exchange_rate") or 0)
         if not rate:
             return {"usdKnown": False, "priceError": f"no {self.native} price"}
+        # The coin price arrives free with the balance, so seed the cache with
+        # it. It is the same number /stats returns, and the record builder used
+        # to spend a whole extra call fetching it a moment later.
+        _COIN_CACHE[self.chain.key] = (rate, time.time())
         # Reported as a floor, never as a total: usdKnown stays false and the
         # figure goes in as the native-balance floor, which is exactly the
         # state worth.reading() calls "floor".

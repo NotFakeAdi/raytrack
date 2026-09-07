@@ -42,6 +42,46 @@ class HolderPage:
     excluded_amount: int = 0
 
 
+
+def funder_from(parsed: dict | None, owner: str) -> str | None:
+    """Who paid for this wallet's first transaction.
+
+    The largest inbound native transfer on it. Split out of enrich so the
+    single-wallet path and the batched scan path decide it the same way -- two
+    copies of this would drift, and one of them would be the one nobody looks
+    at.
+    """
+    inbound = [t for t in ((parsed or {}).get("nativeTransfers") or [])
+               if t.get("toUserAccount") == owner]
+    if not inbound:
+        return None
+    return max(inbound, key=lambda t: t.get("amount") or 0).get("fromUserAccount")
+
+
+async def resolve_funders(helius, wallets: list[dict]) -> None:
+    """Fill in `funder` for many wallets in as few calls as possible.
+
+    Helius parses up to a hundred signatures per request, so fifty wallets cost
+    one call rather than fifty. Mutates in place because the rows are already
+    being built; a wallet whose signature is missing, or whose transaction does
+    not come back, keeps funder None -- which is the same "not knowable" it had
+    before, not a claim that nobody funded it.
+    """
+    want = {w["firstSig"]: w for w in wallets
+            if w.get("firstSig") and not w.get("funder")}
+    if not want:
+        return
+    try:
+        parsed = await helius.parse_transactions(list(want))
+    except Exception as e:
+        print("[funders]", type(e).__name__, str(e)[:80])
+        return
+    for tx in parsed or []:
+        w = want.get(tx.get("signature"))
+        if w:
+            w["funder"] = funder_from(tx, w.get("address") or w.get("owner") or "")
+
+
 class SolanaAdapter:
     def __init__(self, client):
         self.h = client
@@ -186,7 +226,7 @@ class SolanaAdapter:
 
     # ---------------- wallet enrichment ----------------
 
-    async def enrich(self, owner: str) -> dict:
+    async def enrich(self, owner: str, *, want_funder: bool = True) -> dict:
         """Age, activity, funding source and recent timestamps for one wallet.
 
         recent_ts is what makes dormancy work: with the timestamps in hand you
@@ -217,14 +257,18 @@ class SolanaAdapter:
         newest, oldest = flat[0], flat[-1]
 
         funder = None
-        if exact:
-            # Only meaningful if we actually reached the wallet's first tx.
+        if exact and want_funder:
+            # One holder, one call -- fine here, and NOT fine in a scan.
+            #
+            # A scan enriches fifty wallets, so this parsed fifty transactions
+            # one at a time: measured at 50 of the 126 calls this endpoint took
+            # on a single scan. Helius accepts a hundred signatures per call,
+            # so the scan passes want_funder=False and batches them all into
+            # one request afterwards -- see resolve_funders. Everything else
+            # asks about a single wallet and keeps the simple path.
             try:
                 parsed = await self.h.parse_transactions([oldest["signature"]])
-                inbound = [t for t in ((parsed[0] or {}).get("nativeTransfers") or [])
-                           if t.get("toUserAccount") == owner]
-                if inbound:
-                    funder = max(inbound, key=lambda t: t.get("amount") or 0).get("fromUserAccount")
+                funder = funder_from(parsed[0] if parsed else None, owner)
             except Exception:
                 pass  # non-fatal: the wallet just has no traceable funder
 
@@ -235,6 +279,12 @@ class SolanaAdapter:
             "txCount": count,
             "txCountExact": exact,
             "funder": funder,
+            # The signature the funder is read from, so a caller with many
+            # wallets can batch the lookup instead of paying a call each.
+            # Only set when the walk actually reached the wallet's first
+            # transaction -- otherwise it is just where we stopped looking,
+            # and the wallet has no knowable funder.
+            "firstSig": oldest["signature"] if exact else None,
             "recentTs": [s["blockTime"] for s in flat if s.get("blockTime")][:RECENT_TS_KEEP],
             "enrichedAt": int(__import__("time").time()),
         }

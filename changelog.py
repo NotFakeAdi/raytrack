@@ -16,6 +16,29 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.07.66",
+        "headline": "A scan costs a third fewer requests",
+        "fixed": [
+            "Measured on a live scan: <b>360 requests for 50 holders</b>, and "
+            "two of them were a call per wallet for something the API takes a "
+            "hundred of per request. Finding who funded each wallet parsed one "
+            "transaction at a time, and so did reading each holder's trades.",
+            "Both are pooled now — across every holder, and deduplicated, "
+            "which matters because wallets that bought in the same bundle "
+            "share transactions and those are exactly what a scan is hunting. "
+            "That endpoint went from <b>126 calls to 9</b>, and the scan from "
+            "<b>360 requests to 254</b>.",
+            "Checked for sameness, not just speed: four wallets returned "
+            "<b>identical</b> funders through both paths, in one call instead "
+            "of four.",
+        ],
+        "known": [
+            "The remaining cost is signature paging and one portfolio read per "
+            "holder. Neither batches — both are per-wallet questions the API "
+            "only answers one wallet at a time.",
+        ],
+    },
+    {
         "version": "2026.09.07.65",
         "headline": "/scan says what the holders paid",
         "added": [

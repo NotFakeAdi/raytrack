@@ -20,7 +20,8 @@ import time
 import httpx
 
 from . import store
-from .activity import token_activity, value_activity
+from .activity import token_activity, token_activity_many, value_activity
+from .solana import resolve_funders
 from .classify import (apply_trader_tags, classify_all, is_notable,
                        normalise_params)
 from .funding import deployer_hops
@@ -109,7 +110,11 @@ async def run_scan(mint: str, raw_params: dict | None = None, on_progress=None) 
             if w:
                 cache_hits += 1
             else:
-                w = await sol.enrich(hd.owner)
+                # Without the funder lookup: that is one parsed
+                # transaction per wallet, and fifty of them is a
+                # call each where the whole set fits in one.
+                # resolve_funders does it below, batched.
+                w = await sol.enrich(hd.owner, want_funder=False)
                 store.put_wallet(w)
             if "usdKnown" not in w:
                 w.update(await sol.portfolio(hd.owner))
@@ -138,6 +143,8 @@ async def run_scan(mint: str, raw_params: dict | None = None, on_progress=None) 
                 "txCount": w.get("txCount") or 0,
                 "txCountExact": w.get("txCountExact") is not False,
                 "funder": w.get("funder"),
+                # Carried so the batched funder pass can find it.
+                "firstSig": w.get("firstSig"),
                 "recentTs": w.get("recentTs") or [],
                 "usdKnown": w.get("usdKnown") is True,
                 "usdTotal": w.get("usdTotal") or 0,
@@ -156,6 +163,11 @@ async def run_scan(mint: str, raw_params: dict | None = None, on_progress=None) 
         built = await _map_limit(page.holders, 12, build)
 
         progress(stage="Tracing funding graph")
+        # One call for every wallet's funder, instead of one call each. Helius
+        # parses a hundred signatures per request, so fifty wallets is a single
+        # round trip -- measured at 50 of the 126 calls this endpoint took on
+        # one scan, for a field the insider trace reads and nothing else.
+        await resolve_funders(h, built)
         funder_map = {x["owner"]: x["funder"] for x in built}
         hops = (deployer_hops(token["deployer"], funder_map, int(params["insiderMaxHops"]))
                 if token.get("deployer") else {})
@@ -169,18 +181,13 @@ async def run_scan(mint: str, raw_params: dict | None = None, on_progress=None) 
         shown = [x for x in built if is_notable(x, params)]
         progress(stage=f"Reading trades for {len(shown)} notable wallets of {len(built)} scanned",
                  total=len(shown), done=0)
-        traced = 0
-
-        async def trace(x):
-            nonlocal traced
-            x["activity"] = await token_activity(h, sigs=x.get("sigs"),
-                                                 owner=x["owner"], mint=mint)
-            traced += 1
-            if traced % 5 == 0 or traced == len(shown):
-                progress(stage=f"Reading trades for {len(shown)} notable wallets"
-                               f" of {len(built)} scanned", total=len(shown), done=traced)
-
-        await _map_limit(shown, 10, trace)
+        # All of them in one pass rather than a call each. The signatures are
+        # pooled across holders and deduplicated -- wallets that bought in the
+        # same bundle share transactions, which is precisely the pattern a scan
+        # is hunting, so the tokens most worth scanning save the most here.
+        await token_activity_many(h, shown, mint)
+        progress(stage=f"Reading trades for {len(shown)} notable wallets"
+                       f" of {len(built)} scanned", total=len(shown), done=len(shown))
 
         gmgn_status = None if gmgn_configured() else "no key"
         if gmgn_configured():

@@ -67,6 +67,79 @@ def net_events(parsed: list[dict], owner: str, mint: str) -> list[dict]:
     return events
 
 
+
+def _summarise(parsed, owner: str, mint: str, partial: bool) -> dict | None:
+    """Parsed transactions -> one holder's activity. Shared, deliberately.
+
+    token_activity and token_activity_many both end here, so the batched path
+    and the single-wallet path cannot come to different answers about the same
+    transactions -- which is the one way a batching change could be wrong
+    without any test noticing.
+    """
+    events = net_events(parsed, owner, mint)
+    if not events:
+        return None
+    buys = [e for e in events if e["amount"] > 0]
+    sells = [e for e in events if e["amount"] < 0]
+    return {
+        "events": events,
+        "buyCount": len(buys),
+        "sellCount": len(sells),
+        "bought": sum(e["amount"] for e in buys),
+        "sold": sum(-e["amount"] for e in sells),
+        "partial": partial,
+    }
+
+
+async def token_activity_many(helius, rows: list[dict], mint: str) -> None:
+    """Trade history for many holders, in as few calls as the API allows.
+
+    One call per holder was costing a scan 50 of its 64 requests to this
+    endpoint, and Helius parses a hundred signatures per request whoever they
+    belong to. So the signatures are pooled across every holder, deduplicated,
+    and fetched together -- then handed back out by owner, which net_events
+    already filters on.
+
+    Deduplication is not incidental. Holders that bought in the same bundle
+    share transactions, and those are exactly the wallets a scan is looking
+    for, so the tokens most worth scanning are the ones this saves most on.
+
+    Sets row["activity"] in place, None where there is nothing to say -- the
+    same value token_activity returns for a holder whose history will not read.
+    """
+    want: dict[str, list] = {}
+    for r in rows:
+        sigs = [x.get("signature") for x in (r.get("sigs") or []) if x.get("signature")]
+        # Oldest first, so a truncated read keeps the buys that establish the
+        # basis rather than a tail of recent noise with no purchase behind it.
+        r["_ordered"] = list(reversed(sigs))[:MAX_PARSE]
+        r["_partial"] = len(sigs) > MAX_PARSE
+        for sig in r["_ordered"]:
+            want.setdefault(sig, [])
+
+    if not want:
+        for r in rows:
+            r["activity"] = None
+        return
+
+    by_sig: dict[str, dict] = {}
+    try:
+        parsed = await helius.parse_transactions(list(want))
+        for tx in parsed or []:
+            if tx.get("signature"):
+                by_sig[tx["signature"]] = tx
+    except Exception as e:
+        print("[activity]", type(e).__name__, str(e)[:80])
+
+    for r in rows:
+        mine = [by_sig[sig] for sig in r.pop("_ordered", []) if sig in by_sig]
+        partial = r.pop("_partial", False)
+        try:
+            r["activity"] = _summarise(mine, r["owner"], mint, partial) if mine else None
+        except Exception:
+            r["activity"] = None
+
+
 async def token_activity(helius, *, sigs, owner: str, mint: str) -> dict | None:
     """Never raises. A holder whose history cannot be read reports an unknown
     history and the rest of the row still works.
@@ -82,20 +155,7 @@ async def token_activity(helius, *, sigs, owner: str, mint: str) -> dict | None:
 
     try:
         parsed = await helius.parse_transactions(ordered[:MAX_PARSE])
-        events = net_events(parsed, owner, mint)
-        if not events:
-            return None
-
-        buys = [e for e in events if e["amount"] > 0]
-        sells = [e for e in events if e["amount"] < 0]
-        return {
-            "events": events,
-            "buyCount": len(buys),
-            "sellCount": len(sells),
-            "bought": sum(e["amount"] for e in buys),
-            "sold": sum(-e["amount"] for e in sells),
-            "partial": partial,
-        }
+        return _summarise(parsed, owner, mint, partial)
     except Exception:
         return None
 

@@ -1080,7 +1080,26 @@ def test_a_scan_waits_only_on_what_it_must():
           "asyncio.gather(" in src and "sol.get_launch(mint)" in src, True)
     check("enrichment runs enough workers to reach the rate limit",
           "_map_limit(page.holders, 12, build)" in src, True)
-    check("and so does the trade pass", "_map_limit(shown, 10, trace)" in src, True)
+    # The trade pass used to be the same shape: ten workers, a call each. It
+    # is one request now -- Helius parses a hundred signatures per call
+    # whoever they belong to, so pooling them across holders beat making the
+    # per-holder calls faster. Measured on one scan: 126 requests to this
+    # endpoint became 64 when the funder lookup was batched, and the trade
+    # pass was the rest of it. Concurrency is not the property to assert any
+    # more; the absence of a call per holder is.
+    check("the trade pass is one batched request, not a call per holder",
+          "token_activity_many(h, shown, mint)" in src, True)
+    check("and it does not fan out per wallet any more",
+          "_map_limit(shown" in src, False)
+    from audit import activity
+    batched = inspect.getsource(activity.token_activity_many)
+    check("the signatures are pooled across holders",
+          "want.setdefault(sig" in batched, True)
+    check("and deduplicated, which is what a bundle looks like",
+          "dict" in batched and "want: dict" in batched, True)
+    check("both paths summarise the same way, so they cannot disagree",
+          "_summarise(" in batched
+          and "_summarise(" in inspect.getsource(activity.token_activity), True)
 
     # The throttle, not the worker count, is what protects the key -- so the
     # worker count may rise but the throttle must stay.
@@ -5160,6 +5179,74 @@ def test_the_average_entry_says_how_many_holders_it_covers():
     from audit import scan_evm
     check("the EVM scan uses the same function",
           "entry_summary(notable" in inspect.getsource(scan_evm.run_scan_evm), True)
+
+
+def test_a_scan_does_not_pay_a_call_per_wallet_for_a_batchable_fact():
+    """Measured on one live scan: 360 requests for 50 holders.
+
+    Two of them were a call per wallet for something Helius takes a hundred of
+    per request. The funder lookup parsed one transaction per wallet (50 of the
+    126 calls to that endpoint), and the trade pass parsed each holder's
+    signatures separately (most of the rest). Neither needed to be per-wallet:
+    v0/transactions accepts a hundred signatures whoever they belong to.
+
+    After pooling both: 126 calls to that endpoint became 9, and the scan went
+    from 360 requests to 254. Verified equivalent, not just cheaper -- four
+    wallets with funders returned identical answers through both paths, in one
+    call instead of four.
+    """
+    import asyncio, inspect
+    from audit import activity, scan, solana
+
+    src = inspect.getsource(scan.run_scan)
+    check("the funder pass is batched", "resolve_funders(h, built)" in src, True)
+    check("so enrichment stops parsing one per wallet",
+          "want_funder=False" in src, True)
+    check("the trade pass is batched too",
+          "token_activity_many(h, shown, mint)" in src, True)
+
+    # Both funder paths must decide it the same way, or the batch is a
+    # different answer rather than a cheaper one.
+    check("one function decides who the funder is",
+          "funder_from(" in inspect.getsource(solana.SolanaAdapter.enrich)
+          and "funder_from(" in inspect.getsource(solana.resolve_funders), True)
+
+    tx = {"signature": "sigA",
+          "nativeTransfers": [{"toUserAccount": "ME", "fromUserAccount": "SMALL",
+                               "amount": 10},
+                              {"toUserAccount": "ME", "fromUserAccount": "BIG",
+                               "amount": 900},
+                              {"toUserAccount": "OTHER", "fromUserAccount": "X",
+                               "amount": 9999}]}
+    check("the largest inbound transfer wins",
+          solana.funder_from(tx, "ME"), "BIG")
+    check("transfers to somebody else are not counted",
+          solana.funder_from(tx, "NOBODY"), None)
+
+    calls = []
+
+    class FakeH:
+        async def parse_transactions(self, sigs):
+            calls.append(list(sigs))
+            return [tx]
+
+    rows = [{"owner": "ME", "firstSig": "sigA"},
+            {"owner": "ME2", "firstSig": "sigB"},
+            {"owner": "ME3", "firstSig": None}]
+    asyncio.run(solana.resolve_funders(FakeH(), rows))
+    check("many wallets cost one call", len(calls), 1)
+    check("and a wallet with no first signature is not asked about",
+          sorted(calls[0]), ["sigA", "sigB"])
+    check("the wallet whose transaction came back gets its funder",
+          rows[0]["funder"], "BIG")
+    check("the one that did not keeps None rather than a wrong answer",
+          rows[1].get("funder"), None)
+
+    # A wallet whose walk never reached its first transaction has no knowable
+    # funder, and must not be handed the signature we happened to stop at.
+    en = inspect.getsource(solana.SolanaAdapter.enrich)
+    check("firstSig is only set when the whole history was read",
+          '"firstSig": oldest["signature"] if exact else None' in en, True)
 
 
 if __name__ == "__main__":

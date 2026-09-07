@@ -73,8 +73,9 @@ def post() -> str:
         "would be missing. It was tried and left out.",
         "The wallets the bot follows on its own are still <b>Solana only</b>.",
         "",
-        "<i>Everything is in</i> <code>/help</code><i>. Do your own research "
-        "before buying anything.</i>",
+        "<i>Everything is in</i> <code>/help</code><i>. The tracked wallets "
+        "are still being tested — do your own research before buying "
+        "anything.</i>",
     ])
 
 

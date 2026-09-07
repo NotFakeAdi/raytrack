@@ -1525,10 +1525,25 @@ def test_the_public_note_needs_a_signature():
     import announce, broadcast; importlib.reload(broadcast)
 
     post = announce.post()
-    check("it names the new commands",
-          all(c in post for c in ("/price", "/holders", "/flag")), True)
-    check("it says what got faster", "→" in post and "/walletcheck" in post, True)
-    check("it carries the testing warning", "do your own research" in post, True)
+    # Asserted as what EVERY public note must do, not as one release's wording.
+    #
+    # This pinned "/flag" and a "→" speed comparison from the release it was
+    # written for, so the next note failed the suite for the crime of being
+    # about something else -- and the only ways past it are to update the test
+    # or to pad the note with claims that fit it. A test that can be satisfied
+    # by inventing content is worse than no test.
+    check("it names commands a reader can go and type",
+          sum(c in post for c in ("/price", "/holders", "/scan", "/watch",
+                                  "/walletcheck", "/help")) >= 3, True)
+    check("it carries the testing warning",
+          "do your own research" in post.lower(), True)
+    check("and says the tracked wallets are not finished",
+          "still being tested" in post, True)
+    # The thing this codebase is actually for: a note that only lists wins is
+    # an advert, and the room finds the gaps out on its own afterwards.
+    check("it states at least one limit as well as the additions",
+          any(w in post.lower() for w in ("not supported", "fewer checks",
+                                          "only", "cannot")), True)
     check("and fits a Telegram message", len(post) <= 4096, True)
     check("it is written for readers, not for the changelog",
           "commit" in post.lower() or "refactor" in post.lower(), False)

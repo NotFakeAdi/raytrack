@@ -3215,6 +3215,65 @@ def test_pricing_cannot_stall_the_webhook():
           watch.PRICE_BUDGET <= 30, True)
 
 
+def test_an_ethereum_alert_is_judged_on_ethereum():
+    """Four bugs in one path, all shipped, none reported -- found by reading
+    back the code that made Ethereum watchable.
+
+    judge_base kept its name and its hardcoded Base client when Ethereum
+    arrived. So an Ethereum buy was judged against base.blockscout.com: Base
+    history for its dormancy, a Base balance for its worth, and a card headed
+    "chain: base" carrying Base explorer links. A wallet quiet on Base and busy
+    on Ethereum reads as a dormant whale waking up, and every number on that
+    card looks entirely reasonable.
+
+    Underneath it, the wallet cache was keyed by address alone -- so the two
+    chains shared one entry and whichever enriched first answered for both.
+    """
+    import inspect
+
+    from audit import chains, store, watch
+
+    src = inspect.getsource(watch.judge_base)
+    check("the client is built from the leg's chain",
+          "evm.EvmChain(client, on)" in src, True)
+    check("and not hardcoded to Base", "evm.Base(client)" in src, False)
+    check("the chain comes off the leg", 'chains.get(leg.get("chain"))' in src, True)
+    check("the card carries that chain, not a literal",
+          '"chain": on.key' in src, True)
+    check("and the native symbol follows it too",
+          'on.native' in src, True)
+
+    # The cache cannot let one chain answer for another.
+    store._wallets.clear()
+    store.put_wallet({"address": "0xsame", "chain": "base",
+                      "recentTs": [111], "enrichedAt": 9e9})
+    store.put_wallet({"address": "0xsame", "chain": "ethereum",
+                      "recentTs": [222], "enrichedAt": 9e9})
+    base = store.get_wallet("0xsame", "base") or {}
+    eth = store.get_wallet("0xsame", "ethereum") or {}
+    check("the same address on two chains is two entries",
+          (base.get("recentTs"), eth.get("recentTs")), ([111], [222]))
+    check("and a Base read cannot answer an Ethereum question",
+          base.get("recentTs") == eth.get("recentTs"), False)
+
+    # Solana keeps the bare key, so nothing already cached is thrown away.
+    store._wallets.clear()
+    store.put_wallet({"address": "So1", "recentTs": [7], "enrichedAt": 9e9})
+    check("a Solana wallet still answers with no chain given",
+          (store.get_wallet("So1") or {}).get("recentTs"), [7])
+    check("and the key it is stored under is unchanged",
+          "So1" in store._wallets, True)
+    store._wallets.clear()
+
+    # The gap backfill asked Helius about 0x wallets and then told the reader
+    # the chain no longer showed a gap.
+    gaps = inspect.getsource(watch.backfill_gaps)
+    check("the gap backfill reads the token's own chain",
+          'chains.get((_db["tokens"].get(mint) or {}).get("chain"))' in gaps, True)
+    check("and uses the EVM reader when that is what the token is on",
+          "evm.EvmChain(web, on)" in gaps, True)
+
+
 def test_a_brand_new_token_still_resolves_to_its_chain():
     """Found reviewing the chain probe rather than from a report, which is the
     only reason it is not a story about a card.

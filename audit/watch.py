@@ -400,14 +400,46 @@ async def backfill_gaps(mint: str, chat_id, limit: int = BACKFILL_BATCH) -> int:
         return 0
 
     filled = 0
-    async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
-        sol = SolanaAdapter(h)
+    # Whichever chain the token is actually on.
+    #
+    # This asked Helius unconditionally, and the dormant list exists for every
+    # watched token including the EVM ones -- so pressing "read the gaps" on a
+    # Base or Ethereum token asked SOLANA about an 0x wallet. Helius answers
+    # with no signatures, which reads as no history, which produces no gap, and
+    # the row was then marked checked and rendered as "length not recorded, and
+    # the chain no longer shows a gap". The chain shows it perfectly well; the
+    # wrong chain was asked. A confident sentence built on a lookup that was
+    # never going to work.
+    on = chains.get((_db["tokens"].get(mint) or {}).get("chain"))
+
+    async def _reader():
+        """The right client for this chain, and how to close it.
+
+        Two clients with unrelated lifecycles -- httpx closes with aclose, the
+        Helius wrapper is an async context manager -- so the closer comes back
+        alongside the reader rather than being sniffed for later. Guessing
+        which one to call inside a finally block is how a connection leaks on
+        the branch nobody exercised.
+        """
+        if on.is_evm:
+            import httpx as _hx
+            web = _hx.AsyncClient(timeout=_hx.Timeout(30.0, connect=8.0))
+            return evm.EvmChain(web, on), web.aclose
+        h = Helius(os.getenv("HELIUS_API_KEY", ""))
+        await h.__aenter__()
+
+        async def shut():
+            await h.__aexit__(None, None, None)
+        return SolanaAdapter(h), shut
+
+    reader, close = await _reader()
+    try:
         for r in rows:
             wallet = r["wallet"]
             try:
-                w = store.get_wallet(wallet)
+                w = store.get_wallet(wallet, on.key)
                 if not (w or {}).get("recentTs"):
-                    w = await sol.enrich(wallet)
+                    w = await reader.enrich(wallet)
                     store.put_wallet(w)
                 # The buy time when it was kept, the alert time otherwise --
                 # they are seconds apart, which does not move a gap measured
@@ -435,6 +467,11 @@ async def backfill_gaps(mint: str, chat_id, limit: int = BACKFILL_BATCH) -> int:
                                 "gapChecked": int(time.time())})
                     filled += 1
         _save()
+    finally:
+        try:
+            await close()
+        except Exception:
+            pass
     return filled
 
 
@@ -1415,8 +1452,18 @@ async def judge_base(client, leg: dict, entry: dict) -> dict | None:
         "lastNote": 0, "pendingUsd": 0.0, "pendingBuys": 0}
     _save(force=False)
 
-    b = evm.Base(client)
-    w = store.get_wallet(wallet) or {}
+    # The leg's own chain, not Base. judge_base was written when Base was the
+    # only EVM chain and kept its name when Ethereum arrived -- but the client
+    # stayed hardcoded, so an Ethereum buyer was being judged on Base's
+    # explorer: Base history for its dormancy, a Base balance for its worth.
+    # A wallet quiet on Base and busy on Ethereum would have been alerted on as
+    # a dormant whale waking up, from facts about a different chain, and every
+    # number on the card would have looked perfectly reasonable.
+    on = chains.get(leg.get("chain"))
+    b = evm.EvmChain(client, on)
+    # Per chain here too, for the same reason: the cache is keyed by address
+    # AND chain now, so asking for a Base entry cannot answer an Ethereum one.
+    w = store.get_wallet(wallet, on.key) or {}
     # Together, not one after the other. They are two independent reads of the
     # same explorer and running them in turn made a judgement take twenty-five
     # seconds -- long enough that a wallet buying twice in a minute could be
@@ -1434,13 +1481,13 @@ async def judge_base(client, leg: dict, entry: dict) -> dict | None:
         if isinstance(hist, dict):
             w = {**w, **hist}
         elif need_history:
-            print("[base judge] history", wallet[:10], repr(hist)[:80])
+            print(f"[{on.key} judge] history", wallet[:10], repr(hist)[:80])
             w.setdefault("address", wallet)
             w.setdefault("recentTs", [])
         if isinstance(money, dict):
             w.update(money)
         elif need_worth:
-            print("[base judge] worth", wallet[:10], repr(money)[:80])
+            print(f"[{on.key} judge] worth", wallet[:10], repr(money)[:80])
         if w.get("recentTs") is not None:
             store.put_wallet(w)
 
@@ -1517,7 +1564,7 @@ async def judge_base(client, leg: dict, entry: dict) -> dict | None:
     print(f"[base] {wallet[:10]} on {entry.get('symbol')}: usd={round(usd)} "
           f"labels={labels} floor={round(known.get('usd') or 0)}")
 
-    return {"kind": "major", "chain": "base",
+    return {"kind": "major", "chain": on.key,
             # Not read on Base, and not guessed: None makes the card say what
             # it saw -- "Bought $4.1k" -- instead of announcing a first entry
             # it has no way to know is one.
@@ -1530,7 +1577,7 @@ async def judge_base(client, leg: dict, entry: dict) -> dict | None:
             "usdTotal": w.get("usdTotal") or 0,
             "positionCount": w.get("positionCount") or 0, "positions": [],
             "solOnlyUsd": w.get("solOnlyUsd"),
-            "nativeSymbol": w.get("nativeSymbol") or "ETH",
+            "nativeSymbol": w.get("nativeSymbol") or on.native,
             "priceError": w.get("priceError"),
             "firstTxTs": w.get("firstTxTs"), "lastTxTs": w.get("lastTxTs"),
             "dormantGapSec": gap, "wokeSec": woke,

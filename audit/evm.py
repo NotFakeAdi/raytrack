@@ -369,7 +369,8 @@ class EvmChain:
             rows = (page or {}).get("items") or []
         except Exception as e:
             print(f"[{self.chain.key} enrich]", owner[:10], type(e).__name__, str(e)[:90])
-            return {"address": owner, "txCount": count, "txCountExact": exact,
+            return {"address": owner, "chain": self.chain.key,
+                    "txCount": count, "txCountExact": exact,
                     "recentTs": [], "historyUnknown": True,
                     "enrichedAt": int(time.time())}
 
@@ -396,6 +397,10 @@ class EvmChain:
 
         return {
             "address": owner,
+            # Stamped so the cache can key by it. Without this an EVM wallet is
+            # stored under the bare address, which is the Solana namespace, and
+            # the two chains share one entry again.
+            "chain": self.chain.key,
             # Only the first page came back, so the oldest timestamp here is
             # the wallet's first only when the page was not full. Claiming an
             # age from a truncated page is how a two-year-old wallet gets
@@ -431,7 +436,7 @@ class EvmChain:
         # Reported as a floor, never as a total: usdKnown stays false and the
         # figure goes in as the native-balance floor, which is exactly the
         # state worth.reading() calls "floor".
-        return {"usdKnown": False, "priceError": None,
+        return {"usdKnown": False, "priceError": None, "chain": self.chain.key,
                 "solOnlyUsd": wei / 1e18 * rate, "nativeSymbol": self.native}
 
     # ---------------- token ----------------

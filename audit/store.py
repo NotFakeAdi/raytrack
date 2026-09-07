@@ -30,8 +30,24 @@ def _evict(store: dict) -> None:
         store.pop(key, None)
 
 
-def get_wallet(address: str) -> dict | None:
-    w = _wallets.get(address)
+def _key(address: str, chain: str | None) -> str:
+    """The cache key for one wallet on one chain.
+
+    Solana keeps the bare address, so every entry written before chains existed
+    still resolves and nothing warm is thrown away by this change.
+
+    Every other chain is namespaced, because an address is NOT a wallet: the
+    same forty hex digits exist on Ethereum and on Base with different
+    histories, different balances and different dormancy. Keyed by address
+    alone, the first chain to enrich one poisoned the other -- a wallet quiet
+    on Base and busy on Ethereum would be alerted on as dormant, from the
+    wrong chain's history, and the card would have no way to show that.
+    """
+    return address if chain in (None, "solana") else f"{chain}:{address}"
+
+
+def get_wallet(address: str, chain: str | None = None) -> dict | None:
+    w = _wallets.get(_key(address, chain))
     if not w:
         return None
     if time.time() - w.get("enrichedAt", 0) > WALLET_TTL:
@@ -60,7 +76,12 @@ def put_wallet(wallet: dict) -> None:
     # of the cache and printed "could not be priced" about a wallet that had
     # been priced correctly a minute earlier. Prices go stale, not wrong; the
     # older good number is kept and the reader is told when it was taken.
-    old = _wallets.get(wallet["address"])
+    # Keyed by chain as well as address -- see _key. A half-applied version of
+    # this, where reads were namespaced and writes were not, would be worse
+    # than neither: every lookup would miss, every wallet would be re-read on
+    # every alert, and the cache would silently stop being a cache.
+    key = _key(wallet["address"], wallet.get("chain"))
+    old = _wallets.get(key)
     if old and old.get("usdKnown") and not wallet.get("usdKnown"):
         for k in ("usdKnown", "usdTotal", "positionCount", "positions",
                   "stableUsd", "pricedAt"):
@@ -71,7 +92,7 @@ def put_wallet(wallet: dict) -> None:
         wallet["pricedAt"] = int(time.time())
 
     _evict(_wallets)
-    _wallets[wallet["address"]] = wallet
+    _wallets[key] = wallet
 
 
 def get_gmgn(address: str) -> dict | None:

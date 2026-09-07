@@ -60,6 +60,10 @@ SCAN = chains.BASE.scan
 # does not vary with block time. How much wall-clock a sweep covers does: Base
 # makes a block every two seconds and Ethereum every twelve, so the same span
 # is six times as long a window on Ethereum.
+# How many times the holder list is asked for before giving up. The
+# endpoint is flaky rather than broken, and consecutive failures happen.
+HOLDER_TRIES = 4
+
 MAX_BLOCK_SPAN = 2000
 BLOCK_SECONDS = chains.BASE.block_seconds
 
@@ -465,9 +469,16 @@ class EvmChain:
             self._scan(f"/tokens/{ca}"),
             self._scan(f"/addresses/{ca}"),
             return_exceptions=True)
+        addr = addr if isinstance(addr, dict) else {}
+        # /addresses carries the whole token object alongside the contract
+        # flags, so when /tokens 500s -- which it does intermittently on Base,
+        # measured at two failures in eight calls -- the answer is already in
+        # the other half of this gather. Both endpoints failing is a real
+        # refusal; one of them failing is not, and used to read as one.
+        if not isinstance(meta, dict) or not meta.get("address_hash"):
+            meta = addr.get("token") if isinstance(addr.get("token"), dict) else None
         if not isinstance(meta, dict) or not meta.get("address_hash"):
             raise ValueError(f"That contract does not answer on {self.chain.name}.")
-        addr = addr if isinstance(addr, dict) else {}
 
         dec = int(meta.get("decimals") or 18)
         supply = int(meta.get("total_supply") or 0)
@@ -576,24 +587,39 @@ class EvmChain:
                       f"{page_no - 1} page(s)")
                 break
             say(f"Reading the holder list (page {page_no})")
-            try:
-                page = await self._scan(f"/tokens/{ca}/holders", **params)
-                answered = True
-            except Exception as e:
-                print(f"[{self.chain.key} holders]", ca[:10], type(e).__name__, str(e)[:80])
+            page, failed = None, None
+            # Kept trying while there is time, rather than twice and out.
+            #
+            # Measured on Base: this endpoint answered 6 of 8 calls, and the two
+            # failures were CONSECUTIVE (a 500 then a timeout). Two attempts is
+            # not enough against that -- it is roughly a one-in-sixteen chance
+            # of reporting "the explorer would not answer" about a token that
+            # is perfectly readable a second later, which is exactly what kept
+            # happening. The deadline, not the attempt count, is what stops it.
+            for attempt in range(1, HOLDER_TRIES + 1):
+                try:
+                    page = await self._scan(f"/tokens/{ca}/holders", **params)
+                    answered = True
+                    break
+                except Exception as e:
+                    failed = e
+                    print(f"[{self.chain.key} holders]", ca[:10],
+                          f"attempt {attempt}", type(e).__name__, str(e)[:70])
+                    if answered or time.time() - started > deadline:
+                        break
+                    if attempt < HOLDER_TRIES:
+                        say(f"The explorer refused — retrying ({attempt} of "
+                            f"{HOLDER_TRIES - 1})")
+                        await asyncio.sleep(min(2 * attempt, 5))
+            if page is None:
                 # A refusal on a later page is not a refusal of the read: the
                 # rows already in hand are real, and returning them beats
                 # throwing away two good pages over a bad third.
                 if answered:
                     break
-                say("The explorer refused — trying once more")
-                try:
-                    page = await self._scan(f"/tokens/{ca}/holders", **params)
-                    answered = True
-                except Exception as e2:
-                    print(f"[{self.chain.key} holders]", ca[:10], "retry",
-                          type(e2).__name__, str(e2)[:80])
-                    break
+                print(f"[{self.chain.key} holders]", ca[:10], "gave up",
+                      type(failed).__name__ if failed else "?")
+                break
             items = (page or {}).get("items") or []
             rows += items
             nxt = (page or {}).get("next_page_params")

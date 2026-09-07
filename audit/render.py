@@ -63,6 +63,12 @@ def money(n) -> str:
         return f"{sign}${a / 1e6:.0f}M" if a >= 1e7 else f"{sign}${a / 1e6:.1f}M"
     if a >= 1e3:
         return f"{sign}${a / 1e3:.0f}k" if a >= 1e5 else f"{sign}${a / 1e3:.1f}k"
+    # Something is not nothing. round() turns anything under fifty cents into
+    # "$0", which is how a card came to read "Wallet holds at least $0" and how
+    # a holdings list came to show four rows of "$0" that were really cents.
+    # A true zero still prints as $0; a small amount says it is small.
+    if a and round(a) == 0:
+        return f"{sign}<$1"
     return f"{sign}${round(a)}"
 
 
@@ -716,7 +722,12 @@ def wallet(h: dict, index: int, total: int) -> str:
     if h.get("entryMcap"):
         first = "first entry" if (h.get("buys") or 1) > 1 else "Entry"
         lead = "<b>Entry</b>" if first == "Entry" else "<b>Entry</b> <i>first</i>"
-        L.append(f"{lead} {money(h['entryMcap'])} mc, {moved(h.get('pnlPct'))} since")
+        # The move only when there is a move to state. moved() renders None as
+        # an em-dash, which printed "Entry $23M mc, — since" -- a sentence with
+        # a hole in the middle where a number belongs.
+        since = h.get("pnlPct")
+        L.append(f"{lead} {money(h['entryMcap'])} mc"
+                 + (f", {moved(since)} since" if since is not None else ""))
     else:
         why = h.get("entryPriceMiss") or "not priced"
         L.append(f"<b>Entry</b> <i>{esc(why)}</i>")
@@ -818,16 +829,12 @@ def wallet(h: dict, index: int, total: int) -> str:
         # the bug this file has been fixed for twice.
         L.append("<b>Net worth</b> " + _worth_tail(_w))
 
-    # A holding worth less than a thousandth of the wallet is an airdrop, not a
-    # holding. A flat dollar cutoff left five rows of $1-to-$143 dust under the
-    # one position that mattered on a $625k wallet.
-    floor = max(50, (h.get("usdTotal") or 0) * 0.001)
-    held = [p for p in (h.get("positions") or []) if p["usd"] >= floor]
+    held, hidden = _holdings(h.get("positions"), h.get("usdTotal"),
+                             h.get("positionCount"))
     if held:
         L += ["", "<b>HOLDINGS</b>"]
-        for p in held[:8]:
+        for p in held:
             L.append(f"{esc(p['symbol'].strip() or '?')} — {money(p['usd'])}")
-        hidden = (h.get("positionCount") or 0) - len(held)
         if hidden > 0:
             L.append(f"<i>and {hidden} smaller</i>")
 
@@ -1057,18 +1064,12 @@ def _check_main(r: dict) -> str:
     else:
         L.append("Net worth " + _worth_tail(_w))
 
-    pos = r.get("positions") or []
-    held = [p for p in pos if p["usd"] >= max(50, (r.get("usdTotal") or 0) * 0.001)]
-    # A flat $50 floor erases the whole section on a wallet worth a few dollars,
-    # which then claims "2 priced positions" and lists none of them. Below the
-    # floor, show the largest few rather than nothing.
-    if not held and pos:
-        held = pos[:3]
+    held, hidden = _holdings(r.get("positions"), r.get("usdTotal"),
+                             r.get("positionCount"))
     if held:
         L += ["", "<b>🎒 HOLDINGS</b>"]
-        for p in held[:8]:
+        for p in held:
             L.append(f"{esc(p['symbol'].strip() or '?')} — {money(p['usd'])}")
-        hidden = (r.get("positionCount") or 0) - len(held)
         if hidden > 0:
             L.append(f"<i>and {hidden} smaller</i>")
 
@@ -2106,3 +2107,41 @@ def scan_cancelled(ca: str | None, because: str = "you cancelled it") -> str:
     if ca:
         head += f" — <code>{esc(ca)}</code>"
     return f"{head}\n\n<i>{esc(because)}. Nothing was changed.</i>"
+
+
+# The largest few are always worth printing, whatever they are worth.
+MIN_HOLDINGS_SHOWN = 5
+MAX_HOLDINGS_SHOWN = 8
+
+
+def _holdings(positions, usd_total, position_count=None):
+    """Which holdings to print, and how many were left out.
+
+    A holding worth less than a thousandth of the wallet is an airdrop rather
+    than a position, and that rule is why a $625k wallet stopped listing five
+    rows of $1-to-$143 dust under the one position that mattered.
+
+    But it is a rule about the TAIL, and it was deciding the whole list. On a
+    $60.7k wallet the line lands at $60.70, so a real portfolio of eight
+    positions printed as one row and "and 7 smaller" -- which is a footnote,
+    not a holdings list, and the reader cannot tell a wallet holding one thing
+    from a wallet holding eight.
+
+    So the largest few are always shown, and the dust line only decides how far
+    past them to go. Both cards read this, because two blocks that "should"
+    agree about what a holding is are the drift this file keeps being fixed for.
+    """
+    rows = sorted(positions or [], key=lambda p: -(p.get("usd") or 0))
+    floor = max(50, (usd_total or 0) * 0.001)
+    keep = [p for p in rows if (p.get("usd") or 0) >= floor]
+    if len(keep) < MIN_HOLDINGS_SHOWN:
+        # Padded up to the largest few, but never with dust. Filling the list
+        # out of whatever is left produced four rows reading "$0" under the one
+        # holding that mattered -- which is worse than a short list, because a
+        # row that shows nothing still looks like a finding.
+        keep = [p for p in rows if (p.get("usd") or 0) >= 1][:MIN_HOLDINGS_SHOWN] or keep
+    keep = keep[:MAX_HOLDINGS_SHOWN]
+    # Counted against what the wallet actually holds, not against the rows that
+    # happened to be carried: a scan trims the list before it reaches a card.
+    total = max(int(position_count or 0), len(rows))
+    return keep, max(0, total - len(keep))

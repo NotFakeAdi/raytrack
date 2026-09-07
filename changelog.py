@@ -16,6 +16,37 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.07.56",
+        "headline": "Entries are priced on every chain, and holdings are listed",
+        "added": [
+            "Holder cards on <b>Ethereum and Base</b> now show what the token "
+            "cost when each wallet walked in — <i>“Entry $23M mc, −62% "
+            "since”</i>. They read <i>“Entry not priced”</i> on every row "
+            "before, which looked like a failure and was an omission: the "
+            "candles cover these chains perfectly well and were being asked "
+            "for on Solana's network whatever the token was.",
+        ],
+        "fixed": [
+            "<b>/walletcheck</b> and scan cards listed one holding and <i>“and "
+            "7 smaller”</i> for a wallet holding eight. The dust rule is about "
+            "the tail and was deciding the whole list — on a $60.7k wallet it "
+            "hides anything under $60. You now get the top five at least, on "
+            "every chain.",
+            "Amounts under a dollar printed as <b>$0</b>. Something is not "
+            "nothing, so cents now read as <code>&lt;$1</code> — and holdings "
+            "worth nothing are not padded into the list to make up five.",
+            "<b>“Base's explorer would not answer for this token's holders”</b> "
+            "on a token that reads perfectly well a second later. That endpoint "
+            "answered 6 of 8 calls when measured, and the two failures came "
+            "back to back — so two attempts was about a one-in-sixteen chance "
+            "of calling a readable token unreadable. It now keeps trying while "
+            "there is time, and says which page it is on rather than sitting "
+            "at 0%.",
+            "A token whose details endpoint fails is now read from the address "
+            "endpoint instead, which carries the same information.",
+        ],
+    },
+    {
         "version": "2026.09.07.55",
         "headline": "A stuck scan can be stopped, and a scan card stops arguing with itself",
         "added": [

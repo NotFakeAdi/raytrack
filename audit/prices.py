@@ -19,7 +19,11 @@ from bisect import bisect_right
 
 import httpx
 
-HOST = "https://api.geckoterminal.com/api/v2/networks/solana/pools"
+# The network goes in per call. This was hardcoded to solana, so every EVM
+# holder card read "Entry not priced" -- not because the candles were missing
+# but because they were being asked for on the wrong chain, which returns an
+# empty series that is indistinguishable from a token with no history.
+HOST = "https://api.geckoterminal.com/api/v2/networks/{}/pools"
 LIMIT = 1000
 TIMEOUT = 10.0
 
@@ -55,7 +59,8 @@ def _pick_step(span: int):
     return STEPS[-1]
 
 
-async def _candles(client: httpx.AsyncClient, pool: str, step, before: int | None, attempt: int = 0):
+async def _candles(client: httpx.AsyncClient, pool: str, step, before: int | None,
+                   attempt: int = 0, net: str = "solana"):
     """One page of candles, oldest first. The API returns newest first, which is
     the wrong order for a binary search.
 
@@ -69,11 +74,11 @@ async def _candles(client: httpx.AsyncClient, pool: str, step, before: int | Non
     if before:
         params["before_timestamp"] = int(before)
 
-    r = await client.get(f"{HOST}/{pool}/ohlcv/{tf}", params=params,
+    r = await client.get(f"{HOST.format(net)}/{pool}/ohlcv/{tf}", params=params,
                          headers={"accept": "application/json"}, timeout=TIMEOUT)
     if r.status_code in (429, 500, 502, 503) and attempt < 2:
         await asyncio.sleep(2 * (attempt + 1))
-        return await _candles(client, pool, step, before, attempt + 1)
+        return await _candles(client, pool, step, before, attempt + 1, net)
     if r.status_code != 200:
         return []
 
@@ -129,7 +134,8 @@ def _from_layer(rows, width: int, t: int) -> float | None:
 
 
 async def entry_prices(client: httpx.AsyncClient, market: dict | None,
-                       timestamps: list[int]) -> PriceIndex | None:
+                       timestamps: list[int], net: str = "solana") -> PriceIndex | None:
+    """`net` is GeckoTerminal's name for the chain -- solana, eth, base."""
     try:
         pools = []
         for key in ("pairAddress", "earliestPairAddress"):
@@ -155,7 +161,7 @@ async def entry_prices(client: httpx.AsyncClient, market: dict | None,
         # its history starts after the earliest entry we spend one more call on
         # the pool that existed at launch.
         for pool in pools:
-            rows = await _candles(client, pool, step, None)
+            rows = await _candles(client, pool, step, None, net=net)
             calls += 1
             if rows:
                 layers.append((rows, step[2]))
@@ -174,7 +180,7 @@ async def entry_prices(client: httpx.AsyncClient, market: dict | None,
         start = max(oldest, reachable)
         if step[2] > FINE_ENOUGH and any(t >= reachable for t in stamps):
             fine = STEPS[0]
-            rows = await _candles(client, base, fine, start + fine[2] * LIMIT)
+            rows = await _candles(client, base, fine, start + fine[2] * LIMIT, net=net)
             calls += 1
             if rows:
                 layers.insert(0, (rows, fine[2]))

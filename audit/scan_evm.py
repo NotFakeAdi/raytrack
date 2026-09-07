@@ -33,6 +33,7 @@ import httpx
 from . import chains as _chains
 from . import evm as _evm
 from .classify import classify_all, is_notable, normalise_params
+from . import prices
 from .market import market_for
 from .rating import rate_holder
 
@@ -192,6 +193,48 @@ async def run_scan_evm(ca: str, chain=None, raw_params: dict | None = None,
             holders += await asyncio.gather(
                 *(one_holder(h) for h in page.holders[i:i + BATCH]))
 
+        # What the token cost when each of them walked in.
+        #
+        # Every EVM holder card read "Entry not priced", which reads as a
+        # failure and was really an omission: the same GeckoTerminal candles
+        # the Solana scan uses cover these chains too, and nothing was asking
+        # for them. An entry timestamp with no price is half a fact -- a wallet
+        # that woke up at $40k and one that woke up at $4M are not the same
+        # wallet, and that is the entire reason the entry is on the card.
+        progress(stage="Pricing their entries")
+        stamps = [h["entryTs"] for h in holders if h.get("entryTs")]
+        index = None
+        if stamps:
+            try:
+                index = await prices.entry_prices(web, market, stamps,
+                                                  net=chain.gecko)
+            except Exception as e:
+                print(f"[{chain.key} entries]", type(e).__name__, str(e)[:80])
+        basis = None
+        if market.get("marketCap") and market.get("priceUsd"):
+            basis = market["marketCap"] / market["priceUsd"]
+        for h in holders:
+            got = index.price_at(h["entryTs"]) if (index and h.get("entryTs")) else None
+            if got:
+                h["entryPriceUsd"] = got
+                h["entryMcap"] = got * basis if basis else None
+                # How far the token has moved since they walked in. Not their
+                # P&L -- we know when they bought, never at what -- which is
+                # why the card says "since" rather than anything about profit.
+                if spot:
+                    h["pnlPct"] = (float(spot) / got - 1) * 100
+            elif h.get("entryTs"):
+                # Which KIND of no-price. GeckoTerminal keeps about 190 days of
+                # candles whatever the pool, so a holder who bought a year ago
+                # has no price to look up and never will -- a fact about the
+                # data rather than something that broke.
+                covered = (index.meta.get("coveredFrom") or 0) if index else 0
+                h["entryPriceMiss"] = ("older than price history"
+                                       if covered and h["entryTs"] < covered
+                                       else "no candles cover that moment")
+            else:
+                h["entryPriceMiss"] = "entry point could not be read"
+
         progress(stage="Working out who they are")
         # The deployer, so the team label can fire. insider_hops is deliberately
         # not passed: the funding graph is not walked here, and an empty map
@@ -245,6 +288,10 @@ async def run_scan_evm(ca: str, chain=None, raw_params: dict | None = None,
                 # token, two answers, and the reader cannot tell which is the
                 # broken one.
                 "positionUsd": round(ui_amount * spot) if spot else None,
+                "entryPriceUsd": h.get("entryPriceUsd"),
+                "entryMcap": round(h["entryMcap"]) if h.get("entryMcap") else None,
+                "entryPriceMiss": h.get("entryPriceMiss"),
+                "pnlPct": round(h["pnlPct"], 1) if h.get("pnlPct") is not None else None,
                 "notable": is_notable(h, params),
                 "wokeSec": h.get("wokeSec"),
                 # Carried per holder because it is per holder: a full first page

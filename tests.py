@@ -3287,6 +3287,143 @@ def test_a_scan_card_values_one_holding_once():
     check("and never Solscan", "solscan.io" in card, False)
 
 
+def test_an_evm_scan_prices_the_entries_it_can():
+    """Every EVM holder card read "Entry not priced".
+
+    Not because the candles were missing -- GeckoTerminal covers Ethereum and
+    Base as well as Solana -- but because prices.py asked for them on the
+    solana network whatever the token was, and a wrong-network request returns
+    an empty series that looks exactly like a token with no history.
+
+    An entry timestamp with no price is half a fact. A wallet that woke up at
+    $40k and one that woke up at $4M are not the same wallet, and that is the
+    whole reason the entry is on the card.
+    """
+    import inspect
+
+    from audit import prices, render, scan_evm
+
+    src = inspect.getsource(prices)
+    check("the candle host takes a network", 'networks/{}/pools' in src, True)
+    check("and it is no longer solana for everyone",
+          'networks/solana/pools' in src, False)
+    check("entry_prices accepts the chain's name for itself",
+          "net: str" in inspect.getsource(prices.entry_prices), True)
+
+    scan = inspect.getsource(scan_evm.run_scan_evm)
+    check("the EVM scan asks for entry prices at all",
+          "prices.entry_prices(" in scan, True)
+    check("on its own chain's network", "net=chain.gecko" in scan, True)
+    check("and says which kind of no-price it hit",
+          "older than price history" in scan, True)
+
+    # "Entry $23M mc, - since" -- a sentence with a hole where a number goes.
+    priced = {"rank": 1, "owner": "0xa", "chain": "ethereum", "labels": [],
+              "reasons": [], "pct": 2.4, "pctSupply": 2.4, "uiAmount": 1,
+              "positionUsd": 1000, "usdKnown": True, "usdTotal": 1000,
+              "positionCount": 1, "positions": [], "txCount": 5,
+              "txExact": True, "nativeSol": 0, "entryMcap": 23_000_000}
+    check("an entry with no move states the entry and stops",
+          "mc, " in render.wallet(priced, 0, 1), False)
+    check("and one with a move states both",
+          "-62% since" in render.wallet({**priced, "pnlPct": -62.0}, 0, 1), True)
+
+
+def test_a_flaky_explorer_is_retried_until_the_clock_says_stop():
+    """Reported three times: "Base's explorer would not answer for this token's
+    holders". Measured on the token in the screenshot -- 6 of 8 calls answered,
+    and the two failures were CONSECUTIVE, a 500 followed by a timeout.
+
+    Two attempts against that is roughly one refusal in sixteen, reported as
+    though the token were unreadable. It is not unreadable; it is flaky, and
+    the difference is how many times you ask.
+    """
+    import asyncio
+
+    from audit import chains, evm
+
+    class R:
+        status_code = 200
+
+        def __init__(self, b):
+            self._b = b
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._b
+
+    class Flapping:
+        def __init__(self, fail_first):
+            self.n = 0
+            self.fail = fail_first
+
+        async def get(self, url, **kw):
+            self.n += 1
+            if self.n <= self.fail:
+                raise RuntimeError("500 Internal Server Error")
+            return R({"items": [{"value": "9",
+                                 "address": {"hash": "0x1", "is_contract": False}}]})
+
+    for consecutive in (2, 3):
+        c = Flapping(consecutive)
+        page = asyncio.run(evm.EvmChain(c, chains.BASE).get_holders("0xa", top_n=5))
+        check(f"{consecutive} failures in a row still gets an answer",
+              len(page.holders), 1)
+
+    check("but it is bounded, not infinite", evm.HOLDER_TRIES <= 6, True)
+
+    # /tokens 500s intermittently too, and /addresses carries the same object.
+    class TokenDown:
+        async def get(self, url, **kw):
+            if "/tokens/" in url:
+                raise RuntimeError("500")
+            return R({"is_verified": True, "creator_address_hash": "0xdep",
+                      "token": {"address_hash": "0xtok", "symbol": "BASECAT",
+                                "decimals": "18", "total_supply": "1000",
+                                "holders_count": "4242"}})
+
+    tok = asyncio.run(evm.EvmChain(TokenDown(), chains.BASE).get_token("0xtok"))
+    check("a token still reads when /tokens is down", tok["symbol"], "BASECAT")
+    check("including its holder count", tok["holderCount"], 4242)
+
+
+def test_a_holdings_list_shows_holdings():
+    """From a /walletcheck card: a wallet with eight priced positions printed
+
+        OCT -- $59.4k
+        and 7 smaller
+
+    The dust rule is about the TAIL and was deciding the whole list: at a
+    thousandth of a $60.7k wallet the line lands at $60.70. A reader cannot
+    tell that from a wallet holding one thing.
+
+    Showing five then exposed the other half of it -- four rows reading "$0"
+    that were really cents, because money() rounds. Something is not nothing.
+    """
+    from audit.render import _holdings, money
+
+    check("a true zero is still zero", money(0), "$0")
+    check("but cents are not zero", money(0.004), "<$1")
+    check("and real money is unchanged", money(1500), "$1.5k")
+
+    real = [{"symbol": f"T{i}", "usd": v}
+            for i, v in enumerate([50000, 9000, 4000, 900, 300, 120, 40])]
+    keep, hidden = _holdings(real, 64360, 7)
+    check("a real portfolio shows at least five",
+          len(keep) >= 5, True)
+    check("and counts what it left out", hidden, 1)
+
+    # One real holding and seven dust ones: padding with dust helps nobody.
+    dusty = [{"symbol": "OCT", "usd": 59400}] + [
+        {"symbol": f"D{i}", "usd": 0.3} for i in range(7)]
+    keep, hidden = _holdings(dusty, 60700, 8)
+    check("dust is not padded in to make up the numbers",
+          [p["symbol"] for p in keep], ["OCT"])
+    check("and is still counted", hidden, 7)
+
+
 def test_a_stuck_scan_can_be_cancelled_and_restarted():
     """Reported with three screenshots in a row. A /scan on Base failed with
     the explorer refusing; the retry sat at 0% under "Reading the holder list";

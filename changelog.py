@@ -16,6 +16,23 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.07.57",
+        "headline": "The Base holder read was being cut off by its own stopwatch",
+        "fixed": [
+            "<b>“Base's explorer would not answer for this token's holders”</b> "
+            "kept coming back for tokens that read perfectly well. Timed "
+            "against one of them: every successful read took <b>23 to 26 "
+            "seconds</b> and the bot gave up at <b>25</b> — so about half the "
+            "requests that were working were being killed by our own clock and "
+            "reported as the explorer refusing. It waits properly now. Five "
+            "runs against the token that kept failing: five successes.",
+        ],
+        "known": [
+            "<b>Its last 30 days</b> — the cross-token trading record on a "
+            "wallet card — still covers Solana wallets only, and says so.",
+        ],
+    },
+    {
         "version": "2026.09.07.56",
         "headline": "Entries are priced on every chain, and holdings are listed",
         "added": [

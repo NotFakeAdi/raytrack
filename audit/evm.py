@@ -60,9 +60,20 @@ SCAN = chains.BASE.scan
 # does not vary with block time. How much wall-clock a sweep covers does: Base
 # makes a block every two seconds and Ethereum every twelve, so the same span
 # is six times as long a window on Ethereum.
-# How many times the holder list is asked for before giving up. The
-# endpoint is flaky rather than broken, and consecutive failures happen.
-HOLDER_TRIES = 4
+# The holder list, which is the slowest and flakiest read here.
+#
+# Timed against the token that kept failing (Basecat on Base): every SUCCESS
+# took 23 to 26 seconds, and the timeout was 25. So the request that worked was
+# being killed about half the time by our own clock, and reported as "the
+# explorer would not answer" -- which is how a token that reads fine kept
+# coming back unreadable. The refusals are real but cheap: the 500s returned in
+# under nine seconds. Waiting longer therefore costs almost nothing and buys
+# nearly every success.
+HOLDER_TIMEOUT = 60.0
+HOLDER_TRIES = 5
+# Enough wall-clock for several slow successes rather than one. A scan already
+# takes minutes and the card now says what it is waiting for.
+HOLDER_DEADLINE = 150.0
 
 MAX_BLOCK_SPAN = 2000
 BLOCK_SECONDS = chains.BASE.block_seconds
@@ -307,7 +318,7 @@ class EvmChain:
 
     # ---------------- explorer ----------------
 
-    async def _scan(self, path: str, attempt: int = 0, **params):
+    async def _scan(self, path: str, attempt: int = 0, timeout: float = 25.0, **params):
         """One explorer call, retried once on a server error.
 
         A free explorer returns the occasional 500, and every one of those
@@ -318,14 +329,15 @@ class EvmChain:
         """
         self.calls += 1
         try:
-            r = await self.c.get(f"{self.chain.scan}{path}", params=params, timeout=25)
+            r = await self.c.get(f"{self.chain.scan}{path}", params=params,
+                                 timeout=timeout)
             r.raise_for_status()
             return r.json()
         except Exception:
             if attempt >= 1:
                 raise
             await asyncio.sleep(2)
-            return await self._scan(path, attempt + 1, **params)
+            return await self._scan(path, attempt + 1, timeout, **params)
 
     async def coin_price(self) -> float | None:
         """What ETH is worth, from the explorer that is already being asked.
@@ -550,7 +562,7 @@ class EvmChain:
         return None
 
     async def get_holders(self, ca: str, *, top_n: int = 50, max_pages: int = 3,
-                          deadline: float = 90.0, on_progress=None) -> "HolderPage":
+                          deadline: float = HOLDER_DEADLINE, on_progress=None) -> "HolderPage":
         """The biggest holders, in the shape a scan already reads.
 
         Contracts are excluded rather than ranked. The largest holder of almost
@@ -598,7 +610,8 @@ class EvmChain:
             # happening. The deadline, not the attempt count, is what stops it.
             for attempt in range(1, HOLDER_TRIES + 1):
                 try:
-                    page = await self._scan(f"/tokens/{ca}/holders", **params)
+                    page = await self._scan(f"/tokens/{ca}/holders",
+                                            timeout=HOLDER_TIMEOUT, **params)
                     answered = True
                     break
                 except Exception as e:

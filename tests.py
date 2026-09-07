@@ -3344,6 +3344,48 @@ def test_an_evm_scan_prices_the_entries_it_can():
           "-62% since" in render.wallet({**priced, "pnlPct": -62.0}, 0, 1), True)
 
 
+def test_a_slow_explorer_is_not_a_broken_one():
+    """Reported four times: "Base's explorer would not answer for this token's
+    holders", about Basecat, which reads perfectly well.
+
+    Timed against that exact token. Every SUCCESS took 23 to 26 seconds and the
+    timeout was 25, so roughly half the requests that were working got killed
+    by our own clock and reported as the explorer refusing:
+
+        200 in 23,397ms      500 in  8,155ms
+        500 in  8,450ms      500 in    921ms
+        200 in 25,915ms      200 in 25,946ms
+
+    Two of the three successes were over the limit. The refusals are real but
+    CHEAP -- every 500 came back in under nine seconds -- so waiting longer
+    costs almost nothing and buys nearly every success. Five runs end to end
+    after the change: 5/5, one call each.
+
+    The lesson is the shape of the fix that did not work. Retrying harder was
+    treating a slow endpoint as a flaky one, and it can never fix a request
+    that is being cancelled at the same point every time.
+    """
+    import inspect
+
+    from audit import evm
+
+    check("the holder read is allowed longer than a success takes",
+          evm.HOLDER_TIMEOUT >= 30, True)
+    check("comfortably longer than the 26s measured",
+          evm.HOLDER_TIMEOUT >= 26, True)
+    check("and the whole read has room for several slow ones",
+          evm.HOLDER_DEADLINE >= evm.HOLDER_TIMEOUT * 2, True)
+
+    src = inspect.getsource(evm.EvmChain._scan)
+    check("a caller can say how long to wait", "timeout: float" in src, True)
+    check("and the retry keeps that timeout rather than dropping to the default",
+          "self._scan(path, attempt + 1, timeout" in src, True)
+
+    holders = inspect.getsource(evm.EvmChain.get_holders)
+    check("the holder list asks for the longer one",
+          "timeout=HOLDER_TIMEOUT" in holders, True)
+
+
 def test_a_flaky_explorer_is_retried_until_the_clock_says_stop():
     """Reported three times: "Base's explorer would not answer for this token's
     holders". Measured on the token in the screenshot -- 6 of 8 calls answered,

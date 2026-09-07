@@ -1803,10 +1803,22 @@ def watch_alert(hit: dict) -> str:
             labels = ["buyer"]
     tiers = _badges(labels)
 
-    # "bought" only when the history says this is the first. Unknown reads the
-    # same as a top-up here, because overstating a first buy is the failure that
-    # actually costs somebody money.
-    verb = "bought" if hit.get("priorTxs") == 0 else "added to"
+    # "added to" ONLY when the history says there was something to add to.
+    #
+    # This read `"bought" if priorTxs == 0 else "added to"`, so an unknown
+    # history -- which is every EVM alert, because it is not read there -- was
+    # headed "DORMANT added to $ASTEROID". judge_base sets priorTxs to None
+    # under a comment saying that stops the card "announcing a first entry it
+    # has no way to know is one", and the headline then went and announced a
+    # top-up it equally could not know. The body has always got this right:
+    # "First buy —" when verified, "Added" when verified, a plain "Bought" when
+    # not. The headline was the half still making a claim.
+    #
+    # "bought" is the neutral of the two, not the stronger one. It is true of a
+    # first buy and true of a top-up; "added to" is FALSE of a first buy. So
+    # unknown reads as "bought" and the body carries the distinction when there
+    # is one to carry.
+    verb = "added to" if (hit.get("priorTxs") or 0) > 0 else "bought"
     L = [f"🚨 <b>{esc(' · '.join(tiers))}</b> {verb} "
          f"<b>{esc(_ticker(hit.get('symbol')))}</b>",
          f"🪙 <b>CA</b> <code>{esc(hit.get('mint') or '')}</code>",

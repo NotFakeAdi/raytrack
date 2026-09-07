@@ -3224,6 +3224,81 @@ def test_pricing_cannot_stall_the_webhook():
           watch.PRICE_BUDGET <= 30, True)
 
 
+def test_an_alert_never_claims_money_it_cannot_show():
+    """From a real Ethereum alert card:
+
+        Wallet holds at least $0 -- ETH alone; the price index would not
+        value the rest
+
+    True, and a non-statement. The wallet held a fraction of a dollar of gas;
+    money() rounds anything under fifty cents to "$0", so the card claimed
+    money and then showed none. That is the whale-badge rule -- if a card
+    claims money it must be able to show the money -- failing at the bottom of
+    the range rather than the top.
+
+    Below a dollar there is nothing to report, so it reports nothing.
+    """
+    from audit import render, worth
+
+    dust = {"solOnlyUsd": 0.004, "nativeSymbol": "ETH"}
+    check("a floor that rounds to nothing is not a floor",
+          worth.reading(dust)["kind"], "unknown")
+    check("and no figure is offered for it", worth.reading(dust)["usd"], None)
+
+    card = render.watch_alert({
+        "kind": "major", "chain": "ethereum", "owner": "0xa", "mint": "0xb",
+        "symbol": "ASTEROID", "sig": "0xc", "labels": ["dormant_10d"],
+        "buyUsd": 9800, "priorTxs": None, "reasons": ["silent for 52 days"],
+        "gmgn": None, "token": {}, "usdKnown": False, "solOnlyUsd": 0.004,
+        "nativeSymbol": "ETH", "usdTotal": 0, "positionCount": 0,
+        "positions": [], "mcap": 8_779_637})
+    check("the card no longer says it holds at least nothing",
+          "at least $0" in card, False)
+    check("it says the worth could not be read", "could not be priced" in card, True)
+
+    # A floor worth stating still gets stated.
+    real = {"solOnlyUsd": 2270, "nativeSymbol": "ETH"}
+    check("a floor above a dollar is still a floor",
+          worth.reading(real)["kind"], "floor")
+
+
+def test_an_unread_history_does_not_announce_a_top_up():
+    """From the same card: "DORMANT added to $ASTEROID".
+
+    priorTxs is not read on an EVM chain, and judge_base sets it to None under
+    a comment saying that stops the card "announcing a first entry it has no
+    way to know is one". The headline then announced a TOP-UP it equally could
+    not know -- "added to" says the wallet already held some, which is false
+    for every first-time buyer, and that was every EVM alert.
+
+    The body had this right all along: "First buy -" when verified, "Added"
+    when verified, a plain "Bought" when not. Only the headline still claimed.
+    "bought" is the neutral of the two verbs, not the weaker one: it is true of
+    a first buy and of a top-up, where "added to" is false of a first buy.
+    """
+    from audit import render
+
+    base = {"kind": "major", "chain": "ethereum", "owner": "0xa", "mint": "0xb",
+            "symbol": "ASTEROID", "sig": "0xc", "labels": ["dormant_10d"],
+            "buyUsd": 9800, "reasons": ["silent"], "gmgn": None, "token": {},
+            "usdKnown": False, "usdTotal": 0, "positionCount": 0,
+            "positions": [], "mcap": 1e6}
+
+    unknown = render.watch_alert({**base, "priorTxs": None})
+    check("an unread history does not claim a top-up",
+          "added to" in unknown, False)
+    check("and states the buy neutrally", "bought" in unknown, True)
+    check("while still making no first-buy claim",
+          "First buy" in unknown, False)
+
+    # Verified answers are unchanged in both directions.
+    check("a verified top-up still says added to",
+          "added to" in render.watch_alert({**base, "priorTxs": 12}), True)
+    first = render.watch_alert({**base, "priorTxs": 0})
+    check("a verified first buy still says bought", "bought" in first, True)
+    check("and still says so in the body", "First buy" in first, True)
+
+
 def test_an_ethereum_alert_is_judged_on_ethereum():
     """Four bugs in one path, all shipped, none reported -- found by reading
     back the code that made Ethereum watchable.

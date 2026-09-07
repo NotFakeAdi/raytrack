@@ -20,6 +20,12 @@ above it. Four states, in order of how much they are worth trusting:
 """
 
 
+# The least a floor may be and still be worth stating. money() renders
+# anything under fifty cents as "$0", so a floor below this is a claim about
+# money that cannot show the money.
+FLOOR_MIN_USD = 1.0
+
+
 def reading(w: dict, position: dict | None = None, symbol: str | None = None) -> dict:
     """The best-supported statement about this wallet's worth.
 
@@ -50,7 +56,20 @@ def reading(w: dict, position: dict | None = None, symbol: str | None = None) ->
         usd += float(open_usd)
         parts.append(symbol.strip().upper() if symbol else "this token")
 
-    if usd > 0:
+    # A floor has to be a number worth printing.
+    #
+    # This was `usd > 0`, and a real Ethereum alert went out reading "Wallet
+    # holds at least $0 -- ETH alone; the price index would not value the
+    # rest". True, and useless: the wallet held a fraction of a dollar of gas,
+    # money() rounds that to $0, and the reader is left with a sentence that
+    # claims money and then shows none. That is the same rule the whale badge
+    # follows -- if a card claims money it must be able to show the money --
+    # applied at the bottom of the range instead of the top.
+    #
+    # Below a dollar there is nothing to say, so it says nothing rather than
+    # saying zero. "Could not be priced" is the honest reading of a wallet
+    # whose only known holding rounds away.
+    if usd >= FLOOR_MIN_USD:
         return {"kind": "floor", "usd": usd, "parts": parts,
                 "error": w.get("priceError")}
     return {"kind": "unknown", "usd": None, "error": w.get("priceError")}

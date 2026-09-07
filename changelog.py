@@ -16,6 +16,30 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.07.54",
+        "headline": "Two things an alert card was saying that it did not know",
+        "fixed": [
+            "A card read <b>“Wallet holds at least $0”</b>. True and useless: "
+            "the wallet held a fraction of a dollar of gas, which rounds to "
+            "zero, so the line claimed money and then showed none. Below a "
+            "dollar there is nothing to report, and it now says the worth "
+            "could not be read instead of reporting nothing as a number.",
+            "A card read <b>“DORMANT added to $ASTEROID”</b> about a wallet "
+            "whose history was never checked. <i>Added to</i> says it already "
+            "held some — which is simply false for anyone buying for the first "
+            "time, and on Ethereum and Base that history is not read at all, "
+            "so every alert there said it. It now says <b>bought</b>, which is "
+            "true either way, and still says <i>First buy</i> only where that "
+            "was actually verified.",
+        ],
+        "known": [
+            "If you saw <i>“market cap unavailable”</i> on an Ethereum alert "
+            "before today, that was the price fallback asking the wrong "
+            "network — fixed in the last release. The same token now reads "
+            "$8.8M.",
+        ],
+    },
+    {
         "version": "2026.09.07.53",
         "headline": "Ethereum alerts were being judged on Base. They are not now",
         "fixed": [

@@ -16,6 +16,45 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.07.51",
+        "headline": "/price and /holders answer for Ethereum and Base",
+        "added": [
+            "<b>/price</b> takes an Ethereum or Base contract now. Everything "
+            "the Solana card shows: cap and the day's move, liquidity against "
+            "cap, volume, the hour's buys against its sells, the holder count "
+            "and what the top ten hold — and the chart with it. PEPE answers "
+            "in about two seconds.",
+            "<b>/holders</b> takes one too. The count is <i>exact</i> on these "
+            "chains rather than the “4,000+” floor Solana reports, because it "
+            "arrives with the token itself instead of having to be counted.",
+        ],
+        "fixed": [
+            "An Ethereum or Base token is no longer told its <b>mint and "
+            "freeze authority are revoked</b>. Those are Solana things, and a "
+            "token with neither was quietly collecting the padlock that says "
+            "both were given up — a reassurance nobody earned, on a chain "
+            "where a contract can still be allowed to print more. Those cards "
+            "now report what can actually be checked there: whether the code "
+            "is published, and whether it can be swapped out underneath you.",
+            "Liquidity pools are no longer counted as holders on those chains. "
+            "The biggest holder of nearly every token is its own pool, so the "
+            "concentration line was describing the exchange rather than "
+            "anybody holding it — BRETT's real figure is 28% across the top "
+            "ten, with a further 5% sitting in pools and now said separately.",
+            "A holder list the explorer refuses to return now says so. It came "
+            "back empty before, which reads as <i>“no holders found”</i> — "
+            "about a token with 948,041 of them.",
+        ],
+        "known": [
+            "<code>/scan</code> and <code>/walletcheck</code> are still "
+            "Solana-only.",
+            "<b>/holders</b> on Ethereum and Base shows the count with no "
+            "movement lines yet. Nothing free keeps that history for those "
+            "chains, so the bot starts recording it the first time anyone "
+            "asks — ask twice a day apart and the second one can answer.",
+        ],
+    },
+    {
         "version": "2026.09.07.50",
         "headline": "Ethereum tokens can be watched, and a chain is now a row",
         "added": [

@@ -16,6 +16,44 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.07.50",
+        "headline": "Ethereum tokens can be watched, and a chain is now a row",
+        "added": [
+            "<b>/watch</b> now takes an <b>Ethereum</b> contract as well as a "
+            "Solana or Base one. The same three signals, the same alert card, "
+            "the same wording — Ethereum was added as a row in a table rather "
+            "than as a third copy of the code, which is why it arrives with "
+            "the fixes the other two already had instead of repeating their "
+            "bugs.",
+        ],
+        "fixed": [
+            "A token's chain is now read from the price index that already "
+            "answered about it, not guessed from its address. An address "
+            "beginning <code>0x</code> is valid on Ethereum and Base at the "
+            "same time and says nothing about which one it trades on — so "
+            "every Ethereum token would have been filed as a Base watch, and "
+            "a Base watch reading Base for a pool that is not there reports, "
+            "truthfully and forever, that nobody is buying.",
+            "A token on a chain this bot does not read is now refused by "
+            "name, rather than quietly filed under the default and watched "
+            "somewhere it does not exist.",
+            "Every link on an alert card comes from one table shared with the "
+            "rest of the bot, so a new chain cannot arrive with the right "
+            "numbers and the wrong explorer.",
+        ],
+        "known": [
+            "Ethereum and Base have <b>watch only</b>. <code>/scan</code>, "
+            "<code>/price</code>, <code>/holders</code> and "
+            "<code>/walletcheck</code> are still Solana-only and say so at "
+            "the door.",
+            "<b>BNB is not supported</b>, and it is not a setting away: there "
+            "is no free index for it, so wallet history, age and worth cannot "
+            "be read there at all — which is two of the three things an alert "
+            "is for. It was tried and deliberately left out rather than "
+            "shipped as a chain that could only ever report silence.",
+        ],
+    },
+    {
         "version": "2026.09.07.49",
         "headline": "The watchlist fills itself in, on one call instead of thirty",
         "fixed": [
@@ -1455,8 +1493,13 @@ def card(entry: dict) -> str:
     L = [f"🔧 <b>Updated</b> · <code>{entry['version']}</code>"]
     if entry.get("headline"):
         L += ["", f"<i>{entry['headline']}</i>"]
+    # "known" last, and it exists because a release that adds a chain also has
+    # to say what that chain cannot do yet. Without a section for it the lines
+    # were written into the entry and silently dropped by this loop, which is
+    # the worst of both: the limitation is documented and nobody is told.
     for key, title in (("added", "ADDED"), ("changed", "CHANGED"),
-                       ("fixed", "FIXED"), ("removed", "REMOVED")):
+                       ("fixed", "FIXED"), ("removed", "REMOVED"),
+                       ("known", "WHAT IT STILL CANNOT DO")):
         items = entry.get(key) or []
         if items:
             L += ["", f"<b>{title}</b>"] + [f"• {i}" for i in items]

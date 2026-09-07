@@ -119,6 +119,13 @@ different index from the one the cards read first.
 **Solana** is complete: watch, scan, price, holders, walletcheck, tracking,
 positions, charts, GMGN trading records.
 
+**BNB is not supported and is not a config away.** Blockscout runs no BNB
+instance — `bsc.`, `bnb.` and `binance.blockscout.com` all answered 404 on
+2026-09-07 — and BscScan needs an API key, which is the thing the Base work
+exists to avoid. A BNB row would be a chain whose wallets cannot be read: no
+dormancy, no age, no worth, so two of the three signals an alert reports would
+be permanently absent. It was evaluated and deliberately left out.
+
 **Base** has watch only — the three signals and the alert card. It runs on free
 sources with no API key: Blockscout (`base.blockscout.com/api/v2`) for wallet
 history and balances, the public RPC (`mainnet.base.org`) for `eth_getLogs` and
@@ -134,12 +141,21 @@ Known gaps on Base, all real work rather than config:
   The other two Solscan links live in `wallet` and `_check_main`, which only
   Solana paths reach, and are correct. `_EXPLORERS` / `_link` is now the one
   place a chain becomes a URL — add a row there, don't branch at a call site.
-- Worth is reported as a native-balance floor. It need not be: Blockscout's
-  `/addresses/{w}/token-balances` returns priced positions. Verified working.
+- Worth is reported as a native-balance floor in the **alert path**, and that
+  is now deliberate rather than a gap. `/addresses/{w}/token-balances` does
+  return priced positions — "verified working" was true and left out the cost.
+  Measured 2026-09-07: vitalik.eth is **7,990 rows / 3.2MB / 34.3s** on
+  Ethereum and 3,496 rows / 30.1s on Base, because every airdrop of dust comes
+  back too. `PRICE_BUDGET` for the whole judge is 30s, so one call would spend
+  it and stall the sweep. `EvmChain.portfolio_priced` exists for on-demand
+  commands where somebody is waiting; `portfolio` stays the alert path's read.
+  Unpriced holdings are counted and never valued — one real wallet came back
+  44 priced against **2,127 unpriced**, and calling those zero would have
+  reported a confident total that was mostly guesswork.
 - `/scan`, `/price`, `/holders`, `/walletcheck` refuse EVM addresses at the
   door (`commands.B58` vs `commands.CA`).
 
-For adding ETH / BNB, the data all exists free on the same Blockscout pattern —
+For adding **ETH**, the data all exists free on the same Blockscout pattern —
 holder lists (`/tokens/{ca}/holders`), holder counts (`holders_count`), priced
 portfolios, and topic-filtered `eth_getLogs` for tracking many wallets in one
 call. The honest cost is rate limits, not money. Hyperliquid is the exception:

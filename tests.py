@@ -2608,7 +2608,11 @@ def test_a_token_amount_is_read_at_the_token_s_own_decimals():
 
     add = inspect.getsource(watch.add)
     check("a new watch does not assume eighteen", '"decimals": None' in add, True)
-    poll = inspect.getsource(watch.poll_base)
+    # poll_base is a one-line wrapper now; poll_evm owns the sweep. Both are
+    # checked, because a guard the entry point no longer reaches is not a guard.
+    poll = inspect.getsource(watch.poll_evm)
+    check("Base's sweep still goes through it",
+          "poll_evm(client, chains.BASE" in inspect.getsource(watch.poll_base), True)
     check("the first sweep reads it, repairing watches already placed",
           "b.token_decimals(mint)" in poll, True)
     check("and a token whose decimals will not read is skipped, not guessed",
@@ -2657,9 +2661,21 @@ def test_a_base_sweep_cannot_stall_the_worker_or_blame_a_router():
     check("the two explorer reads run at once",
           "asyncio.gather(" in jb, True)
 
-    poll = inspect.getsource(watch.poll_base)
+    # poll_base is a one-line wrapper now; poll_evm owns the sweep. Both are
+    # checked, because a guard the entry point no longer reaches is not a guard.
+    poll = inspect.getsource(watch.poll_evm)
+    check("Base's sweep still goes through it",
+          "poll_evm(client, chains.BASE" in inspect.getsource(watch.poll_base), True)
     check("every pool is read in one request", "b.logs(pools," in poll, True)
-    check("with one cursor for the sweep", '_db["baseBlock"]' in poll, True)
+    check("with one cursor for the sweep", "_db[cursor] = head" in poll, True)
+    # Base's cursor key is literally "baseBlock" and must stay that way: the
+    # running instance has one on its volume with a real block number in it,
+    # and a rename resets it to head -- which silently skips every buy between
+    # the last sweep and the deploy.
+    check("and Base's cursor keeps the name the volume already holds",
+          watch._cursor_key("base"), "baseBlock")
+    check("while a new chain gets its own",
+          watch._cursor_key("ethereum"), "ethereumBlock")
     check("and a gap in coverage is said out loud", "behind by" in poll, True)
 
     snap = inspect.getsource(watch._token_snapshot)
@@ -2719,7 +2735,11 @@ def test_a_base_watch_does_not_reach_the_solana_webhook():
     check("the Solana pool widener skips other chains",
           'chain") not in (None, "solana")' in src, True)
 
-    poll = inspect.getsource(watch.poll_base)
+    # poll_base is a one-line wrapper now; poll_evm owns the sweep. Both are
+    # checked, because a guard the entry point no longer reaches is not a guard.
+    poll = inspect.getsource(watch.poll_evm)
+    check("Base's sweep still goes through it",
+          "poll_evm(client, chains.BASE" in inspect.getsource(watch.poll_base), True)
     check("one sweep cannot ask for an unbounded range",
           "MAX_BLOCK_SPAN" in poll, True)
     check("only buys over the floor cost a signer lookup",
@@ -3193,6 +3213,187 @@ def test_pricing_cannot_stall_the_webhook():
           "h.get_balance(leg[\"wallet\"]), timeout=8" in src, True)
     check("and the budget is under half a minute",
           watch.PRICE_BUDGET <= 30, True)
+
+
+def test_a_priced_evm_portfolio_counts_what_it_cannot_price():
+    """The priced read for EVM wallets, and why it is not in the alert path.
+
+    /addresses/{w}/token-balances returns every token a wallet holds, priced --
+    and every airdrop of dust with it. Measured 2026-09-07: vitalik.eth came
+    back as 7,990 rows and 3.2MB in 34.3 seconds on Ethereum. PRICE_BUDGET for
+    the entire judge is thirty seconds, so one of these would spend the budget
+    and stall the sweep every other watch shares.
+
+    The other half is what to do with a holding the explorer has no rate for.
+    One real Base wallet answered with 44 priced positions and 2,127 unpriced.
+    Treating those as zero produces a confident-looking total that is mostly
+    made up, so they are counted and never valued.
+    """
+    import asyncio
+    import inspect
+
+    from audit import chains, evm, watch
+
+    class Resp:
+        status_code = 200
+
+        def __init__(self, body):
+            self._body = body
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._body
+
+    def bal(sym, dec, value, rate):
+        return {"value": str(value),
+                "token": {"symbol": sym, "decimals": str(dec),
+                          "address_hash": "0x" + sym, "exchange_rate": rate}}
+
+    class Client:
+        async def get(self, url, **kw):
+            if "token-balances" in url:
+                return Resp([
+                    bal("BIG", 18, 5 * 10 ** 18, "100"),      # $500
+                    bal("SMALL", 6, 25 * 10 ** 6, "2"),       # $50
+                    bal("DUST", 18, 9 * 10 ** 18, None),      # no rate at all
+                    bal("JUNK", 18, 1 * 10 ** 18, "nonsense"),  # unparseable
+                ])
+            # the native balance read that portfolio() does
+            return Resp({"coin_balance": str(2 * 10 ** 18), "exchange_rate": "1000"})
+
+    got = asyncio.run(evm.EvmChain(Client(), chains.BASE).portfolio_priced("0xabc"))
+
+    check("the total is the priced holdings plus the native balance",
+          round(got["usdTotal"]), 2550)          # 500 + 50 + (2 ETH * $1000)
+    check("only the priced ones are positions", got["positionCount"], 2)
+    check("the biggest leads", got["positions"][0]["symbol"], "BIG")
+    check("what could not be priced is counted", got["unpricedCount"], 2)
+    check("and never valued at zero inside the total",
+          any(p["usd"] == 0 for p in got["positions"]), False)
+    check("a wallet read this way knows what it is worth", got["usdKnown"], True)
+    check("and still reports the native floor beside it",
+          round(got["solOnlyUsd"]), 2000)
+
+    # The cost is why this is not the alert path's read, so the alert path had
+    # better not be calling it.
+    for fn in (watch.judge_base,):
+        check(f"{fn.__name__} does not make the expensive read",
+              "portfolio_priced" in inspect.getsource(fn), False)
+    check("the judge's budget is still under half a minute",
+          watch.PRICE_BUDGET <= 30, True)
+
+
+def test_a_token_is_filed_on_the_chain_the_index_names():
+    """Ethereum support. A watch used to take the chain from the address, and
+    an 0x address is valid on Ethereum and Base at once -- so every EVM token
+    was filed as Base. Correct while Base was the only EVM chain, and a silent
+    mis-file the moment it was not: the sweep would read Base's chain for a
+    pool that is not on it and report, truthfully and forever, no buyers.
+
+    The market row already carries chainId, so the right answer costs nothing.
+    """
+    import inspect
+
+    from audit import chains, watch
+
+    # Both vocabularies. DexScreener says "ethereum", GeckoTerminal says "eth",
+    # and a row arrives from whichever answered -- matching only one of them
+    # resolves half the Ethereum tokens to nothing, and nothing falls back.
+    for named, want in (("ethereum", "ethereum"), ("eth", "ethereum"),
+                        ("base", "base"), ("solana", "solana")):
+        got = chains.from_index(named)
+        check(f"{named} resolves to {want}", got.key if got else None, want)
+    check("a chain this bot does not read resolves to nothing",
+          chains.from_index("bsc"), None)
+    check("and so does a row with no chain on it", chains.from_index(""), None)
+
+    src = inspect.getsource(watch.add)
+    check("the chain comes from the index, not the address",
+          "chains.from_index(" in src, True)
+    check("an unsupported chain is refused by name, not filed as Base",
+          'does not read' in src, True)
+
+    # The sweep must actually visit the new chain, or a watch on it is a row
+    # in a file that nothing reads.
+    check("every EVM chain is swept",
+          "for chain in chains.EVM_CHAINS" in inspect.getsource(watch.poll_all_evm), True)
+    check("and one chain failing does not stop the others",
+          "except Exception" in inspect.getsource(watch.poll_all_evm), True)
+    check("Ethereum is one of them", "ethereum" in [c.key for c in chains.EVM_CHAINS], True)
+
+    # The quote side has to be priced per chain or the legs are dropped in
+    # silence -- poll_evm skips any leg whose quote it cannot value.
+    import app
+    q = inspect.getsource(app._quote_prices)
+    check("every chain's wrapped native is priced, not just Base's",
+          "for chain in audit_chains.EVM_CHAINS" in q, True)
+    check("and it is found by symbol rather than a pasted address",
+          '"w" + chain.native.lower()' in q, True)
+
+
+def test_a_chain_is_a_row_and_every_row_is_complete():
+    """Ethereum went in as a registry row rather than a copy of the Base path.
+
+    The failure this guards is the one that produced the Solscan links: a
+    per-chain string kept somewhere a new chain's author does not think to
+    look. Everything a card or a client needs is asserted present on EVERY
+    chain, so adding one cannot half-land.
+    """
+    import inspect
+
+    from audit import chains, evm, render
+
+    check("the chains are the ones that have a free index",
+          [c.key for c in chains.ALL], ["solana", "ethereum", "base"])
+    check("BNB is not among them", "bnb" in chains.BY_KEY, False)
+
+    for c in chains.ALL:
+        for field in ("key", "name", "native", "gecko", "dexscreener",
+                      "tx_url", "address_url", "chart_url"):
+            check(f"{c.key} has {field}", bool(getattr(c, field)), True)
+        # A URL that does not interpolate silently drops the id and links to
+        # the explorer's front page, which looks like a working link.
+        for field in ("tx_url", "address_url", "chart_url"):
+            check(f"{c.key}'s {field} takes the id", "{}" in getattr(c, field), True)
+        if c.is_evm:
+            check(f"{c.key} has an RPC", bool(c.rpc), True)
+            check(f"{c.key} has an explorer API", bool(c.scan), True)
+            check(f"{c.key} knows what its pools quote in", bool(c.quotes), True)
+
+    # The two defaults mean different things and must not be the same value.
+    check("a stored record with no chain is Solana", chains.DEFAULT.key, "solana")
+    check("a bare 0x address is assumed to be Base", chains.DEFAULT_EVM.key, "base")
+    check("an unknown key resolves rather than raising",
+          chains.get("dogecoin").key, "solana")
+
+    # An address says which family, never which chain.
+    check("0x is a family, not an answer",
+          evm.family_of("0x4200000000000000000000000000000000000006"), "evm")
+    check("a mint is answerable",
+          evm.family_of("DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"), "solana")
+
+    # Ethereum renders as itself, through the same one renderer.
+    eth = render.watch_alert({
+        "kind": "major", "chain": "ethereum", "owner": "0xfeed", "mint": "0xbeef",
+        "labels": ["whale"], "buyUsd": 9000, "mcap": 4_000_000, "symbol": "PEPE",
+        "sig": "0xabc", "priorTxs": None, "reasons": ["holds $1.2m"],
+        "gmgn": None, "token": {}, "usdKnown": True, "usdTotal": 1_200_000,
+        "nativeSymbol": "ETH"})
+    check("an Ethereum card opens Ethereum's explorer",
+          "eth.blockscout.com/tx/0xabc" in eth, True)
+    check("and Ethereum's chart", "dexscreener.com/ethereum/0xbeef" in eth, True)
+    check("and never Base's", "base.blockscout.com" in eth, False)
+    check("nor Solana's", "solscan.io" in eth, False)
+
+    # The renderer holds no chain strings of its own any more. This is the
+    # guard that would have caught the original bug: a per-chain URL written
+    # at a call site instead of read from the registry.
+    src = inspect.getsource(render)
+    for host in ("solscan.io", "blockscout.com", "gmgn.ai/sol"):
+        check(f"render.py no longer hardcodes {host} in the alert row",
+              f'"https://{host}' in src.split("def watch_alert")[1], False)
 
 
 def test_a_base_alert_does_not_link_to_solana():

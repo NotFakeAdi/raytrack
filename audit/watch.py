@@ -36,6 +36,7 @@ from . import worth as _worth
 import flags
 import repairs
 
+from . import chains
 from .classify import DEFAULTS, apply_trader_tags
 from .helius import Helius
 from .market import get_market, market_for
@@ -921,7 +922,26 @@ async def add(client, mint: str, chat_id, user_id,
             # it cost three more calls -- one of them DAS, at ten times the
             # credits -- to learn something already in hand.
             meta = {"symbol": (market or {}).get("symbol")}
-            chain = evm.chain_of(mint) or "solana"
+            # Which chain, from the index that just answered about this token,
+            # rather than from the address. An 0x address is valid on Ethereum
+            # and on Base at once and says nothing about which one it trades
+            # on, so this used to resolve every EVM token to Base -- correct
+            # while Base was the only EVM chain and a silent mis-file the
+            # moment it was not. The market row carries chainId already, so the
+            # right answer costs nothing. It falls back to the address only
+            # when the row named no chain at all.
+            named = (market or {}).get("chainId")
+            resolved = chains.from_index(named)
+            if named and not resolved:
+                # The index knows this token and says it trades somewhere this
+                # bot does not read. Refused by name rather than filed under
+                # the default: falling back would have registered a BNB token
+                # as a Base watch, whose poller would then read Base's chain
+                # for a pool that is not on it and report, forever and
+                # truthfully, that nobody is buying.
+                return False, (f"that token trades on {named}, which this bot "
+                               "does not read — Solana, Ethereum and Base only"), None
+            chain = resolved.key if resolved else (evm.chain_of(mint) or "solana")
             if not meta["symbol"] and chain == "solana":
                 try:
                     async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
@@ -1181,29 +1201,48 @@ def _supported(w: dict, record, labels: list, reasons: list,
     return out, reasons
 
 
-def base_mints() -> list[str]:
-    """Watched tokens on Base. Empty on a bot nobody has pointed at one, and
-    then the poller costs nothing at all."""
+def evm_mints(chain_key: str) -> list[str]:
+    """Watched tokens on one EVM chain. Empty on a bot nobody has pointed at
+    that chain, and then its poller costs nothing at all."""
     now = time.time()
     return [m for m, t in _db["tokens"].items()
-            if t.get("chain") == "base"
+            if t.get("chain") == chain_key
             and any((v.get("until") or 0) > now
                     for v in (t.get("chats") or {}).values())]
 
 
-async def poll_base(client, quote_usd: dict | None = None) -> list[dict]:
-    """Read every watched Base pool forward from where the last sweep stopped.
+def base_mints() -> list[str]:
+    """Watched tokens on Base. Kept because the tests and the health line ask
+    for it by name; it is evm_mints("base")."""
+    return evm_mints("base")
 
-    Solana pushes: Helius holds a webhook open and the bot is told. Base has no
-    such thing for free, so this pulls -- and it pulls every pool in ONE
-    request, because eth_getLogs takes an address array. Thirty Base tokens
+
+def _cursor_key(chain_key: str) -> str:
+    """Where the sweep cursor for a chain lives in the store.
+
+    Base's is "baseBlock" and stays that way: the running instance has one on
+    its volume with a real block number in it, and renaming the key would
+    silently reset the cursor to head -- which skips every buy between the last
+    sweep and the deploy, without saying so. New chains get "<chain>Block".
+    """
+    return "baseBlock" if chain_key == "base" else f"{chain_key}Block"
+
+
+async def poll_evm(client, chain, quote_usd: dict | None = None) -> list[dict]:
+    """Read every watched pool on one EVM chain, forward from the last sweep.
+
+    Solana pushes: Helius holds a webhook open and the bot is told. No EVM
+    chain has such a thing for free, so this pulls -- and it pulls every pool
+    in ONE request, because eth_getLogs takes an address array. Thirty tokens
     cost the same two calls as one, which is what makes this affordable to
     leave running.
 
     The cost is latency, bounded and stated: a sweep a minute means a buy is
-    seen within a minute of it happening rather than within a second.
+    seen within a minute of it happening rather than within a second. That is
+    the same on every chain -- what differs is how many blocks a minute is,
+    which is why the block time comes off the chain row rather than a constant.
     """
-    mints = base_mints()
+    mints = evm_mints(chain.key)
     if not mints:
         return []
 
@@ -1218,16 +1257,17 @@ async def poll_base(client, quote_usd: dict | None = None) -> list[dict]:
     if not pools:
         return []
 
-    b = evm.Base(client)
+    b = evm.EvmChain(client, chain)
     try:
         head = await b.block_number()
     except Exception as e:
-        print("[base poll] head", type(e).__name__, str(e)[:90])
+        print(f"[{chain.key} poll] head", type(e).__name__, str(e)[:90])
         return []
 
     # One cursor for the sweep rather than one per pool: they are all read in
     # the same request, so they are all at the same block afterwards.
-    since = _db.get("baseBlock") or (head - 1)
+    cursor = _cursor_key(chain.key)
+    since = _db.get(cursor) or (head - 1)
     if head <= since:
         return []
     frm = max(since + 1, head - evm.MAX_BLOCK_SPAN)
@@ -1236,15 +1276,15 @@ async def poll_base(client, quote_usd: dict | None = None) -> list[dict]:
         # was stalled for two hours quietly skips everything before its window
         # and the buys inside it are simply never mentioned.
         skipped = frm - (since + 1)
-        print(f"[base poll] behind by {skipped} blocks "
-              f"(~{skipped * evm.BLOCK_SECONDS // 60}m); reading from {frm}")
+        print(f"[{chain.key} poll] behind by {skipped} blocks "
+              f"(~{skipped * chain.block_seconds // 60}m); reading from {frm}")
 
     try:
         logs = await b.logs(pools, frm, head)
     except Exception as e:
-        print("[base poll]", type(e).__name__, str(e)[:90])
+        print(f"[{chain.key} poll]", type(e).__name__, str(e)[:90])
         return []
-    _db["baseBlock"] = head
+    _db[cursor] = head
     _save(force=False)
 
     grouped: dict[str, list] = {}
@@ -1270,28 +1310,59 @@ async def poll_base(client, quote_usd: dict | None = None) -> list[dict]:
             # placed before this, without anyone having to re-place it.
             dec = await b.token_decimals(mint)
             if dec is None:
-                print(f"[base poll] {entry.get('symbol')}: could not read "
+                print(f"[{chain.key} poll] {entry.get('symbol')}: could not read "
                       "decimals; skipping until it answers")
                 continue
             entry["decimals"] = dec
             _save(force=False)
-            print(f"[base poll] {entry.get('symbol')}: {dec} decimals")
+            print(f"[{chain.key} poll] {entry.get('symbol')}: {dec} decimals")
         found = evm.parse_swaps(rows, mint, quote, int(dec),
-                                int(entry.get("quoteDecimals") or 18), px)
+                                int(entry.get("quoteDecimals") or 18), px,
+                                chain=chain.key)
         big = [l for l in found if l["usd"] >= MIN_BUY_USD]
         if not big:
             continue
         big.sort(key=lambda l: -l["usd"])
         if len(big) > BASE_SIGNERS:
-            print(f"[base poll] {entry.get('symbol')}: {len(big)} buys over the "
+            print(f"[{chain.key} poll] {entry.get('symbol')}: {len(big)} buys over the "
                   f"floor, reading the largest {BASE_SIGNERS}")
         resolved = await evm.resolve_signers(b, big, limit=BASE_SIGNERS)
         for l in resolved:
             # Block time rather than wall clock: dormancy is measured against
             # when the buy happened, and a sweep can be a minute behind it.
-            l["ts"] = now - max(0, (head - l["block"])) * evm.BLOCK_SECONDS
+            l["ts"] = now - max(0, (head - l["block"])) * chain.block_seconds
         legs += resolved
     _save()
+    return legs
+
+
+async def poll_base(client, quote_usd: dict | None = None) -> list[dict]:
+    """Base's sweep. What app.py has always called, unchanged in behaviour."""
+    return await poll_evm(client, chains.BASE, quote_usd)
+
+
+async def poll_all_evm(client, quote_usd: dict | None = None) -> list[dict]:
+    """Every EVM chain's sweep, one after another.
+
+    Sequential rather than concurrent, deliberately. Each chain is its own RPC
+    with its own rate limit, so running them together would not be faster in
+    any way that matters -- a sweep is two calls -- and it would make a refusal
+    on one chain look like a refusal on the other in the logs. A chain that
+    nobody is watching returns immediately, so this costs nothing until someone
+    actually places a watch on it.
+
+    The legs come back carrying their own chain, set by parse_swaps, so
+    everything downstream reads it rather than re-deriving it from an address
+    that cannot answer.
+    """
+    legs: list[dict] = []
+    for chain in chains.EVM_CHAINS:
+        try:
+            legs += await poll_evm(client, chain, quote_usd)
+        except Exception as e:
+            # One chain failing is not the others failing. This used to be a
+            # single sweep, so there was nothing to isolate.
+            print(f"[{chain.key} poll] swept nothing:", type(e).__name__, str(e)[:90])
     return legs
 
 

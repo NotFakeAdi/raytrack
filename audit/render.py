@@ -14,6 +14,7 @@ import html
 import time
 
 from .classify import NOISE_TAGS
+from . import chains
 from . import worth as _worth
 
 CAP = 4096
@@ -1699,34 +1700,22 @@ def _position_block(hit: dict) -> list[str]:
     return L
 
 
-# Where a link goes, per chain. A table rather than three f-strings at the call
-# site, because the alert card is not the only thing that will ever need this
-# and two places deciding one URL is how the Solscan links survived Base
-# support landing: the card knew the chain the whole time and never read it.
-#
-# Blockscout for a Base wallet rather than GMGN: GMGN's record does not cover
-# Base -- the same card says so, three lines up -- and a link to a page with
-# nothing on it is worse than one to the explorer the card's own numbers came
-# from.
-_EXPLORERS = {
-    "solana": {"chart": "https://dexscreener.com/solana/{}",
-               "tx": "https://solscan.io/tx/{}",
-               "address": "https://gmgn.ai/sol/address/{}"},
-    "base": {"chart": "https://dexscreener.com/base/{}",
-             "tx": "https://base.blockscout.com/tx/{}",
-             "address": "https://base.blockscout.com/address/{}"},
-}
-
-
 def _link(chain, kind: str, value) -> str:
     """A chain and an id in, a URL out.
 
-    Unknown chains fall back to Solana because that is what every card was
-    before Base existed, and a card that renders a wrong link is still better
-    than one that raises on an unexpected value in the alert path.
+    The table this used to hold moved into audit/chains.py, where the RPCs and
+    the explorer APIs already lived. Two tables of per-chain strings is the
+    drift trap with extra steps: adding Ethereum would have meant remembering
+    this one, and the way you find out you forgot is a reader tapping a link
+    that opens the wrong chain's explorer.
+
+    An unrecognised chain resolves to Solana rather than raising -- chains.get
+    handles that, and it is what every card was before Base existed. A wrong
+    link beats an exception in the alert path.
     """
-    table = _EXPLORERS.get((chain or "solana").lower(), _EXPLORERS["solana"])
-    return table[kind].format(esc(value or ""))
+    c = chains.get(chain)
+    url = {"chart": c.chart_url, "tx": c.tx_url, "address": c.address_url}[kind]
+    return url.format(esc(value or ""))
 
 
 def watch_alert(hit: dict) -> str:

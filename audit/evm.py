@@ -1,45 +1,61 @@
-"""Base, answering the same three questions Solana does.
+"""The EVM chains, answering the same three questions Solana does.
 
 The watch asks three things about whoever just bought: how long had this wallet
 been asleep, how new is it, and how much is it worth. On Solana all three come
-from Helius. On Base none of them do, and every vendor that offers the
+from Helius. On an EVM chain none of them do, and every vendor that offers the
 equivalent wants an account and a card.
 
 So this uses two things that need neither:
 
-  Blockscout   base.blockscout.com, an Etherscan-shaped explorer API. A
-               wallet's transaction list with timestamps answers dormancy and
-               age; the address endpoint carries the native balance and the
-               ETH price alongside it, which is the size floor.
-  Public RPC   mainnet.base.org, for eth_getLogs against a pool. Base has no
-               webhook the way Helius does, so buys are polled rather than
-               pushed -- one call per pool per sweep, whatever the volume.
+  Blockscout   An Etherscan-shaped explorer API, one host per chain. A wallet's
+               transaction list with timestamps answers dormancy and age; the
+               address endpoint carries the native balance and the coin price
+               alongside it, which is the size floor.
+  Public RPC   One per chain, for eth_getLogs against a pool. Neither chain has
+               a webhook the way Helius does, so buys are polled rather than
+               pushed -- one call per sweep however many pools, since
+               eth_getLogs takes an address array.
 
-Both are rate-limited and free, which is the trade being made: a watch on Base
+Both are rate-limited and free, which is the trade being made: a watch here
 notices a buy within about half a minute rather than within a second, and the
 size floor is a floor rather than a full portfolio. Everything the cards say
 about that is already written for it -- worth.reading() has had a "floor" state
 since the Solana index started refusing.
+
+Which chain is a parameter, not a copy of this file. Everything that differs
+between Ethereum and Base is a row in audit/chains.py; everything below is
+identical on both, which is most of the reason it is worth keeping them in one
+place. What is NOT here is any way to tell from an address which chain it is on
+-- that question has no answer, and pretending otherwise is what `family_of`
+exists to prevent.
 """
 import asyncio
-import os
 import re
 import time
 
 import httpx
 
+from . import chains
+
 # 0x and forty hex digits, which no base58 mint can look like -- so one regex
-# each is enough to tell the two chains apart without asking anybody.
+# each is enough to tell an EVM address from a Solana one without asking
+# anybody. Which EVM chain it is on is a different question entirely, and one
+# the address cannot answer: see chain_of.
 EVM_ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
 B58_ADDRESS = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
-RPC = os.getenv("BASE_RPC_URL", "https://mainnet.base.org")
-SCAN = os.getenv("BASE_SCAN_URL", "https://base.blockscout.com/api/v2")
+# Kept as module names because app.py and the sweep read them, but they are the
+# Base row's values now rather than the only values there are. Anything that
+# knows which chain it is on should read the chain, not these.
+RPC = chains.BASE.rpc
+SCAN = chains.BASE.scan
 
-# Base makes a block every two seconds, so a sweep covers a few hundred. The
-# cap is what one eth_getLogs will answer for without being refused.
+# The cap is what one eth_getLogs will answer for without being refused, so it
+# does not vary with block time. How much wall-clock a sweep covers does: Base
+# makes a block every two seconds and Ethereum every twelve, so the same span
+# is six times as long a window on Ethereum.
 MAX_BLOCK_SPAN = 2000
-BLOCK_SECONDS = 2
+BLOCK_SECONDS = chains.BASE.block_seconds
 
 # What a swap looks like on the three pool shapes Base actually trades on.
 #
@@ -54,30 +70,52 @@ SOLIDLY_SWAP = "0xb3e2773606abfd36b5bd91394b3a54d1398336c65005baf7bf7a05efeffaf7
 SWAP_TOPICS = (V3_SWAP, V2_SWAP, SOLIDLY_SWAP)
 
 
-# What Base pools quote in, and to how many places. USDC has six, not
-# eighteen, and defaulting to eighteen would price every USDC-quoted buy at a
-# trillionth of its size -- which reads as no buys at all rather than as an
-# error.
-QUOTES = {
-    "0x4200000000000000000000000000000000000006": ("WETH", 18),
-    "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913": ("USDC", 6),
-    "0xd9aaec86b65d86f6a7b5b1b0c42ffa531710b6ca": ("USDbC", 6),
-    "0x50c5725949a6f0c72e6c4a641f24049a917db0cb": ("DAI", 18),
-    "0xc1cba3fcea344f92d9239c08c0568f6f2f0ee452": ("wstETH", 18),
-}
+# Every quote token on every EVM chain, in one lookup. Keyed by address, and
+# addresses do not collide across chains, so one table is safe where sharing by
+# symbol would not be -- see the note on Chain.quotes.
+QUOTES = {addr: pair
+          for c in chains.ALL if c.is_evm
+          for addr, pair in c.quotes.items()}
 
 
 def quote_decimals(address: str) -> int:
     return QUOTES.get((address or "").lower(), ("", 18))[1]
 
 
-def chain_of(address: str) -> str | None:
-    """"base", "solana", or None when it is not an address at all."""
+def family_of(address: str) -> str | None:
+    """"evm", "solana", or None when it is not an address at all.
+
+    The honest version of the question. An address says which FAMILY it belongs
+    to and nothing more: the same forty hex digits are a valid address on
+    Ethereum and on Base simultaneously, usually with different activity on
+    each, so no amount of looking at the string will say which one somebody
+    meant.
+    """
     a = (address or "").strip()
     if EVM_ADDRESS.match(a):
-        return "base"
+        return "evm"
     if B58_ADDRESS.match(a):
         return "solana"
+    return None
+
+
+def chain_of(address: str) -> str | None:
+    """The chain key an address can be assumed to be on, or None.
+
+    Solana is answerable from the string. EVM is NOT, and this returns Base for
+    it purely because Base is the default and every EVM record written before
+    Ethereum existed is a Base one. It is a fallback, not a reading.
+
+    Anything that can afford a lookup should not call this. A token's real
+    chain comes from the price indexes, which return it -- see
+    market.resolve_chain -- and a wallet's cannot be derived at all, which is
+    why pasting one asks with buttons instead of guessing.
+    """
+    fam = family_of(address)
+    if fam == "solana":
+        return "solana"
+    if fam == "evm":
+        return chains.DEFAULT_EVM.key
     return None
 
 
@@ -106,19 +144,32 @@ def _addr(topic: str) -> str:
     return "0x" + topic[-40:]
 
 
-class Base:
-    """One client for both endpoints, so a sweep opens no connections of its own."""
+class EvmChain:
+    """One client for both endpoints, so a sweep opens no connections of its own.
 
-    def __init__(self, client: httpx.AsyncClient):
+    Was `Base`, with the RPC and the explorer baked in as module constants. It
+    takes a chain row now, because Ethereum differs from Base in six strings
+    and nothing else -- and a second copy of this class was how the Solana and
+    Base judges ended up unable to share a bug fix.
+    """
+
+    def __init__(self, client: httpx.AsyncClient, chain=None):
         self.c = client
+        self.chain = chain or chains.DEFAULT_EVM
         self.calls = 0
+
+    @property
+    def native(self) -> str:
+        """ETH on Ethereum and on Base, and not assumed to be either."""
+        return self.chain.native
 
     # ---------------- chain ----------------
 
     async def rpc(self, method: str, params: list):
         self.calls += 1
-        r = await self.c.post(RPC, json={"jsonrpc": "2.0", "id": 1,
-                                         "method": method, "params": params},
+        r = await self.c.post(self.chain.rpc,
+                              json={"jsonrpc": "2.0", "id": 1,
+                                    "method": method, "params": params},
                               timeout=20)
         r.raise_for_status()
         data = r.json()
@@ -167,7 +218,7 @@ class Base:
             d = int(raw, 16)
             return d if 0 <= d <= 36 else None
         except Exception as e:
-            print("[base decimals]", token[:10], type(e).__name__, str(e)[:80])
+            print(f"[{self.chain.key} decimals]", token[:10], type(e).__name__, str(e)[:80])
             return None
 
     async def tx_sender(self, tx_hash: str) -> str | None:
@@ -195,7 +246,7 @@ class Base:
         """
         self.calls += 1
         try:
-            r = await self.c.get(f"{SCAN}{path}", params=params, timeout=25)
+            r = await self.c.get(f"{self.chain.scan}{path}", params=params, timeout=25)
             r.raise_for_status()
             return r.json()
         except Exception:
@@ -217,7 +268,7 @@ class Base:
             row = await self._scan("/stats")
             return float((row or {}).get("coin_price") or 0) or None
         except Exception as e:
-            print("[base coin price]", type(e).__name__, str(e)[:90])
+            print(f"[{self.chain.key} coin price]", type(e).__name__, str(e)[:90])
             return None
 
     async def enrich(self, owner: str) -> dict:
@@ -249,14 +300,31 @@ class Base:
                                     filter="from")
             rows = (page or {}).get("items") or []
         except Exception as e:
-            print("[base enrich]", owner[:10], type(e).__name__, str(e)[:90])
+            print(f"[{self.chain.key} enrich]", owner[:10], type(e).__name__, str(e)[:90])
             return {"address": owner, "txCount": count, "txCountExact": exact,
-                    "recentTs": [], "enrichedAt": int(time.time())}
+                    "recentTs": [], "historyUnknown": True,
+                    "enrichedAt": int(time.time())}
 
         ts = sorted((_when(r.get("timestamp")) for r in rows), reverse=True)
         ts = [t for t in ts if t]
         if not exact:
             count = len(ts)
+
+        # Rows came back and not one of them carried a time.
+        #
+        # Ethereum does this on its busiest wallets: eth.blockscout.com answered
+        # for a Binance hot wallet with fifty rows whose `timestamp` AND
+        # `block_number` were both null. Dropping the nulls above then leaves an
+        # empty list, which is indistinguishable from a wallet that has never
+        # transacted -- so a wallet with millions of transactions would read as
+        # having no history, which reads in turn as "never dormant", and the
+        # signal would be silently absent on exactly the addresses that most
+        # need judging. Base fails the same class of address by timing out,
+        # which at least raises.
+        #
+        # Unknown history is not zero history. Said out loud here so a card can
+        # say it too, rather than reporting silence it never actually observed.
+        unknown = bool(rows) and not ts
 
         return {
             "address": owner,
@@ -270,6 +338,7 @@ class Base:
             "txCountExact": exact,
             "funder": None,
             "recentTs": ts,
+            "historyUnknown": unknown,
             "enrichedAt": int(time.time()),
         }
 
@@ -284,18 +353,90 @@ class Base:
         try:
             row = await self._scan(f"/addresses/{owner}")
         except Exception as e:
-            print("[base portfolio]", owner[:10], type(e).__name__, str(e)[:90])
+            print(f"[{self.chain.key} portfolio]", owner[:10], type(e).__name__, str(e)[:90])
             return {"usdKnown": False, "priceError": type(e).__name__}
 
         wei = int((row or {}).get("coin_balance") or 0)
         rate = float((row or {}).get("exchange_rate") or 0)
         if not rate:
-            return {"usdKnown": False, "priceError": "no ETH price"}
+            return {"usdKnown": False, "priceError": f"no {self.native} price"}
         # Reported as a floor, never as a total: usdKnown stays false and the
         # figure goes in as the native-balance floor, which is exactly the
         # state worth.reading() calls "floor".
         return {"usdKnown": False, "priceError": None,
-                "solOnlyUsd": wei / 1e18 * rate, "nativeSymbol": "ETH"}
+                "solOnlyUsd": wei / 1e18 * rate, "nativeSymbol": self.native}
+
+    async def portfolio_priced(self, owner: str) -> dict:
+        """Everything the wallet holds, priced. For the paths that can wait.
+
+        Not for the alert path, and that is a measurement rather than caution.
+        On 2026-09-07 this endpoint answered for vitalik.eth with 7,990 token
+        rows and 3.2MB in 34.3 seconds on Ethereum, and 3,496 rows in 30.1
+        seconds on Base. The judge's ENTIRE price budget is thirty seconds, so
+        a single one of these would spend it and stall the sweep behind it --
+        and the sweep is shared with every other watch on the chain.
+
+        Airdrop dust is the reason. Any EVM wallet with a history carries
+        thousands of worthless tokens and the explorer returns every one, so
+        the cost scales with how spammed a wallet is rather than with how much
+        it holds. CLAUDE.md called this "verified working", which was true and
+        left out the part that decides where it can be used.
+
+        So: `portfolio` stays the alert path's read -- one call, native balance,
+        honestly a floor. This is the on-demand read, for a command where
+        somebody is waiting and the card can say it is reading.
+
+        Unpriced tokens are counted, never valued. A holding the explorer has
+        no rate for is not worth zero; it is worth an unknown amount, and the
+        difference is the whole reason usdKnown exists.
+        """
+        try:
+            body = await self._scan(f"/addresses/{owner}/token-balances")
+        except Exception as e:
+            print(f"[{self.chain.key} priced]", owner[:10], type(e).__name__, str(e)[:90])
+            return {"usdKnown": False, "priceError": type(e).__name__}
+
+        rows = body if isinstance(body, list) else ((body or {}).get("items") or [])
+        positions, unpriced = [], 0
+        for row in rows:
+            tok = row.get("token") or {}
+            rate = tok.get("exchange_rate")
+            if not rate:
+                unpriced += 1
+                continue
+            try:
+                qty = int(row.get("value") or 0) / (10 ** int(tok.get("decimals") or 18))
+                usd = qty * float(rate)
+            except (TypeError, ValueError):
+                unpriced += 1
+                continue
+            if usd <= 0:
+                continue
+            positions.append({"symbol": (tok.get("symbol") or "?").strip(),
+                              "address": tok.get("address_hash") or tok.get("address"),
+                              "qty": qty, "usd": usd})
+
+        positions.sort(key=lambda p: -p["usd"])
+        total = sum(p["usd"] for p in positions)
+
+        # The native balance is not in this endpoint and has to be added, or a
+        # wallet holding nothing but ETH reads as worth nothing at all.
+        native = await self.portfolio(owner)
+        total += native.get("solOnlyUsd") or 0
+
+        return {
+            "usdKnown": True,
+            "priceError": None,
+            "usdTotal": total,
+            "positions": positions,
+            "positionCount": len(positions),
+            # Said rather than swallowed: a total that skipped four hundred
+            # holdings is a different number from one that skipped none, and
+            # only the card can decide whether that matters to the reader.
+            "unpricedCount": unpriced,
+            "solOnlyUsd": native.get("solOnlyUsd"),
+            "nativeSymbol": self.native,
+        }
 
 
 def _when(stamp) -> int:
@@ -311,7 +452,7 @@ def _when(stamp) -> int:
 
 def parse_swaps(logs: list[dict], token: str, quote: str,
                 token_decimals: int, quote_decimals: int,
-                quote_usd: float) -> list[dict]:
+                quote_usd: float, chain: str = None) -> list[dict]:
     """Buys of `token` out of one pool's logs.
 
     A buy is the pool receiving the quote asset and paying out the token. Which
@@ -358,7 +499,10 @@ def parse_swaps(logs: list[dict], token: str, quote: str,
             "usd": usd,
             "sig": lg.get("transactionHash"),
             "block": int(lg.get("blockNumber"), 16) if lg.get("blockNumber") else 0,
-            "chain": "base",
+            # Carried on the leg rather than inferred later. Every card, link
+            # and explorer lookup downstream reads this, and the address it
+            # would otherwise be re-derived from cannot answer the question.
+            "chain": chain or chains.DEFAULT_EVM.key,
         })
     return out
 
@@ -386,7 +530,14 @@ def is_contract_like(address: str) -> bool:
     return (address or "").lower() in NOT_A_PERSON
 
 
-async def resolve_signers(base: "Base", legs: list[dict], limit: int = 8) -> list[dict]:
+# What this class was called when Base was the only EVM chain. Kept because the
+# sweep and app.py open one by name, and because an alias costs nothing next to
+# a rename that has to land everywhere at once to keep the watches running.
+# `EvmChain(client)` with no chain is a Base client, exactly as before.
+Base = EvmChain
+
+
+async def resolve_signers(base: "EvmChain", legs: list[dict], limit: int = 8) -> list[dict]:
     """Turn recipients into signers, for the few legs worth alerting on.
 
     One call each, so it runs only over legs that already cleared the size

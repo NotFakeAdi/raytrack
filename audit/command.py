@@ -30,8 +30,9 @@ from .market import jupiter_holders, market_for
 from .quote import quote
 from . import chart
 from .scan import run_scan
+from .scan_evm import run_scan_evm
 from . import watch
-from .wallet import check_wallet
+from .wallet import check_wallet, check_wallet_evm
 
 _queue_lock = asyncio.Lock()
 _waiting = 0
@@ -285,8 +286,12 @@ async def _holders_evm(client: httpx.AsyncClient, ca: str) -> dict | None:
     The count itself is exact and free: it arrives with the token metadata,
     where Solana has to page for it and reports a floor.
     """
+    # The index first, the explorers after. Asking the index ALONE is what made
+    # this answer "I could not read a holder count" for a token with 28,465 of
+    # them: DexScreener was refusing every call at the time, and a holder count
+    # needs no price at all.
     m = await market_for(client, ca) or {}
-    on = chains.from_index(m.get("chainId"))
+    on = await _evm.resolve_chain(client, ca, m)
     if not on or not on.is_evm:
         return None
     try:
@@ -483,8 +488,15 @@ async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n):
             # warning about it would be a lie.
             dog = asyncio.create_task(watchdog())
             try:
-                result = await asyncio.wait_for(
-                    run_scan(mint, {"topN": top_n}, paint), timeout=HARD_TIMEOUT)
+                # Which scanner, by what the address is. The EVM one produces
+                # the same result shape and the same cards; it reads different
+                # sources and answers three fewer questions, which it says on
+                # the result rather than leaving the card to imply it checked.
+                runner = (run_scan_evm(mint, raw_params={"topN": top_n},
+                                       on_progress=paint)
+                          if _evm.family_of(mint) == "evm"
+                          else run_scan(mint, {"topN": top_n}, paint))
+                result = await asyncio.wait_for(runner, timeout=HARD_TIMEOUT)
             finally:
                 _running_for = None
     except asyncio.TimeoutError:
@@ -617,6 +629,50 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
     parts = data.split(":")
 
     if parts[1] == "noop":
+        return True
+
+    # Which chain the pasted wallet meant. The address is not in the callback:
+    # Telegram allows 64 bytes and "a:wc:ethereum:" plus 42 characters leaves
+    # nothing to grow into, so it is read back off the message the button is
+    # attached to -- which is the message that printed it.
+    if parts[1] == "wc":
+        # The address rides in the callback after all: "a:wc:ethereum:" is
+        # fourteen bytes and an EVM address is forty-two, which is fifty-six of
+        # Telegram's sixty-four. Reading it back out of the message text would
+        # have been the fragile version -- the text can be edited away.
+        chain = chains.get(parts[2] if len(parts) > 2 else None)
+        address = ":".join(parts[3:]) if len(parts) > 3 else ""
+        if not chain.is_evm or not _evm.is_evm(address):
+            return True
+        await _safe_edit(client, tg, chat_id, mid,
+                         f"⏳ Reading <code>{address}</code> on "
+                         f"<b>{chain.name}</b>", markup={"inline_keyboard": []})
+        try:
+            report = await check_wallet_evm(address, chain)
+            sid = keep(report)
+            await _safe_edit(client, tg, chat_id, mid, wallet_check(report, "o"),
+                             markup=check_keyboard(sid, "o"))
+        except Exception as e:
+            await _safe_edit(client, tg, chat_id, mid, f"❌ {e}")
+        return True
+        found = re.search(r"0x[0-9a-fA-F]{40}", _msg_text or "")
+        address = found.group(0) if found else None
+        if not address:
+            await _safe_edit(client, tg, chat_id, mid,
+                             "That address is no longer on screen — send "
+                             "<code>/walletcheck</code> again.",
+                             markup={"inline_keyboard": []})
+            return True
+        await _safe_edit(client, tg, chat_id, mid,
+                         f"⏳ Reading <code>{address}</code> on "
+                         f"<b>{chain.name}</b>", markup={"inline_keyboard": []})
+        try:
+            report = await check_wallet_evm(address, chain)
+            sid = keep_check(report)
+            await _safe_edit(client, tg, chat_id, mid, wallet_check(report),
+                             markup=check_keyboard(sid))
+        except Exception as e:
+            await _safe_edit(client, tg, chat_id, mid, f"❌ {e}")
         return True
 
     # /audit panels: one message that swaps its own contents.

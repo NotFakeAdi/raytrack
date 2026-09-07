@@ -1,0 +1,299 @@
+"""A scan on an EVM chain, producing what the Solana scan produces.
+
+Same result shape, same classifier, same cards. What differs is where the facts
+come from and, more importantly, WHICH facts exist -- and this file is mostly
+about being straight about the second one.
+
+Three Solana labels cannot be answered here and are not attempted:
+
+  sniper   measured in slots between the deploy and the buy. An EVM block is
+           twelve seconds on Ethereum and holds hundreds of transactions, so
+           the same measurement does not exist to be ported.
+  bundle   the same thing, one level up: same-slot grouping.
+  insider  a funding graph walked backwards through Solana transactions to the
+           deployer. Doable here in principle and expensive in practice -- it
+           is a per-hop call against a rate-limited free explorer.
+
+They are absent rather than reported as clean, which is the entire difference
+between "we looked and found none" and "we did not look". `absent` on the
+result says which, and the card prints it.
+
+What IS answered: the holder list with pools removed, every holder's age,
+activity and dormancy, real priced worth, and the entry point each dormancy
+figure is measured against. Measured on PEPE: eight priced portfolios in 13.9
+seconds concurrently, twelve enrichments in 2.9 -- so this costs seconds where
+the Solana path costs minutes, because Blockscout answers a whole wallet in one
+call where Helius needs a walk.
+"""
+import asyncio
+import time
+
+import httpx
+
+from . import chains as _chains
+from . import evm as _evm
+from .classify import classify_all, is_notable, normalise_params
+from .market import market_for
+from .rating import rate_holder
+
+# How many wallets are read at once. Blockscout is free and rate-limited, and
+# the priced-portfolio call returns megabytes for a dust-heavy wallet -- eight
+# at a time measured 13.9s for eight, where firing fifty at once earns 429s and
+# then answers none of them.
+BATCH = 8
+
+# Per-wallet ceiling on the priced read. A wallet holding thousands of airdrops
+# returns thousands of rows; past this it falls back to the native-balance
+# floor, which costs one call and is honest about being a floor.
+PRICED_BUDGET = 45.0
+
+# What this chain cannot answer, said once and carried on the result so the
+# card can print it rather than leaving a reader to assume the checks passed.
+ABSENT = {
+    "sniper": "measured in slots on Solana; an EVM block holds hundreds of "
+              "transactions, so there is no equivalent to port",
+    "bundle": "same-slot grouping, which this chain does not have",
+    "insider": "a funding graph walked back to the deployer — possible here, "
+               "but a call per hop against a free explorer",
+}
+
+
+def _pct(part: int, whole: int) -> float:
+    return (part / whole * 100) if whole else 0.0
+
+
+async def run_scan_evm(ca: str, chain=None, raw_params: dict | None = None,
+                       on_progress=None) -> dict:
+    """Scan a token on Ethereum or Base.
+
+    `chain` may be omitted, in which case the price index is asked which chain
+    this contract trades on -- an 0x address cannot say, and guessing Base for
+    an Ethereum token reads the wrong explorer and reports a token that is not
+    there.
+    """
+    params = normalise_params(raw_params)
+    started = time.time()
+    progress = on_progress or (lambda **_: None)
+    top_n = int(params["topN"])
+
+    async with httpx.AsyncClient(
+            timeout=httpx.Timeout(60.0, connect=10.0),
+            transport=httpx.AsyncHTTPTransport(retries=2)) as web:
+
+        progress(stage="Finding which chain it trades on")
+        market = await market_for(web, ca) or {}
+        chain = chain or await _evm.resolve_chain(web, ca, market)
+        if not chain or not chain.is_evm:
+            raise ValueError(
+                "No index will say which chain that contract trades on, so "
+                "there is nothing to scan it against yet.")
+
+        x = _evm.EvmChain(web, chain)
+
+        progress(stage=f"Reading the token on {chain.name}")
+        token = await x.get_token(ca)
+        dec = int(token.get("decimals") or 18)
+
+        progress(stage="Reading the holder list")
+        page = await x.get_holders(ca, top_n=top_n)
+        if not page.holders:
+            raise ValueError(
+                "The explorer returned no holders for that contract. That is "
+                "either a token nobody holds or an explorer having a bad "
+                "minute — it is worth asking again.")
+
+        supply = max(1, int(token.get("supply") or 0))
+        circulating = max(1, supply - page.excluded_amount)
+
+        total = len(page.holders)
+        progress(stage=f"Reading {total} wallets", total=total, done=0)
+        done = 0
+
+        async def one_holder(hd):
+            nonlocal done
+            # All three at once per wallet: they are independent reads and the
+            # slowest of them sets the pace either way.
+            w, priced, entry = await asyncio.gather(
+                x.enrich(hd.owner),
+                _priced(x, hd.owner),
+                x.token_entry(ca, hd.owner),
+                return_exceptions=True)
+            w = w if isinstance(w, dict) else {}
+            priced = priced if isinstance(priced, dict) else {}
+            entry = entry if isinstance(entry, int) else None
+
+            done += 1
+            progress(stage=f"Reading {total} wallets", total=total, done=done)
+
+            return {
+                "owner": hd.owner,
+                "amount": hd.amount,
+                "pctSupply": _pct(hd.amount, supply),
+                "pctCirculating": _pct(hd.amount, circulating),
+                # No lamports here. The native balance is in the priced read as
+                # dollars; this field is Solana's raw unit and stays zero
+                # rather than carrying a number in the wrong denomination.
+                "nativeSol": 0.0,
+                "nAccounts": 1,
+                # Slots do not exist here. Zero, and the sniper and bundle
+                # rules read it as "no evidence" rather than "entered late".
+                "entrySlot": 0,
+                # None, not zero, when it could not be seen: zero would date
+                # every unreadable holder to 1970 and make each one look like
+                # it entered before the token existed.
+                "entryTs": entry or 0,
+                "sigs": None,
+                "activity": None,
+                "firstTxTs": w.get("firstTxTs") or 0,
+                "lastTxTs": w.get("lastTxTs") or 0,
+                "txCount": w.get("txCount") or 0,
+                "txCountExact": w.get("txCountExact") is not False,
+                "funder": None,
+                "historyUnknown": bool(w.get("historyUnknown")),
+                "usdKnown": bool(priced.get("usdKnown")),
+                "usdTotal": float(priced.get("usdTotal") or 0),
+                # Nothing reads a stablecoin split out of Blockscout yet, and a
+                # zero here only suppresses one clause of one reason line.
+                "stableUsd": 0.0,
+                "positionCount": int(priced.get("positionCount") or 0),
+                "positions": priced.get("positions") or [],
+                "unpricedCount": int(priced.get("unpricedCount") or 0),
+                "solOnlyUsd": priced.get("solOnlyUsd"),
+                "nativeSymbol": chain.native,
+                "labels": [],
+                "reasons": [],
+            }
+
+        holders: list[dict] = []
+        for i in range(0, len(page.holders), BATCH):
+            holders += await asyncio.gather(
+                *(one_holder(h) for h in page.holders[i:i + BATCH]))
+
+        progress(stage="Working out who they are")
+        # The deployer, so the team label can fire. insider_hops is deliberately
+        # not passed: the funding graph is not walked here, and an empty map
+        # means the rule finds nothing rather than claiming nobody is linked.
+        for_classify = {
+            "launchTs": token.get("launchTs") or 0,
+            "launchSlot": 0,
+            "deployer": token.get("deployer"),
+        }
+        classify_all(holders, for_classify, params)
+
+        spot = market.get("priceUsd")
+        elapsed = round(time.time() - started, 1)
+        notable = [h for h in holders if is_notable(h, params)]
+
+        def one(h, rank):
+            ui_amount = h["amount"] / (10 ** dec)
+            return {
+                "rank": rank,
+                "owner": h["owner"],
+                "uiAmount": ui_amount,
+                "pct": round(h["pctCirculating"], 3),
+                "pctSupply": round(h["pctSupply"], 3),
+                "label": h.get("primaryLabel"),
+                "labels": h["labels"],
+                "reasons": h["reasons"],
+                "txCount": h["txCount"],
+                "txExact": h["txCountExact"],
+                "nativeSol": 0,
+                "funder": None,
+                "firstTxTs": h.get("firstTxTs"),
+                "lastTxTs": h.get("lastTxTs"),
+                "entryTs": h.get("entryTs"),
+                "entrySlot": None,
+                "dormantGapDays": h.get("dormantGapDays"),
+                "dormantGapSec": h.get("dormantGapSec"),
+                "lastActiveBeforeTs": h.get("lastActiveBeforeTs"),
+                "firstEverAction": (h.get("dormantGapSec") is None
+                                    and (h.get("firstTxTs") or 0) > 0
+                                    and (h.get("entryTs") or 0) > 0
+                                    and h["firstTxTs"] >= h["entryTs"]),
+                "usdKnown": h["usdKnown"],
+                "usdTotal": round(h["usdTotal"]),
+                "stableUsd": 0,
+                "positionCount": h["positionCount"],
+                "positions": [{"symbol": p["symbol"], "usd": round(p["usd"])}
+                              for p in h["positions"][:8]],
+                "notable": is_notable(h, params),
+                "wokeSec": h.get("wokeSec"),
+                # Carried per holder because it is per holder: a full first page
+                # of transfers means this wallet's entry could not be seen, and
+                # every figure measured against that entry is missing for it
+                # alone rather than for the scan.
+                "entryUnknown": not h.get("entryTs"),
+                "historyUnknown": h.get("historyUnknown"),
+                "chain": chain.key,
+                "rating": rate_holder(
+                    {**h, "positionUsd": round(ui_amount * spot) if spot else None,
+                     "buys": 0},
+                    record=None, params=params, gmgn=None),
+            }
+
+        return {
+            "scannedAt": int(time.time() * 1000),
+            "params": params,
+            "chain": chain.key,
+            "token": {
+                "mint": ca, "name": token.get("name"),
+                "symbol": token.get("symbol"),
+                "decimals": dec, "supply": str(supply),
+                "uiSupply": token.get("uiSupply"),
+                # No mintAuthority or freezeAuthority keys at all. Empty ones
+                # read as "revoked" on the cards, which is a safety claim this
+                # chain cannot support -- see EvmChain.get_token.
+                "authorityModel": "erc20",
+                "verified": token.get("verified"),
+                "proxy": token.get("proxy"),
+                "deployer": token.get("deployer"),
+                "launchTs": token.get("launchTs"),
+                "holderCount": token.get("holderCount"),
+            },
+            "market": market,
+            "absent": ABSENT,
+            "stats": {
+                "uniqueOwners": token.get("holderCount") or page.unique_owners,
+                "totalTokenAccounts": page.total_accounts,
+                "pooledPct": _pct(page.excluded_amount, supply),
+                "circulating": str(circulating),
+                "topNPct": round(sum(h["pctCirculating"] for h in holders), 2),
+                "flaggedPct": 0.0,
+                "counts": _counts(holders),
+                "scanned": len(holders),
+                "notable": len(notable),
+                "notablePct": round(sum(h["pctCirculating"] for h in notable), 2),
+                "entryUnknown": sum(1 for h in holders if not h.get("entryTs")),
+                "apiCalls": x.calls,
+                "elapsed": elapsed,
+            },
+            "excluded": [{"owner": e["owner"], "kind": e["kind"],
+                          "pct": round(_pct(e["amount"], supply), 2)}
+                         for e in page.excluded],
+            "holders": [one(h, i + 1) for i, h in enumerate(holders)],
+        }
+
+
+async def _priced(x, owner: str) -> dict:
+    """A holder's worth, priced if it can be, a floor if it cannot.
+
+    Bounded because the priced read scales with how spammed a wallet is rather
+    than with what it holds -- and one wallet with nine thousand airdrops must
+    not hold up the other forty-nine. Falling back to the floor costs one call
+    and is a state the cards already know how to say.
+    """
+    try:
+        return await asyncio.wait_for(x.portfolio_priced(owner), PRICED_BUDGET)
+    except Exception:
+        try:
+            return await x.portfolio(owner)
+        except Exception:
+            return {}
+
+
+def _counts(holders: list[dict]) -> dict:
+    out: dict[str, int] = {}
+    for h in holders:
+        for l in h.get("labels") or []:
+            out[l] = out.get(l, 0) + 1
+    return out

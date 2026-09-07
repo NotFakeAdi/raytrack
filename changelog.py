@@ -16,6 +16,51 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.07.52",
+        "headline": "Ethereum and Base do everything Solana does, minus what they cannot",
+        "added": [
+            "<b>/scan</b> now reads an Ethereum or Base contract. The same "
+            "card, the same categories, the same buttons — holder list with "
+            "the pools taken out, every holder's age, activity, dormancy and "
+            "real priced worth. ASTEROID on Ethereum: ten wallets read in "
+            "twenty-five seconds, where a Solana scan takes minutes.",
+            "<b>/walletcheck</b> takes an <code>0x</code> wallet. Because the "
+            "same address is live on <i>every</i> EVM chain holding different "
+            "things, it asks which one you meant rather than guessing — a card "
+            "headed with the right address and filled with the wrong chain's "
+            "balances is worse than a question, because nothing on it looks "
+            "wrong.",
+        ],
+        "fixed": [
+            "<b>/holders</b> on an <code>0x</code> contract could answer <i>“I "
+            "could not read a holder count”</i> for a token with tens of "
+            "thousands of them. It was working out which chain the token was "
+            "on by asking a <i>price</i> index, and when that index was rate-"
+            "limiting the bot the whole command gave up — over a number that "
+            "needs no price at all. It now asks the explorers directly when "
+            "the index stays quiet.",
+            "A wallet card for an Ethereum or Base address offered <b>“Open in "
+            "Solscan”</b>, which has never heard of it.",
+            "A scan on those chains no longer prints <i>“no wallets matched "
+            "the insider or bundle flags”</i>. Both checks are measured in "
+            "Solana slots and cannot run there — so the card now says they did "
+            "not run. A green tick nobody earned is worse than no tick.",
+            "Where a wallet holds more history than can be read back, the scan "
+            "says how many and claims no entry point or dormancy for those, "
+            "instead of dating them to whenever it stopped looking.",
+        ],
+        "known": [
+            "<b>Continuous wallet tracking</b> — the 84 wallets the bot "
+            "follows on its own — is still Solana only. Watching a token, and "
+            "every command above, works on all three chains.",
+            "A scan on Ethereum or Base runs <b>fewer checks</b>: no sniper, "
+            "no bundle, no insider. All three are slot-based and those chains "
+            "have no slots. The card names them rather than leaving you to "
+            "assume they passed.",
+            "<b>BNB is still not supported</b> and is not a setting away.",
+        ],
+    },
+    {
         "version": "2026.09.07.51",
         "headline": "/price and /holders answer for Ethereum and Base",
         "added": [

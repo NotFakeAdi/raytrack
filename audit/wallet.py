@@ -20,7 +20,7 @@ import time
 import httpx
 
 from . import store
-from .classify import apply_trader_tags, normalise_params
+from .classify import apply_trader_tags, classify_all, normalise_params
 from .gmgn import configured as gmgn_configured
 from .gmgn import wallet_records
 from .helius import Helius
@@ -367,4 +367,105 @@ async def check_wallet(address: str, on_progress=None) -> dict:
             "cycle": cycle,
             "gmgn": gmgn,
             "rating": rate_holder(subject, record=None, params=params, gmgn=gmgn),
+        }
+
+
+async def check_wallet_evm(address: str, chain, on_progress=None) -> dict:
+    """/walletcheck on an EVM chain, in the shape the same card renders.
+
+    Two reads and no trading record. GMGN covers Solana only, so `gmgn` is None
+    and `gmgnStatus` says which -- the card already tells "not on this chain"
+    apart from "the lookup failed", because the Base alerts needed that
+    distinction first.
+
+    The priced read is the slow one, thirty seconds against a wallet carrying
+    thousands of airdrops, and it is used HERE where /walletcheck already shows
+    a "reading" message and somebody is waiting. The alert path still takes the
+    one-call floor. That split is the whole reason portfolio_priced exists as a
+    separate method.
+
+    Wins, losses and the trade cycle are absent rather than zero: nothing free
+    reconstructs an EVM wallet's realised P&L, and an empty list rendered as
+    "no winning trades" would be a finding about a wallet nobody examined.
+    """
+    import httpx as _httpx
+
+    from . import evm as _evm
+
+    progress = on_progress or (lambda **_: None)
+    params = normalise_params({})
+    started = time.time()
+
+    async with _httpx.AsyncClient(
+            timeout=_httpx.Timeout(60.0, connect=10.0),
+            transport=_httpx.AsyncHTTPTransport(retries=2)) as web:
+        x = _evm.EvmChain(web, chain)
+
+        progress(stage=f"Reading the wallet on {chain.name}")
+        history, priced = await asyncio.gather(
+            x.enrich(address), x.portfolio_priced(address),
+            return_exceptions=True)
+        history = history if isinstance(history, dict) else {}
+        priced = priced if isinstance(priced, dict) else {}
+
+        subject = {
+            "owner": address,
+            "firstTxTs": history.get("firstTxTs") or 0,
+            "lastTxTs": history.get("lastTxTs") or 0,
+            "txCount": history.get("txCount") or 0,
+            "txCountExact": history.get("txCountExact") is not False,
+            "usdKnown": bool(priced.get("usdKnown")),
+            "usdTotal": float(priced.get("usdTotal") or 0),
+            "stableUsd": 0.0,
+            "positionCount": int(priced.get("positionCount") or 0),
+            "positions": priced.get("positions") or [],
+            "solOnlyUsd": priced.get("solOnlyUsd"),
+            "nativeSymbol": chain.native,
+            "priceError": priced.get("priceError"),
+            "labels": [],
+            "reasons": [],
+            "entryTs": 0,
+            "entrySlot": 0,
+            "nativeSol": 0.0,
+            "pctSupply": 0.0,
+            "pctCirculating": 0.0,
+            "amount": 0,
+        }
+        classify_all([subject], {"launchTs": 0, "launchSlot": 0, "deployer": None},
+                     params)
+
+        return {
+            "address": address,
+            "chain": chain.key,
+            "chainName": chain.name,
+            "elapsed": round(time.time() - started),
+            "apiCalls": x.calls,
+            # Absent, not failed. The record covers Solana and this is not it.
+            "gmgnStatus": "not on this chain",
+            "style": None,
+            "styleWhy": None,
+            "labels": subject["labels"],
+            "firstTxTs": subject["firstTxTs"],
+            "lastTxTs": subject["lastTxTs"],
+            "txCount": subject["txCount"],
+            "txExact": subject["txCountExact"],
+            "usdKnown": subject["usdKnown"],
+            "usdTotal": round(subject["usdTotal"]),
+            "solOnlyUsd": subject.get("solOnlyUsd"),
+            "nativeSymbol": chain.native,
+            "priceError": subject.get("priceError"),
+            "stableUsd": 0,
+            "positionCount": subject["positionCount"],
+            "positions": [{"symbol": p["symbol"], "usd": round(p["usd"])}
+                          for p in subject["positions"][:8]],
+            # Empty lists would render as "no winning trades", which is a
+            # finding. There is no trade history read here at all.
+            "wins": [],
+            "losses": [],
+            "tradesSeen": None,
+            "cycle": None,
+            "gmgn": None,
+            "historyUnknown": bool(history.get("historyUnknown")),
+            "unpricedCount": int(priced.get("unpricedCount") or 0),
+            "rating": rate_holder(subject, record=None, params=params, gmgn=None),
         }

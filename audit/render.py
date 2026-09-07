@@ -655,11 +655,31 @@ def summary(data: dict) -> str:
     L += ["", f"<b>{s['notable']}</b> notable of {s['scanned']} scanned, holding "
               f"<b>{s['notablePct']}%</b> of circulating supply.", ""]
 
+    # A green light only where somebody actually looked.
+    #
+    # "No wallets matched the insider or bundle flags" is a finding, and on a
+    # chain where neither test can run it is a finding nobody made. Both are
+    # slot-based on Solana and there is no equivalent on an EVM chain, so the
+    # card says they were not checked rather than reporting a clean result --
+    # a reader glancing at a green tick has no way to tell the two apart, and
+    # the tick is the half they will remember.
+    absent = data.get("absent") or {}
     if s["flaggedPct"] > 0:
         tone = "🔴" if s["flaggedPct"] >= 20 else "🟡" if s["flaggedPct"] >= 7 else "🟢"
         L.append(f"{tone} Insider or bundled wallets hold <b>{s['flaggedPct']}%</b> of circulating supply.")
+    elif "insider" in absent or "bundle" in absent:
+        L.append("⚪ <b>Insider and bundle checks did not run</b> — "
+                 "<i>both are measured in Solana slots, which this chain does "
+                 "not have. Not a clean result: an unasked question.</i>")
     else:
         L.append("🟢 No wallets matched the insider or bundle flags.")
+
+    # And how much of the holder detail was readable, when some of it was not.
+    unknown = s.get("entryUnknown") or 0
+    if unknown:
+        L.append(f"<i>{unknown} of {s['scanned']} wallets kept more transfer "
+                 "history than could be read back, so no entry point — and no "
+                 "dormancy — is claimed for those.</i>")
 
     if data.get("gmgnStatus"):
         L += ["", f"<i>Trader records unavailable: {esc(data['gmgnStatus'])}.</i>"]
@@ -1008,7 +1028,12 @@ def _check_main(r: dict) -> str:
     L.append("")
     if r.get("rating"):
         L += verdict(r["rating"])
-    L.append(f"{esc(r['style'])} — {esc(r['styleWhy'])}")
+    # Only when there is a style to name. It is derived from a trading record,
+    # which covers Solana only, so on an EVM wallet this printed a bare
+    # em-dash with nothing on either side of it.
+    if r.get("style"):
+        L.append(f"{esc(r['style'])} — {esc(r['styleWhy'])}"
+                 if r.get("styleWhy") else esc(r["style"]))
 
     L += ["", "<b>💰 MONEY</b>"]
     _w = _worth.reading(r)
@@ -1046,7 +1071,14 @@ def _check_main(r: dict) -> str:
     L.append(f"Transactions {r['txCount']:,}{'' if r['txExact'] else '+'}"
              + ("" if r["txExact"] else " <i>— older history not read</i>"))
 
-    L += ["", f'<a href="https://solscan.io/account/{esc(r["address"])}">Open in Solscan</a>']
+    # Per chain. This was hardcoded to Solscan and was correct for exactly as
+    # long as /walletcheck refused EVM addresses at the door -- the moment it
+    # accepted them, every Base and Ethereum wallet card offered a Solscan page
+    # for an address Solscan has never heard of. The alert card learned this
+    # first; this is the same lesson arriving at the second renderer.
+    _chain = r.get("chain")
+    L += ["", f'<a href="{_link(_chain, "address", r["address"])}">'
+              f'Open in {esc(chains.get(_chain).name)} explorer</a>']
     return "\n".join(L)[:CAP]
 
 
@@ -1961,3 +1993,37 @@ def _amount(n) -> str:
     if v >= 1e3:
         return f"{v / 1e3:.0f}k"
     return f"{v:,.0f}"
+
+
+def wallet_chain_ask(address: str) -> str:
+    """Which chain did you mean? Asked, never guessed.
+
+    A token address can be looked up -- an index will say where it trades. A
+    WALLET cannot: the same forty hex digits exist on Ethereum and on Base at
+    the same moment, usually holding different things and with different
+    histories. There is no lookup that resolves it, only a choice.
+
+    Answering it silently was the tempting option and the wrong one. A card
+    headed with the right address and filled with the other chain's balances is
+    worse than a question, because nothing on it looks wrong.
+    """
+    return "\n".join([
+        "🔗 <b>Which chain?</b>", "",
+        f"<code>{esc(address)}</code>", "",
+        "<i>This address is valid on every EVM chain at once, and holds "
+        "different things on each. I will not guess which one you meant.</i>",
+    ])
+
+
+def wallet_chain_keyboard(address: str) -> dict:
+    """One button per EVM chain, keyed by chain rather than by index.
+
+    The address does not travel in the callback: Telegram allows 64 bytes and
+    the prefix plus a 42-character address leaves no room to grow. The chat
+    already has the address on screen in the message this replies to, and the
+    handler reads it from there.
+    """
+    return {"inline_keyboard": [[
+        {"text": c.name, "callback_data": f"a:wc:{c.key}:{address}"}
+        for c in chains.EVM_CHAINS
+    ]]}

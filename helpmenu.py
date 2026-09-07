@@ -92,15 +92,31 @@ def panel(which: str, *, is_admin: bool = False) -> str:
             "The same thing typed out. Up to 14 days. Asking again on a token "
             "already being watched extends it.",
             "",
-            "<b>Solana and Base</b>",
-            "Paste either — it reads which chain from the address. Base gets "
-            "the same three signals with two honest differences: buys are "
-            "polled rather than pushed, so an alert lands within about a "
-            "minute rather than a second, and a wallet’s worth is a "
-            "<b>floor</b> from its ETH balance rather than a full portfolio. "
-            "The card says so on its face. Everything else — "
-            "<code>/scan</code>, <code>/price</code>, <code>/holders</code> "
-            "— is Solana only.",
+            "<b>Solana, Ethereum and Base</b>",
+            "Paste any of the three. Which chain a token is on comes from the "
+            "index that prices it, not from the address — an address "
+            "starting <code>0x</code> is valid on Ethereum and Base at the "
+            "same time and says nothing about which.",
+            "",
+            "On Ethereum and Base, <code>/watch</code>, <code>/scan</code>, "
+            "<code>/price</code>, <code>/holders</code> and "
+            "<code>/walletcheck</code> all work, with three honest "
+            "differences. Buys are <b>polled</b> rather than pushed, so an "
+            "alert lands within about a minute rather than a second. A "
+            "<code>/scan</code> there does <b>not</b> run the sniper, bundle "
+            "or insider checks — all three are measured in Solana slots, "
+            "which those chains do not have — and the card says they did "
+            "not run rather than showing a green tick nobody earned. And a "
+            "token there has no <b>mint or freeze authority</b> to revoke, so "
+            "instead the card reports whether the contract’s code is "
+            "published and whether it can be swapped out underneath you.",
+            "",
+            "A <b>wallet</b> on <code>0x</code> is asked about rather than "
+            "guessed: the same address is live on every EVM chain, holding "
+            "different things, so <code>/walletcheck</code> puts up a chain "
+            "picker. <b>BNB is not supported</b> — nothing free will say "
+            "what a BNB wallet has done, and two of the three signals would be "
+            "permanently missing.",
             "",
             "<b>/unwatch &lt;mint&gt;</b>",
             "Stop early.",

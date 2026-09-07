@@ -10,6 +10,7 @@ import httpx
 
 import config, store, db
 from audit import market
+from audit import evm as audit_evm
 from audit import render as audit_render
 from audit.render import _left, quoted
 from audit import watch
@@ -1223,9 +1224,19 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             }.get(why, "That code did not work."), mid)
 
     elif cmd in ("walletcheck", "walletscan", "walletinfo", "wc"):
-        if not args or not B58.match(args[0]):
+        if not args or not CA.match(args[0]):
             await reply(client, chat_id,
                         "usage: <code>/walletcheck &lt;wallet address&gt;</code>", mid)
+            return
+        # A wallet's chain cannot be looked up the way a token's can. The same
+        # forty hex digits are live on Ethereum and Base at once, holding
+        # different things, so this asks instead of guessing -- a card headed
+        # with the right address and filled with the other chain's balances is
+        # worse than a question, because nothing on it looks wrong.
+        if audit_evm.is_evm(args[0]):
+            await reply(client, chat_id,
+                        audit_render.wallet_chain_ask(args[0]), mid,
+                        markup=audit_render.wallet_chain_keyboard(args[0]))
             return
         allowed, left = quota.spend(chat_id, "walletcheck")
         if not allowed:
@@ -1526,9 +1537,12 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
     elif cmd == "scan":
         # A scan is slow and spends a shared Helius quota, so it only ever runs
         # when asked for by name — never off a pasted address.
-        if not args or not B58.match(args[0]):
+        # CA: Ethereum and Base contracts scan too. Fewer categories on those
+        # chains -- sniper, bundle and insider have no equivalent there -- and
+        # the card says which were not looked for rather than implying a pass.
+        if not args or not CA.match(args[0]):
             await reply(client, chat_id,
-                        "usage: <code>/scan &lt;mint address&gt;</code>", mid)
+                        "usage: <code>/scan &lt;contract address&gt;</code>", mid)
             return
         allowed, left = quota.spend(chat_id, "scan")
         if not allowed:

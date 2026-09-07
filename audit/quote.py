@@ -265,7 +265,10 @@ async def quote(client: httpx.AsyncClient, mint: str, market=_UNSET) -> dict:
         # card.
         market = await (market_for(client, mint) if market is _UNSET
                         else _already(market))
-        on = _chains.from_index((market or {}).get("chainId"))
+        # Index first, explorers after -- a /price with no market row still
+        # has a token to describe, and the chain question is answerable
+        # without any index at all.
+        on = await _evm.resolve_chain(client, mint, market)
         chain = {}
         if on and on.is_evm:
             try:

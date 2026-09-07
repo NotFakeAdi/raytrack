@@ -129,6 +129,51 @@ def is_evm(address: str) -> bool:
     return bool(EVM_ADDRESS.match((address or "").strip()))
 
 
+async def resolve_chain(client, ca: str, market: dict | None = None):
+    """Which EVM chain a contract is on. The index first, the explorers after.
+
+    Reported live: "/holders 0xf280…4126" answered "I could not read a holder
+    count for that contract" for ASTEROID, a token with 28,465 holders that
+    eth.blockscout.com describes perfectly well. The chain was being resolved
+    from the price index alone, and /health showed DexScreener refusing four
+    calls out of four at the time. So a rate limit on a price index made a
+    command that needs no price fail outright.
+
+    The index stays first because it is one call and authoritative -- it knows
+    where the token TRADES, which is the question a chart or a market cap is
+    about. But when it will not answer, the explorers can be asked directly:
+    the chain whose Blockscout knows the contract is the chain it is on. Two
+    calls, run together, and a definite answer where there was a shrug.
+
+    When more than one answers -- the same address deployed on both chains,
+    which CREATE2 makes possible -- the one with more holders wins, because
+    the alternative is picking by list order and being quietly wrong on one of
+    them.
+    """
+    named = _chain_from_market(market)
+    if named:
+        return named
+
+    async def ask(chain):
+        try:
+            return chain, await EvmChain(client, chain).get_token(ca)
+        except Exception:
+            return chain, None
+
+    got = await asyncio.gather(*(ask(c) for c in chains.EVM_CHAINS),
+                               return_exceptions=True)
+    found = [(c, t) for r in got if isinstance(r, tuple)
+             for c, t in [r] if t]
+    if not found:
+        return None
+    found.sort(key=lambda ct: ct[1].get("holderCount") or 0, reverse=True)
+    return found[0][0]
+
+
+def _chain_from_market(market: dict | None):
+    return chains.from_index((market or {}).get("chainId"))
+
+
 def _u256(word: str) -> int:
     return int(word, 16)
 
@@ -419,6 +464,45 @@ class EvmChain:
             "verified": bool(addr.get("is_verified")),
             "proxy": bool(addr.get("proxy_type") or addr.get("implementations")),
         }
+
+    async def token_entry(self, ca: str, holder: str, max_pages: int = 3) -> int | None:
+        """When this holder first received this token, or None if unknowable.
+
+        The anchor the dormancy and freshness labels hang off. On Solana it is
+        one call against the holder's token account; here it is the holder's
+        transfer history for this token, newest first, so the FIRST one is on
+        the last page.
+
+        None rather than the oldest thing seen, which is the whole point. A
+        full page means there are older transfers that were not read, and
+        taking the oldest visible would date a holder's entry to whenever this
+        happened to stop looking -- turning a two-year holder into a fresh one
+        and inventing a dormancy gap that never existed. Measured on PEPE: its
+        top holders all return a full first page, so this genuinely does not
+        know for them, and says so.
+
+        The same rule as enrich's firstTxTs, which only claims an age when the
+        page it read was not full.
+        """
+        params, oldest = {"token": ca, "filter": "to"}, None
+        for _ in range(max_pages):
+            try:
+                page = await self._scan(f"/addresses/{holder}/token-transfers", **params)
+            except Exception:
+                return None
+            items = (page or {}).get("items") or []
+            if not items:
+                break
+            stamps = [_when(i.get("timestamp")) for i in items]
+            stamps = [s for s in stamps if s]
+            if stamps:
+                oldest = min(stamps) if oldest is None else min(oldest, min(stamps))
+            nxt = (page or {}).get("next_page_params")
+            if not nxt:
+                return oldest      # the end of the history: this really is first
+            params = {"token": ca, "filter": "to", **nxt}
+        # Ran out of pages with more still behind them.
+        return None
 
     async def get_holders(self, ca: str, *, top_n: int = 50,
                           max_pages: int = 3) -> "HolderPage":

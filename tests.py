@@ -3215,6 +3215,75 @@ def test_pricing_cannot_stall_the_webhook():
           watch.PRICE_BUDGET <= 30, True)
 
 
+def test_an_evm_chain_is_found_without_asking_a_price_index():
+    """Reported with a screenshot, minutes after the release shipped:
+
+        /holders 0xf280B16EF293D8e534e370794ef26bF312694126
+        "I could not read a holder count for that contract."
+
+    ASTEROID. 28,465 holders, described perfectly well by eth.blockscout.com.
+    The chain was resolved from the price index ALONE, and /health showed
+    DexScreener refusing four calls out of four at that moment -- so a rate
+    limit on a price index broke a command that needs no price at all.
+
+    The index is still asked first: it is one call and it knows where a token
+    TRADES. But when it says nothing, the explorers answer the question
+    directly -- the chain whose Blockscout knows the contract is the chain it
+    is on.
+    """
+    import asyncio
+    import inspect
+
+    from audit import chains, evm
+
+    # No index, and both explorers asked. Ethereum knows it, Base does not.
+    class Client:
+        async def get(self, url, **kw):
+            class R:
+                status_code = 200
+
+                def __init__(self, body):
+                    self._b = body
+
+                def raise_for_status(self):
+                    return None
+
+                def json(self):
+                    return self._b
+            if "eth.blockscout" in url:
+                if "/tokens/" in url:
+                    return R({"address_hash": "0xf280", "symbol": "ASTEROID",
+                              "decimals": "18", "total_supply": "420690000",
+                              "holders_count": "28465"})
+                return R({"is_verified": True})
+            raise RuntimeError("404 not found")
+
+    got = asyncio.run(evm.resolve_chain(Client(), "0xf280", market=None))
+    check("the chain is found with no index at all",
+          got.key if got else None, "ethereum")
+
+    # The index still wins when it answers -- one call beats two.
+    named = asyncio.run(evm.resolve_chain(Client(), "0xf280",
+                                          market={"chainId": "base"}))
+    check("and the index is believed when it does answer", named.key, "base")
+
+    # Nothing anywhere is None, not a guess.
+    class Nothing:
+        async def get(self, url, **kw):
+            raise RuntimeError("500")
+
+    check("a contract no explorer knows resolves to nothing, not to a default",
+          asyncio.run(evm.resolve_chain(Nothing(), "0xdead", market=None)), None)
+
+    # The CALL. Each command that needs a chain must go through it, or this
+    # fix is one function nobody reaches.
+    from audit import command as ac, quote as q, scan_evm
+    for fn, name in ((ac._holders_evm, "/holders"), (q.quote, "/price"),
+                     (scan_evm.run_scan_evm, "/scan")):
+        check(f"{name} resolves the chain without depending on an index",
+              "resolve_chain(" in inspect.getsource(fn), True)
+
+
 def test_an_erc20_is_never_told_its_authorities_are_revoked():
     """The most dangerous sentence in the EVM work.
 

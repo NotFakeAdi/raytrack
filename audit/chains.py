@@ -139,15 +139,25 @@ BY_KEY = {c.key: c for c in ALL}
 # candidates and never an answer -- see `candidates()`.
 EVM_CHAINS = tuple(c for c in ALL if c.is_evm)
 
-DEFAULT = BASE
+# Two different defaults, because "no chain given" means two different things
+# and collapsing them would be wrong in one of the two places every time.
+#
+#   DEFAULT      What a STORED record with no chain on it is. Everything that
+#                predates this registry is Solana -- the Base path has set the
+#                field since the day it shipped -- so a missing key reads as
+#                Solana and old alert cards keep their Solscan links.
+#   DEFAULT_EVM  Which EVM chain a bare 0x address is assumed to be on when
+#                nobody can afford to look it up. A guess, and labelled as one
+#                wherever it is used.
+DEFAULT = SOLANA
+DEFAULT_EVM = BASE
 
 
 def get(key: str | None) -> Chain:
-    """A chain by key, defaulting to Base.
+    """A chain by key. An absent or unrecognised key resolves to Solana.
 
-    Records written before chains existed carry no key at all, and every one of
-    them is Solana or Base -- so an unknown key resolves rather than raises. An
-    alert card is not the place to discover a KeyError.
+    Resolves rather than raises: an alert card is not the place to discover a
+    KeyError over a record written eight releases ago.
     """
     return BY_KEY.get((key or "").lower()) or DEFAULT
 

@@ -3195,6 +3195,69 @@ def test_pricing_cannot_stall_the_webhook():
           watch.PRICE_BUDGET <= 30, True)
 
 
+def test_a_chain_is_a_row_and_every_row_is_complete():
+    """Ethereum went in as a registry row rather than a copy of the Base path.
+
+    The failure this guards is the one that produced the Solscan links: a
+    per-chain string kept somewhere a new chain's author does not think to
+    look. Everything a card or a client needs is asserted present on EVERY
+    chain, so adding one cannot half-land.
+    """
+    import inspect
+
+    from audit import chains, evm, render
+
+    check("the chains are the ones that have a free index",
+          [c.key for c in chains.ALL], ["solana", "ethereum", "base"])
+    check("BNB is not among them", "bnb" in chains.BY_KEY, False)
+
+    for c in chains.ALL:
+        for field in ("key", "name", "native", "gecko", "dexscreener",
+                      "tx_url", "address_url", "chart_url"):
+            check(f"{c.key} has {field}", bool(getattr(c, field)), True)
+        # A URL that does not interpolate silently drops the id and links to
+        # the explorer's front page, which looks like a working link.
+        for field in ("tx_url", "address_url", "chart_url"):
+            check(f"{c.key}'s {field} takes the id", "{}" in getattr(c, field), True)
+        if c.is_evm:
+            check(f"{c.key} has an RPC", bool(c.rpc), True)
+            check(f"{c.key} has an explorer API", bool(c.scan), True)
+            check(f"{c.key} knows what its pools quote in", bool(c.quotes), True)
+
+    # The two defaults mean different things and must not be the same value.
+    check("a stored record with no chain is Solana", chains.DEFAULT.key, "solana")
+    check("a bare 0x address is assumed to be Base", chains.DEFAULT_EVM.key, "base")
+    check("an unknown key resolves rather than raising",
+          chains.get("dogecoin").key, "solana")
+
+    # An address says which family, never which chain.
+    check("0x is a family, not an answer",
+          evm.family_of("0x4200000000000000000000000000000000000006"), "evm")
+    check("a mint is answerable",
+          evm.family_of("DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"), "solana")
+
+    # Ethereum renders as itself, through the same one renderer.
+    eth = render.watch_alert({
+        "kind": "major", "chain": "ethereum", "owner": "0xfeed", "mint": "0xbeef",
+        "labels": ["whale"], "buyUsd": 9000, "mcap": 4_000_000, "symbol": "PEPE",
+        "sig": "0xabc", "priorTxs": None, "reasons": ["holds $1.2m"],
+        "gmgn": None, "token": {}, "usdKnown": True, "usdTotal": 1_200_000,
+        "nativeSymbol": "ETH"})
+    check("an Ethereum card opens Ethereum's explorer",
+          "eth.blockscout.com/tx/0xabc" in eth, True)
+    check("and Ethereum's chart", "dexscreener.com/ethereum/0xbeef" in eth, True)
+    check("and never Base's", "base.blockscout.com" in eth, False)
+    check("nor Solana's", "solscan.io" in eth, False)
+
+    # The renderer holds no chain strings of its own any more. This is the
+    # guard that would have caught the original bug: a per-chain URL written
+    # at a call site instead of read from the registry.
+    src = inspect.getsource(render)
+    for host in ("solscan.io", "blockscout.com", "gmgn.ai/sol"):
+        check(f"render.py no longer hardcodes {host} in the alert row",
+              f'"https://{host}' in src.split("def watch_alert")[1], False)
+
+
 def test_a_base_alert_does_not_link_to_solana():
     """Every link on a Base alert card was a Solana link: a Solscan page for a
     transaction Solscan has never heard of, a DexScreener path under /solana/,

@@ -20,3 +20,7 @@ access.json.bak
 trackprefs.json
 version.json
 access.bak
+
+# Backups of .env carry the same secrets .env does, and the bare ".env"
+# rule does not match them.
+.env.backup-*

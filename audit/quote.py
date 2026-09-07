@@ -263,13 +263,24 @@ async def quote(client: httpx.AsyncClient, mint: str, market=_UNSET) -> dict:
         # reports a token that does not exist. The reads are ~2s each, so the
         # cost of ordering them is small and the cost of guessing is a wrong
         # card.
-        market = await (market_for(client, mint) if market is _UNSET
-                        else _already(market))
+        # Guarded, because this function promises never to raise and the
+        # Solana branch below gets that from gather(return_exceptions=True).
+        # Awaiting these two bare gave the EVM path the one behaviour the
+        # docstring rules out -- and /price runs detached, so it would have
+        # surfaced as a card that never arrives rather than as an error.
+        try:
+            market = await (market_for(client, mint) if market is _UNSET
+                            else _already(market))
+        except Exception:
+            market = None
         # Index first, explorers after -- a /price with no market row still
         # has a token to describe, and the chain question is answerable
         # without any index at all.
-        on = await _evm.resolve_chain(client, mint, market)
         chain = {}
+        try:
+            on = await _evm.resolve_chain(client, mint, market)
+        except Exception:
+            on = None
         if on and on.is_evm:
             try:
                 chain = await _chain_evm(client, mint, on)

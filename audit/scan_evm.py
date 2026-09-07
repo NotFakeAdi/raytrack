@@ -111,15 +111,27 @@ async def run_scan_evm(ca: str, chain=None, raw_params: dict | None = None,
 
         async def one_holder(hd):
             nonlocal done
-            # All three at once per wallet: they are independent reads and the
-            # slowest of them sets the pace either way.
-            w, priced, entry = await asyncio.gather(
-                x.enrich(hd.owner),
-                _priced(x, hd.owner),
-                x.token_entry(ca, hd.owner),
+            # History and worth together: independent reads, and the slower of
+            # the two sets the pace either way.
+            w, priced = await asyncio.gather(
+                x.enrich(hd.owner), _priced(x, hd.owner),
                 return_exceptions=True)
             w = w if isinstance(w, dict) else {}
             priced = priced if isinstance(priced, dict) else {}
+
+            # The entry point costs up to three explorer calls, and it is worth
+            # exactly nothing without a history to measure against: dormancy is
+            # a gap between prior activity and the buy, and freshness is the
+            # wallet's age at the buy. A wallet whose history did not read has
+            # neither, so asking for its entry spends three calls to fill a
+            # field no rule will look at. On a fifty-holder scan that is most
+            # of a hundred calls against a free explorer.
+            entry = None
+            if w.get("recentTs") or w.get("firstTxTs"):
+                try:
+                    entry = await x.token_entry(ca, hd.owner)
+                except Exception:
+                    entry = None
             entry = entry if isinstance(entry, int) else None
 
             done += 1
@@ -138,9 +150,12 @@ async def run_scan_evm(ca: str, chain=None, raw_params: dict | None = None,
                 # Slots do not exist here. Zero, and the sniper and bundle
                 # rules read it as "no evidence" rather than "entered late".
                 "entrySlot": 0,
-                # None, not zero, when it could not be seen: zero would date
-                # every unreadable holder to 1970 and make each one look like
-                # it entered before the token existed.
+                # Zero when it could not be seen, which is what every reader
+                # of this field already treats as "unknown": dormancy_gap
+                # returns None on a falsy entry rather than measuring a gap
+                # against 1970, the fresh rule skips it, and one() reports it
+                # as entryUnknown. Said explicitly because the obvious reading
+                # of a 0 timestamp is a date, not an absence.
                 "entryTs": entry or 0,
                 "sigs": None,
                 "activity": None,

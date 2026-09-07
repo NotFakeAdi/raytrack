@@ -155,19 +155,36 @@ async def resolve_chain(client, ca: str, market: dict | None = None):
         return named
 
     async def ask(chain):
+        # The token endpoint alone, not get_token. This is a probe -- "does
+        # this chain know the contract" -- and get_token also reads
+        # /addresses/{ca} for the verified and proxy flags, which doubles the
+        # cost of a question that is answered by whether the first call returns
+        # anything at all. Every chain is probed on every miss, so it is the
+        # difference between two calls and four.
         try:
-            return chain, await EvmChain(client, chain).get_token(ca)
+            row = await EvmChain(client, chain)._scan(f"/tokens/{ca}")
         except Exception:
-            return chain, None
+            return chain, False, 0
+        if not isinstance(row, dict) or not row.get("address_hash"):
+            return chain, False, 0
+        # Knowing the token and having holders are separate facts, and keeping
+        # them in one number was a bug: a token deployed an hour ago has no
+        # holders yet, or none Blockscout has counted, and ranking on the count
+        # alone made "known with zero holders" indistinguishable from "never
+        # heard of it" -- so the freshest tokens, which are the ones people
+        # paste, resolved to no chain at all.
+        return chain, True, int(row.get("holders_count") or 0)
 
     got = await asyncio.gather(*(ask(c) for c in chains.EVM_CHAINS),
                                return_exceptions=True)
-    found = [(c, t) for r in got if isinstance(r, tuple)
-             for c, t in [r] if t]
-    if not found:
+    known = [r for r in got if isinstance(r, tuple) and r[1]]
+    if not known:
         return None
-    found.sort(key=lambda ct: ct[1].get("holderCount") or 0, reverse=True)
-    return found[0][0]
+    # More holders wins when both chains know the address. The same contract
+    # can exist at one address on both -- CREATE2 makes that ordinary -- and
+    # picking by list order would be quietly wrong on one of them.
+    known.sort(key=lambda r: r[2], reverse=True)
+    return known[0][0]
 
 
 def _chain_from_market(market: dict | None):
@@ -463,6 +480,13 @@ class EvmChain:
             "authorityModel": "erc20",
             "verified": bool(addr.get("is_verified")),
             "proxy": bool(addr.get("proxy_type") or addr.get("implementations")),
+            # Free: it comes back in the /addresses call already being made for
+            # the two flags above. It was simply not read, so the `team` label
+            # -- "this wallet deployed the token" -- could never fire on an EVM
+            # scan, while the code that passes it to the classifier carried a
+            # comment saying that it could.
+            "deployer": addr.get("creator_address_hash"),
+            "creationTx": addr.get("creation_transaction_hash"),
         }
 
     async def token_entry(self, ca: str, holder: str, max_pages: int = 3) -> int | None:
@@ -492,7 +516,12 @@ class EvmChain:
                 return None
             items = (page or {}).get("items") or []
             if not items:
-                break
+                # The history ended here, so whatever was found on the pages
+                # before this one IS the first acquisition. This used to break
+                # and return None, throwing away a perfectly good answer and
+                # dropping the dormancy label for that holder -- a miss in the
+                # safe direction, but still a miss.
+                return oldest
             stamps = [_when(i.get("timestamp")) for i in items]
             stamps = [s for s in stamps if s]
             if stamps:
@@ -534,9 +563,15 @@ class EvmChain:
             items = (page or {}).get("items") or []
             rows += items
             nxt = (page or {}).get("next_page_params")
-            # Enough to fill the page once contracts are dropped, and no more:
-            # each page is another explorer call against a free endpoint.
-            if not items or not nxt or len(rows) >= top_n * 3:
+            # Stop as soon as enough NON-contract rows are in hand, rather than
+            # after a fixed number of pages. Contracts are dropped below, so
+            # the old count fetched three pages for every token whether or not
+            # the first one already held fifty real holders -- two wasted calls
+            # against a free explorer on the common case, where pools are a
+            # handful of rows rather than two thirds of them.
+            kept = sum(1 for r in rows
+                       if not ((r.get("address") or {}).get("is_contract")))
+            if not items or not nxt or kept >= top_n:
                 break
             params = dict(nxt)
 

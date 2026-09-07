@@ -3215,6 +3215,124 @@ def test_pricing_cannot_stall_the_webhook():
           watch.PRICE_BUDGET <= 30, True)
 
 
+def test_a_brand_new_token_still_resolves_to_its_chain():
+    """Found reviewing the chain probe rather than from a report, which is the
+    only reason it is not a story about a card.
+
+    The probe ranked chains by holders_count and then kept only those above
+    zero -- so "this chain knows the contract but reports no holders yet" was
+    indistinguishable from "never heard of it". A token deployed an hour ago
+    has exactly that shape, and a token deployed an hour ago is precisely what
+    gets pasted into a chat. It would have resolved to no chain at all, and
+    /price, /holders and /scan would all have shrugged at the newest tokens on
+    both chains while working perfectly on established ones.
+
+    Known and populous are two facts and were being carried in one number.
+    """
+    import asyncio
+
+    from audit import evm
+
+    def client(holders_by_host):
+        class R:
+            status_code = 200
+
+            def __init__(self, b):
+                self._b = b
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return self._b
+
+        class C:
+            async def get(self, url, **kw):
+                for host, count in holders_by_host.items():
+                    if host in url:
+                        body = {"address_hash": "0xnew", "symbol": "NEW",
+                                "decimals": "18", "total_supply": "1000"}
+                        if count is not None:
+                            body["holders_count"] = str(count)
+                        return R(body)
+                raise RuntimeError("404")
+        return C()
+
+    # Zero holders, and only Ethereum knows it.
+    got = asyncio.run(evm.resolve_chain(client({"eth.blockscout": 0}), "0xnew"))
+    check("a token with no holders yet still resolves",
+          got.key if got else None, "ethereum")
+
+    # holders_count missing entirely, which Blockscout also does.
+    got = asyncio.run(evm.resolve_chain(client({"eth.blockscout": None}), "0xnew"))
+    check("and so does one whose holder count is absent",
+          got.key if got else None, "ethereum")
+
+    # Both chains know it: the busier one wins, not the first in the list.
+    got = asyncio.run(evm.resolve_chain(
+        client({"eth.blockscout": 5, "base.blockscout": 900}), "0xnew"))
+    check("when both know it, the busier chain wins", got.key, "base")
+
+    # Nobody knows it: still None, not a default.
+    check("and an unknown contract is still nothing",
+          asyncio.run(evm.resolve_chain(client({}), "0xnope")), None)
+
+
+def test_an_evm_scan_can_name_the_wallet_that_deployed_the_token():
+    """The `team` label could never fire on an EVM scan.
+
+    scan_evm passes token["deployer"] to the classifier under a comment saying
+    it does so "so the team label can fire" -- and get_token never returned a
+    deployer, so it was always None and the rule never matched. The wallet that
+    deployed a token holding a chunk of it is one of the first things a scan is
+    read for, and it was silently unreportable.
+
+    The fix costs nothing: creator_address_hash comes back in the /addresses
+    call get_token already makes for the verified and proxy flags.
+    """
+    import asyncio
+    import inspect
+
+    from audit import chains, evm, scan_evm
+
+    class C:
+        async def get(self, url, **kw):
+            class R:
+                status_code = 200
+
+                def __init__(self, b):
+                    self._b = b
+
+                def raise_for_status(self):
+                    return None
+
+                def json(self):
+                    return self._b
+            if "/tokens/" in url:
+                return R({"address_hash": "0xtok", "symbol": "TOK",
+                          "decimals": "18", "total_supply": "1000",
+                          "holders_count": "10"})
+            return R({"is_verified": True,
+                      "creator_address_hash": "0xdeployer",
+                      "creation_transaction_hash": "0xtx"})
+
+    tok = asyncio.run(evm.EvmChain(C(), chains.BASE).get_token("0xtok"))
+    check("the deployer is read", tok["deployer"], "0xdeployer")
+    check("and it comes from the call already being made",
+          "creator_address_hash" in inspect.getsource(evm.EvmChain.get_token), True)
+    check("the scan hands it to the classifier",
+          'token.get("deployer")' in inspect.getsource(scan_evm.run_scan_evm), True)
+
+    # And the rule it feeds still does what it says.
+    from audit.classify import classify_all
+    holders = [{"owner": "0xdeployer", "labels": [], "reasons": [],
+                "usdKnown": False, "usdTotal": 0, "txCount": 1,
+                "entrySlot": 0, "entryTs": 0, "firstTxTs": 0, "recentTs": []}]
+    classify_all(holders, {"launchTs": 0, "launchSlot": 0,
+                           "deployer": "0xdeployer"}, {**scan_evm.normalise_params({})})
+    check("so the deployer is labelled as team", "team" in holders[0]["labels"], True)
+
+
 def test_an_evm_chain_is_found_without_asking_a_price_index():
     """Reported with a screenshot, minutes after the release shipped:
 

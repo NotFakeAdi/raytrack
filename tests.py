@@ -3215,6 +3215,76 @@ def test_pricing_cannot_stall_the_webhook():
           watch.PRICE_BUDGET <= 30, True)
 
 
+def test_a_priced_evm_portfolio_counts_what_it_cannot_price():
+    """The priced read for EVM wallets, and why it is not in the alert path.
+
+    /addresses/{w}/token-balances returns every token a wallet holds, priced --
+    and every airdrop of dust with it. Measured 2026-09-07: vitalik.eth came
+    back as 7,990 rows and 3.2MB in 34.3 seconds on Ethereum. PRICE_BUDGET for
+    the entire judge is thirty seconds, so one of these would spend the budget
+    and stall the sweep every other watch shares.
+
+    The other half is what to do with a holding the explorer has no rate for.
+    One real Base wallet answered with 44 priced positions and 2,127 unpriced.
+    Treating those as zero produces a confident-looking total that is mostly
+    made up, so they are counted and never valued.
+    """
+    import asyncio
+    import inspect
+
+    from audit import chains, evm, watch
+
+    class Resp:
+        status_code = 200
+
+        def __init__(self, body):
+            self._body = body
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._body
+
+    def bal(sym, dec, value, rate):
+        return {"value": str(value),
+                "token": {"symbol": sym, "decimals": str(dec),
+                          "address_hash": "0x" + sym, "exchange_rate": rate}}
+
+    class Client:
+        async def get(self, url, **kw):
+            if "token-balances" in url:
+                return Resp([
+                    bal("BIG", 18, 5 * 10 ** 18, "100"),      # $500
+                    bal("SMALL", 6, 25 * 10 ** 6, "2"),       # $50
+                    bal("DUST", 18, 9 * 10 ** 18, None),      # no rate at all
+                    bal("JUNK", 18, 1 * 10 ** 18, "nonsense"),  # unparseable
+                ])
+            # the native balance read that portfolio() does
+            return Resp({"coin_balance": str(2 * 10 ** 18), "exchange_rate": "1000"})
+
+    got = asyncio.run(evm.EvmChain(Client(), chains.BASE).portfolio_priced("0xabc"))
+
+    check("the total is the priced holdings plus the native balance",
+          round(got["usdTotal"]), 2550)          # 500 + 50 + (2 ETH * $1000)
+    check("only the priced ones are positions", got["positionCount"], 2)
+    check("the biggest leads", got["positions"][0]["symbol"], "BIG")
+    check("what could not be priced is counted", got["unpricedCount"], 2)
+    check("and never valued at zero inside the total",
+          any(p["usd"] == 0 for p in got["positions"]), False)
+    check("a wallet read this way knows what it is worth", got["usdKnown"], True)
+    check("and still reports the native floor beside it",
+          round(got["solOnlyUsd"]), 2000)
+
+    # The cost is why this is not the alert path's read, so the alert path had
+    # better not be calling it.
+    for fn in (watch.judge_base,):
+        check(f"{fn.__name__} does not make the expensive read",
+              "portfolio_priced" in inspect.getsource(fn), False)
+    check("the judge's budget is still under half a minute",
+          watch.PRICE_BUDGET <= 30, True)
+
+
 def test_a_token_is_filed_on_the_chain_the_index_names():
     """Ethereum support. A watch used to take the chain from the address, and
     an 0x address is valid on Ethereum and Base at once -- so every EVM token

@@ -141,8 +141,17 @@ Known gaps on Base, all real work rather than config:
   The other two Solscan links live in `wallet` and `_check_main`, which only
   Solana paths reach, and are correct. `_EXPLORERS` / `_link` is now the one
   place a chain becomes a URL — add a row there, don't branch at a call site.
-- Worth is reported as a native-balance floor. It need not be: Blockscout's
-  `/addresses/{w}/token-balances` returns priced positions. Verified working.
+- Worth is reported as a native-balance floor in the **alert path**, and that
+  is now deliberate rather than a gap. `/addresses/{w}/token-balances` does
+  return priced positions — "verified working" was true and left out the cost.
+  Measured 2026-09-07: vitalik.eth is **7,990 rows / 3.2MB / 34.3s** on
+  Ethereum and 3,496 rows / 30.1s on Base, because every airdrop of dust comes
+  back too. `PRICE_BUDGET` for the whole judge is 30s, so one call would spend
+  it and stall the sweep. `EvmChain.portfolio_priced` exists for on-demand
+  commands where somebody is waiting; `portfolio` stays the alert path's read.
+  Unpriced holdings are counted and never valued — one real wallet came back
+  44 priced against **2,127 unpriced**, and calling those zero would have
+  reported a confident total that was mostly guesswork.
 - `/scan`, `/price`, `/holders`, `/walletcheck` refuse EVM addresses at the
   door (`commands.B58` vs `commands.CA`).
 

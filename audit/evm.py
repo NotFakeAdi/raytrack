@@ -366,6 +366,78 @@ class EvmChain:
         return {"usdKnown": False, "priceError": None,
                 "solOnlyUsd": wei / 1e18 * rate, "nativeSymbol": self.native}
 
+    async def portfolio_priced(self, owner: str) -> dict:
+        """Everything the wallet holds, priced. For the paths that can wait.
+
+        Not for the alert path, and that is a measurement rather than caution.
+        On 2026-09-07 this endpoint answered for vitalik.eth with 7,990 token
+        rows and 3.2MB in 34.3 seconds on Ethereum, and 3,496 rows in 30.1
+        seconds on Base. The judge's ENTIRE price budget is thirty seconds, so
+        a single one of these would spend it and stall the sweep behind it --
+        and the sweep is shared with every other watch on the chain.
+
+        Airdrop dust is the reason. Any EVM wallet with a history carries
+        thousands of worthless tokens and the explorer returns every one, so
+        the cost scales with how spammed a wallet is rather than with how much
+        it holds. CLAUDE.md called this "verified working", which was true and
+        left out the part that decides where it can be used.
+
+        So: `portfolio` stays the alert path's read -- one call, native balance,
+        honestly a floor. This is the on-demand read, for a command where
+        somebody is waiting and the card can say it is reading.
+
+        Unpriced tokens are counted, never valued. A holding the explorer has
+        no rate for is not worth zero; it is worth an unknown amount, and the
+        difference is the whole reason usdKnown exists.
+        """
+        try:
+            body = await self._scan(f"/addresses/{owner}/token-balances")
+        except Exception as e:
+            print(f"[{self.chain.key} priced]", owner[:10], type(e).__name__, str(e)[:90])
+            return {"usdKnown": False, "priceError": type(e).__name__}
+
+        rows = body if isinstance(body, list) else ((body or {}).get("items") or [])
+        positions, unpriced = [], 0
+        for row in rows:
+            tok = row.get("token") or {}
+            rate = tok.get("exchange_rate")
+            if not rate:
+                unpriced += 1
+                continue
+            try:
+                qty = int(row.get("value") or 0) / (10 ** int(tok.get("decimals") or 18))
+                usd = qty * float(rate)
+            except (TypeError, ValueError):
+                unpriced += 1
+                continue
+            if usd <= 0:
+                continue
+            positions.append({"symbol": (tok.get("symbol") or "?").strip(),
+                              "address": tok.get("address_hash") or tok.get("address"),
+                              "qty": qty, "usd": usd})
+
+        positions.sort(key=lambda p: -p["usd"])
+        total = sum(p["usd"] for p in positions)
+
+        # The native balance is not in this endpoint and has to be added, or a
+        # wallet holding nothing but ETH reads as worth nothing at all.
+        native = await self.portfolio(owner)
+        total += native.get("solOnlyUsd") or 0
+
+        return {
+            "usdKnown": True,
+            "priceError": None,
+            "usdTotal": total,
+            "positions": positions,
+            "positionCount": len(positions),
+            # Said rather than swallowed: a total that skipped four hundred
+            # holdings is a different number from one that skipped none, and
+            # only the card can decide whether that matters to the reader.
+            "unpricedCount": unpriced,
+            "solOnlyUsd": native.get("solOnlyUsd"),
+            "nativeSymbol": self.native,
+        }
+
 
 def _when(stamp) -> int:
     """Blockscout hands back ISO-8601; everything here works in epoch seconds."""

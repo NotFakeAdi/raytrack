@@ -21,6 +21,8 @@ import time
 
 import httpx
 
+from . import chains as _chains
+from . import evm as _evm
 from .helius import Helius
 from .market import market_for
 from .solana import SolanaAdapter, exclusion_kind
@@ -106,8 +108,73 @@ def _concentration(largest, owners, owner_infos, supply: int) -> dict | None:
             continue
         wallets.append(share)
 
+    return _shares(wallets, pooled)
+
+
+def _shares(wallets: list[float], pooled: float) -> dict:
+    """The concentration block, from whichever chain worked it out.
+
+    Two chains arrive at these numbers from completely different inputs -- an
+    account list with an owner map on Solana, an address list with the pools
+    already dropped on an EVM chain -- but the card reads ONE shape. Built here
+    so the shape cannot drift between them: a renamed key would otherwise be
+    correct on the chain its author tested and silently absent on the other.
+    """
     return {"top": wallets[:TOP_N], "top10Pct": sum(wallets[:TOP_N]),
             "pooledPct": pooled, "ofSupply": True}
+
+
+def _concentration_evm(page, supply: int) -> dict | None:
+    """The same block, from an EVM holder page.
+
+    get_holders has already dropped the contracts, and pools are contracts, so
+    the split between held and pooled is made there rather than here -- which
+    is why this needs no owner map and no second call to ask what an address
+    is. excluded_amount is what it took out, which is the pooled share.
+    """
+    if not supply or not getattr(page, "holders", None):
+        return None
+    wallets = [h.amount / supply * 100 for h in page.holders if h.amount]
+    pooled = (page.excluded_amount / supply * 100) if page.excluded_amount else 0.0
+    return _shares(wallets, pooled)
+
+
+async def _chain_evm(client, mint: str, chain) -> dict:
+    """The mint account, the holders and the count -- on an EVM chain.
+
+    Two calls where Solana needs nine, because the holder count arrives with
+    the token metadata instead of having to be paged for. That also makes the
+    number exact here where the Solana path reports a floor of "4,000+".
+
+    The holder list is fetched but not required. It is the flakier of the two
+    reads -- Blockscout 500s on that endpoint intermittently -- and a quote
+    that loses its concentration line is still a quote, where one that loses
+    the market cap is not. So a failure drops the line rather than the card.
+    """
+    x = _evm.EvmChain(client, chain)
+    out: dict = {}
+    try:
+        token = await asyncio.wait_for(x.get_token(mint), CHAIN_BUDGET)
+    except Exception:
+        return out
+    out["token"] = token
+
+    holders: dict = {}
+    if token.get("holderCount"):
+        # Exact, and said to be exact: nothing here was capped or paged.
+        holders = {"owners": token["holderCount"], "capped": False}
+    try:
+        page = await asyncio.wait_for(
+            x.get_holders(mint, top_n=TOP_N, max_pages=1), CHAIN_BUDGET)
+        conc = _concentration_evm(page, token.get("supply") or 0)
+        if conc:
+            holders.update(conc)
+    except Exception:
+        pass    # the count still stands; only the concentration is missing
+    if holders:
+        out["holders"] = holders
+    return out
+
 
 async def _chain(mint: str) -> dict:
     """The mint account, the biggest holders and the holder count.
@@ -188,14 +255,33 @@ async def quote(client: httpx.AsyncClient, mint: str, market=_UNSET) -> dict:
     Jupiter fallback behind it that is six calls to learn the same thing.
     """
     started = time.time()
-    # Bounded rather than merely awaited: a token with a million accounts pages
-    # forever, and a quote that takes twenty seconds is not a quote. The market
-    # half is what people came for, so it ships with or without the other one.
-    market, chain = await asyncio.gather(
-        market_for(client, mint) if market is _UNSET else _already(market),
-        asyncio.wait_for(_chain(mint), CHAIN_BUDGET),
-        return_exceptions=True,
-    )
+    if _evm.family_of(mint) == "evm":
+        # Sequential here, and only here. An 0x address does not say which EVM
+        # chain it is on, so the chain half cannot start until the market half
+        # has named it -- running them together would mean guessing, and
+        # guessing Base for an Ethereum token reads the wrong explorer and
+        # reports a token that does not exist. The reads are ~2s each, so the
+        # cost of ordering them is small and the cost of guessing is a wrong
+        # card.
+        market = await (market_for(client, mint) if market is _UNSET
+                        else _already(market))
+        on = _chains.from_index((market or {}).get("chainId"))
+        chain = {}
+        if on and on.is_evm:
+            try:
+                chain = await _chain_evm(client, mint, on)
+            except Exception:
+                chain = {}
+    else:
+        # Bounded rather than merely awaited: a token with a million accounts
+        # pages forever, and a quote that takes twenty seconds is not a quote.
+        # The market half is what people came for, so it ships with or without
+        # the other one.
+        market, chain = await asyncio.gather(
+            market_for(client, mint) if market is _UNSET else _already(market),
+            asyncio.wait_for(_chain(mint), CHAIN_BUDGET),
+            return_exceptions=True,
+        )
     if isinstance(market, BaseException):
         market = None
     if isinstance(chain, BaseException):

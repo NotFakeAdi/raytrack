@@ -24,6 +24,8 @@ from .render import watch_already, watch_already_keyboard
 from .render import watch_offer, watch_offer_keyboard
 from .render import watch_list_confirm, watch_list_stopped
 from .render import dormant_picker, dormant_card
+from . import chains
+from . import evm as _evm
 from .market import jupiter_holders, market_for
 from .quote import quote
 from . import chart
@@ -267,6 +269,37 @@ async def _quote_and_chart(client: httpx.AsyncClient, mint: str, fresh: bool = F
     return q, png
 
 
+async def _holders_evm(client: httpx.AsyncClient, ca: str) -> dict | None:
+    """The holder count on an EVM chain, in jupiter_holders' shape.
+
+    With no windows, and that is the honest part. Blockscout reports the count
+    as it is now and keeps no history; Jupiter, which does keep windows, covers
+    Solana alone. So the movement lines are absent here rather than invented,
+    and the card is already built to show a count with nothing to compare it
+    against -- it does that on Solana whenever Jupiter's windows are missing.
+
+    The local series written on the way past is what makes an arbitrary window
+    answerable next time. That is the same mechanism the Solana path leans on,
+    so an EVM token asked about twice a day apart can answer for that day.
+
+    The count itself is exact and free: it arrives with the token metadata,
+    where Solana has to page for it and reports a floor.
+    """
+    m = await market_for(client, ca) or {}
+    on = chains.from_index(m.get("chainId"))
+    if not on or not on.is_evm:
+        return None
+    try:
+        tok = await _evm.EvmChain(client, on).get_token(ca)
+    except Exception:
+        return None
+    if not tok.get("holderCount"):
+        return None
+    return {"now": tok["holderCount"],
+            "symbol": tok.get("symbol") or m.get("symbol"),
+            "windows": []}
+
+
 async def holder_report(client: httpx.AsyncClient, chat_id: int, mint: str,
                         asked: float | None, span: str | None, reply, tg,
                         reply_to=None) -> None:
@@ -278,13 +311,23 @@ async def holder_report(client: httpx.AsyncClient, chat_id: int, mint: str,
     """
     import holders as store_h
 
-    data = await jupiter_holders(client, mint)
-    if not data:
-        await reply(client, chat_id,
-                    "I could not read a holder count for that address.\n\n"
-                    "<i>Jupiter has no record of it — a token minutes old, or "
-                    "not a token at all.</i>", reply_to)
-        return
+    if _evm.family_of(mint) == "evm":
+        data = await _holders_evm(client, mint)
+        if not data:
+            await reply(client, chat_id,
+                        "I could not read a holder count for that contract.\n\n"
+                        "<i>Either no index knows which chain it trades on, or "
+                        "the explorer would not answer just now — neither of "
+                        "which means the token has no holders.</i>", reply_to)
+            return
+    else:
+        data = await jupiter_holders(client, mint)
+        if not data:
+            await reply(client, chat_id,
+                        "I could not read a holder count for that address.\n\n"
+                        "<i>Jupiter has no record of it — a token minutes old, or "
+                        "not a token at all.</i>", reply_to)
+            return
 
     now = data["now"]
     store_h.record(mint, now)

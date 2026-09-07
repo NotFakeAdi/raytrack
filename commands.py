@@ -1483,9 +1483,11 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         # One or two API calls rather than a scan's hundreds, so it is not
         # rationed -- but it still runs detached, because a slow DexScreener
         # must not hold the webhook open behind it.
-        if not args or not B58.match(args[0]):
+        # CA, not B58: an Ethereum or Base contract is answerable here now. The
+        # chain comes from the index that prices it, so nothing has to be typed.
+        if not args or not CA.match(args[0]):
             await reply(client, chat_id,
-                        "usage: <code>/price &lt;mint address&gt;</code>\n\n"
+                        "usage: <code>/price &lt;contract address&gt;</code>\n\n"
                         "<i>Price, liquidity, volume, the last hour's buys and "
                         "sells, and how concentrated the holders are — in about "
                         "a second. Use</i> <code>/scan</code> <i>for who those "
@@ -1497,9 +1499,12 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
     elif cmd in ("holders", "holdercount", "hc"):
         # One call, so no quota: this is the cheap question about a token, the
         # way /price is the cheap question about its market.
-        if not args or not B58.match(args[0]):
+        # CA: an EVM contract answers here too. The count is exact on those
+        # chains and the movement windows are absent rather than invented --
+        # Blockscout keeps no history, so the series builds from being asked.
+        if not args or not CA.match(args[0]):
             await reply(client, chat_id,
-                        "usage: <code>/holders &lt;mint&gt;</code> "
+                        "usage: <code>/holders &lt;contract&gt;</code> "
                         "<i>or</i> <code>/holders &lt;mint&gt; 14h</code>\n\n"
                         "<i>How many wallets hold it, and which way that has "
                         "been moving. An hour, six hours and a day come from "

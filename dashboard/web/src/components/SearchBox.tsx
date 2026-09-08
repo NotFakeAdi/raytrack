@@ -1,0 +1,136 @@
+// One box that resolves whatever is pasted into it.
+//
+// The server does the resolving (`/search`), because deciding whether forty
+// hex digits are a token or a wallet needs the database, and a browser
+// guessing from the shape of a string would send half of them to the wrong
+// page. What arrives back is already labelled with its kind, and this
+// component only has to know which route each kind lives at.
+
+import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { api } from "../lib/api";
+
+interface Hit {
+  kind: "token" | "wallet" | "user" | "alert";
+  chain: string | null;
+  id: string | number;
+  label: string;
+  sub: string;
+}
+
+function href(h: Hit): string {
+  switch (h.kind) {
+    case "token":
+      return `/admin/tokens/${h.chain}/${h.id}`;
+    case "wallet":
+      return `/admin/wallets/${h.chain}/${h.id}`;
+    case "alert":
+      return `/admin/alerts/${h.id}`;
+    default:
+      return `/admin/users/${h.id}`;
+  }
+}
+
+export default function SearchBox() {
+  const [q, setQ] = useState("");
+  const [hits, setHits] = useState<Hit[]>([]);
+  const [reason, setReason] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [cursor, setCursor] = useState(0);
+  const nav = useNavigate();
+  const box = useRef<HTMLDivElement>(null);
+
+  // Debounced: a contract address is 42 keystrokes, and a request each would
+  // be 42 queries to answer one question.
+  useEffect(() => {
+    const text = q.trim();
+    if (text.length < 1) {
+      setHits([]);
+      setReason(null);
+      return;
+    }
+    let live = true;
+    const id = window.setTimeout(async () => {
+      setBusy(true);
+      try {
+        const r = await api.get<{ results: Hit[]; reason?: string }>(
+          `/search?q=${encodeURIComponent(text)}`,
+        );
+        if (!live) return;
+        setHits(r.results ?? []);
+        setReason(r.reason ?? null);
+        setCursor(0);
+        setOpen(true);
+      } catch {
+        if (live) {
+          setHits([]);
+          setReason("search is unavailable right now");
+        }
+      } finally {
+        if (live) setBusy(false);
+      }
+    }, 220);
+    return () => {
+      live = false;
+      window.clearTimeout(id);
+    };
+  }, [q]);
+
+  useEffect(() => {
+    const onAway = (e: MouseEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onAway);
+    return () => document.removeEventListener("mousedown", onAway);
+  }, []);
+
+  const go = (h: Hit) => {
+    setOpen(false);
+    setQ("");
+    nav(href(h));
+  };
+
+  return (
+    <div className="search" ref={box}>
+      <input
+        value={q}
+        placeholder="Search a contract, wallet, tx, @user or alert id…"
+        onChange={(e) => setQ(e.target.value)}
+        onFocus={() => hits.length && setOpen(true)}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown")
+            setCursor((c) => Math.min(c + 1, hits.length - 1));
+          else if (e.key === "ArrowUp") setCursor((c) => Math.max(c - 1, 0));
+          else if (e.key === "Enter" && hits[cursor]) go(hits[cursor]);
+          else if (e.key === "Escape") setOpen(false);
+        }}
+      />
+      {busy && <span className="search-busy">…</span>}
+      {open && (
+        <div className="search-drop">
+          {hits.map((h, i) => (
+            <button
+              key={`${h.kind}-${h.chain}-${h.id}`}
+              className={i === cursor ? "hit on" : "hit"}
+              onMouseEnter={() => setCursor(i)}
+              onClick={() => go(h)}
+            >
+              <span className={`hit-kind ${h.kind}`}>{h.kind}</span>
+              <span className="hit-label">{h.label}</span>
+              <span className="hit-sub">{h.sub}</span>
+              {h.chain && <span className="hit-chain">{h.chain}</span>}
+            </button>
+          ))}
+          {!hits.length && (
+            // A search that found nothing SAYS nothing was found. An empty
+            // dropdown is indistinguishable from a broken one.
+            <div className="hit-none">
+              {reason ?? "Nothing in the store matches that."}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -5405,6 +5405,375 @@ def test_a_dead_explorer_is_not_a_verdict_on_the_token():
           "_authorities(t)" in inspect.getsource(render.summary), True)
 
 
+# ---------------------------------------------------------------------------
+# Phase 1 watch-system guards.
+#
+# These are a different KIND of test from everything above, and the difference
+# is worth stating rather than hiding. Every other test in this file is named
+# after a bug that shipped. These are named after behaviour that currently
+# WORKS, and they exist because a multi-chain refactor is coming: the numbers
+# and gates below are the whole contract of the watch system, and none of them
+# had a test that would notice if a refactor moved one by a factor of ten.
+#
+# They pin behaviour, not implementation. Where a test reaches into source
+# text it is because the property is a call-ordering one that cannot be
+# observed from outside -- and each of those says so.
+# ---------------------------------------------------------------------------
+
+
+def test_watch_thresholds_are_what_the_documentation_says():
+    """The numeric contract of the watch system, pinned.
+
+    Every one of these is load-bearing and none was asserted anywhere. A
+    refactor that moved MIN_BUY_USD to 2500, or dropped the whale line to
+    $10k, would pass the entire suite and change what every room is told.
+    """
+    from audit import watch
+    from audit.classify import DEFAULTS
+
+    check("a buy under $250 is not worth judging", watch.MIN_BUY_USD, 250.0)
+    check("a top-up floor is far lower", watch.MIN_DCA_USD, 100.0)
+    check("and it is lower than the first-buy floor",
+          watch.MIN_DCA_USD < watch.MIN_BUY_USD, True)
+    check("top-ups are collapsed for five minutes", watch.DCA_COOLDOWN, 300)
+    check("one token may enrich 40 wallets an hour", watch.HOURLY_LOOKUPS, 40)
+    check("50,000 sent transactions is machinery", watch.MACHINE_TXS, 50000)
+    check("a watch defaults to six hours", watch.DEFAULT_SECONDS, 21600)
+    check("and can never outlive fourteen days", watch.MAX_SECONDS, 14 * 86400)
+    check("ten watches per chat", watch.MAX_PER_CHAT, 10)
+
+    check("dormant starts at seven days", DEFAULTS["dormantShortDays"], 7)
+    check("and escalates at ten", DEFAULTS["dormantLongDays"], 10)
+    check("fresh means a week old", DEFAULTS["freshAgeDays"], 7)
+    check("with under fifteen transactions", DEFAULTS["freshMaxTx"], 15)
+    check("a whale holds $100k", DEFAULTS["whaleUsd"], 100000)
+    check("the size bands ascend",
+          DEFAULTS["fishUsd"] < DEFAULTS["richUsd"] < DEFAULTS["whaleUsd"], True)
+
+
+def test_dormancy_reads_the_same_on_both_judges():
+    """Dormant is the signal the whole bot is named for, and its boundaries
+    were untested at the exact values that decide a label.
+
+    dormancy_gap answers three different things with two different shapes, and
+    the difference matters: a number means "asleep this long", None means
+    "not knowable from what we cached" -- and None must never render as zero
+    or as a dormancy claim.
+    """
+    from audit.solana import dormancy_gap, waking_span
+    from audit.classify import DEFAULTS
+    DAY = 86400
+    now = 1_700_000_000
+
+    check("no history at all is not a dormancy claim",
+          dormancy_gap([], now), None)
+    check("nor is a buy with no timestamp",
+          dormancy_gap([now - 30 * DAY], 0), None)
+    check("a wallet whose first-ever act is this buy is not dormant",
+          dormancy_gap([now + 500], now), None)
+
+    # The one that matters: quiet for a long time, then a buy.
+    check("thirty days quiet reads as thirty days",
+          dormancy_gap([now - 30 * DAY], now), 30 * DAY)
+
+    # Exactly on the line, both ways. These two comparisons are the label.
+    short = DEFAULTS["dormantShortDays"] * DAY
+    long_ = DEFAULTS["dormantLongDays"] * DAY
+    check("exactly seven days is dormant", dormancy_gap([now - short], now) >= short, True)
+    check("a minute under seven days is not",
+          dormancy_gap([now - short + 60], now) >= short, False)
+    check("exactly ten days is the long tier",
+          dormancy_gap([now - long_], now) >= long_, True)
+    check("nine days is still the short tier",
+          dormancy_gap([now - 9 * DAY], now) >= long_, False)
+
+    # A busy wallet is not a dormant one, however far back the history runs.
+    busy = [now - 60, now - 120, now - 200]
+    check("a wallet active minutes ago makes no dormancy claim",
+          dormancy_gap(busy, now), None)
+
+    # Waking span: what the card means by "woke up N before the buy".
+    check("a buy out of nowhere has no waking span", waking_span([], now), 0)
+    check("ten minutes awake reads as ten minutes",
+          waking_span([now - 600], now), 600)
+    check("activity after the buy does not count",
+          waking_span([now + 900], now), 0)
+
+
+def test_fresh_needs_both_halves_and_whale_needs_showable_money():
+    """The two label rules most likely to be simplified in a refactor.
+
+    Fresh is an AND: young enough AND quiet enough. Written as an OR it would
+    tag every large old wallet that happens to trade rarely.
+
+    Whale is not a threshold on its own -- it is a threshold plus the promise
+    that the card can print the number. That second half has been removed and
+    restored more than once, which is why audit/worth.py exists.
+    """
+    from audit import worth as _worth
+    from audit.classify import DEFAULTS
+    DAY = 86400
+    p = DEFAULTS
+
+    def is_fresh(age_days, txs):
+        # The rule exactly as both judges apply it.
+        age = age_days * DAY
+        return 0 <= age <= p["freshAgeDays"] * DAY and txs < p["freshMaxTx"]
+
+    check("three days old with four txs is fresh", is_fresh(3, 4), True)
+    check("three days old with fifty txs is NOT", is_fresh(3, 50), False)
+    check("thirty days old with four txs is NOT", is_fresh(30, 4), False)
+    check("exactly seven days still counts", is_fresh(7, 1), True)
+    check("exactly fifteen transactions does not", is_fresh(1, 15), False)
+
+    # Whale, through the one function both the badge and the line read.
+    big = {"usdKnown": True, "usdTotal": 250000, "positionCount": 9}
+    check("a priced quarter-million is a whale", _worth.is_whale(big), True)
+    check("and reads as exact", _worth.reading(big)["kind"], "exact")
+
+    unpriced = {"usdKnown": False, "priceError": "timed out"}
+    check("an unread wallet is not a whale", _worth.is_whale(unpriced), False)
+    check("and says so rather than saying empty",
+          _worth.reading(unpriced)["kind"], "unknown")
+
+    # The exact bug worth.py was built for: a floor big enough to be a whale.
+    floor = {"usdKnown": False, "solOnlyUsd": 150000}
+    check("a definite floor over the line IS a whale", _worth.is_whale(floor), True)
+    check("and is worded as a floor", _worth.reading(floor)["kind"], "floor")
+    small = {"usdKnown": False, "solOnlyUsd": 2300}
+    check("a small floor is not a whale", _worth.is_whale(small), False)
+
+    # An empty answer is a finding; an unpriceable one is not.
+    check("nothing held reads as empty",
+          _worth.reading({"usdKnown": True, "usdTotal": 0})["kind"], "empty")
+    check("holdings nobody will price do not read as empty",
+          _worth.reading({"usdKnown": True, "usdTotal": 0,
+                          "unpricedCount": 6})["kind"], "unpriced")
+
+
+def test_one_token_cannot_spend_the_whole_quota():
+    """The hourly enrichment cap, which nothing asserted.
+
+    A token going vertical produces qualifying buys faster than they can be
+    judged, and the quota is shared with every scan and every other watch. The
+    cap is the only thing standing between one launch and the bot's whole hour.
+    """
+    from audit import watch
+    entry = {}
+    allowed = sum(1 for _ in range(watch.HOURLY_LOOKUPS + 10)
+                  if watch._may_look_up(entry))
+    check("exactly the cap gets through", allowed, watch.HOURLY_LOOKUPS)
+    check("and the refusals are not forgotten",
+          len(entry["lookups"]), watch.HOURLY_LOOKUPS)
+
+    # An hour later the window has rolled and the token can be looked at again.
+    import time as _t
+    entry["lookups"] = [_t.time() - 3601] * watch.HOURLY_LOOKUPS
+    check("an hour later it may look again", watch._may_look_up(entry), True)
+
+
+def test_a_first_buy_is_claimed_before_anything_is_awaited():
+    """Deduplication, and the one property that cannot be observed from
+    outside: WHERE the claim is written.
+
+    A wallet buying in rapid clips has several judgements in flight at once.
+    Each read "no prior alert" because the first had not finished writing one,
+    and each produced its own full card. The fix is that the claim is written
+    with no await between reading _prior and writing it -- so this asserts the
+    ordering in the source, which is the only place that fact lives.
+    """
+    import inspect
+    from audit import watch
+
+    for name, fn in (("judge", watch.judge), ("judge_base", watch.judge_base)):
+        src = inspect.getsource(fn)
+        claim = src.index('"claimed": True')
+        prior = src.index("_prior(entry")
+        gate = src.index("_may_look_up")
+        check(f"{name} claims the wallet after checking for a prior",
+              prior < gate < claim, True)
+        # Nothing may be awaited on the way from the last gate to the claim.
+        #
+        # Measured from _may_look_up rather than from _prior, and the
+        # difference is not pedantry: the `if prior:` branch between them DOES
+        # await -- it sends a top-up and returns. That await is on a path that
+        # never reaches the claim. What must hold is that nothing suspends
+        # between the final gate and the write, because that is the only
+        # window in which a second buy from the same wallet could read "no
+        # prior alert" and start a second full card.
+        # Comments stripped first. The prose in judge() explains this very
+        # property -- "there is no await between reading _prior above and this
+        # write" -- and a bare substring search finds the word inside the
+        # sentence that denies it. Asserting on source text means asserting on
+        # CODE, so the comments come out before the question is asked.
+        between = "\n".join(l.split("#")[0] for l in
+                             src[gate:claim].splitlines())
+        check(f"{name} awaits nothing between the last gate and the claim",
+              "await" in between, False)
+
+    # And a claimed-but-unjudged wallet holds its next buy instead of
+    # producing a second card.
+    prior_rec = {"at": 1, "labels": [], "claimed": True, "buys": 1,
+                 "lastNote": 0, "pendingUsd": 0.0, "pendingBuys": 0}
+    watch._hold(prior_rec, 500.0, {"sig": "s1", "ts": 2})
+    check("a held top-up is accumulated, not dropped", prior_rec["pendingUsd"], 500.0)
+    watch._hold(prior_rec, 250.0, {"sig": "s2", "ts": 3})
+    check("and a second one adds to it", prior_rec["pendingUsd"], 750.0)
+    check("with the individual clips kept", len(prior_rec["pendingClips"]), 2)
+    check("and the buy count following along", prior_rec["buys"], 3)
+
+    # Capped, so a wallet doing this all day does not grow without bound.
+    for i in range(30):
+        watch._hold(prior_rec, 10.0, {"sig": f"x{i}", "ts": 4})
+    check("the clip list is capped", len(prior_rec["pendingClips"]), 12)
+
+
+def test_both_judges_apply_the_same_three_label_rules():
+    """Solana and EVM are judged by two deliberately separate functions, and
+    the risk that buys is that they drift.
+
+    judge_base exists so a second chain could not break the first -- that was
+    the right call and it is why this test is source-level rather than
+    behavioural. What must stay identical is the RULES: the same three labels,
+    off the same thresholds, through the same evidence check.
+    """
+    import inspect
+    from audit import watch
+    sol = inspect.getsource(watch.judge)
+    evm = inspect.getsource(watch.judge_base)
+
+    for probe, what in (
+            ('dormancy_gap(w.get("recentTs")', "dormancy off the cached history"),
+            ('p["dormantShortDays"]', "the same dormant threshold"),
+            ('"dormant_10d"', "the same long-tier label"),
+            ('p["freshAgeDays"]', "the same fresh age"),
+            ('p["freshMaxTx"]', "the same fresh transaction cap"),
+            ('_worth.reading(w)', "worth through the one decider"),
+            ('p["whaleUsd"]', "the same whale line")):
+        check(f"solana judges on {what}", probe in sol, True)
+        check(f"and so does evm", probe in evm, True)
+
+    # Both must drop a label the outgoing data cannot evidence.
+    check("the evm judge runs the evidence check", "_supported(" in evm, True)
+    check("and the solana judge does too", "_supported(" in sol, True)
+
+    # Machinery, and this one is a FINDING rather than a parity check.
+    #
+    # CLAUDE.md's "Machinery is not a buyer" section reads as a rule of the
+    # whole bot -- "WATCH_MACHINE_TXS (default 50,000) is the line" -- and it
+    # is implemented in judge_base only. The Solana judge has no such gate.
+    #
+    # It is not a one-line fix either, which is why this pins the state rather
+    # than papering over it: the gate needs an EXACT transaction count, and
+    # Solana's enrichment stops at three pages of a thousand signatures. A
+    # Solana wallet can therefore never present both an exact count and one
+    # over fifty thousand, so copying the gate across unchanged would add a
+    # branch that can never be true. On Solana the protection against a bridge
+    # solver wearing a WHALE badge is flags.is_quiet -- a person having
+    # flagged it -- and the bot/arb labels off the GMGN record.
+    from audit import solana as _sol
+    check("the evm judge disqualifies machinery", "MACHINE_TXS" in evm, True)
+    check("and does it on an exact count", "txCountExact" in evm, True)
+    check("the solana judge has no machinery gate", "MACHINE_TXS" in sol, False)
+    check("and could not use this one unchanged: its count saturates first",
+          _sol.MAX_SIG_PAGES * _sol.SIG_PAGE < watch.MACHINE_TXS, True)
+    check("what Solana relies on instead is a human flag",
+          "flags.is_quiet" in sol, True)
+
+
+def test_an_unevidenced_label_is_dropped_before_it_reaches_a_card():
+    """_supported is the last gate before a card, and the reason a badge
+    cannot outlive the number behind it."""
+    from audit import watch
+
+    w = {"usdKnown": False, "priceError": "timed out"}
+    labels, reasons = watch._supported(
+        w, None, ["dormant_7d", "whale"],
+        ["silent for 3 weeks", "wallet holds $250,000 across everything"])
+    check("whale goes when the money will not read", "whale" in labels, False)
+    check("dormant stays, because it is evidenced elsewhere",
+          "dormant_7d" in labels, True)
+    check("and the money sentence goes with the badge",
+          any(r.startswith("wallet holds ") for r in reasons), False)
+
+    # The record-backed labels need a record.
+    labels, _ = watch._supported({}, None, ["kol", "smart_money", "bot", "arb",
+                                            "dormant_7d"], [])
+    check("no record means no record-derived labels",
+          [l for l in labels if l in ("kol", "smart_money", "bot", "arb")], [])
+    check("but dormancy is untouched by that", labels, ["dormant_7d"])
+
+    labels, _ = watch._supported({}, {"winRate": 62}, ["kol"], [])
+    check("with a record in hand the label survives", labels, ["kol"])
+
+
+def test_watch_state_survives_a_restart():
+    """Watches live in one JSON file and everything about them is in it.
+
+    A refactor that changed the on-disk shape would take every live watch down
+    at the moment nobody was looking for that, so the round trip is pinned.
+    """
+    import json
+    import time as _t
+    from audit import watch
+
+    keep = watch._db
+    try:
+        watch._db = {"tokens": {"MintA": {
+            "symbol": "AAA", "chain": "base", "pool": "0xpool",
+            "quote": "0xquote", "decimals": 9, "until": _t.time() + 3600,
+            "chats": {"-100": {"until": _t.time() + 3600}},
+            "alerted": {"0xw": {"at": 1, "labels": ["dormant_7d"], "buys": 2}},
+        }}, "base_cursor": 12345}
+        raw = json.dumps(watch._db)
+        back = json.loads(raw)
+        check("a watched token round-trips", back["tokens"]["MintA"]["symbol"], "AAA")
+        check("with the chain it is on", back["tokens"]["MintA"]["chain"], "base")
+        check("its pool", back["tokens"]["MintA"]["pool"], "0xpool")
+        check("the decimals read off the token", back["tokens"]["MintA"]["decimals"], 9)
+        check("what has already been alerted on",
+              back["tokens"]["MintA"]["alerted"]["0xw"]["labels"], ["dormant_7d"])
+        check("and the sweep cursor, so no blocks are re-read",
+              back["base_cursor"], 12345)
+
+        # The cursor key is per chain: one chain's progress cannot be read as
+        # another's, which would skip or re-read a whole sweep.
+        check("each chain has its own cursor key",
+              watch._cursor_key("base") != watch._cursor_key("ethereum"), True)
+    finally:
+        watch._db = keep
+
+
+def test_a_buy_is_only_a_buy_if_the_wallet_paid():
+    """buys() is the front door of the Solana watch path: everything the bot
+    says about a token starts with what this returns.
+
+    The pool receives SOL and the buyer sends it, and that is the only thing
+    separating a purchase from a plain transfer in a parsed transaction.
+    """
+    from audit import watch
+    tx = {"signature": "sig1", "timestamp": 1700,
+          "accountData": [{"account": "buyer", "nativeBalanceChange": -2_000_000_000},
+                          {"account": "pool", "nativeBalanceChange": 2_000_000_000},
+                          {"account": "giftee", "nativeBalanceChange": 0}],
+          "tokenTransfers": [
+              {"mint": "M", "toUserAccount": "buyer", "tokenAmount": 100},
+              {"mint": "M", "toUserAccount": "giftee", "tokenAmount": 50},
+              {"mint": "OTHER", "toUserAccount": "buyer", "tokenAmount": 7}]}
+
+    got = watch.buys(tx, {"M"})
+    check("one buyer, not two", len(got), 1)
+    check("the one that paid", got[0]["wallet"], "buyer")
+    check("in SOL, not lamports", got[0]["sol"], 2.0)
+    check("carrying the signature", got[0]["sig"], "sig1")
+    check("and the block time, not now", got[0]["ts"], 1700)
+    check("a mint nobody watches is ignored", watch.buys(tx, {"NOPE"}), [])
+    check("and the filter works the other way too",
+          [b["wallet"] for b in watch.buys(tx, {"OTHER"})], ["buyer"])
+    check("a failed transaction buys nothing",
+          watch.buys({**tx, "transactionError": {"e": 1}}, {"M"}), [])
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

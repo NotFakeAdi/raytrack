@@ -248,12 +248,28 @@ third copy of the Solana path. `judge_base` is deliberately a separate function
 from `judge` so a second chain could not break the first — that was correct for
 one chain and does not scale to four.
 
-## Machinery is not a buyer
+## Machinery is not a buyer — on EVM only
 
 A card once announced a bridge solver as a whale. It was a plain wallet, held
 real money, and traded constantly, so every test passed. The tell was that it
 had sent 16.8 million transactions. `WATCH_MACHINE_TXS` (default 50,000) is the
 line. If a wallet you know is a person gets no alert, check that first.
+
+**That gate lives in `judge_base` and nowhere else.** This section used to read
+as a rule of the whole bot and it never was one — measured 2026-09-08, and it
+is not a one-line fix, which is why the honest version is here rather than a
+TODO. The gate needs an EXACT transaction count, and Solana's enrichment stops
+at `MAX_SIG_PAGES * SIG_PAGE` = 3,000 signatures, setting `txCountExact: False`
+past that. So a Solana wallet can never present both an exact count and one
+over fifty thousand, and copying the branch across unchanged would add a
+condition that can never be true.
+
+On Solana the only thing standing between a bridge solver and a WHALE badge is
+`flags.is_quiet` — a person having flagged it — plus the `bot` and `arb` labels
+off the GMGN record, which need a record to have been read. Pinned by
+`test_both_judges_apply_the_same_three_label_rules`, which asserts the gap
+rather than a parity that does not exist. Fixing it properly means a cheap
+machinery signal that does not depend on an exact count.
 
 ## Environment
 

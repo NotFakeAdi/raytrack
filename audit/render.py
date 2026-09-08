@@ -729,6 +729,122 @@ def _entry_block(e: dict | None) -> list[str]:
     out.append(cover + "</i>")
     return ["", *out]
 
+# The order changes are read in: arrivals and departures first, because they
+# answer "is this a different set of people", then size, then everything that
+# is a change of description rather than of money.
+_DIFF_ORDER = ("new", "gone", "upsized", "reduced", "now_notable", "worth_up",
+               "labelled", "score", "active")
+
+_DIFF_HEAD = {
+    "new": "🟢 <b>NEW</b>",
+    "gone": "🔴 <b>GONE</b>",
+    "upsized": "🟢 <b>UPSIZED</b>",
+    "reduced": "🟠 <b>REDUCED</b>",
+    "now_notable": "🟡 <b>NOW NOTABLE</b>",
+    "worth_up": "🔵 <b>WORTH UP</b>",
+    "labelled": "🟣 <b>NEWLY TAGGED</b>",
+    "score": "🔷 <b>SCORE MOVED</b>",
+    "active": "🟠 <b>STARTED TRADING</b>",
+}
+
+# How many rows per category. The point of the section is what changed, not an
+# exhaustive ledger -- and render.fit() would drop the tail anyway, silently.
+_DIFF_ROWS = 4
+
+
+def scan_changes(diff: dict) -> list[str]:
+    """CHANGES SINCE PREVIOUS SCAN, or an honest line about why there are none.
+
+    Rendered from what services/scan_diff.compare returned and nothing else.
+    An unavailable diff SAYS so -- "this is the first scan in this chat" and
+    "nothing changed" are different sentences, and printing the second when the
+    first is true is a claim the data does not support.
+    """
+    if not diff:
+        return []
+    if not diff.get("available"):
+        reason = diff.get("reason")
+        return ["", "<b>SINCE YOUR LAST SCAN</b>",
+                quoted([f"<i>{esc(reason)}</i>"])] if reason else []
+
+    changes = diff.get("changes") or []
+    mkt = diff.get("market") or {}
+    L = ["", f"<b>SINCE YOUR LAST SCAN</b> <i>— {_ago_short(diff.get('gap_seconds'))} ago</i>"]
+
+    # The token's own move first. A position that grew 30% while the token grew
+    # 30% is a wallet that did nothing, and without this line every row below
+    # reads as a decision somebody made.
+    head = []
+    if mkt.get("mcap_pct") is not None:
+        head.append(f"token {_delta(mkt['mcap_pct'])}")
+    if mkt.get("liquidity_pct") is not None:
+        head.append(f"liquidity {_delta(mkt['liquidity_pct'])}")
+    if mkt.get("holders_now") is not None and mkt.get("holders_then") is not None:
+        d = mkt["holders_now"] - mkt["holders_then"]
+        if d:
+            head.append(f"{d:+,} holders")
+    if head:
+        L.append(quoted([" · ".join(head)]))
+
+    if not changes:
+        L.append(quoted([f"<i>No wallet moved enough to report. "
+                         f"{esc(diff.get('note') or '')}</i>"]))
+        return L
+
+    for kind in _DIFF_ORDER:
+        rows = [c for c in changes if c["kind"] == kind]
+        if not rows:
+            continue
+        lines = []
+        for c in rows[:_DIFF_ROWS]:
+            lines.append(_diff_row(kind, c))
+        if len(rows) > _DIFF_ROWS:
+            lines.append(f"<i>…and {len(rows) - _DIFF_ROWS} more</i>")
+        L += ["", _DIFF_HEAD[kind], quoted(lines)]
+    return L
+
+
+def _diff_row(kind: str, c: dict) -> str:
+    who = f"<code>{esc((c.get('owner') or '')[:12])}…</code>"
+    if kind == "new":
+        bits = [money(c["usd"])] if c.get("usd") is not None else []
+        if c.get("pct"):
+            bits.append(f"{c['pct']:.2f}% of supply")
+        if c.get("labels"):
+            bits.append(esc(", ".join(c["labels"][:2])))
+        return f"{who} — {' · '.join(bits)}" if bits else who
+    if kind == "gone":
+        return f"{who} — was {money(c.get('was') or 0)}, holds nothing now"
+    if kind in ("upsized", "reduced"):
+        arrow = f"{money(c.get('was') or 0)} → {money(c.get('usd') or 0)}"
+        pct = f" ({_delta(c['pct'])})" if c.get("pct") is not None else ""
+        return f"{who} — {arrow}{pct}"
+    if kind == "now_notable":
+        return f"{who} — {money(c.get('usd') or 0)}, crossed the notable line"
+    if kind == "worth_up":
+        return (f"{who} — worth {money(c.get('was') or 0)} → "
+                f"{money(c.get('worth') or 0)}")
+    if kind == "labelled":
+        return f"{who} — now {esc(', '.join(c.get('labels') or []))}"
+    if kind == "score":
+        return (f"{who} — {esc((c.get('score') or '').replace('_', ' '))} "
+                f"{c.get('was'):.0f} → {c.get('now'):.0f}")
+    if kind == "active":
+        return f"{who} — {c.get('was')} → {c.get('trades')} trades"
+    return who
+
+
+def _ago_short(seconds) -> str:
+    s = int(seconds or 0)
+    if s < 90:
+        return f"{s}s"
+    if s < 5400:
+        return f"{round(s / 60)}m"
+    if s < 172800:
+        return f"{round(s / 3600)}h"
+    return f"{round(s / 86400)}d"
+
+
 def summary(data: dict) -> str:
     t, m, s = data["token"], data.get("market") or {}, data["stats"]
     L = [
@@ -805,6 +921,11 @@ def summary(data: dict) -> str:
 
     if data.get("gmgnStatus"):
         L += ["", f"<i>Trader records unavailable: {esc(data['gmgnStatus'])}.</i>"]
+
+    # What changed since this room last scanned this token. Reads the diff the
+    # scan path attached and renders nothing at all without one, so a scan with
+    # no durable store behind it is the card it has always been.
+    L += scan_changes(data.get("diff"))
 
     return fit(L)
 

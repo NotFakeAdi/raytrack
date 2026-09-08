@@ -1586,7 +1586,8 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         notify.fire(client, tg, "scan", chat=chat, user=msg.get("from"),
                     detail=f"<code>{html.escape(args[0])}</code>")
         asyncio.create_task(
-            audit_cmd.run(client, chat_id, args[0], reply, tg, reply_to=mid))
+            audit_cmd.run(client, chat_id, args[0], reply, tg, reply_to=mid,
+                          user_id=uid))
 
     elif cmd in ("trackedwallets", "tracked", "following",
                  "walletalerts", "alerts"):

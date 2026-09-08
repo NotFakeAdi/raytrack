@@ -406,7 +406,7 @@ async def quote_card(client: httpx.AsyncClient, chat_id: int, mint: str, reply, 
 
 
 async def run(client: httpx.AsyncClient, chat_id: int, mint: str, reply, tg,
-              reply_to=None, top_n: int = 50):
+              reply_to=None, top_n: int = 50, user_id=None):
     """Runs a scan and posts the result. `reply` and `tg` come from commands.py
     so all Telegram I/O stays in one place."""
     global _waiting, _running_for
@@ -577,9 +577,38 @@ async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n):
         dog.cancel()
 
     await settle()
+
+    # What changed since THIS ROOM last scanned THIS token.
+    #
+    # Attached to the result rather than rendered separately, so the diff goes
+    # through render.fit() with the rest of the card and cannot push it past
+    # Telegram's cap on its own. Wrapped because a scan has always worked
+    # without a durable store and still must -- a failure here costs the
+    # section, never the scan.
+    try:
+        from services import scan_diff
+        result["diff"] = scan_diff.for_scan(
+            result, chat_id=chat_id,
+            chain=(result.get("token") or {}).get("chain") or _chain_of(result),
+            token=(result.get("token") or {}).get("mint") or mint,
+            telegram_id=user_id)
+    except Exception as e:
+        print("[scan diff]", type(e).__name__, str(e)[:100])
+
     sid = keep(result)
     await _safe_edit(client, tg, chat_id, mid, summary(result),
                      markup=tier_keyboard(result, sid))
+
+
+def _chain_of(result: dict) -> str:
+    """Which chain a scan result belongs to.
+
+    The Solana scanner does not stamp a chain on its token block -- it predates
+    there being more than one -- so an absent value means Solana rather than
+    unknown. Guessing from the address shape would be the fragile version.
+    """
+    mint = (result.get("token") or {}).get("mint") or ""
+    return _evm.chain_of(mint) or "solana" if mint.startswith("0x") else "solana"
 
 
 async def _safe_edit(client, tg, chat_id, mid, text, markup=None):

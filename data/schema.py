@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 # --------------------------------------------------------------- reference --
@@ -509,6 +509,43 @@ CREATE TABLE IF NOT EXISTS scans (
 
 # One row per outbound call, cache hits included -- a cache hit is the cheapest
 # and most interesting row in the table, because the ratio is the whole point.
+# One row per /scan, holding enough to compare the NEXT one against it.
+#
+# Keyed by (chat_id, chain, token) rather than by scan id, because the question
+# a repeated scan asks is "what changed since the last time THIS ROOM looked at
+# THIS TOKEN". Two rooms scanning the same contract must not see each other's
+# diffs -- they have watched for different lengths of time and a change since
+# somebody else's scan is not a change the reader saw.
+#
+# `holders` is the comparable slice of the scan, not the whole result: owner,
+# position, percentage, labels and the scores that a diff can move. Storing the
+# full result would put a megabyte per scan into the database for the sake of
+# fields nothing compares.
+#
+# Retention is bounded -- data/repo.py :: prune_scan_snapshots keeps the most
+# recent SCAN_HISTORY_KEEP per key. This is the one table besides api_usage
+# with a retention policy, for the same reason: a scan snapshot from March is
+# worth less than the disk it sits on.
+TABLES["scan_snapshots"] = """
+CREATE TABLE IF NOT EXISTS scan_snapshots (
+  id           PK_,
+  chat_id      TEXT_ NOT NULL,
+  chain        TEXT_ NOT NULL,
+  token        TEXT_ NOT NULL,
+  telegram_id  INT_,
+  ts           INT_ NOT NULL,
+  mcap_usd     REAL_,
+  liquidity_usd REAL_,
+  volume24h_usd REAL_,
+  price_usd    REAL_,
+  holder_count INT_,
+  scanned      INT_,
+  notable      INT_,
+  notable_pct  REAL_,
+  holders      JSON_,
+  summary      JSON_
+)"""
+
 TABLES["api_usage"] = """
 CREATE TABLE IF NOT EXISTS api_usage (
   id           PK_,
@@ -732,6 +769,9 @@ INDEXES = [
     # is the one this table exists for.
     "CREATE INDEX IF NOT EXISTS ix_intel_signal ON alert_intel(signal_score)",
     "CREATE INDEX IF NOT EXISTS ix_intel_wallet ON alert_intel(chain, wallet)",
+    # The scan diff reads the most recent row for one room and one token,
+    # which is exactly this index and nothing else.
+    "CREATE INDEX IF NOT EXISTS ix_scansnap ON scan_snapshots(chat_id, chain, token, ts)",
 ]
 
 

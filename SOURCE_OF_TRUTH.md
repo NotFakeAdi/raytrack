@@ -35,6 +35,44 @@ See CLAUDE.md, "The durable store".
 | **Seen Telegram updates** | `app.py::_seen_updates` | **memory** | ❌ | Safe ephemeral: Telegram stops redelivering within minutes |
 | **Worker heartbeat** | `app.py::_worker_beat` | **memory** | ❌ | Safe ephemeral: it means "since this process started", which is the question |
 
+## The render.py loss: resolved, not permanent
+
+An earlier note in this repository said the accidental `git checkout
+audit/render.py` had caused loss that "cannot be proven identical" and was
+permanent. That was wrong, and the mistake is worth recording: **the evidence
+had not been exhausted.** Git could not help — the work was never staged,
+stashed or committed, and `git fsck` found no dangling blob — but Git was not
+the only witness.
+
+The session transcript records every tool call verbatim, including the writes
+that created the lost code. Recovered from it:
+
+| Time (UTC) | Edit | Fate |
+|---|---|---|
+| 10:46:34 | the four card blocks | recovered and diffed |
+| 10:46:43 | `min_graded` carried in the payload | folded into the rebuild |
+| 10:46:56 | headline / banner wiring | rebuilt word-for-word |
+| 10:47:00 | the three blocks inserted | rebuilt word-for-word |
+
+Diffing the original against the rebuild showed only cosmetic reflow plus two
+places where **the rebuild is better than what was lost**:
+
+- The original had `tail = "" if buy.get("parts", {}).get("wallet", 0) < 70.1
+  else ""` — both branches empty, so the *(worth is a floor)* label could never
+  print. The rebuild reads `worth_exact` and prints it.
+- The original referenced `_signal.MIN_GRADED`, which would have required
+  `audit/render.py` to import `intel/signal.py` — breaking the rule that
+  `audit/` imports none of the newer packages, which is what makes them
+  deletable. The rebuild carries the threshold in the payload instead.
+
+Seven phrases from the pre-loss text are present verbatim in the current file.
+Nothing was lost.
+
+**The lesson for next time**: when uncommitted work is destroyed, Git is the
+first place to look and the least likely to have it. The transcript, the
+editor's local history, and OneDrive's file versions all hold what Git does
+not.
+
 ## Positions: three implementations, one canonical reader
 
 `services/position_service.py` exists because three modules answer "what does

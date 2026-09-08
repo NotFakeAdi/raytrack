@@ -712,6 +712,52 @@ def _watch_card(hit: dict, chat_id: int) -> str:
             else audit_render.watch_alert(payload))
 
 
+def _enrich(hit: dict) -> dict:
+    """Wallet intelligence for an alert that has ALREADY been decided.
+
+    Wrapped and swallowed: this runs after the judge, after dedup, and after
+    the card exists. A failure here -- no store, no key, a model timing out --
+    returns {} and the card goes out exactly as it did before Phase 4. That is
+    the whole contract of the enrichment layer.
+    """
+    try:
+        from ai import enrich as ai_enrich
+        return ai_enrich.for_alert(hit) or {}
+    except Exception as e:
+        print("[enrich]", type(e).__name__, str(e)[:100])
+        return {}
+
+
+def _enrich_tail(extra: dict) -> str:
+    """The extra block appended under a card, or nothing at all.
+
+    Appended rather than woven in, so the card above it is byte-identical to
+    what this bot has always sent. Deterministic content first and on its own
+    merits: if Claude never runs, the reader still gets scores and a win rate.
+    """
+    if not extra:
+        return ""
+    lines = []
+    intel = extra.get("intelligence") or {}
+    picked = intel.get("scores") or {}
+    if picked:
+        bits = [f"{n.replace('_', ' ')} {v['score']:.0f}"
+                for n, v in picked.items()]
+        lines.append("🧠 <b>" + "</b> · <b>".join(bits) + "</b>")
+    wr = intel.get("win_rate")
+    graded = intel.get("graded_positions")
+    if wr is not None and graded:
+        # The denominator, always. A win rate over four positions and one over
+        # four hundred are the same number and different facts.
+        lines.append(f"<i>Win rate {wr:.0f}% over {graded} closed positions</i>")
+    if intel.get("quality") in ("thin", "none"):
+        lines.append("<i>Thin history — read the above lightly</i>")
+    note = extra.get("note")
+    if note:
+        lines.append(f"<i>{audit_render.esc(note)}</i>")
+    return ("\n\n" + "\n".join(lines)) if lines else ""
+
+
 # What a Base swap was paid in, priced. WETH and the two stables cover very
 # nearly every pool on the chain, and one lookup each serves every pool that
 # quotes in them.
@@ -791,8 +837,9 @@ async def base_sweep() -> None:
     for leg, hit in hits:
         if not hit:
             continue
+        extra = _enrich(hit)
         for chat_id in watch.chats_for(leg["mint"]):
-            text = _watch_card(hit, chat_id)
+            text = _watch_card(hit, chat_id) + _enrich_tail(extra)
             try:
                 sent = await commands.tg(client, "sendMessage", chat_id=chat_id,
                                          text=text, parse_mode="HTML",
@@ -823,8 +870,12 @@ async def watch_buys(tx: dict) -> None:
         # Rendered per chat rather than once: "up 340% since you started
         # watching" is a statement about that room's own starting point, and
         # one render for everybody handed every room the first room's number.
+        # Optional enrichment, computed once for the wallet rather than per
+        # room. Everything above this line already decided the alert; nothing
+        # below it can stop the card going out.
+        extra = _enrich(hit)
         for chat_id in watch.chats_for(leg["mint"]):
-            text = _watch_card(hit, chat_id)
+            text = _watch_card(hit, chat_id) + _enrich_tail(extra)
             try:
                 sent = await commands.tg(client, "sendMessage", chat_id=chat_id,
                                          text=text, parse_mode="HTML",
@@ -942,6 +993,16 @@ def _log_update(upd: dict, ok: bool, err, ms: int) -> None:
         print("[usage]", type(e).__name__, str(e)[:90])
 
 
+# The admin dashboard's API. Mounted unconditionally and refusing
+# unconditionally: with no ADMIN_API_TOKEN set every route answers 503, so an
+# unconfigured deploy has no admin surface rather than an open one.
+try:
+    from dashboard.api import router as _admin_router
+    app.include_router(_admin_router)
+except Exception as _e:                              # pragma: no cover
+    print("[boot] admin API not mounted:", type(_e).__name__, str(_e)[:120])
+
+
 @app.get("/health")
 async def health():
     """Liveness plus a config audit -- booleans only, never values."""
@@ -990,6 +1051,7 @@ async def health():
         # cheap to compute and both were invisible before: "which API is
         # consuming the most" could not be answered at all.
         "store":       datastore.health(),
+        "claude":      _claude_health(),
         "api":         _api_health(),
     }
     if state["lockdown"]:
@@ -997,6 +1059,15 @@ async def health():
     return {"ok": not missing, "wallets": a + b, "a_tier": a, "b_tier": b,
             "muted_min": store.muted(), "pending_followups": db.pending_followups(),
             "state": state, "config": cfg, "missing": missing}
+
+
+def _claude_health() -> dict:
+    """Booleans only. Whether a key exists, never what it is."""
+    try:
+        from ai import claude
+        return claude.health()
+    except Exception as e:
+        return {"configured": False, "error": type(e).__name__}
 
 
 def _api_health() -> dict:

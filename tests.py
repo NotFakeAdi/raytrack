@@ -6949,6 +6949,351 @@ def test_a_profile_says_how_much_of_it_is_supported():
     check("a stale one does not", profile.load("base", W, max_age=-1), None)
 
 
+# ---------------------------------------------------------------------------
+# Phase 4: enrichment, Claude, and the admin surface.
+#
+# The theme of every test here is that the new layer is OPTIONAL. A watcher
+# that stops watching because a language model is down would be a worse bot
+# than the one that existed before any of this was written.
+# ---------------------------------------------------------------------------
+
+
+def test_the_watcher_does_not_need_claude():
+    """No key, no SDK, an outage, a malformed reply -- the alert still goes.
+
+    This is the single most important property of Phase 4, so it is checked
+    from four directions rather than one.
+    """
+    import inspect
+    from ai import claude, enrich, tiers
+
+    check("with no key, the model layer reports itself off",
+          claude.configured() is False or bool(claude.API_KEY), True)
+
+    # A tier is pure arithmetic and works with no store and no key at all.
+    t = tiers.classify(["dormant_10d", "whale"], buy_usd=9000)
+    check("tiering still ranks the alert", t["tier"], 4)
+    check("and asks for Claude at that tier", t["claude"], True)
+
+    # Enrichment with nothing behind it returns a dict and never raises.
+    got = enrich.for_alert({"chain": "base", "owner": "0x" + "a" * 40,
+                            "labels": ["whale"], "buyUsd": 9000})
+    check("enrichment returns rather than raising", isinstance(got, dict), True)
+    check("and carries the tier even with no store", "tier" in got, True)
+
+    # A model that raises is swallowed.
+    real = claude._client
+    claude._client = lambda: (_ for _ in ()).throw(RuntimeError("boom"))
+    try:
+        out = claude.ask("x", {"available": True, "chain": "base",
+                               "wallet": "0xw"}, kind="test")
+        check("a failing model returns None, not an exception", out, None)
+    finally:
+        claude._client = real
+
+    # And the card path swallows it too.
+    import app
+    src = inspect.getsource(app._enrich)
+    check("the alert path wraps enrichment", "except Exception" in src, True)
+    check("and returns an empty dict on failure", "return {}" in src, True)
+    tail = inspect.getsource(app._enrich_tail)
+    check("an empty enrichment appends nothing",
+          app._enrich_tail({}), "")
+    check("so the card is byte-identical without it",
+          'if not extra' in tail, True)
+
+
+def test_enrichment_never_changes_the_alert_itself():
+    """§1 and §2: the existing detection is the first layer and its semantics
+    do not move. Enrichment is appended after a card exists."""
+    import inspect
+    import app
+    from ai import enrich
+
+    # The enrichment runs AFTER the judge, and the card is built first.
+    src = inspect.getsource(app.watch_buys)
+    check("the judge still decides the alert", "watch.judge(" in src, True)
+    check("and enrichment happens after it",
+          src.index("watch.judge(") < src.index("_enrich("), True)
+
+    # for_alert reads the hit and does not modify it.
+    hit = {"chain": "base", "owner": "0x" + "a" * 40, "labels": ["whale"],
+           "buyUsd": 9000, "mcap": 1_000_000}
+    before = dict(hit)
+    enrich.for_alert(hit)
+    check("the hit is not mutated by enrichment", hit, before)
+
+    # Whitespace collapsed before matching: the sentence is wrapped across two
+    # lines in the source, so a flat substring search misses a phrase that is
+    # plainly there. Asserting on prose means normalising the prose first.
+    esrc = " ".join(inspect.getsource(enrich.for_alert).split())
+    check("and that is stated where it could be broken",
+          "READ and never modified" in esrc, True)
+
+
+def test_tiers_never_take_an_alert_away():
+    """A tier may add enrichment. It may not suppress a card the judge
+    approved, because that would be Phase 4 quietly redefining Dormant."""
+    from ai import tiers
+
+    # Anything with a label is at least L1 -- the existing behaviour.
+    for labels in (["dormant_7d"], ["fresh"], ["whale"], ["dormant_10d"],
+                   ["kol"], ["smart_money"]):
+        t = tiers.classify(labels, buy_usd=250)
+        check(f"{labels[0]} is at least L1", t["tier"] >= tiers.L1, True)
+
+    # Only an empty label set is L0, and the judge never produces one.
+    check("nothing to report is the only L0",
+          tiers.classify([], buy_usd=100_000)["tier"], tiers.L0)
+
+    # A bot-heavy wallet is made LESS interesting, never silent.
+    quiet = tiers.classify(["whale"], buy_usd=300,
+                           scores={"bot": {"score": 95}})
+    check("a bot is de-prioritised", quiet["tier"] <= tiers.L2, True)
+    check("but still alerted on", quiet["tier"] >= tiers.L1, True)
+    check("and Claude is not paid for the obvious", quiet["claude"], False)
+
+    # A null score is not evidence and must not lift a tier.
+    null = tiers.classify(["whale"], buy_usd=300,
+                          scores={"smart_money": {"score": None}})
+    plain = tiers.classify(["whale"], buy_usd=300)
+    check("a null score changes nothing", null["tier"], plain["tier"])
+
+
+def test_claude_is_cached_on_what_would_change_the_answer():
+    """The key is (wallet, chain, feature_version, input_hash), and the hash is
+    taken over facts -- not over timestamps, or every call would miss."""
+    import tempfile, os
+    from data import store as ds
+    from ai import context
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "ai.db"))
+
+    base = {"available": True, "chain": "base", "wallet": "0xw",
+            "scores": {"bot": {"score": 80}}, "relationships": [],
+            "missing": [], "data_coverage": {"trades": 10, "level": "ok",
+                                             "graded_positions": 5}}
+    a = context.fingerprint(base)
+    b = context.fingerprint({**base, "computed_at": 999999,
+                             "activity": {"last_seen": 123}})
+    check("a timestamp does not change the key", a, b)
+
+    c = context.fingerprint({**base, "scores": {"bot": {"score": 20}}})
+    check("a changed score does", a == c, False)
+    d = context.fingerprint({**base,
+                             "data_coverage": {"trades": 400, "level": "ok",
+                                               "graded_positions": 5}})
+    check("and so does a materially different sample", a == d, False)
+
+    check("the version is part of the key",
+          f"v{context.FEATURE_VERSION}" in
+          context.cache_key("base", "0xw", "alert", base), True)
+
+    # The context is trimmed by dropping whole sections, never by slicing --
+    # truncated JSON is invalid data, and a model handed it invents the rest.
+    big = {**base, "positions": [{"token": f"0x{i}", "qty": i} for i in range(400)],
+           "recent_events": [{"e": i} for i in range(200)]}
+    blob = context.compact(big, max_chars=1200)
+    import json
+    check("the compacted context is still valid JSON",
+          isinstance(json.loads(blob), dict), True)
+    check("and it says what it dropped",
+          "omitted_for_length" in blob, True)
+
+
+def test_claude_tools_are_narrow_and_read_only():
+    """Thirteen named tools, an allowlist, and no generic query hatch.
+
+    A generic tool would make the model responsible for deciding what to fetch
+    and how to combine it -- exactly the work Phase 3 made deterministic.
+    """
+    import inspect
+    from ai import tools
+
+    check("thirteen tools", len(tools.REGISTRY), 13)
+    for name in ("get_wallet_summary", "get_wallet_features",
+                 "get_recent_activity", "get_trades", "get_positions",
+                 "get_wallet_scores", "get_wallet_classification",
+                 "get_funding_graph", "get_wallet_relationships",
+                 "get_token_summary", "get_contract_summary",
+                 "compare_wallets", "get_watch_events"):
+        check(f"{name} is registered", name in tools.REGISTRY, True)
+
+    # No generic escape hatch.
+    for banned in ("query", "sql", "execute", "fetch", "raw"):
+        check(f"no tool named like '{banned}'",
+              any(banned == n for n in tools.REGISTRY), False)
+
+    # An unknown tool is refused, not guessed at.
+    got = tools.call("drop_everything")
+    check("an unknown tool is refused", got["available"], False)
+    check("with a reason a model can repeat", "no such tool" in got["reason"], True)
+
+    # Every tool is read-only: nothing in the module writes.
+    src = inspect.getsource(tools)
+    for verb in ("INSERT", "UPDATE", "DELETE", "DROP"):
+        check(f"no tool performs {verb}", verb in src.upper(), False)
+
+    # Row caps exist, so a cheap question cannot become an expensive one.
+    check("lists are capped", all(v <= 50 for v in tools.LIMITS.values()), True)
+
+
+def test_the_admin_api_fails_closed():
+    """With no token configured the dashboard does not exist.
+
+    An admin surface that defaults to open because nobody has configured it
+    yet is the kind of default that ends up in a postmortem -- and this bot has
+    a /lockdown command precisely because access has mattered before.
+    """
+    import inspect
+    from fastapi import HTTPException
+    from dashboard import api
+
+    real = api.ADMIN_TOKEN
+    try:
+        api.ADMIN_TOKEN = ""
+        try:
+            api._auth("Bearer anything")
+            check("an unconfigured dashboard refuses", False, True)
+        except HTTPException as e:
+            check("an unconfigured dashboard returns 503", e.status_code, 503)
+
+        api.ADMIN_TOKEN = "s3cret"
+        try:
+            api._auth("Bearer wrong")
+            check("a wrong token refuses", False, True)
+        except HTTPException as e:
+            check("a wrong token is 401", e.status_code, 401)
+        try:
+            api._auth(None)
+            check("a missing header refuses", False, True)
+        except HTTPException as e:
+            check("a missing header is 401", e.status_code, 401)
+        check("the right token passes", api._auth("Bearer s3cret"), None)
+    finally:
+        api.ADMIN_TOKEN = real
+
+    # Constant-time comparison, so a timing difference cannot leak the token.
+    src = inspect.getsource(api._auth)
+    check("the token is compared in constant time",
+          "compare_digest" in src, True)
+
+    # Every route authenticates. A route that forgot would be the whole hole.
+    mod = inspect.getsource(api)
+    for route in ("def overview", "def users", "def watches", "def alerts",
+                  "def wallets", "def scans", "def api_usage", "def health",
+                  "def database", "def signals", "def tokens"):
+        body = mod.split(route)[1].split("\n@router")[0]
+        check(f"{route.replace('def ', '')} checks auth", "_auth(" in body, True)
+
+
+def test_the_dashboard_calls_the_same_services_as_telegram():
+    """§15: one implementation, two front ends.
+
+    `/watch CA` and a [Watch] button both end in watch_service.start. A second
+    implementation behind a button is the drift services/ exists to prevent,
+    arriving through the back door.
+    """
+    import ast
+    import inspect
+    from dashboard import api
+    from services import watch_service
+
+    src = inspect.getsource(api)
+    check("starting a watch goes through the service",
+          "watch_service.start(" in src, True)
+    check("stopping one does too", "watch_service.stop(" in src, True)
+    check("and the API contains no watch logic of its own",
+          "watch.add(" in src or "_db[" in src, False)
+
+    # The service delegates rather than reimplementing.
+    ssrc = inspect.getsource(watch_service)
+    check("the service calls the existing watch module",
+          "watch.add(" in ssrc and "watch.remove(" in ssrc, True)
+
+    # Comments and docstrings stripped before asking whether the CODE names a
+    # threshold. This module's docstring says, correctly, that Dormant/Freshie/
+    # Whale semantics must not move -- and a flat search for "dormant" finds
+    # the promise and reports it as the violation.
+    tree = ast.parse(ssrc)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef,
+                             ast.ClassDef)) and ast.get_docstring(node):
+            node.body = node.body[1:] or [ast.Pass()]
+    code = ast.unparse(tree)
+    check("and the code holds no thresholds of its own",
+          "MIN_BUY_USD" in code or "dormant" in code.lower(), False)
+    check("nor any label vocabulary",
+          "whale" in code.lower() or "fresh" in code.lower(), False)
+
+    # Destructive actions need confirmation, server side.
+    check("clearing every watch needs confirmation",
+          'body.get("confirm")' in src, True)
+
+
+def test_the_browser_cannot_reach_the_database():
+    """§9: the frontend talks to FastAPI and to nothing else."""
+    import os
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "dashboard", "web")
+    if not os.path.isdir(root):
+        check("the dashboard app exists", False, True)
+        return
+
+    blob = ""
+    for base, _dirs, files in os.walk(os.path.join(root, "src")):
+        for f in files:
+            with open(os.path.join(base, f), encoding="utf-8") as fh:
+                blob += fh.read()
+
+    for banned in ("postgres://", "postgresql://", "psycopg", "DATABASE_URL",
+                   "pg_", "5432"):
+        check(f"the frontend has no {banned}", banned in blob, False)
+    check("every call goes through /admin/api", "/admin/api" in blob, True)
+
+    with open(os.path.join(root, "package.json"), encoding="utf-8") as fh:
+        pkg = fh.read()
+    for banned in ("pg", "postgres", "knex", "prisma", "sequelize"):
+        check(f"no {banned} dependency", f'"{banned}"' in pkg, False)
+    for want in ("react", "typescript", "vite"):
+        check(f"{want} is a dependency", want in pkg, True)
+
+
+def test_a_small_sample_is_labelled_not_averaged():
+    """A dashboard printing "Dormant+Whale +340%" over three data points is
+    worse than one printing nothing: a number on a screen reads as a finding."""
+    import tempfile, os, time
+    from data import store as ds
+    from services import query_service
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "sig.db"))
+
+    now = int(time.time())
+    for i in range(3):
+        aid = ds.repo.record_alert("base", f"0x{i:040x}", "dormant_whale",
+                                   trigger_mcap=1_000_000, wallets=[])
+        ds.repo.record_performance(aid, "24h", mcap_usd=4_000_000,
+                                   trigger_mcap=1_000_000)
+    out = query_service.signal_performance("24h")
+    row = out["signals"][0]
+    check("the signal is reported", row["signal"], "dormant_whale")
+    check("with its sample size", row["samples"], 3)
+    check("and marked as too few to conclude from", row["meaningful"], False)
+    check("the threshold is stated", out["meaningful_sample"],
+          query_service.MEANINGFUL_SAMPLE)
+
+    # Enough of them, and it becomes meaningful.
+    for i in range(3, query_service.MEANINGFUL_SAMPLE + 1):
+        aid = ds.repo.record_alert("base", f"0x{i:040x}", "dormant_whale",
+                                   trigger_mcap=1_000_000, wallets=[])
+        ds.repo.record_performance(aid, "24h", mcap_usd=2_000_000,
+                                   trigger_mcap=1_000_000)
+    out2 = query_service.signal_performance("24h")
+    check("with a real sample it is meaningful",
+          out2["signals"][0]["meaningful"], True)
+    check("the 2x rate is computed", out2["signals"][0]["x2_rate"] > 0, True)
+    check("and the note says unmeasured alerts were excluded",
+          "excluded rather than counted as flat" in out2["note"], True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

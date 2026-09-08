@@ -1,0 +1,141 @@
+// The only way this app reaches data.
+//
+// Every call goes to FastAPI. There is no database driver in this project's
+// dependencies and no connection string anywhere in it -- the browser cannot
+// reach Postgres even by mistake, which is the point of the boundary rather
+// than a convention to remember.
+//
+// The admin token lives in sessionStorage rather than localStorage: it is
+// cleared when the tab closes, which is the right lifetime for a credential
+// that grants access to bot controls.
+
+const TOKEN_KEY = "raytrack.admin.token";
+
+export function getToken(): string {
+  try {
+    return sessionStorage.getItem(TOKEN_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function setToken(value: string): void {
+  try {
+    if (value) sessionStorage.setItem(TOKEN_KEY, value);
+    else sessionStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* private mode; the app still works, it just asks again next load */
+  }
+}
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getToken();
+  const res = await fetch(`/admin/api${path}`, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(init?.headers ?? {}),
+    },
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      detail = (await res.json())?.detail ?? detail;
+    } catch {
+      /* a non-JSON error body is still an error */
+    }
+    throw new ApiError(detail, res.status);
+  }
+  return (await res.json()) as T;
+}
+
+export const api = {
+  get: <T,>(path: string) => request<T>(path),
+  post: <T,>(path: string, body: unknown) =>
+    request<T>(path, { method: "POST", body: JSON.stringify(body) }),
+};
+
+// ---------------------------------------------------------------- shapes --
+// Loose on purpose. The API is the source of truth for these and pinning every
+// field here would mean two definitions of one response that can drift -- the
+// same failure `services/` exists to prevent, one language further out.
+
+export interface Overview {
+  ok: boolean;
+  hours: number;
+  wallets: number;
+  tokens: number;
+  trades: number;
+  alerts_total: number;
+  alerts_window: number;
+  commands_window: number;
+  users: number;
+  scans_window: number;
+  uptime_seconds: number;
+  watches: { active: number; by_chain: Record<string, number> };
+  api: Record<string, ProviderUsage>;
+  alerts_by_type: { alert_type: string; n: number }[];
+  providers: { explorers: unknown; market: string };
+  store: { backend: string; connected: boolean; schema_version?: number };
+  claude: { configured: boolean; note: string };
+  chains: ChainInfo[];
+}
+
+export interface ChainInfo {
+  key: string;
+  name: string;
+  family: string;
+  capabilities: string[];
+  missing_signals: string[];
+}
+
+export interface ProviderUsage {
+  calls: number;
+  cache_hits: number;
+  live: number;
+  failures: number;
+  rate_limited: number;
+  avg_ms: number | null;
+  est_cost: number | null;
+}
+
+export interface Signal {
+  signal: string;
+  samples: number;
+  meaningful: boolean;
+  median_roi: number;
+  avg_roi: number;
+  positive_rate: number;
+  x2_rate: number;
+  x5_rate: number;
+  x10_rate: number;
+  best: number;
+  worst: number;
+}
+
+export interface Alert {
+  id: number;
+  chain: string;
+  token: string;
+  symbol: string | null;
+  alert_type: string;
+  triggered_at: number;
+  trigger_mcap: number | null;
+  wallets_involved: number;
+  dormant_count: number;
+  freshie_count: number;
+  whale_count: number;
+  peak_roi_pct: number | null;
+  max_drawdown_pct: number | null;
+  performance: Record<string, number | null>;
+}

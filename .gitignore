@@ -29,3 +29,7 @@ access.bak
 raytrack-data.db
 raytrack-data.db-wal
 raytrack-data.db-shm
+
+# Dashboard build output and dependencies.
+dashboard/web/node_modules
+dashboard/web/dist

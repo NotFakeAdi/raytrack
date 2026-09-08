@@ -18,3 +18,7 @@ matplotlib>=3.10,<4
 # package falls back to SQLite when it is not -- so this being uninstalled
 # degrades to a file rather than failing the boot.
 psycopg[binary]==3.3.5
+
+# The optional reasoning layer (Phase 4). Optional in the strict sense: with no
+# ANTHROPIC_API_KEY, and with this package absent, every alert still fires.
+anthropic==0.69.0

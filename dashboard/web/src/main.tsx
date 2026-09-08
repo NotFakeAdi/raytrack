@@ -3,29 +3,48 @@ import ReactDOM from "react-dom/client";
 import { RouterProvider, createBrowserRouter } from "react-router-dom";
 import App from "./App";
 import Overview from "./pages/Overview";
+import Live from "./pages/Live";
+import Activity from "./pages/Activity";
 import Users from "./pages/Users";
+import UserDetail from "./pages/UserDetail";
 import Watches from "./pages/Watches";
 import Alerts from "./pages/Alerts";
+import AlertDetail from "./pages/AlertDetail";
 import Tokens from "./pages/Tokens";
+import TokenDetail from "./pages/TokenDetail";
 import Wallets from "./pages/Wallets";
+import WalletDetail from "./pages/WalletDetail";
 import Scans from "./pages/Scans";
+import Performance from "./pages/Performance";
+import Intelligence from "./pages/Intelligence";
 import ApiUsage from "./pages/ApiUsage";
 import Health from "./pages/Health";
 import Database from "./pages/Database";
 import "./styles.css";
 
+// Real paths, not hashes: the server returns index.html for anything under
+// /admin that is not a file, so a deep link and a refresh both work. The
+// catch-all in app.py is what makes that true -- see admin_spa there.
 const router = createBrowserRouter([
   {
     path: "/admin",
     element: <App />,
     children: [
       { index: true, element: <Overview /> },
+      { path: "live", element: <Live /> },
+      { path: "activity", element: <Activity /> },
       { path: "users", element: <Users /> },
+      { path: "users/:id", element: <UserDetail /> },
       { path: "watches", element: <Watches /> },
       { path: "alerts", element: <Alerts /> },
+      { path: "alerts/:id", element: <AlertDetail /> },
       { path: "tokens", element: <Tokens /> },
+      { path: "tokens/:chain/:token", element: <TokenDetail /> },
       { path: "wallets", element: <Wallets /> },
+      { path: "wallets/:chain/:address", element: <WalletDetail /> },
       { path: "scans", element: <Scans /> },
+      { path: "performance", element: <Performance /> },
+      { path: "intelligence", element: <Intelligence /> },
       { path: "api", element: <ApiUsage /> },
       { path: "health", element: <Health /> },
       { path: "database", element: <Database /> },

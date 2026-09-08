@@ -16,6 +16,31 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.08.77",
+        "headline": "The dashboard is a console you can drill into",
+        "added": [
+            "<b>Click anything.</b> A token, a wallet, an alert, a user and a "
+            "scan all open a real page now. An alert page shows the exact "
+            "scores it fired with, why, and what happened after — market "
+            "outcome and wallet behaviour kept apart.",
+            "<b>Auto-refresh</b> with pause, resume, speed and refresh-now, "
+            "and every panel says whether it is live, stale, empty or failed. "
+            "A failed refresh keeps the last good reading and marks it STALE "
+            "rather than showing dashes or zeros.",
+            "A <b>search box</b> that resolves a contract, wallet, tx hash, "
+            "@username or alert id to the right page.",
+            "New <b>Performance</b> page measuring whether a high Signal "
+            "Score actually did better, and an <b>Intelligence</b> page that "
+            "says which rankings cannot be produced yet and why.",
+            "A live <b>Watchboard</b> with countdowns, and an Activity feed.",
+        ],
+        "notes": [
+            "Charts are drawn by hand in SVG — no charting library, no extra "
+            "download, and a gap in the data renders as a gap rather than a "
+            "line drawn through it.",
+        ],
+    },
+    {
         "version": "2026.09.08.76",
         "headline": "Follow-ups say what the wallet did, and scans say what changed",
         "added": [

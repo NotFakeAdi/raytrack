@@ -1,30 +1,78 @@
-import { Loading, Panel, Table, ago, num, useApi } from "../lib/ui";
+import { useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { useLive } from "../lib/refresh";
+import {
+  Body, Chain, Freshly, Panel, Table, TokenLink, ago, num, short,
+} from "../lib/ui";
 
 interface S {
-  chain: string; token: string; telegram_id: number | null; holders_read: number | null;
-  notable: number | null; duration_ms: number | null; ok: number; error: string | null; ts: number;
+  chain: string; token: string; telegram_id: number | null;
+  holders_read: number | null; notable: number | null;
+  duration_ms: number | null; ok: number; error: string | null; ts: number;
 }
 
 export default function Scans() {
-  const { data, error, loading } = useApi<{ scans: S[] }>("/scans?days=30&limit=100");
-  if (loading || error || !data) return <Loading error={error} />;
+  const nav = useNavigate();
+  const [chain, setChain] = useState("");
+  const [okOnly, setOkOnly] = useState("");
+  const p = new URLSearchParams({ days: "30", limit: "150" });
+  if (chain) p.set("chain", chain);
+  if (okOnly) p.set("ok", okOnly);
+  const live = useLive<{ scans: S[] }>(`/scans?${p}`, {
+    interval: 60,
+    isEmpty: (d) => !(d as { scans: S[] }).scans?.length,
+  });
+
   return (
     <>
-      <h1>Scans</h1>
-      <Panel title="Who scanned what">
-        <Table
-          head={["When", "User", "Token", "Chain", "Holders", "Notable", "Took", "Result"]}
-          rows={(data.scans ?? []).map((s) => [
-            `${ago(s.ts)} ago`,
-            <span className="mono">{s.telegram_id ?? "—"}</span>,
-            <span className="mono small">{s.token.slice(0, 12)}…</span>,
-            s.chain,
-            num(s.holders_read),
-            num(s.notable),
-            s.duration_ms ? `${(s.duration_ms / 1000).toFixed(1)}s` : "—",
-            s.ok ? <span className="ok">ok</span> : <span className="warn">{s.error ?? "failed"}</span>,
-          ])}
-        />
+      <div className="page-head">
+        <h1>Scans</h1>
+        <span className="sub">who scanned what, and how it went</span>
+        <span className="spacer" />
+        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
+      </div>
+
+      <div className="filters">
+        <label>Chain</label>
+        <select value={chain} onChange={(e) => setChain(e.target.value)}>
+          <option value="">all</option>
+          <option value="solana">solana</option>
+          <option value="base">base</option>
+          <option value="ethereum">ethereum</option>
+        </select>
+        <label>Result</label>
+        <select value={okOnly} onChange={(e) => setOkOnly(e.target.value)}>
+          <option value="">any</option>
+          <option value="true">succeeded</option>
+          <option value="false">failed</option>
+        </select>
+      </div>
+
+      <Panel title="Scan log"
+             note="Click a token to see its alerts and market history.">
+        <Body live={live} empty="No scan recorded in this window.">
+          {(d) => (
+            <Table
+              head={["When", "User", "Token", "Chain", "Holders", "Notable",
+                     "Took", "Result"]}
+              onRow={(i) =>
+                nav(`/admin/tokens/${d.scans[i].chain}/${d.scans[i].token}`)}
+              rows={d.scans.map((s) => [
+                `${ago(s.ts)} ago`,
+                s.telegram_id
+                  ? <span className="mono small">{s.telegram_id}</span>
+                  : <span className="muted">—</span>,
+                <TokenLink chain={s.chain} token={s.token} symbol={null} />,
+                <Chain chain={s.chain} />,
+                num(s.holders_read),
+                num(s.notable),
+                s.duration_ms ? `${(s.duration_ms / 1000).toFixed(1)}s` : "—",
+                s.ok ? <span className="ok">ok</span>
+                  : <span className="bad">{short(s.error ?? "failed", 30, 0)}</span>,
+              ])}
+            />
+          )}
+        </Body>
       </Panel>
     </>
   );

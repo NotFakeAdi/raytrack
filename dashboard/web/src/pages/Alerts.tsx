@@ -1,70 +1,196 @@
 import { useState } from "react";
-import type { Alert, Signal } from "../lib/api";
-import { Loading, Panel, Sample, Table, ago, pct, usd, useApi } from "../lib/ui";
+import { useNavigate } from "react-router-dom";
+import { StackedBars } from "../lib/charts";
+import { useLive } from "../lib/refresh";
+import {
+  Body, Chain, Freshly, Panel, Sample, Signal, Stat, Table, Tabs, TokenLink,
+  ago, num, pct, usd,
+} from "../lib/ui";
 
-const HORIZONS = ["5m", "15m", "30m", "1h", "6h", "24h"];
+const HORIZONS = ["5m", "15m", "30m", "1h", "6h", "24h"] as const;
+type H = (typeof HORIZONS)[number];
+
+interface Alert {
+  id: number; chain: string; token: string; symbol: string | null;
+  alert_type: string; triggered_at: number; trigger_mcap: number | null;
+  wallets_involved: number; dormant_count: number; freshie_count: number;
+  whale_count: number; peak_roi_pct: number | null;
+  max_drawdown_pct: number | null;
+  performance: Record<string, number | null>;
+  intel: { signal_score: number | null; buy_significance: number | null;
+           signal_band: string | null } | null;
+}
+interface Sig {
+  signal: string; samples: number; meaningful: boolean; median_roi: number;
+  avg_roi: number; positive_rate: number; x2_rate: number; x5_rate: number;
+  x10_rate: number; best: number; worst: number;
+}
 
 export default function Alerts() {
-  const [horizon, setHorizon] = useState("24h");
-  const alerts = useApi<{ alerts: Alert[] }>("/alerts?limit=60");
-  const signals = useApi<{ signals: Signal[]; note: string }>(`/signals?horizon=${horizon}`, [horizon]);
+  const nav = useNavigate();
+  const [horizon, setHorizon] = useState<H>("24h");
+  const [chain, setChain] = useState("");
+  const [kind, setKind] = useState("");
+  const [outcome, setOutcome] = useState("");
+  const [days, setDays] = useState("30");
+
+  const q = new URLSearchParams({ limit: "80" });
+  if (chain) q.set("chain", chain);
+  if (kind) q.set("alert_type", kind);
+  if (outcome) q.set("outcome", outcome);
+  if (days) q.set("days", days);
+
+  const alerts = useLive<{ alerts: Alert[] }>(`/alerts?${q}`, {
+    interval: 20,
+    isEmpty: (d) => !(d as { alerts: Alert[] }).alerts?.length,
+  });
+  const signals = useLive<{ signals: Sig[]; note: string }>(
+    `/signals?horizon=${horizon}`, { interval: 120 });
+  const series = useLive<{ series: { day: number; kind: string; n: number }[] }>(
+    "/alerts/series?days=21", { interval: 300 });
+
+  const rows = alerts.data?.alerts ?? [];
+  const scored = rows.filter((r) => r.intel?.signal_score != null);
 
   return (
     <>
-      <h1>Alerts</h1>
+      <div className="page-head">
+        <h1>Alerts</h1>
+        <span className="sub">what fired, and what came of it</span>
+        <span className="spacer" />
+        <Freshly state={alerts.state} updatedAt={alerts.updatedAt}
+                 error={alerts.error} />
+      </div>
 
-      <Panel title="Signal performance" note={signals.data?.note}>
-        <div className="tabs">
-          {HORIZONS.map((h) => (
-            <button key={h} className={h === horizon ? "active" : ""} onClick={() => setHorizon(h)}>{h}</button>
-          ))}
-        </div>
-        {signals.loading || signals.error || !signals.data ? (
-          <Loading error={signals.error} />
-        ) : (
-          <Table
-            head={["Signal", "Sample", "Median", "Average", "Positive", "2x", "5x", "10x", "Best", "Worst"]}
-            rows={signals.data.signals.map((s) => [
-              s.signal,
-              <Sample n={s.samples} meaningful={s.meaningful} />,
-              pct(s.median_roi),
-              pct(s.avg_roi),
-              `${s.positive_rate.toFixed(0)}%`,
-              `${s.x2_rate.toFixed(0)}%`,
-              `${s.x5_rate.toFixed(0)}%`,
-              `${s.x10_rate.toFixed(0)}%`,
-              pct(s.best),
-              pct(s.worst),
-            ])}
-            empty="No alert has been measured at this horizon yet."
-          />
-        )}
+      <div className="stats" style={{ marginBottom: 12 }}>
+        <Stat label="In view" value={num(rows.length)} big />
+        <Stat label="Scored" value={num(scored.length)}
+              hint={scored.length < rows.length
+                ? `${rows.length - scored.length} fired before scoring` : undefined} />
+        <Stat label="Median signal"
+              value={scored.length
+                ? scored.map((r) => r.intel!.signal_score!)
+                    .sort((a, b) => a - b)[Math.floor(scored.length / 2)].toFixed(0)
+                : "—"} />
+        <Stat label="Measured positive"
+              value={(() => {
+                const m = rows.filter((r) => r.peak_roi_pct != null);
+                return m.length ? `${Math.round(100 * m.filter((r) => r.peak_roi_pct! > 0).length / m.length)}%` : "—";
+              })()}
+              hint={`${rows.filter((r) => r.peak_roi_pct != null).length} measured`} />
+      </div>
+
+      <div className="filters">
+        <label>Chain</label>
+        <select value={chain} onChange={(e) => setChain(e.target.value)}>
+          <option value="">all</option>
+          <option value="solana">solana</option>
+          <option value="base">base</option>
+          <option value="ethereum">ethereum</option>
+        </select>
+        <label>Type</label>
+        <select value={kind} onChange={(e) => setKind(e.target.value)}>
+          <option value="">all</option>
+          <option value="dormant_whale">dormant_whale</option>
+          <option value="dormant_fresh">dormant_fresh</option>
+          <option value="dormant">dormant</option>
+          <option value="fresh">fresh</option>
+          <option value="whale">whale</option>
+        </select>
+        <label>Outcome</label>
+        <select value={outcome} onChange={(e) => setOutcome(e.target.value)}>
+          <option value="">any</option>
+          <option value="positive">positive</option>
+          <option value="negative">negative</option>
+          <option value="unmeasured">unmeasured</option>
+        </select>
+        <label>Days</label>
+        <select value={days} onChange={(e) => setDays(e.target.value)}>
+          <option value="1">1</option>
+          <option value="7">7</option>
+          <option value="30">30</option>
+          <option value="365">365</option>
+        </select>
+      </div>
+
+      <Panel title="Alerts per day">
+        <Body live={series} empty="No alerts in this window.">
+          {(s) => {
+            const byDay = new Map<number, Record<string, number>>();
+            for (const r of s.series ?? []) {
+              const v = byDay.get(r.day) ?? {};
+              v[r.kind] = r.n;
+              byDay.set(r.day, v);
+            }
+            const keys = [...new Set((s.series ?? []).map((r) => r.kind))];
+            return (
+              <StackedBars
+                buckets={[...byDay.entries()].sort((a, b) => a[0] - b[0])
+                  .map(([x, values]) => ({ x, values }))}
+                keys={keys}
+                label={(x) => new Date(x * 1000).toLocaleDateString()}
+              />
+            );
+          }}
+        </Body>
       </Panel>
 
-      <Panel title="Recent alerts">
-        {alerts.loading || alerts.error || !alerts.data ? (
-          <Loading error={alerts.error} />
-        ) : (
-          <Table
-            head={["When", "Token", "Chain", "Type", "D/F/W", "Entry mcap", ...HORIZONS, "Peak", "Drawdown"]}
-            rows={alerts.data.alerts.map((a) => [
-              `${ago(a.triggered_at)} ago`,
-              <span className="mono small">{a.symbol ?? a.token.slice(0, 10)}</span>,
-              a.chain,
-              a.alert_type,
-              `${a.dormant_count}/${a.freshie_count}/${a.whale_count}`,
-              usd(a.trigger_mcap),
-              ...HORIZONS.map((h) => {
-                const v = a.performance?.[h];
-                return v === null || v === undefined ? "—" : (
-                  <span className={v >= 0 ? "ok" : "warn"}>{pct(v)}</span>
-                );
-              }),
-              pct(a.peak_roi_pct),
-              pct(a.max_drawdown_pct),
-            ])}
-          />
-        )}
+      <Panel title="Signal performance" note={signals.data?.note}>
+        <Tabs value={horizon} onChange={setHorizon} options={HORIZONS} />
+        <Body live={signals} empty="No alert has been measured at this horizon.">
+          {(s) => (
+            <Table
+              head={["Signal", "Sample", "Median", "Average", "Positive",
+                     "2x", "5x", "10x", "Best", "Worst"]}
+              rows={(s.signals ?? []).map((r) => [
+                <Signal kind={r.signal} />,
+                <Sample n={r.samples} meaningful={r.meaningful} />,
+                pct(r.median_roi), pct(r.avg_roi),
+                `${r.positive_rate.toFixed(0)}%`,
+                `${r.x2_rate.toFixed(0)}%`,
+                `${r.x5_rate.toFixed(0)}%`,
+                `${r.x10_rate.toFixed(0)}%`,
+                pct(r.best), pct(r.worst),
+              ])}
+            />
+          )}
+        </Body>
+      </Panel>
+
+      <Panel title="Recent alerts"
+             note="Click a row for the full reasoning and outcome.">
+        <Body live={alerts} empty="No alert matches these filters.">
+          {(d) => (
+            <Table
+              head={["When", "Token", "Chain", "Type", "Signal", "Buy sig",
+                     "D/F/W", "Entry mc", ...HORIZONS, "Peak"]}
+              onRow={(i) => nav(`/admin/alerts/${d.alerts[i].id}`)}
+              rows={d.alerts.map((a) => [
+                `${ago(a.triggered_at)} ago`,
+                <TokenLink chain={a.chain} token={a.token} symbol={a.symbol} />,
+                <Chain chain={a.chain} />,
+                <Signal kind={a.alert_type} />,
+                a.intel?.signal_score != null
+                  ? <b className={a.intel.signal_score >= 70 ? "ok" : ""}>
+                      {a.intel.signal_score.toFixed(0)}
+                    </b>
+                  : <span className="muted">—</span>,
+                a.intel?.buy_significance != null
+                  ? a.intel.buy_significance.toFixed(0)
+                  : <span className="muted">—</span>,
+                `${a.dormant_count}/${a.freshie_count}/${a.whale_count}`,
+                usd(a.trigger_mcap),
+                ...HORIZONS.map((h) => {
+                  const v = a.performance?.[h];
+                  return v == null ? <span className="muted">—</span>
+                    : <span className={v >= 0 ? "ok" : "bad"}>{pct(v)}</span>;
+                }),
+                a.peak_roi_pct != null ? pct(a.peak_roi_pct)
+                  : <span className="muted">pending</span>,
+              ])}
+            />
+          )}
+        </Body>
       </Panel>
     </>
   );

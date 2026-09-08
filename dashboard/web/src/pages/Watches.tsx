@@ -1,47 +1,96 @@
 import { useState } from "react";
-import { Confirm, Loading, Panel, Table, ago, num, useApi } from "../lib/ui";
-import { api } from "../lib/api";
+import { useNavigate } from "react-router-dom";
+import { useLive } from "../lib/refresh";
+import {
+  Action, Body, Chain, Countdown, Freshly, Missing, Panel, Table, TokenLink,
+  Tabs, ago, num, stamp, usd,
+} from "../lib/ui";
 
 interface W {
   mint: string; symbol: string | null; chain: string; until: number;
   seconds_left: number; alerts: number; rooms: number | null;
+  chats: number[] | null; mcap_at_watch: number | null;
   missing_signals: string[];
+}
+interface Hist {
+  chain: string; token: string; symbol: string | null; chat_id: number;
+  started_ts: number; ends_ts: number | null; ended_ts: number | null;
+  active: number;
 }
 
 export default function Watches() {
+  const nav = useNavigate();
   const [scope, setScope] = useState<"active" | "history">("active");
-  const { data, error, loading } = useApi<{ watches: W[] }>(`/watches?scope=${scope}`, [scope]);
+  const live = useLive<{ watches: W[] & Hist[] }>(`/watches?scope=${scope}`, {
+    interval: scope === "active" ? 15 : 120,
+    isEmpty: (d) => !(d as { watches: unknown[] }).watches?.length,
+  });
 
-  async function stop(mint: string) {
-    // The same service function /unwatch calls. There is no second code path.
-    await api.post("/watches/stop", { mint, chat_id: null });
-  }
-
-  if (loading || error || !data) return <Loading error={error} />;
   return (
     <>
-      <h1>Watches</h1>
-      <div className="tabs">
-        <button className={scope === "active" ? "active" : ""} onClick={() => setScope("active")}>Active</button>
-        <button className={scope === "history" ? "active" : ""} onClick={() => setScope("history")}>History</button>
+      <div className="page-head">
+        <h1>Watches</h1>
+        <span className="sub">
+          buttons here call the same service functions the Telegram commands do
+        </span>
+        <span className="spacer" />
+        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
       </div>
-      <Panel
-        title={scope === "active" ? "Running now" : "Every watch ever started"}
-        note="Buttons here call the same service functions the Telegram commands do."
-      >
-        <Table
-          head={["Token", "Chain", "Rooms", "Alerts", "Ends in", "Cannot look for", ""]}
-          rows={(data.watches ?? []).map((w) => [
-            <span className="mono small">{w.symbol ?? w.mint?.slice(0, 10)}</span>,
-            w.chain,
-            num(w.rooms),
-            num(w.alerts),
-            w.seconds_left ? ago(Math.floor(Date.now() / 1000) - w.seconds_left) : "—",
-            w.missing_signals?.length ? <span className="warn">{w.missing_signals.join(", ")}</span> : <span className="ok">—</span>,
-            <Confirm label="Stop" onConfirm={() => stop(w.mint)} />,
-          ])}
-          empty={scope === "active" ? "No watches running." : "No watch history yet."}
-        />
+
+      <Tabs value={scope} onChange={setScope}
+            options={[["active", "Running now"], ["history", "Every watch ever"]]} />
+
+      <Panel title={scope === "active" ? "Running now" : "Watch history"}>
+        <Body live={live}
+              empty={scope === "active"
+                ? "No watch is running."
+                : "No watch history stored yet."}>
+          {(d) =>
+            scope === "active" ? (
+              <Table
+                head={["Token", "Chain", "Rooms", "Alerts", "MC at watch",
+                       "Ends in", "Cannot look for", ""]}
+                rows={(d.watches as W[]).map((w) => [
+                  <TokenLink chain={w.chain} token={w.mint} symbol={w.symbol} />,
+                  <Chain chain={w.chain} />,
+                  num(w.rooms),
+                  w.alerts ? <b>{num(w.alerts)}</b> : "0",
+                  usd(w.mcap_at_watch),
+                  <Countdown until={w.until} />,
+                  <Missing signals={w.missing_signals} />,
+                  <span style={{ display: "flex", gap: 6 }}>
+                    <button onClick={(e) => {
+                      e.stopPropagation();
+                      nav(`/admin/tokens/${w.chain}/${w.mint}`);
+                    }}>Open</button>
+                    <Action
+                      label="Stop"
+                      danger
+                      path="/watches/stop"
+                      body={{ mint: w.mint, scope: "all", confirm: true }}
+                      confirm={`This ends the watch in ${w.rooms ?? "all"} room${w.rooms === 1 ? "" : "s"}, including rooms you are not in.`}
+                      onDone={live.reload}
+                    />
+                  </span>,
+                ])}
+              />
+            ) : (
+              <Table
+                head={["Token", "Chain", "Chat", "Started", "Ended", "State"]}
+                rows={(d.watches as Hist[]).map((h) => [
+                  <TokenLink chain={h.chain} token={h.token} symbol={h.symbol} />,
+                  <Chain chain={h.chain} />,
+                  <span className="mono small">{h.chat_id}</span>,
+                  stamp(h.started_ts),
+                  h.ended_ts ? stamp(h.ended_ts)
+                    : <span className="muted">{h.ends_ts ? `due ${ago(h.ends_ts)}` : "—"}</span>,
+                  h.active ? <span className="ok">active</span>
+                    : <span className="muted">ended</span>,
+                ])}
+              />
+            )
+          }
+        </Body>
       </Panel>
     </>
   );

@@ -11,9 +11,11 @@ Policy (set in config / env):
 import asyncio, json, os, time, httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
 
 import config, db, alerts, enrich, store, commands
 import os
+import pathlib
 import time
 
 import access
@@ -1001,6 +1003,39 @@ try:
     app.include_router(_admin_router)
 except Exception as _e:                              # pragma: no cover
     print("[boot] admin API not mounted:", type(_e).__name__, str(_e)[:120])
+
+
+# The dashboard's compiled bundle, served from this same container.
+#
+# A catch-all route rather than a StaticFiles mount, for two reasons. The
+# router above owns /admin/api and must keep winning -- a mount at /admin could
+# swallow it depending on registration order, and that failure would look like
+# the API being down rather than being shadowed. And React Router uses real
+# paths (/admin/alerts, /admin/wallets), so a request for one has to return
+# index.html rather than 404: those paths exist in the browser's router, not on
+# disk.
+_ADMIN_DIST = pathlib.Path(__file__).parent / "dashboard" / "web" / "dist"
+
+
+@app.get("/admin")
+@app.get("/admin/{path:path}")
+async def admin_spa(path: str = ""):
+    """The admin single-page app, or a plain explanation of why there is none."""
+    if not _ADMIN_DIST.is_dir():
+        return JSONResponse(
+            {"detail": "the dashboard bundle is not built into this deploy "
+                       "(dashboard/web/dist is missing)"}, status_code=503)
+    # A real file if it is one, index.html otherwise. resolve() and the
+    # is_relative_to check are what stop /admin/../../etc/passwd walking out of
+    # the bundle -- the path comes from a URL and is not trusted.
+    target = (_ADMIN_DIST / path).resolve()
+    if path and target.is_file() and target.is_relative_to(_ADMIN_DIST.resolve()):
+        return FileResponse(target)
+    index = _ADMIN_DIST / "index.html"
+    if not index.is_file():
+        return JSONResponse({"detail": "dashboard bundle is incomplete"},
+                            status_code=503)
+    return FileResponse(index)
 
 
 @app.get("/health")

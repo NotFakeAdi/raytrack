@@ -32,7 +32,9 @@ raytrack-data.db-shm
 
 # Dashboard build output and dependencies.
 dashboard/web/node_modules
-dashboard/web/dist
+# dashboard/web/dist is COMMITTED on purpose. Railway builds Python,
+# not Node, so the compiled bundle has to travel in git or the admin
+# pages 503 with the API working perfectly behind them.
 
 # TypeScript incremental build state — a build artifact, not source.
 dashboard/web/*.tsbuildinfo

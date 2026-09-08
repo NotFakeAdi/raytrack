@@ -16,6 +16,17 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.08.72",
+        "headline": "The admin dashboard is reachable",
+        "added": [
+            "The dashboard is now served by the bot itself at "
+            "<code>/admin</code>, so it works from a phone rather than only "
+            "from a laptop running a dev server. It stays off until "
+            "<code>ADMIN_API_TOKEN</code> is set — without it every admin "
+            "route answers 503.",
+        ],
+    },
+    {
         "version": "2026.09.08.71",
         "headline": "Ethereum watches can catch up again, and every chain says what it cannot do",
         "fixed": [

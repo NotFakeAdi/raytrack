@@ -16,6 +16,20 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.08.73",
+        "headline": "The admin token takes effect without a restart",
+        "fixed": [
+            "<b>ADMIN_API_TOKEN</b> was read once at boot, so setting it "
+            "correctly and still seeing <i>“not configured”</i> was possible — "
+            "a state where everything looks right and nothing works. It is "
+            "read per request now.",
+            "An admin page whose database query failed returned a 500. It "
+            "degrades to an empty panel with the reason instead — the "
+            "dashboard should be most useful when something is already wrong, "
+            "not least.",
+        ],
+    },
+    {
         "version": "2026.09.08.72",
         "headline": "The admin dashboard is reachable",
         "added": [

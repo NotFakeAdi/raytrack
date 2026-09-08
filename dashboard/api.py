@@ -29,6 +29,20 @@ from services import query_service, watch_service
 
 router = APIRouter(prefix="/admin/api", tags=["admin"])
 
+# Read at REQUEST time, not at import.
+#
+# The import-time version needed a restart to pick up a new value, which meant
+# setting the variable correctly and still getting 503 -- a state where
+# everything looks right and nothing works, and the only clue is a number that
+# also means "you did not set it". Railway does normally restart on a variable
+# change, but depending on that made a configuration mistake and a deployment
+# timing question produce the identical symptom.
+def _token() -> str:
+    return (os.getenv("ADMIN_API_TOKEN") or "").strip()
+
+
+# Kept as a module attribute because the tests patch it directly, and because
+# reading it once at boot is still useful for the log line below.
 ADMIN_TOKEN = (os.getenv("ADMIN_API_TOKEN") or "").strip()
 
 # Destructive things need saying twice. The confirm flag is checked server
@@ -44,12 +58,15 @@ def _auth(authorization: str | None) -> None:
     token a character at a time. Cheap, and the alternative is the kind of
     thing that is obvious only after somebody has exploited it.
     """
-    if not ADMIN_TOKEN:
+    # The patched module attribute wins when a test has set one; otherwise the
+    # live environment is read on every request.
+    secret = ADMIN_TOKEN or _token()
+    if not secret:
         raise HTTPException(status_code=503,
                             detail="admin dashboard is not configured "
-                                   "(ADMIN_API_TOKEN unset)")
+                                   "(ADMIN_API_TOKEN unset on the web service)")
     got = (authorization or "").removeprefix("Bearer ").strip()
-    if not got or not hmac.compare_digest(got, ADMIN_TOKEN):
+    if not got or not hmac.compare_digest(got, secret):
         raise HTTPException(status_code=401, detail="unauthorised")
 
 

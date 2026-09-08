@@ -32,6 +32,33 @@ def _ready() -> bool:
     return bool(engine and datastore and datastore.ready())
 
 
+def _safe(default):
+    """A dashboard page degrades; it does not 500.
+
+    Every function here is a read, and a read that fails should produce a panel
+    saying so rather than an error page. The gap this closes was real: a
+    connected-but-unmigrated store answered `ready()` truthfully and then raised
+    "no such table" from inside a query, which reached the browser as a 500 --
+    an admin surface that breaks hardest exactly when something is already
+    wrong with the store it exists to show you.
+    """
+    def wrap(fn):
+        import functools
+
+        @functools.wraps(fn)
+        def inner(*a, **kw):
+            try:
+                return fn(*a, **kw)
+            except Exception as e:
+                print(f"[query.{fn.__name__}]", type(e).__name__, str(e)[:120])
+                out = dict(default)
+                out["reason"] = f"{type(e).__name__}: {str(e)[:120]}"
+                return out
+        return inner
+    return wrap
+
+
+@_safe({"ok": False})
 def overview(hours: int = 24) -> dict:
     """The dashboard's front page."""
     if not _ready():
@@ -50,6 +77,7 @@ def overview(hours: int = 24) -> dict:
 
 # ------------------------------------------------------------- alerts -----
 
+@_safe({"ok": False, "alerts": []})
 def alerts(limit: int = 50, chain: str | None = None,
            alert_type: str | None = None, token: str | None = None) -> dict:
     if not _ready():
@@ -90,6 +118,7 @@ def _performance_for(alert_id: int) -> dict:
     return out
 
 
+@_safe({"ok": False})
 def alert_detail(alert_id: int) -> dict:
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
@@ -110,6 +139,7 @@ def alert_detail(alert_id: int) -> dict:
 
 # -------------------------------------------------- signal performance ----
 
+@_safe({"ok": False, "signals": []})
 def signal_performance(horizon: str = "24h") -> dict:
     """How each signal type has actually done, with the sample size attached.
 
@@ -154,6 +184,7 @@ def signal_performance(horizon: str = "24h") -> dict:
                     "are excluded rather than counted as flat"}
 
 
+@_safe({"ok": False, "tokens": []})
 def token_performance(limit: int = 50, chain: str | None = None) -> dict:
     """Every watched contract, with what happened after its alerts."""
     if not _ready():
@@ -176,6 +207,7 @@ def token_performance(limit: int = 50, chain: str | None = None) -> dict:
 
 # ------------------------------------------------------- users / scans ----
 
+@_safe({"ok": False, "users": []})
 def users(limit: int = 100, days: int = 30) -> dict:
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
@@ -186,6 +218,7 @@ def users(limit: int = 100, days: int = 30) -> dict:
         (cutoff, limit))}
 
 
+@_safe({"ok": False, "recent": [], "frequency": []})
 def commands(limit: int = 100, days: int = 7) -> dict:
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
@@ -202,6 +235,7 @@ def commands(limit: int = 100, days: int = 7) -> dict:
                 "GROUP BY command ORDER BY n DESC", (cutoff,))}
 
 
+@_safe({"ok": False, "scans": []})
 def scans(limit: int = 100, days: int = 30) -> dict:
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
@@ -214,6 +248,7 @@ def scans(limit: int = 100, days: int = 30) -> dict:
 
 # ------------------------------------------------------------- wallets ----
 
+@_safe({"ok": False, "wallets": []})
 def wallets(limit: int = 50, chain: str | None = None,
             order_by: str = "worth") -> dict:
     """Wallets with intelligence attached, for the dashboard list."""
@@ -243,6 +278,7 @@ def wallets(limit: int = 50, chain: str | None = None,
     return {"ok": True, "wallets": rows}
 
 
+@_safe({"ok": False})
 def database_stats() -> dict:
     """Row counts and size, for /admin/database."""
     if not _ready():

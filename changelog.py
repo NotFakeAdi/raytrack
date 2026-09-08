@@ -16,6 +16,30 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.08.79",
+        "headline": "Wallet connections, with exchanges excluded",
+        "added": [
+            "Strong alerts now carry a <b>🔗 CONNECTIONS</b> section: other "
+            "wallets this one is linked to, why, and how confident that is.",
+            "New wallets get a <b>NEW WALLET x/100</b> reading built from "
+            "where the money came from and how much of it — because "
+            "<i>“created recently”</i> is not a signal on its own.",
+        ],
+        "notes": [
+            "<b>Sharing an exchange is not a connection.</b> A → Binance → B "
+            "is sharing a bank, not a relationship, and a graph that counted "
+            "it would connect the whole chain to itself. Exchange funding is "
+            "excluded, and so is any funder that has paid more than 200 "
+            "addresses — an unlisted hot wallet is still a hot wallet.",
+            "One shared token is a popular token, not a relationship. "
+            "<i>Strong</i> requires two independent kinds of evidence, so "
+            "repeated co-buying alone tops out at <i>likely</i>.",
+            "Common ownership is never claimed. The levels stop at strong.",
+            "Relationship analysis only runs on alerts that earn it: an "
+            "ordinary alert costs 3 database reads, an escalated one 12.",
+        ],
+    },
+    {
         "version": "2026.09.08.78",
         "headline": "A dormant alert now means the wallet actually stopped",
         "fixed": [

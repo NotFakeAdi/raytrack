@@ -7996,8 +7996,37 @@ def test_the_alert_path_does_not_go_and_read_a_blockchain():
     finally:
         for name, fn in reals.items():
             setattr(engine, name, fn)
-    check(f"the alert path costs a handful of reads, not dozens "
-          f"(measured {n})", n <= 6, True)
+    check(f"an escalated alert stays bounded (measured {n})", n <= 15, True)
+
+    # And an ORDINARY alert -- the common case, and the one that must stay
+    # cheap -- does not pay for relationship analysis at all.
+    #
+    # This is §35's staging asserted rather than assumed. Connections cost
+    # about six indexed queries even when they find nothing, and running them
+    # on every $250 buy took the path from two reads to twelve. The tier
+    # decides, so a small fresh buy must come in near the floor.
+    plain = _hit(labels=["fresh"], buyUsd=260.0, mcap=9_000_000,
+                 token={"mcap": 9_000_000, "liquidity": 2_000_000,
+                        "volume24h": 800_000})
+    for name in ("query", "one", "scalar"):
+        setattr(engine, name, reals[name])
+    counted["n"] = 0
+    for name in ("query", "one", "scalar"):
+        real = reals[name]
+
+        def wrapped(*a, _r=real, **kw):
+            counted["n"] += 1
+            return _r(*a, **kw)
+        setattr(engine, name, wrapped)
+    try:
+        e2.for_alert(plain)
+        cheap = counted["n"]
+    finally:
+        for name, fn in reals.items():
+            setattr(engine, name, fn)
+    check(f"an ordinary alert does not pay for relationship analysis "
+          f"(measured {cheap})", cheap <= 6, True)
+    check("and the escalated one genuinely did more work", n > cheap, True)
 
 
 def test_the_alert_time_snapshot_holds_no_future():
@@ -8851,6 +8880,239 @@ def test_a_dormant_label_alone_cannot_manufacture_a_high_score():
     unassessed = signal.signal_score(labels=["dormant_10d", "whale"], buy=buy)
     check("no assessment means no adjustment",
           unassessed["score"], verified["score"])
+
+
+# ---------------------------------------------------------------------------
+# Phase 8b: two wallets that both used Binance are not connected.
+#
+# Binance funds millions of addresses. Sharing one is sharing a bank, and a
+# relationship graph that counts it connects the whole chain to itself.
+# ---------------------------------------------------------------------------
+
+def _conn_store(name):
+    import os
+    import tempfile
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), name))
+    return ds
+
+
+def _fund(ds, chain, src, dst, usd=1000.0, ts=None):
+    from intel import funding
+    funding.record_edge(chain, src, dst, usd=usd,
+                        tx_hash=f"0x{abs(hash((src, dst))) % (10**60):060x}",
+                        ts=ts or int(time.time()))
+
+
+def test_a_shared_exchange_is_not_a_wallet_connection():
+    """§12 and TEST 9. A → Binance → B is not evidence about A and B."""
+    from intel import connections, funding
+    ds = _conn_store("cex.db")
+
+    # A real Binance hot wallet from the exchange list, so this is the actual
+    # path a production wallet takes rather than a fixture pretending to be one.
+    binance = sorted(funding.KNOWN_EXCHANGES["ethereum"])[0]
+    a, b = "0x" + "a1" * 20, "0x" + "b2" * 20
+    _fund(ds, "ethereum", binance, a)
+    _fund(ds, "ethereum", binance, b)
+
+    check("the funder is recognised as an exchange",
+          funding.is_exchange("ethereum", binance), True)
+    got = connections.for_wallet("ethereum", a)
+    check("the check ran", got["available"], True)
+    check("and found no relationship through the exchange",
+          [r["wallet"] for r in got["related"]], [])
+    check("it says so rather than showing an empty box",
+          "no non-exchange wallet relationship found" in (got["reason"] or ""),
+          True)
+
+    # The stored edge is marked, so nothing downstream can miss it either.
+    row = ds.engine.one("SELECT is_exchange FROM funding_edges WHERE chain=? "
+                        "AND dst=?", ("ethereum", a))
+    check("the edge itself is flagged as exchange funding",
+          bool(row["is_exchange"]), True)
+
+
+def test_direct_non_exchange_funding_is_a_real_connection():
+    """TEST 10. Somebody sent money from one wallet to the other -- a fact,
+    not an inference."""
+    from intel import connections
+    ds = _conn_store("direct.db")
+    a, b = "0x" + "c3" * 20, "0x" + "d4" * 20
+    _fund(ds, "base", a, b, usd=18_000.0)
+
+    got = connections.for_wallet("base", b)
+    check("the funder is found", [r["wallet"] for r in got["related"]], [a])
+    row = got["related"][0]
+    check("it is rated at least likely", row["level"] in ("likely", "strong"),
+          True)
+    check("with the evidence attached",
+          "sent this wallet its funding" in row["evidence"][0]["text"], True)
+    check("and the amount named", "$18.0k" in row["evidence"][0]["text"], True)
+
+    # The other direction is a connection too.
+    back = connections.for_wallet("base", a)
+    check("and it is symmetric", [r["wallet"] for r in back["related"]], [b])
+
+
+def test_a_funder_that_pays_thousands_is_an_exchange_whether_or_not_it_is_listed():
+    """The list can only hold the hot wallets somebody has identified."""
+    from intel import connections
+    ds = _conn_store("fanout.db")
+    hub = "0x" + "ee" * 20
+    kids = [f"0x{i:040x}" for i in range(connections.MAX_FANOUT + 5)]
+    for k in kids:
+        _fund(ds, "base", hub, k)
+
+    check("the hub is not on any exchange list",
+          connections._listed_exchange("base", hub), False)
+    check("but its fan-out gives it away",
+          "behaves like an exchange" in (connections._excluded("base", hub) or ""),
+          True)
+    got = connections.for_wallet("base", kids[0])
+    check("so it produces no relationship",
+          any(r["wallet"] == hub for r in got["related"]), False)
+
+
+def test_one_shared_token_is_not_a_relationship():
+    """TEST 11 and 12. Repeated independent evidence is stronger; one
+    coincidence is a token being popular."""
+    from data.models import Trade
+    from data import store as ds
+    from intel import connections
+    ds = _conn_store("cotrade.db")
+    now = int(time.time())
+    a, b, c = "0x" + "11" * 20, "0x" + "22" * 20, "0x" + "33" * 20
+
+    def buy(w, token, ts):
+        ds.repo.ingest_trade(Trade(
+            chain="base", tx_hash=f"0x{abs(hash((w, token, ts))) % (10**60):060x}",
+            wallet=w, token=token, side="buy", qty=1.0, usd=500.0, ts=ts,
+            source="test"))
+
+    # b enters five of the same tokens within seconds of a; c shares one.
+    for i in range(5):
+        tok = f"0x{i:040x}"
+        buy(a, tok, now - i * 4000)
+        buy(b, tok, now - i * 4000 + 20)
+    shared = "0x" + "99" * 20
+    buy(a, shared, now - 50_000)
+    buy(c, shared, now - 50_000 + 30)
+
+    got = connections.for_wallet("base", a)
+    names = {r["wallet"]: r for r in got["related"]}
+    check("repeated co-entry is a relationship", b in names, True)
+    check("a single shared token is not", c in names, False)
+    check("and the repeated one names its count",
+          "5 of the same tokens" in names[b]["evidence"][0]["text"], True)
+    check("its level reflects repetition, not one coincidence",
+          names[b]["level"] in ("likely", "strong"), True)
+
+
+def test_connections_never_claim_a_shared_owner():
+    """The levels stop at strong. Nothing available can establish ownership."""
+    import ast
+    import inspect
+    from intel import connections
+
+    # Docstrings stripped first. This module DOCUMENTS that it never claims a
+    # shared owner, so a flat search finds the promise and reports it as the
+    # violation -- the trap CLAUDE.md already records twice.
+    tree = ast.parse(inspect.getsource(connections))
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef,
+                             ast.ClassDef)) and ast.get_docstring(node):
+            node.body = node.body[1:] or [ast.Pass()]
+    code = ast.unparse(tree).lower()
+    for banned in ("same person", "same owner", "confirmed", "owned by"):
+        check(f"no code claims {banned!r}", banned in code, False)
+    check("the levels are possible / likely / strong",
+          [n for n, _ in connections.LEVELS], ["strong", "likely", "possible"])
+
+
+def test_a_fresh_wallet_funded_by_an_exchange_is_not_notable():
+    """TEST 8. Most people fund from an exchange -- it is the ABSENCE of a
+    signal, not a mark against the wallet."""
+    from intel import connections, funding
+    ds = _conn_store("fresh.db")
+    binance = sorted(funding.KNOWN_EXCHANGES["ethereum"])[0]
+    cex_kid, friend_kid = "0x" + "aa" * 20, "0x" + "bb" * 20
+    backer = "0x" + "cc" * 20
+    _fund(ds, "ethereum", binance, cex_kid, usd=500.0)
+    _fund(ds, "ethereum", backer, friend_kid, usd=18_000.0)
+
+    from_cex = connections.freshness("ethereum", cex_kid, tx_count=2)
+    from_friend = connections.freshness("ethereum", friend_kid, tx_count=2)
+
+    check("exchange funding is detected", from_cex["funder_is_exchange"], True)
+    check("and scores lower than non-exchange funding",
+          from_cex["confidence"] < from_friend["confidence"], True)
+    check("it is described as ordinary, not suspicious",
+          "tells us nothing about who is behind it" in
+          " ".join(r["text"] for r in from_cex["reasons"]), True)
+    check("the non-exchange one names its funder",
+          from_friend["funder_is_exchange"], False)
+    check("and its opening size",
+          "$18.0k" in " ".join(r["text"] for r in from_friend["reasons"]), True)
+    check("the notable one is marked notable",
+          from_friend["verdict"], "notable")
+
+    # No funding recorded at all is unknown, never "funded by nobody".
+    blank = connections.freshness("ethereum", "0x" + "ff" * 20)
+    check("an unfunded-looking wallet is unknown", blank["confidence"], None)
+    check("with the reason said",
+          "where its money came from is unknown" in
+          " ".join(r["text"] for r in blank["reasons"]), True)
+
+
+def test_relationship_analysis_only_runs_when_the_event_is_worth_it():
+    """§35 staging, asserted on the call rather than read from a comment."""
+    import inspect
+    from ai import enrich
+    src = inspect.getsource(enrich.for_alert)
+    check("connections are gated on the tier",
+          "tier.get(\"tier\", 0) >= tiers.L3" in src, True)
+    check("and the gate sits after the tier is computed",
+          src.index("tier = tiers.classify") < src.index("connections.for_wallet"),
+          True)
+
+
+def test_the_card_shows_connections_and_says_when_there_are_none():
+    """§15: never an empty noisy list, never a CEX-only link."""
+    from audit import render
+
+    with_links = render.watch_alert({**_hit(), "intel": {
+        "signal": {}, "buy": {},
+        "connections": {"available": True, "checked": True, "found": 2,
+                        "related": [
+                            {"wallet": "0x" + "a1" * 20, "score": 89.0,
+                             "level": "strong",
+                             "evidence": [{"kind": "direct_funding",
+                                           "text": "sent this wallet its funding ($18.0k)"}]},
+                            {"wallet": "0x" + "b2" * 20, "score": 74.0,
+                             "level": "likely",
+                             "evidence": [{"kind": "co_trading",
+                                           "text": "entered 6 of the same tokens within 3 minutes"}]},
+                        ]}}})
+    check("the section appears", "CONNECTIONS" in with_links, True)
+    check("with the confidence", "89/100" in with_links, True)
+    check("and the evidence", "sent this wallet its funding" in with_links, True)
+
+    none = render.watch_alert({**_hit(), "intel": {
+        "signal": {}, "buy": {},
+        "connections": {"available": True, "checked": True, "found": 0,
+                        "related": [],
+                        "reason": "no non-exchange wallet relationship found"}}})
+    check("an empty result says so", "no non-exchange wallet relationship"
+          in none, True)
+
+    # Not checked at all renders nothing, rather than "none found".
+    absent = render.watch_alert({**_hit(), "intel": {
+        "signal": {}, "buy": {},
+        "connections": {"available": False, "related": [],
+                        "reason": "no durable store"}}})
+    check("an unchecked wallet shows no section at all",
+          "CONNECTIONS" in absent, False)
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

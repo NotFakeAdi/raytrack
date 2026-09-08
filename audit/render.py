@@ -2048,6 +2048,65 @@ def _reclassify(tiers: list[str], intel: dict) -> list[str]:
     return swapped or [head]
 
 
+def _connections_block(intel: dict) -> list[str]:
+    """Other wallets this one is connected to, exchanges excluded.
+
+    §15. An empty section is never printed as an empty list: "no non-exchange
+    relationship found" and "we did not look" are different sentences, and an
+    empty box reads as neither.
+
+    Nothing here says two wallets have the same owner. The levels stop at
+    "strong" because nothing available can establish ownership, and a card
+    that claimed it would be asserting something no provider knows.
+    """
+    c = (intel or {}).get("connections") or {}
+    if not c.get("available"):
+        return []
+    related = c.get("related") or []
+    if not related:
+        return ["", "🔗 <b>CONNECTIONS</b>",
+                quoted([f"<i>{esc(c.get('reason') or 'none found')}.</i>"])]
+    rows = []
+    for r in related[:3]:
+        why = "; ".join(e["text"] for e in (r.get("evidence") or [])[:2])
+        rows.append(f"<code>{esc(_short_addr(r['wallet']))}</code> — "
+                    f"<b>{esc(r.get('level') or '')}</b> "
+                    f"{r['score']:.0f}/100")
+        if why:
+            rows.append(f"<i>  {esc(why)}</i>")
+    found = c.get("found")
+    if found is not None and found > len(related):
+        rows.append(f"<i>…and {found - len(related)} more</i>")
+    n = found if found is not None else len(related)
+    return ["", f"🔗 <b>CONNECTIONS</b> <i>— {n} non-exchange "
+                f"relationship{'' if n == 1 else 's'}</i>",
+            quoted(rows)]
+
+
+def _freshness_block(intel: dict) -> list[str]:
+    """Where a NEW wallet's money came from. §16.
+
+    "Recently created" is not a signal -- thousands of wallets are created
+    every hour. Where the money came from is, and exchange funding is the
+    ABSENCE of that signal rather than a mark against the wallet: most people
+    fund from an exchange.
+    """
+    f = (intel or {}).get("freshness") or {}
+    if not f.get("available"):
+        return []
+    conf = f.get("confidence")
+    head = ("🌱 <b>NEW WALLET</b>" if conf is None else
+            f"🌱 <b>NEW WALLET {conf:.0f}/100</b> · "
+            f"<i>{esc(f.get('verdict') or '')}</i>")
+    rows = [f"{r['sign']} {esc(r['text'])}" for r in (f.get("reasons") or [])[:4]]
+    return ["", head, quoted(rows)] if rows else []
+
+
+def _short_addr(a) -> str:
+    a = str(a or "")
+    return f"{a[:6]}…{a[-4:]}" if len(a) > 14 else a
+
+
 def _dormancy_banner(intel: dict) -> list[str]:
     """DORMANCY 93/100 · VERIFIED, or the honest alternative.
 
@@ -2666,6 +2725,8 @@ def watch_alert(hit: dict) -> str:
     L += _activity_block(intel)
     L += _significance_block(intel)
     L += _wallet_block(intel)
+    L += _freshness_block(intel)
+    L += _connections_block(intel)
     L += _history_block(intel)
     L += _why_scored(intel)
 

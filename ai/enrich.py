@@ -33,9 +33,9 @@ except Exception:                                   # pragma: no cover
 # will not import -- it is the half of the enrichment that has no dependencies
 # and therefore no excuse for being absent.
 try:
-    from intel import dormancy, significance, signal
+    from intel import connections, dormancy, significance, signal
 except Exception:                                   # pragma: no cover
-    dormancy = significance = signal = None
+    connections = dormancy = significance = signal = None
 
 
 def _ready() -> bool:
@@ -130,6 +130,22 @@ def for_alert(hit: dict, *, allow_claude: bool = True) -> dict:
         tier = tiers.classify(labels, buy_usd=hit.get("buyUsd"),
                               scores=scores, chain=chain)
         out["tier"] = tier
+
+        # 4. Relationship analysis -- STAGE 4, and only when the event is
+        #    worth it.
+        #
+        # §35's staging is not decoration. `connections.for_wallet` costs about
+        # six indexed queries even when it finds nothing, and running it on
+        # every $250 buy took the alert path from two reads to twelve. The tier
+        # is already the bot's answer to "is this event worth spending on", so
+        # it is what gates this rather than a second threshold that would drift
+        # away from it.
+        if connections and _ready() and tier.get("tier", 0) >= tiers.L3:
+            out["connections"] = connections.for_wallet(chain, wallet)
+            if "fresh" in labels:
+                out["freshness"] = connections.freshness(
+                    chain, wallet, first_tx_ts=hit.get("firstTxTs"),
+                    tx_count=hit.get("txCount"))
 
         # 4. The model's brief -- and ONLY when a model is going to read it.
         #

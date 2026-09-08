@@ -16,6 +16,17 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.08.74",
+        "headline": "The admin dashboard actually renders",
+        "fixed": [
+            "<b>/admin</b> loaded as a blank white page. The bundle asked for "
+            "its script and stylesheet at the site root while the bot only "
+            "serves them under <code>/admin</code>, so both 404'd — the page "
+            "arrived, nothing started, and the tab title looked right the "
+            "whole time.",
+        ],
+    },
+    {
         "version": "2026.09.08.73",
         "headline": "The admin token takes effect without a restart",
         "fixed": [

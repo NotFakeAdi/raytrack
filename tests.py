@@ -2106,16 +2106,17 @@ def test_since_you_started_watching_means_this_chat():
           'mcap_at_watch(hit["mint"], chat_id)' in card, True)
     src = inspect.getsource(app.watch_buys)
     check("and it is built inside the per-chat loop",
-          "_watch_card(hit, chat_id" in src, True)
+          "_watch_card(hit, chat_id, extra)" in src, True)
     # The enrichment is computed ONCE, outside the loop, and handed to every
     # room's card. Inside it would score the same wallet once per chat.
     check("the enrichment is computed once for the wallet",
           src.index("extra = _enrich(hit)") < src.index("for chat_id in"), True)
-    check("and every room's card is given it",
-          "_watch_card(hit, chat_id, extra)" in src, True)
+    check("and the enrichment is the third argument, not a fourth call",
+          src.count("_watch_card(") == src.count("_watch_card(hit, chat_id, extra)"),
+          True)
     worker = inspect.getsource(app.followup_worker)
     check("the top-up note goes through the same place",
-          "_watch_card(note, chat_id" in worker, True)
+          "_watch_card(note, chat_id, extra)" in worker, True)
     # And through the same ENRICHMENT. This site built its card with no
     # intelligence at all, so a top-up held back during a wallet's quiet
     # window came out as the old four-line notice while the identical event on
@@ -7984,61 +7985,66 @@ def test_the_alert_path_does_not_go_and_read_a_blockchain():
     # context.build falls through to profile.build when no cached profile
     # exists, and that walks every trade, transaction and position the wallet
     # has: 47 queries per alert, measured 2026-09-08, on a path that had
-    # already produced its whole card from three. A third of a millisecond on
-    # SQLite and 47 round trips against Postgres. The brief is built only when
+    # already produced its whole card from three. The brief is built only when
     # a model is going to read it, and this is the assertion that keeps it
     # that way -- a source check would pass with the call restored.
+    #
+    # ONLY query() is wrapped, and that is the whole point.
+    #
+    # data/engine.py funnels everything through it -- scalar() calls one(),
+    # one() calls query(), and only query() reaches a cursor. Wrapping all
+    # three counted a single scalar() three times and a single one() twice, so
+    # the number this test asserted against was never the number of database
+    # round trips. Measured both ways on the same path: 12 wrapper hits
+    # against 8 real round trips escalated, 3 against 2 ordinary. Wrapping the
+    # funnel alone counts each round trip exactly once, and the budgets below
+    # are tighter in real terms than the ones they replace.
     import tempfile, os
     from data import engine
     from data import store as ds
     ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "cost.db"))
-    counted = {"n": 0}
-    reals = {}
-    for name in ("query", "one", "scalar"):
-        reals[name] = getattr(engine, name)
 
-        def wrapped(*a, _r=reals[name], **kw):
-            counted["n"] += 1
-            return _r(*a, **kw)
-        setattr(engine, name, wrapped)
-    try:
-        counted["n"] = 0
-        e2.for_alert(_hit())
-        n = counted["n"]
-    finally:
-        for name, fn in reals.items():
-            setattr(engine, name, fn)
-    check(f"an escalated alert stays bounded (measured {n})", n <= 15, True)
+    def _round_trips(hit):
+        """Real database round trips for one enrichment."""
+        seen = {"n": 0}
+        real = engine.query
+
+        def counting(*a, **kw):
+            seen["n"] += 1
+            return real(*a, **kw)
+        engine.query = counting
+        try:
+            e2.for_alert(hit)
+        finally:
+            engine.query = real
+        return seen["n"]
+
+    n = _round_trips(_hit())
+    check(f"an escalated alert stays bounded (measured {n} round trips)",
+          n <= 10, True)
 
     # And an ORDINARY alert -- the common case, and the one that must stay
     # cheap -- does not pay for relationship analysis at all.
     #
-    # This is §35's staging asserted rather than assumed. Connections cost
-    # about six indexed queries even when they find nothing, and running them
-    # on every $250 buy took the path from two reads to twelve. The tier
-    # decides, so a small fresh buy must come in near the floor.
+    # This is the staged-escalation rule asserted rather than assumed.
+    # Connections cost about six indexed queries even when they find nothing,
+    # and running them on every $250 buy took the path from two reads to
+    # eight. The tier decides, so a small fresh buy must come in near the floor.
     plain = _hit(labels=["fresh"], buyUsd=260.0, mcap=9_000_000,
                  token={"mcap": 9_000_000, "liquidity": 2_000_000,
                         "volume24h": 800_000})
-    for name in ("query", "one", "scalar"):
-        setattr(engine, name, reals[name])
-    counted["n"] = 0
-    for name in ("query", "one", "scalar"):
-        real = reals[name]
-
-        def wrapped(*a, _r=real, **kw):
-            counted["n"] += 1
-            return _r(*a, **kw)
-        setattr(engine, name, wrapped)
-    try:
-        e2.for_alert(plain)
-        cheap = counted["n"]
-    finally:
-        for name, fn in reals.items():
-            setattr(engine, name, fn)
+    cheap = _round_trips(plain)
     check(f"an ordinary alert does not pay for relationship analysis "
-          f"(measured {cheap})", cheap <= 6, True)
+          f"(measured {cheap} round trips)", cheap <= 3, True)
     check("and the escalated one genuinely did more work", n > cheap, True)
+
+    # The funnel itself, asserted -- if one() ever stopped going through
+    # query(), the measurement above would silently start under-counting.
+    import inspect as _i
+    check("one() goes through query()",
+          "query(" in _i.getsource(engine.one), True)
+    check("and scalar() goes through one()",
+          "one(" in _i.getsource(engine.scalar), True)
 
 
 def test_the_alert_time_snapshot_holds_no_future():
@@ -9758,6 +9764,269 @@ def test_the_source_of_truth_map_matches_the_code():
     from services import position_service
     check("and the canonical reader wraps them rather than replacing them",
           hasattr(position_service, "best"), True)
+
+
+# ---------------------------------------------------------------------------
+# Recovery pass, 2026-09-08. Regression cover for damage found while auditing
+# the previous session, so the same failures cannot recur silently.
+# ---------------------------------------------------------------------------
+
+def test_an_unexpected_follow_up_status_cannot_hide_a_row():
+    """Found auditing the reliability pass, in the module that pass fixed.
+
+    A row with done=0 and a status outside the expected set -- 'closed', NULL,
+    or anything a future writer invents -- was neither claimable nor counted.
+    It could never be sent and never showed as a backlog: a lost update that
+    looks exactly like a delivered one.
+
+    `done` is the terminal flag; `status` only refines WHY. So anything with
+    done=0 is open whatever its status, and an unknown status is now sent
+    rather than swallowed -- a duplicate message is recoverable, a lost one is
+    not.
+    """
+    db = _fu_store("status.db")
+    _sched(db)
+
+    for odd in ("closed", "weird", None, "pending", "retrying"):
+        with db._lock, db.conn() as c:
+            c.execute("UPDATE followups SET done=0, status=?, next_try_ts=NULL",
+                      (odd,))
+        h = db.followup_health()
+        check(f"status={odd!r} still counts as pending", h["pending"], 1)
+        check(f"status={odd!r} has a due time", h["oldest_due_ts"] is not None,
+              True)
+        check(f"status={odd!r} agrees with the counter",
+              db.pending_followups(), 1)
+        with db._lock, db.conn() as c:
+            c.execute("UPDATE followups SET done=0, status=?, next_try_ts=NULL",
+                      (odd,))
+        check(f"status={odd!r} is claimable", len(db.claim_followups()), 1)
+
+    # 'sending' is the ONE status that withholds a row, and it still does --
+    # that is the concurrency guard, not a hiding place.
+    with db._lock, db.conn() as c:
+        c.execute("UPDATE followups SET done=0, status='sending'")
+    check("an in-flight row is not claimed twice", len(db.claim_followups()), 0)
+    check("but it is visible as in flight",
+          db.followup_health()["in_flight"], 1)
+    check("and recovery can return it", db.recover_followups(older_than=0), 1)
+
+    # done=1 is terminal whatever the status says.
+    with db._lock, db.conn() as c:
+        c.execute("UPDATE followups SET done=1, status='pending'")
+    h = db.followup_health()
+    check("a finished row never counts as pending", h["pending"], 0)
+    check("nor produces a due time", h["oldest_due_ts"], None)
+    check("and is not claimable", len(db.claim_followups()), 0)
+
+
+def test_the_query_budget_counts_round_trips_not_wrapper_calls():
+    """The budget assertion was measuring the wrong thing entirely.
+
+    data/engine.py funnels everything through query(): scalar() calls one(),
+    one() calls query(), and only query() reaches a cursor. Wrapping all three
+    counted one scalar() three times and one one() twice -- so the number the
+    test asserted against was never the number of database round trips.
+    """
+    import inspect
+    from data import engine
+
+    check("one() delegates to query()",
+          "query(" in inspect.getsource(engine.one), True)
+    check("scalar() delegates to one()",
+          "one(" in inspect.getsource(engine.scalar), True)
+    check("only query() touches a cursor",
+          "cursor(" in inspect.getsource(engine.query), True)
+    check("so wrapping one() alone would double-count a scalar",
+          "cursor(" in inspect.getsource(engine.scalar), False)
+
+    # And the budget test itself wraps the funnel, not the three names.
+    src = inspect.getsource(test_the_alert_path_does_not_go_and_read_a_blockchain)
+    check("the budget test wraps query()", "engine.query = counting" in src, True)
+    check("and does not wrap scalar as well",
+          'setattr(engine, "scalar"' in src, False)
+
+
+def test_norm_address_folds_both_prefix_cases_and_leaves_solana_alone():
+    """The fold was widened to `0X` during the intelligence pass.
+
+    Safe because base58 has no `0` in its alphabet at all, so no Solana mint or
+    wallet can begin with one -- the fold cannot reach a case-sensitive
+    address. Pinned here because the reasoning is not obvious from the code.
+    """
+    from data.models import norm_address
+
+    lower = "0x" + "A" * 40
+    upper = "0X" + "A" * 40
+    check("a lowercase prefix folds", norm_address("base", lower),
+          "0x" + "a" * 40)
+    check("an uppercase prefix folds the same way",
+          norm_address("base", upper), "0x" + "a" * 40)
+    check("so the two spell one wallet, not two",
+          norm_address("base", lower), norm_address("base", upper))
+
+    # Length-guarded: a short string that happens to start 0x is not an
+    # address and must not be mangled.
+    check("a short 0x string is untouched", norm_address("base", "0xTOOSHORT"),
+          "0xTOOSHORT")
+    check("an empty address stays empty", norm_address("base", ""), "")
+
+    # Solana is case-SENSITIVE base58 and must never be folded.
+    mint = "So11111111111111111111111111111111111111112"
+    check("a Solana mint keeps its case", norm_address("solana", mint), mint)
+    check("base58 has no zero, so no Solana address can start with one",
+          "0" in "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz",
+          False)
+
+
+def test_no_dead_duplicate_of_the_relationship_reader():
+    """intel/connections.among() duplicated intel/signal.relatedness().
+
+    relatedness() is wired (the cluster-intel path) and tested; among() was
+    referenced nowhere and did the same job with an O(n^2) pairwise loop where
+    relatedness() uses one query. Removed during the recovery pass; this stops
+    it coming back.
+    """
+    from intel import connections, signal
+
+    check("the wired reader exists", hasattr(signal, "relatedness"), True)
+    check("and the dead duplicate does not",
+          hasattr(connections, "among"), False)
+
+    # The functions that ARE used are untouched.
+    for name in ("for_wallet", "freshness"):
+        check(f"connections.{name} survives", hasattr(connections, name), True)
+
+    # And it is actually wired, not merely present.
+    import inspect
+    import app
+    check("relatedness is called from the cluster path",
+          "signal.relatedness(" in inspect.getsource(app._cluster_intel), True)
+
+
+def test_every_card_renderer_is_reachable_from_production():
+    """The render.py rebuild after the checkout accident could have left a
+    block defined but never called -- which looks identical to working code.
+
+    Each renderer here is asserted reachable from a real send path, not merely
+    present in the file.
+    """
+    import inspect
+    from audit import render
+    import app
+
+    watch_alert = inspect.getsource(render.watch_alert)
+    watch_dca = inspect.getsource(render.watch_dca)
+    summary = inspect.getsource(render.summary)
+    worker = inspect.getsource(app.followup_worker)
+
+    for fn in ("_signal_banner", "_dormancy_banner", "_activity_block",
+               "_significance_block", "_wallet_block", "_freshness_block",
+               "_connections_block", "_history_block", "_why_scored",
+               "_reclassify"):
+        check(f"{fn} is used by the first-buy card", f"{fn}(" in watch_alert,
+              True)
+
+    for fn in ("_conviction_banner", "_position_change_block", "_why_conviction",
+               "_legs_block", "_significance_block", "_wallet_block",
+               "_connections_block", "_history_block"):
+        check(f"{fn} is used by the top-up card", f"{fn}(" in watch_dca, True)
+
+    check("scan_changes is used by the scan card", "scan_changes(" in summary,
+          True)
+    check("followup is sent by the worker", "audit_render.followup(" in worker,
+          True)
+
+    # Every one of them survives an empty payload, which is the contract that
+    # keeps the intelligence additive: no enrichment, no block.
+    for fn in (render._signal_banner, render._dormancy_banner,
+               render._activity_block, render._significance_block,
+               render._freshness_block, render._connections_block,
+               render._history_block, render._why_scored,
+               render._conviction_banner, render._position_change_block,
+               render._why_conviction):
+        check(f"{fn.__name__} renders nothing from an empty payload",
+              fn({}), [])
+    check("_legs_block too", render._legs_block({}, {}), [])
+    check("scan_changes too", render.scan_changes({}), [])
+
+    # _wallet_block is the deliberate exception, and the exception is the
+    # point: an absent profile SAYS it is absent. Rendering nothing would let
+    # a reader conclude the bot checked the wallet and found nothing to say,
+    # when it did not check at all -- the same unknown-is-not-zero rule the
+    # rest of this file turns on.
+    bare = render._wallet_block({})
+    check("_wallet_block says a profile is missing rather than staying silent",
+          any("not a finding about the wallet" in l for l in bare), True)
+    check("and still names the section", any("WALLET INTELLIGENCE" in l
+                                             for l in bare), True)
+
+
+def test_the_worst_case_card_stays_inside_telegrams_limit():
+    """Cards grew a great deal across these passes. fit() drops whole lines
+    rather than cutting one in half, so an over-long card loses its tail
+    SILENTLY -- which is why the boundary is asserted rather than assumed."""
+    from audit import render
+
+    now = int(time.time())
+    intel = {
+        "signal": {"score": 87.0, "band": "strong", "confidence": "high",
+                   "axes_missing": [],
+                   "reasons": [{"sign": "+", "text": "x" * 70}] * 8},
+        "buy": {"score": 88.0, "band": "strong", "worth_exact": True,
+                "ratios": {"mcap": 0.02, "liquidity": 0.088, "volume": 0.043,
+                           "wallet": 0.047},
+                "first_entry": True, "inputs_missing": []},
+        "dormancy": {"confidence": 93.0, "verdict": "verified",
+                     "classification": "dormant", "headline": "DORMANT",
+                     "gap_sec": 17 * 86400, "ratio": 8.1,
+                     "stats": {"episodes": 40, "median_gap_sec": 172800,
+                               "max_gap_sec": 432000, "active_days_90d": 22,
+                               "episodes_90d": 30},
+                     "reasons": [{"sign": "+", "text": "y" * 80}] * 3},
+        "quality": {"available": True,
+                    "scores": {k: {"score": 80.0, "confidence": "high"}
+                               for k in ("smart_money", "trader", "bot",
+                                         "whale", "kol_like", "sniper")},
+                    "trading": {"win_rate": 67.0, "graded_positions": 40,
+                                "trade_count": 142, "median_hold_seconds": 840,
+                                "early_entry_rate": 63.0,
+                                "early_entry_samples": 30, "min_graded": 8},
+                    "pnl": {"realised_usd": 41800.0, "priced_positions": 40,
+                            "positions": 44},
+                    "data_quality": {"level": "good"}},
+        "connections": {"available": True, "checked": True, "found": 5,
+                        "related": [{"wallet": "0x" + "a" * 40, "score": 89.0,
+                                     "level": "strong",
+                                     "evidence": [{"kind": "direct_funding",
+                                                   "text": "z" * 60}]}] * 3},
+        "history": [{"triggered_at": now - i * 86400, "symbol": f"TOK{i}",
+                     "alert_type": "dormant_whale", "signal_score": 80.0,
+                     "peak_roi_pct": 184.0, "token": "0x" + "b" * 40}
+                    for i in range(5)],
+    }
+    hit = {"kind": "major", "chain": "base", "mint": "0x" + "2" * 40,
+           "owner": "0x" + "1" * 40, "sig": "0x" + "a" * 64, "ts": now,
+           "symbol": "ASTEROID", "labels": ["dormant_10d", "whale", "fresh"],
+           "reasons": ["r" * 90] * 4, "buyUsd": 8400.0, "qty": 14_200_000,
+           "mcap": 420_000, "mcapAtWatch": 100_000,
+           "token": {"mcap": 420_000, "price": 0.0003, "liquidity": 96_000,
+                     "volume24h": 180_000, "change24h": 45.0},
+           "usdKnown": True, "usdTotal": 312_000, "positionCount": 9,
+           "positions": [{"symbol": f"T{i}", "usd": 5000.0} for i in range(6)],
+           "priorTxs": 0, "firstTxTs": now - 900 * 86400, "txCount": 412,
+           "txCountExact": True, "dormantGapSec": 17 * 86400,
+           "gmgn": {"winRate": 67, "netUsd": 41800, "avgHoldSec": 840},
+           "intel": intel}
+
+    card = render.watch_alert(hit)
+    check(f"a maximal card fits Telegram ({len(card)} of {render.CAP})",
+          len(card) <= render.CAP, True)
+    check("and nothing was dropped to make it fit",
+          "lines omitted" in card or "…and" in card[-120:], False)
+    # Real headroom, not "it happens to fit today".
+    check(f"with room to grow ({render.CAP - len(card)} chars)",
+          render.CAP - len(card) >= 100, True)
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

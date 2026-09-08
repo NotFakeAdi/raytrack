@@ -26,9 +26,7 @@ two wallets have the same owner, because nothing available can establish that.
 """
 from __future__ import annotations
 
-import time
-
-from . import funding, relations
+from . import funding
 
 try:
     from data import engine
@@ -255,34 +253,6 @@ def _co_entries(chain: str, wallet: str) -> list[dict]:
         "WHERE t.chain=? AND t.wallet=? AND t.side='buy' "
         "GROUP BY o.wallet ORDER BY tokens DESC LIMIT 20",
         (CO_WINDOW, CO_WINDOW, chain, wallet))
-
-
-@_safe(lambda: {"linked": 0, "pairs": 0, "note": None})
-def among(chain: str, wallets: list[str]) -> dict:
-    """How connected a GROUP of wallets is -- for cluster and scan cards.
-
-    Answers "are these independent opinions or one", which is the difference
-    between several smart wallets agreeing and one person with several keys.
-    """
-    uniq = sorted({w for w in wallets if w})
-    if len(uniq) < 2 or not _ready():
-        return {"linked": 0, "pairs": 0, "note": None}
-    pairs = len(uniq) * (len(uniq) - 1) // 2
-    linked, kinds = 0, set()
-    for i, a in enumerate(uniq):
-        for b in uniq[i + 1:]:
-            for finder in (relations.shared_funder, relations.co_trading):
-                got = finder(chain, a, b)
-                if got:
-                    linked += 1
-                    kinds.add(got.get("kind") or finder.__name__)
-                    break
-    return {
-        "pairs": pairs, "linked": linked, "kinds": sorted(kinds),
-        "note": (f"{linked} of {pairs} wallet pairs here are linked by "
-                 f"non-exchange evidence — treat these as fewer independent "
-                 f"opinions than wallets") if linked else None,
-    }
 
 
 def _short(a: str | None) -> str:

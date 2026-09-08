@@ -252,17 +252,21 @@ def claim_followups(limit: int = 20):
     """
     now = int(time.time())
     with _lock, conn() as c:
+        # done=0 is what makes a row open. An unexpected status must not
+        # hide it: a row nobody can claim and nobody counts is a lost update
+        # that looks like a delivered one.
         rows = c.execute(
             "SELECT * FROM followups WHERE done=0 "
-            "AND status IN ('pending','retrying') "
+            "AND (status IS NULL OR status <> 'sending') "
             "AND due_ts<=? AND (next_try_ts IS NULL OR next_try_ts<=?) "
             "ORDER BY due_ts LIMIT ?", (now, now, limit)).fetchall()
         got = [dict(r) for r in rows]
         for r in got:
             c.execute(
                 "UPDATE followups SET status='sending', attempts=attempts+1, "
-                "last_attempt_ts=? WHERE id=? AND status IN "
-                "('pending','retrying')", (now, r["id"]))
+                "last_attempt_ts=? WHERE id=? AND done=0 "
+                "AND (status IS NULL OR status <> 'sending')",
+                (now, r["id"]))
             r["attempts"] = (r.get("attempts") or 0) + 1
     return got
 
@@ -326,7 +330,7 @@ def due_followups(limit: int = 20):
     with _lock, conn() as c:
         rows = c.execute(
             "SELECT * FROM followups WHERE done=0 "
-            "AND status IN ('pending','retrying') AND due_ts<=? "
+            "AND (status IS NULL OR status <> 'sending') AND due_ts<=? "
             "AND (next_try_ts IS NULL OR next_try_ts<=?) "
             "ORDER BY due_ts LIMIT ?", (now, now, limit)).fetchall()
     return [dict(r) for r in rows]
@@ -345,9 +349,11 @@ def close_followup(fid: int):
 
 def pending_followups() -> int:
     with _lock, conn() as c:
+        # Every open row, whatever its status. This and followup_health used
+        # to disagree about NULL -- the display called it pending, the SQL
+        # excluded it -- so /health could show a row the counter denied.
         return c.execute(
-            "SELECT COUNT(*) n FROM followups WHERE done=0 AND "
-            "status IN ('pending','retrying','sending')").fetchone()["n"]
+            "SELECT COUNT(*) n FROM followups WHERE done=0").fetchone()["n"]
 
 
 def followup_health() -> dict:
@@ -367,16 +373,20 @@ def followup_health() -> dict:
                          "WHERE done=0 GROUP BY status").fetchall()
         oldest = c.execute(
             "SELECT MIN(due_ts) t FROM followups WHERE done=0 AND "
-            "status IN ('pending','retrying')").fetchone()["t"]
+            "(status IS NULL OR status <> 'sending')").fetchone()["t"]
         failed = c.execute(
             "SELECT COUNT(*) n FROM followups WHERE status IN "
             "('failed','permanent')").fetchone()["n"]
     by = {(r["status"] or "pending"): r["n"] for r in lifetime}
     open_by = {(r["status"] or "pending"): r["n"] for r in live}
+    # Pending is "open and not in flight", counted from the open rows rather
+    # than from a list of known status names -- a status nobody anticipated
+    # still shows up as work outstanding instead of disappearing.
+    in_flight = open_by.get("sending", 0)
     return {"by_status": by,
             "open_by_status": open_by,
-            "pending": open_by.get("pending", 0) + open_by.get("retrying", 0),
-            "in_flight": open_by.get("sending", 0),
+            "pending": sum(open_by.values()) - in_flight,
+            "in_flight": in_flight,
             "failed": failed,
             "oldest_due_ts": oldest}
 

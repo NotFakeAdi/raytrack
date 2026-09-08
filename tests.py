@@ -12,6 +12,7 @@ with a line here.
 import os
 import sys
 import tempfile
+import time
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
 os.environ.setdefault("TELEGRAM_BOT_TOKEN", "test")
@@ -2105,7 +2106,13 @@ def test_since_you_started_watching_means_this_chat():
           'mcap_at_watch(hit["mint"], chat_id)' in card, True)
     src = inspect.getsource(app.watch_buys)
     check("and it is built inside the per-chat loop",
-          "_watch_card(hit, chat_id)" in src, True)
+          "_watch_card(hit, chat_id" in src, True)
+    # The enrichment is computed ONCE, outside the loop, and handed to every
+    # room's card. Inside it would score the same wallet once per chat.
+    check("the enrichment is computed once for the wallet",
+          src.index("extra = _enrich(hit)") < src.index("for chat_id in"), True)
+    check("and every room's card is given it",
+          "_watch_card(hit, chat_id, extra)" in src, True)
     worker = inspect.getsource(app.followup_worker)
     check("the top-up note goes through the same place",
           "_watch_card(note, chat_id)" in worker, True)
@@ -7005,11 +7012,17 @@ def test_the_watcher_does_not_need_claude():
     src = inspect.getsource(app._enrich)
     check("the alert path wraps enrichment", "except Exception" in src, True)
     check("and returns an empty dict on failure", "return {}" in src, True)
-    tail = inspect.getsource(app._enrich_tail)
-    check("an empty enrichment appends nothing",
-          app._enrich_tail({}), "")
-    check("so the card is byte-identical without it",
-          'if not extra' in tail, True)
+    # The enrichment is woven into the card now rather than appended under it,
+    # so "no enrichment, no change" is asserted against the card itself --
+    # which is stronger than asserting an empty string from a tail function.
+    from audit import render
+    bare = {"chain": "base", "mint": "0x" + "9" * 40, "owner": "0x" + "8" * 40,
+            "symbol": "T", "labels": ["fresh"], "buyUsd": 100, "sig": "0xs"}
+    check("an empty enrichment changes nothing",
+          render.watch_alert(bare), render.watch_alert({**bare, "intel": {}}))
+    check("and a broken one cannot take the card away",
+          len(render.watch_alert({**bare, "intel": {"signal": None,
+                                                    "buy": None}})) > 200, True)
 
 
 def test_enrichment_never_changes_the_alert_itself():
@@ -7598,6 +7611,494 @@ def test_the_chain_validator_matches_the_capability_table():
           sorted(c.key for c in chains.ALL),
           ["base", "bnb", "ethereum", "robinhood", "solana"])
 
+
+
+# ---------------------------------------------------------------------------
+# Phase 6: the intelligence that reaches the card.
+#
+# The bug these were written against: a dormant whale holding $312k across nine
+# positions, with 412 transactions behind it, produced exactly one line of
+# enrichment -- "Thin history" -- and the run after it produced "whale 62".
+# Measured 2026-09-08. Every test here is one sentence the card could not say.
+# ---------------------------------------------------------------------------
+
+def _hit(**over):
+    """A judged buy, in the shape judge_base actually returns."""
+    now = int(time.time())
+    base = {
+        "kind": "major", "chain": "base", "mint": "0x" + "22" * 20,
+        "owner": "0x" + "11" * 20, "sig": "0x" + "ab" * 32, "ts": now,
+        "symbol": "ASTEROID", "labels": ["dormant_10d", "whale"],
+        "reasons": ["asleep for 47 days", "holds $312k"],
+        "buyUsd": 4200.0, "qty": 14_200_000, "mcap": 7_500_000,
+        "mcapAtWatch": 6_900_000,
+        "token": {"mcap": 7_500_000, "price": 0.00053, "liquidity": 1_200_000,
+                  "volume24h": 545_000, "pairCreatedAt": (now - 3600) * 1000},
+        "usdKnown": True, "usdTotal": 312_000, "positionCount": 9,
+        "positions": [], "unpricedCount": 0,
+        "firstTxTs": now - 900 * 86400, "lastTxTs": now - 47 * 86400,
+        "dormantGapSec": 47 * 86400, "wokeSec": 47 * 86400,
+        "txCount": 412, "txCountExact": True,
+        "priorTxs": 0, "heldBefore": None, "position": None, "gmgn": None,
+    }
+    base.update(over)
+    return base
+
+
+def test_the_same_dollars_mean_different_things_on_different_tokens():
+    """$500 is a rounding error at a $10M cap and a position at $50k.
+
+    The card printed the dollar figure and left the reader to do the division
+    -- the one question it had every number needed to answer.
+    """
+    from intel import significance
+
+    big = significance.score(buy_usd=500, mcap=10_000_000,
+                             liquidity=2_000_000, volume24h=900_000)
+    small = significance.score(buy_usd=500, mcap=50_000,
+                               liquidity=30_000, volume24h=40_000)
+    check("the same buy scores lower against a large cap",
+          big["score"] < small["score"], True)
+    check("and the gap is a real one, not a rounding difference",
+          small["score"] - big["score"] > 25, True)
+
+    # Liquidity, holding everything else equal.
+    thin = significance.score(buy_usd=500, mcap=1_000_000, liquidity=8_000)
+    deep = significance.score(buy_usd=500, mcap=1_000_000, liquidity=5_000_000)
+    check("thin liquidity makes the same buy more significant",
+          thin["score"] > deep["score"], True)
+
+    # Wallet size: conviction, not size.
+    poor = significance.score(buy_usd=500, mcap=1_000_000, liquidity=100_000,
+                              wallet_worth=5_000, worth_kind="exact")
+    rich = significance.score(buy_usd=500, mcap=1_000_000, liquidity=100_000,
+                              wallet_worth=5_000_000, worth_kind="exact")
+    check("$500 from a small wallet is more of a commitment",
+          poor["score"] > rich["score"], True)
+    check("and the ratio is reported, not just used",
+          round(poor["ratios"]["wallet"], 3), 0.1)
+
+    # First entry against a top-up.
+    first = significance.score(buy_usd=500, mcap=1_000_000, liquidity=100_000,
+                               held_before=False)
+    topup = significance.score(buy_usd=500, mcap=1_000_000, liquidity=100_000,
+                               held_before=True)
+    check("a first position outscores adding to one", first["score"] > topup["score"], True)
+    check("and the card is told which it was", first["first_entry"], True)
+
+
+def test_a_buy_nobody_could_measure_is_not_a_strong_buy():
+    """Renormalising over one dimension returned a confident number.
+
+    Measured 2026-09-08: a buy with no market cap, no liquidity, no volume and
+    no wallet worth scored 75 -- "strong" -- purely because it was a first
+    entry, which says nothing about size at all. Two dimensions minimum, one of
+    which must compare the buy to the market or the wallet.
+    """
+    from intel import significance, signal
+
+    blind = significance.score(buy_usd=500, held_before=False)
+    check("a lone position dimension is not a score", blind["score"], None)
+    check("and it says what was missing",
+          "nothing to measure this buy against" in blind["reason_missing"], True)
+
+    # One market dimension on its own is still not enough.
+    one = significance.score(buy_usd=500, mcap=1_000_000)
+    check("one comparison is not enough either", one["score"], None)
+
+    # Two is.
+    two = significance.score(buy_usd=500, mcap=1_000_000, liquidity=50_000)
+    check("two comparisons produce a score", two["score"] is not None, True)
+
+    # A buy that would not price cannot be measured at all.
+    unpriced = significance.score(buy_usd=None, mcap=1_000_000, liquidity=5_000)
+    check("an unpriced buy has no significance score", unpriced["score"], None)
+    check("which is not the same as a significance of zero",
+          "could not be priced" in unpriced["reason_missing"], True)
+
+    # And the event score must not fall back to restating the badge.
+    only_type = signal.signal_score(labels=["dormant_10d", "whale"],
+                                    buy=unpriced, quality=None)
+    check("the signal type alone is not a signal score", only_type["score"], None)
+    check("and it says why",
+          "nothing to score beyond" in only_type["reason_missing"], True)
+
+
+def test_a_low_score_never_takes_the_alert_away():
+    """The whole point of scoring is finding out later whether it was right,
+    and a score that deletes its own evidence can never be evaluated."""
+    import ast
+    from ai import enrich
+    from audit import render
+
+    weak = _hit(labels=["fresh"], buyUsd=120, mcap=40_000_000,
+                token={"mcap": 40_000_000, "liquidity": 9_000_000,
+                       "volume24h": 12_000_000})
+    intel = enrich.for_alert(weak)
+    check("the buy scores badly", intel["signal"]["score"] < 40, True)
+
+    card = render.watch_alert({**weak, "intel": intel})
+    check("the card is still rendered", len(card) > 400, True)
+    check("it still carries the judge's label", "FRESH" in card.upper(), True)
+    check("and the low score is explained rather than hidden",
+          "Low significance buy" in card, True)
+    check("it does not call the wallet bad",
+          "bad wallet" in card.lower(), False)
+
+    # Nothing in the scoring modules can refuse an alert.
+    import inspect
+    from intel import signal, significance
+    for mod in (signal, significance):
+        # Docstrings stripped first. These modules DOCUMENT that they never
+        # suppress an alert, and a flat search finds that promise and reports
+        # it as the violation.
+        tree = ast.parse(inspect.getsource(mod))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.FunctionDef,
+                                 ast.AsyncFunctionDef, ast.ClassDef)) and                     ast.get_docstring(node):
+                node.body = node.body[1:] or [ast.Pass()]
+        code = ast.unparse(tree)
+        for verb in ("suppress", "skip_alert", "drop_alert"):
+            check(f"{mod.__name__} cannot {verb}", verb in code, False)
+
+
+def test_insufficient_history_is_not_a_bad_wallet():
+    """A wallet nobody could score reads as unjudged, never as zero."""
+    from intel import signal
+
+    q = signal.wallet_quality("base", "0x" + "aa" * 20)
+    check("an unprofiled wallet is not available", q["available"], False)
+    check("and says so in words", bool(q["reason"]), True)
+    check("with no score invented", q["quality"], None)
+
+    # Two closed positions is not a win rate.
+    doc = {"scores": {"smart_money": {"score": None, "confidence": "none"},
+                      "trader": {"score": 55.0, "confidence": "low"}},
+           "trading": {"trade_count": 4, "graded_positions": 2,
+                       "win_rate": 100.0},
+           "pnl": {}, "data_quality": {"level": "thin"}, "entry": {}}
+    thin = signal.wallet_quality("base", "0x" + "bb" * 20, profile_doc=doc)
+    check("a win rate over two positions is withheld",
+          thin["trading"]["win_rate"], None)
+    check("and the withholding is stated",
+          thin["trading"]["win_rate_withheld"], True)
+    check("with the threshold beside it",
+          thin["trading"]["min_graded"], signal.MIN_GRADED)
+    check("an unscored axis stays None, never 0",
+          thin["scores"]["smart_money"]["score"], None)
+
+    # The card says it in words rather than omitting the block.
+    from audit import render
+    card = render.watch_alert({**_hit(), "intel": {"quality": thin,
+                                                   "signal": {}, "buy": {}}})
+    check("the card names the withheld rate", "Win rate withheld" in card, True)
+    check("and names how many are needed",
+          f"{signal.MIN_GRADED} needed" in card, True)
+
+
+def test_automation_lowers_what_a_buy_tells_a_reader():
+    """A bot wallet is not a bad wallet. It is a wallet whose buy says less
+    about anybody's conviction, and that belongs in the number rather than in a
+    footnote nobody reads."""
+    from intel import signal
+
+    def doc(bot_score):
+        return {"scores": {"smart_money": {"score": 80.0, "confidence": "high"},
+                           "trader": {"score": 80.0, "confidence": "high"},
+                           "bot": {"score": bot_score, "confidence": "high"}},
+                "trading": {"trade_count": 400, "graded_positions": 40,
+                            "win_rate": 60.0},
+                "pnl": {}, "data_quality": {"level": "good"}, "entry": {}}
+
+    human = signal.wallet_quality("base", "0x" + "cc" * 20, profile_doc=doc(5.0))
+    robot = signal.wallet_quality("base", "0x" + "dd" * 20, profile_doc=doc(95.0))
+    check("the same trading history scores lower when automated",
+          robot["quality"]["score"] < human["quality"]["score"], True)
+    check("and the penalty is named rather than baked in silently",
+          robot["quality"]["automation_penalty"] is not None, True)
+    check("but it is still not called a bad wallet",
+          robot["quality"]["score"] > 30, True)
+
+
+def test_every_wallet_in_a_cluster_is_counted():
+    """§11: three wallets, one unscoreable, is not "smart money 84"."""
+    from intel import signal
+
+    events = [
+        {"wallet": "a", "buy_usd": 1000,
+         "signal": {"score": 91.0}, "quality": {"quality": {"score": 88.0}}},
+        {"wallet": "b", "buy_usd": 500,
+         "signal": {"score": 77.0}, "quality": {"quality": {"score": 70.0}}},
+        {"wallet": "c", "buy_usd": 200,
+         "signal": {"score": None}, "quality": {"quality": {"score": None}}},
+    ]
+    agg = signal.aggregate(events)
+    check("all three wallets are counted", agg["wallets"], 3)
+    check("only two were scored", agg["scored"], 2)
+    check("and the third is reported rather than dropped", agg["unscored"], 1)
+    check("the evidence travels with the number", agg["evidence"], "2/3 wallets scored")
+    check("the strongest wallet is named", agg["strongest"], 91.0)
+    check("wallet quality says its own denominator",
+          agg["wallet_quality_scored"], "2/3")
+    check("the total buy is summed", agg["total_buy_usd"], 1700.0)
+
+    none_scored = signal.aggregate([{"wallet": "x", "signal": {"score": None}}])
+    check("no scoreable wallet produces no score", none_scored["score"], None)
+    check("with the reason attached", bool(none_scored["reason"]), True)
+
+
+def test_a_cluster_of_linked_wallets_is_not_a_consensus():
+    """§12: six wallets that funded each other are not six opinions."""
+    import tempfile, os
+    from data import store as ds
+    from intel import signal
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "rel.db"))
+
+    a, b = "0x" + "a1" * 20, "0x" + "b2" * 20
+    lo, hi = sorted([a, b])
+    ds.engine.execute(
+        "INSERT INTO wallet_relationships(chain,wallet_a,wallet_b,kind,score,"
+        "confidence,evidence,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+        ("base", lo, hi, "shared_funder", 0.7, "likely", None,
+         int(time.time())), write=True)
+
+    rel = signal.relatedness("base", [a, b])
+    check("the pair is counted", rel["pairs"], 1)
+    check("and the link is found", rel["linked"], 1)
+    check("the note warns about independence",
+          "fewer independent opinions" in (rel["note"] or ""), True)
+    check("it never claims common ownership",
+          "same owner" in (rel["note"] or "").lower()
+          or "owned by" in (rel["note"] or "").lower(), False)
+
+    # Unlinked wallets say nothing rather than something reassuring.
+    quiet = signal.relatedness("base", [a, "0x" + "c3" * 20])
+    check("unlinked wallets produce no note", quiet["note"], None)
+
+
+def test_the_card_leads_with_the_score_and_says_why():
+    """§10: the signal score is not buried under generic wallet text."""
+    from ai import enrich
+    from audit import render
+
+    hit = _hit()
+    intel = enrich.for_alert(hit)
+    card = render.watch_alert({**hit, "intel": intel})
+
+    check("a signal score is produced", intel["signal"]["score"] is not None, True)
+    check("and a buy significance", intel["buy"]["score"] is not None, True)
+    check("the card shows the signal", "SIGNAL" in card, True)
+    check("above the buy significance",
+          card.index("SIGNAL") < card.index("BUY SIGNIFICANCE"), True)
+    check("which is above the wallet block",
+          card.index("BUY SIGNIFICANCE") < card.index("WALLET INTELLIGENCE"), True)
+
+    # The ratios, in the reader's units.
+    check("buy vs market cap is printed", "of market cap" in card, True)
+    check("buy vs liquidity is printed", "of liquidity" in card, True)
+    check("buy vs the wallet is printed", "of this wallet" in card, True)
+    check("and the reasons behind the score", "WHY THIS SCORE" in card, True)
+
+    # The three scores are separate numbers, never one opaque total.
+    check("buy significance is its own number",
+          intel["buy"]["score"] != intel["signal"]["score"], True)
+    check("and the score is not sold as a probability",
+          "probability" in intel["signal"]["not_a_probability"], True)
+
+    # Nothing invented: the pool age is labelled for what it is.
+    check("the token age names its basis",
+          "not since launch" in (intel["buy"].get("age_basis") or ""), True)
+
+
+def test_an_alert_without_enrichment_is_the_card_it_always_was():
+    """The blocks are additive. No enrichment, no change."""
+    from audit import render
+
+    hit = _hit()
+    plain = render.watch_alert(hit)
+    empty = render.watch_alert({**hit, "intel": {}})
+    check("an absent payload changes nothing", plain, empty)
+    check("and the card still fires", "DORMANT" in plain.upper(), True)
+    for banned in ("SIGNAL ", "BUY SIGNIFICANCE", "WHY THIS SCORE"):
+        check(f"no {banned} block appears", banned in plain, False)
+
+    # A broken enrichment cannot take the card away either.
+    broken = render.watch_alert({**hit, "intel": {"signal": None, "buy": None,
+                                                  "quality": None}})
+    check("a null payload still renders", len(broken) > 400, True)
+
+
+def test_the_alert_path_does_not_go_and_read_a_blockchain():
+    """§15 and §27: enrichment is a database read, not a fetch.
+
+    The judge has already spent the calls this alert is going to spend. An
+    enrichment that fetched would double the cost of every alert and add its
+    latency to a card racing a webhook.
+    """
+    import ast
+    import inspect
+    from ai import enrich
+    from intel import signal, significance
+
+    for mod in (enrich, signal, significance):
+        src = inspect.getsource(mod)
+        tree = ast.parse(src)
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.FunctionDef,
+                                 ast.AsyncFunctionDef, ast.ClassDef)) and \
+                    ast.get_docstring(node):
+                node.body = node.body[1:] or [ast.Pass()]
+        code = ast.unparse(tree)
+        for call in ("httpx", "requests.", "aiohttp", "urlopen", "await client"):
+            check(f"{mod.__name__} never calls {call}", call in code, False)
+
+    # wallet_quality reads a CACHED profile and never builds one: building
+    # walks every trade and is what made this too slow to run in the path.
+    src = inspect.getsource(signal.wallet_quality)
+    check("wallet quality loads a profile", "profile_mod.load" in src, True)
+    check("and never builds one", ".build(" in src, False)
+
+    # And it is fast enough to sit in front of a send.
+    from ai import enrich as e2
+    t0 = time.time()
+    for _ in range(20):
+        e2.for_alert(_hit())
+    ms = (time.time() - t0) * 1000 / 20
+    check(f"enrichment costs under 50ms per alert (measured {ms:.1f}ms)",
+          ms < 50, True)
+
+
+def test_the_alert_time_snapshot_holds_no_future():
+    """§17 and §18. A feature row that absorbs its own outcome answers "yes"
+    to every question and means nothing."""
+    import tempfile, os
+    from data import record as datarecord
+    from data import schema
+    from data import store as ds
+    from ai import enrich
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "snap.db"))
+
+    hit = _hit()
+    intel = enrich.for_alert(hit)
+    aid = datarecord.watch_alert(hit, chat_id=-100, message_id=5, intel=intel)
+    row = ds.engine.one("SELECT * FROM alert_intel WHERE alert_id=?", (aid,))
+    check("a snapshot was written", bool(row), True)
+    check("with the signal score", row["signal_score"], intel["signal"]["score"])
+    check("and the buy significance", row["buy_significance"],
+          intel["buy"]["score"])
+    check("and the inputs it was computed from",
+          row["mcap_usd"], 7_500_000.0)
+    check("the ratios are stored, not just the score",
+          row["ratio_mcap"] is not None, True)
+    check("the age basis is stored so nothing can misread it later",
+          "not since launch" in (row["age_basis"] or ""), True)
+
+    # No column may name a fact from after the alert.
+    ddl = schema.TABLES["alert_intel"].lower()
+    for future in ("roi", "peak", "drawdown", "outcome", "pnl_after",
+                   "price_5m", "return", "profit", "ath", "result"):
+        check(f"no column named for a future {future}", future in ddl, False)
+
+    # The outcomes live in the table built for them, joined by alert_id.
+    check("performance rows exist to join against",
+          ds.engine.scalar("SELECT COUNT(*) AS n FROM alert_performance "
+                           "WHERE alert_id=?", (aid,), default=0) > 0, True)
+    check("and the trigger price is stored so they can be measured",
+          ds.engine.scalar("SELECT trigger_price AS p FROM alerts WHERE id=?",
+                           (aid,)), 0.00053)
+
+    # Re-recording the same alert does not rewrite the evidence.
+    datarecord.alert_intel(aid, {**hit, "mcap": 99}, intel)
+    again = ds.engine.one("SELECT mcap_usd FROM alert_intel WHERE alert_id=?",
+                          (aid,))
+    check("an alert-time row is written once and never revised",
+          again["mcap_usd"], 7_500_000.0)
+
+
+def test_a_missing_reading_never_becomes_a_zero_in_the_score():
+    """Every dimension drops out rather than scoring nothing."""
+    from ai import enrich
+    from intel import significance
+
+    full = significance.score(buy_usd=4200, mcap=7_500_000,
+                              liquidity=1_200_000, volume24h=545_000,
+                              wallet_worth=312_000, worth_kind="exact",
+                              held_before=False)
+    no_mcap = significance.score(buy_usd=4200, liquidity=1_200_000,
+                                 volume24h=545_000, wallet_worth=312_000,
+                                 worth_kind="exact", held_before=False)
+    check("a missing market cap does not crash the score",
+          no_mcap["score"] is not None, True)
+    check("and it is named as missing", "mcap" in no_mcap["inputs_missing"], True)
+    check("the dimensions actually used are listed",
+          "mcap" in full["inputs_used"], True)
+    check("dropping a dimension does not drag the score to the floor",
+          abs(no_mcap["score"] - full["score"]) < 25, True)
+
+    # A worth that is only a floor cannot claim conviction.
+    floored = significance.score(buy_usd=4200, mcap=7_500_000,
+                                 liquidity=1_200_000,
+                                 wallet_worth=1_000, worth_kind="floor")
+    check("a floor worth is capped", floored["parts"]["wallet"] <= 70.0, True)
+    check("and the card is told the worth was a floor",
+          floored["worth_exact"], False)
+
+    # A liquidity that read as zero is unknown, not infinite significance.
+    zeroed = significance.score(buy_usd=4200, mcap=7_500_000, liquidity=0,
+                                volume24h=545_000)
+    check("a zero denominator is unknown rather than infinite",
+          zeroed["ratios"]["liquidity"], None)
+    check("and it is listed as missing",
+          "liquidity" in zeroed["inputs_missing"], True)
+
+    # The whole path survives a hit with nothing in it.
+    empty = enrich.for_alert({"chain": "base", "owner": "0x" + "ee" * 20,
+                              "mint": "0x" + "ff" * 20, "labels": ["fresh"]})
+    check("an empty hit produces no score rather than an exception",
+          (empty.get("signal") or {}).get("score"), None)
+
+
+def test_the_watcher_still_does_not_need_claude():
+    """§14. Everything above is arithmetic; the model is optional and absent."""
+    import ast
+    import inspect
+    import os
+    from ai import enrich
+
+    real = os.environ.pop("ANTHROPIC_API_KEY", None)
+    try:
+        intel = enrich.for_alert(_hit())
+        check("a signal score without any key", intel["signal"]["score"] is not None, True)
+        check("a buy significance without any key", intel["buy"]["score"] is not None, True)
+        check("and no model note", intel.get("note"), None)
+    finally:
+        if real:
+            os.environ["ANTHROPIC_API_KEY"] = real
+
+    # The deterministic modules do not import the model layer at all.
+    for mod in ("intel/signal.py", "intel/significance.py"):
+        with open(mod, encoding="utf-8") as fh:
+            src = fh.read()
+        check(f"{mod} does not import ai/", "from ai" in src or "import ai" in src, False)
+        check(f"{mod} does not mention anthropic", "anthropic" in src.lower(), False)
+
+    # And audit/ still imports none of it, which is what makes the whole
+    # intelligence layer deletable.
+    # Read as IMPORTS rather than as text: render.py carries a comment saying
+    # it must not import intel/, and a substring search finds the comment.
+    with open("audit/render.py", encoding="utf-8") as fh:
+        render_src = fh.read()
+    imported = set()
+    for node in ast.walk(ast.parse(render_src)):
+        if isinstance(node, ast.Import):
+            imported.update(a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module.split(".")[0])
+    for banned in ("intel", "ai", "data", "services"):
+        check(f"audit/render.py never imports {banned}",
+              banned in imported, False)
+    check("the card reads the payload it is handed instead",
+          'hit.get("intel")' in render_src, True)
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

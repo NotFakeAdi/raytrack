@@ -1865,6 +1865,196 @@ def _token_line(hit: dict) -> str | None:
     return " · ".join(bits) if bits else None
 
 
+# ---------------------------------------------------------------------------
+# The intelligence blocks.
+#
+# Everything here reads `hit["intel"]`, which is what ai/enrich.for_alert
+# returned, and renders NOTHING when it is absent. That is the contract: an
+# enrichment that failed, or a deploy with no store, leaves a card identical to
+# the one this bot has always sent -- the blocks are additive and cannot take a
+# sentence away.
+#
+# The ordering is the point of the redesign. The old card opened with badges
+# and a market cap and made a reader work out for themselves whether $254 was a
+# lot, which is the one question it had all the numbers to answer and never
+# did. The signal score leads now, the ratios that produced it come next, and
+# the wallet's own history follows -- most-decisive first.
+#
+# This file imports nothing from intel/, ai/ or data/. Everything it needs
+# arrives in the payload, which is what keeps the whole intelligence layer
+# deletable.
+# ---------------------------------------------------------------------------
+
+# The bar drawn between sections. One string, so the card cannot end up with
+# three different rules in it.
+RULE = "━━━━━━━━━━━━━━"
+
+
+def _signal_banner(intel: dict) -> list[str]:
+    """SIGNAL 82/100 · STRONG. The line the whole card is arranged around."""
+    sig = (intel or {}).get("signal") or {}
+    score = sig.get("score")
+    if score is None:
+        return []
+    band = (sig.get("band") or "").upper()
+    icon = ("🔥" if score >= 80 else "⭐" if score >= 70
+            else "◆" if score >= 55 else "◇")
+    conf = sig.get("confidence") or "low"
+    line = (f"{icon} <b>SIGNAL {score:.0f}/100</b> · <b>{esc(band)}</b>"
+            f" · <i>{esc(conf)} confidence</i>")
+    # A weak score is never allowed to read as a verdict on the wallet. It is a
+    # statement about how much this BUY moves relative to the token, and a $200
+    # buy from an excellent wallet lands here.
+    if score < 55:
+        line += ("\n<i>Low significance buy — the alert still fired on its "
+                 "own merits</i>")
+    axes = sig.get("axes_missing") or []
+    if axes:
+        line += (f"\n<i>Scored without {esc(', '.join(axes))} — "
+                 "not enough was readable</i>")
+    return [line]
+
+
+def _significance_block(intel: dict) -> list[str]:
+    """How big this buy is against the token, the market and the wallet."""
+    buy = (intel or {}).get("buy") or {}
+    if buy.get("score") is None:
+        if buy.get("reason_missing"):
+            return ["", "🎯 <b>BUY SIGNIFICANCE</b>",
+                    quoted([f"<i>{esc(buy['reason_missing'])}</i>"])]
+        return []
+    rows = []
+    r = buy.get("ratios") or {}
+    if r.get("mcap") is not None:
+        rows.append(f"of market cap   <b>{esc(_ratio_pct(r['mcap']))}</b>")
+    if r.get("liquidity") is not None:
+        rows.append(f"of liquidity    <b>{esc(_ratio_pct(r['liquidity']))}</b>")
+    if r.get("volume") is not None:
+        rows.append(f"of 24h volume   <b>{esc(_ratio_pct(r['volume']))}</b>")
+    if r.get("wallet") is not None:
+        # The basis travels with the number. A floor understates the wallet and
+        # so overstates this ratio, and a reader has to be able to tell.
+        floor = "" if buy.get("worth_exact") else " <i>(worth is a floor)</i>"
+        rows.append(f"of this wallet  <b>{esc(_ratio_pct(r['wallet']))}</b>{floor}")
+    if buy.get("first_entry") is True:
+        rows.append("<i>a first position in this token</i>")
+    elif buy.get("first_entry") is False:
+        rows.append("<i>adding to a position already held</i>")
+
+    missing = buy.get("inputs_missing") or []
+    if missing:
+        rows.append(f"<i>not read: {esc(', '.join(missing))}</i>")
+    if not rows:
+        return []
+    head = (f"🎯 <b>BUY SIGNIFICANCE {buy['score']:.0f}/100</b>"
+            f" · <i>{esc(buy.get('band') or '')}</i>")
+    return ["", head, quoted(rows)]
+
+
+def _ratio_pct(r: float) -> str:
+    """A ratio as a percentage nobody has to count zeros in."""
+    p = r * 100
+    if p >= 10:
+        return f"{p:.0f}%"
+    if p >= 1:
+        return f"{p:.1f}%"
+    if p >= 0.01:
+        return f"{p:.2f}%"
+    return f"{p:.4f}".rstrip("0").rstrip(".") + "%"
+
+
+# The scores worth a line on a card. The engine computes ten; a card that
+# printed all of them would bury the three that change how the buy reads.
+CARD_SCORES = (("smart_money", "Smart money"), ("trader", "Trader"),
+               ("bot", "Bot"), ("whale", "Whale"), ("kol_like", "KOL-like"),
+               ("sniper", "Sniper"))
+
+
+def _wallet_block(intel: dict) -> list[str]:
+    """What is known about the buyer, and what plainly is not.
+
+    A score of None is printed as "not enough history", never as 0 and never
+    omitted. Omitting it is how a reader concludes the bot checked and found
+    nothing, when it did not check.
+    """
+    q = (intel or {}).get("quality") or {}
+    if not q.get("available"):
+        reason = q.get("reason") or "no profile computed for this wallet yet"
+        return ["", "🧠 <b>WALLET INTELLIGENCE</b>",
+                quoted([f"<i>{esc(reason[0].upper() + reason[1:])} — this is "
+                        f"not a finding about the wallet.</i>"])]
+
+    scores = q.get("scores") or {}
+    named, unscored = [], []
+    for key, label in CARD_SCORES:
+        s = (scores.get(key) or {})
+        if s.get("score") is None:
+            unscored.append(label.lower())
+        else:
+            named.append(f"{label} <b>{s['score']:.0f}</b>")
+    rows = []
+    if named:
+        rows.append(" · ".join(named))
+    if unscored:
+        rows.append(f"<i>not enough history to score: "
+                    f"{esc(', '.join(unscored))}</i>")
+
+    t = q.get("trading") or {}
+    pnl = q.get("pnl") or {}
+    stats = []
+    if t.get("win_rate") is not None:
+        # The denominator, always. A win rate over four positions and one over
+        # four hundred are the same number and different facts.
+        stats.append(f"Win rate <b>{t['win_rate']:.0f}%</b> over "
+                     f"{t.get('graded_positions')} closed positions")
+    elif t.get("win_rate_withheld"):
+        # The threshold travels in the payload rather than being imported.
+        # audit/ imports nothing from intel/ -- that direction is what makes
+        # "the bot still works without all of this" structural rather than a
+        # promise, and one integer is not worth spending it.
+        need = t.get("min_graded")
+        stats.append(f"<i>Win rate withheld — only {t.get('graded_positions')} "
+                     f"closed priced position"
+                     f"{'' if t.get('graded_positions') == 1 else 's'}"
+                     + (f", {need} needed" if need else "") + "</i>")
+    if t.get("trade_count"):
+        stats.append(f"{t['trade_count']} trades recorded")
+    if pnl.get("realised_usd") is not None:
+        cover = ""
+        if pnl.get("priced_positions") is not None and pnl.get("positions"):
+            cover = (f" <i>(over {pnl['priced_positions']} of "
+                     f"{pnl['positions']} positions)</i>")
+        stats.append(f"Realised {signed(pnl['realised_usd'])}{cover}")
+    if t.get("median_hold_seconds"):
+        stats.append(f"Holds {_hold(t['median_hold_seconds'])} on average")
+    if t.get("early_entry_rate") is not None and t.get("early_entry_samples"):
+        stats.append(f"Early in {t['early_entry_rate']:.0f}% of "
+                     f"{t['early_entry_samples']} tokens")
+    rows += stats
+
+    dq = (q.get("data_quality") or {}).get("level")
+    if dq in ("thin", "none"):
+        rows.append("<i>Thin history — read the above lightly</i>")
+    if not rows:
+        return []
+    return ["", "🧠 <b>WALLET INTELLIGENCE</b>", quoted(rows)]
+
+
+def _why_scored(intel: dict) -> list[str]:
+    """The arithmetic, in words. §13: the reader must see WHY the score exists."""
+    sig = (intel or {}).get("signal") or {}
+    reasons = sig.get("reasons") or []
+    if not reasons or sig.get("score") is None:
+        return []
+    out = []
+    for r in reasons[:6]:
+        sign = r.get("sign") or "·"
+        text = esc(r.get("text") or "")
+        basis = r.get("basis")
+        out.append(f"{sign} {text}" + (f" <i>({esc(basis)})</i>" if basis else ""))
+    return ["", "<b>WHY THIS SCORE</b>", quoted(out)]
+
+
 def _worth_tail(read: dict) -> str:
     """The non-exact half of a worth statement, for cards that print their own
     label in front of it ("Net worth ...")."""
@@ -2018,6 +2208,16 @@ def watch_alert(hit: dict) -> str:
          f"🪙 <b>CA</b> <code>{esc(hit.get('mint') or '')}</code>",
          f"👤 <b>Buyer</b> <code>{esc(addr)}</code>"]
 
+    # The score, immediately under the headline and above everything else.
+    #
+    # This is the redesign. The old card opened with badges and a market cap
+    # and left the reader to work out whether the dollar figure was a lot --
+    # the one question it had every number needed to answer. Absent when there
+    # is no enrichment, so a card without it is the card this bot always sent.
+    intel = hit.get("intel") or {}
+    if banner := _signal_banner(intel):
+        L += ["", RULE] + banner + [RULE]
+
     # The valuation, on its own marked line before anything else.
     #
     # It had been a clause inside the buy sentence -- "already 6+ transactions
@@ -2105,6 +2305,14 @@ def watch_alert(hit: dict) -> str:
     # that holds nothing is not a wallet that could not be read, and one that
     # sold out an hour ago is the most interesting of the three.
     L.append(worth_line(read))
+
+    # The three intelligence blocks, in the order a reader needs them: how
+    # significant the buy is, who the buyer is, and the arithmetic behind the
+    # score at the top. All three render nothing when the enrichment did not
+    # run, which is what keeps this additive.
+    L += _significance_block(intel)
+    L += _wallet_block(intel)
+    L += _why_scored(intel)
 
     # The size reason says exactly what the "Wallet worth" line two rows up
     # already said, and the badge said before that. What belongs here is the

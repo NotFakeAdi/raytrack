@@ -15,8 +15,8 @@ down costs the bot nothing but the rows.
 """
 from __future__ import annotations
 
-from . import repo
-from .models import Trade
+from . import engine, repo
+from .models import Trade, norm_address
 from .repo import safe
 
 # The label vocabulary the judges produce, mapped to what an alert is CALLED.
@@ -47,7 +47,83 @@ def alert_type(labels) -> str:
 
 
 @safe()
-def watch_alert(hit: dict, *, chat_id=None, message_id=None) -> int | None:
+def alert_intel(alert_id: int, hit: dict, intel: dict) -> None:
+    """The evidence the score was built from, frozen at alert time.
+
+    §17 and §18 of the intelligence brief, and the second one is the reason
+    this is a function rather than more columns on `alerts`: **nothing written
+    here may describe the future.** Every value is one the scorer actually had
+    when it ran. Outcomes are `alert_performance`, joined on alert_id, and the
+    separation is what makes "does an 80+ signal perform better" answerable at
+    all -- a feature row that has absorbed its own outcome answers yes and
+    means nothing.
+
+    Wrapped in @safe like everything else in this module: persistence is a side
+    effect of alerting and never a precondition for it.
+    """
+    if not alert_id or not intel:
+        return
+    sig = intel.get("signal") or {}
+    buy = intel.get("buy") or {}
+    q = intel.get("quality") or {}
+    qq = (q.get("quality") or {}) if q.get("available") else {}
+    trading = (q.get("trading") or {}) if q.get("available") else {}
+    ratios = buy.get("ratios") or {}
+    inputs = ai_inputs(hit)
+
+    engine.execute(
+        "INSERT INTO alert_intel(alert_id,chain,token,wallet,signal_score,"
+        "signal_band,signal_confidence,buy_significance,buy_band,"
+        "buy_confidence,wallet_quality,wallet_quality_conf,buy_usd,mcap_usd,"
+        "liquidity_usd,volume24h_usd,wallet_worth_usd,worth_kind,ratio_mcap,"
+        "ratio_liquidity,ratio_volume,ratio_wallet,token_age_sec,age_basis,"
+        "first_entry,graded_positions,win_rate,wallet_scores,reasons,"
+        "inputs_used,inputs_missing,aggregate,feature_version,computed_at) "
+        "VALUES(" + ",".join("?" * 34) + ") "
+        "ON CONFLICT (chain,alert_id) DO NOTHING",
+        (alert_id, hit.get("chain") or "solana",
+         norm_address(hit.get("chain") or "solana", hit.get("mint") or ""),
+         norm_address(hit.get("chain") or "solana", hit.get("owner") or "") or None,
+         sig.get("score"), sig.get("band"), sig.get("confidence"),
+         buy.get("score"), buy.get("band"), buy.get("confidence"),
+         qq.get("score"), qq.get("confidence"),
+         inputs.get("buy_usd"), inputs.get("mcap"), inputs.get("liquidity"),
+         inputs.get("volume24h"), inputs.get("wallet_worth"),
+         inputs.get("worth_kind"),
+         ratios.get("mcap"), ratios.get("liquidity"), ratios.get("volume"),
+         ratios.get("wallet"),
+         inputs.get("token_age_sec"), inputs.get("age_basis"),
+         buy.get("first_entry"),
+         trading.get("graded_positions"), trading.get("win_rate"),
+         engine.encode({k: v.get("score") for k, v in
+                        (q.get("scores") or {}).items()} or None),
+         engine.encode(sig.get("reasons") or None),
+         engine.encode(buy.get("inputs_used") or None),
+         engine.encode(buy.get("inputs_missing") or None),
+         engine.encode(intel.get("aggregate") or None),
+         (intel.get("feature_version") or 1), repo._now()), write=True)
+
+
+def ai_inputs(hit: dict) -> dict:
+    """The scorer's own input mapping, reused so the stored row cannot drift
+    from the score it explains. Falls back to reading the hit directly if the
+    optional package is absent."""
+    try:
+        from ai.enrich import buy_inputs
+        return buy_inputs(hit)
+    except Exception:                               # pragma: no cover
+        snap = hit.get("token") or {}
+        return {"buy_usd": hit.get("buyUsd"), "mcap": hit.get("mcap"),
+                "liquidity": snap.get("liquidity"),
+                "volume24h": snap.get("volume24h"),
+                "wallet_worth": hit.get("usdTotal") if hit.get("usdKnown") else None,
+                "worth_kind": "exact" if hit.get("usdKnown") else None,
+                "token_age_sec": None, "age_basis": None}
+
+
+@safe()
+def watch_alert(hit: dict, *, chat_id=None, message_id=None,
+                intel: dict | None = None) -> int | None:
     """One judged buy that earned a card.
 
     `hit` is exactly what watch.judge / judge_base returned and app.py is about
@@ -67,9 +143,18 @@ def watch_alert(hit: dict, *, chat_id=None, message_id=None) -> int | None:
     labels = list(hit.get("labels") or [])
     kind = alert_type(labels)
 
-    mcap = hit.get("mcap")
-    price = hit.get("priceUsd") or (hit.get("token") or {}).get("price_usd")
-    liq = hit.get("liquidityUsd") or (hit.get("token") or {}).get("liquidity")
+    snap = hit.get("token") or {}
+    mcap = hit.get("mcap") or snap.get("mcap")
+    # `price`, not `price_usd`. watch._token_snapshot returns
+    # {mcap, price, liquidity, volume24h, change24h, pairCreatedAt} and no hit
+    # has ever carried `priceUsd` or `token.price_usd`, so this read None every
+    # single time -- measured 2026-09-08 against a hit with a live price in it.
+    # The consequence was silent and total: with no trigger price, every
+    # horizon in `alert_performance` fell back to market cap, so a token whose
+    # cap could not be read was recorded as unmeasurable while its price sat
+    # one key away.
+    price = hit.get("priceUsd") or snap.get("price")
+    liq = hit.get("liquidityUsd") or snap.get("liquidity")
 
     event_id = repo.record_watch_event(
         chain, token, wallet, kind, labels=labels,
@@ -96,6 +181,12 @@ def watch_alert(hit: dict, *, chat_id=None, message_id=None) -> int | None:
         trigger_liquidity=liq, wallets=wallets, chat_id=chat_id,
         message_id=message_id,
         payload={"kind": hit.get("kind"), "reasons": (hit.get("reasons") or [])[:4]})
+
+    # The alert-time evidence, written from inside rather than by the caller.
+    # Two call sites in app.py record alerts; a snapshot the caller has to
+    # remember is a snapshot that is missing from one of them within a month.
+    if alert_id and intel:
+        alert_intel(alert_id, hit, intel)
 
     # The wallet and token themselves, so the entity tables fill in from normal
     # traffic rather than needing a backfill job.

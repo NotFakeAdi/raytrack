@@ -268,7 +268,8 @@ def sell_card(wallet: str, tok: dict, sol: float, usd: float, qty: float,
 
 
 def cluster(members: list[dict], tok: dict, sol_px: float,
-            escalated: bool = False, seen_ts: int | None = None) -> str:
+            escalated: bool = False, seen_ts: int | None = None,
+            intel: dict | None = None) -> str:
     sym = html.escape(tok["symbol"])
     n = len(members)
     total = sum(m["sol"] for m in members)
@@ -282,6 +283,7 @@ def cluster(members: list[dict], tok: dict, sol_px: float,
     mkt = _market(tok, seen_ts)
     if mkt:
         out.append(f"🌐  {mkt}")
+    out += _cluster_intel_block(intel)
     out += ["", "<b>BUYERS</b>"]
     for m in members[:6]:
         w = store.get(m["wallet"]) or {}
@@ -293,6 +295,46 @@ def cluster(members: list[dict], tok: dict, sol_px: float,
         out += ["", f"…and {n - 6} more"]
     out += ["", f"🪙 <b>CA</b>  <code>{tok['mint']}</code>"]
     return "\n".join(out)
+
+
+def _cluster_intel_block(intel: dict | None) -> list[str]:
+    """The aggregate score over the wallets, and how independent they are.
+
+    Renders nothing at all without an `intel` payload, so a cluster card with
+    no intelligence is byte-identical to the one this bot has always sent.
+
+    Two numbers a reader cannot get from the wallet list underneath: how many
+    of the wallets could actually be scored, and how many of them the store
+    already links to each other. Six wallets that funded one another are not
+    six opinions, and a card that presents them as consensus is the most
+    misleading thing this alert could do.
+    """
+    if not intel:
+        return []
+    agg = intel.get("aggregate") or {}
+    out = []
+    if agg.get("score") is not None:
+        out += ["", f"🧠  <b>EVENT {agg['score']:.0f}/100</b> "
+                    f"· <i>{html.escape(agg.get('band') or '')}</i> "
+                    f"· strongest wallet {agg.get('strongest'):.0f}"]
+        # The denominator, always. Wallets that could not be scored contributed
+        # to the alert and to nothing in that number.
+        if agg.get("unscored"):
+            out.append(f"<i>{agg.get('evidence')} — "
+                       f"{agg['unscored']} had too little history to score</i>")
+        if agg.get("wallet_quality_mean") is not None:
+            out.append(f"<i>Wallet quality {agg['wallet_quality_mean']:.0f}/100 "
+                       f"over {agg.get('wallet_quality_scored')} profiled</i>")
+    elif agg.get("reason"):
+        out += ["", f"<i>{html.escape(agg['reason'])}</i>"]
+
+    rel = intel.get("related") or {}
+    if rel.get("note"):
+        # Never a claim of common ownership. It says these are fewer
+        # independent opinions than wallets, which is what the evidence
+        # supports and all it supports.
+        out.append(f"⚠️ <i>{html.escape(rel['note'])}</i>")
+    return out
 
 
 def followup_card(f: dict, tok: dict, sol_px: float) -> str:

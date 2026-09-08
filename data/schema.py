@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 # --------------------------------------------------------------- reference --
@@ -372,6 +372,67 @@ CREATE TABLE IF NOT EXISTS alert_performance (
   PRIMARY KEY (alert_id, horizon)
 )"""
 
+# What the scoring layer knew AT THE MOMENT the alert fired.
+#
+# Separate from `alerts` because it answers a different question and has a
+# different rule. `alerts` is what was sent; this is the evidence the score was
+# built from, kept so that "does an 80+ signal actually perform better" can be
+# asked later against the numbers that existed then rather than the numbers
+# that exist now.
+#
+# **Nothing in this table may describe the future.** No price after the alert,
+# no realised return, no wallet behaviour that had not happened yet. Outcomes
+# live in `alert_performance` and are joined on alert_id when the two are
+# compared. A feature table that quietly absorbs an outcome trains a model to
+# predict something it was told, and the resulting number looks excellent and
+# means nothing -- so the separation is structural rather than a convention,
+# and there is a test that fails if a column here starts naming a future fact.
+#
+# Every column is nullable. A dimension that could not be read is NULL, and the
+# scores were computed over the ones that were not -- `inputs_missing` says
+# which, so a score over four dimensions is never mistaken for one over six.
+TABLES["alert_intel"] = """
+CREATE TABLE IF NOT EXISTS alert_intel (
+  alert_id            INT_ NOT NULL,
+  chain               TEXT_ NOT NULL,
+  token               TEXT_ NOT NULL,
+  wallet              TEXT_,
+  signal_score        REAL_,
+  signal_band         TEXT_,
+  signal_confidence   TEXT_,
+  buy_significance    REAL_,
+  buy_band            TEXT_,
+  buy_confidence      TEXT_,
+  wallet_quality      REAL_,
+  wallet_quality_conf TEXT_,
+  buy_usd             REAL_,
+  mcap_usd            REAL_,
+  liquidity_usd       REAL_,
+  volume24h_usd       REAL_,
+  wallet_worth_usd    REAL_,
+  worth_kind          TEXT_,
+  ratio_mcap          REAL_,
+  ratio_liquidity     REAL_,
+  ratio_volume        REAL_,
+  ratio_wallet        REAL_,
+  token_age_sec       REAL_,
+  age_basis           TEXT_,
+  first_entry         BOOL_,
+  graded_positions    INT_,
+  win_rate            REAL_,
+  wallet_scores       JSON_,
+  reasons             JSON_,
+  inputs_used         JSON_,
+  inputs_missing      JSON_,
+  aggregate           JSON_,
+  feature_version     INT_,
+  computed_at         INT_ NOT NULL,
+  -- chain leads the key like every other table here. alert_id alone would be
+  -- unique, but "chain is part of identity" is the rule this schema enforces
+  -- everywhere else and an exception is how the rule stops being one.
+  PRIMARY KEY (chain, alert_id)
+)"""
+
 TABLES["token_performance_snapshots"] = """
 CREATE TABLE IF NOT EXISTS token_performance_snapshots (
   id            PK_,
@@ -667,6 +728,10 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_cluster_members ON cluster_members(chain, wallet)",
     "CREATE INDEX IF NOT EXISTS ix_profiles_computed ON wallet_profiles(computed_at)",
     "CREATE INDEX IF NOT EXISTS ix_trades_wallet_token ON trades(chain, wallet, token, ts)",
+    # Asked by every "did a high score actually do better" question, which
+    # is the one this table exists for.
+    "CREATE INDEX IF NOT EXISTS ix_intel_signal ON alert_intel(signal_score)",
+    "CREATE INDEX IF NOT EXISTS ix_intel_wallet ON alert_intel(chain, wallet)",
 ]
 
 

@@ -272,6 +272,57 @@ def _schedule(landed, mint, kind, tok, wallet, sol_spent):
                                  sol_spent, config.FOLLOWUP_MIN)
 
 
+def _cluster_intel(members: list, tok: dict, sol_px: float) -> dict:
+    """Score every wallet in a conviction cluster, not just the biggest one.
+
+    §11 and §12 of the intelligence brief. Two things this must not do:
+
+      - Silently ignore a wallet nobody can score. `aggregate` counts them and
+        reports "2 of 3 scored", because "smart money 84" and "smart money 84
+        over two of three wallets" are different claims and only one is true.
+      - Let a cluster of wallets that funded each other look like three
+        independent opinions. `relatedness` says how many of the pairs the
+        store already links -- never that they share an owner, which
+        intel/relations.py refuses to claim and so does this.
+
+    Best-effort and swallowed: a cluster card has always gone out without any
+    of this and still must.
+    """
+    try:
+        from intel import signal, significance
+    except Exception:
+        return {}
+    try:
+        chain = "solana"
+        mcap = (tok or {}).get("marketCap") or (tok or {}).get("fdv")
+        liq = (tok or {}).get("liquidityUsd")
+        vol = (tok or {}).get("volume24h")
+        events = []
+        for m in members:
+            wallet = m.get("wallet") or ""
+            usd = (m.get("sol") or 0) * (sol_px or 0)
+            q = signal.wallet_quality(chain, wallet)
+            buy = significance.score(
+                buy_usd=usd or None, mcap=mcap, liquidity=liq, volume24h=vol,
+                wallet_worth=None, worth_kind=None,
+                held_before=None, prior_txs=None,
+                token_age_sec=None, age_basis=None)
+            events.append({
+                "wallet": wallet, "buy_usd": usd or None, "buy": buy,
+                "quality": q if q.get("available") else None,
+                "signal": signal.signal_score(
+                    labels=["whale"], buy=buy,
+                    quality=q if q.get("available") else None),
+            })
+        out = {"aggregate": signal.aggregate(events), "wallets": events}
+        out["related"] = signal.relatedness(
+            chain, [e["wallet"] for e in events])
+        return out
+    except Exception as e:
+        print("[cluster intel]", type(e).__name__, str(e)[:100])
+        return {}
+
+
 async def evaluate(leg: dict) -> None:
     """Decide whether this leg is worth a message, then send it."""
     mint, wallet, side = leg["mint"], leg["wallet"], leg["side"]
@@ -289,7 +340,8 @@ async def evaluate(leg: dict) -> None:
                 tok = await enrich.token(client, mint)
                 px = await enrich.sol_price(client)
                 text = alerts.cluster(members, tok, px, escalate,
-                                      db.first_seen(mint))
+                                      db.first_seen(mint),
+                                      intel=_cluster_intel(members, tok, px))
                 landed = await alerts.send(
                     client, text, mint, [m["wallet"] for m in members],
                     cluster_n=n, cluster_sol=sum(m["sol"] for m in members))
@@ -698,7 +750,7 @@ async def hook(req: Request):
     return {"ok": True, "n": len(txs)}
 
 
-def _watch_card(hit: dict, chat_id: int) -> str:
+def _watch_card(hit: dict, chat_id: int, intel: dict | None = None) -> str:
     """The right card for what judge() actually returned.
 
     judge() answers with one of two things -- a full card for a wallet's first
@@ -709,7 +761,12 @@ def _watch_card(hit: dict, chat_id: int) -> str:
     record block repeated underneath. Three statements, one of them false, on
     a card that already knew better.
     """
-    payload = {**hit, "mcapAtWatch": watch.mcap_at_watch(hit["mint"], chat_id)}
+    payload = {**hit, "mcapAtWatch": watch.mcap_at_watch(hit["mint"], chat_id),
+               # Woven into the card rather than appended under it. The scores
+               # were a tail below the signature block, which is the last place
+               # a reader looks and the wrong place for the number the card is
+               # arranged around. Absent -> the card renders exactly as before.
+               "intel": intel or {}}
     return (audit_render.watch_dca(payload) if hit.get("kind") == "dca"
             else audit_render.watch_alert(payload))
 
@@ -728,36 +785,6 @@ def _enrich(hit: dict) -> dict:
     except Exception as e:
         print("[enrich]", type(e).__name__, str(e)[:100])
         return {}
-
-
-def _enrich_tail(extra: dict) -> str:
-    """The extra block appended under a card, or nothing at all.
-
-    Appended rather than woven in, so the card above it is byte-identical to
-    what this bot has always sent. Deterministic content first and on its own
-    merits: if Claude never runs, the reader still gets scores and a win rate.
-    """
-    if not extra:
-        return ""
-    lines = []
-    intel = extra.get("intelligence") or {}
-    picked = intel.get("scores") or {}
-    if picked:
-        bits = [f"{n.replace('_', ' ')} {v['score']:.0f}"
-                for n, v in picked.items()]
-        lines.append("🧠 <b>" + "</b> · <b>".join(bits) + "</b>")
-    wr = intel.get("win_rate")
-    graded = intel.get("graded_positions")
-    if wr is not None and graded:
-        # The denominator, always. A win rate over four positions and one over
-        # four hundred are the same number and different facts.
-        lines.append(f"<i>Win rate {wr:.0f}% over {graded} closed positions</i>")
-    if intel.get("quality") in ("thin", "none"):
-        lines.append("<i>Thin history — read the above lightly</i>")
-    note = extra.get("note")
-    if note:
-        lines.append(f"<i>{audit_render.esc(note)}</i>")
-    return ("\n\n" + "\n".join(lines)) if lines else ""
 
 
 # What a Base swap was paid in, priced. WETH and the two stables cover very
@@ -841,7 +868,7 @@ async def base_sweep() -> None:
             continue
         extra = _enrich(hit)
         for chat_id in watch.chats_for(leg["mint"]):
-            text = _watch_card(hit, chat_id) + _enrich_tail(extra)
+            text = _watch_card(hit, chat_id, extra)
             try:
                 sent = await commands.tg(client, "sendMessage", chat_id=chat_id,
                                          text=text, parse_mode="HTML",
@@ -849,7 +876,8 @@ async def base_sweep() -> None:
                 if (sent or {}).get("ok"):
                     datarecord.watch_alert(
                         hit, chat_id=chat_id,
-                        message_id=(sent.get("result") or {}).get("message_id"))
+                        message_id=(sent.get("result") or {}).get("message_id"),
+                        intel=extra)
             except Exception as e:
                 print("[base send]", type(e).__name__, e)
 
@@ -877,7 +905,7 @@ async def watch_buys(tx: dict) -> None:
         # below it can stop the card going out.
         extra = _enrich(hit)
         for chat_id in watch.chats_for(leg["mint"]):
-            text = _watch_card(hit, chat_id) + _enrich_tail(extra)
+            text = _watch_card(hit, chat_id, extra)
             try:
                 sent = await commands.tg(client, "sendMessage", chat_id=chat_id,
                                          text=text, parse_mode="HTML",
@@ -892,7 +920,8 @@ async def watch_buys(tx: dict) -> None:
                 if (sent or {}).get("ok"):
                     datarecord.watch_alert(
                         hit, chat_id=chat_id,
-                        message_id=(sent.get("result") or {}).get("message_id"))
+                        message_id=(sent.get("result") or {}).get("message_id"),
+                        intel=extra)
             except Exception as e:
                 print("[watch send]", type(e).__name__, e)
 

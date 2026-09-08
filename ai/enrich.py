@@ -18,6 +18,8 @@ is a watcher with a new way to be silent.
 """
 from __future__ import annotations
 
+import time
+
 from . import claude, context, tiers
 
 try:
@@ -25,6 +27,15 @@ try:
     from intel import profile
 except Exception:                                   # pragma: no cover
     datastore = profile = None
+
+# Imported SEPARATELY from the store, deliberately. Buy significance is
+# arithmetic over numbers the judge already holds and must survive a store that
+# will not import -- it is the half of the enrichment that has no dependencies
+# and therefore no excuse for being absent.
+try:
+    from intel import significance, signal
+except Exception:                                   # pragma: no cover
+    significance = signal = None
 
 
 def _ready() -> bool:
@@ -37,28 +48,57 @@ def for_alert(hit: dict, *, allow_claude: bool = True) -> dict:
     `hit` is what watch.judge / judge_base returned. It is READ and never
     modified -- the caller still owns it, and a card built from a mutated hit
     would be Phase 4 changing what an alert says by accident.
+
+    **The scores are computed for EVERY alert, not only the interesting ones.**
+    They used to sit behind `should_enrich`, which is L2 and up, so a plain
+    Freshie -- a large share of what this bot sends -- got nothing at all.
+    Worse, the whole block needed a stored profile, and profiles are written
+    from trades that this alert has not been recorded as yet: measured
+    2026-09-08, a dormant whale holding $312k across nine positions with 412
+    transactions produced exactly one line of enrichment, "Thin history", and
+    the run after it produced "whale 62". The wallet was always one alert
+    behind and the card never carried a number worth reading.
+
+    Buy significance needs no profile at all -- it is arithmetic over the
+    market data the judge already fetched -- so it runs first and runs always.
+    The tier still gates CLAUDE, which is the expensive half and the only half
+    that should be gated.
     """
     out: dict = {}
     try:
         chain = hit.get("chain") or "solana"
         wallet = hit.get("owner") or ""
         labels = list(hit.get("labels") or [])
-        if not wallet:
+        if not wallet or not significance:
             return out
 
-        # The tier is computed even with no store: it is pure arithmetic over
-        # the labels and the buy size, and it is what decides whether anything
-        # else below is worth doing at all.
-        scores = {}
-        if _ready():
-            doc = profile.load(chain, wallet, max_age=6 * 3600)
-            if doc:
-                scores = doc.get("scores") or {}
+        # 1. Buy significance. No store, no profile, no network -- so this is
+        #    the one part that cannot be absent, and it is the part that
+        #    answers "is this buy meaningful", which the card never could.
+        buy = significance.score(**buy_inputs(hit))
+        out["buy"] = buy
+
+        # 2. Wallet quality, from a CACHED profile only. §15: the alert path
+        #    does not go and read a chain. Unavailable is a state with a
+        #    reason attached, never a zero.
+        quality = signal.wallet_quality(chain, wallet) if _ready() else {
+            "available": False, "reason": "no durable store", "scores": {},
+            "quality": None}
+        out["quality"] = quality
+
+        # 3. The event score, over whichever axes actually had evidence.
+        out["signal"] = signal.signal_score(
+            labels=labels, buy=buy,
+            quality=quality if quality.get("available") else None)
+
+        # The tier still decides what may be SPENT, and reads the scores that
+        # exist rather than the ones a profile might have had.
+        scores = quality.get("scores") or {}
         tier = tiers.classify(labels, buy_usd=hit.get("buyUsd"),
                               scores=scores, chain=chain)
         out["tier"] = tier
 
-        if not tiers.should_enrich(tier) or not _ready():
+        if not _ready():
             return out
 
         ctx = context.build(chain, wallet)
@@ -77,6 +117,51 @@ def for_alert(hit: dict, *, allow_claude: bool = True) -> dict:
         print("[enrich]", type(e).__name__, str(e)[:120])
         return out
     return out
+
+
+def buy_inputs(hit: dict) -> dict:
+    """Translate a judge `hit` into significance.score's arguments.
+
+    One function, because the mapping is the fiddly part: the market snapshot
+    keys are `price`/`liquidity`/`volume24h`/`pairCreatedAt`, the wallet worth
+    is only trustworthy when `usdKnown`, and "is this a first entry" is spelled
+    two different ways by the two judges. Getting any of it wrong produces a
+    plausible score from the wrong numbers, which is the worst outcome
+    available here.
+    """
+    snap = hit.get("token") or {}
+    worth_known = bool(hit.get("usdKnown"))
+    worth = hit.get("usdTotal") if worth_known else (
+        hit.get("solOnlyUsd") or hit.get("pricedTokensUsd"))
+
+    # `pairCreatedAt` is milliseconds and is the POOL's creation, not the
+    # token's launch. Named as such so nothing downstream can print it as an
+    # age the bot did not measure.
+    age_sec, basis = None, None
+    created = snap.get("pairCreatedAt")
+    if created:
+        try:
+            age_sec = max(0.0, time.time() - float(created) / 1000.0)
+            basis = "time since the pool was created, not since launch"
+        except (TypeError, ValueError):
+            age_sec = None
+
+    held = hit.get("heldBefore")
+    prior = hit.get("priorTxs")
+    return {
+        "buy_usd": hit.get("buyUsd"),
+        "mcap": hit.get("mcap") or snap.get("mcap"),
+        "liquidity": hit.get("liquidityUsd") or snap.get("liquidity"),
+        "volume24h": snap.get("volume24h"),
+        "wallet_worth": worth,
+        "worth_kind": "exact" if worth_known else ("floor" if worth else None),
+        "held_before": held,
+        "prior_txs": prior,
+        "position_usd": (hit.get("position") or {}).get("valueUsd")
+                        if isinstance(hit.get("position"), dict) else None,
+        "token_age_sec": age_sec,
+        "age_basis": basis,
+    }
 
 
 def _deterministic(ctx: dict) -> dict:

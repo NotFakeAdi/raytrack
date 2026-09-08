@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 # --------------------------------------------------------------- reference --
@@ -420,6 +420,19 @@ CREATE TABLE IF NOT EXISTS alert_intel (
   first_entry         BOOL_,
   graded_positions    INT_,
   win_rate            REAL_,
+  -- The dormancy verdict AS IT WAS at alert time, so a later re-read of the
+  -- wallet cannot change what this alert claimed. Its own confidence, kept
+  -- apart from signal_score: a card can carry a strong signal and a weak
+  -- dormancy, and one number cannot say that.
+  dormancy_confidence REAL_,
+  dormancy_class      TEXT_,
+  dormancy_verdict    TEXT_,
+  gap_sec             INT_,
+  gap_median_sec      INT_,
+  gap_max_sec         INT_,
+  gap_ratio           REAL_,
+  active_days_90d     INT_,
+  trades_in_gap       INT_,
   wallet_scores       JSON_,
   reasons             JSON_,
   inputs_used         JSON_,

@@ -33,9 +33,9 @@ except Exception:                                   # pragma: no cover
 # will not import -- it is the half of the enrichment that has no dependencies
 # and therefore no excuse for being absent.
 try:
-    from intel import significance, signal
+    from intel import dormancy, significance, signal
 except Exception:                                   # pragma: no cover
-    significance = signal = None
+    dormancy = significance = signal = None
 
 
 def _ready() -> bool:
@@ -86,10 +86,30 @@ def for_alert(hit: dict, *, allow_claude: bool = True) -> dict:
             "quality": None}
         out["quality"] = quality
 
+        # 2b. Was the wallet actually asleep, or is this how it trades?
+        #
+        # The most important check in the alert path. A fixed threshold cannot
+        # tell a wallet that STOPPED from a wallet that is SLOW: a trader whose
+        # normal pause is nine days, going quiet for eleven, was being
+        # announced as DORMANT. Eleven days is its Tuesday.
+        #
+        # `recentTs` is already in the hit -- it is what the judge's own gap
+        # walk read -- so the whole comparison costs no API call at all.
+        if dormancy and _is_dormant(labels):
+            out["dormancy"] = dormancy.assess(
+                hit.get("recentTs") or [], hit.get("ts") or 0,
+                gap_sec=hit.get("dormantGapSec"),
+                trades_in_gap=_trades_in_gap(hit),
+                history_unknown=bool(hit.get("historyUnknown")),
+                tx_count=hit.get("txCount"),
+                tx_count_exact=hit.get("txCountExact"),
+                first_tx_ts=hit.get("firstTxTs"))
+
         # 3. The event score, over whichever axes actually had evidence.
         out["signal"] = signal.signal_score(
             labels=labels, buy=buy,
-            quality=quality if quality.get("available") else None)
+            quality=quality if quality.get("available") else None,
+            dormancy=out.get("dormancy"))
 
         # 3b. The wallet's last few signals, and how they turned out.
         #
@@ -145,6 +165,42 @@ def for_alert(hit: dict, *, allow_claude: bool = True) -> dict:
         print("[enrich]", type(e).__name__, str(e)[:120])
         return out
     return out
+
+
+DORMANT_LABELS = ("dormant_7d", "dormant_10d")
+
+
+def _is_dormant(labels: list) -> bool:
+    return any(l in DORMANT_LABELS for l in (labels or []))
+
+
+def _trades_in_gap(hit: dict) -> int | None:
+    """Meaningful trades this wallet made DURING the supposed quiet period.
+
+    §11, and it is decisive rather than a score adjustment: trading inside the
+    gap means there was no gap. Read from the trades the bot has recorded, so
+    it costs a single indexed query and no provider call.
+
+    Returns None when there is no store to ask -- which is not zero. "We did
+    not look" and "it did nothing" are the distinction this whole module turns
+    on, and collapsing them here would undo it.
+    """
+    gap = hit.get("dormantGapSec")
+    wallet, chain = hit.get("owner"), hit.get("chain") or "solana"
+    entry = hit.get("ts")
+    if not (gap and wallet and entry) or not _ready():
+        return None
+    try:
+        from data import engine
+        from data.models import norm_address
+        return engine.scalar(
+            "SELECT COUNT(*) AS n FROM trades WHERE chain=? AND wallet=? "
+            "AND ts>? AND ts<?",
+            (chain, norm_address(chain, wallet), int(entry - gap), int(entry)),
+            default=None)
+    except Exception as e:                          # pragma: no cover
+        print("[enrich gap trades]", type(e).__name__, str(e)[:80])
+        return None
 
 
 def buy_inputs(hit: dict) -> dict:

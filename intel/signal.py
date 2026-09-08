@@ -69,6 +69,14 @@ NOT_A_PROBABILITY = ("Signal Score orders events; it is not a probability of "
 # anecdote. Mirrors intel/scores.py's own sample rule and is stated on the card.
 MIN_GRADED = 8
 
+# How a failed dormancy check is explained on the card, per classification.
+DORMANCY_SAYS = {
+    "re_entry": "a long pause, but within what this wallet does",
+    "infrequent": "this pause is normal for this wallet",
+    "active_rotator": "it kept trading through the supposed quiet period",
+    "unknown": "its history could not be verified",
+}
+
 
 def _ready() -> bool:
     return bool(engine and datastore and datastore.ready())
@@ -204,7 +212,8 @@ def _composite(named: dict, trading: dict, graded: int | None) -> dict:
 # --------------------------------------------------------------- the signal --
 
 def signal_score(*, labels: list, buy: dict | None,
-                 quality: dict | None = None) -> dict:
+                 quality: dict | None = None,
+                 dormancy: dict | None = None) -> dict:
     """The number the card leads with, and the reasons behind it.
 
     `buy` is what significance.score returned; `quality` is wallet_quality.
@@ -224,6 +233,35 @@ def signal_score(*, labels: list, buy: dict | None,
     reasons: list[dict] = [{"sign": "+" if base >= 65 else "·",
                             "text": _describe(have) + " by the existing judge",
                             "weight": round(base, 1)}]
+
+    # A dormant label the evidence does not support must not carry the score
+    # it would if it did.
+    #
+    # The base heights above assume "dormant" means the wallet stopped. When
+    # the historical comparison says the gap is ordinary for this wallet, the
+    # dormancy half of the base is worth what the evidence says it is worth --
+    # otherwise the label alone manufactures a 90, which is precisely the
+    # false positive intel/dormancy.py exists to end. The alert still fires;
+    # only the claim about its strength is corrected.
+    if dormancy and (dormancy.get("confidence") is not None) and (
+            have & {"dormant_7d", "dormant_10d"}):
+        conf = float(dormancy["confidence"])
+        floor = SIGNAL_BASE.get(have - {"dormant_7d", "dormant_10d"}) or SIGNAL_FALLBACK
+        if conf < 70 and base > floor:
+            # Slide from the full dormant height down toward what the other
+            # labels alone would have earned.
+            base = floor + (base - floor) * (conf / 70.0)
+            reasons.append({
+                "sign": "−",
+                "text": f"dormancy confidence {conf:.0f}/100 — "
+                        f"{DORMANCY_SAYS.get(dormancy.get('classification'), 'the gap is not verified')}",
+                "weight": round(conf, 1)})
+        else:
+            reasons.append({
+                "sign": "+",
+                "text": f"dormancy verified at {conf:.0f}/100 against this "
+                        f"wallet's own history",
+                "weight": round(conf, 1)})
 
     parts = {"type": base}
     if buy and buy.get("score") is not None:

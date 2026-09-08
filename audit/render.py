@@ -834,6 +834,24 @@ def _diff_row(kind: str, c: dict) -> str:
     return who
 
 
+def _gap_words(seconds) -> str:
+    """A duration in the units a person would use, for the activity block.
+
+    NOT called _span_short: this file already has one of those further down,
+    formatting mm:ss for the scan-busy notice, and a second definition of the
+    same name silently wins at import. That printed "25920m 0s" where the card
+    wanted "18d" -- a collision with no error and no clue.
+    """
+    v = int(seconds or 0)
+    if v >= 2 * 86400:
+        return f"{v // 86400}d"
+    if v >= 2 * 3600:
+        return f"{v // 3600}h"
+    if v >= 120:
+        return f"{v // 60}m"
+    return f"{v}s"
+
+
 def _ago_short(seconds) -> str:
     s = int(seconds or 0)
     if s < 90:
@@ -2011,6 +2029,78 @@ def _token_line(hit: dict) -> str | None:
 RULE = "━━━━━━━━━━━━━━"
 
 
+# The badge text a dormant label produces today. Swapped for the assessment's
+# own headline when the evidence does not support it -- intel/dormancy.py owns
+# the vocabulary, this only performs the substitution.
+_DORMANT_BADGES = {"DORMANT"}
+
+
+def _reclassify(tiers: list[str], intel: dict) -> list[str]:
+    """Swap a dormant badge for the one the historical check supports."""
+    d = (intel or {}).get("dormancy") or {}
+    head = d.get("headline")
+    # Nothing to do when the check agrees, or when it could not run at all --
+    # an unverified gap keeps the badge the judge gave it rather than being
+    # downgraded by an absence of evidence.
+    if not head or d.get("classification") in (None, "dormant", "unknown"):
+        return tiers
+    swapped = [head if t.upper() in _DORMANT_BADGES else t for t in tiers]
+    return swapped or [head]
+
+
+def _dormancy_banner(intel: dict) -> list[str]:
+    """DORMANCY 93/100 · VERIFIED, or the honest alternative.
+
+    §5 and §22: this is its OWN confidence, separate from the signal score. A
+    card can carry a strong signal and a weak dormancy, and collapsing them
+    would hide exactly the disagreement a reader needs to see.
+    """
+    d = (intel or {}).get("dormancy") or {}
+    conf, verdict = d.get("confidence"), d.get("verdict")
+    if conf is None:
+        if d.get("reason_missing"):
+            return [f"❔ <b>DORMANCY UNVERIFIED</b> — <i>{esc(d['reason_missing'])}</i>"]
+        return []
+    icon = "😴" if conf >= 70 else "↩️" if conf >= 40 else "🐢"
+    return [f"{icon} <b>DORMANCY {conf:.0f}/100</b> · "
+            f"<b>{esc((verdict or '').upper())}</b>"]
+
+
+def _activity_block(intel: dict) -> list[str]:
+    """How this wallet normally spends its time, next to what it did now.
+
+    The numbers that make a dormancy claim checkable rather than assertable:
+    the current gap against the wallet's own median and maximum. Without them
+    "silent for 14 days" is a fact with no meaning attached -- it is enormous
+    for one wallet and a Tuesday for another.
+    """
+    d = (intel or {}).get("dormancy") or {}
+    s = d.get("stats") or {}
+    if not s.get("episodes"):
+        return []
+    rows = []
+    if d.get("gap_sec"):
+        rows.append(f"Current gap      <b>{_gap_words(d['gap_sec'])}</b>")
+    if s.get("median_gap_sec"):
+        rows.append(f"Its typical gap  <b>{_gap_words(s['median_gap_sec'])}</b>"
+                    + (f" · {d['ratio']:.1f}x" if d.get("ratio") else ""))
+    if s.get("max_gap_sec"):
+        rows.append(f"Longest ever     <b>{_gap_words(s['max_gap_sec'])}</b>")
+    if s.get("active_days_90d"):
+        rows.append(f"Active days 90d  <b>{s['active_days_90d']}</b>"
+                    f" over {s.get('episodes_90d', 0)} sessions")
+    if not rows:
+        return []
+    out = ["", "🕒 <b>ACTIVITY</b>", quoted(rows)]
+
+    # The verdict in a sentence, because four numbers do not interpret
+    # themselves for somebody glancing at a phone.
+    reasons = [r for r in (d.get("reasons") or []) if r.get("sign") in "+−?"]
+    if reasons:
+        out.append(quoted([f"{r['sign']} {esc(r['text'])}" for r in reasons[:3]]))
+    return out
+
+
 def _signal_banner(intel: dict) -> list[str]:
     """SIGNAL 82/100 · STRONG. The line the whole card is arranged around."""
     sig = (intel or {}).get("signal") or {}
@@ -2436,6 +2526,16 @@ def watch_alert(hit: dict) -> str:
             labels = ["buyer"]
     tiers = _badges(labels)
 
+    # The headline follows the EVIDENCE, not the label.
+    #
+    # A dormant label whose historical check says the gap is ordinary FOR THIS
+    # WALLET must not print DORMANT. That is the false positive this release
+    # exists to end, and printing it anyway above numbers that contradict it is
+    # worse than either alone. The alert still fires and the judge is untouched
+    # -- only the name changes, to one the evidence supports.
+    intel = hit.get("intel") or {}
+    tiers = _reclassify(tiers, intel)
+
     # "added to" ONLY when the history says there was something to add to.
     #
     # This read `"bought" if priorTxs == 0 else "added to"`, so an unknown
@@ -2463,8 +2563,8 @@ def watch_alert(hit: dict) -> str:
     # and left the reader to work out whether the dollar figure was a lot --
     # the one question it had every number needed to answer. Absent when there
     # is no enrichment, so a card without it is the card this bot always sent.
-    intel = hit.get("intel") or {}
-    if banner := _signal_banner(intel):
+    banner = _signal_banner(intel) + _dormancy_banner(intel)
+    if banner:
         L += ["", RULE] + banner + [RULE]
 
     # The valuation, on its own marked line before anything else.
@@ -2559,6 +2659,11 @@ def watch_alert(hit: dict) -> str:
     # significant the buy is, who the buyer is, and the arithmetic behind the
     # score at the top. All three render nothing when the enrichment did not
     # run, which is what keeps this additive.
+    # How this wallet normally spends its time, next to what it just did.
+    # These are the numbers that make a dormancy claim checkable rather than
+    # assertable -- "silent 14 days" is enormous for one wallet and a Tuesday
+    # for another, and only the comparison says which.
+    L += _activity_block(intel)
     L += _significance_block(intel)
     L += _wallet_block(intel)
     L += _history_block(intel)

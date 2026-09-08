@@ -1702,6 +1702,11 @@ async def judge_base(client, leg: dict, entry: dict) -> dict | None:
             "firstTxTs": w.get("firstTxTs"), "lastTxTs": w.get("lastTxTs"),
             "dormantGapSec": gap, "wokeSec": woke,
             "txCount": w.get("txCount"), "recentTs": w.get("recentTs"),
+            # Carried so the dormancy assessment can tell "we read the history
+            # and it was quiet" from "we could not read the history". Without
+            # it an unreadable wallet looks like a silent one, which is the
+            # single worst way to be wrong about dormancy.
+            "historyUnknown": bool(w.get("historyUnknown")),
             # Two different absences, kept apart. `gmgnError` means the read
             # failed and is the card's "could not read" branch; `gmgnWhy` is a
             # finding about the wallet -- "no swaps in the last 30 days",
@@ -2115,6 +2120,11 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
             "firstTxTs": w.get("firstTxTs"), "lastTxTs": w.get("lastTxTs"),
             "dormantGapSec": gap, "wokeSec": woke,
             "txCount": w.get("txCount"), "recentTs": w.get("recentTs"),
+            # Carried so the dormancy assessment can tell "we read the history
+            # and it was quiet" from "we could not read the history". Without
+            # it an unreadable wallet looks like a silent one, which is the
+            # single worst way to be wrong about dormancy.
+            "historyUnknown": bool(w.get("historyUnknown")),
             # Carried so the card can tell "this wallet has no record" from "I
             # could not read its record" -- the second was being printed as the
             # first, which is an assertion about a wallet nobody checked.

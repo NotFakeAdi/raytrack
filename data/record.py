@@ -69,6 +69,8 @@ def alert_intel(alert_id: int, hit: dict, intel: dict) -> None:
     qq = (q.get("quality") or {}) if q.get("available") else {}
     trading = (q.get("trading") or {}) if q.get("available") else {}
     ratios = buy.get("ratios") or {}
+    dorm = intel.get("dormancy") or {}
+    dstats = dorm.get("stats") or {}
     inputs = ai_inputs(hit)
 
     engine.execute(
@@ -78,8 +80,10 @@ def alert_intel(alert_id: int, hit: dict, intel: dict) -> None:
         "liquidity_usd,volume24h_usd,wallet_worth_usd,worth_kind,ratio_mcap,"
         "ratio_liquidity,ratio_volume,ratio_wallet,token_age_sec,age_basis,"
         "first_entry,graded_positions,win_rate,wallet_scores,reasons,"
-        "inputs_used,inputs_missing,aggregate,feature_version,computed_at) "
-        "VALUES(" + ",".join("?" * 34) + ") "
+        "inputs_used,inputs_missing,aggregate,feature_version,computed_at,"
+        "dormancy_confidence,dormancy_class,dormancy_verdict,gap_sec,"
+        "gap_median_sec,gap_max_sec,gap_ratio,active_days_90d,trades_in_gap) "
+        "VALUES(" + ",".join("?" * 43) + ") "
         "ON CONFLICT (chain,alert_id) DO NOTHING",
         (alert_id, hit.get("chain") or "solana",
          norm_address(hit.get("chain") or "solana", hit.get("mint") or ""),
@@ -101,7 +105,12 @@ def alert_intel(alert_id: int, hit: dict, intel: dict) -> None:
          engine.encode(buy.get("inputs_used") or None),
          engine.encode(buy.get("inputs_missing") or None),
          engine.encode(intel.get("aggregate") or None),
-         (intel.get("feature_version") or 1), repo._now()), write=True)
+         (intel.get("feature_version") or 1), repo._now(),
+         dorm.get("confidence"), dorm.get("classification"),
+         dorm.get("verdict"), dorm.get("gap_sec"),
+         dstats.get("median_gap_sec"), dstats.get("max_gap_sec"),
+         dorm.get("ratio"), dstats.get("active_days_90d"),
+         dorm.get("trades_in_gap")), write=True)
 
 
 def ai_inputs(hit: dict) -> dict:

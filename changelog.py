@@ -16,6 +16,41 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.08.78",
+        "headline": "A dormant alert now means the wallet actually stopped",
+        "fixed": [
+            "<b>The dormant false positive.</b> A wallet that trades every "
+            "nine days, going quiet for eleven, was announced as <b>DORMANT</b>. "
+            "Eleven days is its Tuesday. A fixed seven-day threshold cannot "
+            "tell a wallet that <i>stopped</i> from a wallet that is "
+            "<i>slow</i> — so the bot now compares the gap against that "
+            "wallet's own history.",
+        ],
+        "added": [
+            "<b>DORMANCY x/100</b> with its own verdict — VERIFIED, PROBABLE, "
+            "WEAK or CONTRADICTED — shown separately from the signal score, "
+            "because a card can carry a strong signal and a weak dormancy and "
+            "one number cannot say that.",
+            "An <b>ACTIVITY</b> block: the current gap, the wallet's typical "
+            "gap, its longest ever, and how many days it was active in 90. "
+            "These are what make a dormancy claim checkable instead of just "
+            "asserted.",
+            "When the evidence does not support it, the headline says what "
+            "does — <b>RE-ENTRY</b>, <b>INFREQUENT TRADER</b> or <b>ACTIVE "
+            "ROTATOR</b> — rather than DORMANT.",
+        ],
+        "notes": [
+            "The alert still fires either way. Detection is unchanged; only "
+            "the name and the score change, so nothing is silently lost.",
+            "Trading during the supposed quiet period disqualifies dormancy "
+            "outright. Transfers alone do not — moving SOL is not trading.",
+            "A history that could not be read is reported as unverified, "
+            "never as “no activity”. Those are different sentences.",
+            "It costs no extra API call: the transaction history it compares "
+            "was already fetched to measure the gap in the first place.",
+        ],
+    },
+    {
         "version": "2026.09.08.77",
         "headline": "The dashboard is a console you can drill into",
         "added": [

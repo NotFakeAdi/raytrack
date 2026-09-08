@@ -8551,6 +8551,307 @@ def test_a_wallets_last_signals_keep_alert_time_and_outcome_apart():
     check("the dashboard reuses the repo query",
           "repo.recent_signals" in src, True)
 
+
+# ---------------------------------------------------------------------------
+# Phase 8: a dormant alert has to mean the wallet stopped.
+#
+# The bug, in one sentence: a wallet that trades every nine days, going quiet
+# for eleven, was announced as DORMANT. Eleven days is its Tuesday. A fixed
+# threshold cannot tell a wallet that STOPPED from a wallet that is SLOW, and
+# the only thing that can is the wallet's own history.
+# ---------------------------------------------------------------------------
+
+DAY = 86400
+
+
+def _series(*day_offsets, burst=1, now=None):
+    """Transaction timestamps this many days ago, `burst` per waking."""
+    now = now or int(time.time())
+    out = []
+    for d in day_offsets:
+        base = now - int(d * DAY)
+        out += [base - i * 300 for i in range(burst)]
+    return out
+
+
+def test_a_wallets_own_rhythm_decides_whether_a_gap_is_dormancy():
+    """§20's exact case: gap 11d against a median of 9d is not dormancy."""
+    from intel import dormancy
+    now = int(time.time())
+
+    slow = dormancy.assess(_series(*[11 + i * 9 for i in range(12)], now=now),
+                           now, gap_sec=11 * DAY)
+    check("an 11-day gap on a 9-day rhythm is not dormant",
+          slow["classification"], dormancy.INFREQUENT)
+    check("its confidence is low", slow["confidence"] < 40, True)
+    check("and it says why in the reader's terms",
+          "consistent with its normal trading cycle" in
+          " ".join(r["text"] for r in slow["reasons"]), True)
+
+    fast = dormancy.assess(_series(*[18 + i * 2 for i in range(40)], now=now),
+                           now, gap_sec=18 * DAY)
+    check("an 18-day gap on a 2-day rhythm is dormant",
+          fast["classification"], dormancy.DORMANT)
+    check("with high confidence", fast["confidence"] >= 75, True)
+    check("and it is verified rather than assumed", fast["verdict"], "verified")
+
+    # The SAME gap, opposite answers, which is the whole point.
+    same = dormancy.assess(_series(*[14 + i * 13 for i in range(10)], now=now),
+                           now, gap_sec=14 * DAY)
+    other = dormancy.assess(_series(*[14 + i * 1 for i in range(60)], now=now),
+                            now, gap_sec=14 * DAY)
+    check("one 14-day gap is ordinary and another is not",
+          same["classification"] != other["classification"], True)
+
+
+def test_a_rigid_rhythm_does_not_beat_its_own_record_into_dormancy():
+    """A wallet whose gaps are all nine days has a maximum of nine days, so
+    eleven "breaks its record" -- which scored 70 and printed DORMANT over a
+    wallet keeping perfect time. Measured while writing this module."""
+    from intel import dormancy
+    now = int(time.time())
+    a = dormancy.assess(_series(*[11 + i * 9 for i in range(12)], now=now),
+                        now, gap_sec=11 * DAY)
+    check("clearing the record does not by itself make a dormancy",
+          a["confidence"] < 40, True)
+    # But a materially longer gap still counts for something.
+    b = dormancy.assess(_series(*[14 + i * 6 for i in range(20)], now=now),
+                        now, gap_sec=14 * DAY)
+    check("a materially longer pause is still noted",
+          "longer than any pause previously seen" in
+          " ".join(r["text"] for r in b["reasons"]), True)
+    check("but it lands as a re-entry, not a dormancy",
+          b["classification"], dormancy.RE_ENTRY)
+
+
+def test_trading_during_the_gap_ends_the_question():
+    """§11: this is a disqualification, not a score adjustment."""
+    from intel import dormancy
+    now = int(time.time())
+    hist = _series(*[18 + i * 2 for i in range(40)], now=now)
+
+    asleep = dormancy.assess(hist, now, gap_sec=18 * DAY, trades_in_gap=0)
+    check("no trades in the gap leaves dormancy standing",
+          asleep["classification"], dormancy.DORMANT)
+
+    awake = dormancy.assess(hist, now, gap_sec=18 * DAY, trades_in_gap=3)
+    check("trading inside the gap disqualifies it outright",
+          awake["classification"], dormancy.ROTATOR)
+    check("its confidence is zero, not merely lower", awake["confidence"], 0.0)
+    check("and the count is named", "3 meaningful trade" in
+          " ".join(r["text"] for r in awake["reasons"]), True)
+
+    # None is "we did not look", which must not read as "it did nothing".
+    unasked = dormancy.assess(hist, now, gap_sec=18 * DAY, trades_in_gap=None)
+    check("not looking is not the same as finding nothing",
+          unasked["classification"], dormancy.DORMANT)
+    check("and the answer carries which it was",
+          unasked["trades_in_gap"], None)
+
+
+def test_thin_and_unreadable_history_never_become_confidence():
+    """Unknown history is not an empty history."""
+    from intel import dormancy
+    now = int(time.time())
+
+    thin = dormancy.assess(_series(14, 20, 26, now=now), now, gap_sec=14 * DAY)
+    check("three transactions cannot establish a rhythm",
+          thin["verdict"], "weak")
+    check("so the claim is not made", thin["classification"] != dormancy.DORMANT,
+          True)
+    check("and the confidence is middling, not high",
+          thin["confidence"] <= 40, True)
+
+    blind = dormancy.assess([], now, gap_sec=30 * DAY, history_unknown=True)
+    check("an unreadable history is unknown", blind["classification"],
+          dormancy.UNKNOWN)
+    check("with no confidence invented", blind["confidence"], None)
+    check("and it says so rather than claiming silence",
+          "not the same as having none" in blind["reason_missing"], True)
+
+    first = dormancy.assess([], now, gap_sec=None)
+    check("a wallet's first-ever action is not a dormancy",
+          first["classification"], dormancy.UNKNOWN)
+
+
+def test_a_burst_of_transactions_is_one_waking_not_nine():
+    """Counting each transaction would make every wallet look sleepless."""
+    from intel import dormancy
+    now = int(time.time())
+    check("nine transactions inside an hour are one episode",
+          len(dormancy.episodes(_series(5, burst=9, now=now))), 1)
+    check("three days apart are three",
+          len(dormancy.episodes(_series(5, 9, 13, now=now))), 3)
+    # And the gaps are measured between episodes, not inside them.
+    eps = dormancy.episodes(_series(2, 9, 16, burst=4, now=now))
+    gaps = dormancy.gaps_between(eps)
+    check("gaps are whole days, not the minutes inside a burst",
+          all(g > 6 * DAY for g in gaps), True)
+
+
+def test_the_card_calls_it_what_the_evidence_supports():
+    """§6 and §21: the alert still fires; only the name changes."""
+    import os
+    import tempfile
+    from data import store as ds
+    from ai import enrich
+    from audit import render
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "dorm.db"))
+    now = int(time.time())
+
+    def hit(hist, gap):
+        return {
+            "kind": "major", "chain": "base", "mint": "0x" + "22" * 20,
+            "owner": "0x" + "11" * 20, "sig": "0x" + "ab" * 32, "ts": now,
+            "symbol": "ASTEROID", "labels": ["dormant_10d", "whale"],
+            "reasons": ["silent before this"], "buyUsd": 8400.0,
+            "qty": 14_200_000, "mcap": 420_000,
+            "token": {"mcap": 420_000, "price": 0.0003, "liquidity": 96_000,
+                      "volume24h": 180_000},
+            "usdKnown": True, "usdTotal": 312_000, "positionCount": 9,
+            "positions": [], "priorTxs": 0, "heldBefore": None,
+            "firstTxTs": now - 900 * DAY, "txCount": 412,
+            "txCountExact": True, "dormantGapSec": gap, "recentTs": hist,
+            "historyUnknown": False,
+        }
+
+    false_positive = hit(_series(*[11 + i * 9 for i in range(12)], now=now),
+                         11 * DAY)
+    intel = enrich.for_alert(false_positive)
+    card = render.watch_alert({**false_positive, "intel": intel})
+    check("the headline does not say DORMANT",
+          "DORMANT ·" in card or card.startswith("🚨 <b>DORMANT"), False)
+    check("it says what the evidence supports instead",
+          "INFREQUENT TRADER" in card, True)
+    check("the whale label survives — only dormancy was in question",
+          "WHALE" in card, True)
+    check("the alert still went out", len(card) > 600, True)
+    check("the dormancy confidence is shown separately",
+          "DORMANCY 18/100" in card, True)
+    check("and contradicted rather than hidden", "CONTRADICTED" in card, True)
+
+    real = hit(_series(*[18 + i * 2 for i in range(40)], now=now), 18 * DAY)
+    intel2 = enrich.for_alert(real)
+    card2 = render.watch_alert({**real, "intel": intel2})
+    check("a real dormancy still says DORMANT", "DORMANT" in card2, True)
+    check("and is marked verified", "VERIFIED" in card2, True)
+
+    # The activity block is what makes the claim checkable.
+    check("the current gap is printed", "Current gap" in card2, True)
+    check("beside the wallet's own typical gap",
+          "Its typical gap" in card2, True)
+    check("in days rather than minutes", "18d" in card2, True)
+
+    # And the score reflects it.
+    check("a contradicted dormancy scores below a verified one",
+          intel["signal"]["score"] < intel2["signal"]["score"], True)
+
+
+def test_dormancy_is_wallet_wide_never_token_wide():
+    """§7. A wallet quiet in THIS token while trading fifteen others is not
+    dormant, and the series read has to be the wallet's own."""
+    import ast
+    import inspect
+    from intel import dormancy
+
+    src = inspect.getsource(dormancy)
+    tree = ast.parse(src)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef,
+                             ast.ClassDef)) and ast.get_docstring(node):
+            node.body = node.body[1:] or [ast.Pass()]
+    code = ast.unparse(tree)
+    for banned in ("token", "mint", "symbol"):
+        check(f"the assessment never reads a {banned}", banned in code, False)
+
+    # And the caller feeds it the wallet-wide series.
+    from ai import enrich
+    call = inspect.getsource(enrich.for_alert)
+    check("it is handed recentTs, which is every transaction the wallet sent",
+          'hit.get("recentTs")' in call, True)
+
+
+def test_the_dormancy_verdict_is_frozen_at_alert_time():
+    """A wallet that trades tomorrow must not change what today's alert said."""
+    import os
+    import tempfile
+    from data import record as datarecord, store as ds
+    from ai import enrich
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "frozen.db"))
+    now = int(time.time())
+
+    hit = {
+        "kind": "major", "chain": "base", "mint": "0x" + "33" * 20,
+        "owner": "0x" + "44" * 20, "sig": "0x" + "cd" * 32, "ts": now,
+        "symbol": "AST", "labels": ["dormant_10d", "whale"], "reasons": [],
+        "buyUsd": 8400.0, "qty": 1, "mcap": 420_000,
+        "token": {"mcap": 420_000, "price": 0.0003, "liquidity": 96_000,
+                  "volume24h": 180_000},
+        "usdKnown": True, "usdTotal": 312_000, "priorTxs": 0, "txCount": 412,
+        "txCountExact": True, "dormantGapSec": 18 * DAY,
+        "recentTs": _series(*[18 + i * 2 for i in range(40)], now=now),
+        "historyUnknown": False,
+    }
+    intel = enrich.for_alert(hit)
+    aid = datarecord.watch_alert(hit, chat_id=-100, message_id=1, intel=intel)
+
+    row = ds.engine.one(
+        "SELECT dormancy_confidence, dormancy_class, dormancy_verdict, "
+        "gap_sec, gap_median_sec, gap_ratio, active_days_90d "
+        "FROM alert_intel WHERE alert_id=?", (aid,))
+    check("the verdict is stored", row["dormancy_class"], "dormant")
+    check("with its own confidence", row["dormancy_confidence"] >= 75, True)
+    check("and the evidence behind it", row["gap_ratio"], 9.0)
+    check("the gap itself", row["gap_sec"], 18 * DAY)
+    check("and what it was compared against", row["gap_median_sec"], 2 * DAY)
+
+    # Re-recording with a DIFFERENT verdict must not rewrite history.
+    changed = dict(intel)
+    changed["dormancy"] = {**intel["dormancy"], "confidence": 5.0,
+                           "classification": "infrequent"}
+    datarecord.alert_intel(aid, hit, changed)
+    again = ds.engine.one("SELECT dormancy_confidence, dormancy_class FROM "
+                          "alert_intel WHERE alert_id=?", (aid,))
+    check("an alert-time verdict is written once and never revised",
+          again["dormancy_class"], "dormant")
+    check("nor is its confidence moved", again["dormancy_confidence"] >= 75, True)
+
+
+def test_a_dormant_label_alone_cannot_manufacture_a_high_score():
+    """§18: the signal type must represent verified evidence."""
+    from intel import significance, signal
+
+    buy = significance.score(buy_usd=4200, mcap=7_500_000,
+                             liquidity=1_200_000, volume24h=545_000,
+                             wallet_worth=312_000, worth_kind="exact",
+                             held_before=False)
+    verified = signal.signal_score(
+        labels=["dormant_10d", "whale"], buy=buy,
+        dormancy={"confidence": 98.0, "classification": "dormant"})
+    contradicted = signal.signal_score(
+        labels=["dormant_10d", "whale"], buy=buy,
+        dormancy={"confidence": 12.0, "classification": "infrequent"})
+
+    check("a verified dormancy scores higher than a contradicted one",
+          verified["score"] > contradicted["score"], True)
+    check("and the reason is on the card",
+          any("dormancy confidence" in r["text"]
+              for r in contradicted["reasons"]), True)
+    check("a verified one says so too",
+          any("dormancy verified" in r["text"] for r in verified["reasons"]),
+          True)
+
+    # It never drops below what the OTHER labels alone would have earned: the
+    # whale label is still true and still worth what it was.
+    whale_only = signal.signal_score(labels=["whale"], buy=buy)
+    check("a failed dormancy never scores below the surviving labels",
+          contradicted["score"] >= whale_only["score"] - 0.5, True)
+
+    # And an unassessed dormancy is left alone rather than penalised.
+    unassessed = signal.signal_score(labels=["dormant_10d", "whale"], buy=buy)
+    check("no assessment means no adjustment",
+          unassessed["score"], verified["score"])
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

@@ -29,7 +29,17 @@ from . import engine, schema
 # "already applied" is indistinguishable from "already applied" across two
 # backends that word the error differently.
 COLUMN_MIGRATIONS: list[tuple[str, str]] = [
-    # (table, "ADD COLUMN ...") -- none yet; v1 is the first shipped schema.
+    # v6: the dormancy verdict, frozen at alert time. Added rather than
+    # rebuilt, so a store that already holds alert_intel rows keeps them.
+    ("alert_intel", "ADD COLUMN dormancy_confidence REAL_"),
+    ("alert_intel", "ADD COLUMN dormancy_class TEXT_"),
+    ("alert_intel", "ADD COLUMN dormancy_verdict TEXT_"),
+    ("alert_intel", "ADD COLUMN gap_sec INT_"),
+    ("alert_intel", "ADD COLUMN gap_median_sec INT_"),
+    ("alert_intel", "ADD COLUMN gap_max_sec INT_"),
+    ("alert_intel", "ADD COLUMN gap_ratio REAL_"),
+    ("alert_intel", "ADD COLUMN active_days_90d INT_"),
+    ("alert_intel", "ADD COLUMN trades_in_gap INT_"),
 ]
 
 

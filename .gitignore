@@ -33,3 +33,6 @@ raytrack-data.db-shm
 # Dashboard build output and dependencies.
 dashboard/web/node_modules
 dashboard/web/dist
+
+# TypeScript incremental build state — a build artifact, not source.
+dashboard/web/*.tsbuildinfo

@@ -6341,6 +6341,614 @@ def test_placeholders_survive_the_postgres_translation():
                               "chain" in line, True)
 
 
+# ---------------------------------------------------------------------------
+# Phase 3: the deterministic intelligence engine.
+#
+# Every number these check is computed by code that can be read and argued
+# with. That is the phase boundary: no model produces a blockchain fact, so
+# every one of these is reproducible from fixed inputs.
+# ---------------------------------------------------------------------------
+
+
+def _log(topic, addr, data, idx=0, tx="0xtx", extra=None):
+    return {"address": addr, "topics": [topic] + (extra or []), "data": data,
+            "logIndex": idx, "transactionHash": tx}
+
+
+def _w(n, signed=False):
+    """One 32-byte word of log data."""
+    v = n if n >= 0 else (1 << 256) + n
+    return f"{v:064x}"
+
+
+def test_a_transfer_is_not_a_trade():
+    """The reason intel/decoders.py exists.
+
+    One ordinary purchase produces five transfers -- wallet to router, router
+    to pool, pool to router, router to wallet, and a fee -- two of them of the
+    same token in the same direction. Counted as trades that is five trades,
+    three imaginary, and the wallet appears to have bought twice what it did.
+
+    So a trade is read from the POOL's own event, and the wallet is attributed
+    from the transaction rather than from the transfer list.
+    """
+    from intel import decoders, trades
+
+    POOL = "0x" + "p" * 38 + "01"
+    TOK = "0x" + "1" * 40
+    WETH = "0x4200000000000000000000000000000000000006"
+    ROUTER = "0x" + "r" * 38 + "99"
+    BUYER = "0x" + "b" * 38 + "11"
+
+    def topic_addr(a):
+        return "0x" + "0" * 24 + a[2:]
+
+    # A V2 swap: 1 WETH in, 1000 TOK out, output sent to the ROUTER.
+    swap_log = _log(decoders.V2_SWAP, POOL,
+                    "0x" + _w(10**18) + _w(0) + _w(0) + _w(1000 * 10**18),
+                    idx=3, extra=[topic_addr(ROUTER), topic_addr(ROUTER)])
+    # token0 = WETH, token1 = TOK
+    raw = decoders.decode_v2(swap_log, "base", WETH, TOK)
+    check("the pool event decodes", bool(raw), True)
+    check("into one swap, not five", raw.token_in, WETH)
+    check("with the token bought", raw.token_out, TOK)
+    check("and the amount the pool paid out", raw.amount_out_raw, 1000 * 10**18)
+
+    # The five transfers of a routed purchase.
+    transfers = [
+        {"chain": "base", "tx_hash": "0xtx", "log_index": 0, "token": WETH,
+         "from": BUYER, "to": ROUTER, "amount_raw": 10**18},
+        {"chain": "base", "tx_hash": "0xtx", "log_index": 1, "token": WETH,
+         "from": ROUTER, "to": POOL, "amount_raw": 10**18},
+        {"chain": "base", "tx_hash": "0xtx", "log_index": 2, "token": TOK,
+         "from": POOL, "to": ROUTER, "amount_raw": 1000 * 10**18},
+        {"chain": "base", "tx_hash": "0xtx", "log_index": 4, "token": TOK,
+         "from": ROUTER, "to": BUYER, "amount_raw": 1000 * 10**18},
+    ]
+    got = decoders.attribute(raw, transfers, signer=BUYER,
+                             known_routers={ROUTER})
+    check("the buyer is found behind the router", got.wallet, BUYER)
+    check("with high confidence, because the output was followed",
+          got.confidence, "high")
+    check("and the reason is recorded",
+          "final recipient" in got.evidence.get("attributed", ""), True)
+
+    # And it becomes exactly ONE trade.
+    out = trades.from_evm_transaction(
+        "base", "0xtx", [swap_log],
+        pool_tokens={POOL: (WETH, TOK)},
+        decimals={TOK: 18, WETH: 18},
+        quote_usd={WETH: 3000.0},
+        signer=BUYER, ts=1700, routers={ROUTER})
+    check("one purchase is one trade", len(out), 1)
+    check("on the right side", out[0].side, "buy")
+    check("of the right token", out[0].token, TOK)
+    check("for the right quantity", out[0].qty, 1000.0)
+    check("valued off the quote side", out[0].usd, 3000.0)
+    check("at the implied price", round(out[0].price_usd, 4), 3.0)
+
+
+def test_a_split_route_is_one_decision_not_three():
+    """An aggregator splitting an order across three pools emits three Swap
+    events. Counted naively that is a wallet buying three times in one block --
+    which is a pattern this bot CLASSIFIES on, so the error does not stay
+    arithmetic. It becomes a claim that the wallet is a bot.
+    """
+    from intel import decoders, trades
+    TOK, WETH = "0x" + "1" * 40, "0x4200000000000000000000000000000000000006"
+    BUYER = "0x" + "b" * 38 + "11"
+
+    def topic_addr(a):
+        return "0x" + "0" * 24 + a[2:]
+
+    pools, logs, pool_tokens = [], [], {}
+    for i in range(3):
+        pool = "0x" + f"{i:040x}"[-40:]
+        pools.append(pool)
+        pool_tokens[pool] = (WETH, TOK)
+        logs.append(_log(decoders.V2_SWAP, pool,
+                         "0x" + _w(10**18) + _w(0) + _w(0) + _w(500 * 10**18),
+                         idx=i, extra=[topic_addr(BUYER), topic_addr(BUYER)]))
+
+    out = trades.from_evm_transaction(
+        "base", "0xtx", logs, pool_tokens=pool_tokens,
+        decimals={TOK: 18, WETH: 18}, quote_usd={WETH: 3000.0},
+        signer=BUYER, ts=1700)
+    check("three legs become one trade", len(out), 1)
+    check("with the quantities summed", out[0].qty, 1500.0)
+    check("and the cost summed", out[0].usd, 9000.0)
+    check("recorded as merged, so it can be traced",
+          "merged3" in out[0].source, True)
+
+
+def test_signed_amounts_are_read_as_signed():
+    """Uniswap V3 and V4 report both legs on one axis and use the SIGN to say
+    which way each went.
+
+    Read unsigned, a -1000 output becomes 1.15e77. That is not a number anyone
+    notices being wrong -- it is a number that makes a position meaningless and
+    a P&L astronomical, and it would sail through every test that only checks a
+    trade was produced.
+    """
+    from intel import decoders
+    A, B = "0x" + "a" * 40, "0x" + "b" * 40
+
+    # V3: token0 in (+), token1 out (-)
+    v3 = _log(decoders.V3_SWAP, "0xpool",
+              "0x" + _w(10**18) + _w(-2000 * 10**18) + _w(0) + _w(0) + _w(0),
+              extra=["0xsender", "0xrecipient"])
+    got = decoders.decode_v3(v3, "base", A, B)
+    check("v3 decodes", bool(got), True)
+    check("input is the positive side", got.token_in, A)
+    check("output is the negative side", got.token_out, B)
+    check("and the output is its magnitude", got.amount_out_raw, 2000 * 10**18)
+    check("not an astronomical unsigned value",
+          got.amount_out_raw < 10**30, True)
+
+    # V4 uses the opposite convention: negative is what the swapper paid IN.
+    v4 = _log(decoders.V4_SWAP, "0xmanager",
+              "0x" + _w(-(10**18)) + _w(2000 * 10**18) + _w(0) + _w(0) + _w(0),
+              extra=["0xpoolid", "0xsender"])
+    got4 = decoders.decode_v4(v4, "robinhood", A, B)
+    check("v4 decodes", bool(got4), True)
+    check("its input is the NEGATIVE side", got4.token_in, A)
+    check("and its amount is the magnitude", got4.amount_in_raw, 10**18)
+    check("the pool is the id, not the singleton manager",
+          got4.pool, "0xpoolid")
+
+    # A log with both sides the same sign is not a plain swap and is refused.
+    bad = _log(decoders.V3_SWAP, "0xpool",
+               "0x" + _w(10**18) + _w(10**18) + _w(0) + _w(0) + _w(0),
+               extra=["0xs", "0xr"])
+    check("a malformed pair is refused rather than halved",
+          decoders.decode_v3(bad, "base", A, B), None)
+
+
+def test_a_trade_is_refused_when_the_evidence_is_thin():
+    """Better no trade than a guessed one.
+
+    A wrong trade does not stay wrong in one place: it poisons a position, then
+    an average entry, then a win rate, then a smart-money score -- and by then
+    it looks like an opinion about a wallet rather than a parsing bug.
+    """
+    from intel import decoders, trades
+    check("medium is the floor", trades.MIN_CONFIDENCE, "medium")
+    check("low is not good enough", trades.good_enough("low"), False)
+    check("medium is", trades.good_enough("medium"), True)
+
+    raw = decoders.RawSwap(chain="base", tx_hash="0x1", log_index=0,
+                           pool="0xp", token_in="0xa", token_out="0xb",
+                           amount_in_raw=10**18, amount_out_raw=10**18,
+                           wallet=None, confidence="low")
+    check("an unattributed swap makes no trade",
+          trades.from_swap(raw, decimals={"0xb": 18}), None)
+
+    raw.wallet, raw.confidence = "0xw", "medium"
+    check("an attributed one does",
+          bool(trades.from_swap(raw, decimals={"0xa": 18, "0xb": 18})), True)
+
+    # Unknown decimals means an unknown quantity, and an unknown quantity is
+    # not a trade. Guessing 18 for a 9-decimal token is a factor of a billion --
+    # the CUBE "0 tokens" bug exactly.
+    check("unknown decimals refuse rather than assume eighteen",
+          trades.from_swap(raw, decimals={}), None)
+
+    # A stable-for-stable move is a currency change, not a purchase. Counting
+    # it would put rebalancing into every trader's win rate.
+    q = {"0xa": 1.0, "0xb": 1.0}
+    check("a quote-to-quote swap is not a purchase of anything",
+          trades.from_swap(raw, decimals={"0xa": 18, "0xb": 18}, quote_usd=q),
+          None)
+
+
+def test_partial_sells_and_pnl():
+    """Average-cost accounting, partial exits, and the arithmetic stated."""
+    from intel import positions
+    T = lambda side, qty, usd, ts, h: {"chain": "base", "tx_hash": h,
+                                       "wallet": "0xw", "token": "0xt",
+                                       "side": side, "qty": qty, "usd": usd,
+                                       "ts": ts}
+
+    # Two buys at different prices, then a partial sell.
+    p = positions.build([T("buy", 100, 1000, 10, "a"),
+                         T("buy", 100, 3000, 20, "b"),
+                         T("sell", 50, 2000, 30, "c")],
+                        chain="base", wallet="0xw", token="0xt")
+    check("average entry is weighted", p.avg_entry_usd, 20.0)
+    check("the bag is reduced by the sale", p.qty, 150.0)
+    check("realised is measured against the average",
+          round(p.realised_usd), 1000)         # 2000 - (20 * 50)
+    check("the remaining basis is what is left",
+          round(p.cost_basis_usd), 3000)       # 4000 - 1000
+    check("and the position is still open", p.is_open, True)
+
+    # Sell the rest: closed, and realised accumulates.
+    p2 = positions.build([T("buy", 100, 1000, 10, "a"),
+                          T("sell", 50, 1000, 20, "b"),
+                          T("sell", 50, 200, 30, "c")],
+                         chain="base", wallet="0xw", token="0xt")
+    check("selling everything closes the position", p2.is_open, False)
+    check("realised nets the good and the bad", round(p2.realised_usd), 200)
+    check("holding time is known once it is closed", p2.holding_seconds, 20)
+    check("partial exits are counted", p2.sells, 2)
+
+    # Selling more than we ever saw bought. Airdrops and pre-history make this
+    # routine, and it must not drive quantity negative or invent profit.
+    p3 = positions.build([T("buy", 10, 100, 10, "a"),
+                          T("sell", 100, 1000, 20, "b")],
+                         chain="base", wallet="0xw", token="0xt")
+    check("quantity never goes negative", p3.qty, 0.0)
+    check("only the backed part is realised", round(p3.realised_usd), 0)
+    check("and the unbacked sale is recorded as such",
+          p3.evidence.get("unbacked_sells"), 1)
+
+
+def test_a_missing_price_is_never_a_zero():
+    """The rule this whole engine is built around, at the layer it matters.
+
+    `qty * (price or 0)` is the exact line that turns an unpriceable holding
+    into a total loss, and it reads as perfectly ordinary code.
+    """
+    from intel import positions, prices
+    T = lambda side, qty, usd, ts, h: {"chain": "base", "tx_hash": h,
+                                       "wallet": "0xw", "token": "0xt",
+                                       "side": side, "qty": qty, "usd": usd,
+                                       "ts": ts}
+
+    check("an absent price is not a price", prices.none("base", "0xt").known, False)
+    check("and cannot be used", prices.none("base", "0xt").usable(), False)
+    check("valuing with it gives nothing, not zero",
+          prices.value(100, prices.none("base", "0xt")), None)
+
+    p = positions.build([T("buy", 100, 1000, 10, "a")], chain="base",
+                        wallet="0xw", token="0xt")
+    positions.value_with(p, prices.none("base", "0xt"))
+    check("an unpriced position has no value", p.current_value_usd, None)
+    check("no unrealised P&L", p.unrealised_usd, None)
+    check("and no ROI", p.roi_pct, None)
+    check("but the cost it paid is still known", p.invested_usd, 1000.0)
+
+    # A stale price is usable only when the caller says so.
+    stale = prices.Price(chain="base", token="0xt", usd=5.0, ts=1,
+                         source="old", confidence="stale")
+    check("stale is refused by default", stale.usable(), False)
+    check("and allowed only on request", stale.usable(allow_stale=True), True)
+
+    # A buy that had no quotable cost adds tokens and no cost -- so an average
+    # entry over it is an average of what WAS priced, and says so.
+    p2 = positions.build([T("buy", 100, 1000, 10, "a"),
+                          T("buy", 100, None, 20, "b")],
+                         chain="base", wallet="0xw", token="0xt")
+    check("the unpriced buy still counts as tokens", p2.bought_qty, 200.0)
+    check("but adds nothing to cost", p2.invested_usd, 1000.0)
+    check("the average is over the priced half", p2.avg_entry_usd, 10.0)
+    check("and the coverage says so", p2.cost_coverage, 0.5)
+
+
+def test_one_lucky_trade_does_not_make_a_genius():
+    """Sample size is checked BEFORE any arithmetic, not applied as a discount.
+
+    A wallet with four trades gets None -- "we cannot say" -- and never a low
+    score, which a reader would take as a finding about the wallet rather than
+    about our ignorance.
+    """
+    from intel import scores
+
+    lucky = {"graded_positions": 1, "win_rate": 100.0, "realised_usd": 50000,
+             "trade_count": 2, "buys": 1, "sells": 1}
+    s = scores.smart_money(lucky, {"avg_return_pct": 900.0}, {})
+    check("one winning trade scores nothing at all", s.value, None)
+    check("and says why", "not enough evidence" in s.reason, True)
+    check("with the numbers to check it", s.evidence.get("need"),
+          scores.MIN_SAMPLES["smart_money"])
+
+    # Enough history, and it grades.
+    real = {"graded_positions": 20, "win_rate": 70.0, "realised_usd": 60000}
+    s2 = scores.smart_money(real, {"avg_return_pct": 80.0,
+                                   "avg_loss_pct": -30.0}, {"first_10m_rate": 20.0})
+    check("with real history it produces a score", s2.value is not None, True)
+    check("above the middle", s2.value > 50, True)
+    check("and shows the win/loss ratio it used",
+          s2.evidence.get("win_loss_ratio") is not None, True)
+
+    # A loser with the same sample size scores low, but is still SCORED --
+    # None means unknown, not bad.
+    s3 = scores.smart_money({"graded_positions": 20, "win_rate": 20.0,
+                             "realised_usd": -5000},
+                            {"avg_return_pct": 10.0, "avg_loss_pct": -60.0}, {})
+    check("a poor record scores low rather than None", s3.value is not None, True)
+    check("and it is low", s3.value < 25, True)
+
+
+def test_a_busy_wallet_is_not_automatically_a_bot():
+    """The first of the two category mistakes the brief names.
+
+    Bot is about HOW a wallet operates -- rhythm, repetition, hours -- and
+    never about how much. A busy trader and a bot both make four hundred
+    transactions a week.
+    """
+    from intel import features, scores
+
+    now = 1_700_000_000
+    # A busy human: irregular gaps, many contracts, sleeps.
+    human_ts, t = [], now - 40 * 86400
+    for i in range(120):
+        t += 900 + (i * 37) % 20000        # wildly uneven
+        if 2 <= (t % 86400) // 3600 <= 7:  # nothing in the small hours
+            t += 6 * 3600
+        human_ts.append(t)
+    human = features.automation(
+        [{"ts": x, "to": f"0xc{i % 25}", "block": i} for i, x in enumerate(human_ts)],
+        now=now)
+    hs = scores.bot(human)
+
+    # A machine: metronomic, one contract, all day and night.
+    bot_ts = [now - 40 * 86400 + i * 300 for i in range(120)]
+    machine = features.automation(
+        [{"ts": x, "to": "0xsame", "block": i // 3} for i, x in enumerate(bot_ts)],
+        now=now)
+    bs = scores.bot(machine)
+
+    check("both have plenty of transactions",
+          human["samples"] == machine["samples"] == 120, True)
+    check("the metronome scores higher than the person",
+          bs.value > hs.value, True)
+    check("and it is not close", bs.value - hs.value > 25, True)
+    check("the reason names behaviour, not volume",
+          "not transaction volume" in bs.reason, True)
+    check("regularity is the evidence",
+          bs.evidence.get("regularity") is not None, True)
+
+    # Machine (infrastructure) is a different axis again, and is only claimed
+    # on an EXACT count -- a saturated count is a floor.
+    m = scores.machine(machine, 16_800_000, True)
+    check("sixteen million transactions is infrastructure", m.value > 90, True)
+    m2 = scores.machine(machine, 3000, False)
+    check("a floor cannot support a claim about scale", m2.value, None)
+    check("and says exactly that", "floor" in m2.reason, True)
+
+
+def test_a_big_balance_is_not_a_verdict_on_behaviour():
+    """The second category mistake. Whale is size and only size.
+
+    A whale is not necessarily smart, not necessarily a bot, not necessarily
+    active. The scores are independent axes and a wallet has a position on
+    each.
+    """
+    from intel import scores
+    w = scores.whale(2_000_000, "exact")
+    check("a large exact balance scores high", w.value > 80, True)
+    check("with high confidence", w.confidence, "high")
+    check("and its reason says it is independent of behaviour",
+          "independent of behaviour" in w.reason, True)
+
+    floor = scores.whale(250_000, "floor")
+    check("a floor is still a basis", floor.value is not None, True)
+    check("but a weaker one", floor.confidence, "medium")
+
+    # If the money will not read, size is not claimed. The badge rule.
+    check("an unreadable balance claims nothing",
+          scores.whale(None, "unknown").value, None)
+    check("nor does a wallet whose kind is unknown",
+          scores.whale(50, None).value, None)
+
+    # A whale that is also a bot is both, and neither cancels the other.
+    every = scores.all_scores(
+        activity_f={"active_days": 30}, trading_f={"trade_count": 2},
+        entry_f={}, exit_f={}, automation_f={"samples": 0},
+        worth_usd=5_000_000, worth_kind="exact")
+    check("ten independent scores", len(every), 10)
+    check("size is judged", every["whale"]["score"] is not None, True)
+    check("while behaviour is not, on this evidence",
+          every["bot"]["score"], None)
+
+
+def test_a_shared_exchange_funder_is_not_a_relationship():
+    """Binance funds millions of wallets.
+
+    Two wallets sharing an exchange hot wallet have nothing to do with each
+    other. This is refused outright rather than scored low -- a low score reads
+    as a small amount of evidence rather than as none.
+    """
+    import tempfile, os
+    from data import store as ds
+    from intel import funding, relations
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "rel.db"))
+
+    EX = list(funding.KNOWN_EXCHANGES["ethereum"])[0]
+    A, B = "0x" + "a" * 40, "0x" + "b" * 40
+    funding.record_edge("ethereum", EX, A, tx_hash="0x1", ts=100)
+    funding.record_edge("ethereum", EX, B, tx_hash="0x2", ts=200)
+    check("the exchange is recognised", funding.is_exchange("ethereum", EX), True)
+    check("and sharing it is no relationship at all",
+          relations.shared_funder("ethereum", A, B), None)
+
+    # A small private funder is a real signal.
+    SMALL = "0x" + "5" * 40
+    C, D = "0x" + "c" * 40, "0x" + "d" * 40
+    funding.record_edge("ethereum", SMALL, C, tx_hash="0x3", ts=100)
+    funding.record_edge("ethereum", SMALL, D, tx_hash="0x4", ts=200)
+    rel = relations.shared_funder("ethereum", C, D)
+    check("a two-wallet funder is a strong link", rel["confidence"], "strong")
+    check("with the fan-out as evidence", rel["evidence"]["funder_fan_out"], 2)
+    check("and the caveat travels with it",
+          "not proof of common ownership" in rel["evidence"]["note"], True)
+
+    # The same funder, spread thin, stops meaning anything.
+    for i in range(40):
+        funding.record_edge("ethereum", SMALL, f"0x{i:040x}", tx_hash=f"0xx{i}",
+                            ts=300 + i)
+    check("a funder spread over forty wallets proves nothing",
+          relations.shared_funder("ethereum", C, D), None)
+    check("and no cluster is built from it",
+          relations.cluster_from_funder("ethereum", SMALL), None)
+
+
+def test_relationships_never_claim_common_ownership():
+    """The vocabulary is fixed. `confirmed` does not exist as a level."""
+    from intel import relations
+    check("three levels, and the top one is 'strong'",
+          relations.LEVELS, ("possible", "likely", "strong"))
+    check("nothing is ever 'confirmed'", "confirmed" in relations.LEVELS, False)
+
+    combined = relations.strength([
+        {"kind": "shared_funder", "score": 80, "confidence": "likely",
+         "evidence": {}},
+        {"kind": "co_trading", "score": 70, "confidence": "likely",
+         "evidence": {}}])
+    check("two independent mechanisms corroborate", combined["level"], "strong")
+    check("both reasons are kept", combined["reasons"],
+          ["co_trading", "shared_funder"])
+    check("and the caveat survives to the summary",
+          "not evidence of common ownership" in combined["note"], True)
+
+    one = relations.strength([{"kind": "co_trading", "score": 95,
+                               "confidence": "likely", "evidence": {}}])
+    check("one strong signal is still one observation", one["level"], "likely")
+    check("nothing found says so plainly",
+          relations.strength([])["level"], "none")
+
+    # KOL is behaviour, never an identity.
+    from intel import scores
+    k = scores.kol_like({"timed_samples": 20, "first_10m_rate": 60.0},
+                        {"win_rate": 75.0}, {"median_return_pct": 120.0})
+    check("the score exists", k.value is not None, True)
+    check("it is named for behaviour", k.name, "kol_like")
+    check("and says it is a pattern, not an identity",
+          "not an identity" in k.reason, True)
+
+
+def test_intelligence_keeps_the_chains_apart():
+    """The same forty hex digits on two chains are two wallets, and every
+    layer of this engine has to keep them apart -- trades, positions, funding,
+    relationships and the profile."""
+    import tempfile, os, time
+    from data import store as ds
+    from data.models import Trade
+    from intel import incremental, profile, funding
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "chains.db"))
+
+    W, TOK = "0x" + "a" * 40, "0x" + "t" * 40
+    now = int(time.time())
+    incremental.apply_trade(Trade(chain="base", tx_hash="0x1", wallet=W,
+                                  token=TOK, side="buy", qty=100, usd=1000,
+                                  ts=now - 100))
+    incremental.apply_trade(Trade(chain="ethereum", tx_hash="0x1", wallet=W,
+                                  token=TOK, side="buy", qty=5, usd=50000,
+                                  ts=now - 100))
+    check("the same tx hash on two chains is two trades",
+          ds.engine.scalar("SELECT COUNT(*) AS n FROM trades", default=0), 2)
+
+    pb = profile.build("base", W, now=now)
+    pe = profile.build("ethereum", W, now=now)
+    check("base sees its own position",
+          pb["positions"][0]["qty"], 100.0)
+    check("ethereum sees its own", pe["positions"][0]["qty"], 5.0)
+    check("and neither sees the other's",
+          pb["pnl"]["invested_usd"] != pe["pnl"]["invested_usd"], True)
+
+    funding.record_edge("base", "0x" + "f" * 40, W, tx_hash="0xf", ts=now - 500)
+    check("funding on base is visible there",
+          len(funding.funders_of("base", W)), 1)
+    check("and not on ethereum", len(funding.funders_of("ethereum", W)), 0)
+
+
+def test_new_activity_does_not_rebuild_the_whole_history():
+    """§12: append, update what changed, and leave the rest alone.
+
+    The naive engine recomputes a wallet's entire profile whenever a
+    transaction arrives. That is correct and does not survive a token going
+    vertical inside the worker that has to answer a webhook.
+    """
+    import tempfile, os, time
+    from data import store as ds
+    from data.models import Trade
+    from intel import incremental
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "inc.db"))
+
+    W, TOK = "0x" + "a" * 40, "0x" + "t" * 40
+    now = int(time.time())
+    t1 = Trade(chain="base", tx_hash="0x1", wallet=W, token=TOK, side="buy",
+               qty=100, usd=1000, ts=now - 100)
+    check("a new trade is applied", incremental.apply_trade(t1), 1)
+    check("a redelivered one is not", incremental.apply_trade(t1), 0)
+
+    pos = ds.repo.get_position("base", W, TOK)
+    check("the position moved once", pos["qty"], 100.0)
+    check("and cost was not doubled", pos["cost_usd"], 1000.0)
+
+    check("the cursor advanced",
+          incremental.cursor("base", W, "trades")["cursor_ts"], t1.ts)
+
+    # A profile is built, then NOT rebuilt for one more trade.
+    check("the first build happens", bool(incremental.refresh("base", W)), True)
+    incremental.apply_trade(Trade(chain="base", tx_hash="0x2", wallet=W,
+                                  token=TOK, side="buy", qty=1, usd=10,
+                                  ts=now - 50))
+    check("one more trade does not trigger a rebuild",
+          incremental.refresh("base", W), None)
+
+    # Ten of them do.
+    for i in range(10):
+        incremental.apply_trade(Trade(chain="base", tx_hash=f"0xn{i}", wallet=W,
+                                      token=TOK, side="buy", qty=1, usd=10,
+                                      ts=now - 40 + i))
+    check("enough new trades do", bool(incremental.refresh("base", W)), True)
+
+    # A price tick updates no position rows: positions store COST, and a price
+    # cannot change what was paid.
+    before = ds.engine.scalar("SELECT updated_ts FROM positions WHERE token=?",
+                              (TOK,))
+    incremental.apply_price("base", TOK, 5.0)
+    after = ds.engine.scalar("SELECT updated_ts FROM positions WHERE token=?",
+                             (TOK,))
+    check("a price tick touches no position row", before, after)
+
+
+def test_a_profile_says_how_much_of_it_is_supported():
+    """data_quality travels INSIDE the profile so it cannot be dropped on the
+    way to a card. A profile from four trades and one from four hundred are the
+    same shape and completely different objects."""
+    import tempfile, os, time
+    from data import store as ds
+    from data.models import Trade
+    from intel import incremental, profile
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "prof.db"))
+
+    W = "0x" + "a" * 40
+    now = int(time.time())
+    ds.repo.upsert_wallet("base", W, tx_count=420, tx_count_exact=True,
+                          worth_usd=250000, worth_kind="exact")
+    incremental.apply_trade(Trade(chain="base", tx_hash="0x1", wallet=W,
+                                  token="0x" + "1" * 40, side="buy", qty=100,
+                                  usd=1000, ts=now - 7200))
+
+    doc = profile.build("base", W, now=now)
+    for section in ("identity", "activity", "balances", "trading", "positions",
+                    "pnl", "scores", "funding", "relationships", "clusters",
+                    "data_quality"):
+        check(f"the profile has {section}", section in doc, True)
+
+    q = doc["data_quality"]
+    check("one trade is thin", q["level"], "thin")
+    check("the gaps are named", bool(q["gaps"]), True)
+    check("including the missing transaction history",
+          any("transaction history" in g for g in q["gaps"]), True)
+    check("nothing behavioural is scored on this",
+          doc["scores"]["smart_money"]["score"], None)
+    check("but size still is, because it needs no history",
+          doc["scores"]["whale"]["score"] is not None, True)
+
+    # Entry timing is labelled for what it actually measures.
+    check("the entry basis is stated rather than implied",
+          "floor on its age" in doc["entry"]["basis"], True)
+
+    # Saved and reloaded, with staleness enforced on the way back.
+    profile.save("base", W, doc)
+    check("a fresh profile loads", bool(profile.load("base", W)), True)
+    check("a stale one does not", profile.load("base", W, max_age=-1), None)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

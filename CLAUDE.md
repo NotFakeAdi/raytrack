@@ -294,6 +294,49 @@ only an explorer can answer, so BNB and Robinhood must not appear in it. They
 are in `EVM_WATCHABLE`. `chain.missing_signals()` is what a card must print
 rather than silently omitting a signal nobody looked for.
 
+## The intelligence engine (`intel/`)
+
+Phase 3, and additive like `data/`: nothing in `audit/` imports it, nothing in
+the alert path calls it, and deleting the directory leaves the bot working.
+**No model computes a blockchain fact here** — trades come from pool events,
+positions from trades, features from positions, scores from features, each step
+readable and testable.
+
+**A token transfer is not a trade.** One routed purchase produces five
+transfers, two of them the same token in the same direction; counted as trades
+that is five trades, three imaginary, and the wallet appears to have bought
+twice what it did. `decoders.py` reads the pool's own Swap event and attributes
+the wallet from the transaction. An aggregator splitting one order across three
+pools is merged back into one Trade — otherwise "three buys in one block" feeds
+straight into the bot score, and a parsing error becomes a claim about a wallet.
+
+Uniswap V3 and V4 report both legs on one axis and use the **sign** to say
+which way each went. Read unsigned, a -1000 output becomes 1.15e77 — a number
+nobody notices being wrong, which makes every position meaningless. `_signed()`
+exists for that, V4's convention is the opposite of V3's, and both are tested
+by mutation.
+
+Every Trade carries a **confidence**, and `MIN_CONFIDENCE = "medium"` means a
+swap that cannot be attributed produces no Trade at all. A wrong trade poisons
+a position, then an average entry, then a win rate, then a smart-money score,
+and by then it looks like an opinion rather than a bug.
+
+**Scores are independent axes, and two collapses are forbidden**: high activity
+is not a bot (rhythm, repetition and hours are — a busy trader and a bot both
+make 400 transactions a week), and a large balance is not a verdict on
+behaviour. `MIN_SAMPLES` is checked *before* any arithmetic, so a thin wallet
+gets `None` — "we cannot say" — never a low score, which reads as a finding.
+
+**Relationships never claim common ownership.** The levels are possible /
+likely / strong; `confirmed` does not exist. A shared *exchange* funder is
+refused outright rather than scored low, because Binance funds millions of
+wallets and a low score reads as a little evidence rather than none. A funder's
+fan-out travels with every relationship built from it.
+
+Known gap, stated rather than hidden: nothing yet writes `transactions` rows,
+so the automation features have no samples in production and `bot`/`arbitrage`
+will return `None` there. The engine is correct; the feed is Phase 4.
+
 ## Machinery is not a buyer — on EVM only
 
 A card once announced a bridge solver as a whale. It was a plain wallet, held

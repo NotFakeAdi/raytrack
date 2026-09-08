@@ -1,0 +1,263 @@
+"""Links between wallets, and a standing refusal to over-read them.
+
+Everything here answers one question -- are these two wallets related? -- and
+the honest answer is almost always "there is no way to tell". Chain data can
+show that two addresses were funded by the same wallet, bought the same token
+in the same block, and were deployed by the same contract. It cannot show they
+have the same owner, and this module never says they do.
+
+The vocabulary is fixed for that reason. Relationships are `possible`,
+`likely`, or `strong`, and even `strong` means "these behave as one operation",
+never "this is one person". `CONFIRMED` does not exist as a value.
+
+Three rules the code enforces rather than documents:
+
+**A shared exchange funder is not a relationship.** Binance funds millions of
+wallets. `funding.is_exchange` marks them and `shared_funder` refuses them
+outright -- not scored low, refused, because a low score reads as a small
+amount of evidence rather than as none.
+
+**A funder's fan-out is part of the evidence.** Sharing a funder that has
+funded four wallets is a strong signal. Sharing one that has funded four
+thousand is not, and the same relationship kind covers both, so the number
+travels with it.
+
+**Co-trading needs coincidence, not overlap.** Thousands of wallets buy the
+same token in a day; that is what a token trading looks like. What is unusual
+is buying the same tokens within seconds, repeatedly. The window is tight and
+the repetition requirement is real.
+"""
+from __future__ import annotations
+
+import time
+
+from data import engine
+
+from . import funding
+
+# The tightest window in which two buys of the same token count as coincident.
+# Sixty seconds: long enough to survive block timing across two chains' worth
+# of clock skew, short enough that ordinary interest in the same token does not
+# qualify.
+CO_TRADE_WINDOW = 60
+
+# How many coincidences before it stops being coincidence. One shared buy is
+# nothing -- it is a token having a good minute.
+CO_TRADE_MIN = 3
+
+# Above this fan-out, a shared funder tells you nothing about any pair.
+FUNDER_FAN_OUT_MAX = 25
+
+LEVELS = ("possible", "likely", "strong")
+
+
+def _pair(a: str, b: str) -> tuple:
+    """Ordered, so one relationship is one row rather than two that disagree."""
+    x, y = (a or "").lower(), (b or "").lower()
+    return (x, y) if x <= y else (y, x)
+
+
+def record(chain: str, a: str, b: str, kind: str, score: float,
+           confidence: str, evidence: dict) -> None:
+    if not a or not b or a.lower() == b.lower():
+        return
+    wa, wb = _pair(a, b)
+    engine.execute(
+        "INSERT INTO wallet_relationships(chain,wallet_a,wallet_b,kind,score,"
+        "confidence,evidence,updated_at) VALUES(?,?,?,?,?,?,?,?) "
+        "ON CONFLICT (chain,wallet_a,wallet_b,kind) DO UPDATE SET "
+        "score=excluded.score, confidence=excluded.confidence, "
+        "evidence=excluded.evidence, updated_at=excluded.updated_at",
+        (chain, wa, wb, kind, float(score), confidence,
+         engine.encode(evidence), int(time.time())), write=True)
+
+
+def shared_funder(chain: str, a: str, b: str) -> dict | None:
+    """Were these two funded by the same non-exchange wallet?
+
+    Returns None when there is no shared funder, when the shared funder is an
+    exchange, or when it has funded so many wallets that sharing it is
+    unremarkable. All three are "no relationship", and none of them is a weak
+    one.
+    """
+    fa = funding.first_funder(chain, a)
+    fb = funding.first_funder(chain, b)
+    if not fa or not fb:
+        return None
+    if not fa.get("src") or fa["src"].lower() != (fb.get("src") or "").lower():
+        return None
+    src = fa["src"].lower()
+    if fa.get("is_exchange") or funding.is_exchange(chain, src):
+        return None            # refused, not scored down
+    n = funding.fan_out(chain, src)
+    if n > FUNDER_FAN_OUT_MAX:
+        return None
+
+    # Tighter fan-out is stronger evidence, and the curve is deliberately
+    # steep: two wallets out of three from one funder is close to conclusive;
+    # two out of twenty-five is a hint.
+    score = max(10.0, 100.0 * (1.0 - (n - 2) / float(FUNDER_FAN_OUT_MAX)))
+    level = "strong" if n <= 4 else "likely" if n <= 12 else "possible"
+    return {"kind": "shared_funder", "score": round(score, 1),
+            "confidence": level,
+            "evidence": {"funder": src, "funder_fan_out": n,
+                         "note": "same first funder; not proof of common "
+                                 "ownership"}}
+
+
+def co_trading(chain: str, a: str, b: str, *, window: int = CO_TRADE_WINDOW,
+               minimum: int = CO_TRADE_MIN) -> dict | None:
+    """Did they repeatedly buy the same tokens within seconds of each other?
+
+    Counts DISTINCT tokens, not events: one token bought together five times is
+    one coincidence repeated, which is far weaker than five different tokens
+    bought together once each. Counting rows would let a single busy pair look
+    like a fleet.
+    """
+    rows = engine.query(
+        "SELECT ta.token AS token, MIN(ABS(ta.ts - tb.ts)) AS gap "
+        "FROM trades ta JOIN trades tb "
+        "  ON ta.token = tb.token AND ta.chain = tb.chain "
+        " AND ta.side = tb.side AND ABS(ta.ts - tb.ts) <= ? "
+        "WHERE ta.chain=? AND ta.wallet=? AND tb.wallet=? AND ta.side='buy' "
+        "GROUP BY ta.token",
+        (window, chain, (a or "").lower(), (b or "").lower()))
+    if len(rows) < minimum:
+        return None
+    gaps = [int(r["gap"] or 0) for r in rows]
+    tightness = 1.0 - (sum(gaps) / len(gaps)) / float(window)
+    score = min(100.0, 40 + 12 * len(rows) + 30 * max(0.0, tightness))
+    level = ("strong" if len(rows) >= 8 and tightness > 0.7
+             else "likely" if len(rows) >= 5 else "possible")
+    return {"kind": "co_trading", "score": round(score, 1), "confidence": level,
+            "evidence": {"tokens": len(rows),
+                         "median_gap_seconds": sorted(gaps)[len(gaps) // 2],
+                         "window": window,
+                         "note": "coincident entries; behaviour, not ownership"}}
+
+
+def same_deployer(chain: str, a: str, b: str) -> dict | None:
+    """Both wallets deployed by the same address.
+
+    Strong, because deployment is deliberate: nobody deploys a contract wallet
+    for a stranger. Still stops short of ownership -- a deployer can be a
+    service.
+    """
+    rows = engine.query(
+        "SELECT address, deployer FROM contracts WHERE chain=? AND "
+        "address IN (?,?) AND deployer IS NOT NULL",
+        (chain, (a or "").lower(), (b or "").lower()))
+    if len(rows) < 2:
+        return None
+    deployers = {r["deployer"] for r in rows if r.get("deployer")}
+    if len(deployers) != 1:
+        return None
+    return {"kind": "same_deployer", "score": 85.0, "confidence": "strong",
+            "evidence": {"deployer": next(iter(deployers)),
+                         "note": "same deployer; a deployer may be a service"}}
+
+
+def between(chain: str, a: str, b: str) -> list[dict]:
+    """Every relationship that holds between two wallets, each with its reason.
+
+    Stored as found. Several kinds between one pair is the interesting case --
+    "same funder AND coincident entries" is much stronger than either alone --
+    and keeping them as separate rows is what lets a reader see that, rather
+    than being handed one blended number.
+    """
+    found = []
+    for fn in (shared_funder, co_trading, same_deployer):
+        try:
+            got = fn(chain, a, b)
+        except Exception:
+            got = None
+        if got:
+            found.append(got)
+            record(chain, a, b, got["kind"], got["score"], got["confidence"],
+                   got["evidence"])
+    return found
+
+
+def strength(relations: list[dict]) -> dict:
+    """One summary of several relationships, without losing the parts.
+
+    The combined level is raised only by INDEPENDENT mechanisms. Two kinds
+    agreeing is real corroboration; one kind with a high score is still one
+    observation, and treating a single strong signal as if it were two is how a
+    coincidence becomes an accusation.
+    """
+    if not relations:
+        return {"level": "none", "score": 0.0, "reasons": [],
+                "note": "no link found"}
+    best = max(r["score"] for r in relations)
+    kinds = {r["kind"] for r in relations}
+    level = max((r["confidence"] for r in relations),
+                key=lambda c: LEVELS.index(c) if c in LEVELS else -1)
+    if len(kinds) >= 2 and level == "likely":
+        level = "strong"
+    return {
+        "level": level,
+        "score": round(min(100.0, best + 10 * (len(kinds) - 1)), 1),
+        "reasons": sorted(kinds),
+        "detail": relations,
+        # Repeated at every layer because it is the thing most likely to be
+        # dropped on the way to a card.
+        "note": "behavioural association, not evidence of common ownership",
+    }
+
+
+# ------------------------------------------------------------- clusters ---
+
+def cluster_from_funder(chain: str, funder: str, *,
+                        max_size: int = 200) -> dict | None:
+    """The wallets one funder created, as a conservative group.
+
+    Refused for exchanges and for funders above the fan-out limit, exactly as
+    `shared_funder` is: a group of four thousand wallets sharing a hot wallet
+    is not a fleet, it is an exchange's customer list.
+    """
+    src = (funder or "").lower()
+    if not src or funding.is_exchange(chain, src):
+        return None
+    n = funding.fan_out(chain, src)
+    if n < 2 or n > FUNDER_FAN_OUT_MAX:
+        return None
+    rows = engine.query(
+        "SELECT DISTINCT dst FROM funding_edges WHERE chain=? AND src=? "
+        "LIMIT ?", (chain, src, max_size))
+    members = [r["dst"] for r in rows]
+    if len(members) < 2:
+        return None
+    level = "strong" if n <= 4 else "likely" if n <= 12 else "possible"
+    return {"kind": "funded_group", "members": members, "size": len(members),
+            "score": round(max(10.0, 100.0 * (1 - (n - 2) / FUNDER_FAN_OUT_MAX)), 1),
+            "confidence": level,
+            "evidence": {"funder": src, "fan_out": n,
+                         "note": "wallets funded by one non-exchange address"}}
+
+
+def save_cluster(chain: str, cluster: dict) -> int | None:
+    now = int(time.time())
+    cid = engine.returning_id(
+        "INSERT INTO wallet_clusters(chain,kind,score,confidence,evidence,"
+        "size,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+        (chain, cluster["kind"], cluster.get("score"),
+         cluster.get("confidence", "possible"),
+         engine.encode(cluster.get("evidence")), cluster.get("size", 0),
+         now, now))
+    if not cid:
+        return None
+    for w in cluster.get("members") or []:
+        engine.execute(
+            "INSERT INTO cluster_members(cluster_id,chain,wallet,role) "
+            "VALUES(?,?,?,?) ON CONFLICT (cluster_id,chain,wallet) DO NOTHING",
+            (cid, chain, w.lower(), "member"), write=True)
+    return cid
+
+
+def clusters_for(chain: str, wallet: str) -> list[dict]:
+    return engine.query(
+        "SELECT c.id, c.kind, c.score, c.confidence, c.size, c.evidence "
+        "FROM wallet_clusters c JOIN cluster_members m ON m.cluster_id = c.id "
+        "WHERE c.chain=? AND m.wallet=? ORDER BY c.score DESC",
+        (chain, (wallet or "").lower()))

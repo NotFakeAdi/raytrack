@@ -575,7 +575,20 @@ write-through from `audit/store.py`, API-usage accounting at every provider
 choke point, and alert performance measured at six horizons. `audit/chains.py`
 gained capability sets plus BNB and Robinhood rows. 11 new tests (267 checks).
 
-**Phase 3 — was Postgres; now the read path and the service layer.**
+**Phase 3 — Deterministic intelligence engine. ✅ COMPLETE (2026.09.08.70)**
+`intel/`: trade reconstruction from pool events with per-trade confidence and a
+refusal threshold; a price engine that never turns a missing price into zero; a
+position engine with average-cost P&L and partial sells; wallet features
+(activity, trading, entry, exit, automation); ten independent scores with
+evidence and sample-size gates; a funding graph that marks exchanges; wallet
+relationships and conservative clusters that never claim common ownership; a
+canonical profile carrying its own `data_quality`; and incremental updates that
+touch only what changed. 14 tests (161 checks), mutation-verified.
+
+Open gap: nothing writes `transactions` rows yet, so automation features have
+no samples in production — the engine is correct, the feed is Phase 4.
+
+**Phase 4 — the read path and the service layer.**
 The schema, the cache and the usage accounting all landed in Phase 2, so what
 is left of the original Phase 3 is: provision Postgres and set `DATABASE_URL`
 (the code already switches on it), run `migrate.import_legacy()` once, and then

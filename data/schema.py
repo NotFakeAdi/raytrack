@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 # --------------------------------------------------------------- reference --
@@ -507,6 +507,134 @@ CREATE TABLE IF NOT EXISTS cache_entries (
 )"""
 
 
+
+
+# ------------------------------------------------ intelligence (phase 3) --
+
+# Prices, kept apart from everything that uses them.
+#
+# Separate because a price is the one fact here with a shelf life, and mixing
+# it into the position row would make "what is this worth" and "what did they
+# pay" the same column. confidence and stale are stored rather than derived:
+# a spot read from a deep pool and a last-known price from six hours ago are
+# both usable and are not the same claim, and only the row can say which.
+#
+# There is no zero. A price that could not be read is an ABSENT ROW, never a
+# 0.0 -- that is the difference between "this token is worthless" and "nobody
+# would quote it", and it is the single most repeated rule in this codebase.
+TABLES["prices"] = """
+CREATE TABLE IF NOT EXISTS prices (
+  chain      TEXT_ NOT NULL,
+  token      TEXT_ NOT NULL,
+  ts         INT_ NOT NULL,
+  price_usd  REAL_ NOT NULL,
+  source     TEXT_ NOT NULL,
+  confidence TEXT_ NOT NULL DEFAULT 'medium',
+  PRIMARY KEY (chain, token, ts, source)
+)"""
+
+# Who paid for whom. One row per funding hop, with the evidence attached.
+#
+# confidence matters here more than anywhere: a native transfer straight from
+# A to B is a fact, and "these two were funded by the same exchange hot wallet"
+# is not evidence of anything at all -- exchanges fund millions of wallets.
+# is_exchange marks the funder so the relationship code can refuse to draw a
+# conclusion from it.
+TABLES["funding_edges"] = """
+CREATE TABLE IF NOT EXISTS funding_edges (
+  id          PK_,
+  chain       TEXT_ NOT NULL,
+  src         TEXT_ NOT NULL,
+  dst         TEXT_ NOT NULL,
+  asset       TEXT_,
+  amount      REAL_,
+  usd         REAL_,
+  tx_hash     TEXT_,
+  ts          INT_,
+  confidence  TEXT_ NOT NULL DEFAULT 'high',
+  is_exchange BOOL_ NOT NULL DEFAULT 0,
+  UNIQUE (chain, src, dst, tx_hash)
+)"""
+
+# A relationship between two wallets, always with the reason that produced it.
+#
+# Stored as an ordered pair (a < b) so one relationship is one row rather than
+# two that can disagree. `kind` is the mechanism -- shared_funder, co_trading,
+# same_deployer -- and several kinds between the same pair are several rows,
+# because the strength of "funded by the same wallet AND traded the same three
+# tokens within a minute" is the combination, and flattening it to one score
+# loses the ability to say why.
+TABLES["wallet_relationships"] = """
+CREATE TABLE IF NOT EXISTS wallet_relationships (
+  chain      TEXT_ NOT NULL,
+  wallet_a   TEXT_ NOT NULL,
+  wallet_b   TEXT_ NOT NULL,
+  kind       TEXT_ NOT NULL,
+  score      REAL_ NOT NULL DEFAULT 0,
+  confidence TEXT_ NOT NULL DEFAULT 'low',
+  evidence   JSON_,
+  updated_at INT_ NOT NULL,
+  PRIMARY KEY (chain, wallet_a, wallet_b, kind)
+)"""
+
+TABLES["wallet_clusters"] = """
+CREATE TABLE IF NOT EXISTS wallet_clusters (
+  id         PK_,
+  chain      TEXT_ NOT NULL,
+  kind       TEXT_ NOT NULL,
+  score      REAL_,
+  confidence TEXT_ NOT NULL DEFAULT 'low',
+  evidence   JSON_,
+  size       INT_ NOT NULL DEFAULT 0,
+  created_at INT_ NOT NULL,
+  updated_at INT_ NOT NULL
+)"""
+
+TABLES["cluster_members"] = """
+CREATE TABLE IF NOT EXISTS cluster_members (
+  cluster_id INT_ NOT NULL,
+  chain      TEXT_ NOT NULL,
+  wallet     TEXT_ NOT NULL,
+  role       TEXT_,
+  PRIMARY KEY (cluster_id, chain, wallet)
+)"""
+
+# The canonical profile, cached whole.
+#
+# Built from the tables above and stored as one document because that is how it
+# is read -- a card, or eventually a dashboard, wants all of it at once, and
+# recomputing eleven sections for every render is the shape of a slow bot.
+# `quality` travels inside it: a profile built from four trades is not the same
+# object as one built from four hundred, and a reader must be able to tell.
+TABLES["wallet_profiles"] = """
+CREATE TABLE IF NOT EXISTS wallet_profiles (
+  chain       TEXT_ NOT NULL,
+  wallet      TEXT_ NOT NULL,
+  profile     JSON_,
+  quality     TEXT_,
+  trade_count INT_ NOT NULL DEFAULT 0,
+  computed_at INT_ NOT NULL,
+  PRIMARY KEY (chain, wallet)
+)"""
+
+# How far each incremental job has read.
+#
+# The whole point of Phase 3's §12: new activity appends and updates what it
+# touches, and nothing recomputes a wallet's entire history because one
+# transaction arrived. A cursor per (wallet, job) is what makes that possible,
+# and storing it beside the data means a restart resumes rather than restarts.
+TABLES["intel_cursors"] = """
+CREATE TABLE IF NOT EXISTS intel_cursors (
+  chain      TEXT_ NOT NULL,
+  wallet     TEXT_ NOT NULL,
+  job        TEXT_ NOT NULL,
+  cursor_ts  INT_ NOT NULL DEFAULT 0,
+  cursor_id  TEXT_,
+  updated_at INT_ NOT NULL,
+  PRIMARY KEY (chain, wallet, job)
+)"""
+
+
 INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_wallets_chain ON wallets(chain)",
     "CREATE INDEX IF NOT EXISTS ix_tokens_chain ON tokens(chain)",
@@ -531,6 +659,14 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_usage_ts ON api_usage(ts)",
     "CREATE INDEX IF NOT EXISTS ix_usage_source ON api_usage(source, ts)",
     "CREATE INDEX IF NOT EXISTS ix_cache_expiry ON cache_entries(expires_at)",
+    "CREATE INDEX IF NOT EXISTS ix_prices_token ON prices(chain, token, ts)",
+    "CREATE INDEX IF NOT EXISTS ix_funding_dst ON funding_edges(chain, dst)",
+    "CREATE INDEX IF NOT EXISTS ix_funding_src ON funding_edges(chain, src)",
+    "CREATE INDEX IF NOT EXISTS ix_rel_a ON wallet_relationships(chain, wallet_a)",
+    "CREATE INDEX IF NOT EXISTS ix_rel_b ON wallet_relationships(chain, wallet_b)",
+    "CREATE INDEX IF NOT EXISTS ix_cluster_members ON cluster_members(chain, wallet)",
+    "CREATE INDEX IF NOT EXISTS ix_profiles_computed ON wallet_profiles(computed_at)",
+    "CREATE INDEX IF NOT EXISTS ix_trades_wallet_token ON trades(chain, wallet, token, ts)",
 ]
 
 

@@ -16,6 +16,32 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.08.70",
+        "headline": "Wallet intelligence, computed rather than guessed",
+        "added": [
+            "A deterministic engine that reconstructs <b>trades</b> from what "
+            "pools actually recorded, rather than counting token transfers — "
+            "one routed purchase is five transfers and one trade, and an "
+            "aggregator splitting an order across three pools is still one "
+            "decision.",
+            "<b>Positions and P&amp;L</b> per wallet and token: average entry "
+            "and exit, realised and unrealised, ROI and holding time, with "
+            "partial sells handled properly.",
+            "<b>Ten independent scores</b> — bot, machine, smart money, "
+            "trader, whale, KOL-like, sniper, arbitrage, market maker, "
+            "investor — each carrying the evidence that produced it. They are "
+            "separate axes on purpose: a wallet can be a bot and profitable, "
+            "or large and passive.",
+            "A <b>funding graph</b> and conservative wallet relationships, "
+            "which refuse to draw a conclusion from a shared exchange funder.",
+        ],
+        "fixed": [
+            "Nothing user-visible changed. This release adds an engine and "
+            "wires none of it into the cards yet — the existing dormant, "
+            "freshie and whale detection remains exactly as it was.",
+        ],
+    },
+    {
         "version": "2026.09.08.69",
         "headline": "The bot starts remembering what happened after each call",
         "added": [

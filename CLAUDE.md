@@ -417,6 +417,44 @@ payload carries everything the card needs, `MIN_GRADED` included — that is why
 the threshold travels in `quality["trading"]["min_graded"]` rather than being
 imported for one integer.
 
+## Scan diffs and follow-ups: the two "what changed" engines
+
+`services/scan_diff.py` stores a snapshot per **(chat_id, chain, token)** and
+the next `/scan` reports what moved. Scoped by chat because two rooms have
+looked at the same contract at different times, and "changed since the last
+scan" means nothing if the last scan was somebody else's.
+
+**A difference is not a change.** A position move needs BOTH 25% and $25.
+Either test alone is wrong on real tokens: percentage alone reports a $12 dust
+position tripling, dollars alone reports a whale trimming 2% of a large bag.
+Two scans under `min_seconds` apart are treated as one — everything that moved
+is the market moving. The token's own move leads the section, because a
+position that grew 30% while the token grew 30% is a wallet that did nothing.
+
+**Compare, THEN capture.** `for_scan` reads the previous snapshot before
+writing the new one. The other order diffs a scan against itself and reports
+nothing every time, which renders as "no changes" and is wrong rather than
+absent.
+
+`data/followup.py` answers what the WALLET did, which is the half a chart
+cannot show. It reads rows the bot already wrote and **never fetches** — a
+follow-up engine that read a chain would multiply the API cost by six per
+alert.
+
+**`unknown` is not `holding`.** On EVM the sweep sees buys crossing watched
+pools and nothing else, so silence is silence; on Solana the token account's
+own history is read, so silence is evidence. `basis` says which, on every row.
+Getting this backwards would have the card claim it watched something it did
+not.
+
+**Only meaningful changes are SENT; every checkpoint is RECORDED.** A channel
+that pings six times per alert to say "still holding" is a channel people mute,
+and a muted channel loses the follow-ups that mattered.
+
+The share sold is a **quantity** ratio. Proceeds over cost produced "sold 240%
+of what it put in" about a wallet that sold most of a position after the token
+tripled — that figure is a return, not a share.
+
 ## Machinery is not a buyer — on EVM only
 
 A card once announced a bridge solver as a whale. It was a plain wallet, held

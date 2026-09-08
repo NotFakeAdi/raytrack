@@ -9504,6 +9504,41 @@ def test_retries_are_bounded_and_a_loss_is_countable():
     check("with the attempt count", row["attempts"], db.MAX_ATTEMPTS)
 
 
+def test_health_counts_open_follow_ups_not_historical_ones():
+    """Found in production the moment this shipped.
+
+    /health reported 447 pending beside an oldest-due of None -- two numbers
+    that cannot both be true. Follow-ups closed before this lifecycle existed
+    have done=1 and picked up status='pending' from the new column's default,
+    and "pending" was being derived from a GROUP BY over every row. Anything
+    still OPEN is a done=0 question and has to be asked as one.
+    """
+    db = _fu_store("fuh.db")
+
+    # Rows closed by the old code: done=1, and the migration's default gives
+    # them status='pending'.
+    for i in range(5):
+        _sched(db, mint=f"old{i}")
+    with db._lock, db.conn() as c:
+        c.execute("UPDATE followups SET done=1, status='pending'")
+
+    h = db.followup_health()
+    check("the lifetime view still shows them",
+          h["by_status"].get("pending"), 5)
+    check("but none is reported as pending", h["pending"], 0)
+    check("and nothing is due", h["oldest_due_ts"], None)
+    check("the two agree", (h["pending"] == 0) == (h["oldest_due_ts"] is None),
+          True)
+
+    # A real one shows up in both.
+    _sched(db, mint="live")
+    h = db.followup_health()
+    check("a genuinely open follow-up counts", h["pending"], 1)
+    check("and has a due time", h["oldest_due_ts"] is not None, True)
+    check("open and lifetime are reported separately",
+          h["open_by_status"] != h["by_status"], True)
+
+
 def test_an_undeliverable_follow_up_is_not_retried_at_all():
     """Retrying "chat not found" spends the budget on an update that was never
     deliverable."""

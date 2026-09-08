@@ -16,7 +16,7 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
-        "version": "2026.09.08.82",
+        "version": "2026.09.08.83",
         "headline": "Follow-ups can no longer be silently lost",
         "fixed": [
             "<b>A follow-up that failed to send was marked complete and never "
@@ -35,7 +35,8 @@ RELEASES = [
             "on the next pass rather than being stranded forever.",
             "<b>/health</b> now counts failed and pending follow-ups and how "
             "long since the worker last ran — a lost update is visible instead "
-            "of indistinguishable from a delivered one.",
+            "of indistinguishable from a delivered one. Historical ones are "
+            "reported separately from those still open.",
         ],
         "notes": [
             "A position now says which history it was built from: the full "

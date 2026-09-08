@@ -353,16 +353,31 @@ def pending_followups() -> int:
 def followup_health() -> dict:
     """What /health reports. A lost update has to be countable."""
     with _lock, conn() as c:
-        rows = c.execute("SELECT status, COUNT(*) n FROM followups "
-                         "GROUP BY status").fetchall()
+        # Lifetime counts, and OPEN counts, from two queries.
+        #
+        # Deriving "pending" from a GROUP BY over every row was wrong the
+        # moment it met production: follow-ups closed before this lifecycle
+        # existed have done=1 and picked up status='pending' from the column
+        # default, so /health reported 447 pending beside an oldest-due of
+        # None -- two numbers that cannot both be true. Anything still OPEN is
+        # a done=0 question and has to be asked as one.
+        lifetime = c.execute("SELECT status, COUNT(*) n FROM followups "
+                             "GROUP BY status").fetchall()
+        live = c.execute("SELECT status, COUNT(*) n FROM followups "
+                         "WHERE done=0 GROUP BY status").fetchall()
         oldest = c.execute(
             "SELECT MIN(due_ts) t FROM followups WHERE done=0 AND "
             "status IN ('pending','retrying')").fetchone()["t"]
-    by = {(r["status"] or "pending"): r["n"] for r in rows}
+        failed = c.execute(
+            "SELECT COUNT(*) n FROM followups WHERE status IN "
+            "('failed','permanent')").fetchone()["n"]
+    by = {(r["status"] or "pending"): r["n"] for r in lifetime}
+    open_by = {(r["status"] or "pending"): r["n"] for r in live}
     return {"by_status": by,
-            "pending": by.get("pending", 0) + by.get("retrying", 0),
-            "in_flight": by.get("sending", 0),
-            "failed": by.get("failed", 0) + by.get("permanent", 0),
+            "open_by_status": open_by,
+            "pending": open_by.get("pending", 0) + open_by.get("retrying", 0),
+            "in_flight": open_by.get("sending", 0),
+            "failed": failed,
             "oldest_due_ts": oldest}
 
 

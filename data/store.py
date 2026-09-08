@@ -1,0 +1,82 @@
+"""The one door into the data layer.
+
+Everything outside this package imports `data.store` and nothing else. That is
+not tidiness: it is what lets Phase 3 move a table, change a backend or put a
+service layer in front without touching a single call site in app.py,
+commands.py or audit/.
+
+Every function here is best-effort. `ready()` is the only one that says whether
+the store is actually there, and the answer is allowed to be no.
+"""
+from __future__ import annotations
+
+from . import cache, engine, migrate, repo, usage        # noqa: F401  (re-exported)
+from .models import (Contract, ContractInteraction, FundingEvent,  # noqa: F401
+                     Swap, Token, Trade, Transaction, Transfer, Wallet,
+                     key, norm_address)
+
+_setup_done = False
+_setup_result: dict = {}
+
+
+def setup(verbose: bool = False, import_legacy: bool = False) -> dict:
+    """Open the store, apply migrations, mirror the chain table.
+
+    Idempotent and safe on every boot. Never raises: a store that will not come
+    up is reported and the bot carries on without it, exactly as it did before
+    this package existed.
+    """
+    global _setup_done, _setup_result
+    if _setup_done:
+        return _setup_result
+    try:
+        _setup_result = migrate.setup(verbose=verbose)
+        if import_legacy:
+            _setup_result["legacy"] = migrate.import_legacy()
+    except Exception as e:
+        _setup_result = {"errors": [f"{type(e).__name__}: {str(e)[:160]}"],
+                         "backend": engine.backend()}
+        print("[data] setup failed:", type(e).__name__, str(e)[:160])
+    _setup_done = True
+    return _setup_result
+
+
+def ready() -> bool:
+    """Is there a store to write to? Callers use this to skip work, never to
+    decide whether to alert."""
+    return engine.connect() is not None
+
+
+def health() -> dict:
+    """What /health reports. Small, and safe to compute on every hit."""
+    out = engine.health()
+    if out.get("connected"):
+        out["cache"] = cache.stats()
+        if _setup_result.get("errors"):
+            out["setup_errors"] = _setup_result["errors"][:3]
+    return out
+
+
+def close() -> None:
+    """Flush what is buffered and let go of the connection."""
+    try:
+        usage.flush_pending()
+    except Exception:
+        pass
+    engine.close()
+
+
+def reset_for_tests(path: str | None = None) -> dict:
+    """A fresh, real, migrated database. Tests only.
+
+    Real rather than mocked on purpose: DDL that is never executed is DDL
+    nobody has checked, and a schema test that asserts on SQL strings passes
+    happily with a comma missing.
+    """
+    global _setup_done, _setup_result
+    engine.reset_for_tests(path)
+    cache.clear_hot()
+    usage._pending.clear()
+    _setup_done = False
+    _setup_result = {}
+    return setup()

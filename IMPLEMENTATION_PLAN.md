@@ -567,11 +567,20 @@ watch+price tier, with cards that state what they could not look for. Keep
 `judge`/`judge_base` untouched. *Exit: full suite green, Base/Eth/Solana
 behaviour byte-identical, BNB watch alerts working.*
 
-**Phase 3 — Postgres + persistent cache.**
-Stand up the §14 schema. Swap `audit/store.py`'s six functions to
-Postgres-backed (its docstring already anticipates this). Migrate SQLite
-tables, keeping SQLite writing in parallel for one release. Add `api_usage`
-accounting. *Exit: cache survives redeploy; measure the API-call drop.*
+**Phase 2 — Durable data foundation. ✅ COMPLETE (2026.09.08.69)**
+`data/` package: dual-backend engine (Postgres via `DATABASE_URL`, SQLite
+otherwise), 29 tables, idempotent non-destructive migrations, read-only import
+from the legacy SQLite, normalized models, source-aware TTL cache with
+write-through from `audit/store.py`, API-usage accounting at every provider
+choke point, and alert performance measured at six horizons. `audit/chains.py`
+gained capability sets plus BNB and Robinhood rows. 11 new tests (267 checks).
+
+**Phase 3 — was Postgres; now the read path and the service layer.**
+The schema, the cache and the usage accounting all landed in Phase 2, so what
+is left of the original Phase 3 is: provision Postgres and set `DATABASE_URL`
+(the code already switches on it), run `migrate.import_legacy()` once, and then
+measure the API-call drop from the durable cache using the `api_usage` table
+that now exists. After that, `service/`.
 
 **Phase 4 — Trade / position / feature engines + `service/`.**
 Normalisation, trades, positions, P&L, wallet features. Introduce `service/`
@@ -630,7 +639,7 @@ forbids editing tests to make them pass, and each is a real signal):
 | Suite | State | Cause |
 |---|---|---|
 | `test_cards.py` | 1 FAIL | pins the word "unavailable"; the card now says the lookup failed, which is a **deliberate improvement** under rule 10 |
-| `test_commands.py` | 1 FAIL | asserts `/id`, a command that no longer exists |
+| `test_commands.py` | **17 FAIL** | asserts `/id` and a dozen other stale fixtures. Phase 1 recorded this as 1 failure — that count was wrong, taken from a `grep` truncated at 20 lines. Verified unchanged before and after Phase 2. |
 | `test_policy.py` | 2 FAIL | stale double: `fake_send()` lacks `cluster_n`/`cluster_sol` → cluster + escalation **untested** |
 | `test_discord.py` | ImportError | `audit.menu` does not exist → Discord surface untested |
 | `test_parse.py`, `test_e2e.py` | pass with env | hardcoded `../.helius_key`; fine when `HELIUS_API_KEY` is set |

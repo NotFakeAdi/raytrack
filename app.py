@@ -29,6 +29,9 @@ from audit import store as audit_store
 import holders
 import repairs
 import intro
+from data import store as datastore
+from data import performance as dataperf
+from data import record as datarecord
 from audit import chart as audit_chart
 import trackprefs
 from audit import render as audit_render
@@ -44,6 +47,18 @@ async def lifespan(_: FastAPI):
     global client, _worker
     db.init()
     store.load_settings()
+    # The durable store, opened and migrated on every boot. Idempotent, and it
+    # cannot fail the boot: a Postgres that is unreachable, or simply not
+    # provisioned yet, logs and is skipped. The bot alerted for months without
+    # any of this and must keep being able to.
+    try:
+        _data = datastore.setup()
+        print(f"[boot] data store: {_data.get('backend')} "
+              f"({_data.get('tables', 0)} tables"
+              + (f", {len(_data['errors'])} errors" if _data.get("errors") else "")
+              + ")")
+    except Exception as e:
+        print("[boot] data store unavailable:", type(e).__name__, str(e)[:120])
     # Connection-level retries, and a keep-alive short enough that the pool does
     # not hand out a connection the far end has already closed. A bare
     # AsyncClient() retries nothing: the first call after an idle spell fails,
@@ -470,6 +485,15 @@ async def followup_worker() -> None:
                 finally:
                     db.close_followup(f["id"])       # never retry forever
             db.prune()
+
+            # What happened after each alert. Bounded per pass and entirely
+            # best-effort: this shares the worker with follow-ups and watch
+            # expiry, and a slow index must not hold either of them up.
+            try:
+                await asyncio.wait_for(
+                    dataperf.measure_due(client, audit_market.market_for), 45)
+            except Exception as e:
+                print("[perf]", type(e).__name__, str(e)[:90])
             # Watches end by themselves. Dropping the pool from the webhook is
             # the point: an expired watch that keeps streaming is a watch that
             # never really stopped.
@@ -770,9 +794,13 @@ async def base_sweep() -> None:
         for chat_id in watch.chats_for(leg["mint"]):
             text = _watch_card(hit, chat_id)
             try:
-                await commands.tg(client, "sendMessage", chat_id=chat_id,
-                                  text=text, parse_mode="HTML",
-                                  disable_web_page_preview=True)
+                sent = await commands.tg(client, "sendMessage", chat_id=chat_id,
+                                         text=text, parse_mode="HTML",
+                                         disable_web_page_preview=True)
+                if (sent or {}).get("ok"):
+                    datarecord.watch_alert(
+                        hit, chat_id=chat_id,
+                        message_id=(sent.get("result") or {}).get("message_id"))
             except Exception as e:
                 print("[base send]", type(e).__name__, e)
 
@@ -798,8 +826,20 @@ async def watch_buys(tx: dict) -> None:
         for chat_id in watch.chats_for(leg["mint"]):
             text = _watch_card(hit, chat_id)
             try:
-                await commands.tg(client, "sendMessage", chat_id=chat_id, text=text,
-                                  parse_mode="HTML", disable_web_page_preview=True)
+                sent = await commands.tg(client, "sendMessage", chat_id=chat_id,
+                                         text=text, parse_mode="HTML",
+                                         disable_web_page_preview=True)
+                # Recorded after the send and only when Telegram ACCEPTED it,
+                # so the alerts table is what a room was actually told rather
+                # than what was composed. tg() returns {"ok": False} instead of
+                # raising, so the except below never sees a refusal -- checking
+                # the flag is the only thing that keeps a rejected card out of
+                # the performance tables, where it would be graded as a call
+                # nobody ever saw.
+                if (sent or {}).get("ok"):
+                    datarecord.watch_alert(
+                        hit, chat_id=chat_id,
+                        message_id=(sent.get("result") or {}).get("message_id"))
             except Exception as e:
                 print("[watch send]", type(e).__name__, e)
 
@@ -835,6 +875,8 @@ async def telegram(req: Request):
     if not _fresh_update(upd):
         print("[telegram] ignored a redelivered update", upd.get("update_id"))
         return {"ok": True}
+    t0 = time.monotonic()
+    ok, err = True, None
     try:
         if cq := upd.get("callback_query"):
             await commands.handle_callback(client, cq)
@@ -843,8 +885,61 @@ async def telegram(req: Request):
         elif mcm := upd.get("my_chat_member"):
             await commands.handle_membership(client, mcm)
     except Exception as e:                # a bad update must never 500 Telegram
+        ok, err = False, type(e).__name__
         print("[telegram]", type(e).__name__, e)
+    # Who used what, recorded here rather than inside the router.
+    #
+    # The router has around thirty early returns -- a locked chat, a gate
+    # refusing, a paste handled instead of a command -- and instrumenting it in
+    # place would need a line at each or would miss most of them. Those are
+    # exactly the rows worth having: a command that was refused is still a
+    # command somebody tried. This is the one place every update passes
+    # through, so it sees all of them, including the refusals.
+    _log_update(upd, ok, err, int((time.monotonic() - t0) * 1000))
     return {"ok": True}
+
+
+def _log_update(upd: dict, ok: bool, err, ms: int) -> None:
+    """The verb, who ran it, and the address if there was one. Never the text.
+
+    Wrapped in its own try because analytics may not break the webhook: an
+    exception here would 500 Telegram, and Telegram answers a 500 by
+    redelivering the same update -- turning a logging bug into every command
+    running twice.
+    """
+    try:
+        msg = (upd.get("message") or upd.get("edited_message")
+               or (upd.get("callback_query") or {}).get("message") or {})
+        frm = ((upd.get("callback_query") or {}).get("from")
+               or msg.get("from") or {})
+        text = (msg.get("text") or msg.get("caption") or "").strip()
+        if upd.get("callback_query"):
+            # A button press is activity, not a command. Recorded as such so
+            # the two are not averaged together in a "commands" count.
+            if frm.get("id"):
+                datarecord.repo.touch_user(frm["id"], frm.get("username"))
+                datarecord.repo.record_activity(
+                    frm["id"], "button", chat_id=(msg.get("chat") or {}).get("id"),
+                    detail=((upd["callback_query"].get("data") or "").split("|")[0]
+                            or None))
+            return
+        if not text.startswith("/"):
+            return                       # a paste is not a command
+        parts = text.split()
+        cmd = parts[0].lstrip("/").split("@")[0].lower()
+        if not cmd:
+            return
+        entity = next((a for a in parts[1:] if commands.CA.match(a)), None)
+        chain = None
+        if entity:
+            chain = "evm" if entity.startswith("0x") else "solana"
+        datarecord.command(
+            cmd, telegram_id=frm.get("id"),
+            chat_id=(msg.get("chat") or {}).get("id"),
+            username=frm.get("username"), chain=chain, entity=entity,
+            ok=ok, error=err, duration_ms=ms)
+    except Exception as e:
+        print("[usage]", type(e).__name__, str(e)[:90])
 
 
 @app.get("/health")
@@ -891,12 +986,31 @@ async def health():
         # goes down as a whole host, not per address, and until this was here
         # the only symptom was a command answering something wrong.
         "explorers":   audit_evm.explorer_health(),
+        # The durable store and what the providers are costing. Both are
+        # cheap to compute and both were invisible before: "which API is
+        # consuming the most" could not be answered at all.
+        "store":       datastore.health(),
+        "api":         _api_health(),
     }
     if state["lockdown"]:
         missing.append("LOCKDOWN IS ON (only the home rooms answer)")
     return {"ok": not missing, "wallets": a + b, "a_tier": a, "b_tier": b,
             "muted_min": store.muted(), "pending_followups": db.pending_followups(),
             "state": state, "config": cfg, "missing": missing}
+
+
+def _api_health() -> dict:
+    """Per-source call counts over the last day, cache hits included.
+
+    Wrapped because /health must answer even when the store does not: an
+    endpoint that 500s because its diagnostics failed is worse than one that
+    says the diagnostics failed.
+    """
+    try:
+        from data import usage as datausage
+        return datausage.summary(hours=24).get("sources") or {}
+    except Exception as e:
+        return {"error": type(e).__name__}
 
 
 @app.get("/stats")

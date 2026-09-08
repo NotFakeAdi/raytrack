@@ -1,0 +1,259 @@
+"""Bring the store up to date, safely, every boot.
+
+Three properties, in the order they matter:
+
+**Idempotent.** Every statement is CREATE TABLE IF NOT EXISTS, CREATE INDEX IF
+NOT EXISTS, or an ALTER guarded by a catch. Running this twice is running it
+once. That is what makes it safe to call unconditionally on every boot rather
+than behind a flag somebody has to remember.
+
+**Additive.** Nothing here drops a table, drops a column, renames anything, or
+deletes a row. If a future migration needs to change a column's meaning it adds
+a new one and leaves the old alone. A migration that can destroy data on boot
+is one bad deploy away from destroying it.
+
+**Non-destructive toward the legacy store.** db.py's SQLite file is opened
+READ-ONLY here, copied out of, and never written to. The old bot keeps its
+tables exactly as they are, so a rollback to the previous release loses nothing
+at all -- the new store is purely a second place the same facts also live.
+"""
+from __future__ import annotations
+
+import os
+import sqlite3
+import time
+
+from . import engine, schema
+
+# Columns added after v1. Each is tried and its failure swallowed, because
+# "already applied" is indistinguishable from "already applied" across two
+# backends that word the error differently.
+COLUMN_MIGRATIONS: list[tuple[str, str]] = [
+    # (table, "ADD COLUMN ...") -- none yet; v1 is the first shipped schema.
+]
+
+
+def migrate(verbose: bool = False) -> dict:
+    """Create everything missing. Returns what it did, for /health and tests."""
+    done = {"backend": engine.backend(), "tables": 0, "indexes": 0,
+            "columns": 0, "errors": []}
+    if engine.connect() is None:
+        done["errors"].append("store unavailable")
+        return done
+
+    for name, sql in schema.TABLES.items():
+        try:
+            engine.execute(engine.ddl(sql), write=True)
+            done["tables"] += 1
+        except Exception as e:
+            done["errors"].append(f"{name}: {type(e).__name__}: {str(e)[:120]}")
+            if verbose:
+                print("[migrate]", name, e)
+
+    for sql in schema.INDEXES:
+        try:
+            engine.execute(sql, write=True)
+            done["indexes"] += 1
+        except Exception as e:
+            done["errors"].append(f"index: {type(e).__name__}: {str(e)[:120]}")
+
+    for table, clause in COLUMN_MIGRATIONS:
+        try:
+            engine.execute(engine.ddl(f"ALTER TABLE {table} {clause}"), write=True)
+            done["columns"] += 1
+        except Exception:
+            pass            # already there; both backends say so differently
+
+    _stamp("schema_version", str(schema.SCHEMA_VERSION))
+    _stamp("last_migration", str(engine.now()))
+    return done
+
+
+def _stamp(key: str, value: str) -> None:
+    engine.execute(
+        "INSERT INTO schema_meta(key, value, updated_at) VALUES(?,?,?) "
+        "ON CONFLICT (key) DO UPDATE SET value=excluded.value, "
+        "updated_at=excluded.updated_at",
+        (key, value, engine.now()), write=True)
+
+
+def sync_chains() -> int:
+    """Mirror audit/chains.py into the chains table.
+
+    chains.py stays authoritative -- it is what the adapters read, and a row in
+    a database cannot grow a `quotes` dict or an RPC client. This copy exists so
+    a dashboard can join on chain and so the capability set a decision was made
+    under is recorded rather than inferred later from whatever the code says by
+    then.
+    """
+    from audit import chains as ch
+    n = 0
+    for c in ch.ALL:
+        caps = getattr(c, "capabilities", None)
+        engine.execute(
+            "INSERT INTO chains(key,name,family,native,chain_id,capabilities,"
+            "enabled,updated_at) VALUES(?,?,?,?,?,?,?,?) "
+            "ON CONFLICT (key) DO UPDATE SET name=excluded.name, "
+            "family=excluded.family, native=excluded.native, "
+            "chain_id=excluded.chain_id, capabilities=excluded.capabilities, "
+            "enabled=excluded.enabled, updated_at=excluded.updated_at",
+            (c.key, c.name, c.family, c.native, c.chain_id,
+             engine.encode(sorted(caps) if caps else []),
+             1, engine.now()), write=True)
+        n += 1
+    return n
+
+
+# ------------------------------------------------- the legacy import ------
+
+def legacy_path() -> str:
+    import config
+    return str(getattr(config, "DB_PATH", ""))
+
+
+def import_legacy(path: str | None = None, limit: int = 200_000) -> dict:
+    """Copy what db.py's SQLite file already knows into the new store.
+
+    Read-only, one direction, and safe to run repeatedly: every insert is an
+    upsert on a natural key, so a second run writes nothing new.
+
+    What can honestly be carried across, and what cannot:
+
+      events      -> trades      A Solana buy or sell with a wallet, a mint, a
+                                 signature and a SOL size. It becomes a trade
+                                 with chain 'solana'. `sol` is a SOL amount and
+                                 NOT dollars, so usd is left NULL rather than
+                                 guessed -- there is no historical SOL price in
+                                 that table and inventing one would poison
+                                 every P&L computed from it afterwards.
+      first_seen  -> tokens      Mint plus when it was first seen.
+      alerts      -> alerts      Only mint, kind, ts and a wallet count exist,
+                                 so trigger_price, mcap and liquidity stay
+                                 NULL. That is the honest shape: those alerts
+                                 were never measured and back-filling a price
+                                 from today would read as a measurement.
+
+    followups and seen are deliberately not imported. followups is live
+    scheduling state the running bot still owns, and seen is dedup scratch.
+    """
+    src = path or legacy_path()
+    # Counts are rows OFFERED to the store, not rows newly created: every
+    # insert is an upsert, so a second run offers the same rows and creates
+    # none. `alerts` is the exception and is counted exactly, because it has
+    # to be de-duplicated by hand.
+    out = {"path": src, "trades": 0, "tokens": 0, "alerts": 0, "skipped": []}
+    if not src or not os.path.exists(src):
+        out["skipped"].append("no legacy database at that path")
+        return out
+    if engine.connect() is None:
+        out["skipped"].append("store unavailable")
+        return out
+
+    try:
+        # Opened read-only through a URI so a bug here cannot write to the file
+        # the live bot is using.
+        old = sqlite3.connect(f"file:{src}?mode=ro", uri=True, timeout=10)
+        old.row_factory = sqlite3.Row
+    except Exception as e:
+        out["skipped"].append(f"could not open: {type(e).__name__}")
+        return out
+
+    try:
+        out["tokens"] = _copy_first_seen(old, limit)
+        out["trades"] = _copy_events(old, limit)
+        out["alerts"] = _copy_alerts(old, limit)
+    finally:
+        old.close()
+    return out
+
+
+def _tables(old) -> set:
+    return {r[0] for r in old.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+
+
+def _copy_first_seen(old, limit: int) -> int:
+    if "first_seen" not in _tables(old):
+        return 0
+    rows = old.execute("SELECT mint, ts FROM first_seen LIMIT ?",
+                       (limit,)).fetchall()
+    n = 0
+    for r in rows:
+        # DO NOTHING rather than taking the earlier of the two timestamps.
+        #
+        # The obvious version of that reaches for a scalar minimum, and the two
+        # backends spell it differently -- SQLite's MIN() is scalar with two
+        # arguments, Postgres wants LEAST and treats MIN as an aggregate, so
+        # the "portable" statement is a runtime error on one of them. It is
+        # also unnecessary: first_seen in the legacy table is already the
+        # earliest sighting of that mint, so an existing row is either the same
+        # value or one this import has no better answer than.
+        if engine.execute(
+                "INSERT INTO tokens(chain,address,first_seen,last_seen) "
+                "VALUES(?,?,?,?) ON CONFLICT (chain,address) DO NOTHING",
+                ("solana", r["mint"], int(r["ts"] or 0), int(r["ts"] or 0)),
+                write=True):
+            n += 1
+    return n
+
+
+def _copy_events(old, limit: int) -> int:
+    if "events" not in _tables(old):
+        return 0
+    cols = {c[1] for c in old.execute("PRAGMA table_info(events)").fetchall()}
+    qty = "qty" if "qty" in cols else "0 AS qty"
+    venue = "venue" if "venue" in cols else "NULL AS venue"
+    rows = old.execute(
+        f"SELECT sig, wallet, mint, side, sol, ts, {qty}, {venue} "
+        f"FROM events ORDER BY ts DESC LIMIT ?", (limit,)).fetchall()
+    n = 0
+    for r in rows:
+        ok = engine.execute(
+            "INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,"
+            "price_usd,quote_symbol,ts,venue,source) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT (chain,tx_hash,wallet,token,side) DO NOTHING",
+            ("solana", r["sig"], r["wallet"], r["mint"], r["side"],
+             float(r["qty"] or 0) or None,
+             None,          # see the docstring: sol is not dollars
+             None, "SOL", int(r["ts"] or 0), r["venue"], "legacy"),
+            write=True)
+        n += 1 if ok else 0
+    return n
+
+
+def _copy_alerts(old, limit: int) -> int:
+    if "alerts" not in _tables(old):
+        return 0
+    rows = old.execute("SELECT mint, kind, ts, wallets FROM alerts "
+                       "ORDER BY ts DESC LIMIT ?", (limit,)).fetchall()
+    n = 0
+    for r in rows:
+        # Natural-keyed by hand, because the legacy table has no id and no
+        # unique constraint: the same mint and kind at the same second is the
+        # same alert, and re-running the import must not duplicate it.
+        seen = engine.one(
+            "SELECT id FROM alerts WHERE chain=? AND token=? AND alert_type=? "
+            "AND triggered_at=?", ("solana", r["mint"], r["kind"], int(r["ts"] or 0)))
+        if seen:
+            continue
+        engine.execute(
+            "INSERT INTO alerts(chain,token,alert_type,triggered_at,"
+            "wallets_involved,payload) VALUES(?,?,?,?,?,?)",
+            ("solana", r["mint"], r["kind"], int(r["ts"] or 0),
+             int(r["wallets"] or 0), engine.encode({"imported": "legacy"})),
+            write=True)
+        n += 1
+    return n
+
+
+def setup(verbose: bool = False) -> dict:
+    """What app.py calls on boot: migrate, mirror the chains, report."""
+    t0 = time.time()
+    out = migrate(verbose=verbose)
+    try:
+        out["chains"] = sync_chains()
+    except Exception as e:
+        out["errors"].append(f"chains: {type(e).__name__}")
+    out["ms"] = int((time.time() - t0) * 1000)
+    return out

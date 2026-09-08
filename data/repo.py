@@ -1,0 +1,618 @@
+"""The only place that writes to the store.
+
+Every function here is best-effort and returns rather than raises. That is the
+governing constraint of this whole package: persistence is a side effect of
+alerting, never a precondition for it. A Postgres that is down, slow, or has
+not been provisioned at all must cost the bot nothing except the rows it would
+have written -- because the alternative is an exception inside judge() and a
+dormant-whale card that never arrives.
+
+So: no function here is awaited by anything that renders, none of them raise,
+and `safe()` swallows what the engine does not. The bot ran for months with no
+durable store and has to keep being able to.
+"""
+from __future__ import annotations
+
+import functools
+import time
+
+from . import engine
+from .models import norm_address
+
+
+def safe(default=None):
+    """Nothing in here may take down its caller."""
+    def wrap(fn):
+        @functools.wraps(fn)
+        def inner(*a, **kw):
+            try:
+                return fn(*a, **kw)
+            except Exception as e:
+                print(f"[data.{fn.__name__}]", type(e).__name__, str(e)[:140])
+                return default
+        return inner
+    return wrap
+
+
+def _now() -> int:
+    return int(time.time())
+
+
+# ------------------------------------------------------------- entities ---
+
+@safe()
+def upsert_wallet(chain: str, address: str, **fields) -> None:
+    """Remember a wallet, without ever forgetting something better.
+
+    COALESCE on every optional column, and the argument order matters: the NEW
+    value wins when it is present, and the STORED value survives when the new
+    one is NULL. A failed enrichment therefore leaves the last good reading in
+    place instead of blanking it -- the same rule audit/store.py.put_wallet
+    enforces in memory, applied to the durable copy so a redeploy cannot
+    resurrect the bug.
+    """
+    a = norm_address(chain, address)
+    if not a:
+        return
+    now = _now()
+    cols = ("first_tx_ts", "last_tx_ts", "tx_count", "tx_count_exact",
+            "worth_usd", "worth_kind", "position_count", "funder")
+    vals = [fields.get(c) for c in cols]
+    sets = ", ".join(f"{c}=COALESCE(excluded.{c}, wallets.{c})" for c in cols)
+    engine.execute(
+        f"INSERT INTO wallets(chain,address,{','.join(cols)},first_seen,last_seen) "
+        f"VALUES(?,?,{','.join('?' * len(cols))},?,?) "
+        f"ON CONFLICT (chain,address) DO UPDATE SET {sets}, "
+        f"last_seen=excluded.last_seen",
+        (chain, a, *vals, now, now), write=True)
+
+
+@safe()
+def upsert_token(chain: str, address: str, **fields) -> None:
+    a = norm_address(chain, address)
+    if not a:
+        return
+    now = _now()
+    cols = ("symbol", "name", "decimals", "supply", "holder_count")
+    vals = [fields.get(c) for c in cols]
+    sets = ", ".join(f"{c}=COALESCE(excluded.{c}, tokens.{c})" for c in cols)
+    engine.execute(
+        f"INSERT INTO tokens(chain,address,{','.join(cols)},first_seen,last_seen) "
+        f"VALUES(?,?,{','.join('?' * len(cols))},?,?) "
+        f"ON CONFLICT (chain,address) DO UPDATE SET {sets}, "
+        f"last_seen=excluded.last_seen",
+        (chain, a, *vals, now, now), write=True)
+
+
+@safe()
+def upsert_contract(chain: str, address: str, **fields) -> None:
+    """Contract flags, where None means nobody looked.
+
+    COALESCE matters more here than anywhere else: `verified=False` is a
+    finding and `verified=None` is a failed read, and a failed read arriving
+    over a good one used to print "Source not published" over published source.
+    A NULL coming in leaves the stored value alone.
+    """
+    a = norm_address(chain, address)
+    if not a:
+        return
+    cols = ("is_token", "verified", "proxy", "deployer", "creation_tx",
+            "creation_ts")
+    vals = [fields.get(c) for c in cols]
+    sets = ", ".join(f"{c}=COALESCE(excluded.{c}, contracts.{c})" for c in cols)
+    engine.execute(
+        f"INSERT INTO contracts(chain,address,{','.join(cols)},checked_at) "
+        f"VALUES(?,?,{','.join('?' * len(cols))},?) "
+        f"ON CONFLICT (chain,address) DO UPDATE SET {sets}, "
+        f"checked_at=excluded.checked_at",
+        (chain, a, *vals, _now()), write=True)
+
+
+@safe()
+def get_wallet(chain: str, address: str) -> dict | None:
+    return engine.one("SELECT * FROM wallets WHERE chain=? AND address=?",
+                      (chain, norm_address(chain, address)))
+
+
+@safe()
+def get_token(chain: str, address: str) -> dict | None:
+    return engine.one("SELECT * FROM tokens WHERE chain=? AND address=?",
+                      (chain, norm_address(chain, address)))
+
+
+# --------------------------------------------------------------- ledger ---
+
+@safe(0)
+def record_trade(trade) -> int:
+    """One trade, idempotently.
+
+    The unique key is (chain, tx_hash, wallet, token, side), which makes replay
+    safe -- and replay is not hypothetical: Helius redelivers any webhook it is
+    not answered about quickly enough, and the EVM sweep re-reads a block range
+    whenever a cursor write loses a race.
+    """
+    # affected(), not execute(): 1 means this trade is NEW and 0 means it was
+    # already stored. Callers fold a trade into a position only when it is new,
+    # so the difference is the difference between a correct position and one
+    # that counts a redelivered webhook twice.
+    return engine.affected(
+        "INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,price_usd,"
+        "quote_symbol,ts,venue,source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT (chain,tx_hash,wallet,token,side) DO NOTHING",
+        (trade.chain, trade.tx_hash, trade.wallet, trade.token, trade.side,
+         trade.qty, trade.usd, trade.price_usd, trade.quote_symbol,
+         trade.ts, trade.venue, trade.source))
+
+
+@safe(0)
+def record_transfer(t) -> int:
+    return engine.affected(
+        "INSERT INTO token_transfers(chain,tx_hash,log_index,token,"
+        "from_address,to_address,amount,amount_ui,ts) VALUES(?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT (chain,tx_hash,log_index,token,from_address,to_address) "
+        "DO NOTHING",
+        (t.chain, t.tx_hash, t.log_index, t.token, t.from_address,
+         t.to_address, t.amount, t.amount_ui, t.ts))
+
+
+@safe(0)
+def record_swap(s) -> int:
+    return engine.affected(
+        "INSERT INTO swaps(chain,tx_hash,log_index,pool,wallet,token_in,"
+        "token_out,amount_in,amount_out,usd,ts,venue) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT (chain,tx_hash,log_index) DO NOTHING",
+        (s.chain, s.tx_hash, s.log_index, s.pool, s.wallet, s.token_in,
+         s.token_out, s.amount_in, s.amount_out, s.usd, s.ts, s.venue))
+
+
+@safe()
+def record_transaction(tx) -> None:
+    engine.execute(
+        "INSERT INTO transactions(chain,tx_hash,block_number,ts,signer,"
+        "success,fee,source) VALUES(?,?,?,?,?,?,?,?) "
+        "ON CONFLICT (chain,tx_hash) DO NOTHING",
+        (tx.chain, tx.tx_hash, tx.block_number, tx.ts, tx.signer,
+         tx.success, tx.fee, tx.source), write=True)
+
+
+@safe(0)
+def ingest_trade(trade) -> int:
+    """Record a trade and fold it into the position -- but only once.
+
+    The pairing exists here rather than at the call sites because getting it
+    wrong is silent: applying a redelivered trade a second time produces a
+    position that is merely wrong, with no error anywhere, and the number it
+    produces looks entirely reasonable.
+    """
+    n = record_trade(trade)
+    if n:
+        apply_trade_to_position(trade)
+    return n
+
+
+@safe()
+def apply_trade_to_position(trade) -> None:
+    """Fold one trade into the running position.
+
+    Deliberately simple and deliberately honest about it: quantity is exact,
+    cost is only accumulated from trades that were actually priced. A buy whose
+    quote side could not be valued adds to `qty` and not to `cost_usd`, so an
+    average entry computed from this is an average of what WAS priced -- which
+    is the same rule the scan card's entry line follows, and the reason it
+    prints its coverage.
+    """
+    if not trade.qty:
+        return
+    now = _now()
+    row = engine.one(
+        "SELECT qty, cost_usd, realised_usd, buys, sells, opened_ts FROM "
+        "positions WHERE chain=? AND wallet=? AND token=?",
+        (trade.chain, trade.wallet, trade.token))
+
+    qty = float((row or {}).get("qty") or 0)
+    cost = float((row or {}).get("cost_usd") or 0)
+    realised = float((row or {}).get("realised_usd") or 0)
+    buys = int((row or {}).get("buys") or 0)
+    sells = int((row or {}).get("sells") or 0)
+    opened = (row or {}).get("opened_ts") or trade.ts
+
+    if trade.side == "buy":
+        qty += trade.qty
+        if trade.usd:
+            cost += trade.usd
+        buys += 1
+    else:
+        avg = (cost / qty) if qty > 0 else 0.0
+        sold = min(trade.qty, qty) if qty > 0 else trade.qty
+        if trade.usd and avg:
+            realised += trade.usd - (avg * sold)
+        qty = max(0.0, qty - trade.qty)
+        cost = max(0.0, cost - avg * sold)
+        sells += 1
+
+    closed = now if qty <= 0 else None
+    engine.execute(
+        "INSERT INTO positions(chain,wallet,token,qty,cost_usd,realised_usd,"
+        "buys,sells,opened_ts,closed_ts,updated_ts) VALUES(?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT (chain,wallet,token) DO UPDATE SET qty=excluded.qty, "
+        "cost_usd=excluded.cost_usd, realised_usd=excluded.realised_usd, "
+        "buys=excluded.buys, sells=excluded.sells, "
+        "closed_ts=excluded.closed_ts, updated_ts=excluded.updated_ts",
+        (trade.chain, trade.wallet, trade.token, qty, cost, realised,
+         buys, sells, opened, closed, now), write=True)
+
+
+@safe()
+def get_position(chain: str, wallet: str, token: str) -> dict | None:
+    return engine.one(
+        "SELECT * FROM positions WHERE chain=? AND wallet=? AND token=?",
+        (chain, norm_address(chain, wallet), norm_address(chain, token)))
+
+
+@safe()
+def snapshot_position(chain, wallet, token, qty, price_usd) -> None:
+    engine.execute(
+        "INSERT INTO position_snapshots(chain,wallet,token,ts,qty,price_usd,"
+        "value_usd) VALUES(?,?,?,?,?,?,?)",
+        (chain, norm_address(chain, wallet), norm_address(chain, token),
+         _now(), qty, price_usd,
+         (qty * price_usd) if (qty and price_usd) else None), write=True)
+
+
+# ------------------------------------------------- features and labels ----
+
+@safe()
+def put_features(chain: str, wallet: str, features: dict) -> None:
+    engine.execute(
+        "INSERT INTO wallet_features(chain,wallet,features,computed_at) "
+        "VALUES(?,?,?,?) ON CONFLICT (chain,wallet) DO UPDATE SET "
+        "features=excluded.features, computed_at=excluded.computed_at",
+        (chain, norm_address(chain, wallet), engine.encode(features), _now()),
+        write=True)
+
+
+@safe()
+def put_score(chain: str, wallet: str, kind: str, score: float,
+              detail: dict | None = None) -> None:
+    engine.execute(
+        "INSERT INTO wallet_scores(chain,wallet,kind,score,detail,computed_at) "
+        "VALUES(?,?,?,?,?,?) ON CONFLICT (chain,wallet,kind) DO UPDATE SET "
+        "score=excluded.score, detail=excluded.detail, "
+        "computed_at=excluded.computed_at",
+        (chain, norm_address(chain, wallet), kind, score,
+         engine.encode(detail), _now()), write=True)
+
+
+@safe()
+def put_classification(chain: str, wallet: str, label: str, source: str,
+                       confidence: float | None = None,
+                       detail: dict | None = None) -> None:
+    """A label, and who said so.
+
+    Keyed by source as well as label, so "GMGN thinks this is a bot" and "a
+    person flagged this as a bot" are two rows rather than one overwriting the
+    other. _supported() already treats those differently -- a human assertion
+    is its own evidence and survives a missing record -- and the store has to
+    be able to represent that difference or it cannot be rebuilt from it.
+    """
+    now = _now()
+    engine.execute(
+        "INSERT INTO wallet_classifications(chain,wallet,label,source,"
+        "confidence,detail,first_seen,last_seen) VALUES(?,?,?,?,?,?,?,?) "
+        "ON CONFLICT (chain,wallet,label,source) DO UPDATE SET "
+        "confidence=COALESCE(excluded.confidence, wallet_classifications.confidence), "
+        "detail=COALESCE(excluded.detail, wallet_classifications.detail), "
+        "last_seen=excluded.last_seen",
+        (chain, norm_address(chain, wallet), label, source, confidence,
+         engine.encode(detail), now, now), write=True)
+
+
+@safe([])
+def labels_for(chain: str, wallet: str) -> list[dict]:
+    return engine.query(
+        "SELECT label, source, confidence, first_seen, last_seen FROM "
+        "wallet_classifications WHERE chain=? AND wallet=? ORDER BY last_seen DESC",
+        (chain, norm_address(chain, wallet)))
+
+
+# ------------------------------------------------------ watch and alerts --
+
+@safe()
+def open_watch(chain, token, chat_id, user_id=None, symbol=None, pool=None,
+               ends_ts=None, params=None) -> int | None:
+    return engine.returning_id(
+        "INSERT INTO watch_targets(chain,token,chat_id,user_id,symbol,pool,"
+        "started_ts,ends_ts,params,active) VALUES(?,?,?,?,?,?,?,?,?,1)",
+        (chain, norm_address(chain, token), chat_id, user_id, symbol,
+         pool, _now(), ends_ts, engine.encode(params)))
+
+
+@safe()
+def close_watch(chain, token, chat_id) -> None:
+    engine.execute(
+        "UPDATE watch_targets SET active=0, ended_ts=? WHERE chain=? AND "
+        "token=? AND chat_id=? AND active=1",
+        (_now(), chain, norm_address(chain, token), chat_id), write=True)
+
+
+@safe()
+def record_watch_event(chain, token, wallet, kind, *, labels=None,
+                       buy_usd=None, tx_hash=None, ts=None,
+                       payload=None) -> int | None:
+    """The judged signal, before anything is sent about it.
+
+    Separate from `alerts` because one event fans out to every chat watching
+    the token, and because an event that was judged and then suppressed (a
+    cooldown, a muted room) is still a thing that happened and worth counting.
+    """
+    return engine.returning_id(
+        "INSERT INTO watch_events(chain,token,wallet,kind,labels,buy_usd,"
+        "tx_hash,ts,payload) VALUES(?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT (chain,token,wallet,tx_hash,kind) DO NOTHING",
+        (chain, norm_address(chain, token), norm_address(chain, wallet), kind,
+         engine.encode(labels or []), buy_usd, tx_hash or "", ts or _now(),
+         engine.encode(payload)))
+
+
+# The horizons every alert is measured at, and the only place they are named.
+HORIZONS: tuple[tuple[str, int], ...] = (
+    ("5m", 300), ("15m", 900), ("30m", 1800),
+    ("1h", 3600), ("6h", 21600), ("24h", 86400),
+)
+
+
+@safe()
+def record_alert(chain, token, alert_type, *, symbol=None, watch_event_id=None,
+                 trigger_price=None, trigger_mcap=None, trigger_liquidity=None,
+                 wallets=None, chat_id=None, message_id=None,
+                 payload=None) -> int | None:
+    """An alert that was actually sent, plus the counts that make it gradeable.
+
+    `wallets` is a list of {wallet, labels, buy_usd, worth_usd, worth_kind}.
+    The per-category counts are derived from the labels rather than passed in,
+    so the row cannot disagree with the wallet rows underneath it -- the same
+    one-place-decides-one-fact rule audit/worth.py exists for.
+
+    trigger_price / mcap / liquidity stay NULL when they could not be read. A
+    performance number computed against a fabricated trigger is worse than no
+    performance number, because it looks like a measurement.
+    """
+    wallets = wallets or []
+    counts = {"dormant": 0, "freshie": 0, "whale": 0, "smart_money": 0}
+    for w in wallets:
+        labels = set(w.get("labels") or [])
+        if labels & {"dormant_7d", "dormant_10d"}:
+            counts["dormant"] += 1
+        if "fresh" in labels:
+            counts["freshie"] += 1
+        if "whale" in labels:
+            counts["whale"] += 1
+        if "smart_money" in labels:
+            counts["smart_money"] += 1
+
+    alert_id = engine.returning_id(
+        "INSERT INTO alerts(watch_event_id,chain,token,symbol,alert_type,"
+        "triggered_at,trigger_price,trigger_mcap,trigger_liquidity,"
+        "wallets_involved,dormant_count,freshie_count,whale_count,"
+        "smart_money_count,chat_id,message_id,payload) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (watch_event_id, chain, norm_address(chain, token), symbol, alert_type,
+         _now(), trigger_price, trigger_mcap, trigger_liquidity,
+         len(wallets), counts["dormant"], counts["freshie"], counts["whale"],
+         counts["smart_money"], chat_id, message_id, engine.encode(payload)))
+    if not alert_id:
+        return None
+
+    for w in wallets:
+        engine.execute(
+            "INSERT INTO alert_wallets(alert_id,chain,wallet,labels,buy_usd,"
+            "worth_usd,worth_kind) VALUES(?,?,?,?,?,?,?) "
+            "ON CONFLICT (alert_id,chain,wallet) DO NOTHING",
+            (alert_id, chain, norm_address(chain, w.get("wallet") or ""),
+             engine.encode(w.get("labels") or []), w.get("buy_usd"),
+             w.get("worth_usd"), w.get("worth_kind")), write=True)
+
+    # The measurement schedule, written at trigger time. Rows exist as
+    # 'pending' from the start so a horizon that is never measured is visibly
+    # missing rather than silently absent.
+    now = _now()
+    if trigger_price is not None or trigger_mcap is not None:
+        engine.executemany(
+            "INSERT INTO alert_performance(alert_id,horizon,due_ts,status) "
+            "VALUES(?,?,?,'pending') ON CONFLICT (alert_id,horizon) DO NOTHING",
+            [(alert_id, name, now + secs) for name, secs in HORIZONS])
+    return alert_id
+
+
+@safe([])
+def due_performance(limit: int = 30) -> list[dict]:
+    """Alert horizons that have come due and not been measured."""
+    return engine.query(
+        "SELECT p.alert_id, p.horizon, p.due_ts, a.chain, a.token, a.symbol, "
+        "a.trigger_price, a.trigger_mcap FROM alert_performance p "
+        "JOIN alerts a ON a.id = p.alert_id "
+        "WHERE p.status='pending' AND p.due_ts<=? ORDER BY p.due_ts LIMIT ?",
+        (_now(), limit))
+
+
+@safe()
+def record_performance(alert_id: int, horizon: str, *, price_usd=None,
+                       mcap_usd=None, liquidity_usd=None,
+                       trigger_price=None, trigger_mcap=None) -> None:
+    """One measurement, and the running extremes it moves.
+
+    pct_change prefers price and falls back to market cap, and is left NULL
+    when neither the trigger nor the reading is available -- "we could not
+    measure it" is a status, and `status` says which: 'ok' or 'unreadable'.
+    """
+    pct = None
+    if price_usd is not None and trigger_price:
+        pct = (price_usd / trigger_price - 1) * 100
+    elif mcap_usd is not None and trigger_mcap:
+        pct = (mcap_usd / trigger_mcap - 1) * 100
+
+    status = "ok" if (price_usd is not None or mcap_usd is not None) else "unreadable"
+    engine.execute(
+        "INSERT INTO alert_performance(alert_id,horizon,due_ts,measured_at,"
+        "price_usd,mcap_usd,liquidity_usd,pct_change,status) "
+        "VALUES(?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT (alert_id,horizon) DO UPDATE SET measured_at=excluded.measured_at, "
+        "price_usd=excluded.price_usd, mcap_usd=excluded.mcap_usd, "
+        "liquidity_usd=excluded.liquidity_usd, pct_change=excluded.pct_change, "
+        "status=excluded.status",
+        (alert_id, horizon, _now(), _now(), price_usd, mcap_usd,
+         liquidity_usd, pct, status), write=True)
+    if price_usd is not None:
+        _update_extremes(alert_id, price_usd, pct)
+
+
+@safe()
+def _update_extremes(alert_id: int, price: float, pct: float | None) -> None:
+    """ATH, ATL, peak ROI and max drawdown, kept as running values.
+
+    Computed from the measurements actually taken, so they are extremes OF WHAT
+    WAS SAMPLED and not of the token's continuous price. A dashboard must say
+    so; storing them as if they were true highs would be a claim the sampling
+    does not support.
+    """
+    row = engine.one("SELECT ath_price, atl_price, peak_roi_pct, "
+                     "max_drawdown_pct FROM alerts WHERE id=?", (alert_id,))
+    if row is None:
+        return
+    ath = row.get("ath_price")
+    atl = row.get("atl_price")
+    peak = row.get("peak_roi_pct")
+    dd = row.get("max_drawdown_pct")
+
+    new_ath = price if ath is None or price > ath else ath
+    new_atl = price if atl is None or price < atl else atl
+    new_peak = pct if pct is not None and (peak is None or pct > peak) else peak
+    # Drawdown from the highest point seen so far, which is what a reader means
+    # by "how far did it give back".
+    new_dd = dd
+    if new_ath:
+        fall = (price / new_ath - 1) * 100
+        if dd is None or fall < dd:
+            new_dd = fall
+    engine.execute(
+        "UPDATE alerts SET ath_price=?, ath_ts=CASE WHEN ?=1 THEN ? ELSE ath_ts END, "
+        "atl_price=?, atl_ts=CASE WHEN ?=1 THEN ? ELSE atl_ts END, "
+        "peak_roi_pct=?, max_drawdown_pct=? WHERE id=?",
+        (new_ath, 1 if new_ath != ath else 0, _now(),
+         new_atl, 1 if new_atl != atl else 0, _now(),
+         new_peak, new_dd, alert_id), write=True)
+
+
+@safe()
+def snapshot_token(chain, token, *, price_usd=None, mcap_usd=None,
+                   liquidity_usd=None, volume24h=None, source=None) -> None:
+    engine.execute(
+        "INSERT INTO token_performance_snapshots(chain,token,ts,price_usd,"
+        "mcap_usd,liquidity_usd,volume24h,source) VALUES(?,?,?,?,?,?,?,?)",
+        (chain, norm_address(chain, token), _now(), price_usd, mcap_usd,
+         liquidity_usd, volume24h, source), write=True)
+
+
+# ------------------------------------------------- users and analytics ----
+
+@safe()
+def touch_user(telegram_id: int, username: str | None = None) -> None:
+    now = _now()
+    engine.execute(
+        "INSERT INTO users(telegram_id,username,first_seen,last_seen,"
+        "command_count) VALUES(?,?,?,?,0) "
+        "ON CONFLICT (telegram_id) DO UPDATE SET "
+        "username=COALESCE(excluded.username, users.username), "
+        "last_seen=excluded.last_seen",
+        (telegram_id, username, now, now), write=True)
+
+
+@safe()
+def record_command(command: str, *, telegram_id=None, chat_id=None,
+                   chain=None, entity=None, ok=True, error=None,
+                   duration_ms=None) -> None:
+    """One command, with the shape of its argument and never its text.
+
+    `entity` is an address or a token when one was given, and NULL otherwise.
+    Nothing here stores message contents, display names or chat titles -- the
+    dashboard question is who uses the bot and what for, and that needs an id
+    and a verb.
+    """
+    engine.execute(
+        "INSERT INTO commands(telegram_id,chat_id,command,chain,entity,ok,"
+        "error,duration_ms,ts) VALUES(?,?,?,?,?,?,?,?,?)",
+        (telegram_id, str(chat_id) if chat_id is not None else None, command,
+         chain, entity, 1 if ok else 0, (error or None), duration_ms, _now()),
+        write=True)
+    if telegram_id:
+        engine.execute(
+            "UPDATE users SET command_count=command_count+1, last_seen=? "
+            "WHERE telegram_id=?", (_now(), telegram_id), write=True)
+
+
+@safe()
+def record_activity(telegram_id: int, kind: str, *, chat_id=None,
+                    detail: str | None = None) -> None:
+    engine.execute(
+        "INSERT INTO user_activity(telegram_id,chat_id,kind,detail,ts) "
+        "VALUES(?,?,?,?,?)",
+        (telegram_id, str(chat_id) if chat_id is not None else None, kind,
+         (detail or "")[:200] or None, _now()), write=True)
+
+
+@safe()
+def record_scan(chain, token, *, telegram_id=None, chat_id=None,
+                holders_read=None, notable=None, duration_ms=None,
+                ok=True, error=None, params=None) -> None:
+    engine.execute(
+        "INSERT INTO scans(chain,token,telegram_id,chat_id,holders_read,"
+        "notable,duration_ms,ok,error,params,ts) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        (chain, norm_address(chain, token), telegram_id,
+         str(chat_id) if chat_id is not None else None, holders_read, notable,
+         duration_ms, 1 if ok else 0, (error or None),
+         engine.encode(params), _now()), write=True)
+
+
+# ------------------------------------------------------------- reading ----
+
+@safe({})
+def overview(hours: int = 24) -> dict:
+    """The numbers a dashboard opens with. One query each, all indexed."""
+    cutoff = _now() - hours * 3600
+    q = engine.scalar
+    return {
+        "hours": hours,
+        "wallets": q("SELECT COUNT(*) AS n FROM wallets", default=0),
+        "tokens": q("SELECT COUNT(*) AS n FROM tokens", default=0),
+        "trades": q("SELECT COUNT(*) AS n FROM trades", default=0),
+        "alerts_total": q("SELECT COUNT(*) AS n FROM alerts", default=0),
+        "alerts_window": q("SELECT COUNT(*) AS n FROM alerts WHERE triggered_at>=?",
+                           (cutoff,), default=0),
+        "watches_active": q("SELECT COUNT(*) AS n FROM watch_targets WHERE active=1",
+                            default=0),
+        "commands_window": q("SELECT COUNT(*) AS n FROM commands WHERE ts>=?",
+                             (cutoff,), default=0),
+        "users": q("SELECT COUNT(*) AS n FROM users", default=0),
+        "scans_window": q("SELECT COUNT(*) AS n FROM scans WHERE ts>=?",
+                          (cutoff,), default=0),
+    }
+
+
+@safe([])
+def signal_performance(horizon: str = "24h", min_alerts: int = 1) -> list[dict]:
+    """Which alert type actually performed, at one horizon.
+
+    Only measured rows count. An alert whose horizon was never read contributes
+    nothing rather than contributing a zero -- averaging unmeasured calls in as
+    flat would understate a good signal and flatter a bad one equally.
+    """
+    return engine.query(
+        "SELECT a.alert_type, COUNT(*) AS measured, "
+        "AVG(p.pct_change) AS avg_pct, "
+        "SUM(CASE WHEN p.pct_change > 0 THEN 1 ELSE 0 END) AS winners, "
+        "MAX(p.pct_change) AS best, MIN(p.pct_change) AS worst "
+        "FROM alert_performance p JOIN alerts a ON a.id=p.alert_id "
+        "WHERE p.horizon=? AND p.status='ok' AND p.pct_change IS NOT NULL "
+        "GROUP BY a.alert_type HAVING COUNT(*)>=? ORDER BY avg_pct DESC",
+        (horizon, min_alerts))

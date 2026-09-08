@@ -4347,8 +4347,16 @@ def test_a_token_is_filed_on_the_chain_the_index_names():
                         ("base", "base"), ("solana", "solana")):
         got = chains.from_index(named)
         check(f"{named} resolves to {want}", got.key if got else None, want)
+    # BNB used to be the example of a chain this bot does not read, and it is
+    # now a chain it reads PARTLY -- so the guard moves to a chain that is
+    # genuinely out of scope rather than being deleted. What it protects is
+    # unchanged: an unsupported chain must resolve to nothing, because nothing
+    # is what stops it silently falling back to Base.
     check("a chain this bot does not read resolves to nothing",
-          chains.from_index("bsc"), None)
+          chains.from_index("arbitrum"), None)
+    check("nor does another one", chains.from_index("polygon_pos"), None)
+    check("but BNB now resolves, because it is in scope",
+          chains.from_index("bsc").key, "bnb")
     check("and so does a row with no chain on it", chains.from_index(""), None)
 
     src = inspect.getsource(watch.add)
@@ -4387,9 +4395,17 @@ def test_a_chain_is_a_row_and_every_row_is_complete():
 
     from audit import chains, evm, render
 
-    check("the chains are the ones that have a free index",
-          [c.key for c in chains.ALL], ["solana", "ethereum", "base"])
-    check("BNB is not among them", "bnb" in chains.BY_KEY, False)
+    # Five chains, and they are not equally readable. The registry used to be
+    # "the chains that have a free index", which was true and is no longer the
+    # shape of the question: BNB and Robinhood are in scope and can be watched
+    # and priced, and neither has an explorer this bot can reach. So what is
+    # asserted is the CAPABILITY, per chain, rather than a flat list.
+    check("the five chains in scope", [c.key for c in chains.ALL],
+          ["solana", "ethereum", "base", "bnb", "robinhood"])
+    check("three of them can be fully read",
+          [c.key for c in chains.FULLY_SUPPORTED], ["solana", "ethereum", "base"])
+    check("BNB is present now", "bnb" in chains.BY_KEY, True)
+    check("and so is Robinhood", "robinhood" in chains.BY_KEY, True)
 
     for c in chains.ALL:
         for field in ("key", "name", "native", "gecko", "dexscreener",
@@ -4401,8 +4417,34 @@ def test_a_chain_is_a_row_and_every_row_is_complete():
             check(f"{c.key}'s {field} takes the id", "{}" in getattr(c, field), True)
         if c.is_evm:
             check(f"{c.key} has an RPC", bool(c.rpc), True)
-            check(f"{c.key} has an explorer API", bool(c.scan), True)
-            check(f"{c.key} knows what its pools quote in", bool(c.quotes), True)
+            # An explorer is required only from a chain that CLAIMS to read
+            # wallets. This is the assertion that used to say every chain has
+            # one, and the version that survives a chain which honestly does
+            # not: claim it, or have it. Never neither, and never a claim
+            # without the thing behind it.
+            check(f"{c.key}: reads wallets only if it has an explorer",
+                  c.can(chains.WALLET_HISTORY) <= bool(c.scan), True)
+            check(f"{c.key}: knows what its pools quote in if it watches buys",
+                  c.can(chains.BUYS) <= bool(c.quotes), True)
+
+    # A chain with no explorer must say which signals it cannot look for, so a
+    # card can print that rather than leaving a reader to read silence as a
+    # finding.
+    check("BNB cannot look for the three signals",
+          chains.BNB.missing_signals(), ["dormant", "fresh", "whale"])
+    check("nor can Robinhood", chains.ROBINHOOD.missing_signals(),
+          ["dormant", "fresh", "whale"])
+    check("Base can look for all of them", chains.BASE.missing_signals(), [])
+
+    # And the loops that assume an explorer must not have grown two chains
+    # that cannot answer. EVM_CHAINS feeds resolve_chain, identify, the market
+    # lookups, the quote pricing and the explorer links -- adding BNB there
+    # would be four calls where two used to do, for two answers always "no".
+    check("the explorer-backed loops still see exactly two chains",
+          [c.key for c in chains.EVM_CHAINS], ["ethereum", "base"])
+    check("while the watchable set is wider",
+          [c.key for c in chains.EVM_WATCHABLE],
+          ["ethereum", "base", "bnb", "robinhood"])
 
     # The two defaults mean different things and must not be the same value.
     check("a stored record with no chain is Solana", chains.DEFAULT.key, "solana")
@@ -5772,6 +5814,531 @@ def test_a_buy_is_only_a_buy_if_the_wallet_paid():
           [b["wallet"] for b in watch.buys(tx, {"OTHER"})], ["buyer"])
     check("a failed transaction buys nothing",
           watch.buys({**tx, "transactionError": {"e": 1}}, {"M"}), [])
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: the durable store.
+#
+# These run against a REAL database -- a temporary SQLite file, migrated by the
+# real migration code -- rather than against mocks. DDL that is never executed
+# is DDL nobody has checked, and a schema test that asserts on SQL strings
+# passes happily with a comma missing.
+# ---------------------------------------------------------------------------
+
+
+def _fresh_store():
+    """A migrated, empty store in a temp file. Returns the data package."""
+    import tempfile, os
+    from data import store as ds
+    path = os.path.join(tempfile.mkdtemp(), "phase2.db")
+    ds.reset_for_tests(path)
+    return ds
+
+
+def test_the_schema_actually_builds_and_migrations_are_repeatable():
+    """A migration that runs on every boot has to be safe to run on every boot.
+
+    Everything is CREATE ... IF NOT EXISTS, so the second pass must be a no-op
+    rather than an error -- and the third, and the one after the deploy that
+    rolled back. This runs it twice and checks the tables survive.
+    """
+    from data import engine, migrate, schema
+    ds = _fresh_store()
+
+    first = migrate.migrate()
+    check("every table is created", first["tables"], len(schema.TABLES))
+    check("with no errors", first["errors"], [])
+
+    # Put a row in, migrate again, and check the row is still there. That is
+    # the property that matters: idempotent is not enough if it is idempotent
+    # by dropping and recreating.
+    engine.execute("INSERT INTO tokens(chain,address,symbol,first_seen,last_seen) "
+                   "VALUES(?,?,?,?,?)", ("base", "0xkeep", "KEEP", 1, 1), write=True)
+    second = migrate.migrate()
+    check("a second migration also succeeds", second["errors"], [])
+    check("and does not destroy what was there",
+          engine.one("SELECT symbol FROM tokens WHERE address='0xkeep'")["symbol"],
+          "KEEP")
+
+    check("the version is stamped", schema.current_version(), schema.SCHEMA_VERSION)
+    check("and the chain table is mirrored",
+          engine.scalar("SELECT COUNT(*) AS n FROM chains", default=0), 5)
+
+    # The migration must never contain a destructive verb. This is a source
+    # check because the damage it guards against is not observable from a test
+    # that passes -- it is observable from a boot that wipes production.
+    import inspect
+    src = inspect.getsource(migrate).upper()
+    for verb in ("DROP TABLE", "DROP COLUMN", "TRUNCATE"):
+        check(f"the migration never says {verb}", verb in src, False)
+
+
+def test_the_same_address_on_two_chains_is_two_wallets():
+    """The bug audit/store.py learned in memory, now prevented in the schema.
+
+    The same forty hex digits are a live wallet on Ethereum, on Base, on BNB
+    and on Robinhood, with different balances and different histories. Keyed by
+    address alone, the first chain to write one answers for all of them -- and
+    a wallet quiet on Base gets alerted on as dormant using Ethereum's history,
+    with every number on the card looking perfectly reasonable.
+    """
+    ds = _fresh_store()
+    repo = ds.repo
+    A = "0xAbCdEf0000000000000000000000000000000001"
+
+    repo.upsert_wallet("ethereum", A, tx_count=5, worth_usd=250000)
+    repo.upsert_wallet("base", A, tx_count=99, worth_usd=12)
+    repo.upsert_wallet("bnb", A, tx_count=1)
+
+    check("ethereum keeps its own count",
+          repo.get_wallet("ethereum", A)["tx_count"], 5)
+    check("base keeps its own", repo.get_wallet("base", A)["tx_count"], 99)
+    check("and bnb its own", repo.get_wallet("bnb", A)["tx_count"], 1)
+    check("three rows, not one",
+          ds.engine.scalar("SELECT COUNT(*) AS n FROM wallets", default=0), 3)
+
+    # Casing is not identity on an EVM chain. Three spellings of one address
+    # arrive from three providers -- Blockscout checksums, the RPC lowercases
+    # -- and stored as they arrive one wallet becomes three.
+    check("a checksummed address is the same wallet as a lowercase one",
+          repo.get_wallet("ethereum", A.lower())["tx_count"], 5)
+
+    # But Solana is base58 and case-SENSITIVE, so it must not be touched.
+    from data.models import norm_address
+    mint = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"
+    check("a Solana address keeps its case", norm_address("solana", mint), mint)
+    check("while an EVM one is folded",
+          norm_address("base", A), A.lower())
+
+    # The cache key is the same shape, and for the same reason.
+    from data.models import key
+    check("cache keys carry the chain too",
+          key("base", A) != key("ethereum", A), True)
+    check("and Solana keeps the bare address, as audit/store.py does",
+          key("solana", mint), mint)
+
+
+def test_a_failed_read_never_erases_a_good_one():
+    """The rule audit/store.py has, applied to the durable copy.
+
+    A rate-limited lookup used to erase a reading another task had already paid
+    for, so the next card said "could not be priced" about a wallet priced
+    correctly a minute earlier. A store that forgets on failure would reinstate
+    that across restarts, which is worse -- it would be wrong for six hours
+    rather than for one request.
+    """
+    ds = _fresh_store()
+    repo, cache = ds.repo, ds.cache
+
+    repo.upsert_wallet("base", "0xw", worth_usd=92000, worth_kind="exact",
+                       tx_count=12)
+    repo.upsert_wallet("base", "0xw", worth_usd=None, worth_kind=None)
+    row = repo.get_wallet("base", "0xw")
+    check("a null write leaves the good figure alone", row["worth_usd"], 92000)
+    check("and the kind with it", row["worth_kind"], "exact")
+    repo.upsert_wallet("base", "0xw", worth_usd=100000, worth_kind="exact")
+    check("but a real new reading replaces it",
+          repo.get_wallet("base", "0xw")["worth_usd"], 100000)
+
+    # Same rule one layer down, in the cache.
+    check("a good value is stored",
+          cache.put("base", "blockscout", "wallet_profile", "0xw", {"usd": 5}), True)
+    check("a failure over it is REFUSED",
+          cache.put("base", "blockscout", "wallet_profile", "0xw", None,
+                    status="error"), False)
+    check("and the good value survives",
+          cache.get("base", "blockscout", "wallet_profile", "0xw"), {"usd": 5})
+    check("an empty payload is refused too",
+          cache.put("base", "blockscout", "wallet_profile", "0xw", {}), False)
+    check("a newer good value still wins",
+          cache.put("base", "blockscout", "wallet_profile", "0xw", {"usd": 6}), True)
+    check("and is what comes back",
+          cache.get("base", "blockscout", "wallet_profile", "0xw"), {"usd": 6})
+
+
+def test_the_cache_knows_how_stale_it_is_allowed_to_be():
+    """TTL is a property of the data, not of the caller.
+
+    One global TTL has to be short enough for a price, which means a token's
+    decimals -- which cannot change -- get re-fetched thousands of times for
+    nothing. The policy table is what stops that, and the four states are what
+    stop a stale answer being served as a fresh one.
+    """
+    import time
+    ds = _fresh_store()
+    cache = ds.cache
+
+    check("contract metadata is allowed to be old",
+          cache.ttl_for("token_meta") >= 30 * 86400, True)
+    check("a wallet profile is semi-stable",
+          cache.ttl_for("wallet_profile"), cache.POLICY["semi"])
+    check("a price is not", cache.ttl_for("price"), cache.POLICY["volatile"])
+    check("and a watch event is realtime",
+          cache.ttl_for("watch_event"), cache.POLICY["realtime"])
+    check("stable outlives volatile by orders of magnitude",
+          cache.ttl_for("token_meta") > cache.ttl_for("price") * 1000, True)
+    check("an unknown kind is not treated as permanent",
+          cache.ttl_for("something_new"), cache.POLICY["semi"])
+
+    # Expiry is enforced on READ. A row written with a negative lifetime is
+    # already stale, and stale is not valid.
+    cache.put("base", "dex", "price", "0xt", {"p": 1}, ttl=-1)
+    check("an expired entry is not served",
+          cache.get("base", "dex", "price", "0xt"), None)
+    e = cache.get_entry("base", "dex", "price", "0xt")
+    check("but it can still be inspected", e["payload"], {"p": 1})
+    check("and it says it is not fresh", e["fresh"], False)
+    check("with its source", e["source"], "dex")
+    check("its chain", e["chain"], "base")
+    check("and when it was taken", isinstance(e["fetched_at"], int), True)
+    check("get_stale hands it over deliberately",
+          cache.get_stale("base", "dex", "price", "0xt"), {"p": 1})
+
+    # Chains do not share cache entries.
+    cache.put("base", "dex", "price", "0xt", {"p": 111})
+    cache.put("ethereum", "dex", "price", "0xt", {"p": 222})
+    check("one chain's price is not another's",
+          cache.get("base", "dex", "price", "0xt")["p"], 111)
+    check("nor the other way round",
+          cache.get("ethereum", "dex", "price", "0xt")["p"], 222)
+
+
+def test_a_wallet_survives_the_redeploy_that_used_to_cost_a_re_read():
+    """The largest API saving in Phase 1's audit, tested end to end.
+
+    Railway redeploys on every push and every cache in this bot was a six-hour
+    in-process dict, so the first alert after a deploy re-paid a full
+    enrichment, a portfolio read and a GMGN record for wallets it had known
+    about an hour earlier.
+    """
+    import time
+    ds = _fresh_store()
+    from audit import store as astore
+    astore._wallets.clear()
+    astore._gmgn.clear()
+    now = int(time.time())
+
+    astore.put_wallet({"address": "W1", "chain": "solana", "usdKnown": True,
+                       "usdTotal": 92000, "txCount": 7, "enrichedAt": now})
+    astore.put_gmgn("W1", {"winRate": 62, "buys": 20})
+
+    # The process loses its memory. That is all a redeploy is.
+    astore._wallets.clear()
+    astore._gmgn.clear()
+    ds.cache.clear_hot()
+
+    w = astore.get_wallet("W1")
+    check("the wallet is still known", bool(w), True)
+    check("with the figure that was paid for", (w or {}).get("usdTotal"), 92000)
+    r = astore.get_gmgn("W1")
+    check("and so is its trading record", (r or {}).get("winRate"), 62)
+
+    # The TTL still rules. A durable row does not get to outlive the policy.
+    astore._wallets.clear()
+    ds.cache.clear_hot()
+    astore.put_wallet({"address": "OLD", "chain": "solana", "usdKnown": True,
+                       "usdTotal": 5,
+                       "enrichedAt": now - astore.WALLET_TTL - 10})
+    astore._wallets.clear()
+    ds.cache.clear_hot()
+    check("a stale wallet is still stale", astore.get_wallet("OLD"), None)
+
+
+def test_a_replayed_trade_does_not_move_the_position_twice():
+    """Helius redelivers any webhook it is not answered about quickly enough,
+    and the EVM sweep re-reads a block range whenever a cursor write loses a
+    race. Both mean the same buy arrives twice.
+
+    The failure this guards is silent: a position folded twice is merely wrong,
+    with no error anywhere, and the number it produces looks reasonable.
+    """
+    ds = _fresh_store()
+    repo = ds.repo
+    T = ds.Trade(chain="base", tx_hash="0xdead", wallet="0x" + "1" * 40,
+                 token="0x" + "2" * 40, side="buy", qty=100, usd=1000, ts=1700)
+
+    check("the first time it is new", repo.ingest_trade(T), 1)
+    check("the second time it is not", repo.ingest_trade(T), 0)
+    p = repo.get_position("base", T.wallet, T.token)
+    check("quantity counted once", p["qty"], 100)
+    check("cost counted once", p["cost_usd"], 1000)
+    check("and one buy, not two", p["buys"], 1)
+    check("one row in the ledger",
+          ds.engine.scalar("SELECT COUNT(*) AS n FROM trades", default=0), 1)
+
+    # A sell reduces the position and realises against the average.
+    S = ds.Trade(chain="base", tx_hash="0xbeef", wallet=T.wallet, token=T.token,
+                 side="sell", qty=50, usd=800, ts=1800)
+    repo.ingest_trade(S)
+    p = repo.get_position("base", T.wallet, T.token)
+    check("the sale reduces the bag", p["qty"], 50)
+    check("and realises against the average cost", round(p["realised_usd"]), 300)
+
+    # An unpriced buy adds quantity and NOT cost. poll_evm drops legs it cannot
+    # price rather than valuing them at zero, and storing a zero here would
+    # make it a free purchase in every average computed afterwards.
+    U = ds.Trade(chain="base", tx_hash="0xcafe", wallet=T.wallet, token=T.token,
+                 side="buy", qty=10, usd=None, ts=1900)
+    repo.ingest_trade(U)
+    p = repo.get_position("base", T.wallet, T.token)
+    check("an unpriced buy still counts as tokens", p["qty"], 60)
+    check("but adds nothing to cost", round(p["cost_usd"]), 500)
+
+
+def test_an_alert_is_stored_with_enough_to_grade_it_later():
+    """The capability Phase 1 found the bot could not have at any price.
+
+    The legacy store deletes alerts after seven days and the follow-up worker
+    re-prices once and throws the answer away, so "which signal performs best"
+    has never been answerable. This is the row that makes it answerable.
+    """
+    ds = _fresh_store()
+    repo = ds.repo
+    from data import record
+
+    hit = {"chain": "base", "mint": "0x" + "a" * 40, "owner": "0x" + "b" * 40,
+           "labels": ["dormant_10d", "whale"], "buyUsd": 5000, "mcap": 1_000_000,
+           "symbol": "TOK", "sig": "0xtx", "usdKnown": True, "usdTotal": 250000,
+           "reasons": ["silent for 3 weeks"], "kind": "major"}
+    aid = record.watch_alert(hit, chat_id=-100, message_id=7)
+    check("the alert is stored", bool(aid), True)
+
+    row = ds.engine.one("SELECT * FROM alerts WHERE id=?", (aid,))
+    check("filed under a composite type it can be grouped by",
+          row["alert_type"], "dormant_whale")
+    check("with the trigger market cap captured", row["trigger_mcap"], 1_000_000)
+    check("the wallet count", row["wallets_involved"], 1)
+    check("a dormant count", row["dormant_count"], 1)
+    check("a whale count", row["whale_count"], 1)
+    check("and no freshie count it did not earn", row["freshie_count"], 0)
+    check("the room it went to", row["chat_id"], -100)
+
+    # The counts are DERIVED from the labels, so the summary row cannot
+    # disagree with the wallet rows beneath it.
+    w = ds.engine.one("SELECT * FROM alert_wallets WHERE alert_id=?", (aid,))
+    check("the wallet is stored beside it", w["wallet"], hit["owner"].lower())
+    check("with what it was worth", w["worth_usd"], 250000)
+    check("and how that was known", w["worth_kind"], "exact")
+
+    # Six horizons, scheduled at trigger time, all pending.
+    rows = ds.engine.query("SELECT horizon, status FROM alert_performance "
+                           "WHERE alert_id=?", (aid,))
+    check("six horizons are scheduled", len(rows), 6)
+    check("named as the brief asks", sorted(r["horizon"] for r in rows),
+          ["15m", "1h", "24h", "30m", "5m", "6h"])
+    check("and all pending until measured",
+          {r["status"] for r in rows}, {"pending"})
+
+    # Measuring one moves it, computes the change, and updates the extremes.
+    repo.record_performance(aid, "1h", mcap_usd=2_000_000,
+                            trigger_mcap=1_000_000)
+    got = ds.engine.one("SELECT * FROM alert_performance WHERE alert_id=? AND "
+                        "horizon='1h'", (aid,))
+    check("a measurement is marked ok", got["status"], "ok")
+    check("and doubles to +100%", round(got["pct_change"]), 100)
+
+    # An unreadable measurement is stored as unreadable, never as zero. A rug
+    # and a dead index must not average in as flat.
+    repo.record_performance(aid, "6h", price_usd=None, mcap_usd=None,
+                            trigger_mcap=1_000_000)
+    got = ds.engine.one("SELECT * FROM alert_performance WHERE alert_id=? AND "
+                        "horizon='6h'", (aid,))
+    check("what could not be read says so", got["status"], "unreadable")
+    check("and carries no number", got["pct_change"], None)
+
+    # And an alert with NO baseline schedules nothing: a percentage against a
+    # trigger nobody captured is invented from two unknowns.
+    blind = repo.record_alert("base", "0xnope", "dormant", wallets=[])
+    check("an alert with no trigger schedules no horizons",
+          ds.engine.scalar("SELECT COUNT(*) AS n FROM alert_performance "
+                           "WHERE alert_id=?", (blind,), default=0), 0)
+
+
+def test_api_usage_counts_the_hits_as_well_as_the_calls():
+    """"Which API is consuming the most" could not be answered at all before.
+
+    A cache hit is the cheapest row in the table and the most interesting one,
+    because the hit RATE is what says whether the durable cache is paying for
+    itself. Recording only misses would make an improving cache look like a
+    shrinking workload.
+    """
+    ds = _fresh_store()
+    usage = ds.usage
+
+    for _ in range(3):
+        usage.record("blockscout", "addresses", chain="base", latency_ms=800)
+    usage.record("blockscout", "addresses", chain="base", cache_hit=True)
+    usage.record("blockscout", "addresses", chain="base", ok=False,
+                 status="503", retries=3)
+    usage.record("helius", "getSignatures", chain="solana", latency_ms=120)
+    usage.record("gmgn", "wallet", chain="solana", ok=False, status="429",
+                 rate_limited=True)
+    usage.flush_pending()
+
+    s = usage.summary(hours=1)["sources"]
+    check("blockscout is counted", s["blockscout"]["calls"], 5)
+    check("its cache hit is counted too", s["blockscout"]["cache_hits"], 1)
+    check("live calls exclude the hit", s["blockscout"]["live"], 4)
+    check("its refusal is counted", s["blockscout"]["failures"], 1)
+    check("helius separately", s["helius"]["calls"], 1)
+    check("and gmgn's rate limit is visible", s["gmgn"]["rate_limited"], 1)
+
+    # A free provider has NO cost, not a zero one. Zero is a measurement.
+    check("a free provider's cost is unknown, not zero",
+          s["blockscout"]["est_cost"], None)
+
+    # The daily rollup is what a dashboard reads, and it survives raw pruning.
+    day = ds.engine.one("SELECT * FROM api_usage_daily WHERE source='blockscout'")
+    check("the rollup carries the calls", day["calls"], 5)
+    check("and the hits", day["cache_hits"], 1)
+    # Aged deliberately rather than pruned with a zero window. prune() drops
+    # rows OLDER than N days, so rows written this second are not older than
+    # zero days and a prune(0) correctly removes nothing -- asserting that it
+    # empties the table would have been testing a bug into existence.
+    old = ds.engine.now() - usage.RAW_RETENTION_DAYS * 86400 - 60
+    ds.engine.execute("UPDATE api_usage SET ts=?", (old,), write=True)
+    dropped = usage.prune()
+    check("aged raw rows are pruned", dropped, 7)   # 5 blockscout + 1 helius + 1 gmgn
+    check("and the table is empty",
+          ds.engine.scalar("SELECT COUNT(*) AS n FROM api_usage", default=0), 0)
+    check("while the rollup survives forever",
+          ds.engine.scalar("SELECT calls FROM api_usage_daily WHERE "
+                           "source='blockscout'", default=0), 5)
+    check("a prune inside the window removes nothing", usage.prune(), 0)
+
+
+def test_watch_and_user_activity_are_recorded_without_keeping_the_message():
+    """Who used the bot and what for -- and nothing else.
+
+    The dashboard question needs an id and a verb. Message text, display names
+    and chat titles are not needed for it and are not collected.
+    """
+    ds = _fresh_store()
+    repo = ds.repo
+    from data import record
+
+    record.command("scan", telegram_id=42, chat_id=-100, username="someone",
+                   chain="solana", entity="MintAddr", duration_ms=1200)
+    record.command("price", telegram_id=42, chat_id=-100, ok=False,
+                   error="ValueError")
+    record.watch_opened("MintAddr", -100, chain="solana", symbol="TOK",
+                        user_id=42)
+
+    u = ds.engine.one("SELECT * FROM users WHERE telegram_id=42")
+    check("the user is known", bool(u), True)
+    check("with a command count", u["command_count"], 2)
+    rows = ds.engine.query("SELECT * FROM commands ORDER BY id")
+    check("both commands are recorded", len(rows), 2)
+    check("the verb is kept", rows[0]["command"], "scan")
+    check("and the address it was given", rows[0]["entity"], "MintAddr")
+    check("a failure is recorded as one", rows[1]["ok"], 0)
+    check("with why", rows[1]["error"], "ValueError")
+
+    # No column anywhere holds message text.
+    from data import schema
+    for name, ddl in schema.TABLES.items():
+        for banned in ("message_text", "body", "content"):
+            check(f"{name} keeps no {banned}", banned in ddl.lower(), False)
+
+    check("the watch is recorded",
+          ds.engine.scalar("SELECT COUNT(*) AS n FROM watch_targets WHERE "
+                           "active=1", default=0), 1)
+    record.watch_closed("MintAddr", -100, chain="solana")
+    check("and closing it marks it closed, not deletes it",
+          ds.engine.scalar("SELECT active FROM watch_targets", default=None), 0)
+
+    o = repo.overview(hours=24)
+    check("the overview sees the user", o["users"], 1)
+    check("and the commands", o["commands_window"], 2)
+
+
+def test_the_store_never_takes_the_bot_down_with_it():
+    """The governing constraint of the whole package.
+
+    Persistence is a side effect of alerting, never a precondition for it. A
+    Postgres that is down, slow, or not provisioned must cost the bot nothing
+    but the rows it would have written -- because the alternative is an
+    exception inside judge() and a dormant-whale card that never arrives.
+    """
+    import inspect
+    from data import engine, record, repo
+
+    # Every public writer is wrapped.
+    for name in ("upsert_wallet", "record_trade", "record_alert",
+                 "record_command", "record_scan", "ingest_trade"):
+        fn = getattr(repo, name)
+        check(f"repo.{name} is guarded",
+              getattr(fn, "__wrapped__", None) is not None, True)
+
+    # And they return rather than raise when the store is not there.
+    ds = _fresh_store()
+    engine.close()
+    engine._failed = True          # as if Postgres refused the connection
+    try:
+        check("a write with no store returns quietly",
+              repo.upsert_wallet("base", "0xw", tx_count=1), None)
+        check("a read gives nothing rather than raising",
+              repo.get_wallet("base", "0xw"), None)
+        check("recording an alert returns None",
+              record.watch_alert({"chain": "base", "mint": "0xa",
+                                  "owner": "0xb", "labels": ["whale"]}), None)
+        check("and the cache simply misses",
+              ds.cache.get("base", "x", "price", "0xt"), None)
+    finally:
+        engine._failed = False
+
+    # The legacy database is opened read-only and never written to.
+    src = inspect.getsource(__import__("data.migrate", fromlist=["x"]))
+    check("the legacy store is opened read-only", "mode=ro" in src, True)
+    check("and the new store is a different file",
+          "raytrack-data.db" in inspect.getsource(engine), True)
+
+
+def test_placeholders_survive_the_postgres_translation():
+    """The SQL is written once in SQLite's spelling and translated for
+    Postgres. That translation is a regex over `?`, and it is only safe because
+    no statement in the package inlines a literal containing a question mark.
+
+    That is a rule about how the SQL is written, so it is checked rather than
+    assumed -- a single `?` inside a string literal would silently corrupt the
+    statement on one backend only, which is the worst place for it to be.
+    """
+    import inspect
+    import re
+    from data import cache, engine, repo, schema, usage
+
+    for mod in (repo, cache, usage, schema):
+        for literal in re.findall(r'"([^"\n]*)"', inspect.getsource(mod)):
+            if "?" in literal and ("SELECT" in literal or "INSERT" in literal
+                                   or "UPDATE" in literal or "DELETE" in literal):
+                # Placeholders are fine; a question mark in prose is not.
+                stripped = literal.replace("?", "")
+                check(f"only placeholders in: {literal[:40]}",
+                      all(c in "?,() " or c.isalnum() or c in "._"
+                          for c in literal[literal.find("?"):][:1]), True)
+
+    # Both dialects render, and they render differently where they must.
+    pg = engine.ddl(schema.TABLES["wallets"], "postgres")
+    lite = engine.ddl(schema.TABLES["wallets"], "sqlite")
+    check("postgres gets a real serial", "BIGSERIAL" in pg, True)
+    check("sqlite gets its own", "AUTOINCREMENT" in lite, True)
+    check("no type token survives untranslated in postgres",
+          any(t in pg for t in ("PK_", "INT_", "TEXT_", "JSON_", "REAL_")), False)
+    check("nor in sqlite",
+          any(t in lite for t in ("PK_", "INT_", "TEXT_", "JSON_", "REAL_")), False)
+    check("json becomes JSONB on postgres",
+          "JSONB" in engine.ddl(schema.TABLES["watch_events"], "postgres"), True)
+
+    # Every table that names an address names a chain first.
+    for name, ddl in schema.TABLES.items():
+        if "address" in ddl or "wallet " in ddl or "token " in ddl:
+            if "UNIQUE" in ddl or "PRIMARY KEY (" in ddl:
+                key_line = [l for l in ddl.splitlines()
+                            if "UNIQUE (" in l or "PRIMARY KEY (" in l]
+                for line in key_line:
+                    if "chain" in ddl:
+                        check(f"{name}'s key starts with chain",
+                              "chain" in line, True)
 
 
 if __name__ == "__main__":

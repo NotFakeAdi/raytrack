@@ -232,6 +232,22 @@ def is_evm(address: str) -> bool:
 
 
 
+# Usage accounting. Imported defensively for the same reason audit/store.py
+# does: audit/ predates data/ and must not gain a hard dependency on it.
+try:
+    from data import usage as _usage
+except Exception:                                   # pragma: no cover
+    _usage = None
+
+
+def _meter(source, category, **kw):
+    if _usage is None:
+        return
+    try:
+        _usage.record(source, category, **kw)
+    except Exception:
+        pass
+
 _SEEN: dict = {}
 
 
@@ -269,6 +285,16 @@ def explorer_health() -> dict | str:
                   else f"{r['refused']} refused of {tried} since boot — "
                        f"last {r['last']}")
     return out or "no explorer calls yet"
+
+
+class NoExplorer(Exception):
+    """This chain has no explorer to ask, and never had one.
+
+    Distinct from ExplorerDown, which means an explorer exists and is refusing.
+    The two produce different sentences because they are different facts: one
+    is worth retrying in a minute, the other is a permanent property of the
+    chain that a card should state plainly rather than dress up as an outage.
+    """
 
 
 class ExplorerDown(Exception):
@@ -443,11 +469,23 @@ class EvmChain:
 
     async def rpc(self, method: str, params: list):
         self.calls += 1
-        r = await self.c.post(self.chain.rpc,
-                              json={"jsonrpc": "2.0", "id": 1,
-                                    "method": method, "params": params},
-                              timeout=20)
-        r.raise_for_status()
+        # Metered by METHOD, which is the useful grouping: eth_getLogs is the
+        # call a sweep lives on and eth_call is the cheap one, and a total that
+        # merged them would hide which of the two a chain is actually spending.
+        _t0 = time.time()
+        try:
+            r = await self.c.post(self.chain.rpc,
+                                  json={"jsonrpc": "2.0", "id": 1,
+                                        "method": method, "params": params},
+                                  timeout=20)
+            r.raise_for_status()
+        except Exception as e:
+            _meter("rpc", method, chain=self.chain.key, ok=False,
+                   status=type(e).__name__,
+                   latency_ms=int((time.time() - _t0) * 1000))
+            raise
+        _meter("rpc", method, chain=self.chain.key, ok=True,
+               latency_ms=int((time.time() - _t0) * 1000))
         data = r.json()
         if data.get("error"):
             raise RuntimeError(f"{method}: {str(data['error'])[:120]}")
@@ -525,12 +563,26 @@ class EvmChain:
         makes every chain probe four times as slow to reach the same conclusion.
         Only a refusal is worth repeating.
         """
+        # No explorer on this chain, and that is a stated fact rather than a
+        # missing config. BNB has no keyless Blockscout and Robinhood's is
+        # behind Cloudflare -- both measured, both in chains.py -- so the URL
+        # would be built as "None/tokens/0x..." and fail as a garbled 404 that
+        # reads like the token's fault. Raised before the call so the sentence
+        # names the real limitation.
+        if not self.chain.scan:
+            raise NoExplorer(
+                f"{self.chain.name} has no free explorer, so wallet and holder "
+                "data cannot be read there.")
         self.calls += 1
+        _t0 = time.time()
         try:
             r = await self.c.get(f"{self.chain.scan}{path}", params=params,
                                  timeout=timeout)
             r.raise_for_status()
             _seen(self.chain.key, True)
+            _meter("blockscout", path.strip("/").split("/")[0] or "root",
+                   chain=self.chain.key, latency_ms=int((time.time() - _t0) * 1000),
+                   ok=True, retries=attempt)
             return r.json()
         except httpx.HTTPStatusError as e:
             code = e.response.status_code
@@ -542,9 +594,15 @@ class EvmChain:
                 # miss a refusal would report a healthy explorer as failing
                 # every time somebody pasted an address it had not seen.
                 _seen(self.chain.key, True)
+                _meter("blockscout", path.strip("/").split("/")[0] or "root",
+                       chain=self.chain.key, ok=True, status=str(code),
+                       retries=attempt)
                 raise
             if attempt >= SCAN_TRIES - 1:
                 _seen(self.chain.key, False, f"HTTP {code}")
+                _meter("blockscout", path.strip("/").split("/")[0] or "root",
+                       chain=self.chain.key, ok=False, status=str(code),
+                       retries=attempt, rate_limited=(code == 429))
                 raise
         except Exception as e:
             # A timeout or a dropped connection, and priced differently -- see
@@ -552,6 +610,9 @@ class EvmChain:
             # timeout is the expensive kind of hope.
             if attempt >= TIMEOUT_TRIES - 1:
                 _seen(self.chain.key, False, type(e).__name__)
+                _meter("blockscout", path.strip("/").split("/")[0] or "root",
+                       chain=self.chain.key, ok=False,
+                       status=type(e).__name__, retries=attempt)
                 raise
         await asyncio.sleep(SCAN_BACKOFF[min(attempt, len(SCAN_BACKOFF) - 1)])
         return await self._scan(path, attempt + 1, timeout, **params)

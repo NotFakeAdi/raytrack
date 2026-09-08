@@ -64,6 +64,18 @@ class Helius:
         if wait > 0:
             await asyncio.sleep(wait)
 
+    def _meter(self, ok: bool, ms: int, status=None, method: str = "post",
+               retries: int = 0) -> None:
+        """Helius is the one provider here that bills per call, so its rows are
+        the ones an estimated cost can eventually be attached to."""
+        try:
+            from data import usage as _usage
+            _usage.record("helius", method, chain="solana", ok=ok,
+                          latency_ms=ms, status=status, retries=retries,
+                          rate_limited=str(status) == "429")
+        except Exception:
+            pass
+
     async def _post(self, url: str, body: dict, attempt: int = 0) -> dict:
         await self._throttle()
         self.calls += 1
@@ -78,21 +90,36 @@ class Helius:
         if client is None:
             raise HeliusError("Helius used outside its context manager")
 
+        # Metered on the OUTCOME, not on entry, so a call that is retried four
+        # times is one row with retries=4 rather than five rows that make a bad
+        # minute look like heavy usage. That is the same rule the in-process
+        # counter above already follows.
+        _m = (body.get("method") or "parseTransactions")
+        _t0 = time.time()
         try:
             res = await client.post(url, json=body)
-        except httpx.HTTPError:
+        except httpx.HTTPError as e:
             if attempt >= 4:
+                self._meter(False, int((time.time() - _t0) * 1000),
+                            status=type(e).__name__, method=_m, retries=attempt)
                 raise
             await asyncio.sleep(2**attempt)
             return await self._post(url, body, attempt + 1)
 
         if res.status_code == 429 or res.status_code >= 500:
             if attempt >= 5:
+                self._meter(False, int((time.time() - _t0) * 1000),
+                            status=str(res.status_code), method=_m,
+                            retries=attempt)
                 raise HeliusError(f"Helius {res.status_code} after retries")
             await asyncio.sleep(min(2**attempt, 16))
             return await self._post(url, body, attempt + 1)
         if res.status_code >= 400:
+            self._meter(False, int((time.time() - _t0) * 1000),
+                        status=str(res.status_code), method=_m, retries=attempt)
             raise HeliusError(f"Helius {res.status_code}: {res.text[:200]}")
+        self._meter(True, int((time.time() - _t0) * 1000), method=_m,
+                    retries=attempt)
         return res.json()
 
     async def rpc(self, method: str, params):

@@ -13,3 +13,8 @@ discord.py==2.7.1
 
 # The quote card draws its own candles.
 matplotlib>=3.10,<4
+
+# The durable store (Phase 2). PostgreSQL when DATABASE_URL is set, and the
+# package falls back to SQLite when it is not -- so this being uninstalled
+# degrades to a file rather than failing the boot.
+psycopg[binary]==3.3.5

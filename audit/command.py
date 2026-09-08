@@ -29,6 +29,7 @@ from .render import dormant_picker, dormant_card
 from .render import wallet_chain_ask, wallet_chain_keyboard
 from . import chains
 from . import evm as _evm
+from . import chains as _chains
 from .market import jupiter_holders, market_for
 from .quote import quote
 from . import chart
@@ -302,6 +303,11 @@ async def _holders_evm(client: httpx.AsyncClient, ca: str) -> dict | None:
     m = await market_for(client, ca) or {}
     on = await _evm.resolve_chain(client, ca, m)
     if not on or not on.is_evm:
+        return None
+    # A holder count comes off the explorer's token metadata. On a chain with
+    # no explorer there is nothing to count with, and trying costs a failed
+    # call to build the answer "no".
+    if not on.can(_chains.HOLDERS):
         return None
     try:
         tok = await _evm.EvmChain(client, on).get_token(ca)

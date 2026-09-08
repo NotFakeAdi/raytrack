@@ -248,6 +248,52 @@ third copy of the Solana path. `judge_base` is deliberately a separate function
 from `judge` so a second chain could not break the first — that was correct for
 one chain and does not scale to four.
 
+## The durable store (`data/`)
+
+Added in Phase 2 and **additive by construction**: delete the directory and the
+bot works exactly as it did. Nothing in `data/` is awaited by anything that
+decides an alert, no function in it raises into a card, and every writer is
+wrapped. Persistence is a side effect of alerting, never a precondition — the
+alternative is an exception inside `judge()` and a card that never arrives.
+
+`from data import store` is the only import anything outside the package needs.
+
+**It is a SEPARATE DATABASE from `db.py`.** The legacy store owns `events`,
+`alerts`, `seen`, `first_seen` and `followups`, and the new schema needs an
+`alerts` table meaning something else. Sharing one SQLite file would have the
+new DDL collide with live data on first boot. `migrate.import_legacy()` opens
+the old file **read-only** (`mode=ro`) and copies out of it.
+
+Postgres when `DATABASE_URL` is set, SQLite otherwise — so a deploy with no
+Postgres provisioned keeps running on a file. SQL is written once in SQLite's
+spelling and translated in `engine.py`; the type tokens (`PK_`, `JSON_`,
+`INT_`, `REAL_`, `BOOL_`, `TEXT_`) are uppercase and distinctive so a
+substitution cannot hit a column name.
+
+Three rules the schema enforces, each of which was a bug once:
+
+- **Chain is part of identity.** Every unique constraint naming an address
+  names a chain first. EVM addresses are lower-cased on the way in and Solana's
+  are not — base58 is case-sensitive, and folding it corrupts every mint.
+- **Unknown is not zero.** Nullable columns stay NULL. A missing market cap is
+  not a market cap of nothing, and `COALESCE(excluded.x, table.x)` on every
+  upsert means a failed read cannot blank a good one.
+- **Nothing is pruned but raw `api_usage`.** `db.py :: prune` deletes alerts
+  after seven days, which is exactly why "what happened after our dormant
+  alerts last month" could not be answered.
+
+`data/cache.py` is the durable cache, and it is the largest API saving in the
+codebase: the wallet and GMGN caches were six-hour in-process dicts on a bot
+that redeploys on every push. TTL is a property of the DATA (`stable` 30d /
+`semi` 6h / `volatile` 60s / `realtime` 10s), not of the caller.
+
+**Chains are capability sets, not booleans.** `audit/chains.py` carries
+`capabilities` per chain and `EVM_CHAINS` is derived from `WALLET_HISTORY`
+rather than from `is_evm` — every consumer of that tuple asks a chain something
+only an explorer can answer, so BNB and Robinhood must not appear in it. They
+are in `EVM_WATCHABLE`. `chain.missing_signals()` is what a card must print
+rather than silently omitting a signal nobody looked for.
+
 ## Machinery is not a buyer — on EVM only
 
 A card once announced a bridge solver as a whale. It was a plain wallet, held

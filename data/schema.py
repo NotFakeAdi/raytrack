@@ -1,0 +1,544 @@
+"""Every table, written once in the dialect both backends understand.
+
+Three rules run through all of it.
+
+**Chain is part of identity, never a column you filter on afterwards.** The
+same forty hex digits are a live wallet on Ethereum, on Base, on BNB and on
+Robinhood, with different balances, different history and different dormancy.
+Every unique constraint that mentions an address mentions a chain first.
+audit/store.py learned this as a bug -- one chain's enrichment answered for
+another and a wallet quiet on Base was alerted on as dormant using Ethereum's
+history -- and the schema is not allowed to make it expressible again.
+
+**Nothing here is destructive and nothing here is pruned by default.** The
+legacy store deletes events, alerts and seen signatures after seven days
+(db.py :: prune). That is why "what happened after our dormant alerts last
+month" cannot be answered today, and it is the single thing this schema exists
+to fix. Raw api_usage is the one table with a retention policy, because it is
+the only one whose rows are worth less than their disk.
+
+**Unknown is not zero.** Columns that can be unknown are nullable and are left
+NULL rather than defaulted to 0. A missing market cap is not a market cap of
+nothing; a wallet whose worth would not price is not a wallet worth $0. Every
+reader in this package has to handle NULL, which is the point.
+"""
+from __future__ import annotations
+
+from . import engine
+
+# Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
+# so this is a marker for /health and for humans, not a gate.
+SCHEMA_VERSION = 1
+
+
+# --------------------------------------------------------------- reference --
+
+TABLES: dict[str, str] = {}
+
+TABLES["schema_meta"] = """
+CREATE TABLE IF NOT EXISTS schema_meta (
+  key   TEXT_ PRIMARY KEY,
+  value TEXT_,
+  updated_at INT_
+)"""
+
+# The chain registry, mirrored from audit/chains.py rather than replacing it.
+# chains.py stays the single source of truth in code -- it is what the adapters
+# read -- and this table is its shadow, so a dashboard can join on chain and a
+# capability can be reported historically. capabilities is the same JSON the
+# Chain row carries.
+TABLES["chains"] = """
+CREATE TABLE IF NOT EXISTS chains (
+  key          TEXT_ PRIMARY KEY,
+  name         TEXT_ NOT NULL,
+  family       TEXT_ NOT NULL,
+  native       TEXT_,
+  chain_id     INT_,
+  capabilities JSON_,
+  enabled      BOOL_ NOT NULL DEFAULT 1,
+  updated_at   INT_
+)"""
+
+
+# -------------------------------------------------------------- core data --
+
+TABLES["wallets"] = """
+CREATE TABLE IF NOT EXISTS wallets (
+  id             PK_,
+  chain          TEXT_ NOT NULL,
+  address        TEXT_ NOT NULL,
+  first_tx_ts    INT_,
+  last_tx_ts     INT_,
+  tx_count       INT_,
+  tx_count_exact BOOL_,
+  worth_usd      REAL_,
+  worth_kind     TEXT_,
+  position_count INT_,
+  funder         TEXT_,
+  first_seen     INT_ NOT NULL,
+  last_seen      INT_ NOT NULL,
+  UNIQUE (chain, address)
+)"""
+
+TABLES["tokens"] = """
+CREATE TABLE IF NOT EXISTS tokens (
+  id          PK_,
+  chain       TEXT_ NOT NULL,
+  address     TEXT_ NOT NULL,
+  symbol      TEXT_,
+  name        TEXT_,
+  decimals    INT_,
+  supply      TEXT_,
+  holder_count INT_,
+  first_seen  INT_ NOT NULL,
+  last_seen   INT_ NOT NULL,
+  UNIQUE (chain, address)
+)"""
+
+# Separate from tokens on purpose: a contract is not always a token (a router,
+# a proxy, a pool), and the flags a card prints about it -- verified, proxy,
+# deployer -- answer a different question from "what is this token worth".
+# Nullable throughout, because "we did not read it" and "it is false" are
+# different and audit/render.py now distinguishes them.
+TABLES["contracts"] = """
+CREATE TABLE IF NOT EXISTS contracts (
+  id            PK_,
+  chain         TEXT_ NOT NULL,
+  address       TEXT_ NOT NULL,
+  is_token      BOOL_,
+  verified      BOOL_,
+  proxy         BOOL_,
+  deployer      TEXT_,
+  creation_tx   TEXT_,
+  creation_ts   INT_,
+  checked_at    INT_,
+  UNIQUE (chain, address)
+)"""
+
+TABLES["transactions"] = """
+CREATE TABLE IF NOT EXISTS transactions (
+  id           PK_,
+  chain        TEXT_ NOT NULL,
+  tx_hash      TEXT_ NOT NULL,
+  block_number INT_,
+  ts           INT_,
+  signer       TEXT_,
+  success      BOOL_,
+  fee          REAL_,
+  source       TEXT_,
+  UNIQUE (chain, tx_hash)
+)"""
+
+# log_index is part of the key and defaults to -1 for Solana, which has no such
+# thing. Without it a transaction touching one token twice would collapse to
+# one row and the second leg would vanish.
+TABLES["transaction_events"] = """
+CREATE TABLE IF NOT EXISTS transaction_events (
+  id        PK_,
+  chain     TEXT_ NOT NULL,
+  tx_hash   TEXT_ NOT NULL,
+  log_index INT_ NOT NULL DEFAULT -1,
+  kind      TEXT_ NOT NULL,
+  address   TEXT_,
+  payload   JSON_,
+  ts        INT_,
+  UNIQUE (chain, tx_hash, log_index, kind)
+)"""
+
+TABLES["token_transfers"] = """
+CREATE TABLE IF NOT EXISTS token_transfers (
+  id           PK_,
+  chain        TEXT_ NOT NULL,
+  tx_hash      TEXT_ NOT NULL,
+  log_index    INT_ NOT NULL DEFAULT -1,
+  token        TEXT_ NOT NULL,
+  from_address TEXT_,
+  to_address   TEXT_,
+  amount       TEXT_,
+  amount_ui    REAL_,
+  ts           INT_,
+  UNIQUE (chain, tx_hash, log_index, token, from_address, to_address)
+)"""
+
+TABLES["swaps"] = """
+CREATE TABLE IF NOT EXISTS swaps (
+  id         PK_,
+  chain      TEXT_ NOT NULL,
+  tx_hash    TEXT_ NOT NULL,
+  log_index  INT_ NOT NULL DEFAULT -1,
+  pool       TEXT_,
+  wallet     TEXT_,
+  token_in   TEXT_,
+  token_out  TEXT_,
+  amount_in  REAL_,
+  amount_out REAL_,
+  usd        REAL_,
+  ts         INT_,
+  venue      TEXT_,
+  UNIQUE (chain, tx_hash, log_index)
+)"""
+
+# A trade is the interpreted form of a swap: which side of it a wallet was on,
+# in one token, priced. side is 'buy' or 'sell'. usd and price_usd are NULL
+# when nothing would price the quote side -- a real state, and the reason
+# poll_evm drops unpriced legs rather than valuing them at zero.
+TABLES["trades"] = """
+CREATE TABLE IF NOT EXISTS trades (
+  id           PK_,
+  chain        TEXT_ NOT NULL,
+  tx_hash      TEXT_ NOT NULL,
+  wallet       TEXT_ NOT NULL,
+  token        TEXT_ NOT NULL,
+  side         TEXT_ NOT NULL,
+  qty          REAL_,
+  usd          REAL_,
+  price_usd    REAL_,
+  quote_symbol TEXT_,
+  ts           INT_ NOT NULL,
+  venue        TEXT_,
+  source       TEXT_,
+  UNIQUE (chain, tx_hash, wallet, token, side)
+)"""
+
+TABLES["positions"] = """
+CREATE TABLE IF NOT EXISTS positions (
+  chain        TEXT_ NOT NULL,
+  wallet       TEXT_ NOT NULL,
+  token        TEXT_ NOT NULL,
+  qty          REAL_ NOT NULL DEFAULT 0,
+  cost_usd     REAL_ NOT NULL DEFAULT 0,
+  realised_usd REAL_ NOT NULL DEFAULT 0,
+  buys         INT_  NOT NULL DEFAULT 0,
+  sells        INT_  NOT NULL DEFAULT 0,
+  opened_ts    INT_,
+  closed_ts    INT_,
+  updated_ts   INT_,
+  PRIMARY KEY (chain, wallet, token)
+)"""
+
+TABLES["position_snapshots"] = """
+CREATE TABLE IF NOT EXISTS position_snapshots (
+  id        PK_,
+  chain     TEXT_ NOT NULL,
+  wallet    TEXT_ NOT NULL,
+  token     TEXT_ NOT NULL,
+  ts        INT_ NOT NULL,
+  qty       REAL_,
+  price_usd REAL_,
+  value_usd REAL_
+)"""
+
+TABLES["wallet_features"] = """
+CREATE TABLE IF NOT EXISTS wallet_features (
+  chain       TEXT_ NOT NULL,
+  wallet      TEXT_ NOT NULL,
+  features    JSON_,
+  computed_at INT_ NOT NULL,
+  PRIMARY KEY (chain, wallet)
+)"""
+
+TABLES["wallet_scores"] = """
+CREATE TABLE IF NOT EXISTS wallet_scores (
+  chain       TEXT_ NOT NULL,
+  wallet      TEXT_ NOT NULL,
+  kind        TEXT_ NOT NULL,
+  score       REAL_,
+  detail      JSON_,
+  computed_at INT_ NOT NULL,
+  PRIMARY KEY (chain, wallet, kind)
+)"""
+
+# source records WHO said so -- 'gmgn', 'judge', 'human' -- because a label a
+# person asserted is its own evidence and a label inferred from a record dies
+# with the record. _supported() already depends on that distinction.
+TABLES["wallet_classifications"] = """
+CREATE TABLE IF NOT EXISTS wallet_classifications (
+  chain      TEXT_ NOT NULL,
+  wallet     TEXT_ NOT NULL,
+  label      TEXT_ NOT NULL,
+  source     TEXT_ NOT NULL,
+  confidence REAL_,
+  detail     JSON_,
+  first_seen INT_ NOT NULL,
+  last_seen  INT_ NOT NULL,
+  PRIMARY KEY (chain, wallet, label, source)
+)"""
+
+
+# ------------------------------------------------------- watch and alerts --
+
+TABLES["watchlists"] = """
+CREATE TABLE IF NOT EXISTS watchlists (
+  id         PK_,
+  chat_id    INT_ NOT NULL,
+  name       TEXT_,
+  created_ts INT_ NOT NULL,
+  UNIQUE (chat_id, name)
+)"""
+
+TABLES["watch_targets"] = """
+CREATE TABLE IF NOT EXISTS watch_targets (
+  id         PK_,
+  chain      TEXT_ NOT NULL,
+  token      TEXT_ NOT NULL,
+  chat_id    INT_ NOT NULL,
+  user_id    INT_,
+  symbol     TEXT_,
+  pool       TEXT_,
+  started_ts INT_ NOT NULL,
+  ends_ts    INT_,
+  ended_ts   INT_,
+  params     JSON_,
+  active     BOOL_ NOT NULL DEFAULT 1
+)"""
+
+# One row per judged buyer that earned something to say. kind is the label set
+# the judge produced. This is the raw signal; `alerts` is what was sent about
+# it, and they are separate because one event fans out to several chats.
+TABLES["watch_events"] = """
+CREATE TABLE IF NOT EXISTS watch_events (
+  id        PK_,
+  chain     TEXT_ NOT NULL,
+  token     TEXT_ NOT NULL,
+  wallet    TEXT_ NOT NULL,
+  kind      TEXT_ NOT NULL,
+  labels    JSON_,
+  buy_usd   REAL_,
+  tx_hash   TEXT_,
+  ts        INT_ NOT NULL,
+  payload   JSON_,
+  UNIQUE (chain, token, wallet, tx_hash, kind)
+)"""
+
+# Everything needed to grade the call later, captured at the moment it was
+# made. trigger_* are nullable for the reason stated at the top of this file:
+# a card that could not read a market cap must not persist one, or every
+# performance number computed from it afterwards is fiction.
+TABLES["alerts"] = """
+CREATE TABLE IF NOT EXISTS alerts (
+  id                PK_,
+  watch_event_id    INT_,
+  chain             TEXT_ NOT NULL,
+  token             TEXT_ NOT NULL,
+  symbol            TEXT_,
+  alert_type        TEXT_ NOT NULL,
+  triggered_at      INT_ NOT NULL,
+  trigger_price     REAL_,
+  trigger_mcap      REAL_,
+  trigger_liquidity REAL_,
+  wallets_involved  INT_ NOT NULL DEFAULT 0,
+  dormant_count     INT_ NOT NULL DEFAULT 0,
+  freshie_count     INT_ NOT NULL DEFAULT 0,
+  whale_count       INT_ NOT NULL DEFAULT 0,
+  smart_money_count INT_ NOT NULL DEFAULT 0,
+  chat_id           INT_,
+  message_id        INT_,
+  ath_price         REAL_,
+  ath_ts            INT_,
+  atl_price         REAL_,
+  atl_ts            INT_,
+  peak_roi_pct      REAL_,
+  max_drawdown_pct  REAL_,
+  payload           JSON_
+)"""
+
+TABLES["alert_wallets"] = """
+CREATE TABLE IF NOT EXISTS alert_wallets (
+  alert_id INT_ NOT NULL,
+  chain    TEXT_ NOT NULL,
+  wallet   TEXT_ NOT NULL,
+  labels   JSON_,
+  buy_usd  REAL_,
+  worth_usd REAL_,
+  worth_kind TEXT_,
+  PRIMARY KEY (alert_id, chain, wallet)
+)"""
+
+# One row per horizon per alert. horizon is the label ('5m'...'24h'), and
+# measured_at records when it was actually taken, which is not the same as when
+# it was due -- a worker that ran late must not claim the 5m price was read at
+# five minutes.
+TABLES["alert_performance"] = """
+CREATE TABLE IF NOT EXISTS alert_performance (
+  alert_id    INT_ NOT NULL,
+  horizon     TEXT_ NOT NULL,
+  due_ts      INT_ NOT NULL,
+  measured_at INT_,
+  price_usd   REAL_,
+  mcap_usd    REAL_,
+  liquidity_usd REAL_,
+  pct_change  REAL_,
+  status      TEXT_ NOT NULL DEFAULT 'pending',
+  PRIMARY KEY (alert_id, horizon)
+)"""
+
+TABLES["token_performance_snapshots"] = """
+CREATE TABLE IF NOT EXISTS token_performance_snapshots (
+  id            PK_,
+  chain         TEXT_ NOT NULL,
+  token         TEXT_ NOT NULL,
+  ts            INT_ NOT NULL,
+  price_usd     REAL_,
+  mcap_usd      REAL_,
+  liquidity_usd REAL_,
+  volume24h     REAL_,
+  source        TEXT_
+)"""
+
+
+# ---------------------------------------------------- users and analytics --
+
+# Telegram id and an optional username, and deliberately nothing else. No
+# names, no chat contents, no message text. The dashboard question is "who uses
+# the bot and what do they use", and that needs an id and a count.
+TABLES["users"] = """
+CREATE TABLE IF NOT EXISTS users (
+  id           PK_,
+  telegram_id  INT_ NOT NULL UNIQUE,
+  username     TEXT_,
+  first_seen   INT_ NOT NULL,
+  last_seen    INT_ NOT NULL,
+  command_count INT_ NOT NULL DEFAULT 0
+)"""
+
+TABLES["user_activity"] = """
+CREATE TABLE IF NOT EXISTS user_activity (
+  id      PK_,
+  telegram_id INT_ NOT NULL,
+  chat_id TEXT_,
+  kind    TEXT_ NOT NULL,
+  detail  TEXT_,
+  ts      INT_ NOT NULL
+)"""
+
+# args is the SHAPE of what was passed, never the text of a message: an address
+# or a token where one was given, and nothing otherwise.
+TABLES["commands"] = """
+CREATE TABLE IF NOT EXISTS commands (
+  id          PK_,
+  telegram_id INT_,
+  chat_id     TEXT_,
+  command     TEXT_ NOT NULL,
+  chain       TEXT_,
+  entity      TEXT_,
+  ok          BOOL_,
+  error       TEXT_,
+  duration_ms INT_,
+  ts          INT_ NOT NULL
+)"""
+
+TABLES["scans"] = """
+CREATE TABLE IF NOT EXISTS scans (
+  id           PK_,
+  chain        TEXT_ NOT NULL,
+  token        TEXT_ NOT NULL,
+  telegram_id  INT_,
+  chat_id      TEXT_,
+  holders_read INT_,
+  notable      INT_,
+  duration_ms  INT_,
+  ok           BOOL_,
+  error        TEXT_,
+  params       JSON_,
+  ts           INT_ NOT NULL
+)"""
+
+
+# ------------------------------------------------------------- api usage ---
+
+# One row per outbound call, cache hits included -- a cache hit is the cheapest
+# and most interesting row in the table, because the ratio is the whole point.
+TABLES["api_usage"] = """
+CREATE TABLE IF NOT EXISTS api_usage (
+  id           PK_,
+  source       TEXT_ NOT NULL,
+  category     TEXT_ NOT NULL,
+  chain        TEXT_,
+  entity       TEXT_,
+  cache_hit    BOOL_ NOT NULL DEFAULT 0,
+  latency_ms   INT_,
+  ok           BOOL_,
+  status       TEXT_,
+  retries      INT_ NOT NULL DEFAULT 0,
+  rate_limited BOOL_ NOT NULL DEFAULT 0,
+  est_cost     REAL_,
+  ts           INT_ NOT NULL
+)"""
+
+# Rolled up so the dashboard never scans the raw table, and so raw rows can be
+# pruned without losing the history. Kept forever.
+TABLES["api_usage_daily"] = """
+CREATE TABLE IF NOT EXISTS api_usage_daily (
+  day          INT_ NOT NULL,
+  source       TEXT_ NOT NULL,
+  category     TEXT_ NOT NULL,
+  chain        TEXT_ NOT NULL DEFAULT '',
+  calls        INT_ NOT NULL DEFAULT 0,
+  cache_hits   INT_ NOT NULL DEFAULT 0,
+  failures     INT_ NOT NULL DEFAULT 0,
+  rate_limited INT_ NOT NULL DEFAULT 0,
+  latency_ms_total INT_ NOT NULL DEFAULT 0,
+  est_cost     REAL_ NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, source, category, chain)
+)"""
+
+
+# ---------------------------------------------------------- durable cache --
+
+# The cache that survives a redeploy, which is the largest single API saving
+# available to this bot: every wallet enrichment, portfolio and trader record
+# is a six-hour in-process dict today, and Railway redeploys on every push.
+#
+# status is carried, not implied. A row can be a good answer, a known-empty
+# answer, or a failure -- and a failure must never overwrite a good answer.
+# That rule already exists in audit/store.py :: put_wallet and it is enforced
+# here in cache.py rather than being left to callers.
+TABLES["cache_entries"] = """
+CREATE TABLE IF NOT EXISTS cache_entries (
+  chain      TEXT_ NOT NULL,
+  source     TEXT_ NOT NULL,
+  kind       TEXT_ NOT NULL,
+  entity     TEXT_ NOT NULL,
+  payload    JSON_,
+  status     TEXT_ NOT NULL DEFAULT 'ok',
+  fetched_at INT_ NOT NULL,
+  expires_at INT_,
+  PRIMARY KEY (chain, source, kind, entity)
+)"""
+
+
+INDEXES = [
+    "CREATE INDEX IF NOT EXISTS ix_wallets_chain ON wallets(chain)",
+    "CREATE INDEX IF NOT EXISTS ix_tokens_chain ON tokens(chain)",
+    "CREATE INDEX IF NOT EXISTS ix_tx_chain_ts ON transactions(chain, ts)",
+    "CREATE INDEX IF NOT EXISTS ix_transfers_token ON token_transfers(chain, token, ts)",
+    "CREATE INDEX IF NOT EXISTS ix_swaps_wallet ON swaps(chain, wallet, ts)",
+    "CREATE INDEX IF NOT EXISTS ix_trades_wallet ON trades(chain, wallet, ts)",
+    "CREATE INDEX IF NOT EXISTS ix_trades_token ON trades(chain, token, ts)",
+    "CREATE INDEX IF NOT EXISTS ix_possnap ON position_snapshots(chain, wallet, token, ts)",
+    "CREATE INDEX IF NOT EXISTS ix_wclass_label ON wallet_classifications(label)",
+    "CREATE INDEX IF NOT EXISTS ix_targets_active ON watch_targets(active, chain, token)",
+    "CREATE INDEX IF NOT EXISTS ix_wevents_token ON watch_events(chain, token, ts)",
+    "CREATE INDEX IF NOT EXISTS ix_wevents_wallet ON watch_events(chain, wallet, ts)",
+    "CREATE INDEX IF NOT EXISTS ix_alerts_token ON alerts(chain, token, triggered_at)",
+    "CREATE INDEX IF NOT EXISTS ix_alerts_type ON alerts(alert_type, triggered_at)",
+    "CREATE INDEX IF NOT EXISTS ix_perf_due ON alert_performance(status, due_ts)",
+    "CREATE INDEX IF NOT EXISTS ix_tokensnap ON token_performance_snapshots(chain, token, ts)",
+    "CREATE INDEX IF NOT EXISTS ix_activity_ts ON user_activity(ts)",
+    "CREATE INDEX IF NOT EXISTS ix_commands_ts ON commands(ts)",
+    "CREATE INDEX IF NOT EXISTS ix_commands_user ON commands(telegram_id, ts)",
+    "CREATE INDEX IF NOT EXISTS ix_scans_ts ON scans(ts)",
+    "CREATE INDEX IF NOT EXISTS ix_usage_ts ON api_usage(ts)",
+    "CREATE INDEX IF NOT EXISTS ix_usage_source ON api_usage(source, ts)",
+    "CREATE INDEX IF NOT EXISTS ix_cache_expiry ON cache_entries(expires_at)",
+]
+
+
+def current_version() -> int | None:
+    row = engine.one("SELECT value FROM schema_meta WHERE key='schema_version'")
+    if not row:
+        return None
+    try:
+        return int(row["value"])
+    except (TypeError, ValueError):
+        return None

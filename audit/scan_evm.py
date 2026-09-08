@@ -96,6 +96,16 @@ async def run_scan_evm(ca: str, chain=None, raw_params: dict | None = None,
             raise ValueError(
                 "No index will say which chain that contract trades on, so "
                 "there is nothing to scan it against yet.")
+        # Known chain, known limitation. A scan reads the holder list and then
+        # every holder's history, and neither exists for free on a chain with
+        # no explorer -- so this says which chain and what is missing, rather
+        # than starting work that cannot finish.
+        if not chain.can(_chains.HOLDERS):
+            raise ValueError(
+                f"That token is on {chain.name}, which this bot can watch and "
+                "price but cannot scan: reading holders and wallet histories "
+                "needs an indexed explorer, and there is no free one for that "
+                f"chain. <code>/price</code> works on {chain.name}.")
 
         x = _evm.EvmChain(web, chain)
 

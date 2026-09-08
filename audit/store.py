@@ -4,12 +4,32 @@ This is the part worth keeping. After a few hundred scans it is how you
 recognise a serial bundler the moment they appear in a new launch: their wallet
 is already enriched and labelled from the last token they wrecked.
 
-In-process dicts, so they die with the process. That is fine here and would not
-be on serverless — RayTrack is a long-lived container, which is most of the
-reason a three-minute scan is possible at all. Swap the six functions for
-Postgres when they outgrow memory and nothing else changes.
+In-process dicts BACKED BY the durable store, since Phase 2. The dicts are
+still the fast path and still answer almost everything; what changed is that a
+miss now asks the database before it asks an API, and a write goes to both.
+
+That sentence used to read "so they die with the process", and dying with the
+process turned out to be the most expensive thing about them. Railway redeploys
+on every push, so the first alert after a deploy re-paid a full wallet
+enrichment, a priced portfolio and a GMGN record for wallets the bot had known
+about an hour earlier -- and a redeploy happens far more often than the
+six-hour TTL these entries were written for.
+
+The TTLs are unchanged and the semantics are unchanged: same keys, same
+copy-on-read, same refusal to overwrite a good price with a failed one. If the
+durable store is absent or down, every function here behaves exactly as it did
+before -- which is why the fallbacks below are unconditional rather than
+guarded by a flag somebody has to set.
 """
 import time
+
+# Imported defensively. audit/ must not gain a hard dependency on data/: this
+# package predates it, the tests exercise it on its own, and a broken import
+# here would take the scanner down with it.
+try:
+    from data import cache as _durable
+except Exception:                                   # pragma: no cover
+    _durable = None
 
 WALLET_TTL = 6 * 3600
 # A wallet's thirty-day record barely moves in an hour, and GMGN's free tier
@@ -48,8 +68,15 @@ def _key(address: str, chain: str | None) -> str:
 
 def get_wallet(address: str, chain: str | None = None) -> dict | None:
     w = _wallets.get(_key(address, chain))
-    if not w:
-        return None
+    if w is None:
+        # Not in memory. Before paying for an enrichment, ask the store -- this
+        # is the whole point of the durable layer, and the case it exists for
+        # is the first minutes after a redeploy, when memory is empty and every
+        # wallet in flight is one the bot already knew.
+        w = _from_durable(address, chain)
+        if w is None:
+            return None
+        _wallets[_key(address, chain)] = w
     if time.time() - (w.get("enrichedAt") or 0) > WALLET_TTL:
         return None
     # A copy, not the stored object.
@@ -93,6 +120,38 @@ def put_wallet(wallet: dict) -> None:
 
     _evict(_wallets)
     _wallets[key] = wallet
+    _to_durable(wallet, key)
+
+
+def _from_durable(address: str, chain: str | None) -> dict | None:
+    """The stored copy, if the store has a fresh one.
+
+    Returns None on any failure at all, which lands the caller exactly where it
+    was before this existed: a miss, and an API call. A cache that can fail a
+    lookup loudly is worse than no cache.
+    """
+    if _durable is None:
+        return None
+    try:
+        got = _durable.get(chain or "solana", "enrich", "wallet_profile",
+                           _key(address, chain))
+        return dict(got) if isinstance(got, dict) else None
+    except Exception:
+        return None
+
+
+def _to_durable(wallet: dict, key: str) -> None:
+    if _durable is None:
+        return
+    try:
+        chain = wallet.get("chain") or "solana"
+        # TTL taken from this module, not from the cache policy table, so the
+        # two layers expire together. Two different lifetimes for one fact is
+        # how a stale answer outlives the fresh one that replaced it.
+        _durable.put(chain, "enrich", "wallet_profile", key, wallet,
+                     ttl=WALLET_TTL)
+    except Exception:
+        pass
 
 
 def get_gmgn(address: str, chain: str | None = None) -> dict | None:
@@ -101,8 +160,21 @@ def get_gmgn(address: str, chain: str | None = None) -> dict | None:
     # from Ethereum transfers is not this address's record on Base, and stored
     # under the bare address the first chain to look would answer for both.
     r = _gmgn.get(_key(address, chain))
+    if r is None and _durable is not None:
+        try:
+            got = _durable.get(chain or "solana", "gmgn", "wallet_record",
+                               _key(address, chain))
+            if isinstance(got, dict):
+                r = got
+                _gmgn[_key(address, chain)] = r
+        except Exception:
+            r = None
     if not r:
         return None
+    # The TTL is still checked here, against the record's own stamp, so a row
+    # the store considered fresh cannot outlive this module's rule. GMGN bans
+    # an IP for asking too often, which makes this cache the difference between
+    # the feature working and the feature being unusable across repeated scans.
     if time.time() - (r.get("fetchedAt") or 0) > GMGN_TTL:
         return None
     return r
@@ -112,7 +184,14 @@ def put_gmgn(address: str, record: dict, chain: str | None = None) -> None:
     if not address or not record:
         return
     _evict(_gmgn)
-    _gmgn[_key(address, chain)] = {**record, "fetchedAt": int(time.time())}
+    row = {**record, "fetchedAt": int(time.time())}
+    _gmgn[_key(address, chain)] = row
+    if _durable is not None:
+        try:
+            _durable.put(chain or "solana", "gmgn", "wallet_record",
+                         _key(address, chain), row, ttl=GMGN_TTL)
+        except Exception:
+            pass
 
 
 def cache_size() -> int:

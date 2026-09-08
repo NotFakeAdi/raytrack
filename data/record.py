@@ -1,0 +1,186 @@
+"""Turning what the bot already produces into rows, without changing it.
+
+This module exists so the wiring in app.py and commands.py stays two lines
+each. Everything here takes a payload the bot ALREADY builds -- a judged hit, a
+scan result, a command -- and writes what can be learned from it. Nothing here
+computes a signal, decides a label, or influences whether an alert is sent.
+
+That boundary is the point of Phase 2. Dormant, Freshie and Whale detection is
+authoritative and untouched; this is a tape recorder pointed at it. If a
+function here started deciding something, the two definitions would drift and
+the older one would be the one nobody reads.
+
+Everything is best-effort. Every entry point is wrapped, and a store that is
+down costs the bot nothing but the rows.
+"""
+from __future__ import annotations
+
+from . import repo
+from .models import Trade
+from .repo import safe
+
+# The label vocabulary the judges produce, mapped to what an alert is CALLED.
+# One name per card, chosen by precedence rather than by joining them, because
+# "what kind of alert was this" needs a single answer to group by -- and the
+# full label set is stored alongside it, so nothing is lost.
+_PRECEDENCE = ("dormant_10d", "dormant_7d", "fresh", "whale", "smart_money",
+               "kol", "bot", "arb", "mm")
+
+
+def alert_type(labels) -> str:
+    """The primary label, for grouping. 'dormant_whale' when both are present.
+
+    Composite because that combination is the thing the bot exists to find, and
+    filing it as plain "dormant" would lose exactly the distinction a
+    performance table is being built to measure.
+    """
+    have = set(labels or [])
+    dormant = bool(have & {"dormant_7d", "dormant_10d"})
+    if dormant and "whale" in have:
+        return "dormant_whale"
+    if dormant and "fresh" in have:
+        return "dormant_fresh"
+    for name in _PRECEDENCE:
+        if name in have:
+            return "dormant" if name.startswith("dormant") else name
+    return "other"
+
+
+@safe()
+def watch_alert(hit: dict, *, chat_id=None, message_id=None) -> int | None:
+    """One judged buy that earned a card.
+
+    `hit` is exactly what watch.judge / judge_base returned and app.py is about
+    to render -- read, never modified.
+
+    The trigger price and market cap are taken only when the card actually has
+    them. A card that could not read a market cap must not persist one: every
+    performance number afterwards is computed against this row, and a
+    fabricated baseline turns "we could not measure it" into a measurement.
+    """
+    chain = hit.get("chain") or "solana"
+    token = hit.get("mint") or ""
+    wallet = hit.get("owner") or ""
+    if not token:
+        return None
+
+    labels = list(hit.get("labels") or [])
+    kind = alert_type(labels)
+
+    mcap = hit.get("mcap")
+    price = hit.get("priceUsd") or (hit.get("token") or {}).get("price_usd")
+    liq = hit.get("liquidityUsd") or (hit.get("token") or {}).get("liquidity")
+
+    event_id = repo.record_watch_event(
+        chain, token, wallet, kind, labels=labels,
+        buy_usd=hit.get("buyUsd"), tx_hash=hit.get("sig"),
+        payload={"reasons": (hit.get("reasons") or [])[:4]})
+
+    # The wallet as the card understands it, so the alert row can be read back
+    # without re-deriving anything. worth_kind carries the honesty: 'floor' and
+    # 'exact' are different claims and a dashboard must not average them as if
+    # they were the same.
+    wallets = [{
+        "wallet": wallet,
+        "labels": labels,
+        "buy_usd": hit.get("buyUsd"),
+        "worth_usd": hit.get("usdTotal") if hit.get("usdKnown") else None,
+        "worth_kind": "exact" if hit.get("usdKnown") else (
+            "floor" if hit.get("solOnlyUsd") or hit.get("pricedTokensUsd")
+            else "unknown"),
+    }] if wallet else []
+
+    alert_id = repo.record_alert(
+        chain, token, kind, symbol=hit.get("symbol"),
+        watch_event_id=event_id, trigger_price=price, trigger_mcap=mcap,
+        trigger_liquidity=liq, wallets=wallets, chat_id=chat_id,
+        message_id=message_id,
+        payload={"kind": hit.get("kind"), "reasons": (hit.get("reasons") or [])[:4]})
+
+    # The wallet and token themselves, so the entity tables fill in from normal
+    # traffic rather than needing a backfill job.
+    if wallet:
+        repo.upsert_wallet(
+            chain, wallet,
+            tx_count=hit.get("txCount"), tx_count_exact=hit.get("txCountExact"),
+            first_tx_ts=hit.get("firstTxTs"),
+            worth_usd=hit.get("usdTotal") if hit.get("usdKnown") else None,
+            worth_kind="exact" if hit.get("usdKnown") else None,
+            position_count=hit.get("positionCount"))
+        for label in labels:
+            repo.put_classification(chain, wallet, label, "judge")
+    repo.upsert_token(chain, token, symbol=hit.get("symbol"))
+
+    # The buy itself, as a trade. usd only when the card had it -- a buy whose
+    # quote side would not price is a real trade with an unknown value, and
+    # storing zero would make it a free purchase in every position built later.
+    if hit.get("sig") and wallet and hit.get("buyUsd"):
+        repo.ingest_trade(Trade(
+            chain=chain, tx_hash=hit["sig"], wallet=wallet, token=token,
+            side="buy", qty=hit.get("qty"), usd=hit.get("buyUsd"),
+            ts=hit.get("buyTs") or hit.get("ts") or 0,
+            quote_symbol=hit.get("nativeSymbol"), source="watch"))
+    return alert_id
+
+
+@safe()
+def scan(result: dict, *, telegram_id=None, chat_id=None, duration_ms=None,
+         ok=True, error=None) -> None:
+    """A finished scan, and the tokens and wallets it turned up.
+
+    The holders themselves are deliberately NOT written here. A scan reads
+    fifty wallets and writing fifty rows on every one would make the wallets
+    table a log of everyone who has ever held anything, most of them never
+    referred to again. What is worth keeping is the scan happened, on what, and
+    how big it was.
+    """
+    stats = (result or {}).get("stats") or {}
+    token = (result or {}).get("mint") or ""
+    chain = (result or {}).get("chain") or "solana"
+    repo.record_scan(
+        chain, token, telegram_id=telegram_id, chat_id=chat_id,
+        holders_read=stats.get("scanned"), notable=stats.get("notable"),
+        duration_ms=duration_ms, ok=ok, error=error,
+        params={"topN": stats.get("scanned")})
+    if token:
+        market = (result or {}).get("market") or {}
+        repo.upsert_token(chain, token,
+                          symbol=(result or {}).get("symbol"),
+                          decimals=((result or {}).get("token") or {}).get("decimals"),
+                          holder_count=((result or {}).get("holders") or {}).get("owners"))
+        if market.get("priceUsd") or market.get("marketCap"):
+            repo.snapshot_token(chain, token, price_usd=market.get("priceUsd"),
+                                mcap_usd=market.get("marketCap"),
+                                liquidity_usd=market.get("liquidityUsd"),
+                                volume24h=market.get("volume24h"),
+                                source="scan")
+
+
+@safe()
+def command(name: str, *, telegram_id=None, chat_id=None, username=None,
+            chain=None, entity=None, ok=True, error=None,
+            duration_ms=None) -> None:
+    """One command. The verb, who ran it, and the address if there was one.
+
+    Never the message text. The dashboard question is who uses the bot and what
+    for; that needs an id and a verb, and storing the rest would be collecting
+    data nobody asked to have kept.
+    """
+    if telegram_id:
+        repo.touch_user(telegram_id, username)
+    repo.record_command(name, telegram_id=telegram_id, chat_id=chat_id,
+                        chain=chain, entity=entity, ok=ok, error=error,
+                        duration_ms=duration_ms)
+
+
+@safe()
+def watch_opened(mint: str, chat_id, *, chain="solana", user_id=None,
+                 symbol=None, pool=None, ends_ts=None) -> None:
+    repo.upsert_token(chain, mint, symbol=symbol)
+    repo.open_watch(chain, mint, chat_id, user_id=user_id, symbol=symbol,
+                    pool=pool, ends_ts=ends_ts)
+
+
+@safe()
+def watch_closed(mint: str, chat_id, *, chain="solana") -> None:
+    repo.close_watch(chain, mint, chat_id)

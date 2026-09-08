@@ -16,6 +16,7 @@ The win rate only exists on the second, which is why it is worth the calls.
 """
 import asyncio
 import os
+import time as _time
 import time
 import uuid
 
@@ -56,6 +57,32 @@ def _auth(extra: dict | None = None) -> dict:
     return {**(extra or {}), "timestamp": int(time.time()), "client_id": str(uuid.uuid4())}
 
 
+
+# The usage meter. Imported defensively -- audit/ must not hard-depend on
+# data/ -- and the path is reduced to a category so no wallet address reaches
+# the usage table.
+try:
+    from data import usage as _usage
+except Exception:                                   # pragma: no cover
+    _usage = None
+
+
+def _category(path: str) -> str:
+    parts = [p for p in (path or "").split("/") if p and not p.startswith("0x")]
+    return "/".join(parts[:3]) or "call"
+
+
+def _meter(category: str, status: int, ms: int, attempt: int) -> None:
+    if _usage is None:
+        return
+    try:
+        _usage.record("gmgn", category, chain="solana", latency_ms=ms,
+                      ok=200 <= status < 400, status=str(status),
+                      retries=attempt, rate_limited=(status == 429))
+    except Exception:
+        pass
+
+
 async def _call(client: httpx.AsyncClient, path: str, *, method="GET",
                 query=None, body=None, attempt=0):
     await _throttle()
@@ -67,10 +94,20 @@ async def _call(client: httpx.AsyncClient, path: str, *, method="GET",
     params = _auth(query)
     url = f"{HOST}{path}"
 
+    _t0 = _time.time()
     if method == "POST":
         r = await client.post(url, params=params, json=body, headers=headers, timeout=TIMEOUT)
     else:
         r = await client.get(url, params=params, headers=headers, timeout=TIMEOUT)
+    # Metered here, where the response is in hand and the path is still known.
+    #
+    # GMGN's free tier bans an IP for asking too often, so the rate_limited
+    # count on these rows is not bookkeeping -- it is the early warning for the
+    # one provider that answers an overuse by going away entirely. The path is
+    # the category rather than the full URL, because the URL carries a wallet
+    # address and the usage table is not a place to keep those.
+    _meter(_category(path), r.status_code, int((_time.time() - _t0) * 1000),
+           attempt)
 
     # A 429 carries reset_at, so wait for what the server actually asked for
     # rather than guessing, and give up rather than hammering a banned IP.

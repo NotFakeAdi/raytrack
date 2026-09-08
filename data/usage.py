@@ -1,0 +1,199 @@
+"""What every provider is actually costing us.
+
+The question this answers is "which API is consuming the most resources", and
+it cannot be answered today: `usage.json` holds command counters, `market.py`
+keeps a tiny in-process status dict, and nothing at all knows how many
+Blockscout calls a Base scan makes or how many of them were cache hits.
+
+Two tables and one rule.
+
+**Cache hits are recorded, not skipped.** A hit is the cheapest row in the
+table and the most interesting one, because the hit RATE is what says whether
+the durable cache from Phase 2 is paying for itself. Recording only misses
+would make an improving cache look like a shrinking workload.
+
+**Raw rows roll up daily and can then be dropped; the rollup is kept forever.**
+A busy day is tens of thousands of rows, worth having for a week to debug a
+spike and not worth keeping for a year. The daily aggregate is small and is
+what a dashboard actually reads.
+
+Cost is recorded only where it is measurable. Helius and GMGN bill per call so
+a per-call estimate is meaningful; Blockscout, the public RPCs, DexScreener,
+GeckoTerminal and Jupiter are free and their `est_cost` is NULL rather than
+zero -- because zero is a measurement and NULL is the truth.
+"""
+from __future__ import annotations
+
+import time
+from contextlib import contextmanager
+
+from . import engine
+
+# Every provider the bot talks to. The names are the vocabulary the dashboard
+# groups by, so they are fixed here rather than passed as free text.
+SOURCES = ("helius", "gmgn", "blockscout", "blockscout_pro", "rpc",
+           "dexscreener", "geckoterminal", "jupiter", "telegram", "claude")
+
+# Per-call cost in USD where a provider actually bills per call. None means
+# free, or billed in a way a single call does not map onto -- and NULL is then
+# stored, never 0.0. Deliberately conservative and easy to correct: these are
+# estimates and are labelled as such in the column name.
+UNIT_COST: dict[str, float | None] = {
+    "helius": 0.0000,          # credit-based; set from the plan when known
+    "gmgn": None,
+    "blockscout": None,
+    "blockscout_pro": None,
+    "rpc": None,
+    "dexscreener": None,
+    "geckoterminal": None,
+    "jupiter": None,
+    "telegram": None,
+    "claude": None,            # priced per token, not per call
+}
+
+# Raw rows older than this are rolled up and dropped. The rollup is permanent.
+RAW_RETENTION_DAYS = 14
+
+_pending: list[tuple] = []
+_FLUSH_AT = 25
+
+
+def record(source: str, category: str, *, chain: str | None = None,
+           entity: str | None = None, cache_hit: bool = False,
+           latency_ms: int | None = None, ok: bool = True,
+           status: str | None = None, retries: int = 0,
+           rate_limited: bool = False, est_cost: float | None = None,
+           flush: bool = False) -> None:
+    """One outbound call, or one cache hit that avoided it.
+
+    Buffered. A row per API call, written individually, would put a database
+    write inside the alert path -- which is the one place this package is not
+    allowed to cost anything. Buffered writes go out in batches of 25 or
+    whenever something asks for a report.
+    """
+    if est_cost is None:
+        est_cost = UNIT_COST.get(source)
+        if est_cost == 0.0:
+            est_cost = None          # a free call has no cost, not a zero one
+    _pending.append((
+        source, category, chain, (entity or "")[:120], 1 if cache_hit else 0,
+        latency_ms, 1 if ok else 0, status, retries,
+        1 if rate_limited else 0, est_cost, int(time.time())))
+    if flush or len(_pending) >= _FLUSH_AT:
+        flush_pending()
+
+
+def flush_pending() -> int:
+    """Write the buffer. Safe to call from anywhere, including a shutdown."""
+    global _pending
+    if not _pending:
+        return 0
+    rows, _pending = _pending, []
+    ok = engine.executemany(
+        "INSERT INTO api_usage(source,category,chain,entity,cache_hit,"
+        "latency_ms,ok,status,retries,rate_limited,est_cost,ts) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+    if not ok:
+        # The store is down. Dropped rather than queued forever: usage
+        # accounting is diagnostic, and an unbounded buffer in a long-lived
+        # process is a leak that outlives the outage that caused it.
+        return 0
+    for r in rows:
+        _bump_daily(r)
+    return len(rows)
+
+
+def _bump_daily(row: tuple) -> None:
+    source, category, chain = row[0], row[1], row[2] or ""
+    cache_hit, latency, ok = row[4], row[5] or 0, row[6]
+    rate_limited, cost, ts = row[9], row[10], row[11]
+    day = ts - (ts % 86400)
+    engine.execute(
+        "INSERT INTO api_usage_daily(day,source,category,chain,calls,"
+        "cache_hits,failures,rate_limited,latency_ms_total,est_cost) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT (day,source,category,chain) DO UPDATE SET "
+        "calls=api_usage_daily.calls+excluded.calls, "
+        "cache_hits=api_usage_daily.cache_hits+excluded.cache_hits, "
+        "failures=api_usage_daily.failures+excluded.failures, "
+        "rate_limited=api_usage_daily.rate_limited+excluded.rate_limited, "
+        "latency_ms_total=api_usage_daily.latency_ms_total+excluded.latency_ms_total, "
+        "est_cost=api_usage_daily.est_cost+excluded.est_cost",
+        (day, source, category, chain, 1, int(cache_hit),
+         0 if ok else 1, int(rate_limited), int(latency), float(cost or 0.0)),
+        write=True)
+
+
+@contextmanager
+def timed(source: str, category: str, **kw):
+    """Wrap a call and record how it went, including how it failed.
+
+        with usage.timed("blockscout", "wallet_history", chain="base"):
+            rows = await client.get(...)
+
+    Latency and outcome come out of the context manager rather than out of a
+    caller remembering to record both -- the version where the caller does it
+    by hand records the successes and forgets the failures, and the failures
+    are the interesting half.
+    """
+    t0 = time.time()
+    ok, status = True, None
+    try:
+        yield
+    except Exception as e:
+        ok, status = False, type(e).__name__
+        raise
+    finally:
+        record(source, category, latency_ms=int((time.time() - t0) * 1000),
+               ok=ok, status=status, **kw)
+
+
+def summary(hours: int = 24) -> dict:
+    """Per-source totals over a window. What /health and the dashboard read."""
+    flush_pending()
+    cutoff = int(time.time()) - hours * 3600
+    rows = engine.query(
+        "SELECT source, COUNT(*) AS calls, SUM(cache_hit) AS hits, "
+        "SUM(CASE WHEN ok=0 THEN 1 ELSE 0 END) AS failures, "
+        "SUM(rate_limited) AS limited, "
+        "SUM(COALESCE(latency_ms,0)) AS latency, "
+        "SUM(COALESCE(est_cost,0)) AS cost "
+        "FROM api_usage WHERE ts>=? GROUP BY source ORDER BY calls DESC",
+        (cutoff,))
+    out = {}
+    for r in rows:
+        calls = int(r["calls"] or 0)
+        hits = int(r["hits"] or 0)
+        # Live calls are what actually cost something. A source answered
+        # entirely from cache shows calls without spend, which is the number
+        # worth looking at.
+        live = calls - hits
+        out[r["source"]] = {
+            "calls": calls, "cache_hits": hits, "live": live,
+            "failures": int(r["failures"] or 0),
+            "rate_limited": int(r["limited"] or 0),
+            "avg_ms": round((r["latency"] or 0) / live) if live else None,
+            "est_cost": round(float(r["cost"] or 0), 4) or None,
+        }
+    return {"hours": hours, "sources": out}
+
+
+def busiest(hours: int = 24, limit: int = 10) -> list[dict]:
+    """Which source+category pairs cost the most live calls."""
+    flush_pending()
+    cutoff = int(time.time()) - hours * 3600
+    return engine.query(
+        "SELECT source, category, chain, COUNT(*) AS calls, "
+        "SUM(cache_hit) AS hits FROM api_usage WHERE ts>=? "
+        "GROUP BY source, category, chain "
+        "ORDER BY (COUNT(*) - SUM(cache_hit)) DESC LIMIT ?", (cutoff, limit))
+
+
+def prune(days: int = RAW_RETENTION_DAYS) -> int:
+    """Drop raw rows past the retention window. The daily rollup survives."""
+    cutoff = int(time.time()) - days * 86400
+    n = engine.scalar("SELECT COUNT(*) AS n FROM api_usage WHERE ts<?",
+                      (cutoff,), default=0) or 0
+    if n:
+        engine.execute("DELETE FROM api_usage WHERE ts<?", (cutoff,), write=True)
+    return int(n)

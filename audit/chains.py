@@ -34,6 +34,50 @@ comment.
 import os
 from dataclasses import dataclass, field
 
+# ---------------------------------------------------------------------------
+# What a chain can actually answer.
+#
+# A chain is not supported or unsupported. It is a SET of things that can be
+# read about it for free, and the set differs per chain in ways that decide
+# which cards are honest to print. Phase 1 measured this rather than assuming
+# it, and the measurements are in IMPLEMENTATION_PLAN.md.
+#
+# The reason this is a capability set and not a boolean: a card that omits
+# "dormant" because nobody could look is indistinguishable, to a reader, from a
+# card that looked and found the wallet busy. That is the single most repeated
+# rule in CLAUDE.md, and a per-chain feature flag is how it gets broken at
+# scale. Anything that reports a signal must ask whether the chain can answer
+# it, and say so when it cannot.
+PRICES = "prices"                 # market cap, price, pools, liquidity
+BUYS = "buys"                     # detect a purchase as it happens
+TOKEN_META = "token_meta"         # name, symbol, decimals, supply
+NATIVE_BALANCE = "native_balance"  # the gas token, from the chain itself
+WALLET_HISTORY = "wallet_history"  # timestamps of past activity -> DORMANT
+WALLET_AGE = "wallet_age"         # when the wallet was created  -> FRESH
+PORTFOLIO = "portfolio"           # priced holdings              -> WHALE
+HOLDERS = "holders"               # the holder list              -> /scan
+RECORDS = "records"               # a cross-token trading record
+
+# Everything a fully readable chain can do. Solana, Ethereum and Base have all
+# of it today.
+FULL = frozenset({PRICES, BUYS, TOKEN_META, NATIVE_BALANCE, WALLET_HISTORY,
+                  WALLET_AGE, PORTFOLIO, HOLDERS, RECORDS})
+
+# What a chain with a working RPC and a price index can do, and no more. No
+# explorer means no wallet history, so no dormancy, no age, no holder list and
+# no priced portfolio -- two of the three signals an alert exists to report.
+RPC_ONLY = frozenset({PRICES, BUYS, TOKEN_META, NATIVE_BALANCE})
+
+# Which capability each user-visible signal needs. Read by anything deciding
+# whether it may look, so the mapping lives in one place instead of being
+# re-derived at each call site.
+SIGNAL_NEEDS = {
+    "dormant": WALLET_HISTORY,
+    "fresh": WALLET_AGE,
+    "whale": PORTFOLIO,
+}
+
+
 
 @dataclass(frozen=True)
 class Chain:
@@ -60,9 +104,32 @@ class Chain:
     # CUBE "0 tokens" alert one level up.
     quotes: dict = field(default_factory=dict)
 
+    # What this chain can be asked, measured rather than assumed. See the
+    # constants at the top of this file.
+    capabilities: frozenset = FULL
+
     @property
     def is_evm(self) -> bool:
         return self.family == "evm"
+
+    def can(self, capability: str) -> bool:
+        """May this chain be asked that question?
+
+        The one call every feature makes before reading. Written as a method on
+        the row so a new chain cannot be added without the answer existing --
+        which is what a scattered `if chain.key == "bnb"` would allow.
+        """
+        return capability in self.capabilities
+
+    def missing_signals(self) -> list[str]:
+        """Which of dormant / fresh / whale this chain cannot look for.
+
+        Returned so a card can SAY so. An alert on a chain with no wallet
+        history has not found a wallet to be active -- it has not looked, and
+        those are different sentences.
+        """
+        return sorted(name for name, need in SIGNAL_NEEDS.items()
+                      if need not in self.capabilities)
 
     # There is deliberately no `indexed` flag. Every chain here can have its
     # wallets read -- Solana through Helius, the EVM chains through Blockscout
@@ -131,13 +198,121 @@ BASE = Chain(
     },
 )
 
-ALL = (SOLANA, ETHEREUM, BASE)
+# BNB Chain. Buys and prices only, and the gap is the explorer.
+#
+# Measured 2026-09-08, and the earlier note in this file was right for a reason
+# it did not state. No keyless Blockscout exists -- bsc., bnb., binance. and
+# opbnb.blockscout.com all 404. Routescan's Etherscan-shaped API answers on its
+# own host and then returns {"status":"0","message":"chain not supported"} for
+# chain 56 on every module: txlist, tokentx, balance, addresstokenbalance,
+# tokeninfo, tokenholderlist. BscScan needs a key, which is the thing the Base
+# work exists to avoid.
+#
+# The near-miss worth recording, so nobody re-derives it: dormancy and age can
+# in principle be read without an explorer by binary-searching
+# eth_getTransactionCount over block height, because a nonce only rises when a
+# wallet sends. It needs ARCHIVE access. bsc-rpc.publicnode.com answers
+# "Archive requests require a personal token"; bsc-dataseed* return "missing
+# trie node"; bsc.drpc.org served one archive nonce read and then refused
+# eth_getBlockByNumber at the same height. One lucky call is not an endpoint.
+#
+# So BNB ships as RPC_ONLY: the sweep can see a buy, the indexes can price it,
+# and dormant/fresh/whale are NOT offered rather than guessed at.
+BNB = Chain(
+    key="bnb", name="BNB Chain", family="evm", native="BNB", chain_id=56,
+    gecko="bsc", dexscreener="bsc",
+    rpc=_env("bnb", "RPC_URL", "https://bsc-rpc.publicnode.com"),
+    scan=_env("bnb", "SCAN_URL", None),      # no keyless explorer exists
+    tx_url="https://bscscan.com/tx/{}",
+    address_url="https://bscscan.com/address/{}",
+    chart_url="https://dexscreener.com/bsc/{}",
+    block_seconds=3,
+    capabilities=RPC_ONLY,
+    quotes={
+        "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c": ("WBNB", 18),
+        "0x55d398326f99059ff775485246999027b3197955": ("USDT", 18),
+        "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d": ("USDC", 18),
+        "0xe9e7cea3dedca5984780bafc599bd69add087d56": ("BUSD", 18),
+    },
+)
+
+# Robinhood Chain. Live, indexed, and one Cloudflare rule away from full
+# support.
+#
+# Measured 2026-09-08: chain id 4663 (0x1237), head around block 57.4M, and
+# rpc.mainnet.chain.robinhood.com serves eth_getLogs for Uniswap swap topics.
+# Both price indexes carry it -- DexScreener as chainId "robinhood",
+# GeckoTerminal as network "robinhood" -- with real Uniswap v4 liquidity.
+#
+# There IS a Blockscout instance at robinhoodchain.blockscout.com, and its
+# /api/v2/tokens/{ca} returns exactly the shape audit/evm.py already parses:
+# holders_count, decimals, symbol. It is behind Cloudflare bot management, and
+# the block is on the CLIENT rather than a header -- curl with a browser
+# User-Agent gets 200, while httpx gets 403 with its default UA and with an
+# explicit one. That is TLS fingerprinting, and working around it would be
+# detection evasion, so this ships without the explorer.
+#
+# The upgrade path is one line: if that host ever answers httpx, change
+# capabilities to FULL and set `scan`. Everything else -- holders, dormancy,
+# portfolios -- is the Base code path unchanged, because it is the same
+# Blockscout API. Worth re-probing each phase; it costs one call.
+#
+# Note also that robinhood-rpc.publicnode.com refuses eth_getLogs on any
+# historic range, so the primary RPC is the one that can sweep.
+ROBINHOOD = Chain(
+    key="robinhood", name="Robinhood Chain", family="evm", native="ETH",
+    chain_id=4663, gecko="robinhood", dexscreener="robinhood",
+    rpc=_env("robinhood", "RPC_URL", "https://rpc.mainnet.chain.robinhood.com"),
+    scan=_env("robinhood", "SCAN_URL", None),   # Cloudflare; see above
+    tx_url="https://robinscan.io/tx/{}",
+    address_url="https://robinscan.io/address/{}",
+    chart_url="https://dexscreener.com/robinhood/{}",
+    block_seconds=2,
+    capabilities=RPC_ONLY,
+    # Read off the chain, not from memory. The addresses came from the pairs
+    # DexScreener lists for this network and every one was then confirmed with
+    # eth_call to symbol() and decimals() against Robinhood's own RPC on
+    # 2026-09-08.
+    #
+    # That check is not ceremony. USDG is a SIX decimal stablecoin, and the
+    # obvious assumption for a dollar token is eighteen -- which is the exact
+    # shape of the bug CLAUDE.md records as "a real $680 buy printed as 0 CUBE",
+    # a factor of a billion, silently, and reading as no buys rather than as an
+    # error.
+    quotes={
+        "0x0bd7d308f8e1639fab988df18a8011f41eacad73": ("WETH", 18),
+        "0x5fc5360d0400a0fd4f2af552add042d716f1d168": ("USDG", 6),
+    },
+)
+
+ALL = (SOLANA, ETHEREUM, BASE, BNB, ROBINHOOD)
 BY_KEY = {c.key: c for c in ALL}
 
 # The EVM chains a bare 0x address could be on, in the order worth asking. An
 # address is valid on every one of them at once, so this is a list of
 # candidates and never an answer -- see `candidates()`.
-EVM_CHAINS = tuple(c for c in ALL if c.is_evm)
+#
+# Derived from a CAPABILITY, not from is_evm, and that is deliberate. Every
+# consumer of this tuple -- resolve_chain, identify, the market lookups, the
+# quote pricing, the explorer links -- asks a chain something only an explorer
+# can answer. Adding BNB and Robinhood to it would have those loops probe two
+# chains that cannot reply: four calls where two used to do, on every miss,
+# for two answers that are always "no".
+#
+# So this stays exactly what it was -- Ethereum and Base -- and stays that way
+# by describing WHY rather than by listing them. The day Robinhood's explorer
+# answers, its capabilities change and it appears here, in market.py, in
+# render.py and in the chain probe at once, with no other edit.
+EVM_CHAINS = tuple(c for c in ALL if c.is_evm and c.can(WALLET_HISTORY))
+
+# Every EVM chain the sweep could watch, explorer or not. A buy can be seen
+# with eth_getLogs alone, so this is the wider set -- and the one a future
+# poller iterates. Nothing reads it yet; it is here so the distinction above is
+# a stated design rather than an omission.
+EVM_WATCHABLE = tuple(c for c in ALL if c.is_evm and c.can(BUYS))
+
+# Chains that can be fully read. What "supported" means without an asterisk.
+FULLY_SUPPORTED = tuple(c for c in ALL if c.capabilities == FULL)
 
 # Two different defaults, because "no chain given" means two different things
 # and collapsing them would be wrong in one of the two places every time.

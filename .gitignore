@@ -24,3 +24,8 @@ access.bak
 # Backups of .env carry the same secrets .env does, and the bare ".env"
 # rule does not match them.
 .env.backup-*
+
+# The Phase 2 store when it runs on SQLite. Runtime state, like raytrack.db.
+raytrack-data.db
+raytrack-data.db-wal
+raytrack-data.db-shm

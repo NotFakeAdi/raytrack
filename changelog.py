@@ -16,6 +16,28 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.08.69",
+        "headline": "The bot starts remembering what happened after each call",
+        "added": [
+            "Every alert is now recorded with the market cap it fired at, and "
+            "re-measured at <b>5m, 15m, 30m, 1h, 6h and 24h</b>. That makes "
+            "<i>which signal actually performs</i> a question with an answer — "
+            "it was not one before, because alerts were deleted after a week.",
+            "<b>/health</b> gained two sections: the durable store, and what "
+            "each data provider is costing in calls, failures and cache hits.",
+            "<b>BNB Chain</b> and <b>Robinhood Chain</b> are in the chain "
+            "registry. Both can be priced; neither has a free explorer, so "
+            "dormant, freshie and whale are <i>not offered</i> there rather "
+            "than guessed at, and <code>/scan</code> says so plainly.",
+        ],
+        "fixed": [
+            "Wallet and trading-record caches now survive a redeploy. They "
+            "were six-hour in-memory caches on a bot that redeploys on every "
+            "push, so the first alerts after each deploy re-paid for wallets "
+            "it had read an hour earlier.",
+        ],
+    },
+    {
         "version": "2026.09.08.68",
         "headline": "An explorer having a bad day stops being a verdict on your token",
         "fixed": [

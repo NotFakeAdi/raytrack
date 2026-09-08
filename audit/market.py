@@ -48,11 +48,33 @@ def health() -> str:
     return " · ".join(bits)
 
 
+# Which provider each short name in this module actually is. The names here
+# predate the usage table and are not worth renaming -- this is the one place
+# they are translated.
+_PROVIDER = {"dex": "dexscreener", "jup": "jupiter", "gecko": "geckoterminal"}
+
+try:
+    from data import usage as _usage
+except Exception:                                   # pragma: no cover
+    _usage = None
+
+
 def _note(where: str, ok: bool, status=None) -> None:
     STATS[f"{where}_ok" if ok else f"{where}_fail"] += 1
     if status is not None:
         key = str(status)
         STATS["dex_status"][key] = STATS["dex_status"].get(key, 0) + 1
+    # The same outcome, recorded durably. Hung off _note rather than off each
+    # call site so the two counts cannot drift: /health's in-process figure and
+    # the usage table are now the same event counted twice, not two
+    # measurements that might disagree.
+    if _usage is not None:
+        try:
+            _usage.record(_PROVIDER.get(where, where), "market", ok=ok,
+                          status=None if status is None else str(status),
+                          rate_limited=str(status) == "429")
+        except Exception:
+            pass
 
 
 # A token asked about twice in the same minute is the same answer. Several

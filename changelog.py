@@ -16,6 +16,29 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.08.71",
+        "headline": "Ethereum watches can catch up again, and every chain says what it cannot do",
+        "fixed": [
+            "<b>Ethereum watching could stall permanently.</b> Its public RPC "
+            "serves about 96 blocks of logs and the sweep asked for up to "
+            "2,000, so roughly thirteen minutes after any hiccup it asked for "
+            "a range the node refuses — and because the cursor only moved on "
+            "success, it asked for the same refused range every minute after "
+            "that until a restart. It now reads in windows the node will "
+            "answer and records how far it actually got.",
+            "A negative price from a malformed market row was treated as a "
+            "real price. It is refused now, like a missing one.",
+        ],
+        "added": [
+            "<b>/admin</b> — an admin dashboard for watches, alerts, signal "
+            "performance, wallets, users, scans, API usage and health. It is "
+            "off unless a token is configured.",
+            "<code>validate_chains.py</code> probes all five chains and "
+            "reports what each can actually do today, so a capability claim "
+            "with nothing behind it shows up before a card makes it.",
+        ],
+    },
+    {
         "version": "2026.09.08.70",
         "headline": "Wallet intelligence, computed rather than guessed",
         "added": [

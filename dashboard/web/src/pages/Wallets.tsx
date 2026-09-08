@@ -1,4 +1,4 @@
-import { Loading, Panel, Table, ago, num, usd, useApi } from "../lib/ui";
+import { Loading, Panel, Table, num, usd, useApi } from "../lib/ui";
 
 interface W {
   chain: string; address: string; worth_usd: number | null; worth_kind: string | null;

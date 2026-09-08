@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Alert, Signal } from "../lib/api";
-import { Loading, Panel, Sample, Table, ago, pct, num, usd, useApi } from "../lib/ui";
+import { Loading, Panel, Sample, Table, ago, pct, usd, useApi } from "../lib/ui";
 
 const HORIZONS = ["5m", "15m", "30m", "1h", "6h", "24h"];
 

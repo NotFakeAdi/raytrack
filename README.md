@@ -1,12 +1,71 @@
 # RayTrack
 
-Telegram alerts for 84 on-chain-verified Solana wallets (28 A-tier, 56 B-tier),
-fed by Helius webhooks.
+A Telegram bot that watches tokens on **Solana, Ethereum, Base, BNB Chain and
+Robinhood Chain**, alerts on three kinds of buyer (dormant, freshie, whale),
+audits tokens and wallets on demand, and tracks a set of known wallets
+continuously.
 
-**Alert policy**
+Since Phase 5 it also keeps a durable history of every alert and grades its own
+signals, computes deterministic wallet intelligence, and ships an admin
+dashboard. Full detail is in **[PRODUCTION_REPORT.md](PRODUCTION_REPORT.md)**;
+the working notes a contributor needs are in
+**[CLAUDE.md](CLAUDE.md)**.
 
-| Tier | Behaviour |
-|------|-----------|
+## What runs where
+
+| | |
+|---|---|
+| Bot | FastAPI on Railway, deployed from `main` |
+| Store | PostgreSQL when `DATABASE_URL` is set, SQLite otherwise |
+| Dashboard | React + TypeScript + Vite, `dashboard/web`, talks only to FastAPI |
+| Health | `GET /health` — release, store, explorers, indexes, API usage |
+
+## Chain support, honestly
+
+| | Prices | Buys | Dormant | Freshie | Whale | `/scan` |
+|---|---|---|---|---|---|---|
+| Solana | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Ethereum | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Base | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| BNB Chain | ✅ | ✅ | ❌ | ❌ | ⚠️ floor | ❌ |
+| Robinhood | ✅ | ✅ | ❌ | ❌ | ⚠️ floor | ❌ |
+
+BNB and Robinhood have no free indexed explorer, so wallet history cannot be
+read there. Those signals are **not offered** rather than guessed at, and the
+cards say so. Run `PYTHONPATH=. python validate_chains.py` to see what every
+chain can do right now.
+
+## Environment
+
+Required: `TELEGRAM_BOT_TOKEN`, `HELIUS_API_KEY`, `TELEGRAM_ADMIN_ID`,
+`TELEGRAM_CHAT_IDS`, `PUBLIC_URL`.
+Optional: `GMGN_API_KEY` (Solana trader records), `DATABASE_URL` (Postgres;
+falls back to SQLite), `ANTHROPIC_API_KEY` (alert explanations; entirely
+optional), `ADMIN_API_TOKEN` (**dashboard is off without it**),
+`BLOCKSCOUT_API_KEY`, `DATA_DIR` (mount a volume, or state is lost on deploy).
+
+Per-chain overrides: `<CHAIN>_RPC_URL`, `<CHAIN>_SCAN_URL`.
+
+## Running the tests
+
+```bash
+python tests.py            # 178 tests, 2035 checks, no network, no keys
+PYTHONPATH=. python validate_chains.py   # live capability probe
+```
+
+## Dashboard
+
+```bash
+cd dashboard/web && npm install && npm run dev
+```
+
+Set `ADMIN_API_TOKEN` on the bot, open `/admin`, paste the same token. It is
+held for the tab only; the server checks it on every request and refuses with
+503 when the variable is unset.
+
+---
+
+------|-----------|
 | A (28) | every buy at or above `MIN_BUY_SOL` (default 1.0 SOL) |
 | B (56) | silent alone — surfaces only inside a conviction cluster |
 | Cluster | ≥2 distinct wallets buying one mint within 30 min |

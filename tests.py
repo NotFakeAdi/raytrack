@@ -2721,7 +2721,16 @@ def test_a_base_sweep_cannot_stall_the_worker_or_blame_a_router():
     check("Base's sweep still goes through it",
           "poll_evm(client, chains.BASE" in inspect.getsource(watch.poll_base), True)
     check("every pool is read in one request", "b.logs(pools," in poll, True)
-    check("with one cursor for the sweep", "_db[cursor] = head" in poll, True)
+    # One cursor for the whole sweep, not one per pool -- they are all read in
+    # the same request so they are all at the same block afterwards. It is set
+    # to what was ACTUALLY read rather than to head: a catch-up longer than the
+    # node will serve in one call is read in chunks, and the cursor has to
+    # record how far it got or the next sweep asks for the refused range again.
+    check("with one cursor for the sweep", "_db[cursor] = read_to" in poll, True)
+    check("advanced to what was read, not to what was asked for",
+          "read_to = upto" in poll, True)
+    check("and left alone when nothing was read",
+          "if read_to <= since" in poll, True)
     # Base's cursor key is literally "baseBlock" and must stay that way: the
     # running instance has one on its volume with a real block number in it,
     # and a rename resets it to head -- which silently skips every buy between
@@ -7292,6 +7301,302 @@ def test_a_small_sample_is_labelled_not_averaged():
     check("the 2x rate is computed", out2["signals"][0]["x2_rate"] > 0, True)
     check("and the note says unmeasured alerts were excluded",
           "excluded rather than counted as flat" in out2["note"], True)
+
+
+# ---------------------------------------------------------------------------
+# Phase 5: production hardening.
+#
+# Failure tests, mostly. The question each one asks is not "does it work" but
+# "what does it do when a provider does not", because that is the state this
+# bot spends a measurable share of its life in -- Base's explorer was down for
+# over an hour on the day these were written.
+# ---------------------------------------------------------------------------
+
+
+def test_an_ethereum_sweep_that_falls_behind_can_catch_up():
+    """Found by the Phase 5 chain validation, and it was a permanent stall.
+
+    Measured 2026-09-08 against ethereum-rpc.publicnode.com: eth_getLogs
+    answers 96 blocks back and refuses 100 -- "Archive requests require a
+    personal token". The sweep asked for up to MAX_BLOCK_SPAN (2000) blocks and
+    advanced its cursor only on success, so about thirteen minutes after any
+    hiccup Ethereum asked for a range the node would never serve, failed, left
+    the cursor where it was, and asked for the identical refused range every
+    minute after that. Until a restart, Ethereum had silently stopped watching.
+    """
+    import inspect
+    from audit import chains, evm, watch
+
+    check("Ethereum declares how far back its node serves",
+          chains.ETHEREUM.max_log_lookback, 64)
+    check("well inside the measured limit",
+          chains.ETHEREUM.max_log_lookback < 96, True)
+    check("Base keeps the wider default",
+          chains.BASE.max_log_lookback, evm.MAX_BLOCK_SPAN)
+
+    poll = inspect.getsource(watch.poll_evm)
+    check("the sweep reads in chunks the node will answer",
+          "while frm <= head" in poll, True)
+    check("bounded, so a day-long catch-up cannot hold the worker",
+          "MAX_LOG_CHUNKS" in poll, True)
+    check("and the cursor records how far it actually got",
+          "_db[cursor] = read_to" in poll, True)
+
+    # The arithmetic that used to produce the refused range.
+    head, since = 1_000_000, 1_000_000 - 500
+    lookback = chains.ETHEREUM.max_log_lookback
+    frm = max(since + 1, head - lookback)
+    check("one window is now inside what the node serves",
+          head - frm <= lookback, True)
+    check("where the old span would have been refused",
+          head - max(since + 1, head - evm.MAX_BLOCK_SPAN) > 96, True)
+
+
+def test_every_provider_can_fail_without_taking_the_bot_down():
+    """§12. Each layer degrades to less information, never to a crash or to a
+    confident wrong answer."""
+    import asyncio
+    import httpx
+    from audit import chains, evm
+
+    class Dead:
+        """A provider that refuses everything."""
+        async def get(self, *a, **kw):
+            raise httpx.ConnectError("down")
+
+        async def post(self, *a, **kw):
+            raise httpx.ConnectError("down")
+
+    keep = evm.SCAN_BACKOFF
+    evm.SCAN_BACKOFF = (0.0, 0.0, 0.0)
+    try:
+        chain = evm.EvmChain(Dead(), chains.BASE)
+        try:
+            asyncio.run(chain.get_token("0xabc"))
+            check("a dead explorer raises rather than inventing a token",
+                  False, True)
+        except Exception as e:
+            check("a dead explorer fails as an explorer failure",
+                  type(e).__name__ in ("ExplorerDown", "ConnectError"), True)
+    finally:
+        evm.SCAN_BACKOFF = keep
+
+    # A chain with no explorer at all says so, rather than building "None/..."
+    try:
+        asyncio.run(evm.EvmChain(Dead(), chains.BNB)._scan("/tokens/0xabc"))
+        check("a chain with no explorer refuses", False, True)
+    except evm.NoExplorer as e:
+        check("naming the chain and the limitation", "BNB" in str(e), True)
+
+    # The durable store being down costs rows and nothing else.
+    from data import engine, repo
+    engine.close()
+    engine._failed = True
+    try:
+        check("a write returns quietly", repo.upsert_wallet("base", "0xw"), None)
+        check("a read gives nothing", repo.get_wallet("base", "0xw"), None)
+        from ai import enrich
+        got = enrich.for_alert({"chain": "base", "owner": "0x" + "a" * 40,
+                                "labels": ["whale"], "buyUsd": 900})
+        check("enrichment still returns a dict", isinstance(got, dict), True)
+        check("and still ranks the alert", "tier" in got, True)
+    finally:
+        engine._failed = False
+
+
+def test_malformed_provider_responses_are_not_believed():
+    """A provider answering nonsense is not a provider answering."""
+    from intel import decoders, trades
+
+    # Truncated log data: the words are short, so the amounts read as zero and
+    # the swap is refused rather than recorded as a trade of nothing.
+    bad = {"address": "0xpool", "topics": [decoders.V2_SWAP, "0xa", "0xb"],
+           "data": "0x1234", "logIndex": 0, "transactionHash": "0xtx"}
+    check("a truncated swap log is refused",
+          decoders.decode_v2(bad, "base", "0xa", "0xb"), None)
+
+    # Missing topics entirely.
+    check("a log with no topics is refused",
+          decoders.decode({"address": "0xp", "topics": [], "data": "0x"},
+                          "base", "0xa", "0xb"), None)
+
+    # A swap with both sides positive is not a swap.
+    both = {"address": "0xpool", "topics": [decoders.V2_SWAP, "0xa", "0xb"],
+            "data": "0x" + ("1" * 64) * 4, "logIndex": 0,
+            "transactionHash": "0xtx"}
+    check("a log claiming both sides in is refused",
+          decoders.decode_v2(both, "base", "0xa", "0xb"), None)
+
+    # Prices: a nonsense market row produces no price, not a zero.
+    from intel import prices
+    check("a market row with no price yields nothing",
+          prices.from_market("base", "0xt", {"priceUsd": None}).known, False)
+    check("and neither does an empty one",
+          prices.from_market("base", "0xt", {}).known, False)
+    check("nor a negative one",
+          prices.from_market("base", "0xt", {"priceUsd": -5}).known, False)
+
+
+def test_duplicate_and_overlapping_data_changes_nothing():
+    """Helius redelivers; a sweep re-reads an overlapping range after a cursor
+    write loses a race. Both must be free of consequence."""
+    import tempfile, os, time
+    from data import store as ds
+    from data.models import Trade
+    from intel import incremental
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "dupes.db"))
+
+    W, TOK = "0x" + "a" * 40, "0x" + "t" * 40
+    now = int(time.time())
+    t = Trade(chain="base", tx_hash="0xdup", wallet=W, token=TOK, side="buy",
+              qty=100, usd=1000, ts=now)
+
+    # The same trade arriving five times, as an overlapping re-read would.
+    applied = sum(incremental.apply_trade(t) for _ in range(5))
+    check("only the first arrival counts", applied, 1)
+    pos = ds.repo.get_position("base", W, TOK)
+    check("the position moved once", pos["qty"], 100.0)
+    check("and the cost with it", pos["cost_usd"], 1000.0)
+
+    # An alert recorded twice is two alerts -- deliberately. Alerts are events,
+    # not facts about a wallet, and the same wallet buying the same token an
+    # hour later IS a second alert. Dedup belongs in the judge, where it is.
+    a1 = ds.repo.record_alert("base", TOK, "whale", trigger_mcap=1_000, wallets=[])
+    a2 = ds.repo.record_alert("base", TOK, "whale", trigger_mcap=1_000, wallets=[])
+    check("alerts are events and are not collapsed", a1 != a2, True)
+
+
+def test_concurrency_is_bounded_everywhere_it_fans_out():
+    """§11. Nothing in this bot may issue an unbounded burst.
+
+    Every one of these is a place where a list of wallets or pools turns into
+    a list of requests, which is where a request storm comes from.
+    """
+    import inspect
+    from audit import evm, scan, scan_evm, watch
+    import app
+
+    check("the EVM sweep caps how many buyers it resolves",
+          "BASE_SIGNERS" in inspect.getsource(watch.poll_evm), True)
+    check("and how many windows it reads while catching up",
+          "MAX_LOG_CHUNKS" in inspect.getsource(watch.poll_evm), True)
+    check("EVM judging is batched rather than fanned out",
+          "range(0, len(legs), 4)" in inspect.getsource(app.base_sweep), True)
+    check("with a ceiling on the batch",
+          "wait_for" in inspect.getsource(app.base_sweep), True)
+    # The two scans bound fan-out by different mechanisms, and the test asks
+    # about the PROPERTY rather than the helper: Solana maps with a limit, the
+    # EVM path reads holders in fixed batches. Naming one helper made a
+    # correctly-bounded module look unbounded.
+    check("the Solana scan limits its own fan-out",
+          "_map_limit(" in inspect.getsource(scan), True)
+    esrc = inspect.getsource(scan_evm)
+    check("the EVM scan reads holders in bounded batches",
+          "range(0, len(page.holders), BATCH)" in esrc, True)
+    check("with a stated batch size", scan_evm.BATCH <= 12, True)
+    check("one token may enrich only so many wallets an hour",
+          watch.HOURLY_LOOKUPS, 40)
+    check("and the explorer retries are counted, not endless",
+          evm.SCAN_TRIES <= 4 and evm.TIMEOUT_TRIES <= 2, True)
+
+    # The model layer has hard ceilings too -- a runaway loop against a paid
+    # API is the failure mode with an invoice attached.
+    from ai import claude
+    check("Claude has a token ceiling", claude.MAX_TOKENS <= 1000, True)
+    check("and a timeout", claude.TIMEOUT <= 30, True)
+
+
+def test_nothing_logs_or_stores_a_secret():
+    """§13. Keys are used, never printed, never persisted, never rendered."""
+    import inspect
+    import os
+    from ai import claude
+    from data import schema
+
+    # No table has a column that could hold one.
+    for name, ddl in schema.TABLES.items():
+        for banned in ("private_key", "secret", "seed", "mnemonic", "password",
+                       "api_key", "token TEXT"):
+            if banned == "token TEXT":
+                continue          # `token` here is a contract address column
+            check(f"{name} has no {banned} column", banned in ddl.lower(), False)
+
+    # Health reports booleans, not values.
+    h = claude.health()
+    check("claude health says whether a key exists", "key" in h, True)
+    check("as a boolean", isinstance(h["key"], bool), True)
+    for v in h.values():
+        if isinstance(v, str):
+            check("and never the key itself",
+                  v == os.getenv("ANTHROPIC_API_KEY", "\x00none"), False)
+
+    # The admin API never returns the token it checks against.
+    from dashboard import api
+    src = inspect.getsource(api)
+    check("the admin API never returns its own token",
+          "return ADMIN_TOKEN" in src or '"token": ADMIN_TOKEN' in src, False)
+    check("and compares it in constant time", "compare_digest" in src, True)
+
+
+def test_scoring_does_not_reward_a_single_outlier():
+    """§15, restated as a test rather than as a hope.
+
+    A wallet with one 100x and nothing else must not outscore a wallet with
+    twenty consistent wins -- and the mechanism that guarantees it is the
+    sample gate, not a weighting that could be tuned away.
+    """
+    from intel import scores
+
+    outlier = scores.smart_money(
+        {"graded_positions": 1, "win_rate": 100.0, "realised_usd": 500_000},
+        {"avg_return_pct": 10_000.0}, {"first_10m_rate": 100.0})
+    check("one 100x scores nothing at all", outlier.value, None)
+
+    steady = scores.smart_money(
+        {"graded_positions": 25, "win_rate": 68.0, "realised_usd": 40_000},
+        {"avg_return_pct": 60.0, "avg_loss_pct": -25.0},
+        {"first_10m_rate": 15.0})
+    check("a consistent record does score", steady.value is not None, True)
+
+    # Infrastructure must not read as smart money just because it moves a lot.
+    infra = scores.machine({"samples": 5000, "contract_diversity": 300},
+                           2_000_000, True)
+    check("a bridge-scale wallet reads as machinery", infra.value > 90, True)
+
+    # And an active trader must not read as a bot merely for being active.
+    from intel import features
+    now = 1_700_000_000
+    ts, t = [], now - 30 * 86400
+    for i in range(200):
+        t += 600 + (i * 91) % 30000
+        ts.append(t)
+    human = features.automation(
+        [{"ts": x, "to": f"0xc{i % 40}", "block": i} for i, x in enumerate(ts)],
+        now=now)
+    check("a very active human is not called a bot",
+          scores.bot(human).value < 55, True)
+
+
+def test_the_chain_validator_matches_the_capability_table():
+    """The validator exists to catch the table drifting from reality, so the
+    two have to agree on what they are talking about."""
+    import inspect
+    import validate_chains
+    from audit import chains
+
+    src = inspect.getsource(validate_chains)
+    for c in chains.ALL:
+        if c.is_evm:
+            check(f"the validator has a probe token for {c.key}",
+                  c.key in validate_chains.PROBE_TOKEN, True)
+    check("it walks every chain in scope", "for chain in chains.ALL" in src, True)
+    check("and flags a claim with nothing behind it",
+          "CLAIMS holders" in src, True)
+    check("no chain outside the approved five",
+          len(chains.ALL), 5)
+    check("and they are the approved five",
+          sorted(c.key for c in chains.ALL),
+          ["base", "bnb", "ethereum", "robinhood", "solana"])
 
 
 if __name__ == "__main__":

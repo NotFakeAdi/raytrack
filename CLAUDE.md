@@ -294,6 +294,38 @@ only an explorer can answer, so BNB and Robinhood must not appear in it. They
 are in `EVM_WATCHABLE`. `chain.missing_signals()` is what a card must print
 rather than silently omitting a signal nobody looked for.
 
+## Phases 2-5: what was added, and the one rule they all follow
+
+Four packages, each additive, each importable-from but never importing `audit/`:
+
+    data/       durable store (Postgres or SQLite), cache, API usage
+    intel/      deterministic trades, positions, features, scores, funding
+    services/   ONE implementation per operation, shared by Telegram and web
+    ai/         optional Claude tools, context, tiers -- never load-bearing
+    dashboard/  admin API + React app; fails closed with no ADMIN_API_TOKEN
+
+**The direction of imports is the guarantee.** `audit/` imports none of them,
+so "the bot still works without all of this" is structural rather than a
+promise. Delete any of the four and the watcher is unchanged.
+
+`services/` exists because two front ends is two chances to drift. `/watch CA`
+and a dashboard button both end in `watch_service.start`, and the service is a
+wrapper -- it calls `audit.watch.add` and holds no thresholds of its own.
+
+**Ethereum's RPC serves ~96 blocks of logs.** Measured 2026-09-08 against
+publicnode: 96 back answers, 100 refuses as an archive request. The sweep asked
+for up to `MAX_BLOCK_SPAN` (2000) and advanced its cursor only on success, so
+about thirteen minutes after any stall it asked for a range the node would
+never serve and then asked for the identical range every minute until a
+restart -- Ethereum silently stopped watching. `Chain.max_log_lookback` (64 on
+Ethereum) plus chunked catch-up with a per-chunk cursor advance is the fix. If
+you add a chain, probe this before trusting the default.
+
+**`validate_chains.py` is the antidote to a capability table drifting from
+reality.** Run it before a release. It flags a chain that CLAIMS a capability
+its provider will not serve, which is the failure that ends with a card
+claiming something nobody checked.
+
 ## The intelligence engine (`intel/`)
 
 Phase 3, and additive like `data/`: nothing in `audit/` imports it, nothing in

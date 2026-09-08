@@ -1,5 +1,11 @@
 # Phooka Wallets — Discord
 
+> **Status: currently broken and untested.** `test_discord.py` fails at import
+> because `audit.menu` does not exist, so nothing in this front end is covered
+> by the suite and it may not run at all. It is documented here as it was
+> built; before relying on it, decide whether Discord is supported and either
+> fix the import or remove `dcord/`. Recorded in PRODUCTION_REPORT.md §13.
+
 The same bot as the Telegram one. Same 84 tracked wallets, same scanner, same
 watches, same alert policy, same cards — a different front door.
 

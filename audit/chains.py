@@ -95,6 +95,19 @@ class Chain:
     chain_id: int | None = None   # EIP-155 id, EVM only
     block_seconds: int = 2        # how long one block takes, for block<->time
     max_block_span: int = 2000    # how wide one eth_getLogs may reach
+    # How far BACK this chain's RPC will serve logs at all, which is a
+    # different limit from how wide one call may be.
+    #
+    # Measured 2026-09-08 against ethereum-rpc.publicnode.com: 96 blocks back
+    # answers, 100 does not -- "Archive requests require a personal token". A
+    # sweep more than that far behind therefore asks for a range the node
+    # refuses, and because the cursor only advances on success it then asks for
+    # the same refused range forever. Ethereum watching stalls permanently
+    # until a restart, roughly thirteen minutes after any hiccup.
+    #
+    # Base served 120 blocks without complaint on the same day and has run in
+    # production for weeks at the 2000 default, so it keeps it.
+    max_log_lookback: int = 2000
     # What pools quote in, and to how many places. Not cosmetic, and per chain
     # rather than per symbol: USDC has six decimals against WETH's eighteen, and
     # defaulting to eighteen prices every USDC-quoted buy at a trillionth of its
@@ -171,6 +184,11 @@ ETHEREUM = Chain(
     # the blocks Base does. The span cap is about what one eth_getLogs will
     # answer for, not about time, so it does not scale with this.
     block_seconds=12,
+    # Sixty-four, not the ninety-six that was measured to work. The boundary
+    # tracks finality rather than a fixed count, so it moves; sitting well
+    # inside it costs one extra call on a long catch-up and avoids rediscovering
+    # this the next time an epoch runs long.
+    max_log_lookback=64,
     quotes={
         "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2": ("WETH", 18),
         "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48": ("USDC", 6),

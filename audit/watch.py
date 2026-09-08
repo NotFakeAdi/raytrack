@@ -361,6 +361,12 @@ BACKFILL_BATCH = 30
 # named -- so the cap costs coverage, never correctness.
 BASE_SIGNERS = 8
 
+# How many log windows one sweep will read while catching up. Bounded because
+# this shares a worker with follow-ups and watch expiry: a chain that has been
+# down for a day should catch up over several minutes rather than holding
+# everything else while it reads a day of blocks.
+MAX_LOG_CHUNKS = 6
+
 # Above this many transactions sent, a wallet is machinery.
 #
 # A card went out reading "WHALE added to $CUBE" about an address tagged
@@ -1312,7 +1318,12 @@ async def poll_evm(client, chain, quote_usd: dict | None = None) -> list[dict]:
     since = _db.get(cursor) or (head - 1)
     if head <= since:
         return []
-    frm = max(since + 1, head - evm.MAX_BLOCK_SPAN)
+
+    # How far back this chain's RPC will actually serve, which is not the same
+    # as how wide one call may be. Ethereum's public node refuses anything past
+    # roughly a hundred blocks as an archive request.
+    lookback = min(evm.MAX_BLOCK_SPAN, getattr(chain, "max_log_lookback", evm.MAX_BLOCK_SPAN))
+    frm = max(since + 1, head - lookback)
     if frm > since + 1:
         # Said out loud. The alternative is a gap nobody can see: a sweep that
         # was stalled for two hours quietly skips everything before its window
@@ -1321,12 +1332,36 @@ async def poll_evm(client, chain, quote_usd: dict | None = None) -> list[dict]:
         print(f"[{chain.key} poll] behind by {skipped} blocks "
               f"(~{skipped * chain.block_seconds // 60}m); reading from {frm}")
 
-    try:
-        logs = await b.logs(pools, frm, head)
-    except Exception as e:
-        print(f"[{chain.key} poll]", type(e).__name__, str(e)[:90])
-        return []
-    _db[cursor] = head
+    # Read in chunks the node will answer, and ADVANCE THE CURSOR AS EACH ONE
+    # LANDS.
+    #
+    # The version without this asked for one span of up to two thousand blocks
+    # and advanced the cursor only if the whole thing succeeded. On Ethereum
+    # that span is refused outright, so after any stall longer than about
+    # thirteen minutes the sweep asked for a range the node would never serve,
+    # failed, left the cursor where it was, and asked for the same refused
+    # range on every subsequent minute -- permanently, until a restart reset
+    # the cursor to head. A chain that cannot catch up is a chain that has
+    # silently stopped watching.
+    logs: list = []
+    read_to = since
+    chunks = 0
+    while frm <= head and chunks < MAX_LOG_CHUNKS:
+        upto = min(head, frm + lookback - 1)
+        try:
+            logs += await b.logs(pools, frm, upto)
+        except Exception as e:
+            print(f"[{chain.key} poll]", type(e).__name__, str(e)[:90])
+            break
+        read_to = upto
+        frm = upto + 1
+        chunks += 1
+    if read_to <= since:
+        return []           # nothing was read; leave the cursor for next time
+    if read_to < head:
+        print(f"[{chain.key} poll] caught up to {read_to} of {head}; "
+              f"the rest follows next sweep")
+    _db[cursor] = read_to
     _save(force=False)
 
     grouped: dict[str, list] = {}

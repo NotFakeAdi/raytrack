@@ -141,7 +141,16 @@ def from_market(chain: str, token: str, market: dict | None,
     traffic rather than needing a collector of its own.
     """
     px = (market or {}).get("priceUsd")
-    if not px:
+    # `if not px` let a NEGATIVE price through: -5 is truthy, so a malformed or
+    # hostile market row produced a Price that reported itself as known and was
+    # then multiplied by a quantity. record() refuses to store one, which meant
+    # the bad value never persisted and was therefore easy to miss -- it only
+    # existed in the object handed straight back to the caller.
+    try:
+        px = float(px) if px is not None else None
+    except (TypeError, ValueError):
+        px = None
+    if px is None or px <= 0:
         return none(chain, token)
     now = int(time.time())
     record(chain, token, px, source, ts=now, confidence="spot")

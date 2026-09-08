@@ -124,16 +124,27 @@ def watches(scope: str = Query("active"), chain: str | None = None,
 @router.get("/alerts")
 def alerts(limit: int = Query(50, le=200), chain: str | None = None,
            alert_type: str | None = None, token: str | None = None,
+           days: int | None = Query(None, ge=1, le=3650),
+           outcome: str | None = None,
            authorization: str | None = Header(default=None)):
     _auth(authorization)
     return query_service.alerts(limit=limit, chain=chain,
-                                alert_type=alert_type, token=token)
+                                alert_type=alert_type, token=token,
+                                days=days, outcome=outcome)
+
+
+@router.get("/alerts/series")
+def alerts_series(days: int = Query(14, ge=1, le=365),
+                  authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    return query_service.alerts_over_time(days=days)
 
 
 @router.get("/alerts/{alert_id}")
 def alert_detail(alert_id: int, authorization: str | None = Header(default=None)):
+    """The alert, the token around it, and the calls either side of it."""
     _auth(authorization)
-    return query_service.alert_detail(alert_id)
+    return query_service.alert_context(alert_id)
 
 
 @router.get("/signals")
@@ -143,11 +154,54 @@ def signals(horizon: str = Query("24h"),
     return query_service.signal_performance(horizon=horizon)
 
 
-@router.get("/tokens")
-def tokens(limit: int = Query(50, le=200), chain: str | None = None,
+@router.get("/performance")
+def performance(days: int = Query(90, ge=1, le=3650),
+                authorization: str | None = Header(default=None)):
+    """Every signal at every horizon, in one query rather than six."""
+    _auth(authorization)
+    return query_service.performance_matrix(days=days)
+
+
+@router.get("/intelligence")
+def intelligence(limit: int = Query(15, ge=1, le=50),
+                 authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    return query_service.intelligence(limit=limit)
+
+
+@router.get("/activity")
+def activity(limit: int = Query(40, ge=1, le=150),
+             since: int | None = None,
+             authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    return query_service.live_activity(limit=limit, since=since)
+
+
+@router.get("/search")
+def search(q: str = Query(""), limit: int = Query(12, ge=1, le=40),
            authorization: str | None = Header(default=None)):
     _auth(authorization)
-    return query_service.token_performance(limit=limit, chain=chain)
+    return query_service.search(q, limit=limit)
+
+
+@router.get("/tokens")
+def tokens(limit: int = Query(50, le=200), chain: str | None = None,
+           alert_type: str | None = None, order_by: str = Query("latest"),
+           min_alerts: int = Query(1, ge=1), days: int | None = None,
+           q: str | None = None,
+           authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    return query_service.token_performance(
+        limit=limit, chain=chain, alert_type=alert_type, order_by=order_by,
+        min_alerts=min_alerts, days=days, q=q)
+
+
+@router.get("/tokens/{chain}/{token}")
+def token_detail(chain: str, token: str,
+                 authorization: str | None = Header(default=None)):
+    """One call for the whole token page. §36: no N+1 from the browser."""
+    _auth(authorization)
+    return query_service.token_detail(chain, token)
 
 
 @router.get("/wallets")
@@ -159,18 +213,37 @@ def wallets(limit: int = Query(50, le=200), chain: str | None = None,
 
 
 @router.get("/wallets/{chain}/{address}")
-def wallet_detail(chain: str, address: str,
+def wallet_detail(chain: str, address: str, explain: int = 0,
                   authorization: str | None = Header(default=None)):
+    """The wallet page. Deterministic by default; Claude only if asked.
+
+    `explain=1` adds the model's prose, and only when a key is configured.
+    Leaving it off the default keeps an auto-refreshing page from spending
+    tokens every ten seconds, which is §26 of Phase 5 rather than a nicety.
+    """
     _auth(authorization)
-    from ai import enrich
-    return enrich.for_wallet(chain, address)
+    out = query_service.wallet_detail(chain, address)
+    if explain:
+        from ai import enrich
+        out["enrichment"] = enrich.for_wallet(chain, address)
+    return out
 
 
 @router.get("/scans")
 def scans(days: int = Query(30, ge=1, le=365), limit: int = Query(100, le=500),
+          chain: str | None = None, telegram_id: int | None = None,
+          ok: bool | None = None,
           authorization: str | None = Header(default=None)):
     _auth(authorization)
-    return query_service.scans(limit=limit, days=days)
+    return query_service.scans(limit=limit, days=days, chain=chain,
+                               telegram_id=telegram_id, ok=ok)
+
+
+@router.get("/users/{telegram_id}")
+def user_detail(telegram_id: int, days: int = Query(90, ge=1, le=3650),
+                authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    return query_service.user_detail(telegram_id, days=days)
 
 
 @router.get("/api-usage")
@@ -181,23 +254,62 @@ def api_usage(hours: int = Query(24, ge=1, le=720),
     from data import usage as datausage
     return {"ok": True, "summary": datausage.summary(hours=hours),
             "busiest": datausage.busiest(hours=hours),
-            "cache": datacache.stats()}
+            "cache": datacache.stats(),
+            "series": query_service.usage_series(hours=hours).get("series", [])}
 
 
 @router.get("/health")
 def health(authorization: str | None = Header(default=None)):
     _auth(authorization)
     from ai import claude
-    from audit import evm, market
+    from audit import chains, evm, market
     from data import store as datastore
+    from data import usage as datausage
+
+    # Round trip to the database, measured rather than assumed. "connected"
+    # answers whether a handle exists; this answers whether it responds, and
+    # they come apart exactly when something is wrong.
+    db_ms, db_error = None, None
+    try:
+        from data import engine
+        t0 = time.time()
+        engine.scalar("SELECT 1 AS n", default=None)
+        db_ms = round((time.time() - t0) * 1000, 1)
+    except Exception as e:
+        db_error = f"{type(e).__name__}: {str(e)[:120]}"
+
+    # Provider latency and failures over the last hour, from calls already
+    # made. Nothing here probes anything -- a health page that fires a dozen
+    # requests every time it refreshes is its own outage.
+    providers = {}
+    try:
+        for name, u in datausage.summary(hours=1)["sources"].items():
+            providers[name] = {"calls": u["calls"], "live": u["live"],
+                               "failures": u["failures"],
+                               "rate_limited": u["rate_limited"],
+                               "avg_ms": u["avg_ms"]}
+    except Exception as e:
+        providers = {"error": f"{type(e).__name__}: {str(e)[:80]}"}
+
+    counts = watch_service.counts()
     return {
         "ok": True,
         "store": datastore.health(),
+        "db_latency_ms": db_ms,
+        "db_error": db_error,
         "explorers": evm.explorer_health(),
         "market": market.health(),
         "claude": claude.health(),
-        "watches": watch_service.counts(),
+        "watches": counts,
+        "providers_1h": providers,
+        "chains": [
+            {"key": c.key, "name": c.name, "family": c.family,
+             "capabilities": sorted(c.capabilities),
+             "missing_signals": c.missing_signals(),
+             "watching": counts["by_chain"].get(c.key, 0)}
+            for c in chains.ALL],
         "uptime_seconds": int(time.time() - _BOOTED),
+        "server_time": int(time.time()),
     }
 
 
@@ -228,14 +340,37 @@ async def start_watch(request: Request,
 @router.post("/watches/stop")
 async def stop_watch(request: Request,
                      authorization: str | None = Header(default=None)):
+    """Stop one watch: in one room, or in every room that holds it.
+
+    The dashboard has no chat to speak for. It lists the whole registry, so it
+    sent `chat_id: null` and got a 400 -- the Stop button did nothing and
+    looked like it had worked, which is worse than a button that is visibly
+    missing. `scope: "all"` is the admin form of the same operation and still
+    goes through watch_service, which still goes through audit.watch.remove.
+
+    Stopping every room affects rooms the operator is not in and cannot be
+    undone from here, so it is confirmed server side rather than only by a
+    modal -- a modal is a suggestion and a 400 is a rule.
+    """
     _auth(authorization)
     body = await request.json()
     mint, chat_id = (body.get("mint") or "").strip(), body.get("chat_id")
-    if not mint or chat_id is None:
-        raise HTTPException(400, "mint and chat_id are required")
-    # Stopping one watch is reversible -- start it again -- so it needs no
-    # confirmation. stop_all is not, and does.
+    if not mint:
+        raise HTTPException(400, "mint is required")
+    if body.get("scope") == "all" or chat_id is None:
+        if not body.get("confirm"):
+            raise HTTPException(400, "stopping a watch in every room needs "
+                                     "{\"confirm\": true}, or pass a chat_id "
+                                     "to stop one room")
+        return await watch_service.stop_everywhere(mint)
+    # One room is reversible -- start it again -- so it needs no confirmation.
     return await watch_service.stop(mint, chat_id)
+
+
+@router.get("/watches/{mint}")
+def watch_detail(mint: str, authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    return watch_service.one(mint)
 
 
 @router.post("/watches/stop-all")

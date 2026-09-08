@@ -48,7 +48,13 @@ def norm_address(chain: str, address: str) -> str:
     a = (address or "").strip()
     if not a:
         return a
-    return a.lower() if a.startswith("0x") and len(a) == 42 else a
+    # The PREFIX is matched case-insensitively, the address folded only if it
+    # is. `0XABC…` is a valid spelling of an EVM address and arrives from a
+    # URL bar and from anyone who upper-cased a paste; matching only "0x" let
+    # it through unfolded, which is a second wallet with half the history.
+    # Safe for Solana: base58 has no "0" in its alphabet at all, so no mint or
+    # Solana wallet can begin with one.
+    return a.lower() if a[:2].lower() == "0x" and len(a) == 42 else a
 
 
 def key(chain: str, address: str) -> str:

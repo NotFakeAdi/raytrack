@@ -17,8 +17,12 @@ import time
 try:
     from data import engine, usage
     from data import store as datastore
+    from data.models import norm_address
 except Exception:                                   # pragma: no cover
     engine = usage = datastore = None
+
+    def norm_address(chain, address):               # pragma: no cover
+        return address
 
 # Below this many measured alerts, a performance figure is reported with
 # `meaningful: False` and the caller is expected to say so. Chosen small enough
@@ -79,7 +83,9 @@ def overview(hours: int = 24) -> dict:
 
 @_safe({"ok": False, "alerts": []})
 def alerts(limit: int = 50, chain: str | None = None,
-           alert_type: str | None = None, token: str | None = None) -> dict:
+           alert_type: str | None = None, token: str | None = None,
+           days: int | None = None, since: int | None = None,
+           until: int | None = None, outcome: str | None = None) -> dict:
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
     where, args = ["1=1"], []
@@ -92,6 +98,24 @@ def alerts(limit: int = 50, chain: str | None = None,
     if token:
         where.append("token=?")
         args.append(token.lower() if token.startswith("0x") else token)
+    if days:
+        where.append("triggered_at>=?")
+        args.append(int(time.time()) - days * 86400)
+    if since:
+        where.append("triggered_at>=?")
+        args.append(int(since))
+    if until:
+        where.append("triggered_at<=?")
+        args.append(int(until))
+    if outcome == "positive":
+        where.append("peak_roi_pct>0")
+    elif outcome == "negative":
+        # Explicitly NOT NULL. An alert nobody measured is not a losing alert,
+        # and `peak_roi_pct<=0` would quietly include every unmeasured row on
+        # backends that treat NULL comparisons loosely.
+        where.append("peak_roi_pct IS NOT NULL AND peak_roi_pct<=0")
+    elif outcome == "unmeasured":
+        where.append("peak_roi_pct IS NULL")
     rows = engine.query(
         f"SELECT id, chain, token, symbol, alert_type, triggered_at, "
         f"trigger_price, trigger_mcap, trigger_liquidity, wallets_involved, "
@@ -99,23 +123,10 @@ def alerts(limit: int = 50, chain: str | None = None,
         f"ath_price, peak_roi_pct, max_drawdown_pct "
         f"FROM alerts WHERE {' AND '.join(where)} "
         f"ORDER BY triggered_at DESC LIMIT ?", (*args, limit))
+    perf = _performance_map([r["id"] for r in rows])
     for r in rows:
-        r["performance"] = _performance_for(r["id"])
+        r["performance"] = perf.get(r["id"], {})
     return {"ok": True, "alerts": rows}
-
-
-def _performance_for(alert_id: int) -> dict:
-    rows = engine.query(
-        "SELECT horizon, status, pct_change, measured_at FROM "
-        "alert_performance WHERE alert_id=?", (alert_id,))
-    out = {h: None for h in HORIZONS}
-    for r in rows:
-        # A horizon that could not be read stays None rather than becoming 0.
-        # A rug and a dead index would otherwise both read as "flat".
-        out[r["horizon"]] = (round(r["pct_change"], 1)
-                             if r["status"] == "ok" and r["pct_change"] is not None
-                             else None)
-    return out
 
 
 @_safe({"ok": False})
@@ -160,49 +171,79 @@ def signal_performance(horizon: str = "24h") -> dict:
     for r in rows:
         groups.setdefault(r["kind"], []).append(float(r["pct"]))
 
-    out = []
-    for kind, pcts in sorted(groups.items()):
-        pcts.sort()
-        n = len(pcts)
-        out.append({
-            "signal": kind,
-            "samples": n,
-            # Said explicitly rather than left for a reader to judge from n.
-            "meaningful": n >= MEANINGFUL_SAMPLE,
-            "median_roi": round(pcts[n // 2], 1),
-            "avg_roi": round(sum(pcts) / n, 1),
-            "positive_rate": round(100 * sum(1 for p in pcts if p > 0) / n, 1),
-            "x2_rate": round(100 * sum(1 for p in pcts if p >= 100) / n, 1),
-            "x5_rate": round(100 * sum(1 for p in pcts if p >= 400) / n, 1),
-            "x10_rate": round(100 * sum(1 for p in pcts if p >= 900) / n, 1),
-            "best": round(max(pcts), 1),
-            "worst": round(min(pcts), 1),
-        })
+    # `_rates` is shared with the token page and the performance matrix, so
+    # three screens cannot disagree about what a 2x is over the same alerts.
+    out = [{"signal": kind, **_rates(pcts)}
+           for kind, pcts in sorted(groups.items())]
     return {"ok": True, "horizon": horizon, "signals": out,
             "meaningful_sample": MEANINGFUL_SAMPLE,
             "note": "rates are over MEASURED alerts only; unreadable horizons "
                     "are excluded rather than counted as flat"}
 
 
+# The orderings the Tokens page offers, named here rather than accepted from
+# the query string. A sort key that reaches SQL from a URL is an injection
+# waiting to happen, and an allowlist costs one dict.
+TOKEN_ORDERS = {
+    "latest": "last_alert DESC",
+    "alerts": "alerts DESC",
+    "peak": "peak_roi DESC",
+    "drawdown": "drawdown ASC",
+    "first": "first_alert DESC",
+}
+
+
 @_safe({"ok": False, "tokens": []})
-def token_performance(limit: int = 50, chain: str | None = None) -> dict:
-    """Every watched contract, with what happened after its alerts."""
+def token_performance(limit: int = 50, chain: str | None = None,
+                      alert_type: str | None = None, order_by: str = "latest",
+                      min_alerts: int = 1, days: int | None = None,
+                      q: str | None = None) -> dict:
+    """Every watched contract, with what happened after its alerts.
+
+    Filtered and sorted server side. A dashboard that fetches 2,000 rows and
+    filters them in the browser is fast exactly until the table it reads is
+    large, which is the point at which anyone would notice.
+    """
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
     where, args = [], []
     if chain:
         where.append("a.chain=?")
         args.append(chain)
+    if alert_type:
+        where.append("a.alert_type=?")
+        args.append(alert_type)
+    if days:
+        where.append("a.triggered_at>=?")
+        args.append(int(time.time()) - days * 86400)
+    if q:
+        text = q.strip()
+        where.append("(a.token=? OR a.symbol=? OR a.symbol=?)")
+        args += [text.lower() if text.startswith("0x") else text,
+                 text, text.upper()]
     clause = ("WHERE " + " AND ".join(where)) if where else ""
+    order = TOKEN_ORDERS.get(order_by, TOKEN_ORDERS["latest"])
     rows = engine.query(
         f"SELECT a.chain, a.token, MAX(a.symbol) AS symbol, COUNT(*) AS alerts, "
         f"MIN(a.triggered_at) AS first_alert, MAX(a.triggered_at) AS last_alert, "
         f"SUM(a.dormant_count) AS dormant, SUM(a.freshie_count) AS freshie, "
         f"SUM(a.whale_count) AS whale, MAX(a.peak_roi_pct) AS peak_roi, "
-        f"MIN(a.max_drawdown_pct) AS drawdown "
+        f"MIN(a.max_drawdown_pct) AS drawdown, "
+        f"MAX(a.trigger_mcap) AS best_mcap, MIN(a.trigger_mcap) AS first_mcap "
         f"FROM alerts a {clause} GROUP BY a.chain, a.token "
-        f"ORDER BY last_alert DESC LIMIT ?", (*args, limit))
-    return {"ok": True, "tokens": rows}
+        f"HAVING COUNT(*)>=? ORDER BY {order} LIMIT ?",
+        (*args, min_alerts, limit))
+
+    # Which of these are running right now, so a row can be marked live
+    # without a call per token.
+    try:
+        from . import watch_service
+        live = {w["mint"] for w in watch_service.listing()["watches"]}
+    except Exception:
+        live = set()
+    for r in rows:
+        r["watching"] = r["token"] in live
+    return {"ok": True, "tokens": rows, "orders": sorted(TOKEN_ORDERS)}
 
 
 # ------------------------------------------------------- users / scans ----
@@ -236,14 +277,25 @@ def commands(limit: int = 100, days: int = 7) -> dict:
 
 
 @_safe({"ok": False, "scans": []})
-def scans(limit: int = 100, days: int = 30) -> dict:
+def scans(limit: int = 100, days: int = 30, chain: str | None = None,
+          telegram_id: int | None = None, ok: bool | None = None) -> dict:
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
-    cutoff = int(time.time()) - days * 86400
+    where = ["ts>=?"]
+    args: list = [int(time.time()) - days * 86400]
+    if chain:
+        where.append("chain=?")
+        args.append(chain)
+    if telegram_id is not None:
+        where.append("telegram_id=?")
+        args.append(int(telegram_id))
+    if ok is not None:
+        where.append("ok=?")
+        args.append(1 if ok else 0)
     return {"ok": True, "scans": engine.query(
-        "SELECT chain, token, telegram_id, holders_read, notable, duration_ms,"
-        " ok, error, ts FROM scans WHERE ts>=? ORDER BY ts DESC LIMIT ?",
-        (cutoff, limit))}
+        f"SELECT chain, token, telegram_id, holders_read, notable, duration_ms,"
+        f" ok, error, ts FROM scans WHERE {' AND '.join(where)} "
+        f"ORDER BY ts DESC LIMIT ?", (*args, limit))}
 
 
 # ------------------------------------------------------------- wallets ----
@@ -280,16 +332,812 @@ def wallets(limit: int = 50, chain: str | None = None,
 
 @_safe({"ok": False})
 def database_stats() -> dict:
-    """Row counts and size, for /admin/database."""
+    """Row counts, growth and span, for /admin/database.
+
+    Row counts alone answer "how big" and nothing else. Growth answers "is it
+    still being written to", which is the question an operator actually has --
+    a table frozen at 400 rows since Tuesday is a broken writer, and a count
+    cannot show that.
+    """
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
     from data import schema
-    counts = {}
+    day = int(time.time()) - 86400
+    counts, growth = {}, {}
     for name in schema.TABLES:
         try:
             counts[name] = engine.scalar(f"SELECT COUNT(*) AS n FROM {name}",
                                          default=0)
         except Exception:
+            # None, not 0. A table that could not be counted is not empty.
             counts[name] = None
+
+    # Only tables with a timestamp can report growth, and they are named rather
+    # than guessed: a column called `ts` on one table and `triggered_at` on
+    # another is exactly the sort of thing a loop over table names gets wrong.
+    STAMPED = {"alerts": "triggered_at", "trades": "ts", "scans": "ts",
+               "commands": "ts", "watch_events": "ts", "api_usage": "ts",
+               "token_transfers": "ts", "swaps": "ts", "user_activity": "ts",
+               "watch_targets": "started_ts", "prices": "ts",
+               "position_snapshots": "ts", "funding_edges": "ts",
+               "token_performance_snapshots": "ts"}
+    span = {}
+    for name, col in STAMPED.items():
+        try:
+            growth[name] = engine.scalar(
+                f"SELECT COUNT(*) AS n FROM {name} WHERE {col}>=?", (day,),
+                default=0)
+            row = engine.one(f"SELECT MIN({col}) AS oldest, MAX({col}) AS "
+                             f"newest FROM {name}")
+            if row and row.get("newest"):
+                span[name] = {"oldest": row["oldest"], "newest": row["newest"]}
+        except Exception:
+            growth[name] = None
     return {"ok": True, "backend": engine.backend(), "tables": counts,
+            "growth_24h": growth, "span": span,
+            "total_rows": sum(v for v in counts.values() if v is not None),
             "schema_version": schema.current_version()}
+
+
+# ------------------------------------------------------ shared arithmetic --
+
+def _rates(pcts: list[float]) -> dict:
+    """Positive / 2x / 5x / 10x and the extremes, over measured values only.
+
+    One function rather than one per caller. The token page, the signals table
+    and the performance matrix all print these numbers, and three copies of the
+    "is 100% a 2x" arithmetic is three chances for two screens to disagree
+    about the same alerts -- the drift CLAUDE.md records twice.
+    """
+    pcts = sorted(pcts)
+    n = len(pcts)
+    if not n:
+        return {"samples": 0, "meaningful": False}
+    return {
+        "samples": n,
+        "meaningful": n >= MEANINGFUL_SAMPLE,
+        "median_roi": round(pcts[n // 2], 1),
+        "avg_roi": round(sum(pcts) / n, 1),
+        "positive_rate": round(100 * sum(1 for p in pcts if p > 0) / n, 1),
+        "x2_rate": round(100 * sum(1 for p in pcts if p >= 100) / n, 1),
+        "x5_rate": round(100 * sum(1 for p in pcts if p >= 400) / n, 1),
+        "x10_rate": round(100 * sum(1 for p in pcts if p >= 900) / n, 1),
+        "best": round(max(pcts), 1),
+        "worst": round(min(pcts), 1),
+    }
+
+
+def _performance_map(alert_ids: list[int]) -> dict[int, dict]:
+    """Every horizon for a page of alerts, in ONE query.
+
+    `_performance_for` per row was an N+1: sixty alerts on the Alerts page was
+    sixty-one round trips, and the token page would have added forty more. The
+    shape it returns is identical, so callers did not change.
+    """
+    out: dict[int, dict] = {i: {h: None for h in HORIZONS} for i in alert_ids}
+    if not alert_ids:
+        return out
+    marks = ",".join("?" for _ in alert_ids)
+    for r in engine.query(
+            f"SELECT alert_id, horizon, status, pct_change FROM "
+            f"alert_performance WHERE alert_id IN ({marks})",
+            tuple(alert_ids)):
+        # A horizon that could not be read stays None rather than becoming 0.
+        # A rug and a dead index would otherwise both read as "flat".
+        if r["status"] == "ok" and r["pct_change"] is not None:
+            out[r["alert_id"]][r["horizon"]] = round(r["pct_change"], 1)
+    return out
+
+
+# -------------------------------------------------------- one token, whole --
+
+@_safe({"ok": False})
+def token_detail(chain: str, token: str, *, alert_limit: int = 60,
+                 trade_limit: int = 40) -> dict:
+    """Everything the token page opens with, in one call.
+
+    §36: one detail endpoint rather than ten the browser has to stitch. The
+    deep sections -- full transfer history -- are deliberately NOT here; they
+    are a separate lazy call, because a page that exists is not a reason to
+    read a million transfers.
+    """
+    if not _ready():
+        return {"ok": False, "reason": "no durable store"}
+    from audit import chains
+    addr = norm_address(chain, token)
+
+    row = engine.one("SELECT symbol, name, decimals, holder_count, supply, "
+                     "first_seen, last_seen FROM tokens WHERE chain=? AND "
+                     "address=?", (chain, addr))
+    contract = engine.one("SELECT is_token, verified, proxy, deployer, "
+                          "creation_ts, checked_at FROM contracts WHERE "
+                          "chain=? AND address=?", (chain, addr))
+
+    alerts_rows = engine.query(
+        "SELECT id, chain, token, symbol, alert_type, triggered_at, "
+        "trigger_price, trigger_mcap, trigger_liquidity, wallets_involved, "
+        "dormant_count, freshie_count, whale_count, smart_money_count, "
+        "peak_roi_pct, max_drawdown_pct FROM alerts WHERE chain=? AND token=? "
+        "ORDER BY triggered_at DESC LIMIT ?", (chain, addr, alert_limit))
+    perf = _performance_map([a["id"] for a in alerts_rows])
+    for a in alerts_rows:
+        a["performance"] = perf.get(a["id"], {})
+
+    # Signal quality for THIS token, every horizon, one query.
+    quality: dict[str, dict] = {}
+    for r in engine.query(
+            "SELECT a.alert_type AS kind, p.horizon AS horizon, "
+            "p.pct_change AS pct FROM alert_performance p "
+            "JOIN alerts a ON a.id=p.alert_id WHERE a.chain=? AND a.token=? "
+            "AND p.status='ok' AND p.pct_change IS NOT NULL", (chain, addr)):
+        quality.setdefault(r["kind"], {}).setdefault(r["horizon"], []).append(
+            float(r["pct"]))
+    signal_quality = {kind: {h: _rates(v) for h, v in horizons.items()}
+                      for kind, horizons in quality.items()}
+
+    wallets_rows = engine.query(
+        "SELECT aw.wallet, aw.labels, aw.buy_usd, aw.worth_usd, aw.worth_kind, "
+        "a.alert_type, a.triggered_at, a.id AS alert_id "
+        "FROM alert_wallets aw JOIN alerts a ON a.id=aw.alert_id "
+        "WHERE aw.chain=? AND a.token=? ORDER BY a.triggered_at DESC LIMIT 100",
+        (chain, addr))
+    for w in wallets_rows:
+        w["labels"] = engine.decode(w.get("labels")) or []
+
+    trades_rows = engine.query(
+        "SELECT tx_hash, wallet, side, qty, usd, price_usd, ts, venue "
+        "FROM trades WHERE chain=? AND token=? ORDER BY ts DESC LIMIT ?",
+        (chain, addr, trade_limit))
+
+    snapshots = engine.query(
+        "SELECT ts, price_usd, mcap_usd, liquidity_usd, volume24h FROM "
+        "token_performance_snapshots WHERE chain=? AND token=? "
+        "ORDER BY ts DESC LIMIT 200", (chain, addr))
+    snapshots.reverse()                      # oldest first, for a chart
+
+    from . import watch_service
+    live = watch_service.one(token)
+
+    ch = chains.get(chain)
+    return {
+        "ok": True, "chain": chain, "token": addr,
+        "identity": {
+            "symbol": (row or {}).get("symbol") or (alerts_rows[0]["symbol"]
+                                                    if alerts_rows else None),
+            "name": (row or {}).get("name"),
+            "decimals": (row or {}).get("decimals"),
+            "holder_count": (row or {}).get("holder_count"),
+            "first_seen": (row or {}).get("first_seen"),
+            "last_seen": (row or {}).get("last_seen"),
+            # Absent, not false. A contract nobody read is not an unverified
+            # contract -- the same distinction audit/render.py makes.
+            "known": bool(row),
+        },
+        "contract": contract,
+        "watch": live.get("watch") if live.get("ok") else None,
+        "watch_reason": None if live.get("ok") else live.get("reason"),
+        "alerts": alerts_rows,
+        "alert_count": engine.scalar(
+            "SELECT COUNT(*) AS n FROM alerts WHERE chain=? AND token=?",
+            (chain, addr), default=0),
+        "signal_quality": signal_quality,
+        "wallets": wallets_rows,
+        "trades": trades_rows,
+        "snapshots": snapshots,
+        "missing_signals": ch.missing_signals(),
+        "capabilities": sorted(ch.capabilities),
+        "note": "peak and drawdown are extremes of what was SAMPLED at the six "
+                "horizons, not continuous highs",
+    }
+
+
+# ------------------------------------------------------- one wallet, whole --
+
+@_safe({"ok": False})
+def wallet_detail(chain: str, address: str, *, trade_limit: int = 60) -> dict:
+    """The wallet page, in one call: profile, trades, positions, network.
+
+    The profile is the expensive half and is CACHED rather than rebuilt on
+    every load -- `intel.profile.load` returns one under six hours old, and a
+    rebuild only happens when there is none. A dashboard auto-refreshing every
+    ten seconds must not recompute eleven feature sections each time.
+    """
+    if not _ready():
+        return {"ok": False, "reason": "no durable store"}
+    addr = norm_address(chain, address)
+
+    stored = engine.one(
+        "SELECT chain, address, first_tx_ts, last_tx_ts, tx_count, "
+        "tx_count_exact, worth_usd, worth_kind, position_count, funder, "
+        "first_seen, last_seen FROM wallets WHERE chain=? AND address=?",
+        (chain, addr))
+
+    doc, profile_state = None, "none"
+    try:
+        from intel import profile
+        doc = profile.load(chain, addr, max_age=6 * 3600)
+        profile_state = "cached"
+        if doc is None:
+            doc = profile.build(chain, addr)
+            profile.save(chain, addr, doc)
+            profile_state = "built"
+    except Exception as e:
+        print("[query.wallet_detail profile]", type(e).__name__, str(e)[:120])
+        profile_state = f"unavailable ({type(e).__name__})"
+
+    trades = engine.query(
+        "SELECT tx_hash, token, side, qty, usd, price_usd, ts, venue, source "
+        "FROM trades WHERE chain=? AND wallet=? ORDER BY ts DESC LIMIT ?",
+        (chain, addr, trade_limit))
+    symbols = _symbols(chain, [t["token"] for t in trades])
+    for t in trades:
+        t["symbol"] = symbols.get(t["token"])
+
+    positions = engine.query(
+        "SELECT token, qty, cost_usd, realised_usd, buys, sells, opened_ts, "
+        "closed_ts, updated_ts FROM positions WHERE chain=? AND wallet=? "
+        "ORDER BY updated_ts DESC LIMIT 60", (chain, addr))
+    psym = _symbols(chain, [p["token"] for p in positions])
+    for p in positions:
+        p["symbol"] = psym.get(p["token"])
+
+    appearances = engine.query(
+        "SELECT a.id, a.chain, a.token, a.symbol, a.alert_type, "
+        "a.triggered_at, aw.labels, aw.buy_usd FROM alert_wallets aw "
+        "JOIN alerts a ON a.id=aw.alert_id WHERE aw.chain=? AND aw.wallet=? "
+        "ORDER BY a.triggered_at DESC LIMIT 40", (chain, addr))
+    for a in appearances:
+        a["labels"] = engine.decode(a.get("labels")) or []
+
+    funding_in = engine.query(
+        "SELECT src, asset, amount, usd, tx_hash, ts, confidence, is_exchange "
+        "FROM funding_edges WHERE chain=? AND dst=? ORDER BY ts LIMIT 20",
+        (chain, addr))
+    funding_out = engine.query(
+        "SELECT dst, asset, amount, usd, tx_hash, ts, confidence, is_exchange "
+        "FROM funding_edges WHERE chain=? AND src=? ORDER BY ts DESC LIMIT 20",
+        (chain, addr))
+
+    relationships = engine.query(
+        "SELECT wallet_a, wallet_b, kind, score, confidence, evidence, "
+        "updated_at FROM wallet_relationships WHERE chain=? AND "
+        "(wallet_a=? OR wallet_b=?) ORDER BY score DESC LIMIT 30",
+        (chain, addr, addr))
+    for r in relationships:
+        r["other"] = r["wallet_b"] if r["wallet_a"] == addr else r["wallet_a"]
+        r["evidence"] = engine.decode(r.get("evidence"))
+
+    labels = engine.query(
+        "SELECT label, source, confidence, first_seen, last_seen FROM "
+        "wallet_classifications WHERE chain=? AND wallet=?", (chain, addr))
+
+    return {
+        "ok": True, "chain": chain, "wallet": addr,
+        "stored": stored,
+        "profile": doc,
+        "profile_state": profile_state,
+        "trades": trades,
+        "positions": positions,
+        "alerts": appearances,
+        "funding": {"in": funding_in, "out": funding_out},
+        "relationships": relationships,
+        "labels": labels,
+        "pnl_series": _realised_series(chain, addr),
+        "activity": _wallet_timeline(trades, funding_in, funding_out,
+                                     appearances),
+        "note": "relationships are possible / likely / strong. Common "
+                "ownership is never claimed.",
+    }
+
+
+def _symbols(chain: str, tokens: list[str]) -> dict[str, str]:
+    """Ticker per contract, one query for the page rather than one per row."""
+    uniq = sorted({t for t in tokens if t})
+    if not uniq:
+        return {}
+    marks = ",".join("?" for _ in uniq)
+    return {r["address"]: r["symbol"] for r in engine.query(
+        f"SELECT address, symbol FROM tokens WHERE chain=? AND address IN "
+        f"({marks})", (chain, *uniq)) if r.get("symbol")}
+
+
+def _realised_series(chain: str, wallet: str) -> list[dict]:
+    """Cumulative realised PnL over time, from the sells that were priced.
+
+    Unpriced sells are SKIPPED, not counted as zero -- a line that dips because
+    nothing would quote the token is a chart telling a lie about a trader.
+    """
+    rows = engine.query(
+        "SELECT ts, token, side, usd FROM trades WHERE chain=? AND wallet=? "
+        "AND usd IS NOT NULL ORDER BY ts LIMIT 500", (chain, wallet))
+    running, out = 0.0, []
+    for r in rows:
+        running += float(r["usd"] or 0) * (1 if r["side"] == "sell" else -1)
+        out.append({"ts": r["ts"], "cum_usd": round(running, 2)})
+    return out
+
+
+def _wallet_timeline(trades, funding_in, funding_out, alerts) -> list[dict]:
+    """Trades, funding and alert appearances on one clock."""
+    items = []
+    for t in trades[:40]:
+        items.append({"ts": t.get("ts"), "kind": f"trade_{t.get('side')}",
+                      "detail": t.get("symbol") or (t.get("token") or "")[:10],
+                      "usd": t.get("usd"), "tx_hash": t.get("tx_hash")})
+    for f in funding_in[:10]:
+        items.append({"ts": f.get("ts"), "kind": "funded_by",
+                      "detail": f.get("src"), "usd": f.get("usd"),
+                      "tx_hash": f.get("tx_hash")})
+    for f in funding_out[:10]:
+        items.append({"ts": f.get("ts"), "kind": "funded",
+                      "detail": f.get("dst"), "usd": f.get("usd"),
+                      "tx_hash": f.get("tx_hash")})
+    for a in alerts[:20]:
+        items.append({"ts": a.get("triggered_at"), "kind": "alert",
+                      "detail": a.get("symbol") or a.get("alert_type"),
+                      "alert_id": a.get("id")})
+    return sorted([i for i in items if i.get("ts")],
+                  key=lambda i: -i["ts"])[:60]
+
+
+# --------------------------------------------------------- one alert, whole --
+
+@_safe({"ok": False})
+def alert_context(alert_id: int) -> dict:
+    """`alert_detail` plus what surrounds it: the token, and its other calls.
+
+    "Why did RayTrack alert me and what happened next" needs the alert and the
+    alerts either side of it -- the third dormant buy in an hour means
+    something the first one did not.
+    """
+    base = alert_detail(alert_id)
+    if not base.get("ok"):
+        return base
+    a = base["alert"]
+    chain, token = a["chain"], a["token"]
+
+    a["token_row"] = engine.one(
+        "SELECT symbol, name, holder_count, first_seen FROM tokens WHERE "
+        "chain=? AND address=?", (chain, token))
+    a["neighbours"] = engine.query(
+        "SELECT id, alert_type, triggered_at, wallets_involved, peak_roi_pct "
+        "FROM alerts WHERE chain=? AND token=? AND id<>? "
+        "ORDER BY triggered_at DESC LIMIT 12", (chain, token, alert_id))
+
+    # Scores for the wallets on the card, so the page can say WHO bought
+    # without a call per wallet.
+    addrs = [w["wallet"] for w in a.get("wallets") or []]
+    a["wallet_scores"] = _scores_for(chain, addrs)
+
+    from . import watch_service
+    live = watch_service.one(token)
+    a["watch"] = live.get("watch") if live.get("ok") else None
+    return {"ok": True, "alert": a}
+
+
+def _scores_for(chain: str, wallets: list[str]) -> dict[str, dict]:
+    """Every stored score for a set of wallets, in one query.
+
+    A missing score is an ABSENT KEY, never a zero. `scores.all_scores` returns
+    None when a wallet is too thin to judge, and nothing is written -- so a
+    wallet with no row here is one nobody could judge, which is what the card
+    must say.
+    """
+    uniq = sorted({w for w in wallets if w})
+    if not uniq:
+        return {}
+    marks = ",".join("?" for _ in uniq)
+    out: dict[str, dict] = {}
+    for r in engine.query(
+            f"SELECT wallet, kind, score, computed_at FROM wallet_scores "
+            f"WHERE chain=? AND wallet IN ({marks}) AND score IS NOT NULL",
+            (chain, *uniq)):
+        out.setdefault(r["wallet"], {})[r["kind"]] = {
+            "score": round(float(r["score"]), 1),
+            "computed_at": r["computed_at"]}
+    return out
+
+
+# ---------------------------------------------------------- one user, whole --
+
+@_safe({"ok": False})
+def user_detail(telegram_id: int, days: int = 90) -> dict:
+    if not _ready():
+        return {"ok": False, "reason": "no durable store"}
+    cutoff = int(time.time()) - days * 86400
+    row = engine.one("SELECT telegram_id, username, first_seen, last_seen, "
+                     "command_count FROM users WHERE telegram_id=?",
+                     (telegram_id,))
+    if not row:
+        return {"ok": False, "reason": "no such user"}
+    chats = [r["chat_id"] for r in engine.query(
+        "SELECT DISTINCT chat_id FROM commands WHERE telegram_id=? AND "
+        "chat_id IS NOT NULL LIMIT 50", (telegram_id,))]
+    return {
+        "ok": True,
+        "user": row,
+        "frequency": engine.query(
+            "SELECT command, COUNT(*) AS n, "
+            "SUM(CASE WHEN ok=0 THEN 1 ELSE 0 END) AS failures, "
+            "AVG(duration_ms) AS avg_ms FROM commands WHERE telegram_id=? AND "
+            "ts>=? GROUP BY command ORDER BY n DESC", (telegram_id, cutoff)),
+        "recent": engine.query(
+            "SELECT command, chain, entity, ok, error, duration_ms, ts FROM "
+            "commands WHERE telegram_id=? AND ts>=? ORDER BY ts DESC LIMIT 80",
+            (telegram_id, cutoff)),
+        "scans": engine.query(
+            "SELECT chain, token, holders_read, notable, duration_ms, ok, "
+            "error, ts FROM scans WHERE telegram_id=? ORDER BY ts DESC "
+            "LIMIT 40", (telegram_id,)),
+        "watches": engine.query(
+            "SELECT chain, token, symbol, chat_id, started_ts, ends_ts, "
+            "ended_ts, active FROM watch_targets WHERE user_id=? "
+            "ORDER BY started_ts DESC LIMIT 40", (telegram_id,)),
+        "activity": engine.query(
+            "SELECT kind, detail, chat_id, ts FROM user_activity WHERE "
+            "telegram_id=? ORDER BY ts DESC LIMIT 60", (telegram_id,)),
+        "chats": len(chats),
+        # Deliberately NOT called "alerts received". The store knows which
+        # chats an alert was sent to and which chats this user has typed in;
+        # it does not know who was in the room to read it. Naming it for what
+        # was measured is the difference between a number and a claim.
+        "alerts_in_their_chats": engine.scalar(
+            "SELECT COUNT(*) AS n FROM alerts WHERE chat_id IN (" +
+            ",".join("?" for _ in chats) + ")", tuple(chats), default=0)
+        if chats else 0,
+    }
+
+
+# ------------------------------------------------------------ live activity --
+
+# What each event kind links to. Kept in one table so a new event type cannot
+# be added that nothing can click through to -- §33 says a table must not be a
+# dead end, and a map is easier to keep honest than a switch in the browser.
+ACTIVITY_LINKS = {
+    "alert": "alert", "signal": "token", "watch_started": "token",
+    "watch_stopped": "token", "scan": "token", "trade": "wallet",
+    "command": "user", "provider_error": "api",
+}
+
+
+@_safe({"ok": False, "events": []})
+def live_activity(limit: int = 40, since: int | None = None) -> dict:
+    """One merged feed of everything that just happened.
+
+    Six small indexed reads merged in Python rather than a SQL UNION: the
+    columns differ per table and a UNION would need six casts that behave
+    differently on the two backends, which is a lot of risk for a list.
+    """
+    if not _ready():
+        return {"ok": False, "reason": "no durable store"}
+    cutoff = since or (int(time.time()) - 86400)
+    per = max(5, min(limit, 60))
+    out: list[dict] = []
+
+    for a in engine.query(
+            "SELECT id, chain, token, symbol, alert_type, triggered_at AS ts, "
+            "wallets_involved, dormant_count, freshie_count, whale_count, "
+            "trigger_mcap FROM alerts WHERE triggered_at>=? "
+            "ORDER BY triggered_at DESC LIMIT ?", (cutoff, per)):
+        out.append({"kind": "alert", "ts": a["ts"], "chain": a["chain"],
+                    "title": a["symbol"] or a["token"][:10],
+                    "label": a["alert_type"],
+                    "detail": f"{a['dormant_count']}D / {a['freshie_count']}F "
+                              f"/ {a['whale_count']}W",
+                    "usd": a["trigger_mcap"], "target": a["id"],
+                    "token": a["token"]})
+
+    for w in engine.query(
+            "SELECT chain, token, wallet, kind, buy_usd, ts FROM watch_events "
+            "WHERE ts>=? ORDER BY ts DESC LIMIT ?", (cutoff, per)):
+        out.append({"kind": "signal", "ts": w["ts"], "chain": w["chain"],
+                    "title": w["token"][:10], "label": w["kind"],
+                    "detail": w["wallet"][:10] + "…", "usd": w["buy_usd"],
+                    "target": w["token"], "token": w["token"],
+                    "wallet": w["wallet"]})
+
+    for t in engine.query(
+            "SELECT chain, token, symbol, chat_id, started_ts, ended_ts, "
+            "active FROM watch_targets WHERE started_ts>=? OR ended_ts>=? "
+            "ORDER BY started_ts DESC LIMIT ?", (cutoff, cutoff, per)):
+        if t["started_ts"] and t["started_ts"] >= cutoff:
+            out.append({"kind": "watch_started", "ts": t["started_ts"],
+                        "chain": t["chain"],
+                        "title": t["symbol"] or t["token"][:10],
+                        "label": "watch started", "detail": f"chat {t['chat_id']}",
+                        "target": t["token"], "token": t["token"]})
+        if t["ended_ts"] and t["ended_ts"] >= cutoff:
+            out.append({"kind": "watch_stopped", "ts": t["ended_ts"],
+                        "chain": t["chain"],
+                        "title": t["symbol"] or t["token"][:10],
+                        "label": "watch stopped", "detail": f"chat {t['chat_id']}",
+                        "target": t["token"], "token": t["token"]})
+
+    for s in engine.query(
+            "SELECT chain, token, telegram_id, holders_read, ok, error, ts "
+            "FROM scans WHERE ts>=? ORDER BY ts DESC LIMIT ?", (cutoff, per)):
+        out.append({"kind": "scan", "ts": s["ts"], "chain": s["chain"],
+                    "title": s["token"][:10], "label": "scan",
+                    "detail": (s["error"] or f"{s['holders_read'] or 0} holders")
+                    if not s["ok"] else f"{s['holders_read'] or 0} holders",
+                    "ok": bool(s["ok"]), "target": s["token"],
+                    "token": s["token"]})
+
+    for c in engine.query(
+            "SELECT telegram_id, command, chain, entity, ok, ts FROM commands "
+            "WHERE ts>=? ORDER BY ts DESC LIMIT ?", (cutoff, per)):
+        out.append({"kind": "command", "ts": c["ts"], "chain": c["chain"],
+                    "title": f"/{c['command']}", "label": "command",
+                    "detail": (c["entity"] or "")[:14] or "—",
+                    "ok": bool(c["ok"]), "target": c["telegram_id"]})
+
+    for e in engine.query(
+            "SELECT source, category, chain, status, ts FROM api_usage "
+            "WHERE ts>=? AND ok=0 ORDER BY ts DESC LIMIT ?", (cutoff, per)):
+        out.append({"kind": "provider_error", "ts": e["ts"], "chain": e["chain"],
+                    "title": e["source"], "label": "provider error",
+                    "detail": f"{e['category']} · {e['status'] or 'failed'}",
+                    "ok": False, "target": e["source"]})
+
+    out.sort(key=lambda e: -(e.get("ts") or 0))
+    return {"ok": True, "events": out[:limit], "links": ACTIVITY_LINKS,
+            "server_time": int(time.time())}
+
+
+# ----------------------------------------------------------- performance ----
+
+@_safe({"ok": False, "matrix": {}})
+def performance_matrix(days: int = 90) -> dict:
+    """Every signal at every horizon, in one query.
+
+    The Performance page needs 6 horizons x N signals. Six calls to
+    `signal_performance` would be six scans of the same join for the same
+    rows; this is one, grouped in Python.
+    """
+    if not _ready():
+        return {"ok": False, "reason": "no durable store"}
+    cutoff = int(time.time()) - days * 86400
+    rows = engine.query(
+        "SELECT a.alert_type AS kind, p.horizon AS horizon, "
+        "p.pct_change AS pct FROM alert_performance p "
+        "JOIN alerts a ON a.id=p.alert_id WHERE a.triggered_at>=? AND "
+        "p.status='ok' AND p.pct_change IS NOT NULL", (cutoff,))
+    grouped: dict[str, dict[str, list]] = {}
+    for r in rows:
+        grouped.setdefault(r["kind"], {}).setdefault(r["horizon"], []).append(
+            float(r["pct"]))
+    matrix = {kind: {h: _rates(v) for h, v in hz.items()}
+              for kind, hz in grouped.items()}
+
+    # Pending and unreadable are reported beside the measured ones. A signal
+    # with 40 alerts and 3 measurements is not a signal with 3 alerts, and only
+    # this line can tell them apart.
+    coverage = engine.query(
+        "SELECT a.alert_type AS kind, p.status AS status, COUNT(*) AS n "
+        "FROM alert_performance p JOIN alerts a ON a.id=p.alert_id "
+        "WHERE a.triggered_at>=? GROUP BY a.alert_type, p.status", (cutoff,))
+    cov: dict[str, dict] = {}
+    for c in coverage:
+        cov.setdefault(c["kind"], {})[c["status"]] = c["n"]
+
+    return {"ok": True, "days": days, "horizons": list(HORIZONS),
+            "matrix": matrix, "coverage": cov,
+            "meaningful_sample": MEANINGFUL_SAMPLE,
+            "totals": engine.query(
+                "SELECT alert_type AS kind, COUNT(*) AS alerts, "
+                "MIN(triggered_at) AS first_alert, MAX(triggered_at) AS "
+                "last_alert FROM alerts WHERE triggered_at>=? "
+                "GROUP BY alert_type", (cutoff,)),
+            "note": "rates are over MEASURED alerts only; a horizon that could "
+                    "not be read is excluded rather than counted as flat"}
+
+
+@_safe({"ok": False, "series": []})
+def alerts_over_time(days: int = 14) -> dict:
+    """Alerts per day per type, for the chart on the Alerts page."""
+    if not _ready():
+        return {"ok": False, "reason": "no durable store"}
+    cutoff = int(time.time()) - days * 86400
+    return {"ok": True, "series": engine.query(
+        "SELECT (triggered_at/86400)*86400 AS day, alert_type AS kind, "
+        "COUNT(*) AS n FROM alerts WHERE triggered_at>=? "
+        "GROUP BY (triggered_at/86400)*86400, alert_type ORDER BY day",
+        (cutoff,))}
+
+
+# ---------------------------------------------------------- intelligence ----
+
+@_safe({"ok": False})
+def intelligence(limit: int = 15) -> dict:
+    """Rankings, and an honest account of which ones cannot be produced yet.
+
+    Every list here is empty until something fills the table underneath it.
+    That is reported as a named gap rather than as an empty panel: an empty
+    "top smart money" reads as "no wallet is smart", and the truth is usually
+    "no wallet has enough trades to score".
+    """
+    if not _ready():
+        return {"ok": False, "reason": "no durable store"}
+
+    def top(kind: str) -> list[dict]:
+        return engine.query(
+            "SELECT s.wallet, s.score, s.computed_at, w.chain, w.worth_usd, "
+            "w.worth_kind, w.tx_count FROM wallet_scores s "
+            "LEFT JOIN wallets w ON w.chain=s.chain AND w.address=s.wallet "
+            "WHERE s.kind=? AND s.score IS NOT NULL "
+            "ORDER BY s.score DESC LIMIT ?", (kind, limit))
+
+    profitable = engine.query(
+        "SELECT chain, wallet, SUM(realised_usd) AS realised, "
+        "COUNT(*) AS tokens, SUM(buys) AS buys, SUM(sells) AS sells "
+        "FROM positions GROUP BY chain, wallet HAVING SUM(sells)>0 "
+        "ORDER BY realised DESC LIMIT ?", (limit,))
+    active = engine.query(
+        "SELECT chain, wallet, COUNT(*) AS trades, MAX(ts) AS last_trade "
+        "FROM trades GROUP BY chain, wallet ORDER BY trades DESC LIMIT ?",
+        (limit,))
+    clusters = engine.query(
+        "SELECT id, chain, kind, score, confidence, size, updated_at FROM "
+        "wallet_clusters ORDER BY updated_at DESC LIMIT ?", (limit,))
+    relations = engine.query(
+        "SELECT chain, wallet_a, wallet_b, kind, score, confidence, "
+        "updated_at FROM wallet_relationships ORDER BY updated_at DESC "
+        "LIMIT ?", (limit,))
+    rescored = engine.query(
+        "SELECT chain, wallet, kind, score, computed_at FROM wallet_scores "
+        "WHERE score IS NOT NULL ORDER BY computed_at DESC LIMIT ?", (limit,))
+    repeaters = engine.query(
+        "SELECT aw.chain, aw.wallet, COUNT(*) AS appearances, "
+        "COUNT(DISTINCT a.token) AS tokens, MAX(a.triggered_at) AS last_seen "
+        "FROM alert_wallets aw JOIN alerts a ON a.id=aw.alert_id "
+        "GROUP BY aw.chain, aw.wallet HAVING COUNT(*)>1 "
+        "ORDER BY appearances DESC LIMIT ?", (limit,))
+
+    # Why a list is empty, when it is. Named for the table that has to fill
+    # first, because "no data" tells an operator nothing they can act on.
+    gaps = []
+    if not engine.scalar("SELECT COUNT(*) AS n FROM transactions", default=0):
+        gaps.append("bot and arbitrage scores need per-transaction timing; "
+                    "nothing writes the transactions table yet, so those "
+                    "scores are absent rather than low")
+    if not engine.scalar("SELECT COUNT(*) AS n FROM trades", default=0):
+        gaps.append("no trades are stored yet, so profit, activity and smart "
+                    "money rankings have nothing to rank")
+    if not engine.scalar("SELECT COUNT(*) AS n FROM funding_edges", default=0):
+        gaps.append("no funding edges are stored yet, so relationships and "
+                    "clusters are empty rather than absent")
+
+    return {"ok": True,
+            "smart_money": top("smart_money"), "bots": top("bot"),
+            "kol_like": top("kol_like"), "traders": top("trader"),
+            "whales": top("whale"),
+            "profitable": profitable, "active": active,
+            "clusters": clusters, "relationships": relations,
+            "rescored": rescored, "repeat_signals": repeaters,
+            "gaps": gaps,
+            "note": "a wallet with no score was not judged low — it had too "
+                    "few samples to judge at all"}
+
+
+# ---------------------------------------------------------------- search ----
+
+@_safe({"ok": False, "results": []})
+def search(q: str, limit: int = 12) -> dict:
+    """Resolve one box of text to the thing it names.
+
+    Deliberately several small exact-or-prefix lookups rather than one clever
+    query: an admin pasting a contract wants that contract, and a LIKE across
+    six tables would rank it below a symbol that happens to contain the string.
+    """
+    if not _ready():
+        return {"ok": False, "reason": "no durable store"}
+    text = (q or "").strip()
+    # Two characters, unless it is a number: alert #7 and a short id are both
+    # one character and both real things to look up. A one-letter free-text
+    # search is not, and would scan every table for nothing.
+    if len(text) < 2 and not text.isdigit():
+        return {"ok": True, "query": text, "results": []}
+    if not text:
+        return {"ok": True, "query": text, "results": []}
+    out: list[dict] = []
+    low = text.lower()
+
+    def add(kind, chain, ident, label, sub):
+        out.append({"kind": kind, "chain": chain, "id": ident,
+                    "label": label, "sub": sub})
+
+    looks_evm = low.startswith("0x") and len(low) == 42
+    looks_hash = low.startswith("0x") and len(low) == 66
+    key = low if looks_evm or looks_hash else text
+
+    if looks_hash:
+        for r in engine.query(
+                "SELECT chain, wallet, token, side, usd, ts FROM trades "
+                "WHERE tx_hash=? LIMIT 5", (low,)):
+            add("wallet", r["chain"], r["wallet"], r["wallet"][:14] + "…",
+                f"{r['side']} · tx {low[:10]}…")
+        for r in engine.query(
+                "SELECT chain, signer, ts FROM transactions WHERE tx_hash=? "
+                "LIMIT 3", (low,)):
+            if r.get("signer"):
+                add("wallet", r["chain"], r["signer"], r["signer"][:14] + "…",
+                    "signer of " + low[:10] + "…")
+        if not out:
+            # A hash we hold nothing for is SAID so, rather than silently
+            # returning nothing that looks like "no such transaction".
+            return {"ok": True, "query": text, "results": [],
+                    "reason": "that looks like a transaction hash, and this "
+                              "store holds no rows for it"}
+
+    for r in engine.query(
+            "SELECT chain, address, symbol, name, holder_count FROM tokens "
+            "WHERE address=? LIMIT 6", (key,)):
+        add("token", r["chain"], r["address"], r["symbol"] or r["address"][:12],
+            r["name"] or "token")
+    for r in engine.query(
+            "SELECT chain, address, worth_usd, tx_count FROM wallets "
+            "WHERE address=? LIMIT 6", (key,)):
+        add("wallet", r["chain"], r["address"], r["address"][:14] + "…",
+            "wallet")
+
+    if not looks_evm and not looks_hash:
+        for r in engine.query(
+                "SELECT chain, address, symbol, name FROM tokens WHERE "
+                "symbol=? OR symbol=? LIMIT ?", (text, text.upper(), limit)):
+            add("token", r["chain"], r["address"], r["symbol"],
+                r["name"] or "token")
+        uname = text.lstrip("@")
+        for r in engine.query(
+                "SELECT telegram_id, username, command_count FROM users WHERE "
+                "username=? LIMIT 5", (uname,)):
+            add("user", None, r["telegram_id"], "@" + (r["username"] or ""),
+                f"{r['command_count']} commands")
+        if text.isdigit():
+            for r in engine.query(
+                    "SELECT telegram_id, username, command_count FROM users "
+                    "WHERE telegram_id=? LIMIT 2", (int(text),)):
+                add("user", None, r["telegram_id"],
+                    "@" + (r["username"] or str(r["telegram_id"])),
+                    f"{r['command_count']} commands")
+            for r in engine.query(
+                    "SELECT id, chain, token, symbol, alert_type FROM alerts "
+                    "WHERE id=? LIMIT 1", (int(text),)):
+                add("alert", r["chain"], r["id"],
+                    f"alert #{r['id']}",
+                    f"{r['alert_type']} · {r['symbol'] or r['token'][:10]}")
+
+    # Live watches are searched too: the thing an operator is looking for is
+    # often the one running right now, which may have no stored rows at all.
+    try:
+        from . import watch_service
+        for w in watch_service.listing()["watches"]:
+            if (w["mint"].lower() == low or
+                    (w.get("symbol") or "").lower() == low):
+                if not any(r["id"] == w["mint"] for r in out):
+                    add("token", w["chain"], w["mint"],
+                        w.get("symbol") or w["mint"][:12], "watching now")
+    except Exception:
+        pass
+
+    seen, uniq = set(), []
+    for r in out:
+        k = (r["kind"], r["chain"], str(r["id"]))
+        if k not in seen:
+            seen.add(k)
+            uniq.append(r)
+    return {"ok": True, "query": text, "results": uniq[:limit]}
+
+
+# ------------------------------------------------------------- api usage ----
+
+@_safe({"ok": False, "series": []})
+def usage_series(hours: int = 24) -> dict:
+    """Calls, cache hits and failures per hour per provider."""
+    if not _ready():
+        return {"ok": False, "reason": "no durable store"}
+    cutoff = int(time.time()) - hours * 3600
+    return {"ok": True, "hours": hours, "series": engine.query(
+        "SELECT (ts/3600)*3600 AS bucket, source, COUNT(*) AS calls, "
+        "SUM(cache_hit) AS hits, SUM(CASE WHEN ok=0 THEN 1 ELSE 0 END) AS "
+        "failures FROM api_usage WHERE ts>=? "
+        "GROUP BY (ts/3600)*3600, source ORDER BY bucket", (cutoff,))}

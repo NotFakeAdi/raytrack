@@ -80,6 +80,46 @@ async def stop(mint: str, chat_id) -> dict:
     return _ok(mint=mint)
 
 
+async def stop_everywhere(mint: str) -> dict:
+    """Stop one watch in every room that holds it. The admin-level stop.
+
+    This exists because the dashboard has no chat to speak for. It lists the
+    whole registry, so every row it shows may be held by several rooms and by
+    none that the operator is in -- and `stop(mint, chat_id)` with no chat_id
+    was the bug: the UI sent null, the API refused it as a missing field, and
+    the button did nothing while looking like it had worked.
+
+    It is still not a second implementation. `watch.chats_for` names the rooms
+    and `watch.remove` does the removing, once per room, exactly as /unwatch
+    does -- so a watch stopped here leaves the registry, the webhook and the
+    durable table in the same state as one stopped from Telegram.
+    """
+    rooms = watch.chats_for(mint)
+    if not rooms:
+        return _no("nothing is watching that", mint=mint)
+    entry = watch.entry(mint) or {}
+    chain = entry.get("chain") or "solana"
+    stopped, failed = [], []
+    for chat_id in rooms:
+        try:
+            if await watch.remove(mint, chat_id):
+                stopped.append(chat_id)
+                if datarecord:
+                    datarecord.watch_closed(mint, chat_id, chain=chain)
+            else:
+                failed.append(chat_id)
+        except Exception as e:
+            failed.append(chat_id)
+            print("[watch_service.stop_everywhere]", type(e).__name__, str(e)[:90])
+    if not stopped:
+        return _no("could not stop it in any room", mint=mint, failed=failed)
+    # `failed` travels even on success. "Stopped in 3 of 4 rooms" is a
+    # different sentence from "stopped", and a caller that cannot tell them
+    # apart will print the second one.
+    return _ok(mint=mint, chain=chain, rooms_stopped=len(stopped),
+               chats=stopped, failed=failed)
+
+
 async def stop_all(chat_id) -> dict:
     try:
         stopped = await watch.remove_all(chat_id)
@@ -111,22 +151,58 @@ def listing(chat_id=None) -> dict:
                            "until": max(s.get("until") or 0 for s in live.values()),
                            "alerts": sum(1 for v in (entry.get("alerted") or {}).values()
                                          if isinstance(v, dict) and v.get("labels"))},
-                          rooms=len(live)))
+                          rooms=len(live), chats=[int(c) for c in live]))
     return _ok(watches=sorted(out, key=lambda w: w["until"]), scope="all")
 
 
-def _shape(row: dict, rooms: int | None = None) -> dict:
+def one(mint: str) -> dict:
+    """One live watch, or a refusal that says it is not running.
+
+    Separate from `listing()` so a detail page does not walk the whole registry
+    to find a row it already has the key for.
+    """
+    entry = watch.entry(mint)
+    if not entry:
+        return _no("not being watched", mint=mint)
+    now = time.time()
+    live = {c: s for c, s in (entry.get("chats") or {}).items()
+            if (s.get("until") or 0) > now}
+    if not live:
+        return _no("the watch has expired", mint=mint)
+    row = _shape({**entry, "mint": mint,
+                  "until": max(s.get("until") or 0 for s in live.values()),
+                  "alerts": sum(1 for v in (entry.get("alerted") or {}).values()
+                                if isinstance(v, dict) and v.get("labels"))},
+                 rooms=len(live), chats=[int(c) for c in live])
+    # Per-room detail, which the whole-registry listing deliberately omits:
+    # one page about one token can afford it, a table of forty cannot.
+    row["seats"] = [{"chat_id": int(c),
+                     "started": s.get("at"),
+                     "until": s.get("until"),
+                     "mcap_at_watch": s.get("mcapAt")}
+                    for c, s in sorted(live.items())]
+    return _ok(watch=row)
+
+
+def _shape(row: dict, rooms: int | None = None,
+           chats: list | None = None) -> dict:
     chain = row.get("chain") or "solana"
     return {
         "mint": row.get("mint"),
         "symbol": row.get("symbol"),
+        "name": row.get("name") or None,
         "chain": chain,
         "pool": row.get("pool"),
+        "pools": row.get("pools") or None,
         "until": row.get("until"),
         "seconds_left": max(0, int((row.get("until") or 0) - time.time())),
+        "started": row.get("added"),
         "alerts": row.get("alerts", 0),
         "mcap_at_watch": row.get("mcapAtWatch"),
         "rooms": rooms,
+        # The rooms themselves, so a dashboard can stop one seat rather than
+        # all of them. Admin-only data on an admin-only route.
+        "chats": chats,
         "missing_signals": chains.get(chain).missing_signals(),
     }
 

@@ -230,6 +230,75 @@ def is_evm(address: str) -> bool:
     return bool(EVM_ADDRESS.match((address or "").strip()))
 
 
+
+
+_SEEN: dict = {}
+
+
+def _seen(key: str, ok: bool, why: str = "") -> None:
+    r = _SEEN.setdefault(key, {"ok": 0, "refused": 0, "last": None})
+    if ok:
+        r["ok"] += 1
+    else:
+        r["refused"] += 1
+        r["last"] = f"{why} at {time.strftime('%H:%M:%SZ', time.gmtime())}"
+
+
+def explorer_health() -> dict | str:
+    """What the explorers have actually been doing, counted since boot.
+
+    Observed rather than probed: every number here comes from a call the bot
+    was making anyway, so this costs nothing and describes the traffic that
+    matters instead of one synthetic request that may get lucky.
+
+    It exists because base.blockscout.com went fully down on 2026-09-08 -- 503
+    to every request, /stats included, and the paid host proxying the same
+    upstream returned "Service unavailable" -- and there was no way to see that
+    from outside. "Base keeps failing" was a guess nobody could check against
+    anything, which is the same gap /health was built to close for lockdown and
+    the market indexes.
+
+    Only the OUTCOME of a call is counted, not each attempt: a 500 that the
+    retry turns into an answer is the retry working, and counting it as a
+    refusal would make a healthy chain look broken.
+    """
+    out = {}
+    for k, r in _SEEN.items():
+        tried = r["ok"] + r["refused"]
+        out[k] = ("answering" if not r["refused"]
+                  else f"{r['refused']} refused of {tried} since boot — "
+                       f"last {r['last']}")
+    return out or "no explorer calls yet"
+
+
+class ExplorerDown(Exception):
+    """The explorer refused. Nothing was learned about the token.
+
+    Its own type because it produces a different sentence from a contract that
+    genuinely is not there, and the two were sharing one. Reported live and
+    measured 2026-09-08: base.blockscout.com answered 503 to every call,
+    /stats included, while DexScreener and GeckoTerminal both described the
+    pasted token (CUBES OS, $569k FDV) without trouble. /scan replied "That
+    contract does not answer on Base", which reads as a verdict on the token
+    and was a verdict on the explorer.
+    """
+
+
+def _refusal(e) -> bool:
+    """Was that the explorer failing, rather than answering?
+
+    A 404 is an answer -- resolve_chain reads it as "this chain has never heard
+    of that address", which is how the two chains are told apart. A 5xx, a 429,
+    a timeout or a dropped connection are the host being unavailable, and
+    anything said about the token on the strength of one is a finding invented
+    out of a failed lookup.
+    """
+    if isinstance(e, httpx.HTTPStatusError):
+        code = e.response.status_code
+        return code >= 500 or code == 429
+    return isinstance(e, BaseException)
+
+
 async def resolve_chain(client, ca: str, market: dict | None = None):
     """Which EVM chain a contract is on. The index first, the explorers after.
 
@@ -461,20 +530,28 @@ class EvmChain:
             r = await self.c.get(f"{self.chain.scan}{path}", params=params,
                                  timeout=timeout)
             r.raise_for_status()
+            _seen(self.chain.key, True)
             return r.json()
         except httpx.HTTPStatusError as e:
             code = e.response.status_code
             # 404 and the other 4xx are the server answering. 429 is the one
             # exception: it is a refusal wearing a client-error code.
             if code < 500 and code != 429:
+                # Counted as an answer, because it is one. A chain probe leans
+                # on exactly this -- see resolve_chain -- and marking every
+                # miss a refusal would report a healthy explorer as failing
+                # every time somebody pasted an address it had not seen.
+                _seen(self.chain.key, True)
                 raise
             if attempt >= SCAN_TRIES - 1:
+                _seen(self.chain.key, False, f"HTTP {code}")
                 raise
-        except Exception:
+        except Exception as e:
             # A timeout or a dropped connection, and priced differently -- see
             # TIMEOUT_TRIES. Repeating a call that already burned the full
             # timeout is the expensive kind of hope.
             if attempt >= TIMEOUT_TRIES - 1:
+                _seen(self.chain.key, False, type(e).__name__)
                 raise
         await asyncio.sleep(SCAN_BACKOFF[min(attempt, len(SCAN_BACKOFF) - 1)])
         return await self._scan(path, attempt + 1, timeout, **params)
@@ -643,7 +720,13 @@ class EvmChain:
             self._scan(f"/tokens/{ca}"),
             self._scan(f"/addresses/{ca}"),
             return_exceptions=True)
-        addr = addr if isinstance(addr, dict) else {}
+        # Held before either result is flattened into a dict, because the
+        # difference between "the explorer said no" and "the explorer said
+        # nothing" only exists here, and both halves of the card below depend
+        # on it.
+        refused = [e for e in (meta, addr) if _refusal(e)]
+        addr_ok = isinstance(addr, dict)
+        addr = addr if addr_ok else {}
         # /addresses carries the whole token object alongside the contract
         # flags, so when /tokens 500s -- which it does intermittently on Base,
         # measured at two failures in eight calls -- the answer is already in
@@ -652,6 +735,13 @@ class EvmChain:
         if not isinstance(meta, dict) or not meta.get("address_hash"):
             meta = addr.get("token") if isinstance(addr.get("token"), dict) else None
         if not isinstance(meta, dict) or not meta.get("address_hash"):
+            # Which of the two sentences depends on why, not on the outcome.
+            # Both end with no token; only one of them is about the token.
+            if refused:
+                raise ExplorerDown(
+                    f"{self.chain.name}'s explorer is not answering right now, "
+                    "so that contract could not be read. That is the explorer "
+                    "rather than the token — it is worth asking again shortly.")
             raise ValueError(f"That contract does not answer on {self.chain.name}.")
 
         dec = int(meta.get("decimals") or 18)
@@ -668,8 +758,14 @@ class EvmChain:
             # the metadata, so /holders on this chain costs one call.
             "holderCount": int(meta.get("holders_count") or 0) or None,
             "authorityModel": "erc20",
-            "verified": bool(addr.get("is_verified")),
-            "proxy": bool(addr.get("proxy_type") or addr.get("implementations")),
+            # None, not False, when the read that carries them failed. Both
+            # come from /addresses, which refuses about one call in six on
+            # Base, and False there printed "Source not published — nobody
+            # outside can read what it does" over tokens whose source is
+            # published perfectly well. An unread flag is not a finding.
+            "verified": bool(addr.get("is_verified")) if addr_ok else None,
+            "proxy": (bool(addr.get("proxy_type") or addr.get("implementations"))
+                      if addr_ok else None),
             # Free: it comes back in the /addresses call already being made for
             # the two flags above. It was simply not read, so the `team` label
             # -- "this wallet deployed the token" -- could never fire on an EVM

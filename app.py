@@ -887,6 +887,10 @@ async def health():
         # failures were being printed to readers as facts.
         "repairs":     repairs.summary(),
         "market":      audit_market.health(),
+        # The EVM explorers, counted from the calls already made. Blockscout
+        # goes down as a whole host, not per address, and until this was here
+        # the only symptom was a command answering something wrong.
+        "explorers":   audit_evm.explorer_health(),
     }
     if state["lockdown"]:
         missing.append("LOCKDOWN IS ON (only the home rooms answer)")

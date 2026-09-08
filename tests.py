@@ -5296,6 +5296,115 @@ def test_remove_does_not_claim_to_have_removed_a_token_it_never_tracked():
           "mint in store.all()" in useg and "/remove" in useg, True)
 
 
+def test_a_dead_explorer_is_not_a_verdict_on_the_token():
+    """Reported: "/scan 0x33f5658a7c4614fc714059643b3e0e5a37408b02" on Base
+    answered "That contract does not answer on Base."
+
+    The contract answers perfectly well. It is CUBES OS (CUBE), $569k FDV, and
+    both DexScreener and GeckoTerminal described it in full at the moment the
+    scan refused. base.blockscout.com was returning 503 to every single call --
+    /stats included, so the whole host, not that address -- and get_token could
+    not tell a refusal from a 404. A failed lookup was printed as a finding
+    about the token, which is the one thing this codebase is not allowed to do.
+
+    The second half is the same mistake reached from the other side: the
+    contract flags come from /addresses, which refuses about one call in six on
+    Base, and a failed read arrived as False. That printed "Source not
+    published — nobody outside can read what it does" over tokens whose source
+    is published.
+    """
+    import asyncio
+    import httpx
+    from audit import chains, evm, render
+
+    def resp(code, body=None):
+        req = httpx.Request("GET", "https://base.blockscout.com/api/v2/tokens/0x")
+        return httpx.Response(code, json=(body if body is not None else {}),
+                              request=req)
+
+    # What counts as the explorer failing, rather than the explorer answering.
+    err = lambda c: httpx.HTTPStatusError("x", request=resp(c).request,
+                                          response=resp(c))
+    check("a 503 is the host refusing", evm._refusal(err(503)), True)
+    check("so is a 500", evm._refusal(err(500)), True)
+    check("and a 429", evm._refusal(err(429)), True)
+    check("a timeout is too", evm._refusal(httpx.ReadTimeout("slow")), True)
+    check("a 404 is an ANSWER, not a refusal", evm._refusal(err(404)), False)
+    check("and so is no exception at all", evm._refusal(None), False)
+
+    keep = evm.SCAN_BACKOFF
+    evm.SCAN_BACKOFF = (0.0, 0.0, 0.0)     # the retries are real; the waits need not be
+    try:
+        class Down:
+            """base.blockscout.com on 2026-09-08: 503 to everything."""
+            async def get(self, url, **kw):
+                return resp(503)
+
+        try:
+            asyncio.run(evm.EvmChain(Down(), chains.BASE).get_token("0xcube"))
+            said = "no exception"
+        except Exception as e:
+            said = f"{type(e).__name__}: {e}"
+        check("a dead explorer raises its own kind of failure",
+              said.startswith("ExplorerDown"), True)
+        check("and says so as the explorer, not the token",
+              "not answering" in said and "does not answer on" not in said, True)
+
+        class Absent:
+            """A live explorer that has genuinely never heard of the address."""
+            async def get(self, url, **kw):
+                return resp(404)
+
+        try:
+            asyncio.run(evm.EvmChain(Absent(), chains.BASE).get_token("0xnope"))
+            said = "no exception"
+        except Exception as e:
+            said = f"{type(e).__name__}: {e}"
+        check("a real 404 still says the contract does not answer",
+              said, "ValueError: That contract does not answer on Base.")
+
+        # Half down: the token reads, the flags do not.
+        class FlagsDown:
+            async def get(self, url, **kw):
+                if "/tokens/" in url:
+                    return resp(200, {"address_hash": "0xcube", "symbol": "CUBE",
+                                      "decimals": "9", "total_supply": "1000",
+                                      "holders_count": "12"})
+                return resp(500)
+
+        tok = asyncio.run(evm.EvmChain(FlagsDown(), chains.BASE).get_token("0xcube"))
+        check("the token still reads when only the flags are down",
+              tok["symbol"], "CUBE")
+        check("but verification is unknown, not false", tok["verified"], None)
+        check("and so is upgradeability", tok["proxy"], None)
+    finally:
+        evm.SCAN_BACKOFF = keep
+
+    # The card the flags reach. Unknown must not print either verdict.
+    line = render._authorities(tok)
+    check("an unread flag does not accuse the token",
+          "Source not published" in (line or ""), False)
+    check("nor hand it a clean bill", "not upgradeable" in (line or ""), False)
+    check("it says the flags could not be read",
+          "could not be read" in (line or ""), True)
+
+    # A flag that WAS read still speaks.
+    check("an unverified contract is still called out",
+          "Source not published" in (render._authorities(
+              {"authorityModel": "erc20", "verified": False, "proxy": False}) or ""),
+          True)
+    check("and a verified one still gets its line",
+          "Verified, not upgradeable" in (render._authorities(
+              {"authorityModel": "erc20", "verified": True, "proxy": False}) or ""),
+          True)
+
+    # And the scan card is what calls it -- a guard nothing invokes has passed
+    # its own test for four releases before.
+    import inspect
+    check("the scan card asks _authorities for the ERC-20 answer",
+          "_authorities(t)" in inspect.getsource(render.summary), True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

@@ -97,6 +97,27 @@ minutes. One retry left one history read in four unanswered, which is a dormant
 wallet buying in silence. Four attempts fixes it and costs almost nothing,
 because the refusals return in about a second.
 
+**Base's Blockscout also goes down as a whole host, and that is not the same
+as its random 500s.** 2026-09-08: `base.blockscout.com` returned **503 to every
+call**, `/stats` included, for at least forty minutes. It was not the address
+and not rate limiting — `eth.blockscout.com` answered 200 throughout, and both
+DexScreener and GeckoTerminal described the token in question (CUBES OS, $569k
+FDV) in full. The paid API is no escape: `api.blockscout.com/v2/api` with
+`chain_id=8453` proxies the same upstream and returned
+`{"error":"Service unavailable","source":"upstream"}`. There is no alternate
+host — `base-mainnet.`, `blockscout-base-mainnet.` and `base.blockscout.io` are
+all 404 or dead.
+
+So on Base, plan for zero, not for flaky. `get_token` used to report this as
+"That contract does not answer on Base", which reads as a verdict on the token;
+`_refusal()` and `ExplorerDown` exist so a 5xx/429/timeout cannot be printed as
+a 404. The same mistake ran the other way through the contract flags: `verified`
+and `proxy` come from `/addresses`, and a failed read arriving as `False` printed
+"Source not published" over published source. They are `None` when unread, and
+`_authorities` distinguishes all three states. `/health` now carries
+`state.explorers`, counted from calls already made — check it first when Base
+"keeps failing".
+
 **But a timeout is not a 500, and must not be retried as often.** Making the
 refusals better made the slow calls four times worse: `SCAN_TRIES = 4` turned a
 25s timeout into a 101s one. `TIMEOUT_TRIES = 2` is separate for that reason.

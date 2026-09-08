@@ -16,6 +16,30 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.08.68",
+        "headline": "An explorer having a bad day stops being a verdict on your token",
+        "fixed": [
+            "<b>/scan</b> on Base answered <i>“That contract does not answer on "
+            "Base”</i> for a contract that answers perfectly well. Blockscout’s "
+            "whole Base host was down — 503 to every request — and a failed "
+            "lookup was being printed as a finding about the token. It now says "
+            "the explorer is not answering, which is a different sentence "
+            "because it is a different fact.",
+            "A token whose contract flags could not be read was told "
+            "<i>“Source not published — nobody outside can read what it does”</i>. "
+            "That read comes from an endpoint Base refuses about one call in "
+            "six, and a failed read was arriving as a No. Unknown is now said "
+            "as unknown, and a clean bill is only given where both flags were "
+            "actually looked at.",
+        ],
+        "added": [
+            "<b>/health</b> now reports what the Base and Ethereum explorers "
+            "have actually been doing, counted from the calls already made. "
+            "When Base goes quiet, that is now something you can look up "
+            "rather than guess at.",
+        ],
+    },
+    {
         "version": "2026.09.07.67",
         "headline": "/remove and /unwatch stop being confusable in silence",
         "fixed": [

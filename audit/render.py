@@ -448,11 +448,21 @@ def _authorities(t: dict, m: dict | None = None) -> str | None:
         if t.get("proxy"):
             warn.append("⚠️ <b>Upgradeable</b> — <i>the code behind this address "
                         "can be replaced</i>")
-        if not t.get("verified"):
+        # `is False`, not falsy. An unread flag arrives as None and means
+        # nobody looked, which is not the same claim as "nobody published it".
+        if t.get("verified") is False:
             warn.append("⚠️ <b>Source not published</b> — <i>nobody outside can "
                         "read what it does</i>")
         if warn:
             return "\n".join(warn)
+        # The clean bill only where both flags were actually read. Blockscout
+        # dropping the /addresses call left them both None, and the line below
+        # would then hand a token a padlock on the strength of two reads that
+        # never happened — the same mistake as printing "both revoked" over an
+        # ERC-20, arrived at from the other direction.
+        if t.get("verified") is None or t.get("proxy") is None:
+            return ("<i>Contract flags could not be read — no word either way on "
+                    "whether the source is published or the code upgradeable</i>")
         return ("📄 <b>Verified, not upgradeable</b> — <i>note this chain has no "
                 "mint or freeze authority to revoke</i>")
 

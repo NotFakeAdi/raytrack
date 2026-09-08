@@ -33,6 +33,7 @@ import repairs
 import intro
 from data import store as datastore
 from data import performance as dataperf
+from data import followup as datafollowup
 from data import record as datarecord
 from audit import chart as audit_chart
 import trackprefs
@@ -548,6 +549,33 @@ async def followup_worker() -> None:
                     dataperf.measure_due(client, audit_market.market_for), 45)
             except Exception as e:
                 print("[perf]", type(e).__name__, str(e)[:90])
+
+            # And what the WALLET did, which is the half a chart cannot show.
+            # Reads rows the bot already wrote -- no chain call, no extra API
+            # cost -- and sends only the checkpoints where something actually
+            # changed. A follow-up that fires six times per alert to say "still
+            # holding" is a channel people mute.
+            try:
+                datafollowup.sweep()
+                for step in datafollowup.due():
+                    try:
+                        step["detail"] = datastore.engine.decode(step.get("detail"))
+                        sent = await commands.tg(
+                            client, "sendMessage", chat_id=step["chat_id"],
+                            text=audit_render.followup(step), parse_mode="HTML",
+                            disable_web_page_preview=True,
+                            reply_to_message_id=step.get("message_id"),
+                            allow_sending_without_reply=True)
+                        # Marked only when Telegram ACCEPTED it, so a refused
+                        # update is retried rather than silently lost.
+                        if (sent or {}).get("ok"):
+                            datafollowup.mark_sent(step["alert_id"],
+                                                   step["horizon"],
+                                                   step["chain"])
+                    except Exception as e:
+                        print("[followup send]", type(e).__name__, str(e)[:90])
+            except Exception as e:
+                print("[followup]", type(e).__name__, str(e)[:90])
             # Watches end by themselves. Dropping the pool from the webhook is
             # the point: an expired watch that keeps streaming is a watch that
             # never really stopped.

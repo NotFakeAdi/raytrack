@@ -238,6 +238,40 @@ def wallet_detail(chain: str, address: str, explain: int = 0,
     return out
 
 
+@router.get("/signals/recent")
+def recent_signals(chain: str, wallet: str | None = None,
+                   token: str | None = None, limit: int = Query(5, ge=1, le=25),
+                   authorization: str | None = Header(default=None)):
+    """The last few alerts about one wallet or token, with outcomes."""
+    _auth(authorization)
+    return query_service.signals_for(chain, wallet=wallet, token=token,
+                                     limit=limit)
+
+
+@router.get("/alerts/{alert_id}/outcome")
+def alert_outcome(alert_id: int,
+                  authorization: str | None = Header(default=None)):
+    """What the market did AND what the wallet did, kept apart."""
+    _auth(authorization)
+    return query_service.alert_outcome(alert_id)
+
+
+@router.get("/scans/history")
+def scan_history(chat_id: str, chain: str, token: str,
+                 limit: int = Query(10, ge=1, le=50),
+                 authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    return query_service.scan_history(chat_id, chain, token, limit=limit)
+
+
+@router.get("/scans/detail")
+def scan_detail(chat_id: str, chain: str, token: str,
+                authorization: str | None = Header(default=None)):
+    """The latest scan, the one before it, and the diff the room was shown."""
+    _auth(authorization)
+    return query_service.scan_detail(chat_id, chain, token)
+
+
 @router.get("/scans")
 def scans(days: int = Query(30, ge=1, le=365), limit: int = Query(100, le=500),
           chain: str | None = None, telegram_id: int | None = None,

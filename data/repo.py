@@ -599,6 +599,53 @@ def overview(hours: int = 24) -> dict:
     }
 
 
+# How many past signals a card or a page shows. Five is what fits on a phone
+# without pushing the event itself off the screen.
+RECENT_SIGNALS = 5
+
+
+@safe([])
+def recent_signals(chain: str, *, wallet: str | None = None,
+                   token: str | None = None, limit: int = RECENT_SIGNALS,
+                   before_id: int | None = None) -> list[dict]:
+    """The last few alerts about this wallet, or this token, with outcomes.
+
+    ONE implementation, read by the Telegram card and by the dashboard, so the
+    two cannot show a different history of the same wallet.
+
+    `before_id` exists for the card: an alert must not list itself among the
+    signals that preceded it, and "the last five" computed a moment after the
+    row is written would include the row.
+
+    Alert-time and outcome fields are kept apart in the shape returned:
+    `signal_score` is what was known then, `peak_roi_pct` is what happened
+    after. Mixing them is how a history becomes future-leaky.
+    """
+    where, args = ["1=1"], []
+    if chain:
+        where.append("a.chain=?")
+        args.append(chain)
+    if wallet:
+        where.append("aw.wallet=?")
+        args.append(norm_address(chain, wallet))
+    if token:
+        where.append("a.token=?")
+        args.append(norm_address(chain, token))
+    if before_id:
+        where.append("a.id<?")
+        args.append(int(before_id))
+
+    join = ("JOIN alert_wallets aw ON aw.alert_id=a.id " if wallet else "")
+    return engine.query(
+        f"SELECT a.id, a.chain, a.token, a.symbol, a.alert_type, "
+        f"a.triggered_at, a.trigger_mcap, a.peak_roi_pct, a.max_drawdown_pct, "
+        f"i.signal_score, i.buy_significance, i.wallet_quality "
+        f"FROM alerts a {join}"
+        f"LEFT JOIN alert_intel i ON i.alert_id=a.id AND i.chain=a.chain "
+        f"WHERE {' AND '.join(where)} "
+        f"ORDER BY a.triggered_at DESC LIMIT ?", (*args, limit))
+
+
 @safe([])
 def signal_performance(horizon: str = "24h", min_alerts: int = 1) -> list[dict]:
     """Which alert type actually performed, at one horizon.

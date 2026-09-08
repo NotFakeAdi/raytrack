@@ -511,6 +511,66 @@ def score_vs_outcome(horizon: str = "24h", days: int = 90) -> dict:
                     "not know yet."}
 
 
+@_safe({"ok": False, "signals": []})
+def signals_for(chain: str, wallet: str | None = None,
+                token: str | None = None, limit: int = 5) -> dict:
+    """The last few alerts about one wallet or one token, with their outcomes.
+
+    §24: one implementation. The Telegram card calls repo.recent_signals
+    through ai/enrich, the dashboard calls it through here, and neither has its
+    own copy of the query -- two histories of the same wallet that disagree is
+    the drift this layer exists to prevent.
+    """
+    if not _ready():
+        return {"ok": False, "reason": "no durable store", "signals": []}
+    from data import repo
+    return {"ok": True, "signals": repo.recent_signals(
+        chain, wallet=wallet, token=token, limit=limit)}
+
+
+@_safe({"ok": False})
+def alert_outcome(alert_id: int) -> dict:
+    """Market outcome and wallet outcome, kept apart (§23)."""
+    if not _ready():
+        return {"ok": False, "reason": "no durable store"}
+    from data import followup
+    out = followup.outcome(alert_id)
+    return {"ok": bool(out), "outcome": out}
+
+
+@_safe({"ok": False, "scans": []})
+def scan_history(chat_id, chain: str, token: str, limit: int = 10) -> dict:
+    """Every stored scan of one token by one room, newest first."""
+    from . import scan_diff
+    got = scan_diff.history(chat_id, chain, token, limit=limit)
+    return {"ok": bool(got.get("available")), **got}
+
+
+@_safe({"ok": False})
+def scan_detail(chat_id, chain: str, token: str) -> dict:
+    """The latest scan, the one before it, and the changes between them.
+
+    Recomputed from the two STORED snapshots rather than from a live scan: the
+    dashboard must show what the room was actually told, and re-scanning to
+    render a page would both cost the API budget and answer a different
+    question.
+    """
+    from . import scan_diff
+    latest = scan_diff.previous(chat_id, chain, token)
+    if not latest:
+        return {"ok": False, "reason": "this chat has not scanned that token"}
+    prior = scan_diff.previous(chat_id, chain, token, before=latest["ts"])
+    diff = scan_diff.compare({"holders": latest.get("holders") or [],
+                              "market": {"marketCap": latest.get("mcap_usd"),
+                                         "liquidityUsd": latest.get("liquidity_usd")},
+                              "stats": {"uniqueOwners": latest.get("holder_count")}},
+                             prior) if prior else {
+        "available": False,
+        "reason": "only one scan of this token is stored for this chat"}
+    return {"ok": True, "latest": latest, "previous": prior, "diff": diff,
+            "history": scan_diff.history(chat_id, chain, token).get("scans", [])}
+
+
 # -------------------------------------------------------- one token, whole --
 
 @_safe({"ok": False})

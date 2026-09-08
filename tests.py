@@ -8132,6 +8132,425 @@ def test_the_watcher_still_does_not_need_claude():
     check("the card reads the payload it is handed instead",
           'hit.get("intel")' in render_src, True)
 
+
+# ---------------------------------------------------------------------------
+# Phase 7: what changed since last time.
+#
+# A second /scan used to produce a card identical to the first with different
+# numbers, and a follow-up used to say "token +23%" -- a fact about a chart
+# that anyone can read off a chart. Both now answer the question the reader
+# actually had, and both refuse to answer it when they cannot.
+# ---------------------------------------------------------------------------
+
+def _scan_result(holders, mcap=92_000, liq=31_000, token="0x" + "77" * 20):
+    return {
+        "token": {"symbol": "ASTEROID", "mint": token, "supply": "1000000",
+                  "decimals": 18},
+        "market": {"marketCap": mcap, "liquidityUsd": liq, "volume24h": 18_000,
+                   "priceUsd": 0.00009},
+        "stats": {"uniqueOwners": 412, "totalTokenAccounts": 500,
+                  "pooledPct": 4.0, "circulating": "900000", "topNPct": 41.0,
+                  "flaggedPct": 3.0, "counts": {}, "scanned": len(holders),
+                  "notable": sum(1 for h in holders if h.get("notable")),
+                  "notablePct": 12.0, "apiCalls": 10, "cacheHits": 4,
+                  "cacheSize": 1, "elapsed": 4.1},
+        "pricing": {}, "gmgnStatus": None, "excluded": [], "entry": {},
+        "holders": holders,
+    }
+
+
+def _holder(owner, usd, notable=True, labels=None, worth=None, scores=None):
+    return {"owner": owner, "usd": usd, "pctCirculating": round(usd / 1000, 3),
+            "notable": notable, "labels": labels or [], "worthUsd": worth,
+            "scores": scores}
+
+
+def _backdate(ds, chat_id, seconds=1800):
+    ds.engine.execute("UPDATE scan_snapshots SET ts=? WHERE chat_id=?",
+                      (int(time.time()) - seconds, str(chat_id)), write=True)
+
+
+def test_a_second_scan_says_what_changed():
+    """The first scan and the second looked identical with different numbers."""
+    import os
+    import tempfile
+    from data import store as ds
+    from services import scan_diff
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "scan1.db"))
+
+    TOKEN = "0x" + "77" * 20
+    A, B, C, D, E = (f"Wallet{n}" + "x" * 30 for n in "ABCDE")
+
+    first = scan_diff.for_scan(
+        _scan_result([_holder(A, 430), _holder(B, 4800), _holder(C, 3200),
+                      _holder(D, 120, notable=False)]),
+        chat_id=-100, chain="base", token=TOKEN)
+    check("the first scan has nothing to compare against", first["available"], False)
+    check("and says exactly that rather than 'no changes'",
+          "first scan of this token in this chat" in first["reason"], True)
+
+    _backdate(ds, -100)
+    second = scan_diff.for_scan(
+        _scan_result([_holder(A, 2240),                 # upsized
+                      _holder(B, 1100),                 # reduced
+                      _holder(D, 140, notable=False),   # noise
+                      _holder(E, 2100, labels=["smart_money"], worth=240_000)],
+                     mcap=141_000, liq=38_000),
+        chat_id=-100, chain="base", token=TOKEN)
+
+    kinds = {c["kind"]: c for c in second["changes"]}
+    check("an arrival is reported", kinds["new"]["owner"], E)
+    check("a departure is reported", kinds["gone"]["owner"], C)
+    check("someone who added is reported", kinds["upsized"]["owner"], A)
+    check("and what they went from and to", kinds["upsized"]["was"], 430)
+    check("someone who sold down is reported", kinds["reduced"]["owner"], B)
+    check("dust that barely moved is NOT reported",
+          any(c["owner"] == D for c in second["changes"]), False)
+
+    # The token's own move, so a position that rose with the price is not read
+    # as a decision somebody made.
+    check("the token's own movement is carried",
+          second["market"]["mcap_pct"] > 0, True)
+    check("and so is liquidity", second["market"]["liquidity_pct"] > 0, True)
+
+
+def test_one_chat_never_sees_another_chats_scan_history():
+    """Two rooms have looked at the same contract at different times."""
+    import os
+    import tempfile
+    from data import store as ds
+    from services import scan_diff
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "scan2.db"))
+    TOKEN = "0x" + "88" * 20
+    A = "WalletA" + "x" * 30
+
+    scan_diff.for_scan(_scan_result([_holder(A, 1000)], token=TOKEN),
+                       chat_id=-100, chain="base", token=TOKEN)
+    _backdate(ds, -100)
+    other = scan_diff.for_scan(_scan_result([_holder(A, 9000)], token=TOKEN),
+                               chat_id=-999, chain="base", token=TOKEN)
+    check("a different chat has no history of its own", other["available"], False)
+
+    mine = scan_diff.for_scan(_scan_result([_holder(A, 9000)], token=TOKEN),
+                              chat_id=-100, chain="base", token=TOKEN)
+    check("but this chat does", mine["available"], True)
+    check("and sees its own change", mine["counts"].get("upsized"), 1)
+
+    # The same token on a different CHAIN is a different thing.
+    cross = scan_diff.for_scan(_scan_result([_holder(A, 9000)], token=TOKEN),
+                               chat_id=-100, chain="ethereum", token=TOKEN)
+    check("and a different chain is a different token",
+          cross["available"], False)
+
+
+def test_a_scan_difference_is_not_a_scan_change():
+    """Every holder moves a little between two reads. Reporting all of it is
+    a wall of noise that trains people to skip the section."""
+    import os
+    import tempfile
+    from data import store as ds
+    from services import scan_diff
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "scan3.db"))
+    TOKEN = "0x" + "99" * 20
+    BIG, DUST = "WalletBig" + "x" * 28, "WalletDust" + "x" * 27
+
+    scan_diff.for_scan(
+        _scan_result([_holder(BIG, 100_000), _holder(DUST, 12)], token=TOKEN),
+        chat_id=-100, chain="base", token=TOKEN)
+    _backdate(ds, -100)
+
+    # A whale trimming 3%: large in dollars, small in share. A dust position
+    # tripling: large in share, trivial in dollars. Neither is news.
+    quiet = scan_diff.for_scan(
+        _scan_result([_holder(BIG, 97_000), _holder(DUST, 36)], token=TOKEN),
+        chat_id=-100, chain="base", token=TOKEN)
+    check("a 3% trim on a large bag is not reported",
+          any(c["owner"] == BIG for c in quiet["changes"]), False)
+    check("nor is $24 of dust tripling",
+          any(c["owner"] == DUST for c in quiet["changes"]), False)
+    check("and the card says why nothing is listed",
+          "not reported" in quiet["note"], True)
+
+    # Both tests are needed, and both are stated.
+    check("a relative threshold exists", scan_diff.THRESHOLDS["position_pct"] > 0, True)
+    check("and an absolute one", scan_diff.THRESHOLDS["position_usd"] > 0, True)
+
+    # Now something real.
+    _backdate(ds, -100)
+    loud = scan_diff.for_scan(
+        _scan_result([_holder(BIG, 20_000), _holder(DUST, 36)], token=TOKEN),
+        chat_id=-100, chain="base", token=TOKEN)
+    check("an 80% reduction IS reported",
+          any(c["owner"] == BIG for c in loud["changes"]), True)
+
+
+def test_two_scans_seconds_apart_are_one_scan():
+    """Everything that moved is the market moving, not anybody deciding."""
+    import os
+    import tempfile
+    from data import store as ds
+    from services import scan_diff
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "scan4.db"))
+    TOKEN = "0x" + "aa" * 20
+    A = "WalletA" + "x" * 30
+
+    scan_diff.for_scan(_scan_result([_holder(A, 1000)], token=TOKEN),
+                       chat_id=-100, chain="base", token=TOKEN)
+    fast = scan_diff.for_scan(_scan_result([_holder(A, 5000)], token=TOKEN),
+                              chat_id=-100, chain="base", token=TOKEN)
+    check("a rescan seconds later reports nothing", fast["available"], False)
+    check("and says why", "too close together" in fast["reason"], True)
+
+
+def test_scan_history_survives_a_restart_and_is_bounded():
+    """It must not be in-process memory, and it must not grow forever."""
+    import os
+    import tempfile
+    from data import store as ds
+    from services import scan_diff
+    path = os.path.join(tempfile.mkdtemp(), "scan5.db")
+    ds.reset_for_tests(path)
+    TOKEN = "0x" + "bb" * 20
+    A = "WalletA" + "x" * 30
+    result = _scan_result([_holder(A, 1000)], token=TOKEN)
+
+    scan_diff.capture(result, chat_id=-100, chain="base", token=TOKEN)
+    ds.close()
+    ds.setup()
+    check("the snapshot is still there after a reconnect",
+          bool(scan_diff.previous(-100, "base", TOKEN)), True)
+
+    for _ in range(scan_diff.SCAN_HISTORY_KEEP + 10):
+        scan_diff.capture(result, chat_id=-100, chain="base", token=TOKEN)
+    n = ds.engine.scalar("SELECT COUNT(*) AS n FROM scan_snapshots "
+                         "WHERE chat_id=?", ("-100",), default=0)
+    check(f"history is capped at {scan_diff.SCAN_HISTORY_KEEP} (kept {n})",
+          n <= scan_diff.SCAN_HISTORY_KEEP, True)
+
+    hist = scan_diff.history(-100, "base", TOKEN)
+    check("and it is readable for a dashboard", hist["available"], True)
+    check("newest first", len(hist["scans"]) > 0, True)
+
+
+def test_the_scan_card_renders_the_diff_and_nothing_without_one():
+    """Additive: a scan with no durable store is the card it always was."""
+    from audit import render
+
+    A, B = "WalletA" + "x" * 30, "WalletB" + "x" * 30
+    result = _scan_result([_holder(A, 2240), _holder(B, 1100)])
+
+    plain = render.summary(result)
+    check("no diff, no section", "SINCE YOUR LAST SCAN" in plain, False)
+
+    diff = {"available": True, "gap_seconds": 1800,
+            "changes": [{"kind": "upsized", "owner": A, "usd": 2240,
+                         "was": 430, "pct": 421.0, "labels": []},
+                        {"kind": "gone", "owner": B, "was": 3200,
+                         "labels": []}],
+            "counts": {"upsized": 1, "gone": 1},
+            "market": {"mcap_pct": 53.0, "liquidity_pct": 23.0,
+                       "holders_now": 412, "holders_then": 400},
+            "note": "..."}
+    card = render.summary({**result, "diff": diff})
+    check("the section appears", "SINCE YOUR LAST SCAN" in card, True)
+    check("an upsize is shown", "UPSIZED" in card, True)
+    check("a departure is shown", "GONE" in card, True)
+    check("the token's own move leads it",
+          card.index("token") < card.index("UPSIZED"), True)
+    check("the card still ends through fit()", len(card) <= render.CAP, True)
+
+    # A first scan says so instead of implying nothing changed.
+    first = render.summary({**result, "diff": {
+        "available": False, "reason": "this is the first scan of this token "
+                                      "in this chat"}})
+    check("a first scan explains itself", "first scan" in first, True)
+    check("and does not claim nothing changed",
+          "No wallet moved" in first, False)
+
+
+def test_a_followup_says_what_the_wallet_did_not_what_the_chart_did():
+    """"Token +23%" is a fact anybody can read off a chart."""
+    import os
+    import tempfile
+    from data import followup, record as datarecord, store as ds
+    from data.models import Trade
+    from ai import enrich
+    from audit import render
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "fu1.db"))
+
+    hit = _hit(buyUsd=1000.0, qty=1_000_000, mcap=92_000,
+               token={"mcap": 92_000, "price": 0.0001, "liquidity": 31_000,
+                      "volume24h": 18_000})
+    aid = datarecord.watch_alert(hit, chat_id=-100, message_id=9,
+                                 intel=enrich.for_alert(hit))
+    ds.repo.record_performance(aid, "1h", mcap_usd=250_000, trigger_mcap=92_000)
+
+    # Nothing observed: recorded, not sent, and NOT called holding on EVM.
+    followup.sweep()
+    step = followup.timeline(aid)[0]
+    check("an unobserved checkpoint is unknown, not holding",
+          step["state"], "unknown")
+    check("and says why", "not evidence" in step["basis"], True)
+    check("it is recorded", len(followup.timeline(aid)), 1)
+    check("but not sent", len(followup.due()), 0)
+
+    # The wallet sells most of it.
+    ds.repo.ingest_trade(Trade(chain="base", tx_hash="0x" + "d2" * 32,
+                               wallet=hit["owner"], token=hit["mint"],
+                               side="sell", qty=930_000, usd=2_400.0,
+                               ts=int(time.time()) + 3600, source="test"))
+    ds.engine.execute("DELETE FROM alert_followups WHERE alert_id=?", (aid,),
+                      write=True)
+    followup.sweep()
+    sold = followup.timeline(aid)[0]
+    check("a sale is observed", sold["state"], "reduced")
+    check("and it is worth sending", bool(sold["significant"]), True)
+
+    card = render.followup({**sold, "symbol": "ASTEROID", "signal_score": 86.0})
+    check("the card leads with what the wallet did",
+          "sold part of the position" in card, True)
+    check("the share is by quantity, not proceeds over cost",
+          "93%" in card, True)
+    check("the market is present but second",
+          card.index("Sold") < card.index("Token"), True)
+    check("and it ties back to the call it grades",
+          "Original signal: 86/100" in card, True)
+
+
+def test_a_followup_does_not_fire_six_times_to_say_nothing():
+    """A channel that pings six times per alert is a channel people mute."""
+    from data import followup
+
+    check("no change is not worth a message",
+          followup.significant("holding", None, None, 1000.0), False)
+    check("a trivial top-up is not either",
+          followup.significant("added", 5.0, None, 1000.0), False)
+    check("a real top-up is",
+          followup.significant("added", 740.0, None, 1000.0), True)
+    check("selling most of a position is",
+          followup.significant("reduced", None, 2400.0, 1000.0, 93.0), True)
+    check("selling a sliver is not",
+          followup.significant("reduced", None, 50.0, 1000.0, 4.0), False)
+    check("an exit always is",
+          followup.significant("exited", None, None, None), True)
+    check("and a sale nobody could size still is",
+          followup.significant("reduced", None, 12.0, None), True)
+
+
+def test_a_followup_is_never_sent_twice():
+    import os
+    import tempfile
+    from data import followup, record as datarecord, store as ds
+    from ai import enrich
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "fu2.db"))
+
+    hit = _hit()
+    aid = datarecord.watch_alert(hit, chat_id=-100, message_id=9,
+                                 intel=enrich.for_alert(hit))
+    ds.repo.record_performance(aid, "5m", mcap_usd=200_000, trigger_mcap=7_500_000)
+    ds.engine.execute(
+        "INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,ts,source) "
+        "VALUES(?,?,?,?,?,?,?,?,?)",
+        ("base", "0x" + "e3" * 32, hit["owner"], hit["mint"], "buy",
+         1000.0, 900.0, int(time.time()) + 60, "test"), write=True)
+
+    followup.sweep()
+    first = len(followup.due())
+    check("a meaningful checkpoint is pending", first, 1)
+    followup.sweep()
+    followup.sweep()
+    check("sweeping again does not duplicate it", len(followup.due()), first)
+    row = followup.timeline(aid)
+    check("nor does it duplicate the row", len(row), 1)
+
+    followup.mark_sent(aid, "5m", "base")
+    check("once sent it is not pending again", len(followup.due()), 0)
+
+
+def test_the_outcome_keeps_the_market_and_the_wallet_apart():
+    """A call that went +200% while the buyer sold at +12% is not a good call
+    for whoever followed it, and one number cannot say that."""
+    import os
+    import tempfile
+    from data import followup, record as datarecord, store as ds
+    from ai import enrich
+    from audit import render
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "fu3.db"))
+
+    hit = _hit()
+    aid = datarecord.watch_alert(hit, chat_id=-100, message_id=9,
+                                 intel=enrich.for_alert(hit))
+    ds.repo.record_performance(aid, "5m", mcap_usd=8_000_000,
+                               trigger_mcap=7_500_000)
+    ds.repo.record_performance(aid, "1h", mcap_usd=20_000_000,
+                               trigger_mcap=7_500_000)
+    followup.sweep()
+
+    out = followup.outcome(aid)
+    check("the market is its own section", "market" in out, True)
+    check("and the wallet is its own section", "wallet" in out, True)
+    check("a measured horizon is a number",
+          out["market"]["by_horizon"]["1h"] > 100, True)
+    check("an unmeasured horizon is None, never 0",
+          out["market"]["by_horizon"].get("24h"), None)
+    check("and the sampling basis is stated",
+          "not a continuous high" in out["market"]["basis"], True)
+
+    card = render.outcome_card(aid, out, "ASTEROID")
+    check("the card has both sections",
+          "MARKET" in card and "WALLET" in card, True)
+    check("an unmeasured horizon prints as unavailable", "n/a" in card, True)
+    check("never as a flat zero", "0.0%" in card, False)
+
+
+def test_a_wallets_last_signals_keep_alert_time_and_outcome_apart():
+    """§13. A history that blends what was known with what happened is one
+    nobody can learn from."""
+    import os
+    import tempfile
+    from data import record as datarecord, repo, store as ds
+    from ai import enrich
+    from audit import render
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "hist.db"))
+
+    ids = []
+    for i in range(3):
+        h = _hit(sig="0x" + f"{i:064x}", mint="0x" + f"{i:040x}",
+                 symbol=f"TOK{i}")
+        ids.append(datarecord.watch_alert(h, chat_id=-100, message_id=i,
+                                          intel=enrich.for_alert(h)))
+    # Only the first has an outcome.
+    ds.engine.execute("UPDATE alerts SET peak_roi_pct=184.0 WHERE id=?",
+                      (ids[0],), write=True)
+
+    rows = repo.recent_signals("base", wallet=_hit()["owner"])
+    check("the wallet's past signals are found", len(rows), 3)
+    check("each carries the score it was given at the time",
+          rows[0]["signal_score"] is not None, True)
+    check("and an outcome only where one was measured",
+          [r["peak_roi_pct"] for r in rows].count(None), 2)
+
+    # An alert must not list itself.
+    before = repo.recent_signals("base", wallet=_hit()["owner"],
+                                 before_id=ids[0])
+    check("an alert does not appear in its own history",
+          any(r["id"] == ids[0] for r in before), False)
+
+    card = render.watch_alert({**_hit(), "intel": {"history": rows,
+                                                   "signal": {}, "buy": {}}})
+    check("the card shows the history", "LAST 3 SIGNALS" in card, True)
+    check("an unmeasured outcome reads as pending", "pending" in card, True)
+    check("never as a flat zero", "▲ 0%" in card, False)
+    check("and the two columns are labelled",
+          "score when called, result after" in card, True)
+
+    # And the dashboard reads the SAME function.
+    import inspect
+    from services import query_service
+    src = inspect.getsource(query_service.signals_for)
+    check("the dashboard reuses the repo query",
+          "repo.recent_signals" in src, True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

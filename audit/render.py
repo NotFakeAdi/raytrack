@@ -2176,6 +2176,134 @@ def _why_scored(intel: dict) -> list[str]:
     return ["", "<b>WHY THIS SCORE</b>", quoted(out)]
 
 
+def followup(step: dict) -> str:
+    """One checkpoint, saying what CHANGED rather than repeating a price.
+
+    "Token +23%" is a fact about a chart that anybody can read off a chart.
+    "The wallet sold 72% of its position while the token was +84%" is a fact
+    about the buyer the alert was about, and it is the only reason to send a
+    second message at all.
+
+    Reads what data/followup.observe recorded and invents nothing: a state of
+    "unknown" is printed as unknown, with the reason, rather than as holding.
+    """
+    sym = _ticker(step.get("symbol") or "")
+    hz = esc(step.get("horizon") or "")
+    state = step.get("state") or "unknown"
+
+    icon, headline = {
+        "added": ("🟢", "added to the position"),
+        "reduced": ("🟠", "sold part of the position"),
+        "exited": ("🔴", "exited"),
+        "holding": ("⚪", "still holding"),
+        "unknown": ("⚫", "no further activity seen"),
+    }.get(state, ("⚪", state))
+
+    L = [f"{icon} <b>{hz} UPDATE</b> · <b>{esc(sym)}</b> — {headline}"]
+
+    body = []
+    if step.get("added_usd"):
+        body.append(f"Added <b>{money(step['added_usd'])}</b>"
+                    + (f" over {step['buys_since']} buys"
+                       if (step.get("buys_since") or 0) > 1 else ""))
+    if step.get("sold_usd"):
+        # The SHARE sold, by quantity. Proceeds over cost is a return, not a
+        # share, and printing it as one produced "sold 240% of what it put in"
+        # about a wallet that sold most of a position after the token tripled.
+        pctq = (step.get("detail") or {}).get("sold_share_pct")             if isinstance(step.get("detail"), dict) else step.get("sold_share_pct")
+        share = f" — <b>{pctq:.0f}%</b> of what it held" if pctq is not None else ""
+        body.append(f"Sold <b>{money(step['sold_usd'])}</b>{share}")
+    realised = (step.get("detail") or {}).get("realised_usd") \
+        if isinstance(step.get("detail"), dict) else step.get("realised_usd")
+    if realised:
+        body.append(f"Realised <b>{signed(realised)}</b>")
+
+    # The market, second and clearly separate. §23: a call that went +200%
+    # while the buyer sold at +12% is not a good call for whoever followed it,
+    # and one number cannot say that.
+    if step.get("market_pct") is not None:
+        body.append(f"Token <b>{_delta(step['market_pct'])}</b> since the alert")
+    else:
+        body.append("<i>Token move not measurable at this checkpoint</i>")
+
+    if state == "unknown" and step.get("basis"):
+        body.append(f"<i>{esc(step['basis'])}</i>")
+
+    L.append(quoted(body))
+
+    if step.get("signal_score") is not None:
+        # Tied back to the call it is grading, which is the whole point of
+        # keeping the alert-time snapshot.
+        L += ["", f"<i>Original signal: {step['signal_score']:.0f}/100</i>"]
+    return fit(L)
+
+
+def outcome_card(alert_id: int, out: dict, symbol: str | None = None) -> str:
+    """The final word on one alert: market outcome and wallet outcome, apart."""
+    m, w = out.get("market") or {}, out.get("wallet") or {}
+    L = [f"📊 <b>OUTCOME</b> · <b>{esc(_ticker(symbol or ''))}</b>", ""]
+
+    rows = []
+    for hz in ("5m", "15m", "30m", "1h", "6h", "24h"):
+        v = (m.get("by_horizon") or {}).get(hz)
+        # A horizon nobody could read prints as unavailable, never as flat.
+        rows.append(f"{hz:>4}  " + (_delta(v) if v is not None else "<i>n/a</i>"))
+    L += ["<b>MARKET</b>", quoted(rows)]
+
+    extremes = []
+    if m.get("peak_sampled_roi") is not None:
+        extremes.append(f"Peak sampled <b>{_delta(m['peak_sampled_roi'])}</b>")
+    if m.get("max_drawdown") is not None:
+        extremes.append(f"Max drawdown <b>{_delta(m['max_drawdown'])}</b>")
+    if extremes:
+        L.append(quoted(extremes + [f"<i>{esc(m.get('basis') or '')}</i>"]))
+
+    wl = []
+    if w.get("final_state"):
+        wl.append(f"Final state <b>{esc(w['final_state'])}</b>")
+    if w.get("added_usd"):
+        wl.append(f"Added {money(w['added_usd'])}")
+    if w.get("sold_usd"):
+        wl.append(f"Sold {money(w['sold_usd'])}")
+    if w.get("realised_usd"):
+        wl.append(f"Realised {signed(w['realised_usd'])}")
+    if w.get("basis") and w.get("final_state") == "unknown":
+        wl.append(f"<i>{esc(w['basis'])}</i>")
+    if wl:
+        L += ["", "<b>WALLET</b>", quoted(wl)]
+    return fit(L)
+
+
+def _history_block(intel: dict) -> list[str]:
+    """This wallet's last few signals, and what came of them.
+
+    §13. Alert-time and outcome are printed as separate columns because they
+    are separate claims: the score is what was known when the call was made,
+    the ROI is what happened afterwards, and a history that blends them is one
+    nobody can learn from.
+
+    An alert with no measured outcome yet prints "pending", never 0% -- an
+    unmeasured call is not a flat call.
+    """
+    rows = (intel or {}).get("history") or []
+    if not rows:
+        return []
+    lines = []
+    for r in rows:
+        when = _ago(r.get("triggered_at")) if r.get("triggered_at") else "?"
+        sym = esc((r.get("symbol") or (r.get("token") or "")[:8]) or "?")
+        kind = esc((r.get("alert_type") or "").replace("_", "+"))
+        score = (f"{r['signal_score']:.0f}" if r.get("signal_score") is not None
+                 else "—")
+        peak = r.get("peak_roi_pct")
+        got = _delta(peak) if peak is not None else "<i>pending</i>"
+        lines.append(f"{when} · <b>{sym}</b> · {kind} · signal {score} → {got}")
+    return ["", f"<b>ITS LAST {len(lines)} SIGNAL"
+                f"{'' if len(lines) == 1 else 'S'}</b> "
+                "<i>— score when called, result after</i>",
+            quoted(lines)]
+
+
 def _worth_tail(read: dict) -> str:
     """The non-exact half of a worth statement, for cards that print their own
     label in front of it ("Net worth ...")."""
@@ -2433,6 +2561,7 @@ def watch_alert(hit: dict) -> str:
     # run, which is what keeps this additive.
     L += _significance_block(intel)
     L += _wallet_block(intel)
+    L += _history_block(intel)
     L += _why_scored(intel)
 
     # The size reason says exactly what the "Wallet worth" line two rows up

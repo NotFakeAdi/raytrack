@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 # --------------------------------------------------------------- reference --
@@ -433,6 +433,42 @@ CREATE TABLE IF NOT EXISTS alert_intel (
   PRIMARY KEY (chain, alert_id)
 )"""
 
+# What the WALLET did after the alert, checkpoint by checkpoint.
+#
+# `alert_performance` answers what the market did; this answers what the buyer
+# did, and they are different questions with different answers. "Token +84%" is
+# a fact about a chart. "The wallet sold 72% of its position while the token
+# was +84%" is a fact about the person the alert was about, and it is the one
+# the reader wanted.
+#
+# `state` is what was OBSERVED, and 'unknown' is a real value: on EVM the sweep
+# watches buys, so a sell that never crossed a watched pool is not visible here
+# and must not be reported as holding. `basis` records what the observation was
+# built from so a reader can tell a measured exit from an unobserved one.
+TABLES["alert_followups"] = """
+CREATE TABLE IF NOT EXISTS alert_followups (
+  alert_id      INT_ NOT NULL,
+  horizon       TEXT_ NOT NULL,
+  chain         TEXT_ NOT NULL,
+  token         TEXT_ NOT NULL,
+  wallet        TEXT_,
+  observed_at   INT_ NOT NULL,
+  state         TEXT_ NOT NULL,
+  basis         TEXT_,
+  buys_since    INT_,
+  sells_since   INT_,
+  added_usd     REAL_,
+  sold_usd      REAL_,
+  position_usd  REAL_,
+  position_qty  REAL_,
+  entry_usd     REAL_,
+  market_pct    REAL_,
+  significant   BOOL_ NOT NULL DEFAULT 0,
+  notified      BOOL_ NOT NULL DEFAULT 0,
+  detail        JSON_,
+  PRIMARY KEY (chain, alert_id, horizon)
+)"""
+
 TABLES["token_performance_snapshots"] = """
 CREATE TABLE IF NOT EXISTS token_performance_snapshots (
   id            PK_,
@@ -772,6 +808,8 @@ INDEXES = [
     # The scan diff reads the most recent row for one room and one token,
     # which is exactly this index and nothing else.
     "CREATE INDEX IF NOT EXISTS ix_scansnap ON scan_snapshots(chat_id, chain, token, ts)",
+    # "which follow-ups are worth sending and have not been sent".
+    "CREATE INDEX IF NOT EXISTS ix_followup_send ON alert_followups(notified, significant)",
 ]
 
 

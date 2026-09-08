@@ -16,6 +16,40 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.08.76",
+        "headline": "Follow-ups say what the wallet did, and scans say what changed",
+        "added": [
+            "After an alert, the bot now checks at 5m, 15m, 30m, 1h, 6h and "
+            "24h whether the <b>wallet</b> added, sold or exited — and messages "
+            "you only when something actually changed. <i>“Token +23%”</i> is a "
+            "fact you can read off a chart; <i>“sold 93% of what it held while "
+            "the token was +172%”</i> is not.",
+            "Every alert now carries <b>the wallet's last 5 signals</b>, with "
+            "the score it was given at the time next to what happened after.",
+            "An <b>OUTCOME</b> view keeps the market result and the wallet's "
+            "own behaviour apart — a call that went +200% while the buyer sold "
+            "at +12% was not a good call for whoever followed it.",
+        ],
+        "fixed": [
+            "Running <b>/scan</b> twice gave you two cards that looked "
+            "identical with different numbers. The second one now has a "
+            "<b>SINCE YOUR LAST SCAN</b> section: who arrived, who left, who "
+            "doubled down, who sold, who crossed into whale size, whose score "
+            "moved.",
+        ],
+        "notes": [
+            "Scan history is per chat. Another room scanning the same token "
+            "does not change what your room is told.",
+            "A difference is not a change: a position has to move both 25% "
+            "and $25 to be listed, and two scans under a minute apart are "
+            "treated as one. The token's own move leads the section, so a "
+            "position that grew with the price is not read as a decision.",
+            "On Base and Ethereum the bot watches buys, so no further "
+            "activity is reported as <i>not seen</i> rather than as still "
+            "holding — it did not look.",
+        ],
+    },
+    {
         "version": "2026.09.08.75",
         "headline": "Alerts now say how significant the buy actually is",
         "added": [

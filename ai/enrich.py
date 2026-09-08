@@ -91,6 +91,19 @@ def for_alert(hit: dict, *, allow_claude: bool = True) -> dict:
             labels=labels, buy=buy,
             quality=quality if quality.get("available") else None)
 
+        # 3b. The wallet's last few signals, and how they turned out.
+        #
+        # §13. Read from the same repo function the dashboard reads, so the
+        # card and the page cannot show a different history of one wallet.
+        # Alert-time and outcome fields stay apart in the row: `signal_score`
+        # is what was known then, `peak_roi_pct` is what happened after.
+        if _ready():
+            try:
+                from data import repo as datarepo
+                out["history"] = datarepo.recent_signals(chain, wallet=wallet)
+            except Exception as e:
+                print("[enrich history]", type(e).__name__, str(e)[:80])
+
         # The tier still decides what may be SPENT, and reads the scores that
         # exist rather than the ones a profile might have had.
         scores = quality.get("scores") or {}

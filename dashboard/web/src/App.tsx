@@ -1,25 +1,56 @@
-// The shell: navigation, and the token gate.
+// The shell: grouped navigation, the status bar, search, and the token gate.
 //
 // The gate is a convenience, not the security boundary. The server refuses an
 // unauthenticated request whatever this component does -- a browser check is
 // a nicety for whoever is typing, and treating it as protection is how an
 // admin surface ends up open to anyone who can open dev tools.
+//
+// The sidebar is grouped rather than flat because the pages answer different
+// kinds of question: what is happening now, what do we know, what has it been
+// worth, and is the machine healthy. A flat list of fourteen makes an operator
+// read all fourteen every time.
 
 import { useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import { getToken, setToken } from "./lib/api";
+import { RefreshProvider } from "./lib/refresh";
+import SearchBox from "./components/SearchBox";
+import StatusBar from "./components/StatusBar";
 
-const PAGES: [string, string][] = [
-  ["", "Overview"],
-  ["users", "Users"],
-  ["watches", "Watches"],
-  ["alerts", "Alerts"],
-  ["tokens", "Tokens"],
-  ["wallets", "Wallets"],
-  ["scans", "Scans"],
-  ["api", "API usage"],
-  ["health", "Health"],
-  ["database", "Database"],
+const GROUPS: { title: string; pages: [string, string, string][] }[] = [
+  {
+    title: "Live",
+    pages: [
+      ["", "Overview", "◎"],
+      ["live", "Watchboard", "◉"],
+      ["activity", "Activity", "≡"],
+    ],
+  },
+  {
+    title: "Intelligence",
+    pages: [
+      ["alerts", "Alerts", "!"],
+      ["tokens", "Tokens", "◇"],
+      ["wallets", "Wallets", "◈"],
+      ["intelligence", "Intelligence", "✦"],
+    ],
+  },
+  {
+    title: "Analytics",
+    pages: [
+      ["performance", "Performance", "▲"],
+      ["scans", "Scans", "⌕"],
+      ["users", "Users", "◍"],
+    ],
+  },
+  {
+    title: "System",
+    pages: [
+      ["health", "Health", "♥"],
+      ["api", "API usage", "⇄"],
+      ["database", "Database", "▤"],
+    ],
+  },
 ];
 
 export default function App() {
@@ -29,7 +60,7 @@ export default function App() {
   if (!token) {
     return (
       <main className="gate">
-        <h1>RayTrack Admin</h1>
+        <h1>RayTrack Command</h1>
         <p>
           Paste the admin token. It is held for this tab only and is sent as a
           bearer header; the server checks it on every request.
@@ -55,32 +86,53 @@ export default function App() {
   }
 
   return (
-    <div className="shell">
-      <nav>
-        <div className="brand">RayTrack</div>
-        {PAGES.map(([path, label]) => (
-          <NavLink
-            key={path}
-            to={`/admin/${path}`}
-            end={path === ""}
-            className={({ isActive }) => (isActive ? "active" : "")}
+    <RefreshProvider>
+      <div className="shell">
+        <nav>
+          <div className="brand">
+            <span className="brand-mark">◤</span>
+            <span>
+              RayTrack
+              <em>command</em>
+            </span>
+          </div>
+          {GROUPS.map((g) => (
+            <div className="nav-group" key={g.title}>
+              <div className="nav-title">{g.title}</div>
+              {g.pages.map(([path, label, icon]) => (
+                <NavLink
+                  key={path}
+                  to={`/admin/${path}`}
+                  end={path === ""}
+                  className={({ isActive }) => (isActive ? "active" : "")}
+                >
+                  <i>{icon}</i>
+                  {label}
+                </NavLink>
+              ))}
+            </div>
+          ))}
+          <button
+            className="signout"
+            onClick={() => {
+              setToken("");
+              set("");
+            }}
           >
-            {label}
-          </NavLink>
-        ))}
-        <button
-          className="signout"
-          onClick={() => {
-            setToken("");
-            set("");
-          }}
-        >
-          Sign out
-        </button>
-      </nav>
-      <main>
-        <Outlet />
-      </main>
-    </div>
+            Sign out
+          </button>
+        </nav>
+
+        <div className="frame">
+          <header className="topbar">
+            <SearchBox />
+            <StatusBar />
+          </header>
+          <main>
+            <Outlet />
+          </main>
+        </div>
+      </div>
+    </RefreshProvider>
   );
 }

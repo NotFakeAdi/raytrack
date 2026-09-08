@@ -1,0 +1,131 @@
+// The watchboard: every watch that is running, as a card with a countdown.
+//
+// Cards rather than a table because the question here is not "compare forty
+// rows" but "what is happening to this one" -- time left, alerts so far, and
+// the two controls that act on it.
+
+import { useNavigate } from "react-router-dom";
+import ActivityFeed from "../components/ActivityFeed";
+import { useLive } from "../lib/refresh";
+import {
+  Action,
+  Body,
+  Chain,
+  Countdown,
+  Freshly,
+  Missing,
+  Panel,
+  Stat,
+  num,
+  short,
+  usd,
+} from "../lib/ui";
+
+interface W {
+  mint: string; symbol: string | null; name: string | null; chain: string;
+  pool: string | null; until: number; seconds_left: number; started: number | null;
+  alerts: number; mcap_at_watch: number | null; rooms: number | null;
+  chats: number[] | null; missing_signals: string[];
+}
+
+export default function Live() {
+  const nav = useNavigate();
+  const live = useLive<{ watches: W[] }>("/watches", {
+    interval: 10,
+    isEmpty: (d) => !(d as { watches: W[] }).watches?.length,
+  });
+
+  const rows = live.data?.watches ?? [];
+  const byChain = rows.reduce<Record<string, number>>((a, w) => {
+    a[w.chain] = (a[w.chain] ?? 0) + 1;
+    return a;
+  }, {});
+
+  return (
+    <>
+      <div className="page-head">
+        <h1>Watchboard</h1>
+        <span className="sub">every watch running right now</span>
+        <span className="spacer" />
+        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
+      </div>
+
+      <div className="stats" style={{ marginBottom: 12 }}>
+        <Stat label="Running" value={num(rows.length)} big />
+        <Stat label="Alerts so far"
+              value={num(rows.reduce((a, w) => a + (w.alerts ?? 0), 0))} />
+        <Stat label="Rooms"
+              value={num(rows.reduce((a, w) => a + (w.rooms ?? 0), 0))} />
+        {Object.entries(byChain).map(([c, n]) => (
+          <Stat key={c} label={c} value={num(n)} />
+        ))}
+      </div>
+
+      <Panel
+        title="Active watches"
+        note="Stop uses the same service function /unwatch calls. Stopping from here ends the watch in every room that holds it."
+        live={{ state: live.state, updatedAt: live.updatedAt, error: live.error }}
+      >
+        <Body
+          live={live}
+          empty="No watch is running. Start one with /watch in Telegram, or from a token page here."
+        >
+          {(d) => (
+            <div className="cards">
+              {d.watches.map((w) => (
+                <div
+                  key={w.mint}
+                  className={`wcard ${w.seconds_left < 600 ? "ending" : ""}`}
+                >
+                  <div className="wcard-top">
+                    <span className="wcard-sym">{w.symbol ?? short(w.mint, 6, 4)}</span>
+                    <Chain chain={w.chain} />
+                    <span style={{ marginLeft: "auto" }}>
+                      <Countdown until={w.until} />
+                    </span>
+                  </div>
+                  <div className="addr mono small muted">{short(w.mint, 10, 8)}</div>
+
+                  <div className="wcard-grid">
+                    <div className="wcard-cell">
+                      <b>{num(w.alerts)}</b>
+                      <span>alerts</span>
+                    </div>
+                    <div className="wcard-cell">
+                      <b>{num(w.rooms)}</b>
+                      <span>rooms</span>
+                    </div>
+                    <div className="wcard-cell">
+                      <b className="small">{usd(w.mcap_at_watch)}</b>
+                      <span>mc at watch</span>
+                    </div>
+                  </div>
+
+                  <Missing signals={w.missing_signals} />
+
+                  <div className="wcard-foot">
+                    <button onClick={() => nav(`/admin/tokens/${w.chain}/${w.mint}`)}>
+                      Open
+                    </button>
+                    <Action
+                      label="Stop"
+                      danger
+                      path="/watches/stop"
+                      body={{ mint: w.mint, scope: "all", confirm: true }}
+                      confirm={`This ends the watch in ${w.rooms ?? "all"} room${
+                        w.rooms === 1 ? "" : "s"
+                      }, including rooms you are not in.`}
+                      onDone={live.reload}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Body>
+      </Panel>
+
+      <ActivityFeed limit={30} interval={8} title="What the watches are seeing" />
+    </>
+  );
+}

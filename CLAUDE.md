@@ -417,6 +417,64 @@ payload carries everything the card needs, `MIN_GRADED` included — that is why
 the threshold travels in `quality["trading"]["min_graded"]` rather than being
 imported for one integer.
 
+## Dormancy is a comparison, not a threshold
+
+`intel/dormancy.py`. The bug it exists for: a wallet that trades every nine
+days, quiet for eleven, was announced as **DORMANT**. Eleven days is its
+Tuesday. A fixed threshold cannot tell a wallet that STOPPED from one that is
+SLOW, because the same gap means opposite things depending on whose gap it is.
+
+So the current silence is compared against the wallet's **own** history —
+episodes (a burst of nine transactions is one waking, not nine), median gap,
+longest gap, active days. It costs no API call: `recentTs` is already in the
+hit, because it is what the judge's gap walk read.
+
+Three things that were wrong on the way and must not come back:
+
+- **The maximum test cannot override the ratio.** A rigid rhythm has
+  `max == median`, so any longer gap "breaks its record" — that scored 70 and
+  printed DORMANT over a wallet keeping perfect time. Clearing the maximum
+  nudges *within* the band the ratio chose.
+- **Thin history is low confidence, not high.** Fewer than `MIN_GAPS` past
+  gaps means there is nothing for the current one to be unusual against.
+- **Unknown history is not an empty history.** An unreadable wallet is
+  `unknown` with a reason, never "no activity".
+
+Trading during the gap **disqualifies** dormancy outright (not a score
+adjustment); transfers alone do not, because moving SOL is not trading. The
+alert always still fires — detection is untouched, and only the headline and
+the score change. `audit/render.py` reclassifies to RE-ENTRY / INFREQUENT
+TRADER / ACTIVE ROTATOR from the assessment's own `headline`, so the
+vocabulary lives in one module.
+
+**`_span_short` already existed in render.py.** A second definition of that
+name silently won at import and printed "25920m 0s" where the card wanted
+"18d" — no error, no clue. The new one is `_gap_words`.
+
+## Connections: an exchange is not a relationship
+
+`intel/connections.py`, built on `relations.py` and `funding.py` rather than
+beside them. `A → Binance → B` is sharing a bank; a graph that counts it
+connects the whole chain to itself.
+
+Two guards, catching different things: `funding.is_exchange` catches the hot
+wallets somebody has identified, and `MAX_FANOUT` catches the ones nobody has —
+an unlisted address that funded four thousand wallets is an exchange whether or
+not it is on a list. The fan-out check is a DB query, so it runs on the ranked
+few rather than every candidate; per-candidate it turned a 2-read alert path
+into 12.
+
+**"Strong" requires two independent KINDS of evidence.** Five wallets sniping
+the same five launches co-enter constantly without being related — that is a
+pattern in the tokens, not the wallets — so one kind, however often it repeats,
+is capped below the strong floor. The levels stop at `strong`; nothing claims a
+shared owner.
+
+**Relationship analysis is Stage 4** and is gated on the tier the bot already
+computes. Measured: an ordinary alert costs **3** database reads, an escalated
+one **12**. The test asserts both, because a single budget cannot express a
+staged path.
+
 ## Scan diffs and follow-ups: the two "what changed" engines
 
 `services/scan_diff.py` stores a snapshot per **(chat_id, chain, token)** and

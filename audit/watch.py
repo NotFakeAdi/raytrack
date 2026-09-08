@@ -817,6 +817,9 @@ async def token_position(owner: str, mint: str, sol_price: float,
     bought_usd = sold_usd = realised = 0.0
     buys = sells = 0
 
+    first_ts = last_buy_ts = last_sell_ts = None
+    first_price = None
+    legs: list[dict] = []
     for tx in sorted(txs, key=lambda t: t.get("timestamp") or 0):
         if tx.get("transactionError"):
             continue
@@ -833,12 +836,23 @@ async def token_position(owner: str, mint: str, sol_price: float,
             elif t.get("fromUserAccount") == owner:
                 out += amt
 
+        when = tx.get("timestamp") or 0
         if got > 0 and native < 0:                     # a buy
             spent = -native * sol_price
             bought_usd += spent
             held += got
             cost += spent
             buys += 1
+            # The timing and the first price, kept as the walk goes past them.
+            # Both were being thrown away, and both are what turn "6 buys" into
+            # "averaging down over three days" -- a count alone cannot say
+            # whether a wallet is accumulating or just busy.
+            if first_ts is None and when:
+                first_ts = when
+                if got:
+                    first_price = spent / got
+            last_buy_ts = when or last_buy_ts
+            legs.append({"side": "buy", "usd": round(spent, 2), "ts": when})
         elif out > 0 and native > 0:                   # a sell
             proceeds = native * sol_price
             sold = min(out, held) or out
@@ -848,6 +862,8 @@ async def token_position(owner: str, mint: str, sol_price: float,
             held = max(0.0, held - sold)
             cost = max(0.0, cost - basis)
             sells += 1
+            last_sell_ts = when or last_sell_ts
+            legs.append({"side": "sell", "usd": round(proceeds, 2), "ts": when})
 
     if not buys and not sells:
         return None
@@ -859,7 +875,18 @@ async def token_position(owner: str, mint: str, sol_price: float,
             "soldUsd": sold_usd, "realisedUsd": realised, "heldTokens": held,
             "openUsd": open_value, "openCostUsd": cost,
             "unrealisedUsd": unrealised, "netUsd": net,
-            "txs": len(sigs), "partial": capped}
+            "txs": len(sigs), "partial": capped,
+            # Timing and the entry price, so a top-up can be told from an
+            # accumulation. `partial` still governs all of it: a walk that hit
+            # the ceiling has not seen the first buy, so firstTs is the oldest
+            # SEEN rather than the oldest, and nothing may print it as an age.
+            "firstTs": first_ts, "lastBuyTs": last_buy_ts,
+            "lastSellTs": last_sell_ts, "firstPriceUsd": first_price,
+            "avgEntryUsd": (cost / held) if held > 0 else None,
+            # Every leg, oldest first. The sum says a wallet is averaging in;
+            # the legs say how -- five even clips a minute apart is a program,
+            # one large entry and four small adds is somebody working an order.
+            "legs": legs[-12:]}
 
 
 async def _mcap(client, mint: str) -> float | None:

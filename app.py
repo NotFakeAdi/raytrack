@@ -722,14 +722,32 @@ async def followup_worker() -> None:
             # sweep one is only sent when the NEXT buy arrives, so a wallet that
             # adds twice and stops is never mentioned again.
             for note in await watch.flush_notes(client):
+                # Enriched HERE, once per note, exactly as the live path does.
+                #
+                # This site built its card with no enrichment at all, so a
+                # top-up that arrived during a wallet's quiet window came out
+                # as the old four-line notice while the identical event on the
+                # live path came out scored. Two rendering paths for one event,
+                # which is the drift §33 names -- and the sweep is the path
+                # that sends a top-up from a wallet that added twice and
+                # stopped, so it was the half most likely to be seen.
+                extra = _enrich(note)
                 for chat_id in watch.chats_for(note["mint"]):
                     # One place decides which card a hit gets, so the sweep and
                     # the live path cannot disagree about the same note.
-                    text = _watch_card(note, chat_id)
+                    text = _watch_card(note, chat_id, extra)
                     try:
-                        await commands.tg(client, "sendMessage", chat_id=chat_id,
-                                          text=text, parse_mode="HTML",
-                                          disable_web_page_preview=True)
+                        sent = await commands.tg(
+                            client, "sendMessage", chat_id=chat_id, text=text,
+                            parse_mode="HTML", disable_web_page_preview=True)
+                        # Recorded like every other alert, and only when
+                        # Telegram accepted it -- a top-up is a position event
+                        # and belongs in the history the dashboard reads.
+                        if (sent or {}).get("ok"):
+                            datarecord.watch_alert(
+                                note, chat_id=chat_id,
+                                message_id=(sent.get("result") or {}).get("message_id"),
+                                intel=extra)
                     except Exception as e:
                         print("[watch note]", type(e).__name__, e)
         except asyncio.CancelledError:

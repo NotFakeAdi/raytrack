@@ -1950,35 +1950,68 @@ def _since_watched(hit: dict) -> str:
 def watch_dca(hit: dict) -> str:
     """A wallet adding to a position already reported.
 
-    Four lines, not a card. The full report went out when this wallet first
-    bought; repeating it every time it tops up would bury the next first entry
-    underneath. What is new is the size and the price.
+    This was four lines: "Topped up $723 — 6 buys, now 7 in total". Every
+    number in it was true and none of them answered the question, which is
+    whether somebody is building a position or fidgeting. Six buys and no sells
+    is accumulation; six buys and five sells is a wallet trading, and a card
+    that only counts prints the same "6" for both.
 
-    Badges rather than a sentence, because the categories stack: a dormant whale
-    that is also a KOL read as "kol, whale, dormant wallet added", which is the
-    kind of phrase that only makes sense to whoever wrote the join.
+    Now it leads with what the add DID to the position and what that is worth,
+    and it degrades exactly like the first-buy card: with no enrichment it
+    falls back to the four lines it always was, so nothing is lost when the
+    intelligence layer is absent.
     """
+    intel = hit.get("intel") or {}
+    conv = intel.get("conviction") or {}
     tiers = _badges(hit.get("labels") or []) or ["NOTABLE"]
     nth = hit.get("nth") or 2
-    return "\n".join([
-        f"➕ <b>{esc(' · '.join(tiers))}</b> added to "
-        f"<b>{esc(_ticker(hit.get('symbol')))}</b>",
-        f"<b>Topped up {money(hit.get('buyUsd') or 0)}</b>"
-        + (f" at {money(hit['mcap'])} mc" + _since_watched(hit)
-           if hit.get("mcap") else " — <i>market cap unavailable</i>")
-        # One line can cover several buys, because buys inside the quiet window
-        # are summed rather than dropped. Say how many, so the figure is not
-        # mistaken for a single order.
-        + (f" — <i>{hit['buys']} buys, now {nth} in total</i>"
-           if (hit.get("buys") or 1) > 1 else f" — <i>buy {nth}</i>"),
-        # And the swaps themselves. The sum says a whale is averaging in; the
-        # clips say how. Five even amounts a minute apart is a program, one
-        # large add and four small ones is somebody working an order, and the
-        # total alone cannot tell those apart.
-        *(( [_clips(hit["clips"])] ) if len(hit.get("clips") or []) > 1 else []),
-        f"🪙 <b>CA</b> <code>{esc(hit.get('mint') or '')}</code>",
-        f"👤 <b>Buyer</b> <code>{esc(hit.get('owner') or '?')}</code>",
-    ] + _position_block(hit))
+
+    # The headline names what happened to the position, not just that a buy
+    # happened. "LIGHT TOP-UP" and "HEAVY ACCUMULATION" are different events
+    # and both used to render as "added to".
+    head = conv.get("headline") or "➕ ADD"
+    L = [f"{head} · <b>{esc(' · '.join(tiers))}</b> · "
+         f"<b>{esc(_ticker(hit.get('symbol')))}</b>"]
+
+    banner = _signal_banner(intel) + _conviction_banner(intel)
+    if banner:
+        L += ["", RULE] + banner + [RULE]
+
+    L += [f"🪙 <b>CA</b> <code>{esc(hit.get('mint') or '')}</code>",
+          f"👤 <b>Buyer</b> <code>{esc(hit.get('owner') or '?')}</code>"]
+
+    # The plain statement of the buy, kept for the no-enrichment case and
+    # because the market cap it happened at is the number a reader checks.
+    L += ["", f"<b>Topped up {money(hit.get('buyUsd') or 0)}</b>"
+              + (f" at {money(hit['mcap'])} mc" + _since_watched(hit)
+                 if hit.get("mcap") else " — <i>market cap unavailable</i>")
+              # One line can cover several buys: buys inside the quiet window
+              # are summed rather than dropped. Say how many, so the figure is
+              # not mistaken for a single order.
+              + (f" — <i>{hit['buys']} buys, now {nth} in total</i>"
+                 if (hit.get("buys") or 1) > 1 else f" — <i>buy {nth}</i>")]
+    if line := _token_line(hit):
+        L.append(f"<i>{line}</i>")
+    if len(hit.get("clips") or []) > 1:
+        L.append(_clips(hit["clips"]))
+
+    L += _position_change_block(intel)
+    L += _significance_block(intel)
+    L += _wallet_block(intel)
+    L += _why_conviction(intel)
+    L += _legs_block(hit, intel)
+    L += _connections_block(intel)
+    L += _history_block(intel)
+
+    # The old position block, only when the new one did not run -- otherwise
+    # the same position is stated twice in two shapes.
+    if not (conv.get("metrics") or {}):
+        L += _position_block(hit)
+
+    chain = hit.get("chain")
+    L += ["", f'<a href="{_link(chain, "chart", hit.get("mint"))}">Chart</a>'
+              f' · <a href="{_link(chain, "address", hit.get("owner") or "")}">Wallet</a>']
+    return fit(L)
 
 
 def _token_line(hit: dict) -> str | None:
@@ -2105,6 +2138,103 @@ def _freshness_block(intel: dict) -> list[str]:
 def _short_addr(a) -> str:
     a = str(a or "")
     return f"{a[:6]}…{a[-4:]}" if len(a) > 14 else a
+
+
+def _conviction_banner(intel: dict) -> list[str]:
+    """CONVICTION 86/100 · HIGH, or the honest alternative.
+
+    Its own axis, like dormancy. A wallet can make a significant buy with low
+    conviction (a trivial top-up from a large position) and an insignificant
+    one with high conviction (most of a small wallet), and one number cannot
+    carry both.
+    """
+    c = (intel or {}).get("conviction") or {}
+    score = c.get("score")
+    if score is None:
+        if c.get("reason_missing"):
+            return [f"🔥 <b>CONVICTION</b> — <i>{esc(c['reason_missing'])}</i>"]
+        return []
+    icon = "🔥" if score >= 70 else "◆" if score >= 50 else "◇"
+    return [f"{icon} <b>CONVICTION {score:.0f}/100</b> · "
+            f"<b>{esc((c.get('band') or '').upper())}</b>"]
+
+
+def _position_change_block(intel: dict) -> list[str]:
+    """What the add did: before, after, and by how much.
+
+    The old card printed the add and the resulting position and left the
+    reader to subtract. The change is the event.
+    """
+    c = (intel or {}).get("conviction") or {}
+    m = c.get("metrics") or {}
+    if not m:
+        return []
+    rows = []
+    if m.get("add_usd") is not None:
+        rows.append(f"Added         <b>{money(m['add_usd'])}</b>")
+    if m.get("previous_position_usd") is not None:
+        rows.append(f"Previous      {money(m['previous_position_usd'])}")
+    if m.get("position_usd") is not None:
+        rows.append(f"Now           <b>{money(m['position_usd'])}</b>")
+    if m.get("position_change_pct") is not None:
+        rows.append(f"Change        <b>{_delta(m['position_change_pct'])}</b>")
+    if not rows:
+        return []
+    out = ["", "⚡ <b>THE ADD</b>", quoted(rows)]
+
+    behaviour = []
+    if m.get("buys") is not None:
+        behaviour.append(f"{m['buys']} buys · {m.get('sells', 0)} sells")
+    if m.get("invested_usd") is not None:
+        behaviour.append(f"Invested {money(m['invested_usd'])}")
+    if m.get("position_roi_pct") is not None:
+        behaviour.append(f"Position ROI <b>{_delta(m['position_roi_pct'])}</b>")
+    if m.get("realised_usd"):
+        behaviour.append(f"Realised {signed(m['realised_usd'])}")
+    if m.get("move_since_first_entry_pct") is not None:
+        behaviour.append(f"Token {_delta(m['move_since_first_entry_pct'])} "
+                         f"since its first entry")
+    elif m.get("move_since_avg_entry_pct") is not None:
+        behaviour.append(f"Token {_delta(m['move_since_avg_entry_pct'])} "
+                         f"since its average entry")
+    if m.get("held_for_sec"):
+        behaviour.append(f"Holding for {_gap_words(m['held_for_sec'])}")
+    if behaviour:
+        out += ["", "🧠 <b>POSITION BEHAVIOUR</b>", quoted(behaviour)]
+
+    # A walk that hit the paging ceiling has not seen the first buy, so every
+    # count and entry price above is a floor. Never printed as a total.
+    if m.get("partial_history"):
+        out.append("<i>Its history with this token is longer than could be "
+                   "read, so the counts above are at least this many.</i>")
+    return out
+
+
+def _why_conviction(intel: dict) -> list[str]:
+    """The reasoning, in the reader's terms rather than as weights."""
+    c = (intel or {}).get("conviction") or {}
+    reasons = [r for r in (c.get("reasons") or []) if r.get("sign") in "+−?"]
+    if not reasons:
+        return []
+    return ["", "🧠 <b>WHY THIS ADD MATTERS</b>",
+            quoted([f"{r['sign']} {esc(r['text'])}" for r in reasons[:5]])]
+
+
+def _legs_block(hit: dict, intel: dict) -> list[str]:
+    """Every buy in the position, so the shape of the accumulation is visible.
+
+    A total says a wallet is averaging in; the legs say how. Five even clips a
+    minute apart is a program; one large entry and four small adds is somebody
+    working an order, and the sum cannot tell those apart.
+    """
+    legs = ((hit.get("position") or {}).get("legs")) or []
+    if len(legs) < 2:
+        return []
+    rows = []
+    for i, leg in enumerate(legs[-6:], 1):
+        side = "Bought" if leg.get("side") == "buy" else "Sold"
+        rows.append(f"{i}. {side} {money(leg.get('usd') or 0)}")
+    return ["", "📚 <b>POSITION HISTORY</b>", quoted(rows)]
 
 
 def _dormancy_banner(intel: dict) -> list[str]:

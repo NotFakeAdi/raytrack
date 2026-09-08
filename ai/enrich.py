@@ -33,9 +33,9 @@ except Exception:                                   # pragma: no cover
 # will not import -- it is the half of the enrichment that has no dependencies
 # and therefore no excuse for being absent.
 try:
-    from intel import connections, dormancy, significance, signal
+    from intel import connections, conviction, dormancy, significance, signal
 except Exception:                                   # pragma: no cover
-    connections = dormancy = significance = signal = None
+    connections = conviction = dormancy = significance = signal = None
 
 
 def _ready() -> bool:
@@ -104,6 +104,27 @@ def for_alert(hit: dict, *, allow_claude: bool = True) -> dict:
                 tx_count=hit.get("txCount"),
                 tx_count_exact=hit.get("txCountExact"),
                 first_tx_ts=hit.get("firstTxTs"))
+
+        # 2d. What this add did to the position it landed on.
+        #
+        # A top-up is a distinct intelligence event, not a smaller first buy.
+        # "6 buys" is the same number for a wallet accumulating and a wallet
+        # trading, and only what happened to the POSITION separates them.
+        # Everything it reads was fetched once by watch.token_position, so it
+        # costs nothing here.
+        if conviction and (hit.get("kind") == "dca" or hit.get("position")):
+            snap = hit.get("token") or {}
+            worth_known = bool(hit.get("usdKnown"))
+            out["conviction"] = conviction.analyse(
+                add_usd=hit.get("buyUsd"),
+                position=hit.get("position"),
+                wallet_worth=(hit.get("usdTotal") if worth_known else None),
+                worth_kind="exact" if worth_known else None,
+                price_now=snap.get("price"),
+                liquidity=hit.get("liquidityUsd") or snap.get("liquidity"),
+                mcap=hit.get("mcap") or snap.get("mcap"),
+                volume24h=snap.get("volume24h"),
+                now=hit.get("ts"))
 
         # 3. The event score, over whichever axes actually had evidence.
         out["signal"] = signal.signal_score(
@@ -248,6 +269,19 @@ def buy_inputs(hit: dict) -> dict:
 
     held = hit.get("heldBefore")
     prior = hit.get("priorTxs")
+
+    # A top-up KNOWS it is not a first entry, whatever the first-buy fields
+    # say. `heldBefore` and `priorTxs` are set by the first-buy judge and are
+    # absent on a DCA hit, so buy significance was reporting "not read:
+    # position" on every add -- about the one event where the answer is
+    # certain. The position walk settles it: buys past the first mean there
+    # was something to add to.
+    if held is None and prior is None:
+        pos = hit.get("position") or {}
+        if hit.get("kind") == "dca" or (pos.get("buys") or 0) > 1:
+            held = True
+        elif pos.get("buys") == 1 and not pos.get("sells"):
+            held = False
     return {
         "buy_usd": hit.get("buyUsd"),
         "mcap": hit.get("mcap") or snap.get("mcap"),

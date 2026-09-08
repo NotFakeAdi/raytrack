@@ -2115,7 +2115,19 @@ def test_since_you_started_watching_means_this_chat():
           "_watch_card(hit, chat_id, extra)" in src, True)
     worker = inspect.getsource(app.followup_worker)
     check("the top-up note goes through the same place",
-          "_watch_card(note, chat_id)" in worker, True)
+          "_watch_card(note, chat_id" in worker, True)
+    # And through the same ENRICHMENT. This site built its card with no
+    # intelligence at all, so a top-up held back during a wallet's quiet
+    # window came out as the old four-line notice while the identical event on
+    # the live path came out scored -- two renderings of one event, and the
+    # sweep is the path that sends a top-up from a wallet that added twice and
+    # stopped, so it was the half most likely to be seen.
+    check("the sweep enriches its notes like the live path does",
+          "extra = _enrich(note)" in worker, True)
+    check("and hands the enrichment to the card",
+          "_watch_card(note, chat_id, extra)" in worker, True)
+    check("and records the top-up as an alert",
+          "datarecord.watch_alert(" in worker, True)
     check("so the two paths cannot disagree about one note",
           "watch_dca(" in card and "watch_alert(" in card, True)
 
@@ -8054,11 +8066,20 @@ def test_the_alert_time_snapshot_holds_no_future():
     check("the age basis is stored so nothing can misread it later",
           "not since launch" in (row["age_basis"] or ""), True)
 
-    # No column may name a fact from after the alert.
-    ddl = schema.TABLES["alert_intel"].lower()
+    # No COLUMN may name a fact from after the alert.
+    #
+    # SQL comments stripped first. This table's comments explain why nothing
+    # here may describe an outcome, so reading the raw DDL finds the
+    # explanation and reports it as the violation -- the same prose-vs-code
+    # trap this suite has hit three times now. Column names are what the guard
+    # is for, so column names are what it reads.
+    lines = [l.split("--", 1)[0] for l in schema.TABLES["alert_intel"].splitlines()]
+    names = " ".join(lines).lower()
+    check("the stripped DDL still has the columns to check",
+          "conviction_score" in names and "signal_score" in names, True)
     for future in ("roi", "peak", "drawdown", "outcome", "pnl_after",
                    "price_5m", "return", "profit", "ath", "result"):
-        check(f"no column named for a future {future}", future in ddl, False)
+        check(f"no column named for a future {future}", future in names, False)
 
     # The outcomes live in the table built for them, joined by alert_id.
     check("performance rows exist to join against",
@@ -9113,6 +9134,287 @@ def test_the_card_shows_connections_and_says_when_there_are_none():
                         "reason": "no durable store"}}})
     check("an unchecked wallet shows no section at all",
           "CONNECTIONS" in absent, False)
+
+
+# ---------------------------------------------------------------------------
+# Phase 9: an add is an event, not a smaller buy.
+#
+# The old top-up card was four lines of arithmetic -- "Topped up $723, 6 buys,
+# now 7 in total". Every number was true and none of them answered the
+# question, which is whether somebody is building a position or fidgeting.
+# ---------------------------------------------------------------------------
+
+def _pos(buys, sells, open_usd, bought, sold=0.0, first_price=None,
+         held=1_000_000.0, partial=False, last_buy=None, last_sell=None,
+         legs=None, first_ts=None):
+    """What watch.token_position returns, in the shape it returns it."""
+    return {"buys": buys, "sells": sells, "openUsd": open_usd,
+            "boughtUsd": bought, "soldUsd": sold, "realisedUsd": 0.0,
+            "heldTokens": held, "openCostUsd": bought,
+            "unrealisedUsd": open_usd - bought, "netUsd": open_usd - bought,
+            "txs": buys + sells, "partial": partial,
+            "firstPriceUsd": first_price, "avgEntryUsd": first_price,
+            "lastBuyTs": last_buy, "lastSellTs": last_sell,
+            "firstTs": first_ts, "legs": legs or []}
+
+
+def test_a_buy_count_is_not_conviction():
+    """§45. Six buys and no sells is accumulation; six buys and five sells is
+    a wallet trading, and a card that only counts prints the same 6."""
+    from intel import conviction as cv
+
+    accumulating = cv.analyse(add_usd=723,
+                              position=_pos(6, 0, 7100, 6800))
+    trading = cv.analyse(add_usd=723,
+                         position=_pos(6, 5, 7100, 6800, sold=6000))
+    check("the same buy count scores differently",
+          accumulating["score"] > trading["score"], True)
+    check("accumulation is recognised",
+          "no sells since first entry" in
+          " ".join(r["text"] for r in accumulating["reasons"]), True)
+    check("and trading is named as trading",
+          "not accumulating it" in
+          " ".join(r["text"] for r in trading["reasons"]), True)
+
+
+def test_the_same_dollars_mean_different_things_to_different_positions():
+    """A $100 add onto $10k is a top-up; $5k onto $6k nearly doubles it."""
+    from intel import conviction as cv
+
+    light = cv.analyse(add_usd=100, position=_pos(4, 0, 10_100, 10_000))
+    heavy = cv.analyse(add_usd=5000, position=_pos(3, 0, 11_000, 11_000))
+
+    check("a trivial add is a light top-up", light["classification"], cv.LIGHT)
+    check("and a near-doubling is heavy accumulation",
+          heavy["classification"], cv.HEAVY_ACC)
+    check("their scores are far apart", heavy["score"] - light["score"] > 25,
+          True)
+
+    # A trivial add cannot inherit conviction from a committed history.
+    check("a light top-up is capped however committed the wallet has been",
+          light["score"] <= cv.LIGHT_CEILING, True)
+    check("even though the wallet has never sold",
+          light["parts"]["pattern"] > 80, True)
+
+
+def test_price_context_decides_which_way_the_conviction_points():
+    """Adding while underwater and adding into strength are different events."""
+    from intel import conviction as cv
+
+    down = cv.analyse(add_usd=3000,
+                      position=_pos(3, 0, 9000, 12_000, first_price=1.0),
+                      price_now=0.60)
+    up = cv.analyse(add_usd=3000,
+                    position=_pos(3, 0, 15_000, 9000, first_price=1.0),
+                    price_now=1.80)
+    check("adding 40% underwater is averaging down",
+          down["classification"], cv.AVERAGING_DOWN)
+    check("adding 80% ahead is averaging up",
+          up["classification"], cv.AVERAGING_UP)
+    check("both are named in the reasoning",
+          "below its first entry" in " ".join(r["text"] for r in down["reasons"]),
+          True)
+    check("and the move is measured, not asserted",
+          down["metrics"]["move_since_first_entry_pct"], -40.0)
+
+
+def test_a_first_position_has_no_conviction_to_measure():
+    """A low number here would read as 'this wallet is not committed' about a
+    wallet that has just arrived. Buy significance describes a first entry."""
+    from intel import conviction as cv
+
+    first = cv.analyse(add_usd=1200, position=_pos(1, 0, 1200, 1200))
+    check("a first buy is classified as one",
+          first["classification"], cv.NEW_POSITION)
+    check("with no conviction score invented", first["score"], None)
+    check("and the reason said",
+          "no accumulation pattern to measure" in first["reason_missing"], True)
+
+    blind = cv.analyse(add_usd=723, position=None)
+    check("an unreadable position is unknown", blind["classification"],
+          cv.UNKNOWN)
+    check("never scored", blind["score"], None)
+    check("with the reason said",
+          "could not be read" in blind["reason_missing"], True)
+
+
+def test_a_partial_history_is_a_floor_not_a_total():
+    """A walk that hit the paging ceiling has not seen the first buy."""
+    from intel import conviction as cv
+    from audit import render
+
+    capped = cv.analyse(add_usd=723,
+                        position=_pos(6, 0, 7100, 6800, partial=True))
+    check("the partial flag survives into the metrics",
+          capped["metrics"]["partial_history"], True)
+    check("and it is said out loud",
+          "floors" in " ".join(r["text"] for r in capped["reasons"]), True)
+
+    card = render.watch_dca({"kind": "dca", "chain": "solana", "mint": "So1",
+                             "owner": "8xw", "symbol": "AST", "buyUsd": 723,
+                             "labels": ["whale"], "nth": 6,
+                             "position": _pos(6, 0, 7100, 6800, partial=True),
+                             "intel": {"conviction": capped, "signal": {},
+                                       "buy": {}}})
+    check("the card says the counts are at least this many",
+          "at least this many" in card, True)
+
+
+def test_the_dca_card_says_what_changed():
+    """§42. Not "bought 6" -- what the add did to the position."""
+    import os
+    import tempfile
+    from data import store as ds
+    from ai import enrich
+    from audit import render
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "dca.db"))
+    now = int(time.time())
+
+    hit = {
+        "kind": "dca", "chain": "solana", "mint": "So" + "1" * 42,
+        "owner": "8x" + "a" * 42, "sig": "sig", "ts": now, "symbol": "ASTEROID",
+        "labels": ["whale"], "buyUsd": 723.0, "buys": 1, "clips": [723.0],
+        "nth": 6, "mcap": 105_000,
+        "token": {"mcap": 105_000, "price": 0.0021, "liquidity": 34_000,
+                  "volume24h": 91_000},
+        "usdKnown": True, "usdTotal": 128_000,
+        "position": _pos(6, 0, 7100, 6800, first_price=0.0018,
+                         first_ts=now - 3 * 86400, last_buy=now - 3600,
+                         legs=[{"side": "buy", "usd": v, "ts": now - i * 9000}
+                               for i, v in enumerate([1200, 890, 640, 1100,
+                                                      600, 723])]),
+    }
+    intel = enrich.for_alert(hit)
+    card = render.watch_dca({**hit, "intel": intel})
+
+    check("the headline names the position event", "DCA / ADD" in card, True)
+    check("conviction is its own score", "CONVICTION" in card, True)
+    check("the add is shown against what was there", "Previous" in card, True)
+    check("and the change is computed for the reader", "Change" in card, True)
+    check("position behaviour is summarised",
+          "6 buys · 0 sells" in card, True)
+    check("with the position's own ROI", "Position ROI" in card, True)
+    check("the legs are listed so the shape is visible",
+          "POSITION HISTORY" in card, True)
+    check("and the reasoning is given", "WHY THIS ADD MATTERS" in card, True)
+
+    # A top-up KNOWS it is not a first entry, so buy significance must not
+    # report the position as unread -- the one event where it is certain.
+    check("buy significance knows this is not a first entry",
+          intel["buy"]["first_entry"], False)
+    check("so it does not report the position as unread",
+          "position" in (intel["buy"]["inputs_missing"] or []), False)
+
+    # And it degrades to the old card when nothing could be computed.
+    bare = render.watch_dca({**hit, "position": None, "intel": {}})
+    check("with no enrichment it is still a card", len(bare) > 200, True)
+    check("carrying the buy and the market cap",
+          "Topped up" in bare and "$105k mc" in bare, True)
+    for gone in ("CONVICTION", "THE ADD", "POSITION HISTORY"):
+        check(f"and no {gone} block", gone in bare, False)
+
+
+def test_a_sell_answers_what_was_sold_and_what_is_left():
+    """§48. "Sold $2.4k" leaves every question unanswered."""
+    from intel import conviction as cv
+
+    trim = cv.sell_analysis(sold_usd=400,
+                            position=_pos(4, 1, 9600, 10_000, held=900_000))
+    heavy = cv.sell_analysis(sold_usd=7000,
+                             position=_pos(4, 1, 3000, 10_000, held=300_000))
+    out = cv.sell_analysis(sold_usd=9000,
+                           position=_pos(4, 2, 0, 10_000, held=0))
+
+    check("a small trim is a reduction", trim["classification"], cv.REDUCTION)
+    check("selling most of it is distribution",
+          heavy["classification"], cv.DISTRIBUTION)
+    check("and selling all of it is an exit", out["classification"], cv.EXIT)
+
+    check("the share sold is computed", heavy["metrics"]["sold_share_pct"], 70.0)
+    check("what remains is stated",
+          heavy["metrics"]["position_after_usd"], 3000)
+    check("a full exit is flagged", out["metrics"]["full_exit"], True)
+    check("and a first reduction is recognised",
+          trim["metrics"]["first_reduction"], True)
+    check("while a later one is not",
+          out["metrics"]["first_reduction"], False)
+
+    blind = cv.sell_analysis(sold_usd=400, position=None)
+    check("an unreadable position says so, rather than guessing",
+          "could not be read" in blind["reason_missing"], True)
+
+
+def test_the_top_up_sweep_does_not_bypass_the_intelligence():
+    """§33. Two rendering paths for one event is the drift this prevents.
+
+    This site built its card with no enrichment at all, so a top-up held back
+    during a wallet's quiet window came out as the old four-line notice while
+    the identical event on the live path came out scored -- and the sweep is
+    the path that sends a top-up from a wallet that added twice and stopped,
+    so it was the half most likely to be seen.
+    """
+    import inspect
+    import app
+
+    worker = inspect.getsource(app.followup_worker)
+    check("the sweep enriches its notes", "_enrich(note)" in worker, True)
+    check("and hands the result to the card",
+          "_watch_card(note, chat_id, extra)" in worker, True)
+    check("and records the top-up like any other alert",
+          "datarecord.watch_alert(" in worker, True)
+    check("only when Telegram accepted it",
+          worker.index('sent or {}).get("ok")') <
+          worker.index("datarecord.watch_alert("), True)
+
+    # One card builder, both paths.
+    card = inspect.getsource(app._watch_card)
+    check("one place decides which card a hit gets",
+          "watch_dca(" in card and "watch_alert(" in card, True)
+    check("and both receive the enrichment", '"intel": intel or {}' in card, True)
+
+
+def test_the_conviction_verdict_is_frozen_at_alert_time():
+    """A wallet that buys again tomorrow must not change today's alert."""
+    import os
+    import tempfile
+    from data import record as datarecord, store as ds
+    from ai import enrich
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "conv.db"))
+    now = int(time.time())
+
+    hit = {
+        "kind": "dca", "chain": "solana", "mint": "So" + "2" * 42,
+        "owner": "8x" + "b" * 42, "sig": "s2", "ts": now, "symbol": "AST",
+        "labels": ["whale"], "buyUsd": 5000.0, "mcap": 105_000,
+        "token": {"mcap": 105_000, "price": 0.0021, "liquidity": 34_000,
+                  "volume24h": 91_000},
+        "usdKnown": True, "usdTotal": 128_000,
+        "position": _pos(3, 0, 11_000, 11_000),
+    }
+    intel = enrich.for_alert(hit)
+    aid = datarecord.watch_alert(hit, chat_id=-100, message_id=3, intel=intel)
+
+    row = ds.engine.one(
+        "SELECT conviction_score, conviction_class, position_before_usd, "
+        "position_after_usd, position_change_pct, position_buys, "
+        "position_sells FROM alert_intel WHERE alert_id=?", (aid,))
+    check("the conviction is stored", row["conviction_class"],
+          "heavy_accumulation")
+    check("with its score", row["conviction_score"] > 70, True)
+    check("the position before the add", row["position_before_usd"], 6000.0)
+    check("and after it", row["position_after_usd"], 11_000.0)
+    check("the change", round(row["position_change_pct"]), 83)
+    check("and the buy/sell counts", (row["position_buys"], row["position_sells"]),
+          (3, 0))
+
+    # Re-recording with a different verdict must not rewrite history.
+    changed = {**intel, "conviction": {**intel["conviction"], "score": 5.0,
+                                       "classification": "light_topup"}}
+    datarecord.alert_intel(aid, hit, changed)
+    again = ds.engine.one("SELECT conviction_class FROM alert_intel "
+                          "WHERE alert_id=?", (aid,))
+    check("an alert-time verdict is written once and never revised",
+          again["conviction_class"], "heavy_accumulation")
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

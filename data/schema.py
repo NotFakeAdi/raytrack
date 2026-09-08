@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 # --------------------------------------------------------------- reference --
@@ -433,6 +433,21 @@ CREATE TABLE IF NOT EXISTS alert_intel (
   gap_ratio           REAL_,
   active_days_90d     INT_,
   trades_in_gap       INT_,
+  -- What the ADD did to the position, frozen like everything else here. A
+  -- wallet that buys again tomorrow must not change what this alert claimed.
+  conviction_score    REAL_,
+  conviction_class    TEXT_,
+  position_before_usd REAL_,
+  position_after_usd  REAL_,
+  position_change_pct REAL_,
+  position_buys       INT_,
+  position_sells      INT_,
+  -- The position against what was PAID for it, at alert time. Not an
+  -- outcome: it describes money already spent and today's price, and
+  -- says nothing about what happens after the alert. Named for what it
+  -- measures rather than as an ROI, because the leakage guard is
+  -- name-based and a name that reads like a result should fail it.
+  position_vs_cost_pct REAL_,
   wallet_scores       JSON_,
   reasons             JSON_,
   inputs_used         JSON_,

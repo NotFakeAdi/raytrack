@@ -16,6 +16,47 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.08.81",
+        "headline": "A top-up now says what it did to the position",
+        "fixed": [
+            "The DCA card was four lines — <i>“Topped up $723, 6 buys, now 7 "
+            "in total”</i>. Every number was true and none answered the "
+            "question, which is whether somebody is <b>building a position or "
+            "fidgeting</b>. Six buys and no sells is accumulation; six buys "
+            "and five sells is a wallet trading, and a card that only counts "
+            "prints the same 6 for both.",
+            "Top-ups held back during a wallet's quiet window were rendered "
+            "with <b>no intelligence at all</b> — the same event came out "
+            "scored on one path and bare on the other. Both paths now go "
+            "through the same enrichment, and the held-back ones are recorded "
+            "like any other alert.",
+        ],
+        "added": [
+            "<b>CONVICTION x/100</b> as its own score, from the size of the "
+            "add against the position, the buy/sell pattern, the price "
+            "context and how much of the wallet it commits.",
+            "The add is named for what it is: <b>NEW POSITION</b>, <b>LIGHT "
+            "TOP-UP</b>, <b>DCA / ADD</b>, <b>HEAVY ACCUMULATION</b>, "
+            "<b>AVERAGING DOWN</b>, <b>AVERAGING UP</b> or <b>RE-ENTRY</b>.",
+            "<b>THE ADD</b> — previous position, new position, and the change "
+            "— plus position behaviour, the position's own ROI, and every "
+            "buy in the position so the shape of the accumulation is visible.",
+            "Sells are analysed the same way: what share was sold, what "
+            "remains, whether it was the first reduction, and whether it was "
+            "a full exit.",
+        ],
+        "notes": [
+            "A $100 add onto a $10k position cannot inherit high conviction "
+            "from the four purchases before it — a trivial add is capped, "
+            "however committed the wallet has been.",
+            "A first position gets no conviction score at all: there is no "
+            "accumulation pattern to measure yet, and a low number would read "
+            "as a verdict on a wallet that just arrived.",
+            "It costs no extra API call — every figure comes from the "
+            "position read the card already made.",
+        ],
+    },
+    {
         "version": "2026.09.08.80",
         "headline": "Wallet connections, and a scan-history page",
         "added": [

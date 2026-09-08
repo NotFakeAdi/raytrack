@@ -40,6 +40,15 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("alert_intel", "ADD COLUMN gap_ratio REAL_"),
     ("alert_intel", "ADD COLUMN active_days_90d INT_"),
     ("alert_intel", "ADD COLUMN trades_in_gap INT_"),
+    # v7: the conviction verdict for an add.
+    ("alert_intel", "ADD COLUMN conviction_score REAL_"),
+    ("alert_intel", "ADD COLUMN conviction_class TEXT_"),
+    ("alert_intel", "ADD COLUMN position_before_usd REAL_"),
+    ("alert_intel", "ADD COLUMN position_after_usd REAL_"),
+    ("alert_intel", "ADD COLUMN position_change_pct REAL_"),
+    ("alert_intel", "ADD COLUMN position_buys INT_"),
+    ("alert_intel", "ADD COLUMN position_sells INT_"),
+    ("alert_intel", "ADD COLUMN position_vs_cost_pct REAL_"),
 ]
 
 

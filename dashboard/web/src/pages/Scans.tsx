@@ -7,6 +7,7 @@ import {
 
 interface S {
   chain: string; token: string; telegram_id: number | null;
+  chat_id: string | null;
   holders_read: number | null; notable: number | null;
   duration_ms: number | null; ok: number; error: string | null; ts: number;
 }
@@ -49,14 +50,17 @@ export default function Scans() {
       </div>
 
       <Panel title="Scan log"
-             note="Click a token to see its alerts and market history.">
+             note="Click a row to see what changed since that room's previous scan of the same token.">
         <Body live={live} empty="No scan recorded in this window.">
           {(d) => (
             <Table
               head={["When", "User", "Token", "Chain", "Holders", "Notable",
                      "Took", "Result"]}
-              onRow={(i) =>
-                nav(`/admin/tokens/${d.scans[i].chain}/${d.scans[i].token}`)}
+              onRow={(i) => {
+                const s = d.scans[i];
+                nav(`/admin/scans/detail?chat_id=${encodeURIComponent(
+                  s.chat_id ?? "")}&chain=${s.chain}&token=${s.token}`);
+              }}
               rows={d.scans.map((s) => [
                 `${ago(s.ts)} ago`,
                 s.telegram_id

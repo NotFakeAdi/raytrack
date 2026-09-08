@@ -44,6 +44,11 @@ interface Intel {
   first_entry: number | null; graded_positions: number | null;
   win_rate: number | null;
   wallet_scores: Record<string, number | null> | null;
+  dormancy_confidence: number | null; dormancy_class: string | null;
+  dormancy_verdict: string | null;
+  gap_sec: number | null; gap_median_sec: number | null;
+  gap_max_sec: number | null; gap_ratio: number | null;
+  active_days_90d: number | null; trades_in_gap: number | null;
   reasons: { sign: string; text: string; basis?: string }[] | null;
   inputs_used: string[] | null; inputs_missing: string[] | null;
 }
@@ -158,6 +163,18 @@ export default function AlertDetail() {
                       ? i.wallet_quality.toFixed(0) : "—"}
                     hint={i?.wallet_quality == null
                       ? "not enough history to judge" : "historical"} />
+              <Stat
+                label="Dormancy"
+                big
+                value={i?.dormancy_confidence != null
+                  ? i.dormancy_confidence.toFixed(0) : "—"}
+                hint={i?.dormancy_verdict ?? "not a dormant alert"}
+                tone={
+                  i?.dormancy_confidence == null ? "muted"
+                    : i.dormancy_confidence >= 70 ? "ok"
+                      : i.dormancy_confidence >= 40 ? "warn" : "bad"
+                }
+              />
               <Stat label="Confidence"
                     value={i?.signal_confidence ?? "—"} />
               <Stat label="Buy" value={usd(i?.buy_usd ?? null)} />
@@ -230,6 +247,41 @@ export default function AlertDetail() {
                 </div>
               </Panel>
             </div>
+
+            {i?.dormancy_confidence != null && (
+              <Panel
+                title="Was the wallet actually asleep?"
+                note="The current gap against this wallet's OWN history. A fixed threshold cannot tell a wallet that stopped from one that is slow."
+              >
+                <div className="grid three">
+                  <div>
+                    <Field label="Verdict"
+                           value={<b>{(i.dormancy_class ?? "").replace(/_/g, " ")}</b>} />
+                    <Field label="Confidence"
+                           value={`${i.dormancy_confidence.toFixed(0)}/100 · ${i.dormancy_verdict ?? ""}`} />
+                    <Field label="Trades during the gap"
+                           value={i.trades_in_gap == null
+                             ? <em className="muted">not checked</em>
+                             : i.trades_in_gap === 0 ? "none — it was asleep"
+                               : <span className="bad">{i.trades_in_gap} — it kept trading</span>} />
+                  </div>
+                  <div>
+                    <Field label="This gap"
+                           value={i.gap_sec != null ? `${Math.round(i.gap_sec / 86400)}d` : "—"} />
+                    <Field label="Its typical gap"
+                           value={i.gap_median_sec != null ? `${Math.round(i.gap_median_sec / 86400)}d` : "—"} />
+                    <Field label="Its longest ever"
+                           value={i.gap_max_sec != null ? `${Math.round(i.gap_max_sec / 86400)}d` : "—"} />
+                  </div>
+                  <div>
+                    <Field label="Ratio to normal"
+                           value={i.gap_ratio != null ? `${i.gap_ratio.toFixed(1)}x` : "—"} />
+                    <Field label="Active days in 90"
+                           value={num(i.active_days_90d)} />
+                  </div>
+                </div>
+              </Panel>
+            )}
 
             <div className="grid two">
               <Panel title="Trigger snapshot"

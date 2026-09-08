@@ -310,8 +310,8 @@ def scans(limit: int = 100, days: int = 30, chain: str | None = None,
         where.append("ok=?")
         args.append(1 if ok else 0)
     return {"ok": True, "scans": engine.query(
-        f"SELECT chain, token, telegram_id, holders_read, notable, duration_ms,"
-        f" ok, error, ts FROM scans WHERE {' AND '.join(where)} "
+        f"SELECT chain, token, telegram_id, chat_id, holders_read, notable, "
+        f"duration_ms, ok, error, ts FROM scans WHERE {' AND '.join(where)} "
         f"ORDER BY ts DESC LIMIT ?", (*args, limit))}
 
 

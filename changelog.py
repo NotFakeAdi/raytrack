@@ -16,8 +16,8 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
-        "version": "2026.09.08.79",
-        "headline": "Wallet connections, with exchanges excluded",
+        "version": "2026.09.08.80",
+        "headline": "Wallet connections, and a scan-history page",
         "added": [
             "Strong alerts now carry a <b>🔗 CONNECTIONS</b> section: other "
             "wallets this one is linked to, why, and how confident that is.",
@@ -37,6 +37,10 @@ RELEASES = [
             "Common ownership is never claimed. The levels stop at strong.",
             "Relationship analysis only runs on alerts that earn it: an "
             "ordinary alert costs 3 database reads, an escalated one 12.",
+            "The dashboard has a <b>scan history</b> page — click any row in "
+            "the scan log to see what changed since that room's previous scan "
+            "of the same token — and alert pages now show the dormancy "
+            "verdict with the gap statistics behind it.",
         ],
     },
     {

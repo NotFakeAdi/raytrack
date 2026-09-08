@@ -16,6 +16,24 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.08.84",
+        "headline": "A follow-up can no longer be hidden by an odd status",
+        "fixed": [
+            "A follow-up row that ended up with an unexpected status was "
+            "neither retried nor counted — it could never be sent and never "
+            "showed as outstanding. Anything unfinished now counts as "
+            "outstanding whatever its status, and gets sent rather than "
+            "quietly dropped.",
+            "The pending count and the health page disagreed about rows with "
+            "no status set. They use one definition now.",
+        ],
+        "notes": [
+            "Nothing changes for follow-ups already delivered, and no "
+            "message is re-sent — verified against the live data before "
+            "shipping.",
+        ],
+    },
+    {
         "version": "2026.09.08.83",
         "headline": "Follow-ups can no longer be silently lost",
         "fixed": [

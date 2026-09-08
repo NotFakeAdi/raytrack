@@ -80,3 +80,17 @@ visible instead of indistinguishable from a delivered one.
   `None` in production. The engine is correct; the feed does not exist.
 - **Two `alerts` tables** remain, deliberately. The legacy one is a dedup
   ledger; the durable one is the gradeable record. They are not the same fact.
+
+- **`render.outcome_card` is written, tested, and not wired.** It renders the
+  closing summary for an alert — the six horizons, peak and drawdown, and
+  separately what the *wallet* did — and the data behind it is already served
+  to the dashboard at `/admin/api/alerts/{id}/outcome`. Only the Telegram
+  send is missing, which is one line in the follow-up worker at the 24h
+  checkpoint. Left unwired on purpose: it would add one message per alert,
+  which is a product decision rather than a correctness one. Open item.
+
+- **Top-ups are now recorded as alerts**, so `alerts` and `alert_performance`
+  measure a different population than they did before 2026-09-08: first buys
+  *and* adds, rather than first buys alone. Anything comparing signal
+  performance across that date is comparing two different populations. The
+  alert row's `payload.kind` distinguishes them (`major` vs `dca`).

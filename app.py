@@ -516,29 +516,59 @@ _holder_seen: dict = {}
 _identity_at = [0.0]
 
 
+# When the follow-up worker last completed a pass. A list rather than a bare
+# float so the worker can write it without a global declaration.
+_worker_beat = [0.0]
+
+
 async def followup_worker() -> None:
     """Re-price alerted tokens once their follow-up falls due."""
     await asyncio.sleep(10)
     while True:
         try:
-            due = db.due_followups()
-            for f in due:
+            # Anything a previous process died holding, back into the queue.
+            # A worker killed mid-send leaves the row claimed, and a claimed
+            # row is never picked up again -- which on Railway, where a restart
+            # is routine, is a steady leak of lost updates.
+            if recovered := db.recover_followups():
+                print(f"[followup] recovered {recovered} claimed by a "
+                      f"previous process")
+
+            for f in db.claim_followups():
+                fid, attempts = f["id"], f.get("attempts") or 1
                 try:
                     tok = await enrich.token(client, f["mint"], fresh=True)
                     px = await enrich.sol_price(client)
                     # Same caveat as the card this replies to.
                     text = (alerts.followup_card(f, tok, px).rstrip()
                             + '\n\n' + alerts.TESTING_NOTICE)
-                    await commands.tg(client, "sendMessage",
-                                      chat_id=f["chat_id"], text=text,
-                                      parse_mode="HTML",
-                                      disable_web_page_preview=True,
-                                      reply_to_message_id=f["message_id"],
-                                      allow_sending_without_reply=True)
+                    sent = await commands.tg(
+                        client, "sendMessage", chat_id=f["chat_id"], text=text,
+                        parse_mode="HTML", disable_web_page_preview=True,
+                        reply_to_message_id=f["message_id"],
+                        allow_sending_without_reply=True)
+                    # The ok flag, not merely the absence of an exception.
+                    #
+                    # tg() RETURNS {"ok": false, "description": ...} when
+                    # Telegram refuses; it does not raise. So the old except
+                    # never fired on a refusal and the finally marked the
+                    # follow-up done -- the update vanished with no log line at
+                    # all. This is the whole bug.
+                    if (sent or {}).get("ok"):
+                        db.followup_sent(fid)
+                    else:
+                        why = str((sent or {}).get("description")
+                                  or "telegram refused with no description")
+                        state = db.followup_failed(fid, why, attempts)
+                        print(f"[followup] id={fid} mint={f['mint'][:10]} "
+                              f"chat={f['chat_id']} attempt={attempts} "
+                              f"{state}: {why[:120]}")
                 except Exception as e:
-                    print("[followup]", type(e).__name__, e)
-                finally:
-                    db.close_followup(f["id"])       # never retry forever
+                    state = db.followup_failed(fid, f"{type(e).__name__}: {e}",
+                                               attempts)
+                    print(f"[followup] id={fid} mint={f['mint'][:10]} "
+                          f"chat={f['chat_id']} attempt={attempts} {state}: "
+                          f"{type(e).__name__} {str(e)[:120]}")
             db.prune()
 
             # What happened after each alert. Bounded per pass and entirely
@@ -754,6 +784,11 @@ async def followup_worker() -> None:
             raise
         except Exception as e:
             print("[followup worker]", type(e).__name__, e)
+        # Stamped whether the pass succeeded or raised: the question /health
+        # answers with this is "is the worker alive", and a pass that failed
+        # loudly still proves it is running. A worker that has STOPPED is
+        # otherwise invisible -- every number on the page keeps its last value.
+        _worker_beat[0] = time.time()
         await asyncio.sleep(60)
 
 
@@ -1166,6 +1201,40 @@ async def health():
     }
     if state["lockdown"]:
         missing.append("LOCKDOWN IS ON (only the home rooms answer)")
+    # Follow-up delivery, in enough detail to diagnose a production failure.
+    #
+    # `pending_followups` alone could not distinguish "nothing due" from
+    # "everything silently marked done after failing to send", which is the
+    # state this bot was actually in. A failed delivery is countable now, and
+    # a growing `failed` is the signal that something is wrong with sending
+    # rather than with the market.
+    try:
+        fu = db.followup_health()
+        state["followups"] = fu
+        if fu.get("failed"):
+            missing.append(f"{fu['failed']} follow-up(s) gave up after "
+                           f"retrying — see status counts")
+        # Something due long ago and still pending means the worker is not
+        # running, which nothing else here would reveal.
+        oldest = fu.get("oldest_due_ts")
+        if oldest and time.time() - oldest > 3600:
+            missing.append("a follow-up has been due for over an hour — the "
+                           "worker may not be running")
+    except Exception as e:
+        state["followups"] = {"error": f"{type(e).__name__}: {str(e)[:80]}"}
+
+    # When the worker last completed a pass. A worker that has stopped is
+    # otherwise invisible: every other number on this page keeps its last
+    # value and looks healthy.
+    state["worker"] = {
+        "last_pass_ts": _worker_beat[0] or None,
+        "seconds_since": (int(time.time() - _worker_beat[0])
+                          if _worker_beat[0] else None),
+    }
+    if _worker_beat[0] and time.time() - _worker_beat[0] > 300:
+        missing.append("the follow-up worker has not completed a pass in "
+                       "over five minutes")
+
     return {"ok": not missing, "wallets": a + b, "a_tier": a, "b_tier": b,
             "muted_min": store.muted(), "pending_followups": db.pending_followups(),
             "state": state, "config": cfg, "missing": missing}

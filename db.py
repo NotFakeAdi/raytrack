@@ -35,6 +35,21 @@ CREATE INDEX IF NOT EXISTS ix_followups_due ON followups(done, due_ts);
 MIGRATIONS = [
     "ALTER TABLE events ADD COLUMN qty REAL DEFAULT 0",
     "ALTER TABLE events ADD COLUMN venue TEXT",
+    # A follow-up lifecycle, replacing the single `done` flag.
+    #
+    # `done` could only say "the worker reached this row", and the worker set
+    # it in a finally -- so a Telegram timeout, a 429, or any exception marked
+    # the follow-up complete and it was never retried. Worse, commands.tg
+    # RETURNS {"ok": false} rather than raising, so a refusal did not even
+    # reach the except: the update vanished with no log line at all.
+    # Demonstrated 2026-09-08 by running the worker's own pattern against a
+    # failing send -- one scheduled, zero pending, zero due, no retry.
+    "ALTER TABLE followups ADD COLUMN status TEXT DEFAULT 'pending'",
+    "ALTER TABLE followups ADD COLUMN attempts INTEGER DEFAULT 0",
+    "ALTER TABLE followups ADD COLUMN last_attempt_ts INTEGER",
+    "ALTER TABLE followups ADD COLUMN next_try_ts INTEGER",
+    "ALTER TABLE followups ADD COLUMN last_error TEXT",
+    "ALTER TABLE followups ADD COLUMN sent_ts INTEGER",
 ]
 
 
@@ -85,6 +100,28 @@ def close() -> None:
         except sqlite3.Error:
             pass
         _shared = None
+
+
+def reset_for_tests(path: str):
+    """Point the module at a fresh database and forget the cached connection.
+
+    Without this, setting DB_PATH does nothing: conn() caches `_shared` on
+    first use, so every test after the first keeps writing to the first test's
+    file and their row counts contaminate each other. Found when three
+    follow-up tests each saw the others' rows.
+
+    Mirrors data/engine.py :: reset_for_tests, deliberately -- two stores with
+    two different testing idioms is one more thing to get wrong.
+    """
+    global _shared, DB_PATH
+    if _shared is not None:
+        try:
+            _shared.close()
+        except Exception:
+            pass
+        _shared = None
+    DB_PATH = path
+    init()
 
 
 def init():
@@ -183,23 +220,150 @@ def schedule_followup(mint, chat_id, message_id, kind, symbol, wallet,
              sol_spent, now, now + delay_min * 60))
 
 
-def due_followups(limit: int = 20):
+# How many times a follow-up may be attempted, and how long to wait between
+# tries. Bounded exponential: a Telegram outage must not become an infinite
+# retry loop, and a transient blip must not lose the update. Five attempts span
+# about an hour, which is longer than any Telegram incident this bot has seen.
+MAX_ATTEMPTS = 5
+BACKOFF_SEC = (60, 180, 420, 960, 1800)
+
+# Errors that will never succeed on a retry. Retrying these spends the budget
+# on an update that was never deliverable: the chat is gone, or the bot was
+# removed from it.
+PERMANENT = ("chat not found", "bot was blocked", "user is deactivated",
+             "bot was kicked", "have no rights", "chat_id is empty",
+             "message to reply not found", "topic_closed",
+             "not enough rights")
+
+
+def is_permanent(error) -> bool:
+    """Would retrying this ever work?"""
+    text = str(error or "").lower()
+    return any(p in text for p in PERMANENT)
+
+
+def claim_followups(limit: int = 20):
+    """Take the due follow-ups and mark them in flight, atomically.
+
+    CLAIMED rather than merely selected, so two workers -- or one worker and
+    the restart of another -- cannot both send the same update. The claim runs
+    inside the same lock and connection as the read, so there is no window
+    between seeing a row and owning it.
+    """
     now = int(time.time())
     with _lock, conn() as c:
         rows = c.execute(
-            "SELECT * FROM followups WHERE done=0 AND due_ts<=? ORDER BY due_ts LIMIT ?",
-            (now, limit)).fetchall()
+            "SELECT * FROM followups WHERE done=0 "
+            "AND status IN ('pending','retrying') "
+            "AND due_ts<=? AND (next_try_ts IS NULL OR next_try_ts<=?) "
+            "ORDER BY due_ts LIMIT ?", (now, now, limit)).fetchall()
+        got = [dict(r) for r in rows]
+        for r in got:
+            c.execute(
+                "UPDATE followups SET status='sending', attempts=attempts+1, "
+                "last_attempt_ts=? WHERE id=? AND status IN "
+                "('pending','retrying')", (now, r["id"]))
+            r["attempts"] = (r.get("attempts") or 0) + 1
+    return got
+
+
+def followup_sent(fid: int):
+    """It actually reached Telegram. The ONLY thing that closes one as done."""
+    now = int(time.time())
+    with _lock, conn() as c:
+        c.execute("UPDATE followups SET done=1, status='sent', sent_ts=? "
+                  "WHERE id=?", (now, fid))
+
+
+def followup_failed(fid: int, error, attempts: int = 0) -> str:
+    """It did not send. Schedule a retry, or give up loudly.
+
+    Giving up sets status='failed' and done=1 so it stops being selected, but
+    `last_error` and `attempts` stay on the row -- a lost update is countable
+    in /health rather than indistinguishable from a delivered one, which is
+    exactly what a single `done` flag could not express.
+    """
+    now = int(time.time())
+    text = str(error or "")[:300]
+    permanent = is_permanent(text)
+    give_up = permanent or attempts >= MAX_ATTEMPTS
+    delay = BACKOFF_SEC[min(max(0, attempts - 1), len(BACKOFF_SEC) - 1)]
+    with _lock, conn() as c:
+        if give_up:
+            c.execute(
+                "UPDATE followups SET done=1, status=?, last_error=? WHERE id=?",
+                ("permanent" if permanent else "failed", text, fid))
+        else:
+            c.execute(
+                "UPDATE followups SET status='retrying', next_try_ts=?, "
+                "last_error=? WHERE id=?", (now + delay, text, fid))
+    return "given_up" if give_up else "retrying"
+
+
+def recover_followups(older_than: int = 900) -> int:
+    """Put anything stuck in 'sending' back into the queue.
+
+    A worker killed mid-send -- a Railway restart is the ordinary case -- leaves
+    the row claimed forever, and a claimed row is never picked up again. This
+    is what makes a restart safe rather than a slow leak of lost updates.
+    """
+    cutoff = int(time.time()) - older_than
+    with _lock, conn() as c:
+        cur = c.execute(
+            "UPDATE followups SET status='retrying' WHERE done=0 AND "
+            "status='sending' AND (last_attempt_ts IS NULL OR "
+            # Inclusive. With an exclusive `<`, older_than=0 recovers nothing
+            # -- the row was claimed at exactly `now` -- so the one call an
+            # operator would reach for to force recovery is the one that does
+            # nothing. Found by a test asking for exactly that.
+            "last_attempt_ts <= ?)", (cutoff,))
+        return cur.rowcount or 0
+
+
+def due_followups(limit: int = 20):
+    """Read-only view of what is due. A worker uses claim_followups."""
+    now = int(time.time())
+    with _lock, conn() as c:
+        rows = c.execute(
+            "SELECT * FROM followups WHERE done=0 "
+            "AND status IN ('pending','retrying') AND due_ts<=? "
+            "AND (next_try_ts IS NULL OR next_try_ts<=?) "
+            "ORDER BY due_ts LIMIT ?", (now, now, limit)).fetchall()
     return [dict(r) for r in rows]
 
 
 def close_followup(fid: int):
+    """Deprecated: use followup_sent or followup_failed.
+
+    Kept so nothing calling it breaks, but it records that the outcome was NOT
+    observed rather than claiming the update was delivered.
+    """
     with _lock, conn() as c:
-        c.execute("UPDATE followups SET done=1 WHERE id=?", (fid,))
+        c.execute("UPDATE followups SET done=1, status='closed' WHERE id=?",
+                  (fid,))
 
 
 def pending_followups() -> int:
     with _lock, conn() as c:
-        return c.execute("SELECT COUNT(*) n FROM followups WHERE done=0").fetchone()["n"]
+        return c.execute(
+            "SELECT COUNT(*) n FROM followups WHERE done=0 AND "
+            "status IN ('pending','retrying','sending')").fetchone()["n"]
+
+
+def followup_health() -> dict:
+    """What /health reports. A lost update has to be countable."""
+    with _lock, conn() as c:
+        rows = c.execute("SELECT status, COUNT(*) n FROM followups "
+                         "GROUP BY status").fetchall()
+        oldest = c.execute(
+            "SELECT MIN(due_ts) t FROM followups WHERE done=0 AND "
+            "status IN ('pending','retrying')").fetchone()["t"]
+    by = {(r["status"] or "pending"): r["n"] for r in rows}
+    return {"by_status": by,
+            "pending": by.get("pending", 0) + by.get("retrying", 0),
+            "in_flight": by.get("sending", 0),
+            "failed": by.get("failed", 0) + by.get("permanent", 0),
+            "oldest_due_ts": oldest}
 
 
 def prune(days: int = 7):

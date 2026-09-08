@@ -9416,6 +9416,314 @@ def test_the_conviction_verdict_is_frozen_at_alert_time():
     check("an alert-time verdict is written once and never revised",
           again["conviction_class"], "heavy_accumulation")
 
+
+# ---------------------------------------------------------------------------
+# Phase 10: reliability. Can a follow-up be lost, can a position lie about
+# what it measured, can a restart eat state.
+#
+# The bug this phase exists for: the worker closed every follow-up in a
+# `finally`, so a Telegram timeout marked it complete and it was never
+# retried -- and commands.tg RETURNS {"ok": false} rather than raising, so a
+# refusal did not even reach the except. The update vanished with no log line.
+# ---------------------------------------------------------------------------
+
+def _fu_store(name):
+    import os
+    import tempfile
+    import db
+    # reset_for_tests, not DB_PATH + init: conn() caches its connection, so
+    # assigning DB_PATH alone leaves every test writing to the first test's
+    # file and counting the others' rows.
+    db.reset_for_tests(os.path.join(tempfile.mkdtemp(), name))
+    return db
+
+
+def _sched(db, mint="m1", chat=-100):
+    return db.schedule_followup(mint, chat, 55, "buy", "AST", "w1",
+                                1.0, 1000.0, 1.0, delay_min=-1)
+
+
+def test_a_failed_follow_up_is_retried_not_lost():
+    """The whole point. A send that fails must survive to be tried again."""
+    db = _fu_store("fu1.db")
+    _sched(db)
+
+    got = db.claim_followups()
+    check("it is claimed for sending", len(got), 1)
+    check("and the attempt is counted", got[0]["attempts"], 1)
+
+    state = db.followup_failed(got[0]["id"], "Timeout: read timed out",
+                               got[0]["attempts"])
+    check("a timeout schedules a retry", state, "retrying")
+    check("and the follow-up survives", db.pending_followups(), 1)
+
+    # Backoff holds it, then releases it.
+    check("it is not immediately due again", len(db.due_followups()), 0)
+    with db._lock, db.conn() as c:
+        c.execute("UPDATE followups SET next_try_ts=0")
+    check("after the backoff it is due", len(db.due_followups()), 1)
+
+    again = db.claim_followups()
+    check("the second attempt is numbered", again[0]["attempts"], 2)
+    db.followup_sent(again[0]["id"])
+    check("a delivered follow-up is done", db.pending_followups(), 0)
+    check("and recorded as sent",
+          db.followup_health()["by_status"].get("sent"), 1)
+
+
+def test_retries_are_bounded_and_a_loss_is_countable():
+    """A Telegram outage must not become an infinite retry loop, and a give-up
+    must not look like a delivery."""
+    db = _fu_store("fu2.db")
+    _sched(db)
+
+    outcomes = []
+    for _ in range(db.MAX_ATTEMPTS + 3):
+        with db._lock, db.conn() as c:
+            c.execute("UPDATE followups SET next_try_ts=0 WHERE done=0")
+        got = db.claim_followups()
+        if not got:
+            break
+        outcomes.append(db.followup_failed(got[0]["id"], "ConnectionError: x",
+                                           got[0]["attempts"]))
+    check("it stops retrying", outcomes[-1], "given_up")
+    check(f"after {db.MAX_ATTEMPTS} attempts", len(outcomes), db.MAX_ATTEMPTS)
+
+    health = db.followup_health()
+    check("nothing is left pending", health["pending"], 0)
+    check("but the failure is COUNTED, not silently done",
+          health["failed"], 1)
+    check("and distinguishable from a delivery",
+          health["by_status"].get("sent"), None)
+
+    # The error is kept, so an operator can see why.
+    with db._lock, db.conn() as c:
+        row = c.execute("SELECT last_error, attempts FROM followups").fetchone()
+    check("the last error is stored", "ConnectionError" in row["last_error"],
+          True)
+    check("with the attempt count", row["attempts"], db.MAX_ATTEMPTS)
+
+
+def test_an_undeliverable_follow_up_is_not_retried_at_all():
+    """Retrying "chat not found" spends the budget on an update that was never
+    deliverable."""
+    db = _fu_store("fu3.db")
+    for err, expect in [("Bad Request: chat not found", "given_up"),
+                        ("Forbidden: bot was blocked by the user", "given_up"),
+                        ("Bad Request: message to reply not found", "given_up"),
+                        ("Timeout", "retrying"),
+                        ("Too Many Requests: retry after 30", "retrying")]:
+        _sched(db, mint=f"m-{abs(hash(err)) % 9999}")
+        got = db.claim_followups()
+        row = [g for g in got if g["id"]][-1]
+        check(f"{err[:34]!r} -> {expect}",
+              db.followup_failed(row["id"], err, 1), expect)
+
+    check("a 429 is retryable", db.is_permanent("Too Many Requests"), False)
+    check("a missing chat is not", db.is_permanent("chat not found"), True)
+
+
+def test_a_restart_mid_send_does_not_lose_the_update():
+    """A worker killed mid-send leaves the row claimed, and a claimed row is
+    never picked up again -- on Railway that is a steady leak."""
+    db = _fu_store("fu4.db")
+    _sched(db)
+    db.claim_followups()                       # ...and the process dies here
+
+    check("the row is in flight", db.followup_health()["in_flight"], 1)
+    check("and invisible to a new worker", len(db.claim_followups()), 0)
+
+    check("recovery returns it to the queue",
+          db.recover_followups(older_than=0), 1)
+    check("it is pending again", db.followup_health()["pending"], 1)
+    got = db.claim_followups()
+    check("and can now be sent", len(got), 1)
+    db.followup_sent(got[0]["id"])
+    check("delivered", db.pending_followups(), 0)
+
+    # And the worker actually calls it, rather than the function existing.
+    import inspect
+    import app
+    worker = inspect.getsource(app.followup_worker)
+    check("the worker recovers on every pass",
+          "db.recover_followups()" in worker, True)
+
+
+def test_two_workers_cannot_send_one_follow_up_twice():
+    """The claim is the same statement as the read, so there is no window."""
+    db = _fu_store("fu5.db")
+    _sched(db)
+    a = db.claim_followups()
+    b = db.claim_followups()
+    check("the first worker gets it", len(a), 1)
+    check("the second gets nothing", len(b), 0)
+    db.followup_sent(a[0]["id"])
+    check("and it is sent exactly once",
+          db.followup_health()["by_status"].get("sent"), 1)
+
+
+def test_the_worker_reads_telegrams_answer_not_just_exceptions():
+    """commands.tg returns {"ok": false}; it does not raise. The old code only
+    caught exceptions, so a refusal closed the follow-up silently."""
+    import inspect
+    import app
+    src = inspect.getsource(app.followup_worker)
+
+    check("the worker claims rather than selecting",
+          "db.claim_followups()" in src, True)
+    check("it checks the ok flag", 'sent or {}).get("ok")' in src, True)
+    check("marks sent only on success", "db.followup_sent(fid)" in src, True)
+    check("and records a failure otherwise",
+          "db.followup_failed(fid" in src, True)
+
+    # The bug itself: nothing may close a follow-up in a finally any more.
+    check("no finally closes a follow-up",
+          "finally:" in src and "close_followup" in src, False)
+    check("close_followup is not called at all",
+          "db.close_followup" in src, False)
+
+    # And the log line carries what an operator needs.
+    for field in ("id=", "attempt=", "chat="):
+        check(f"the failure log carries {field}", field in src, True)
+
+
+def test_a_position_says_which_question_it_answered():
+    """Three implementations read three different things. A caller that does
+    not know which one it got can be misled by any of them."""
+    from services import position_service as ps
+
+    walked = ps.from_walk({"buys": 6, "sells": 1, "openUsd": 7100,
+                           "boughtUsd": 6800, "soldUsd": 900,
+                           "realisedUsd": 100.0, "heldTokens": 1_000_000,
+                           "openCostUsd": 5900, "unrealisedUsd": 1200,
+                           "partial": False, "firstTs": 1, "legs": []})
+    check("a complete walk is exact", walked["quality"], ps.EXACT)
+    check("and says what that means",
+          "full history" in walked["meaning"], True)
+    check("the numbers come through", walked["buys"], 6)
+    check("and it knows the position is open", walked["is_open"], True)
+
+    capped = ps.from_walk({"buys": 6, "sells": 0, "openUsd": 1, "boughtUsd": 1,
+                           "soldUsd": 0, "realisedUsd": 0, "heldTokens": 1,
+                           "openCostUsd": 1, "unrealisedUsd": 0,
+                           "partial": True, "legs": []})
+    check("a truncated walk is partial, not exact", capped["quality"],
+          ps.PARTIAL)
+    check("and says the counts are floors", "floors" in capped["meaning"], True)
+
+    blind = ps.from_walk(None)
+    check("no walk is unknown", blind["quality"], ps.UNKNOWN)
+    check("with every number absent rather than zero",
+          [blind["buys"], blind["bought_usd"], blind["held_tokens"]],
+          [None, None, None])
+
+    # Quality is ordered, so "best" is a decision and not a coin toss.
+    check("exact outranks recorded",
+          ps.ORDER.index(ps.EXACT) < ps.ORDER.index(ps.RECORDED), True)
+    check("recorded outranks session",
+          ps.ORDER.index(ps.RECORDED) < ps.ORDER.index(ps.SESSION), True)
+
+
+def test_the_canonical_position_prefers_the_better_source():
+    """A walked token account beats recorded trades beats nothing."""
+    import os
+    import tempfile
+    from data import store as ds
+    from data.models import Trade
+    from services import position_service as ps
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "pos.db"))
+
+    chain, wallet, token = "solana", "WalletAAA", "TokenBBB"
+    now = int(time.time())
+    for i, (side, usd, qty) in enumerate([("buy", 1000.0, 500.0),
+                                          ("buy", 500.0, 200.0),
+                                          ("sell", 900.0, 300.0)]):
+        ds.repo.ingest_trade(Trade(chain=chain, tx_hash=f"tx{i}", wallet=wallet,
+                                   token=token, side=side, qty=qty, usd=usd,
+                                   ts=now + i, source="test"))
+
+    recorded = ps.from_trades(chain, wallet, token, price_now=2.0)
+    check("recorded trades produce a position", recorded["quality"],
+          ps.RECORDED)
+    check("with the buys counted", recorded["buys"], 2)
+    check("and the sells", recorded["sells"], 1)
+    check("holdings are what is left", round(recorded["held_tokens"]), 400)
+    check("and it is labelled a floor", "floor" in recorded["meaning"], True)
+
+    # best() prefers the walk when there is one.
+    walk = {"buys": 9, "sells": 0, "openUsd": 5000, "boughtUsd": 5000,
+            "soldUsd": 0, "realisedUsd": 0, "heldTokens": 2000,
+            "openCostUsd": 5000, "unrealisedUsd": 0, "partial": False,
+            "legs": []}
+    picked = ps.best(walk=walk, chain=chain, wallet=wallet, token=token)
+    check("a walk wins over recorded trades", picked["buys"], 9)
+    check("and reports itself as exact", picked["quality"], ps.EXACT)
+
+    fallback = ps.best(walk=None, chain=chain, wallet=wallet, token=token,
+                       price_now=2.0)
+    check("with no walk it falls back to trades", fallback["quality"],
+          ps.RECORDED)
+
+    nothing = ps.best(walk=None, chain=chain, wallet="nobody", token=token)
+    check("and with neither it is unknown", nothing["quality"], ps.UNKNOWN)
+    check("never a position of zero", nothing["buys"], None)
+
+
+def test_the_position_episode_is_one_model_for_every_surface():
+    """§6: position arithmetic lives in one place, not in four renderers."""
+    from services import position_service as ps
+
+    view = ps.from_walk({
+        "buys": 4, "sells": 2, "openUsd": 0, "boughtUsd": 5000,
+        "soldUsd": 6000, "realisedUsd": 1000.0, "heldTokens": 0,
+        "openCostUsd": 0, "unrealisedUsd": 0, "partial": False,
+        "firstTs": 1000, "lastBuyTs": 4000, "lastSellTs": 5000,
+        "avgEntryUsd": None, "firstPriceUsd": 1.0,
+        "legs": [{"side": "buy", "usd": 2000, "ts": 1000},
+                 {"side": "sell", "usd": 6000, "ts": 5000},
+                 {"side": "buy", "usd": 3000, "ts": 6000}]})
+    ep = ps.episode(view)
+    check("the episode carries the entry", ep["first_entry_ts"], 1000)
+    check("the totals", (ep["total_bought_usd"], ep["total_sold_usd"]),
+          (5000, 6000))
+    check("the realised result", ep["realised_usd"], 1000.0)
+    check("that it is closed", ep["is_open"], False)
+    check("and that it exited", ep["exited"], True)
+    check("the quality travels with it", ep["quality"], ps.EXACT)
+
+
+def test_the_source_of_truth_map_matches_the_code():
+    """A document that drifts from the code is worse than none."""
+    import os
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "SOURCE_OF_TRUTH.md")
+    check("the map exists", os.path.isfile(path), True)
+    with open(path, encoding="utf-8") as fh:
+        doc = fh.read()
+
+    # Every durable table it names has to actually exist.
+    from data import schema
+    for named in ("alert_intel", "alert_performance", "alert_followups",
+                  "scan_snapshots", "watch_targets", "wallet_profiles",
+                  "trades", "positions"):
+        check(f"{named} is a real table", named in schema.TABLES, True)
+        check(f"and the map names it", named in doc, True)
+
+    # And the legacy tables it names.
+    import db as legacy
+    for named in ("followups", "events", "seen", "alerts"):
+        check(f"legacy {named} exists", f"CREATE TABLE IF NOT EXISTS {named}"
+              in legacy.SCHEMA, True)
+
+    # The three position implementations it warns about are all still there.
+    check("db.position still exists", hasattr(legacy, "position"), True)
+    from audit import watch
+    check("watch.token_position still exists",
+          hasattr(watch, "token_position"), True)
+    from services import position_service
+    check("and the canonical reader wraps them rather than replacing them",
+          hasattr(position_service, "best"), True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

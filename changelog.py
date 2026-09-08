@@ -16,6 +16,35 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.08.82",
+        "headline": "Follow-ups can no longer be silently lost",
+        "fixed": [
+            "<b>A follow-up that failed to send was marked complete and never "
+            "retried.</b> The worker closed every one in a <code>finally</code> "
+            "block, so a Telegram timeout ended it — and because a Telegram "
+            "refusal <i>returns</i> an error rather than raising one, a "
+            "refused update vanished with no log line at all.",
+        ],
+        "added": [
+            "A real delivery lifecycle: <b>pending → sending → sent</b>, or "
+            "retrying with backoff (5 attempts over ~an hour), or a terminal "
+            "<b>failed</b>. Undeliverable errors — chat gone, bot blocked — "
+            "are not retried at all.",
+            "Claims are atomic, so two workers cannot send the same update "
+            "twice, and anything a killed process left in flight is recovered "
+            "on the next pass rather than being stranded forever.",
+            "<b>/health</b> now counts failed and pending follow-ups and how "
+            "long since the worker last ran — a lost update is visible instead "
+            "of indistinguishable from a delivered one.",
+        ],
+        "notes": [
+            "A position now says which history it was built from: the full "
+            "on-chain walk, only what the bot recorded, or only this session. "
+            "Three parts of the codebase answered that question differently "
+            "and one of them resets on every restart.",
+        ],
+    },
+    {
         "version": "2026.09.08.81",
         "headline": "A top-up now says what it did to the position",
         "fixed": [

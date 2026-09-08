@@ -16,6 +16,49 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.08.75",
+        "headline": "Alerts now say how significant the buy actually is",
+        "added": [
+            "Every alert carries a <b>SIGNAL SCORE</b> out of 100, with the "
+            "band and the confidence beside it, and the reasons that produced "
+            "it underneath. It leads the card rather than sitting at the "
+            "bottom.",
+            "<b>BUY SIGNIFICANCE</b> compares the buy to the token's market "
+            "cap, its liquidity, its 24h volume and the wallet's own holdings "
+            "— the division the card used to leave to you. $500 against a "
+            "$50k cap and $500 against $10M are no longer the same sentence.",
+            "<b>WALLET INTELLIGENCE</b> prints the scores that exist and says, "
+            "in words, which ones there was not enough history to compute. A "
+            "wallet nobody could score reads as unjudged, never as zero.",
+            "A win rate is withheld under 8 closed priced positions, and the "
+            "card says so and says how many are needed.",
+            "Conviction clusters score every wallet, report <i>“2 of 3 "
+            "scored”</i> rather than dropping the third, and warn when the "
+            "wallets are already linked to each other — six wallets that "
+            "funded one another are not six opinions.",
+        ],
+        "fixed": [
+            "The trigger price was never stored on any alert: the code read a "
+            "key no alert has ever carried. Every performance measurement had "
+            "been falling back to market cap while the price sat one field "
+            "away.",
+            "Wallet scores reached almost no alerts. They were gated to the "
+            "higher tiers, and they needed a profile built from the alert "
+            "that had not been recorded yet — so a dormant whale holding "
+            "$312k produced one line reading <i>“Thin history”</i>.",
+        ],
+        "notes": [
+            "A low score never silences an alert. Dormant, Freshie and Whale "
+            "mean exactly what they meant; a weak buy is printed as <i>LOW "
+            "SIGNAL</i> next to an alert that still fired.",
+            "The Signal Score is an ordering, not a probability. What "
+            "happened after each alert is stored separately so the two can be "
+            "compared once there is enough history to compare them.",
+            "None of it needs an AI key, and none of it costs an extra API "
+            "call — it is arithmetic over numbers the alert already had.",
+        ],
+    },
+    {
         "version": "2026.09.08.74",
         "headline": "The admin dashboard actually renders",
         "fixed": [

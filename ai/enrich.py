@@ -98,21 +98,36 @@ def for_alert(hit: dict, *, allow_claude: bool = True) -> dict:
                               scores=scores, chain=chain)
         out["tier"] = tier
 
-        if not _ready():
+        # 4. The model's brief -- and ONLY when a model is going to read it.
+        #
+        # `context.build` reaches `tools.get_wallet_summary`, which falls back
+        # to `profile.build` when no cached profile exists, and that walks
+        # every trade, transaction and position the wallet has. Measured
+        # 2026-09-08: 47 database queries per alert, on a path that had already
+        # produced its whole card from three. On SQLite that is a third of a
+        # millisecond; against Postgres it is 47 round trips, and it grows with
+        # the wallet rather than staying flat.
+        #
+        # Everything above this line is the intelligence the card prints, and
+        # none of it needs this. So the expensive brief is built when the tier
+        # says spend and a key exists, which is the same condition that decides
+        # whether anybody will ever read it.
+        if not _ready() or not allow_claude:
+            return out
+        if not (tiers.should_ask_claude(tier) and claude.configured()):
             return out
 
         ctx = context.build(chain, wallet)
         if not ctx.get("available"):
             return out
         out["context"] = ctx
-        # Deterministic first, and it stands alone. If Claude never runs -- no
-        # key, no budget, an outage -- the card still gains real content.
+        # Deterministic first, and it stands alone. If the model then fails --
+        # no budget, an outage -- the card still gains this.
         out["intelligence"] = _deterministic(ctx)
 
-        if allow_claude and tiers.should_ask_claude(tier) and claude.configured():
-            text = claude.explain_alert(ctx, labels, deep=tier.get("deep", False))
-            if text:
-                out["note"] = text
+        text = claude.explain_alert(ctx, labels, deep=tier.get("deep", False))
+        if text:
+            out["note"] = text
     except Exception as e:
         print("[enrich]", type(e).__name__, str(e)[:120])
         return out

@@ -7967,6 +7967,38 @@ def test_the_alert_path_does_not_go_and_read_a_blockchain():
     check(f"enrichment costs under 50ms per alert (measured {ms:.1f}ms)",
           ms < 50, True)
 
+    # The QUERIES are counted, not the source read.
+    #
+    # context.build falls through to profile.build when no cached profile
+    # exists, and that walks every trade, transaction and position the wallet
+    # has: 47 queries per alert, measured 2026-09-08, on a path that had
+    # already produced its whole card from three. A third of a millisecond on
+    # SQLite and 47 round trips against Postgres. The brief is built only when
+    # a model is going to read it, and this is the assertion that keeps it
+    # that way -- a source check would pass with the call restored.
+    import tempfile, os
+    from data import engine
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "cost.db"))
+    counted = {"n": 0}
+    reals = {}
+    for name in ("query", "one", "scalar"):
+        reals[name] = getattr(engine, name)
+
+        def wrapped(*a, _r=reals[name], **kw):
+            counted["n"] += 1
+            return _r(*a, **kw)
+        setattr(engine, name, wrapped)
+    try:
+        counted["n"] = 0
+        e2.for_alert(_hit())
+        n = counted["n"]
+    finally:
+        for name, fn in reals.items():
+            setattr(engine, name, fn)
+    check(f"the alert path costs a handful of reads, not dozens "
+          f"(measured {n})", n <= 6, True)
+
 
 def test_the_alert_time_snapshot_holds_no_future():
     """§17 and §18. A feature row that absorbs its own outcome answers "yes"

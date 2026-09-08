@@ -137,6 +137,14 @@ for vitalik and 125s for WETH's own contract. So the rule is a clock
 (`EvmChain.worth`), not a ban, and reading the floor unconditionally was
 printing "at least $1.0k — ETH alone" about a wallet holding $9,275.
 
+**`git checkout <file>` during mutation testing destroys uncommitted work.**
+Reverting a deliberate mutation with `git checkout audit/render.py` reverted
+the file to HEAD, which threw away an hour of uncommitted card work in it — and
+the same command on a NEW file fails silently, because an untracked path
+matches no pathspec, so that mutation stayed in place and the "restored" run
+was still testing broken code. Commit before mutating, or copy the file aside
+and copy it back.
+
 **Bash heredocs eat backslashes here.** Writing Python via `<<'PY'` turns `\\n`
 into a real newline and produces unterminated string literals. Use the Write or
 Edit tool for anything containing escapes, or build them with `chr(92)`.
@@ -368,6 +376,46 @@ fan-out travels with every relationship built from it.
 Known gap, stated rather than hidden: nothing yet writes `transactions` rows,
 so the automation features have no samples in production and `bot`/`arbitrage`
 will return `None` there. The engine is correct; the feed is Phase 4.
+
+## Three scores on the card, and why they are three
+
+`intel/significance.py` scores the BUY (against market cap, liquidity, volume,
+wallet worth, position, entry timing). `intel/signal.py` holds wallet quality
+and combines the two into the SIGNAL SCORE the card leads with. They are kept
+apart because a 60 meaning "good wallet, small buy" and a 60 meaning "unknown
+wallet, big buy" are different events, and one number cannot say which.
+
+**A single axis is not a score.** Both modules refuse rather than renormalise
+down to one dimension. Measured 2026-09-08: a buy with no market cap, no
+liquidity, no volume and no wallet worth scored **75 — "strong"** off the
+first-entry dimension alone, and an unpriced buy scored **90 — "exceptional"**
+off the signal type alone, which is just the badge at the top of the card with
+a number painted on it. `significance.score` needs two dimensions and at least
+one that compares the buy to the market or the wallet; `signal_score` returns
+None when only `type` survives. Both say which inputs were missing.
+
+**The alert path reads, never builds.** `signal.wallet_quality` calls
+`profile.load` and never `profile.build`. `ai/enrich.for_alert` builds the
+Claude context **only when a model is actually going to read it** — measured
+2026-09-08, `context.build` falls through to `profile.build`, which walks every
+trade and position the wallet has: **47 database queries per alert**, on a path
+that had already produced its whole card from three. Two now. That is a third
+of a millisecond on SQLite and 47 round trips against Postgres, so the test
+counts queries rather than reading the source — a source check passes the
+moment somebody restores the call.
+
+**A low score never suppresses an alert.** Dormant, Freshie and Whale are
+decided before any of this runs and are untouched. A weak buy prints LOW SIGNAL
+beside an alert that still went out, because a score that deletes its own
+evidence can never be evaluated. `alert_intel` stores what the scorer knew at
+alert time and **holds no column that could name a future fact** — outcomes
+stay in `alert_performance`, joined on `alert_id`. There is a test that fails
+if a column here starts naming one.
+
+`audit/render.py` still imports nothing from `intel/`, `ai/` or `data/`. The
+payload carries everything the card needs, `MIN_GRADED` included — that is why
+the threshold travels in `quality["trading"]["min_graded"]` rather than being
+imported for one integer.
 
 ## Machinery is not a buyer — on EVM only
 

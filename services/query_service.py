@@ -145,6 +145,23 @@ def alert_detail(alert_id: int) -> dict:
     row["performance"] = engine.query(
         "SELECT horizon, due_ts, measured_at, price_usd, mcap_usd, pct_change,"
         " status FROM alert_performance WHERE alert_id=?", (alert_id,))
+
+    # The SAME alert-time snapshot the Telegram card was built from.
+    #
+    # §23: the dashboard and the card must not disagree. Recomputing the score
+    # here would compute it from today's market data against an alert fired
+    # last week, and the two surfaces would quietly diverge -- the dashboard
+    # would be the one that looked authoritative and the one that was wrong.
+    intel = engine.one("SELECT * FROM alert_intel WHERE alert_id=?", (alert_id,))
+    if intel:
+        for col in ("wallet_scores", "reasons", "inputs_used",
+                    "inputs_missing", "aggregate"):
+            intel[col] = engine.decode(intel.get(col))
+    row["intel"] = intel
+    row["intel_note"] = (
+        "these are the values the scorer had when the alert fired, not "
+        "today's — outcomes are measured separately and joined by alert id"
+    ) if intel else "no intelligence snapshot was stored for this alert"
     return {"ok": True, "alert": row}
 
 
@@ -429,6 +446,71 @@ def _performance_map(alert_ids: list[int]) -> dict[int, dict]:
     return out
 
 
+def _intel_map(alert_ids: list[int]) -> dict[int, dict]:
+    """Alert-time scores for a page of alerts, in one query.
+
+    Only the columns a list needs. The full snapshot is on the detail page --
+    a table of sixty alerts does not need sixty JSON blobs of reasons.
+    """
+    if not alert_ids:
+        return {}
+    marks = ",".join("?" for _ in alert_ids)
+    try:
+        rows = engine.query(
+            f"SELECT alert_id, signal_score, signal_band, signal_confidence, "
+            f"buy_significance, buy_band, wallet_quality, ratio_mcap, "
+            f"ratio_liquidity, ratio_wallet, first_entry "
+            f"FROM alert_intel WHERE alert_id IN ({marks})", tuple(alert_ids))
+    except Exception as e:
+        # A store migrated to v2 but not v3 has no such table. That is a
+        # missing column on a dashboard, never a failed page.
+        print("[query._intel_map]", type(e).__name__, str(e)[:100])
+        return {}
+    return {r["alert_id"]: r for r in rows}
+
+
+@_safe({"ok": False, "buckets": []})
+def score_vs_outcome(horizon: str = "24h", days: int = 90) -> dict:
+    """Did a high signal score actually do better? Measured, never assumed.
+
+    §19 and §20. The score is an ordering somebody chose weights for; whether
+    it means anything is an empirical question, and this is the join that
+    answers it once there is enough history. Every bucket carries its sample
+    size, and `meaningful` is false until MEANINGFUL_SAMPLE alerts have been
+    measured in it -- three data points in the 80+ bucket would otherwise be
+    the most persuasive and least reliable number on the whole dashboard.
+    """
+    if not _ready():
+        return {"ok": False, "reason": "no durable store"}
+    cutoff = int(time.time()) - days * 86400
+    try:
+        rows = engine.query(
+            "SELECT i.signal_score AS score, p.pct_change AS pct "
+            "FROM alert_intel i JOIN alerts a ON a.id=i.alert_id "
+            "JOIN alert_performance p ON p.alert_id=i.alert_id "
+            "WHERE p.horizon=? AND p.status='ok' AND p.pct_change IS NOT NULL "
+            "AND i.signal_score IS NOT NULL AND a.triggered_at>=?",
+            (horizon, cutoff))
+    except Exception as e:
+        return {"ok": False, "reason": f"{type(e).__name__}: {str(e)[:100]}"}
+
+    bands = [(90, 101, "90-100 exceptional"), (80, 90, "80-89 strong"),
+             (70, 80, "70-79 good"), (55, 70, "55-69 moderate"),
+             (40, 55, "40-54 weak"), (0, 40, "0-39 low significance")]
+    out = []
+    for lo, hi, name in bands:
+        pcts = [float(r["pct"]) for r in rows
+                if lo <= float(r["score"]) < hi]
+        out.append({"band": name, "low": lo, **_rates(pcts)})
+    return {"ok": True, "horizon": horizon, "days": days, "buckets": out,
+            "measured": len(rows),
+            "meaningful_sample": MEANINGFUL_SAMPLE,
+            "note": "Signal Score is an ordering, not a probability. This is "
+                    "the check on whether the ordering holds; until the "
+                    "samples are large enough the honest answer is that we do "
+                    "not know yet."}
+
+
 # -------------------------------------------------------- one token, whole --
 
 @_safe({"ok": False})
@@ -460,8 +542,10 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
         "peak_roi_pct, max_drawdown_pct FROM alerts WHERE chain=? AND token=? "
         "ORDER BY triggered_at DESC LIMIT ?", (chain, addr, alert_limit))
     perf = _performance_map([a["id"] for a in alerts_rows])
+    intel_map = _intel_map([a["id"] for a in alerts_rows])
     for a in alerts_rows:
         a["performance"] = perf.get(a["id"], {})
+        a["intel"] = intel_map.get(a["id"])
 
     # Signal quality for THIS token, every horizon, one query.
     quality: dict[str, dict] = {}

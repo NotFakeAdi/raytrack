@@ -162,6 +162,15 @@ def performance(days: int = Query(90, ge=1, le=3650),
     return query_service.performance_matrix(days=days)
 
 
+@router.get("/performance/score")
+def score_performance(horizon: str = Query("24h"),
+                      days: int = Query(90, ge=1, le=3650),
+                      authorization: str | None = Header(default=None)):
+    """Whether a high Signal Score actually performed better. Measured."""
+    _auth(authorization)
+    return query_service.score_vs_outcome(horizon=horizon, days=days)
+
+
 @router.get("/intelligence")
 def intelligence(limit: int = Query(15, ge=1, le=50),
                  authorization: str | None = Header(default=None)):

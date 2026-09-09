@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 
 # --------------------------------------------------------------- reference --
@@ -858,6 +858,131 @@ CREATE TABLE IF NOT EXISTS wallet_profiles (
 # touches, and nothing recomputes a wallet's entire history because one
 # transaction arrived. A cursor per (wallet, job) is what makes that possible,
 # and storing it beside the data means a restart resumes rather than restarts.
+# --------------------------------------------------------------------------
+# The permanent wallet record. Token watching is temporary; this is not.
+# --------------------------------------------------------------------------
+#
+# Removing a token from the watchlist must not lose the wallets that token
+# taught us about. Nothing below is keyed on a watch, joined to one, or
+# deleted with one -- `watch_targets` can go entirely and every row here
+# survives, which is the whole point and is pinned by a test.
+
+# Every time the bot meaningfully SAW a wallet, and why.
+#
+# `alert_wallets` already links an alert to the wallets in it, and this does
+# not replace it: that table answers "who was in alert 91", this one answers
+# "why does RayTrack know this wallet at all" -- including the times it was
+# not an alert. A scan that found a notable holder is a real observation and
+# has no alert row to hang off.
+#
+# Immutable by construction. A wallet's CURRENT score changes constantly; what
+# we believed at the moment we saw it must not, or every historical question
+# ("did our high scores actually do better") is being asked of today's numbers
+# wearing yesterday's date. Same rule alert_intel follows, for the same reason.
+TABLES["wallet_observations"] = """
+CREATE TABLE IF NOT EXISTS wallet_observations (
+  id            PK_,
+  chain         TEXT_ NOT NULL,
+  wallet        TEXT_ NOT NULL,
+  token         TEXT_,
+  symbol        TEXT_,
+  observed_at   INT_ NOT NULL,
+  source        TEXT_ NOT NULL,
+  alert_type    TEXT_,
+  event_type    TEXT_,
+  alert_id      INT_,
+  labels        JSON_,
+  signal_score  REAL_,
+  wallet_quality REAL_,
+  significance  REAL_,
+  confidence    TEXT_,
+  buy_usd       REAL_,
+  worth_usd     REAL_,
+  worth_kind    TEXT_,
+  position_state TEXT_,
+  token_context JSON_,
+  evidence      JSON_,
+  data_quality  TEXT_
+)"""
+
+# Where a wallet stands with us, and who put it there.
+#
+# One row per wallet holding the CURRENT state; the audit trail is
+# wallet_status_events. Absence of a row means OBSERVED -- the default is not
+# written, so discovering ten thousand wallets does not write ten thousand
+# status rows to say nothing happened.
+TABLES["wallet_status"] = """
+CREATE TABLE IF NOT EXISTS wallet_status (
+  chain       TEXT_ NOT NULL,
+  wallet      TEXT_ NOT NULL,
+  status      TEXT_ NOT NULL,
+  reason      TEXT_,
+  notes       TEXT_,
+  changed_at  INT_ NOT NULL,
+  changed_by  TEXT_,
+  snoozed_until INT_,
+  recommended TEXT_,
+  recommended_at INT_,
+  PRIMARY KEY (chain, wallet)
+)"""
+
+# Every status change, kept. "Why was this promoted" is a question asked months
+# later, and the answer is worth more than the current state -- it is the
+# feedback a future ranking model would be trained against.
+TABLES["wallet_status_events"] = """
+CREATE TABLE IF NOT EXISTS wallet_status_events (
+  id          PK_,
+  chain       TEXT_ NOT NULL,
+  wallet      TEXT_ NOT NULL,
+  from_status TEXT_,
+  to_status   TEXT_ NOT NULL,
+  reason      TEXT_,
+  notes       TEXT_,
+  evidence    JSON_,
+  changed_at  INT_ NOT NULL,
+  changed_by  TEXT_
+)"""
+
+# Wallets the bot is explicitly monitoring, which is a different thing from
+# wallets it has seen. Separate from `tracking` because that authorises
+# recurring work on a TOKEN in a ROOM; this authorises it on a WALLET.
+#
+# Deliberately carries the monitoring configuration and the schedule columns
+# now, with nothing reading them yet: the structure is the part that has to be
+# right before a poller exists, and a poller added later against a table it
+# had to reshape is a migration on live data.
+TABLES["wallet_watchers"] = """
+CREATE TABLE IF NOT EXISTS wallet_watchers (
+  id           PK_,
+  chain        TEXT_ NOT NULL,
+  wallet       TEXT_ NOT NULL,
+  status       TEXT_ NOT NULL DEFAULT 'active',
+  added_at     INT_ NOT NULL,
+  added_by     TEXT_,
+  reason       TEXT_,
+  config       JSON_,
+  chat_id      INT_,
+  last_checked_ts INT_,
+  next_check_ts   INT_,
+  enabled      BOOL_ NOT NULL DEFAULT 1,
+  UNIQUE (chain, wallet)
+)"""
+
+# A human's verdict on an observation. Not a model, not a score -- a label
+# somebody typed, kept so a future one can be trained against it.
+TABLES["observation_labels"] = """
+CREATE TABLE IF NOT EXISTS observation_labels (
+  id           PK_,
+  chain        TEXT_ NOT NULL,
+  wallet       TEXT_ NOT NULL,
+  alert_id     INT_,
+  observation_id INT_,
+  verdict      TEXT_ NOT NULL,
+  reason       TEXT_,
+  labelled_at  INT_ NOT NULL,
+  labelled_by  TEXT_
+)"""
+
 TABLES["intel_cursors"] = """
 CREATE TABLE IF NOT EXISTS intel_cursors (
   chain      TEXT_ NOT NULL,
@@ -919,6 +1044,32 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_tracking_token ON tracking(chain, token, status)",
     "CREATE INDEX IF NOT EXISTS ix_tracking_chat ON tracking(chat_id, status)",
     "CREATE INDEX IF NOT EXISTS ix_trackcheck_ts ON tracking_checks(tracking_id, ts)",
+
+    # The permanent wallet record. Every one of these answers a question the
+    # dashboard asks on a list page, where an unindexed scan is the difference
+    # between a page and a timeout.
+    #
+    # "everything we know about this wallet, newest first" -- the wallet
+    # dossier, and the discovery trail on it.
+    "CREATE INDEX IF NOT EXISTS ix_obs_wallet ON wallet_observations(chain, wallet, observed_at)",
+    # "which wallets did this token teach us about" -- the token page and the
+    # per-token export, and the reason unwatching cannot be allowed to cascade.
+    "CREATE INDEX IF NOT EXISTS ix_obs_token ON wallet_observations(chain, token, observed_at)",
+    # The live feed and "what did we discover today", which is a scan of the
+    # newest rows across every wallet.
+    "CREATE INDEX IF NOT EXISTS ix_obs_recent ON wallet_observations(observed_at)",
+    # "how did wallets found by dormant alerts do" -- the question the whole
+    # discovery-value idea rests on.
+    "CREATE INDEX IF NOT EXISTS ix_obs_source ON wallet_observations(source, observed_at)",
+    "CREATE INDEX IF NOT EXISTS ix_obs_alert ON wallet_observations(alert_id)",
+    # The candidate queue and the watcher list, both filtered by status first.
+    "CREATE INDEX IF NOT EXISTS ix_wstatus_status ON wallet_status(status, changed_at)",
+    "CREATE INDEX IF NOT EXISTS ix_wstatus_events ON wallet_status_events(chain, wallet, changed_at)",
+    "CREATE INDEX IF NOT EXISTS ix_watchers_status ON wallet_watchers(status, next_check_ts)",
+    "CREATE INDEX IF NOT EXISTS ix_obslabel_wallet ON observation_labels(chain, wallet)",
+    # Leaderboards sort on these, and a sort without an index reads the table.
+    "CREATE INDEX IF NOT EXISTS ix_wallets_discovery ON wallets(discovery_value)",
+    "CREATE INDEX IF NOT EXISTS ix_wallets_seen ON wallets(last_seen)",
 ]
 
 

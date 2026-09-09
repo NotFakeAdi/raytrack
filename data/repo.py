@@ -463,6 +463,28 @@ def record_alert(chain, token, alert_type, *, symbol=None, watch_event_id=None,
             "INSERT INTO alert_performance(alert_id,horizon,due_ts,status) "
             "VALUES(?,?,?,'pending') ON CONFLICT (alert_id,horizon) DO NOTHING",
             [(alert_id, name, now + secs) for name, secs in horizons])
+
+    # And the permanent record of the wallets themselves.
+    #
+    # Here rather than in the alert path, so no caller can forget: a new alert
+    # kind captures its wallets because it recorded an alert at all, not
+    # because somebody remembered a line. The rows above are the ALERT's
+    # wallets and go when an alert is pruned; these are the WALLET's history
+    # and are never pruned, never joined to a watch, and survive the token
+    # being unwatched -- which is the whole product rule.
+    #
+    # Imported inside the function because data/registry.py imports from this
+    # module; at module scope that is a cycle.
+    try:
+        from . import registry
+        registry.observe_alert(
+            alert_id, chain, token, alert_type, wallets, symbol=symbol,
+            token_context={"price": trigger_price, "mcap": trigger_mcap,
+                           "liquidity": trigger_liquidity},
+            observed_at=now)
+    except Exception as e:                       # never into the alert path
+        print("[data.record_alert] observe:", type(e).__name__, str(e)[:120])
+
     return alert_id
 
 

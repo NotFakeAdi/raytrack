@@ -49,6 +49,30 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("alert_intel", "ADD COLUMN position_buys INT_"),
     ("alert_intel", "ADD COLUMN position_sells INT_"),
     ("alert_intel", "ADD COLUMN position_vs_cost_pct REAL_"),
+
+    # The wallet registry's rollups (schema 9).
+    #
+    # Added to `wallets` rather than kept in a second table: there is already a
+    # canonical row per (chain, address) and a parallel one would be two places
+    # deciding one fact. Every column here is DERIVABLE from
+    # wallet_observations -- they are a cache of a GROUP BY, maintained on
+    # write so a leaderboard over ten thousand wallets is one indexed scan
+    # rather than ten thousand subqueries, and repairable by
+    # `registry.rebuild_rollups` when they drift.
+    ("wallets", "ADD COLUMN discovery_count INT_"),
+    ("wallets", "ADD COLUMN unique_tokens INT_"),
+    ("wallets", "ADD COLUMN unique_alerts INT_"),
+    ("wallets", "ADD COLUMN alert_types JSON_"),
+    ("wallets", "ADD COLUMN first_observed_ts INT_"),
+    ("wallets", "ADD COLUMN last_observed_ts INT_"),
+    ("wallets", "ADD COLUMN best_signal REAL_"),
+    ("wallets", "ADD COLUMN avg_signal REAL_"),
+    ("wallets", "ADD COLUMN discovery_value REAL_"),
+    ("wallets", "ADD COLUMN discovery_detail JSON_"),
+    ("wallets", "ADD COLUMN discovery_computed_at INT_"),
+    ("wallets", "ADD COLUMN observed_capital REAL_"),
+    ("wallets", "ADD COLUMN data_quality TEXT_"),
+    ("wallets", "ADD COLUMN profile_refreshed_at INT_"),
 ]
 
 
@@ -69,19 +93,25 @@ def migrate(verbose: bool = False) -> dict:
             if verbose:
                 print("[migrate]", name, e)
 
-    for sql in schema.INDEXES:
-        try:
-            engine.execute(sql, write=True)
-            done["indexes"] += 1
-        except Exception as e:
-            done["errors"].append(f"index: {type(e).__name__}: {str(e)[:120]}")
-
     for table, clause in COLUMN_MIGRATIONS:
         try:
             engine.execute(engine.ddl(f"ALTER TABLE {table} {clause}"), write=True)
             done["columns"] += 1
         except Exception:
             pass            # already there; both backends say so differently
+
+    # Indexes AFTER the columns they may name. Running them first meant an
+    # index over a newly added column failed on the release that introduced
+    # it, then appeared on the next restart -- so the deploy that most needed
+    # the index was the one deploy without it, and the error was in a list
+    # nobody reads.
+
+    for sql in schema.INDEXES:
+        try:
+            engine.execute(sql, write=True)
+            done["indexes"] += 1
+        except Exception as e:
+            done["errors"].append(f"index: {type(e).__name__}: {str(e)[:120]}")
 
     _stamp("schema_version", str(schema.SCHEMA_VERSION))
     _stamp("last_migration", str(engine.now()))

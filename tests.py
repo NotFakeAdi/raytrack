@@ -11345,6 +11345,273 @@ def test_the_claim_loop_refuses_an_untracked_row_it_somehow_claimed():
           else False, False)
 
 
+# ---------------------------------------------------------------------------
+# THE PERMANENT WALLET RECORD
+#
+# The product rule this section exists for: token watching is temporary and
+# wallet intelligence is permanent. Unwatching a token must cost the watch and
+# nothing else. Every test here runs against the real migration and the real
+# repo writers rather than mocks -- a retention guarantee asserted against a
+# stub is a guarantee about the stub.
+# ---------------------------------------------------------------------------
+
+
+def test_unwatching_a_token_does_not_forget_its_wallets():
+    """The non-negotiable one, and the acceptance scenario from the brief.
+
+    Watch a token, alert on a wallet, unwatch the token. The watch is gone and
+    everything the token taught us is not: the wallet, the observation, the
+    discovery trail, the token's wallet list, the alert and the alert's wallet
+    rows.
+
+    Written as one test on purpose. Each of those surviving separately is not
+    the property -- the property is that ALL of them survive the same delete,
+    and six tests that each pass alone can still leave a cascade nobody
+    noticed between two of them.
+    """
+    _fresh_store()
+    from data import registry, repo, engine
+
+    repo.open_watch("solana", "TokA", -100, user_id=7, symbol="AAA")
+    alert_id = repo.record_alert(
+        "solana", "TokA", "major", symbol="AAA", chat_id=-100,
+        trigger_mcap=82_000,
+        wallets=[{"wallet": "WalABC", "labels": ["dormant_10d"],
+                  "buy_usd": 2400, "worth_usd": 88_000,
+                  "signal_score": 91, "wallet_quality": 83}])
+    check("the alert was recorded", bool(alert_id), True)
+    check("and the wallet was observed",
+          len(registry.observations("solana", "WalABC")), 1)
+
+    # The watch ends, by the same call the bot makes.
+    repo.close_watch("solana", "TokA", -100)
+    check("the watch is over",
+          len(engine.query("SELECT * FROM watch_targets WHERE active=1")), 0)
+
+    # ...and nothing else moved.
+    check("the wallet is still in the registry",
+          bool(engine.one("SELECT * FROM wallets WHERE address=?", ("WalABC",))),
+          True)
+    check("the observation survives",
+          len(registry.observations("solana", "WalABC")), 1)
+    check("the discovery trail still names the token",
+          [r["token"] for r in registry.discovery_trail("solana", "WalABC")],
+          ["TokA"])
+    check("the token still lists the wallets it taught us about",
+          [r["wallet"] for r in registry.wallets_for_token("solana", "TokA")],
+          ["WalABC"])
+    check("the alert survives",
+          bool(engine.one("SELECT * FROM alerts WHERE id=?", (alert_id,))), True)
+    check("and so do its wallet rows",
+          len(engine.query("SELECT * FROM alert_wallets WHERE alert_id=?",
+                           (alert_id,))), 1)
+
+    # Deleting the watch row outright -- harder than unwatching -- must also
+    # leave the intelligence standing. This is what a cascade would break.
+    engine.execute("DELETE FROM watch_targets", write=True)
+    check("even deleting the watch row outright leaves the observation",
+          len(registry.observations("solana", "WalABC")), 1)
+    check("and the wallet is still known",
+          registry.status_of("solana", "WalABC")["status"], "OBSERVED")
+
+
+def test_one_wallet_seen_on_many_tokens_keeps_every_sighting():
+    """The discovery trail from the brief: the same wallet found through three
+    different tokens and three different signals, each retained with what it
+    was worth at the time."""
+    _fresh_store()
+    from data import registry, engine
+
+    for token, sym, kind, score in (("TokA", "AAA", "dormant", 91),
+                                    ("TokB", "BBB", "whale", 77),
+                                    ("TokC", "CCC", "dca", 84)):
+        registry.observe("solana", "W1", source="WATCH_ALERT", token=token,
+                         symbol=sym, alert_type=kind, signal_score=score,
+                         buy_usd=1000)
+
+    trail = registry.discovery_trail("solana", "W1")
+    check("every token that taught us about it is on the trail", len(trail), 3)
+    check("each with the signal it came in on",
+          sorted(r["best_signal"] for r in trail), [77.0, 84.0, 91.0])
+
+    w = engine.one("SELECT * FROM wallets WHERE address=?", ("W1",))
+    check("the rollup counts the tokens", w["unique_tokens"], 3)
+    check("and the sightings", w["discovery_count"], 3)
+    check("and remembers the best signal", w["best_signal"], 91.0)
+    check("and every kind of alert that found it",
+          sorted(engine.decode(w["alert_types"])), ["dca", "dormant", "whale"])
+
+    # Rollups are a cache of the observations, so they must be rebuildable
+    # from them. A cache that cannot be rebuilt is a second source of truth.
+    engine.execute("UPDATE wallets SET unique_tokens=0, discovery_count=0",
+                   write=True)
+    registry.rebuild_rollups()
+    w = engine.one("SELECT * FROM wallets WHERE address=?", ("W1",))
+    check("and they rebuild from the observations alone",
+          (w["unique_tokens"], w["discovery_count"]), (3, 3))
+
+
+def test_an_observation_is_never_edited_by_a_later_one():
+    """What we knew at time T, kept apart from what we know now.
+
+    A wallet's current score changes every time its profile is rebuilt. If a
+    later sighting overwrote an earlier one, every historical question would be
+    asked of today's numbers wearing yesterday's date -- and that is not
+    recoverable once it has happened once.
+    """
+    _fresh_store()
+    from data import registry
+
+    first = registry.observe("solana", "W1", source="WATCH_ALERT", token="TokA",
+                             signal_score=91, wallet_quality=83,
+                             observed_at=1_000_000)
+    registry.observe("solana", "W1", source="WATCH_ALERT", token="TokA",
+                     signal_score=40, wallet_quality=20, observed_at=2_000_000)
+
+    rows = sorted(registry.observations("solana", "W1"), key=lambda r: r["id"])
+    check("a second sighting is a second row", len(rows), 2)
+    check("the first still says what it said then",
+          (rows[0]["signal_score"], rows[0]["wallet_quality"]), (91.0, 83.0))
+    check("and the second says what it says now",
+          (rows[1]["signal_score"], rows[1]["wallet_quality"]), (40.0, 20.0))
+    check("the id of the first did not move", rows[0]["id"], first)
+
+
+def test_every_alert_captures_its_wallets_without_being_asked():
+    """The capture lives in repo.record_alert, not in the alert path.
+
+    A new alert kind must get its wallets captured because it recorded an alert
+    at all -- not because somebody remembered to add a line. This asserts the
+    CALL, because a helper nothing invokes has passed its own test for four
+    releases in this repository before.
+    """
+    import inspect
+    from data import repo, registry
+
+    src = inspect.getsource(repo.record_alert)
+    check("record_alert observes the wallets it was given",
+          "registry.observe_alert(" in src, True)
+    before = src.split("registry.observe_alert")[0]
+    check("and cannot take the alert down doing it", "try:" in before[-500:], True)
+
+    _fresh_store()
+    for kind in ("major", "dca", "cluster", "sell"):
+        repo.record_alert("solana", "Tok" + kind, kind, chat_id=-1,
+                          wallets=[{"wallet": "W1", "labels": ["whale"],
+                                    "buy_usd": 500}])
+    check("every alert kind produced an observation",
+          len(registry.observations("solana", "W1")), 4)
+    check("and each is attributed to the alert that made it",
+          all(o["alert_id"] for o in registry.observations("solana", "W1")), True)
+
+
+def test_a_scan_is_a_discovery_too():
+    """A scan that found a notable holder is a real observation with no alert
+    to hang off. `alert_wallets` cannot express it, which is most of why
+    wallet_observations exists as a separate table rather than a view."""
+    _fresh_store()
+    from data import registry
+
+    registry.observe("solana", "W1", source="SCAN", token="TokA", symbol="AAA",
+                     evidence={"why": "top holder, 4.2% of supply"},
+                     wallet_quality=71)
+    rows = registry.observations("solana", "W1")
+    check("the scan is recorded", len(rows), 1)
+    check("with no alert behind it", rows[0]["alert_id"], None)
+    check("and says what it was", rows[0]["source"], "SCAN")
+    check("the trail shows it as a discovery source",
+          registry.discovery_trail("solana", "W1")[0]["source"], "SCAN")
+
+
+def test_wallet_status_moves_and_remembers_who_moved_it():
+    """Observed to Candidate to Watcher, with the reason kept.
+
+    The event trail is the valuable half: "why was this promoted" is asked
+    months later, and it is the feedback a future ranking would be trained
+    against. It cannot be collected retroactively.
+    """
+    _fresh_store()
+    from data import registry, engine
+
+    check("an unseen wallet is OBSERVED without a row being written",
+          registry.status_of("solana", "W1")["status"], "OBSERVED")
+    check("and it says the value is a default",
+          registry.status_of("solana", "W1")["default"], True)
+
+    registry.set_status("solana", "W1", "CANDIDATE", reason="11 of 17 positive",
+                        by="aditya")
+    check("it moves", registry.status_of("solana", "W1")["status"], "CANDIDATE")
+
+    registry.add_watcher("solana", "W1", reason="69% win rate, low bot score",
+                         by="aditya")
+    check("promotion sets the status too",
+          registry.status_of("solana", "W1")["status"], "WATCHER")
+    check("and creates the watcher row",
+          registry.get_watcher("solana", "W1")["status"], "active")
+
+    hist = registry.status_history("solana", "W1")
+    check("every move was kept", len(hist), 2)
+    check("newest first", hist[0]["to_status"], "WATCHER")
+    check("with what it came from", hist[0]["from_status"], "CANDIDATE")
+    check("and who did it", hist[0]["changed_by"], "aditya")
+    check("and why", "69%" in (hist[0]["reason"] or ""), True)
+
+    # Pressing promote twice must not create a second watcher: two dashboard
+    # tabs is a real thing and a duplicate would double every future check.
+    registry.add_watcher("solana", "W1", by="aditya")
+    check("promoting twice keeps one watcher",
+          len(engine.query("SELECT * FROM wallet_watchers")), 1)
+
+    # Removal is a status, never a DELETE. "We watched this and stopped" is an
+    # answer; a missing row gives "we never watched it", which is different and
+    # false.
+    registry.set_watcher_status("solana", "W1", "removed", by="aditya")
+    check("removing a watcher keeps the row",
+          registry.get_watcher("solana", "W1")["status"], "removed")
+    check("and it is no longer active",
+          [w["wallet"] for w in registry.watchers()], [])
+
+
+def test_a_snooze_that_ran_out_is_not_a_snooze():
+    """A wallet hidden for a day three weeks ago must not still be hidden. It
+    would sit in a queue nobody looks at, which is indistinguishable from
+    having been reviewed."""
+    _fresh_store()
+    import time as _t
+    from data import registry
+
+    registry.set_status("solana", "W1", "SNOOZED",
+                        snoozed_until=int(_t.time()) + 3600)
+    check("a live snooze reads as snoozed",
+          registry.status_of("solana", "W1")["status"], "SNOOZED")
+
+    registry.set_status("solana", "W2", "SNOOZED",
+                        snoozed_until=int(_t.time()) - 10)
+    back = registry.status_of("solana", "W2")
+    check("an expired one comes back", back["status"], "OBSERVED")
+    check("and says it expired rather than pretending nothing happened",
+          back.get("snooze_expired"), True)
+
+
+def test_a_human_verdict_on_an_alert_is_kept_for_later():
+    """Valid / false positive / unknown, stored and not acted on. This is the
+    training feedback for a ranking that does not exist yet, and the reason to
+    collect it now is that nobody remembers in March whether January's dormant
+    call was right."""
+    _fresh_store()
+    from data import registry
+
+    check("only the three verdicts are accepted",
+          registry.label_observation("solana", "W1", "PROBABLY"), None)
+    rid = registry.label_observation("solana", "W1", "FALSE_POSITIVE",
+                                     reason="normal swing-trading gap",
+                                     by="aditya")
+    check("a real verdict is stored", bool(rid), True)
+    rows = registry.labels_for_wallet("solana", "W1")
+    check("with its reason", rows[0]["reason"], "normal swing-trading gap")
+    check("and its author", rows[0]["labelled_by"], "aditya")
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

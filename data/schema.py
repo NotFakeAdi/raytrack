@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 # --------------------------------------------------------------- reference --
@@ -497,6 +497,79 @@ CREATE TABLE IF NOT EXISTS alert_followups (
   PRIMARY KEY (chain, alert_id, horizon)
 )"""
 
+# ------------------------------------------------------------- tracking --
+
+# A tracking subscription: somebody asked to be told about THIS token.
+#
+# The table exists because an alert and a subscription are different facts and
+# the bot used to treat them as one. Every alert scheduled six market reads and
+# up to six Telegram replies whether anybody wanted them or not, which is both
+# the noise and the provider bill. Detection is unchanged; only the recurring
+# work behind it is now something a person has to ask for.
+#
+# UNIQUE (chat_id, chain, token) is the idempotency rule, not a tidiness one.
+# Saving the same form twice, or from two dashboard tabs, must update one
+# subscription rather than create a second one that double-sends every check.
+# A room that genuinely wants two configurations edits the one it has.
+#
+# Times are absolute. `expires_at` is a timestamp rather than a duration so an
+# expiry cannot drift with a restart, and `next_check_ts` is what the worker
+# orders by -- a subscription with nothing due costs the worker one indexed
+# row comparison, which is the whole point of scheduling rather than sweeping.
+TABLES["tracking"] = """
+CREATE TABLE IF NOT EXISTS tracking (
+  id             PK_,
+  chat_id        INT_ NOT NULL,
+  chain          TEXT_ NOT NULL,
+  token          TEXT_ NOT NULL,
+  symbol         TEXT_,
+  created_at     INT_ NOT NULL,
+  updated_at     INT_,
+  starts_at      INT_ NOT NULL,
+  expires_at     INT_ NOT NULL,
+  status         TEXT_ NOT NULL DEFAULT 'active',
+  intervals      JSON_,
+  events         JSON_,
+  thresholds     JSON_,
+  baseline       JSON_,
+  last_check_ts  INT_,
+  next_check_ts  INT_,
+  checks         INT_ NOT NULL DEFAULT 0,
+  no_change      INT_ NOT NULL DEFAULT 0,
+  events_fired   INT_ NOT NULL DEFAULT 0,
+  failures       INT_ NOT NULL DEFAULT 0,
+  provider_calls INT_ NOT NULL DEFAULT 0,
+  last_error     TEXT_,
+  created_by     INT_,
+  UNIQUE (chat_id, chain, token)
+)"""
+
+# One row per check a subscription actually performed.
+#
+# This is the cost ledger the whole change is justified by: without it,
+# "tracking is cheaper" is a claim nobody can check. `result` distinguishes
+# NO_CHANGE from EVENT_TRIGGERED (SS23) so the ratio between them is visible,
+# and `provider_calls` is counted at the point the call is made rather than
+# estimated afterwards.
+#
+# It is a debugging and accounting record, never a user-facing one -- a
+# NO_CHANGE row is written and nothing is sent.
+TABLES["tracking_checks"] = """
+CREATE TABLE IF NOT EXISTS tracking_checks (
+  id             PK_,
+  tracking_id    INT_ NOT NULL,
+  chat_id        INT_,
+  chain          TEXT_,
+  token          TEXT_,
+  ts             INT_ NOT NULL,
+  reason         TEXT_,
+  result         TEXT_ NOT NULL,
+  events         JSON_,
+  provider_calls INT_ NOT NULL DEFAULT 0,
+  detail         TEXT_
+)"""
+
+
 TABLES["token_performance_snapshots"] = """
 CREATE TABLE IF NOT EXISTS token_performance_snapshots (
   id            PK_,
@@ -838,6 +911,14 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_scansnap ON scan_snapshots(chat_id, chain, token, ts)",
     # "which follow-ups are worth sending and have not been sent".
     "CREATE INDEX IF NOT EXISTS ix_followup_send ON alert_followups(notified, significant)",
+    # The worker's only question every minute: is anything due? Ordered by the
+    # timestamp so an idle bot with a hundred subscriptions still reads none.
+    "CREATE INDEX IF NOT EXISTS ix_tracking_due ON tracking(status, next_check_ts)",
+    # "is this token tracked in this room", asked by the notification gate on
+    # every follow-up checkpoint and by every card that prints TRACKING: OFF.
+    "CREATE INDEX IF NOT EXISTS ix_tracking_token ON tracking(chain, token, status)",
+    "CREATE INDEX IF NOT EXISTS ix_tracking_chat ON tracking(chat_id, status)",
+    "CREATE INDEX IF NOT EXISTS ix_trackcheck_ts ON tracking_checks(tracking_id, ts)",
 ]
 
 

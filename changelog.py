@@ -16,6 +16,37 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.09.85",
+        "headline": "Alerts stop replying to themselves — tracking is yours to switch on",
+        "changed": [
+            "<b>An alert is now a signal, not a subscription.</b> Dormant, "
+            "Freshie, Whale, DCA, buy, sell and cluster alerts all still fire "
+            "exactly as they did, and each one arrives <i>once</i>. The "
+            "automatic 5m / 15m / 30m / 1h / 6h / 24h replies are gone.",
+            "<b>🔔 Track this token</b> now sits under every alert and beside "
+            "every row in <code>/watchlist</code>. Tap it to choose how long "
+            "to track for, how often to check, which events matter and at what "
+            "thresholds. Nothing recurring starts until you press Save.",
+            "Watching and tracking are separate. Watching is “tell me when a "
+            "wallet trips a signal here”; tracking is “keep checking and tell "
+            "me what happens after”. A token can be watched with tracking off "
+            "— and that is the default.",
+            "A tracking check that finds nothing <b>sends nothing</b>. No "
+            "“still holding”, no “token is +3%”.",
+        ],
+        "notes": [
+            "Provider calls per alert are down from six to two, and those two "
+            "exist only to keep the performance history gradeable. A "
+            "subscription watching wallet events costs <b>zero</b> lookups "
+            "for its whole life; even the fastest one the form allows is "
+            "capped at 48 a day.",
+            "Every follow-up already recorded is still there, and the "
+            "dashboard timelines are unchanged — checkpoints are still "
+            "observed for every alert. Only the interruption needs asking for.",
+            "Tracking expires by itself and stops checking the moment it does.",
+        ],
+    },
+    {
         "version": "2026.09.08.84",
         "headline": "A follow-up can no longer be hidden by an odd status",
         "fixed": [
@@ -2341,8 +2372,14 @@ def card(entry: dict) -> str:
     # to say what that chain cannot do yet. Without a section for it the lines
     # were written into the entry and silently dropped by this loop, which is
     # the worst of both: the limitation is documented and nobody is told.
+    # "notes" is in this list because it was NOT, and nine releases wrote lines
+    # into it that nobody ever saw -- the exact failure the paragraph above
+    # describes, repeated by the fix for it. The lesson did not take because
+    # the loop is the only place that knows which keys exist, and an entry with
+    # an unknown key still looks completely correct at the call site.
     for key, title in (("added", "ADDED"), ("changed", "CHANGED"),
                        ("fixed", "FIXED"), ("removed", "REMOVED"),
+                       ("notes", "WORTH KNOWING"),
                        ("known", "WHAT IT STILL CANNOT DO")):
         items = entry.get(key) or []
         if items:

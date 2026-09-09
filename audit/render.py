@@ -1672,25 +1672,58 @@ def watch_list(rows: list[dict], cap: int = 10) -> str:
         hits = t.get("alerts") or 0
         line.append(f"{hits} alert{'' if hits == 1 else 's'}" if hits else "nothing yet")
         L.append("<i>" + " · ".join(line) + "</i>")
+        # Watching and tracking are different things and the list has to say
+        # which is which (SS19). Watching is "tell me when a wallet trips a
+        # signal"; tracking is "keep checking and tell me what happens after".
+        # A row that showed only one of them would let somebody believe the
+        # bot is doing work it is not.
+        if (tr := t.get("tracking")) is not None:
+            if tr.get("tracking"):
+                L.append(f"<i>🔔 tracking · {esc(_expiry_words(tr.get('expires_in')))} left"
+                         + (f" · {esc(' · '.join(tr.get('intervals') or []))}"
+                            if tr.get("intervals") else "") + "</i>")
+            else:
+                L.append("<i>🔕 tracking off</i>")
         L.append(f"<code>{esc(t['mint'])}</code>")
         L.append("")
 
-    L.append("<i>Stop one with</i> <code>/unwatch &lt;mint&gt;</code>")
+    L.append("<i>Tap a token below to set alerts, or stop one with</i> "
+             "<code>/unwatch &lt;mint&gt;</code>")
     return fit(L)
 
 
 def watch_list_keyboard(rows: list[dict]) -> dict | None:
-    """One button, and only when there is more than one thing to stop.
+    """A button per token, and the unwatch-all only when there is more than one.
+
+    The per-token buttons are the route into tracking (SS2): the watchlist is
+    where somebody already goes to think about a token, so that is where the
+    "set alerts" control belongs rather than on the alert that interrupted them.
 
     Offering "unwatch all" over a list of one is /unwatch with extra steps, and
     a button that does what the line above it already says is how a card stops
     being read.
+
+    callback_data has 64 bytes. "a:tk:ed:" plus a chain name plus a colon plus
+    a 44-character Solana mint is 61 at worst, so a row is dropped rather than
+    truncated if a longer address ever appears -- a truncated address in a
+    callback is a button that acts on the wrong token.
     """
-    n = len(rows or [])
-    if n < 2:
-        return None
-    return {"inline_keyboard": [
-        [{"text": f"🛑 Unwatch all {n}", "callback_data": "a:W:ask"}]]}
+    rows = rows or []
+    n = len(rows)
+    kb = []
+    for t in rows[:8]:
+        mint = t.get("mint") or ""
+        chain = t.get("chain") or "solana"
+        data = f"a:tk:ed:{chain}:{mint}"
+        if not mint or len(data.encode()) > 64:
+            continue
+        on = bool((t.get("tracking") or {}).get("tracking"))
+        kb.append([{"text": f"{'🔔' if on else '🔕'} "
+                            f"{t.get('symbol') or mint[:6]} — set alerts",
+                    "callback_data": data}])
+    if n >= 2:
+        kb.append([{"text": f"🛑 Unwatch all {n}", "callback_data": "a:W:ask"}])
+    return {"inline_keyboard": kb} if kb else None
 
 
 def watch_list_confirm(rows: list[dict], who: str) -> tuple[str, dict]:
@@ -3090,3 +3123,231 @@ def _holdings(positions, usd_total, position_count=None):
     # happened to be carried: a scan trims the list before it reaches a card.
     total = max(int(position_count or 0), len(rows))
     return keep, max(0, total - len(keep))
+
+
+# ------------------------------------------------------------- tracking --
+#
+# Tracking is the answer to a bot that used to reply to its own alerts six
+# times. An alert is a signal; a subscription is somebody saying they want the
+# recurring work done. These cards are the second half, and they follow the
+# same rule as every other card here: nothing is printed that the payload does
+# not actually carry.
+#
+# The event NAMES arrive on the events themselves (`label`), written by
+# services/tracking_service.py. This file does not know the vocabulary and must
+# not learn it -- a second copy here is exactly the drift audit/worth.py
+# exists to make inexpressible.
+
+
+def _expiry_words(seconds) -> str:
+    """How long is left, in the units somebody glancing at a phone reads."""
+    s = int(seconds or 0)
+    if s <= 0:
+        return "expired"
+    if s < 3600:
+        return f"{max(1, s // 60)}m"
+    if s < 86400:
+        return f"{s // 3600}h {(s % 3600) // 60}m".replace(" 0m", "")
+    return f"{s // 86400}d {(s % 86400) // 3600}h".replace(" 0h", "")
+
+
+def tracking_line(state: dict | None) -> str:
+    """The one line every card that mentions a token carries.
+
+    SS9: there is never hidden tracking. A token nobody subscribed to says OFF
+    rather than saying nothing, because an absent line reads as "not
+    applicable" and this has to read as "not happening".
+    """
+    st = state or {}
+    if not st.get("tracking"):
+        status = (st.get("status") or "").lower()
+        if status in ("paused", "expired", "stopped"):
+            return f"🔕 <b>Tracking:</b> <i>{esc(status)}</i>"
+        return "🔕 <b>Tracking:</b> <i>off</i>"
+    left = _expiry_words(st.get("expires_in"))
+    return f"🔔 <b>Tracking:</b> active · <i>expires in {esc(left)}</i>"
+
+
+def track_offer(state: dict | None = None) -> list[str]:
+    """The footer an ALERT carries. An offer, never a subscription.
+
+    SS17. The alert has already been sent by the time this renders and nothing
+    here creates anything -- pressing the button is what does, and the button
+    opens a form rather than switching something on.
+    """
+    st = state or {}
+    if st.get("tracking"):
+        return ["", RULE, tracking_line(st),
+                "<i>Follow-ups for this token come to this chat.</i>"]
+    return ["", RULE, tracking_line(st),
+            "<i>This alert is a one-off. Turn tracking on to be told what "
+            "happens next.</i>"]
+
+
+def track_keyboard(chain: str, token: str, state: dict | None = None) -> dict:
+    """Buttons for an alert card or a token detail.
+
+    callback_data must stay under Telegram's 64 bytes. "a:tk:on:solana:" is
+    sixteen and a Solana mint is up to 44, which fits; the chain is spelled in
+    full rather than abbreviated because a one-letter code is the kind of thing
+    that means `base` in one file and `bnb` in another.
+    """
+    st = state or {}
+    if st.get("tracking"):
+        return {"inline_keyboard": [[
+            {"text": "⚙️ Edit alerts", "callback_data": f"a:tk:ed:{chain}:{token}"},
+            {"text": "⏸ Pause", "callback_data": f"a:tk:pa:{chain}:{token}"},
+            {"text": "🛑 Stop", "callback_data": f"a:tk:st:{chain}:{token}"},
+        ]]}
+    if (st.get("status") or "") in ("paused",):
+        return {"inline_keyboard": [[
+            {"text": "▶️ Resume", "callback_data": f"a:tk:re:{chain}:{token}"},
+            {"text": "⚙️ Edit alerts", "callback_data": f"a:tk:ed:{chain}:{token}"},
+        ]]}
+    return {"inline_keyboard": [[
+        {"text": "🔔 Track this token", "callback_data": f"a:tk:ed:{chain}:{token}"},
+    ]]}
+
+
+def tracking_panel(state: dict, token: str, symbol=None,
+                   vocab: dict | None = None) -> str:
+    """The configuration screen: what is on, what it costs, how to change it.
+
+    `vocab` carries the interval and event names from the service, for the same
+    reason the events carry their own labels. When it is absent the panel still
+    renders -- it prints the raw keys rather than pretending to know them.
+
+    The cost line is the point of the whole feature and is stated rather than
+    implied: a subscription that reads only rows the bot already wrote costs
+    nothing, and the card says so, because "quiet" and "free" are different
+    promises and somebody choosing between them deserves both.
+    """
+    vocab = vocab or {}
+    names = vocab.get("events") or {}
+    L = [f"🔔 <b>Track {esc(symbol or 'this token')}</b>",
+         f"<code>{esc(token)}</code>", "", RULE, tracking_line(state), RULE]
+
+    if state.get("tracking"):
+        ivals = state.get("intervals") or []
+        evs = state.get("events") or []
+        L += ["", f"<b>Checks every</b> {esc(' · '.join(ivals)) if ivals else '—'}"]
+        if evs:
+            shown = [names.get(e, e) for e in evs]
+            L += [f"<b>Tells you about</b> {esc(', '.join(shown))}"]
+        else:
+            L += ["<b>Tells you about</b> <i>nothing selected</i>"]
+
+        th = state.get("thresholds") or {}
+        bands = []
+        if "price_move" in evs and th.get("price_pct"):
+            bands.append(f"price ±{th['price_pct']:.0f}%")
+        if "mcap_move" in evs and th.get("mcap_pct"):
+            bands.append(f"mcap ±{th['mcap_pct']:.0f}%")
+        if "liquidity_move" in evs and th.get("liquidity_pct"):
+            bands.append(f"liquidity ±{th['liquidity_pct']:.0f}%")
+        if "volume_spike" in evs and th.get("volume_x"):
+            bands.append(f"volume {th['volume_x']:.1f}×")
+        if "wallet_add" in evs and th.get("add_usd"):
+            bands.append(f"adds over {money(th['add_usd'])}")
+        if "wallet_reduce" in evs and th.get("reduce_pct"):
+            bands.append(f"reduces over {th['reduce_pct']:.0f}%")
+        if "position_cross" in evs and th.get("position_usd"):
+            bands.append(f"position over {money(th['position_usd'])}")
+        if bands:
+            L += [f"<b>Thresholds</b> {esc(' · '.join(bands))}"]
+
+        # What it has actually done, which is also what it has actually cost.
+        # Printed only once there is something to report: "0 checks, 0 calls"
+        # on a subscription one minute old says nothing and looks like a fault.
+        if state.get("checks"):
+            L += ["", f"<i>{state['checks']} checks · "
+                      f"{state.get('events_fired') or 0} told you · "
+                      f"{state.get('no_change') or 0} quiet · "
+                      f"{state.get('provider_calls') or 0} lookups</i>"]
+        if not state.get("costs_provider_calls"):
+            L += ["<i>Reads only what the bot already recorded — no lookups.</i>"]
+        elif state.get("market_paced"):
+            # Said rather than done quietly. The wallet half runs at the chosen
+            # cadence; the price half is slower, and a form that accepted 5m
+            # and then read a market every 30 without saying so would be doing
+            # something other than what it showed.
+            mins = int(state.get("market_min_interval") or 0) // 60
+            L += [f"<i>Wallet events every {esc(ivals[0] if ivals else '—')}; "
+                  f"price and liquidity at most every {mins}m.</i>"]
+    else:
+        L += ["", "<i>Nothing is being checked and nothing is being spent on "
+                  "this token. Alerts still arrive when a wallet trips one — "
+                  "tracking is what tells you the rest.</i>"]
+
+    return fit(L)
+
+
+def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
+    """What a tracking check found. Sent ONLY when something happened.
+
+    There is no "nothing changed" version of this card and there must not be:
+    a NO_CHANGE check is recorded and stays silent (SS22, SS23). If this
+    renders at all, something in the list below is a real event.
+
+    Events are grouped by kind so three wallets adding reads as one thing that
+    happened rather than three separate interruptions.
+    """
+    sym = esc(sub.get("symbol") or "token")
+    L = [f"🔔 <b>{sym}</b> — tracking update", RULE]
+
+    by_kind: dict = {}
+    for e in events or []:
+        by_kind.setdefault(e.get("event") or "?", []).append(e)
+
+    for kind, rows in by_kind.items():
+        label = esc(rows[0].get("label") or kind)
+        if kind in ("price_move", "mcap_move", "liquidity_move"):
+            r = rows[0]
+            pct = r.get("pct")
+            arrow = "📈" if (pct or 0) > 0 else "📉"
+            L.append(f"{arrow} <b>{label}</b> {pct:+.1f}% "
+                     f"<i>since tracking started</i>")
+            continue
+        if kind == "volume_spike":
+            L.append(f"📊 <b>{label}</b> {rows[0].get('ratio', 0):.1f}× "
+                     f"<i>the volume when tracking started</i>")
+            continue
+
+        # Wallet-side events. The wallet is named because "a whale bought" and
+        # "this whale bought" are different amounts of information, and the
+        # address is what somebody would go and look at.
+        for r in rows[:4]:
+            who = _short_addr(r.get("wallet")) if r.get("wallet") else ""
+            bits = [f"<b>{label}</b>"]
+            if who:
+                bits.append(f"<code>{esc(who)}</code>")
+            if r.get("usd"):
+                bits.append(money(r["usd"]))
+            if r.get("share") is not None:
+                bits.append(f"({r['share']:.0f}% of the position)")
+            if kind == "position_cross" and r.get("limit"):
+                bits.append(f"<i>past {money(r['limit'])}</i>")
+            L.append("• " + " ".join(bits))
+        if len(rows) > 4:
+            L.append(f"<i>and {len(rows) - 4} more</i>")
+
+    # The market reading, when one was taken. Absent rather than zero when it
+    # was not -- a failed lookup is not a finding, and this card must not print
+    # a flat price it never read.
+    m = market or {}
+    if m.get("marketCap") or m.get("priceUsd"):
+        parts = []
+        if m.get("marketCap"):
+            parts.append(f"{money(m['marketCap'])} mc")
+        if m.get("liquidityUsd"):
+            parts.append(f"{money(m['liquidityUsd'])} liq")
+        if parts:
+            L += ["", f"<i>{esc(' · '.join(parts))}</i>"]
+
+    left = sub.get("expires_at")
+    if left:
+        L += ["", RULE,
+              f"<i>Tracking expires in "
+              f"{esc(_expiry_words(int(left) - int(time.time())))}. "
+              f"Open the token to change or stop it.</i>"]
+    return fit(L)

@@ -14,13 +14,15 @@ See CLAUDE.md, "The durable store".
 
 | Domain | Source of truth | Storage | Survives restart | Notes |
 |---|---|---|---|---|
-| **Follow-up delivery** | `db.followups` | legacy SQLite | ✅ | Lifecycle added this pass. Was losing updates — see below |
+| **Tracking subscriptions** | `data.tracking` | durable | ✅ | One row per (chat, chain, token) by constraint. The ONLY thing that authorises recurring work |
+| **Tracking cost ledger** | `data.tracking_checks` | durable | ✅ | Every check and what it spent. Never user-facing |
+| **Follow-up delivery** | `db.followups` | legacy SQLite | ✅ | Rows written only for tracked tokens now. Lifecycle hardened 2026-09-08 |
 | **Alert dedup / cooldown** | `db.alerts` | legacy SQLite | ✅ | `last_alert` drives cluster escalation only |
 | **Signature dedup** | `db.seen` | legacy SQLite | ✅ | Pruned after 7 days |
 | **Raw buy/sell events** | `db.events` | legacy SQLite | ✅ | Pruned after 7 days — see the position warning |
 | **Alert record (gradeable)** | `data.alerts` | durable | ✅ | Never pruned. What performance joins against |
 | **Alert-time intelligence** | `data.alert_intel` | durable | ✅ | **Immutable.** Written once, `ON CONFLICT DO NOTHING` |
-| **Alert outcomes** | `data.alert_performance` | durable | ✅ | Market side |
+| **Alert outcomes** | `data.alert_performance` | durable | ✅ | Market side. Two passive horizons (`repo.perf_horizons()`); tracking buys the rest per token |
 | **Wallet-behaviour outcomes** | `data.alert_followups` | durable | ✅ | Wallet side, kept separate from market |
 | **Trades** | `data.trades` | durable | ✅ | A floor, not a total — only what the bot recorded |
 | **Positions (derived)** | `data.positions` | durable | ✅ | Rebuilt from trades |
@@ -132,3 +134,39 @@ visible instead of indistinguishable from a delivered one.
   *and* adds, rather than first buys alone. Anything comparing signal
   performance across that date is comparing two different populations. The
   alert row's `payload.kind` distinguishes them (`major` vs `dca`).
+
+
+## Who is allowed to cause recurring work (added 2026-09-09)
+
+One answer, and it is a row in `data.tracking`.
+
+Before this, an alert authorised its own follow-up: `repo.record_alert` wrote
+six `alert_performance` horizons and the worker replied up to six times per
+alert per room, whether anybody wanted it or not. Nothing anywhere recorded
+that a human had asked for it, because nothing had.
+
+Now:
+
+| Question | Where the answer lives |
+|---|---|
+| May this room be sent an unsolicited follow-up? | `tracking_service.wants()`, and the `JOIN tracking` inside `followup.due()` |
+| Is this subscription due a check? | `tracking.next_check_ts`, indexed with `status` |
+| May this check read a market? | `tracking_service.wants_token_data()` — configuration AND `MARKET_MIN_INTERVAL_SEC` |
+| What did it cost? | `tracking_checks.provider_calls`, summed by `tracking.health()` |
+| What does "15m" mean? | `tracking_service.INTERVALS`, and nowhere else |
+
+**Passive measurement is deliberately NOT gated.** `followup.observe()` records
+a checkpoint for every alert regardless of subscription, and
+`repo.perf_horizons()` still schedules two market reads per alert. That is the
+line SS7 asks for: historical performance stays gradeable, and only the
+*interruption* and the *fine-grained ladder* need somebody to ask.
+
+**Three ceilings bound what one room can spend**, and the third was added after
+measuring rather than in advance:
+
+- `MIN_INTERVAL_SEC` = 300 — nothing is checked faster than every 5 minutes.
+- `MAX_ACTIVE_PER_CHAT` = 25 — a room cannot hold more subscriptions than that.
+- `MARKET_MIN_INTERVAL_SEC` = 1800 — the *paid* half of a check is throttled
+  independently of the cadence. Without it a 5m subscription with a price
+  threshold would take 288 market reads over 24h, which is more than the whole
+  bot spent per day on automatic follow-ups before any of this.

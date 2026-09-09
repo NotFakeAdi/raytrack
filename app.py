@@ -5,8 +5,13 @@ Policy (set in config / env):
   B-tier  : silent alone; surfaces only inside a conviction cluster.
   Cluster : CLUSTER_MIN_WALLETS distinct wallets buying one mint inside
             CLUSTER_WINDOW_MIN, re-alerting once at CLUSTER_ESCALATE_AT.
-  Follow-up: FOLLOWUP_MIN after each alert, the token is priced again and
-            the outcome posted as a reply to the original card.
+  Follow-up: OFF unless the room turned tracking on for that token. An alert
+            is a signal, not a subscription -- see services/tracking_service.
+
+An alert used to buy six market reads and up to six Telegram replies whether
+anybody wanted them or not. Now the recurring work is something a person asks
+for, per token, per room, with an expiry; `run_tracking` below is the only
+recurring paid work left, and a pass with nothing due is one indexed query.
 """
 import asyncio, json, os, time, httpx
 from contextlib import asynccontextmanager
@@ -35,6 +40,7 @@ from data import store as datastore
 from data import performance as dataperf
 from data import followup as datafollowup
 from data import record as datarecord
+from services import tracking_service
 from audit import chart as audit_chart
 import trackprefs
 from audit import render as audit_render
@@ -77,8 +83,15 @@ async def lifespan(_: FastAPI):
     print(f"[boot] tracking {a + b} wallets ({a} A / {b} B), "
           f"min_buy={config.MIN_BUY_SOL} SOL, "
           f"cluster>={config.CLUSTER_MIN_WALLETS} in {config.CLUSTER_WINDOW_MIN}m, "
-          f"follow-up {config.FOLLOWUP_MIN}m, "
+          f"follow-up {config.FOLLOWUP_MIN}m (tracked tokens only), "
           f"routing to {len(CHAT_IDS)} chat(s)")
+    try:
+        print(f"[boot] tracking subscriptions active: "
+              f"{tracking_service.health().get('active', 0)}, "
+              f"passive alert horizons: "
+              f"{[h[0] for h in datarecord.repo.perf_horizons()]}")
+    except Exception as e:
+        print("[boot] tracking unavailable:", type(e).__name__, str(e)[:100])
     # Publish the command menu on every boot. It is what Telegram autocompletes,
     # and keeping it in step with the router by hand did not work: removed
     # commands lingered in the menu and new ones never appeared.
@@ -263,11 +276,26 @@ def cooling(mint: str) -> bool:
 
 
 def _schedule(landed, mint, kind, tok, wallet, sol_spent):
-    """Queue the outcome check for every chat the card reached."""
+    """Queue the outcome check, but only for rooms that asked to be told.
+
+    This used to queue one unconditionally for every chat the card reached,
+    which meant an automatic re-price and an automatic Telegram reply per alert
+    per room whether anybody wanted them or not. That is the behaviour being
+    removed: an alert is a signal, not a subscription.
+
+    The table and the worker are untouched -- historical rows stay queryable
+    and the delivery machinery that was hardened last release is exactly as it
+    was. All that changed is who gets a row written for them.
+
+    `chain` is passed to the gate because a mint is only unique within one, and
+    these call sites are Solana's. Reading it off the token snapshot keeps that
+    true if the legacy path ever reaches another chain.
+    """
     if config.FOLLOWUP_MIN <= 0:
         return
+    chain = (tok or {}).get("chain") or "solana"
     for chat_id, mid in landed:
-        if mid:
+        if mid and tracking_service.wants(chat_id, chain, mint):
             db.schedule_followup(mint, chat_id, mid, kind, tok.get("symbol"),
                                  wallet, tok.get("price_usd"), tok.get("mcap"),
                                  sol_spent, config.FOLLOWUP_MIN)
@@ -521,6 +549,114 @@ _identity_at = [0.0]
 _worker_beat = [0.0]
 
 
+async def run_tracking(client, market_for, send, limit: int = 25) -> dict:
+    """One pass of the tracking scheduler. The only recurring paid work left.
+
+    Three properties, in the order they matter:
+
+    **It reads nothing when nothing is due.** `due()` is one indexed query. A
+    bot with no subscriptions, or a hundred that are not due yet, does exactly
+    that query and stops. Nothing sweeps every alert, token or wallet -- that
+    pattern is what this replaces.
+
+    **One market read per TOKEN, not per subscription.** Three rooms tracking
+    the same contract share one reading, the same way `measure_due` already
+    shares one across horizons. And the reading is skipped entirely for a
+    subscription that selected no market event, which is the default -- so the
+    common subscription costs zero provider calls for its whole life.
+
+    **NO_CHANGE sends nothing.** It is recorded, for the cost ledger and for
+    debugging, and the user hears nothing at all. A tracking check that says
+    "still holding, token +3%" every fifteen minutes is the behaviour people
+    mute, and a muted channel loses the alerts that mattered.
+
+    `market_for` and `send` are passed in so this is testable without a network
+    or a Telegram token, and so the caller keeps control of which index chain
+    is used -- the same reason data/performance.py takes it as a parameter.
+    """
+    out = {"expired": tracking_service.expire_due(), "due": 0, "checked": 0,
+           "events": 0, "quiet": 0, "sent": 0, "errors": 0, "calls": 0}
+    subs = tracking_service.due(limit=limit)
+    out["due"] = len(subs)
+    if not subs:
+        return out
+
+    # Which tokens actually need a reading. A subscription watching only wallet
+    # events is not in this set and never causes a call.
+    need = {(s["chain"], s["token"]) for s in subs
+            if tracking_service.wants_token_data(s)}
+    prices: dict = {}
+    for chain, token in need:
+        try:
+            prices[(chain, token)] = await market_for(client, token) or {}
+            out["calls"] += 1
+            datastore.usage.record("dexscreener", "tracking", chain=chain,
+                                   entity=token,
+                                   ok=bool(prices[(chain, token)]))
+        except Exception as e:
+            prices[(chain, token)] = {}
+            out["calls"] += 1
+            datastore.usage.record("dexscreener", "tracking", chain=chain,
+                                   entity=token, ok=False,
+                                   status=type(e).__name__)
+
+    for sub in subs:
+        key = (sub["chain"], sub["token"])
+        market = prices.get(key)
+        # Charged to the subscription that caused it, and split when several
+        # shared one reading, so the per-subscription ledger adds up to the
+        # calls actually made rather than over-counting each sharer.
+        calls = 1 if key in need else 0
+        nxt = tracking_service.next_due(sub["starts_at"], sub["intervals"])
+        try:
+            verdict = tracking_service.evaluate(sub, market)
+        except Exception as e:
+            tracking_service.record_check(
+                sub, result=tracking_service.ERROR, next_check_ts=nxt,
+                provider_calls=calls, detail=f"{type(e).__name__}: {e}")
+            out["errors"] += 1
+            continue
+
+        out["checked"] += 1
+        events = verdict.get("events") or []
+        if verdict["result"] == tracking_service.NO_CHANGE:
+            out["quiet"] += 1
+            # The throttle is stamped on EVERY reading, not only on the ones
+            # that produced an event. Stamping it in the event branch alone
+            # would leave a quiet subscription reading a market at full cadence
+            # -- which is the case that runs for hours and is the one the
+            # throttle exists for.
+            if calls:
+                tracking_service.note_market_read(sub, market)
+            tracking_service.record_check(
+                sub, result=tracking_service.NO_CHANGE, next_check_ts=nxt,
+                provider_calls=calls)
+            continue
+
+        out["events"] += 1
+        text = audit_render.tracking_update(sub, events, market)
+        ok = False
+        try:
+            sent = await send(chat_id=sub["chat_id"], text=text)
+            ok = bool((sent or {}).get("ok"))
+        except Exception as e:
+            print("[tracking send]", type(e).__name__, str(e)[:90])
+        if ok:
+            out["sent"] += 1
+            # A crossing is remembered only once it has actually been told to
+            # somebody. Recording it before the send would leave a wallet that
+            # crossed the line, was never announced, and never will be.
+            if (base := tracking_service.crossed_after(sub, events)):
+                tracking_service.set_baseline(sub["id"], base)
+        if calls:
+            tracking_service.note_market_read(sub, market)
+        tracking_service.record_check(
+            sub, result=tracking_service.EVENT_TRIGGERED, next_check_ts=nxt,
+            provider_calls=calls, events=[e.get("event") for e in events],
+            detail=None if ok else "telegram refused")
+    return out
+
+
 async def followup_worker() -> None:
     """Re-price alerted tokens once their follow-up falls due."""
     await asyncio.sleep(10)
@@ -580,11 +716,28 @@ async def followup_worker() -> None:
             except Exception as e:
                 print("[perf]", type(e).__name__, str(e)[:90])
 
+            # Tracking: the only recurring PAID work left in the bot, and it
+            # only happens for tokens somebody explicitly asked about. A pass
+            # with no due subscription is one indexed query and nothing else.
+            try:
+                t = await asyncio.wait_for(
+                    run_tracking(client, audit_market.market_for,
+                                 lambda **kw: commands.tg(
+                                     client, "sendMessage", parse_mode="HTML",
+                                     disable_web_page_preview=True, **kw)), 45)
+                if t.get("events") or t.get("expired"):
+                    print(f"[tracking] due={t['due']} events={t['events']} "
+                          f"quiet={t['quiet']} sent={t['sent']} "
+                          f"calls={t['calls']} expired={t['expired']}")
+            except Exception as e:
+                print("[tracking]", type(e).__name__, str(e)[:90])
+
             # And what the WALLET did, which is the half a chart cannot show.
             # Reads rows the bot already wrote -- no chain call, no extra API
             # cost -- and sends only the checkpoints where something actually
-            # changed. A follow-up that fires six times per alert to say "still
-            # holding" is a channel people mute.
+            # changed. `sweep` still RECORDS every checkpoint, so the history
+            # and the dashboard timeline are unaffected; `due` now returns only
+            # the rooms that turned tracking on, so nothing is sent unasked.
             try:
                 datafollowup.sweep()
                 for step in datafollowup.due():
@@ -848,8 +1001,28 @@ def _watch_card(hit: dict, chat_id: int, intel: dict | None = None) -> str:
                # a reader looks and the wrong place for the number the card is
                # arranged around. Absent -> the card renders exactly as before.
                "intel": intel or {}}
-    return (audit_render.watch_dca(payload) if hit.get("kind") == "dca"
+    text = (audit_render.watch_dca(payload) if hit.get("kind") == "dca"
             else audit_render.watch_alert(payload))
+    # The tracking footer. An OFFER, not a subscription (SS17): saying whether
+    # tracking is on for this room and this token is the whole of it, and
+    # nothing here creates anything. It is appended rather than woven into the
+    # card because it is a fact about the ROOM, and watch_alert is a card about
+    # a wallet -- render.py cannot read a subscription and must not learn how.
+    return "\n".join([text.rstrip()]
+                     + audit_render.track_offer(_track_state(hit, chat_id)))
+
+
+def _track_state(hit: dict, chat_id: int) -> dict:
+    """This room's tracking state for the token an alert is about.
+
+    One indexed read, wrapped: an unreadable store must render as "off" rather
+    than stopping the card. A footer is not worth an alert.
+    """
+    try:
+        return tracking_service.get(chat_id, hit.get("chain") or "solana",
+                                    hit.get("mint") or "")
+    except Exception:
+        return {"tracking": False}
 
 
 def _enrich(hit: dict) -> dict:
@@ -951,9 +1124,12 @@ async def base_sweep() -> None:
         for chat_id in watch.chats_for(leg["mint"]):
             text = _watch_card(hit, chat_id, extra)
             try:
-                sent = await commands.tg(client, "sendMessage", chat_id=chat_id,
-                                         text=text, parse_mode="HTML",
-                                         disable_web_page_preview=True)
+                sent = await commands.tg(
+                    client, "sendMessage", chat_id=chat_id, text=text,
+                    parse_mode="HTML", disable_web_page_preview=True,
+                    reply_markup=audit_render.track_keyboard(
+                        hit.get("chain") or "solana", hit["mint"],
+                        _track_state(hit, chat_id)))
                 if (sent or {}).get("ok"):
                     datarecord.watch_alert(
                         hit, chat_id=chat_id,
@@ -988,9 +1164,12 @@ async def watch_buys(tx: dict) -> None:
         for chat_id in watch.chats_for(leg["mint"]):
             text = _watch_card(hit, chat_id, extra)
             try:
-                sent = await commands.tg(client, "sendMessage", chat_id=chat_id,
-                                         text=text, parse_mode="HTML",
-                                         disable_web_page_preview=True)
+                sent = await commands.tg(
+                    client, "sendMessage", chat_id=chat_id, text=text,
+                    parse_mode="HTML", disable_web_page_preview=True,
+                    reply_markup=audit_render.track_keyboard(
+                        hit.get("chain") or "solana", hit["mint"],
+                        _track_state(hit, chat_id)))
                 # Recorded after the send and only when Telegram ACCEPTED it,
                 # so the alerts table is what a room was actually told rather
                 # than what was composed. tg() returns {"ok": False} instead of
@@ -1222,6 +1401,21 @@ async def health():
                            "worker may not be running")
     except Exception as e:
         state["followups"] = {"error": f"{type(e).__name__}: {str(e)[:80]}"}
+
+    # Tracking, which is now the only recurring provider spend in the bot.
+    #
+    # SS27. The number that matters is `provider_calls`: if tracking is off
+    # everywhere it must be zero, and if it is not zero this says exactly which
+    # subscriptions are spending it. `no_change` beside `events_triggered` is
+    # the second reading -- a hundred quiet checks per event is a threshold set
+    # too tight, and there is no way to see that from outside without it.
+    try:
+        state["tracking"] = tracking_service.health(hours=1)
+        if (state["tracking"].get("failed") or 0) > 5:
+            missing.append(f"{state['tracking']['failed']} tracking check(s) "
+                           f"failed in the last hour")
+    except Exception as e:
+        state["tracking"] = {"error": f"{type(e).__name__}: {str(e)[:80]}"}
 
     # When the worker last completed a pass. A worker that has stopped is
     # otherwise invisible: every other number on this page keeps its last

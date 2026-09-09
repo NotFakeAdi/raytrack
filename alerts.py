@@ -184,9 +184,14 @@ async def send(client: httpx.AsyncClient, text: str, mint: str,
                if trackprefs.passes(c, leg, cluster_n, cluster_sol)]
     for chat_id in targets:
         try:
+            # The tracking row is built per chat, because tracking is a fact
+            # about the ROOM. An offer, never a subscription: pressing it opens
+            # a form, and nothing recurring exists until somebody saves one.
             r = await client.post(API.format(TELEGRAM_TOKEN), timeout=20, json={
                 "chat_id": chat_id, "text": text, "parse_mode": "HTML",
-                "disable_web_page_preview": True, "reply_markup": kb})
+                "disable_web_page_preview": True,
+                "reply_markup": {"inline_keyboard":
+                                 kb["inline_keyboard"] + _track_row(chat_id, mint)}})
             if r.status_code == 200:
                 mid = ((r.json().get("result") or {}).get("message_id"))
                 landed.append((chat_id, mid))
@@ -372,3 +377,23 @@ def followup_card(f: dict, tok: dict, sol_px: float) -> str:
                     f"({fmt_usd(pnl * sol_px)}) on {f['sol_spent']:.3g} SOL"]
     out += ["", f"<i>{verdict}</i>"]
     return "\n".join(out)
+
+
+def _track_row(chat_id: int, mint: str) -> list:
+    """One button under an alert: set alerts for this token, in this room.
+
+    Wrapped and swallowed. An unreadable store costs the card a button, never
+    the card -- an alert that failed to send because a footer could not be
+    built would be the worst possible trade.
+
+    Solana in practice, because this is the legacy tracked-wallet path, but the
+    chain is named rather than assumed so the callback stays correct if it ever
+    reaches another one.
+    """
+    try:
+        from audit import render as _render
+        from services import tracking_service as _ts
+        state = _ts.get(chat_id, "solana", mint)
+        return _render.track_keyboard("solana", mint, state)["inline_keyboard"]
+    except Exception:
+        return []

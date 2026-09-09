@@ -15,6 +15,7 @@ from audit import render as audit_render
 from audit.render import _left, quoted
 from audit import watch
 from audit import command as audit_cmd
+from services import tracking_service
 import helpmenu
 import access
 import alertprefs
@@ -186,6 +187,15 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
     _from = cq.get("from") or {}
     pressed_by = ("@" + _from["username"] if _from.get("username")
                   else html.escape(_from.get("first_name") or "someone"))
+
+    # Tracking buttons share the "a:" prefix but are handled HERE, before the
+    # audit router sees them. audit/ imports no service by design -- that
+    # direction is what keeps the whole layer deletable -- so the one prefix
+    # that needs a service is peeled off first.
+    if data.startswith("a:tk:"):
+        await _track_callback(client, data.split(":"), chat_id, mid,
+                              who=pressed_by)
+        return
 
     # Audit buttons carry an "a:" prefix so the two keyboards cannot collide.
     if await audit_cmd.handle_callback(client, data, chat_id, mid, tg,
@@ -751,6 +761,17 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
             await asyncio.gather(*(jup(t) for t in shown
                                    if not t.get("mcap")
                                    and (t.get("chain") or "solana") == "solana"))
+        # Tracking state per row, read in ONE query rather than one per token.
+        # The list is opened often and a per-row lookup here is the N+1 the
+        # dashboard work spent a release removing; this is the same mistake
+        # with a Telegram front end.
+        live = tracking_service.tracked_tokens()
+        for t in rows:
+            chain = t.get("chain") or "solana"
+            if (chat_id, chain, t.get("mint")) in live:
+                t["tracking"] = tracking_service.get(chat_id, chain, t["mint"])
+            else:
+                t["tracking"] = {"tracking": False}
         await reply(client, chat_id,
                     audit_render.watch_list(rows, watch.MAX_PER_CHAT), mid,
                     markup=audit_render.watch_list_keyboard(rows))
@@ -1781,3 +1802,283 @@ def _settings_card(chat_id) -> str:
     L += ["", "<code>/set min_buy_sol 2.5</code> <i>changes one here.</i>",
           "<code>/set min_buy_sol default</code> <i>puts it back.</i>"]
     return '\n'.join(L)
+
+
+# --------------------------------------------------------------- tracking --
+#
+# The configuration form, as an inline keyboard that edits itself.
+#
+# The draft lives in memory keyed by the MESSAGE, not in the database. A form
+# somebody abandoned must not become a subscription, and a form that survived a
+# redeploy would be a subscription nobody pressed Save on. Losing a draft to a
+# restart costs one re-open; the other failure costs provider calls forever.
+#
+# Callback data has 64 bytes. "a:tk:ed:ethereum:" plus a 44-character Solana
+# mint is already 61, so only the ENTRY point carries the address -- every
+# button inside the form is "a:tk:e:dca" and reads the token off the draft.
+_TRACK_DRAFTS: dict = {}
+_TRACK_DRAFT_CAP = 200
+
+# The threshold ladders a Telegram button cycles through. The dashboard takes a
+# number; a phone gets a tap. Values come from the service's own bands so a
+# ladder cannot offer something the service would clamp.
+_TRACK_LADDERS = {
+    "price_pct":     [10, 20, 30, 50, 100],
+    "mcap_pct":      [10, 25, 50, 100, 200],
+    "liquidity_pct": [10, 25, 50, 75],
+    "volume_x":      [1.5, 2, 3, 5, 10],
+    "add_usd":       [100, 500, 1000, 5000, 25000],
+    "reduce_pct":    [10, 25, 50, 75, 100],
+    "position_usd":  [1000, 10000, 50000, 250000],
+}
+
+
+def _track_draft(chat_id, mid, chain=None, token=None, symbol=None):
+    """The form state for one message, created on first open.
+
+    Seeded from the live subscription when there is one, so Edit opens on what
+    is actually running rather than on the defaults -- a form that silently
+    resets somebody's choices is worse than no form.
+    """
+    key = (chat_id, mid)
+    if key in _TRACK_DRAFTS:
+        return _TRACK_DRAFTS[key]
+    if not chain or not token:
+        return None
+    # Bounded, because this is a process-lifetime dict on a long-running bot.
+    # Oldest first: a draft nobody has touched in hours is not being filled in.
+    if len(_TRACK_DRAFTS) >= _TRACK_DRAFT_CAP:
+        for k in list(_TRACK_DRAFTS)[:_TRACK_DRAFT_CAP // 4]:
+            _TRACK_DRAFTS.pop(k, None)
+    live = tracking_service.get(chat_id, chain, token)
+    d = {
+        "chain": chain, "token": token,
+        "symbol": symbol or live.get("symbol"),
+        "duration": tracking_service.DEFAULTS["duration"],
+        "intervals": list(live.get("intervals")
+                          or tracking_service.DEFAULTS["intervals"]),
+        "events": list(live.get("events")
+                       or tracking_service.DEFAULTS["events"]),
+        "thresholds": dict(live.get("thresholds")
+                           or tracking_service.normalise_thresholds({})),
+    }
+    _TRACK_DRAFTS[key] = d
+    return d
+
+
+def _track_vocab() -> dict:
+    """Display names, taken from the service so nothing is spelled twice."""
+    return {"events": {k: v["label"]
+                       for k, v in tracking_service.EVENTS.items()}}
+
+
+def _track_keyboard(d: dict) -> dict:
+    """The form. Built from the service's vocabulary, never from a literal list.
+
+    Every row is generated, so adding an event to tracking_service.EVENTS puts
+    it on this keyboard with no edit here. That is the point: a checkbox that
+    exists in one place and not the other is how a user selects something the
+    worker will never evaluate.
+    """
+    def tick(on, text):
+        return ("✅ " if on else "▫️ ") + text
+
+    rows = [[{"text": "⏱ How long", "callback_data": "a:tk:noop"}]]
+    rows.append([{"text": tick(d["duration"] == name, name),
+                  "callback_data": f"a:tk:d:{name}"}
+                 for name in tracking_service.DURATIONS])
+
+    rows.append([{"text": "🔁 Check every", "callback_data": "a:tk:noop"}])
+    ivals = [n for n in tracking_service.INTERVALS
+             if tracking_service.INTERVALS[n] >= tracking_service.MIN_INTERVAL_SEC]
+    for i in range(0, len(ivals), 4):
+        rows.append([{"text": tick(n in d["intervals"], n),
+                      "callback_data": f"a:tk:i:{n}"} for n in ivals[i:i + 4]])
+
+    for title, group in (("👛 Wallet events", tracking_service.WALLET_EVENTS),
+                         ("📈 Token events", tracking_service.TOKEN_EVENTS),
+                         ("💼 Position events", tracking_service.POSITION_EVENTS)):
+        rows.append([{"text": title, "callback_data": "a:tk:noop"}])
+        keys = list(group)
+        for i in range(0, len(keys), 2):
+            rows.append([{"text": tick(k in d["events"], group[k]["label"]),
+                          "callback_data": f"a:tk:e:{k}"} for k in keys[i:i + 2]])
+
+    # Thresholds, and only for the events that actually use them. A band for a
+    # switched-off event is a control with no effect, which trains people to
+    # ignore the ones that do something.
+    bands = [(k, spec) for k, spec in tracking_service.EVENTS.items()
+             if spec.get("threshold") and k in d["events"]]
+    if bands:
+        rows.append([{"text": "🎚 Thresholds (tap to change)",
+                      "callback_data": "a:tk:noop"}])
+        for i in range(0, len(bands), 2):
+            row = []
+            for k, spec in bands[i:i + 2]:
+                tk = spec["threshold"]
+                val = d["thresholds"].get(tk)
+                unit = tracking_service.THRESHOLDS[tk]["unit"]
+                shown = (f"${val:,.0f}" if unit == "$"
+                         else f"{val:g}{unit}")
+                row.append({"text": f"{spec['label']}: {shown}",
+                            "callback_data": f"a:tk:t:{tk}"})
+            rows.append(row)
+
+    rows.append([
+        {"text": "💾 Save tracking", "callback_data": "a:tk:sv"},
+        {"text": "✕ Cancel", "callback_data": "a:tk:x"},
+    ])
+    return {"inline_keyboard": rows}
+
+
+def _track_form_text(d: dict, chat_id) -> str:
+    """What the form says above the buttons, including what it will cost."""
+    state = tracking_service.get(chat_id, d["chain"], d["token"])
+    costs = any(tracking_service.EVENTS.get(e, {}).get("needs") == "market"
+                for e in d["events"])
+    L = [f"🔔 <b>Set alerts — {audit_render.esc(d.get('symbol') or 'token')}</b>",
+         f"<code>{audit_render.esc(d['token'])}</code>",
+         "", audit_render.tracking_line(state), ""]
+    if not d["intervals"] and not d["events"]:
+        L.append("<i>Pick at least one interval or one event, then save.</i>")
+    else:
+        every = " · ".join(d["intervals"]) or "no clock"
+        L.append(f"<i>Will check {audit_render.esc(every)} for "
+                 f"{len(d['events'])} kind(s) of event, for "
+                 f"{audit_render.esc(d['duration'])}.</i>")
+    L.append("<i>" + ("Token events need a price lookup each check."
+                      if costs else
+                      "Nothing selected needs a lookup — this costs no API "
+                      "calls at all.") + "</i>")
+    return "\n".join(L)
+
+
+async def _track_callback(client, parts, chat_id, mid, who=None) -> bool:
+    """The a:tk: buttons. Returns True when it owned the press.
+
+    Lives here rather than in audit/command.py because tracking is a service,
+    and audit/ imports no service by design -- that direction is what makes the
+    whole layer deletable, and one convenient import would end it.
+    """
+    what = parts[2] if len(parts) > 2 else ""
+    if what == "noop":
+        return True
+
+    if what == "ed":                       # open the form
+        chain = parts[3] if len(parts) > 3 else "solana"
+        token = ":".join(parts[4:])
+        if not token:
+            return True
+        _TRACK_DRAFTS.pop((chat_id, mid), None)
+        d = _track_draft(chat_id, mid, chain, token)
+        await _safe_edit_or_send(client, chat_id, mid,
+                                 _track_form_text(d, chat_id),
+                                 _track_keyboard(d))
+        return True
+
+    if what in ("pa", "re", "st"):         # pause / resume / stop
+        chain = parts[3] if len(parts) > 3 else "solana"
+        token = ":".join(parts[4:])
+        sub = tracking_service.get(chat_id, chain, token)
+        if not sub.get("id"):
+            await reply(client, chat_id, "<i>Nothing is tracked here.</i>", mid)
+            return True
+        res = ({"pa": tracking_service.pause, "re": tracking_service.resume,
+                "st": tracking_service.stop}[what])(sub["id"])
+        state = tracking_service.get(chat_id, chain, token)
+        await _safe_edit_or_send(
+            client, chat_id, mid,
+            audit_render.tracking_panel(state, token, state.get("symbol"),
+                                        _track_vocab()),
+            audit_render.track_keyboard(chain, token, state))
+        if not res.get("ok"):
+            await reply(client, chat_id,
+                        f"<i>{audit_render.esc(res.get('detail') or res.get('error') or 'that did not work')}</i>",
+                        mid)
+        return True
+
+    d = _track_draft(chat_id, mid)
+    if d is None:
+        # A form from a previous process. Said plainly rather than ignored: a
+        # button that does nothing reads as a broken bot.
+        await reply(client, chat_id,
+                    "<i>That form expired — open the token again to set "
+                    "alerts.</i>", mid)
+        return True
+
+    if what == "x":
+        _TRACK_DRAFTS.pop((chat_id, mid), None)
+        state = tracking_service.get(chat_id, d["chain"], d["token"])
+        await _safe_edit_or_send(
+            client, chat_id, mid,
+            audit_render.tracking_panel(state, d["token"], d.get("symbol"),
+                                        _track_vocab()),
+            audit_render.track_keyboard(d["chain"], d["token"], state))
+        return True
+
+    if what == "d" and len(parts) > 3:
+        d["duration"] = parts[3]
+    elif what == "i" and len(parts) > 3:
+        n = parts[3]
+        d["intervals"] = ([x for x in d["intervals"] if x != n]
+                          if n in d["intervals"] else d["intervals"] + [n])
+    elif what == "e" and len(parts) > 3:
+        n = parts[3]
+        d["events"] = ([x for x in d["events"] if x != n]
+                       if n in d["events"] else d["events"] + [n])
+    elif what == "t" and len(parts) > 3:
+        key = parts[3]
+        ladder = _TRACK_LADDERS.get(key) or []
+        if ladder:
+            cur = d["thresholds"].get(key)
+            try:
+                i = ladder.index(cur)
+            except ValueError:
+                i = -1
+            d["thresholds"][key] = ladder[(i + 1) % len(ladder)]
+    elif what == "sv":
+        res = tracking_service.enable(
+            chat_id, d["chain"], d["token"], symbol=d.get("symbol"),
+            duration=d["duration"], intervals=d["intervals"],
+            events=d["events"], thresholds=d["thresholds"])
+        if not res.get("ok"):
+            await reply(client, chat_id,
+                        f"<i>{audit_render.esc(res.get('detail') or 'Could not save that.')}</i>",
+                        mid)
+            return True
+        _TRACK_DRAFTS.pop((chat_id, mid), None)
+        # The baseline is taken on the first check that reads a market rather
+        # than here. Saving must not make a provider call: a form somebody
+        # tapped twice would be two lookups for one subscription.
+        state = tracking_service.get(chat_id, d["chain"], d["token"])
+        await _safe_edit_or_send(
+            client, chat_id, mid,
+            audit_render.tracking_panel(state, d["token"], d.get("symbol"),
+                                        _track_vocab()),
+            audit_render.track_keyboard(d["chain"], d["token"], state))
+        return True
+
+    await _safe_edit_or_send(client, chat_id, mid,
+                             _track_form_text(d, chat_id), _track_keyboard(d))
+    return True
+
+
+async def _safe_edit_or_send(client, chat_id, mid, text, markup) -> None:
+    """Edit the panel in place, and fall back to a new message.
+
+    Telegram refuses an edit whose text and markup are both unchanged, and it
+    refuses one on a message too old to edit. Neither is worth an error to the
+    user, but neither may swallow the panel either -- so a refused edit becomes
+    a fresh message rather than silence.
+    """
+    r = await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                 text=text, parse_mode="HTML",
+                 disable_web_page_preview=True, reply_markup=markup)
+    if (r or {}).get("ok"):
+        return
+    desc = str((r or {}).get("description") or "")
+    if "not modified" in desc:
+        return
+    await tg(client, "sendMessage", chat_id=chat_id, text=text,
+             parse_mode="HTML", disable_web_page_preview=True,
+             reply_markup=markup)

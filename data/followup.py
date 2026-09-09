@@ -192,14 +192,30 @@ def _market_move(alert_id: int, horizon: str) -> float | None:
 
 @safe([])
 def due(limit: int = 10) -> list[dict]:
-    """Checkpoints that are worth sending and have not been sent."""
+    """Checkpoints worth sending, to rooms that ASKED to be sent them.
+
+    The join against `tracking` is the change that makes the bot quiet by
+    default, and it is a join rather than a check in the worker on purpose.
+    Two things call this -- the worker and the tests -- and a filter the caller
+    has to remember is a filter that is missing from one of them within a
+    month. Here it is not expressible to send an unsubscribed follow-up.
+
+    Observation is untouched: every checkpoint is still RECORDED by `observe`,
+    so the history stays complete and the dashboard timeline still shows what
+    happened. Only the interruption needs asking for.
+
+    An alert whose room has no active subscription for that token yields
+    nothing, which is the whole of SS5.
+    """
     return engine.query(
         "SELECT f.*, a.chat_id, a.message_id, a.symbol, a.alert_type, "
         "i.signal_score FROM alert_followups f "
         "JOIN alerts a ON a.id=f.alert_id "
+        "JOIN tracking t ON t.chat_id=a.chat_id AND t.chain=f.chain "
+        "  AND t.token=f.token AND t.status='active' AND t.expires_at>? "
         "LEFT JOIN alert_intel i ON i.alert_id=f.alert_id AND i.chain=f.chain "
         "WHERE f.significant=1 AND f.notified=0 AND a.chat_id IS NOT NULL "
-        "ORDER BY f.observed_at LIMIT ?", (limit,))
+        "ORDER BY f.observed_at LIMIT ?", (_now(), limit))
 
 
 @safe()
@@ -267,8 +283,16 @@ def outcome(alert_id: int) -> dict | None:
                            for p in perf},
             "peak_sampled_roi": (a or {}).get("peak_roi_pct"),
             "max_drawdown": (a or {}).get("max_drawdown_pct"),
-            "basis": "extremes of the six sampled horizons, not a continuous "
-                     "high",
+            # Counted, not asserted. This read "the six sampled horizons" as a
+            # literal, and the passive schedule is two now -- a sentence that
+            # names a sample size it no longer has is exactly the kind of claim
+            # the data does not support. It says how many were actually
+            # measured for THIS alert, which is also right when a horizon was
+            # unreadable or when tracking bought extra ones.
+            "samples": sum(1 for p in perf if p["status"] == "ok"),
+            "basis": (f"extremes of the "
+                      f"{sum(1 for p in perf if p['status'] == 'ok')} measured "
+                      f"horizons, not a continuous high"),
         },
         "wallet": {
             "final_state": (last or {}).get("state"),

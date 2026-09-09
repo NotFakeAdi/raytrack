@@ -25,7 +25,7 @@ import time
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 
-from services import query_service, watch_service
+from services import query_service, tracking_service, watch_service
 
 router = APIRouter(prefix="/admin/api", tags=["admin"])
 
@@ -443,3 +443,210 @@ async def refresh_profile(request: Request,
     from intel import incremental
     doc = incremental.refresh(chain, wallet, force=True)
     return {"ok": bool(doc), "quality": (doc or {}).get("data_quality")}
+
+
+# ------------------------------------------------------------- tracking --
+#
+# Every route here calls tracking_service and holds no policy of its own --
+# the same rule the watch routes follow, and it matters more here because the
+# other front end is an inline keyboard on a phone. Two implementations of
+# "what does saving this form mean" would be two different subscriptions from
+# two buttons that say the same thing.
+#
+# `chat_id` is required on the mutating routes and is not inferred. A
+# subscription belongs to a room, and a dashboard that guessed which room would
+# quietly send somebody else's follow-ups to the home group.
+
+
+@router.get("/tracking/vocabulary")
+def tracking_vocabulary(authorization: str | None = Header(default=None)):
+    """The intervals, events, thresholds and defaults the form is built from.
+
+    Served rather than duplicated in the frontend. A React file with its own
+    copy of the event list is a checkbox that exists in the browser and not in
+    the worker -- the user selects it, saves, and is never told anything.
+    """
+    _auth(authorization)
+    return {
+        "intervals": [{"name": n, "seconds": s}
+                      for n, s in tracking_service.INTERVALS.items()
+                      if s >= tracking_service.MIN_INTERVAL_SEC],
+        "durations": [{"name": n, "seconds": s}
+                      for n, s in tracking_service.DURATIONS.items()],
+        "events": {
+            "wallet": _events_out(tracking_service.WALLET_EVENTS),
+            "token": _events_out(tracking_service.TOKEN_EVENTS),
+            "position": _events_out(tracking_service.POSITION_EVENTS),
+        },
+        "thresholds": tracking_service.THRESHOLDS,
+        "defaults": tracking_service.DEFAULTS,
+        "limits": {"max_active_per_chat": tracking_service.MAX_ACTIVE_PER_CHAT,
+                   "min_interval_seconds": tracking_service.MIN_INTERVAL_SEC},
+    }
+
+
+def _events_out(group: dict) -> list[dict]:
+    """Each event with the one field the form actually needs to warn about:
+    whether choosing it will cost provider calls."""
+    return [{"key": k, "label": v["label"],
+             "costs_lookups": v.get("needs") == "market",
+             "threshold": v.get("threshold")} for k, v in group.items()]
+
+
+@router.get("/tracking")
+def tracking_list(chat_id: int | None = None, status: str | None = None,
+                  limit: int = Query(100, le=500),
+                  authorization: str | None = Header(default=None)):
+    """Every subscription, or one chat's. The watchlist page reads this.
+
+    ONE shape from both branches. They returned two: `tracking_all` already
+    wraps its rows as {"ok", "tracking"}, so the all-branch was
+    {"tracking": {"ok": ..., "tracking": [...]}} while the per-chat branch was
+    {"tracking": [...]}. The page calls `.map()` on it, so the unfiltered view
+    -- the default, and the one the Watches tab opens on -- would have thrown
+    on a list that renders perfectly when a chat is named.
+
+    Caught by a smoke test whose `len()` read 2 where one subscription existed;
+    it was counting the keys of a dict it should never have been handed.
+    """
+    _auth(authorization)
+    if chat_id is not None:
+        return {"ok": True,
+                "tracking": tracking_service.for_chat(chat_id, status=status,
+                                                      limit=limit)}
+    return query_service.tracking_all(status=status, limit=limit)
+
+
+@router.get("/tokens/{chain}/{token}/tracking")
+def tracking_get(chain: str, token: str, chat_id: int,
+                 authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    return tracking_service.get(chat_id, chain, token)
+
+
+@router.post("/tokens/{chain}/{token}/tracking")
+async def tracking_create(chain: str, token: str, request: Request,
+                          authorization: str | None = Header(default=None)):
+    """Turn tracking on, or replace what is there.
+
+    POST and PATCH both land on `enable`, which upserts. That is deliberate:
+    the table has one row per (chat, chain, token) and pressing Save twice, or
+    from two tabs, must not become two subscriptions that each send every
+    update (SS15). Idempotency is the constraint's job, not the verb's.
+    """
+    _auth(authorization)
+    body = await request.json()
+    chat_id = body.get("chat_id")
+    if chat_id is None:
+        raise HTTPException(400, "chat_id is required")
+    res = tracking_service.enable(
+        int(chat_id), chain, token, symbol=body.get("symbol"),
+        duration=body.get("duration"), intervals=body.get("intervals"),
+        events=body.get("events"), thresholds=body.get("thresholds"),
+        created_by=body.get("created_by"))
+    if not res.get("ok"):
+        raise HTTPException(400, res.get("detail") or res.get("error")
+                            or "could not save tracking")
+    return res
+
+
+@router.patch("/tokens/{chain}/{token}/tracking")
+async def tracking_update_route(chain: str, token: str, request: Request,
+                                authorization: str | None = Header(default=None)):
+    """Edit a running subscription. The old schedule is replaced, not added to.
+
+    `enable` recomputes `next_check_ts` from the new intervals, so an edit
+    cannot leave the previous cadence running alongside the new one -- which
+    would be a subscription checking twice as often as its card says.
+    """
+    _auth(authorization)
+    return await tracking_create(chain, token, request, authorization)
+
+
+@router.delete("/tokens/{chain}/{token}/tracking")
+async def tracking_delete(chain: str, token: str, request: Request,
+                          authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    body = await request.json()
+    chat_id = body.get("chat_id")
+    if chat_id is None:
+        raise HTTPException(400, "chat_id is required")
+    res = tracking_service.stop_for(int(chat_id), chain, token)
+    if not res.get("ok"):
+        raise HTTPException(404, res.get("error") or "not tracked")
+    return res
+
+
+@router.post("/tracking/{tracking_id}/pause")
+def tracking_pause(tracking_id: int,
+                   authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    res = tracking_service.pause(tracking_id)
+    if not res.get("ok"):
+        raise HTTPException(404, res.get("error") or "not found")
+    return res
+
+
+@router.post("/tracking/{tracking_id}/resume")
+def tracking_resume(tracking_id: int,
+                    authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    res = tracking_service.resume(tracking_id)
+    if not res.get("ok"):
+        raise HTTPException(400, res.get("detail") or res.get("error")
+                            or "could not resume")
+    return res
+
+
+@router.post("/tracking/{tracking_id}/stop")
+def tracking_stop(tracking_id: int,
+                  authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    res = tracking_service.stop(tracking_id)
+    if not res.get("ok"):
+        raise HTTPException(404, res.get("error") or "not found")
+    return res
+
+
+@router.post("/tracking/{tracking_id}/test")
+def tracking_test(tracking_id: int,
+                  authorization: str | None = Header(default=None)):
+    """Evaluate a subscription NOW and report what it would have said.
+
+    Deliberately reads no market and sends no message: it answers "what do the
+    rows the bot already has say about this subscription", which is the
+    question somebody tuning a form actually has. A test button that spent a
+    provider call every press would be the behaviour this whole change removes,
+    in miniature.
+    """
+    _auth(authorization)
+    sub = tracking_service.by_id(tracking_id)
+    if not sub:
+        raise HTTPException(404, "not found")
+    verdict = tracking_service.evaluate(sub, market=None)
+    return {"ok": True, "result": verdict["result"],
+            "events": verdict["events"], "sent": False,
+            "note": "evaluated against stored rows only; no market was read "
+                    "and nothing was sent"}
+
+
+@router.get("/tracking/{tracking_id}/checks")
+def tracking_checks(tracking_id: int, limit: int = Query(50, le=200),
+                    authorization: str | None = Header(default=None)):
+    """The cost ledger for one subscription: every check, and what it spent."""
+    _auth(authorization)
+    return {"checks": tracking_service.checks(tracking_id, limit=limit)}
+
+
+@router.get("/tracking/health")
+def tracking_health(hours: int = Query(1, ge=1, le=168),
+                    authorization: str | None = Header(default=None)):
+    """SS27: is tracking still burning credits?
+
+    The pair that answers it is `no_change` beside `events_triggered`. A
+    subscription generating a hundred quiet checks per event is one whose
+    thresholds are set too tight, and the number is the only way to see that
+    from outside.
+    """
+    _auth(authorization)
+    return tracking_service.health(hours=hours)

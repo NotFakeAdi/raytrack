@@ -18,12 +18,29 @@ interface Hist {
   active: number;
 }
 
+interface Sub {
+  id: number; chat_id: number; chain: string; token: string;
+  symbol: string | null; status: string; live: boolean; expires_in: number;
+  intervals: string[]; events: string[]; checks: number; no_change: number;
+  events_fired: number; provider_calls: number;
+}
+
+// Watching and tracking are different things, and this page has to say which
+// is which. Watching is "tell me when a wallet trips a signal here"; tracking
+// is "keep checking and tell me what happens after". A token can be watched
+// with tracking off -- that is the normal, quiet, free state -- and the column
+// exists so nobody has to guess which work the bot is actually doing.
 export default function Watches() {
   const nav = useNavigate();
-  const [scope, setScope] = useState<"active" | "history">("active");
-  const live = useLive<{ watches: W[] & Hist[] }>(`/watches?scope=${scope}`, {
-    interval: scope === "active" ? 15 : 120,
-    isEmpty: (d) => !(d as { watches: unknown[] }).watches?.length,
+  const [scope, setScope] = useState<"active" | "history" | "tracking">("active");
+  const live = useLive<{ watches: W[] & Hist[] }>(
+    `/watches?scope=${scope === "tracking" ? "active" : scope}`, {
+      interval: scope === "active" ? 15 : 120,
+      isEmpty: (d) => !(d as { watches: unknown[] }).watches?.length,
+    });
+  const subs = useLive<{ tracking: Sub[] }>("/tracking", {
+    interval: 60,
+    isEmpty: (d) => !(d as { tracking: unknown[] }).tracking?.length,
   });
 
   return (
@@ -38,8 +55,56 @@ export default function Watches() {
       </div>
 
       <Tabs value={scope} onChange={setScope}
-            options={[["active", "Running now"], ["history", "Every watch ever"]]} />
+            options={[["active", "Running now"],
+                      ["tracking", "Tracking subscriptions"],
+                      ["history", "Every watch ever"]]} />
 
+      {scope === "tracking" && (
+        <Panel title="Tracking subscriptions"
+               note="The only recurring provider spend in the bot. A subscription with no lookups reads only rows already written and costs nothing.">
+          <Body live={subs} empty="Nobody is tracking anything. Nothing recurring is being spent.">
+            {(d) => (
+              <Table
+                head={["Token", "Chain", "Chat", "State", "Ends in", "Every",
+                       "Events", "Checks", "Told", "Quiet", "Lookups", ""]}
+                rows={d.tracking.map((t) => [
+                  <TokenLink chain={t.chain} token={t.token} symbol={t.symbol} />,
+                  <Chain chain={t.chain} />,
+                  <span className="mono small">{t.chat_id}</span>,
+                  t.live ? <span className="ok">active</span>
+                    : <span className="muted">{t.status}</span>,
+                  t.live ? <Countdown until={Math.floor(Date.now() / 1000) + t.expires_in} />
+                    : "—",
+                  <span className="small">{t.intervals?.join(" · ") || "—"}</span>,
+                  <span className="small">{t.events?.length ?? 0}</span>,
+                  num(t.checks),
+                  t.events_fired ? <b>{num(t.events_fired)}</b> : "0",
+                  <span className="muted">{num(t.no_change)}</span>,
+                  // Zero here is the good number, and the one the whole change
+                  // was made for.
+                  t.provider_calls ? num(t.provider_calls)
+                    : <span className="ok">0</span>,
+                  <span style={{ display: "flex", gap: 6 }}>
+                    <button onClick={(e) => {
+                      e.stopPropagation();
+                      nav(`/admin/tokens/${t.chain}/${t.token}`);
+                    }}>Open</button>
+                    {t.live && (
+                      <Action label="Pause" path={`/tracking/${t.id}/pause`}
+                              body={{}} onDone={subs.reload} />
+                    )}
+                    <Action label="Stop" danger path={`/tracking/${t.id}/stop`}
+                            body={{}} onDone={subs.reload}
+                            confirm="This ends the subscription. The watch and its alerts are unaffected." />
+                  </span>,
+                ])}
+              />
+            )}
+          </Body>
+        </Panel>
+      )}
+
+      {scope !== "tracking" && (
       <Panel title={scope === "active" ? "Running now" : "Watch history"}>
         <Body live={live}
               empty={scope === "active"
@@ -49,7 +114,7 @@ export default function Watches() {
             scope === "active" ? (
               <Table
                 head={["Token", "Chain", "Rooms", "Alerts", "MC at watch",
-                       "Ends in", "Cannot look for", ""]}
+                       "Ends in", "Tracking", "Cannot look for", ""]}
                 rows={(d.watches as W[]).map((w) => [
                   <TokenLink chain={w.chain} token={w.mint} symbol={w.symbol} />,
                   <Chain chain={w.chain} />,
@@ -57,6 +122,12 @@ export default function Watches() {
                   w.alerts ? <b>{num(w.alerts)}</b> : "0",
                   usd(w.mcap_at_watch),
                   <Countdown until={w.until} />,
+                  // Absent means off, and says so. A blank cell would read as
+                  // "not applicable" where this has to read as "not happening".
+                  (subs.data?.tracking ?? []).some(
+                    (t) => t.live && t.token === w.mint && t.chain === w.chain)
+                    ? <span className="ok">on</span>
+                    : <span className="muted">off</span>,
                   <Missing signals={w.missing_signals} />,
                   <span style={{ display: "flex", gap: 6 }}>
                     <button onClick={(e) => {
@@ -92,6 +163,7 @@ export default function Watches() {
           }
         </Body>
       </Panel>
+      )}
     </>
   );
 }

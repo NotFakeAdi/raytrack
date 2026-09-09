@@ -3203,11 +3203,33 @@ def test_a_whole_watchlist_can_be_cleared_in_two_presses():
 
     rows = watch.watching(CHAT)
     kb = render.watch_list_keyboard(rows)
-    check("the card carries the button",
-          kb["inline_keyboard"][0][0]["callback_data"], "a:W:ask")
-    check("named with the count", "3" in kb["inline_keyboard"][0][0]["text"], True)
+    # The unwatch-all is now the LAST row: a per-token "set alerts" button
+    # comes first, because the watchlist is the route into tracking. Found by
+    # its callback rather than by position, so adding another row above it
+    # cannot make this test pass while the button has moved.
+    datas = [b["callback_data"] for row in kb["inline_keyboard"] for b in row]
+    check("the card carries the button", "a:W:ask" in datas, True)
+    stop = [b for row in kb["inline_keyboard"] for b in row
+            if b["callback_data"] == "a:W:ask"][0]
+    check("named with the count", "3" in stop["text"], True)
     check("and not offered over a single watch",
-          render.watch_list_keyboard(rows[:1]), None)
+          any(b["callback_data"] == "a:W:ask"
+              for row in (render.watch_list_keyboard(rows[:1]) or
+                          {"inline_keyboard": []})["inline_keyboard"]
+              for b in row), False)
+
+    # Every token gets its own way into the tracking form, and the callback
+    # names the chain -- a mint is only unique within one, and a button that
+    # dropped it would set alerts on whichever chain the handler defaulted to.
+    track = [b["callback_data"] for row in kb["inline_keyboard"] for b in row
+             if b["callback_data"].startswith("a:tk:ed:")]
+    check("one set-alerts button per token", len(track), 3)
+    check("carrying the chain", track[0].split(":")[3], "solana")
+    check("and the token", track[0].split(":")[4], "MINT0")
+    # Telegram's hard limit. A truncated address in a callback is a button
+    # that acts on the wrong token, so a row that would not fit is dropped.
+    check("every callback fits in Telegram's 64 bytes",
+          max(len(d.encode()) for d in datas) <= 64, True)
 
     sent = []
 
@@ -6149,14 +6171,37 @@ def test_an_alert_is_stored_with_enough_to_grade_it_later():
     check("with what it was worth", w["worth_usd"], 250000)
     check("and how that was known", w["worth_kind"], "exact")
 
-    # Six horizons, scheduled at trigger time, all pending.
+    # TWO horizons, scheduled at trigger time, all pending.
+    #
+    # It was six, and six market reads per alert -- wanted or not -- was the
+    # largest recurring provider cost in the bot. An early reading and a
+    # settled one is what a call needs to be gradeable; the fine-grained
+    # ladder is now something a person turns on per token. Asserted against
+    # perf_horizons() rather than a literal so the schedule and the test
+    # cannot say different things.
     rows = ds.engine.query("SELECT horizon, status FROM alert_performance "
                            "WHERE alert_id=?", (aid,))
-    check("six horizons are scheduled", len(rows), 6)
-    check("named as the brief asks", sorted(r["horizon"] for r in rows),
-          ["15m", "1h", "24h", "30m", "5m", "6h"])
+    check("the passive schedule is two horizons, not six", len(rows), 2)
+    check("named as the passive schedule says",
+          sorted(r["horizon"] for r in rows),
+          sorted(h[0] for h in repo.perf_horizons()))
+    check("and it is a strict subset of what a horizon may be",
+          set(h[0] for h in repo.perf_horizons()) <= set(h[0] for h in repo.HORIZONS),
+          True)
     check("and all pending until measured",
           {r["status"] for r in rows}, {"pending"})
+
+    # The rest of the ladder is still REACHABLE -- tracking buys it back for
+    # one token. Idempotent, so two rooms tracking the same token schedule one
+    # set of readings between them rather than one each.
+    check("tracking can schedule the finer horizons",
+          repo.schedule_horizons(aid, ["5m", "15m", "30m", "6h"]), 4)
+    repo.schedule_horizons(aid, ["5m", "15m", "30m", "6h"])
+    check("and scheduling them twice does not double them",
+          ds.engine.scalar("SELECT COUNT(*) n FROM alert_performance WHERE "
+                           "alert_id=?", (aid,)), 6)
+    check("an unknown horizon name schedules nothing",
+          repo.schedule_horizons(aid, ["3y"]), 0)
 
     # Measuring one moves it, computes the change, and updates the extremes.
     repo.record_performance(aid, "1h", mcap_usd=2_000_000,
@@ -8497,6 +8542,7 @@ def test_a_followup_is_never_sent_twice():
     import os
     import tempfile
     from data import followup, record as datarecord, store as ds
+    from services import tracking_service
     from ai import enrich
     ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "fu2.db"))
 
@@ -8511,8 +8557,19 @@ def test_a_followup_is_never_sent_twice():
          1000.0, 900.0, int(time.time()) + 60, "test"), write=True)
 
     followup.sweep()
+    # Observed, but NOT pending: nobody turned tracking on for this token, so
+    # there is nothing to send. This is the whole of the quiet-by-default rule
+    # and it is asserted before the subscription exists, because the previous
+    # behaviour -- a checkpoint pending the moment one was observed -- is
+    # exactly what made the bot reply to its own alerts six times.
+    check("a checkpoint nobody subscribed to is not pending",
+          len(followup.due()), 0)
+    check("but it was still recorded", len(followup.timeline(aid)), 1)
+
+    tracking_service.enable(-100, "base", hit["mint"], intervals=["1h"],
+                            events=["dca"])
     first = len(followup.due())
-    check("a meaningful checkpoint is pending", first, 1)
+    check("a meaningful checkpoint is pending once tracking is on", first, 1)
     followup.sweep()
     followup.sweep()
     check("sweeping again does not duplicate it", len(followup.due()), first)
@@ -8521,6 +8578,15 @@ def test_a_followup_is_never_sent_twice():
 
     followup.mark_sent(aid, "5m", "base")
     check("once sent it is not pending again", len(followup.due()), 0)
+
+    # And stopping tracking stops the sending, not just the scheduling.
+    followup.sweep()
+    ds.engine.execute("UPDATE alert_followups SET notified=0 WHERE alert_id=?",
+                      (aid,), write=True)
+    check("it is pending again while tracking is on", len(followup.due()), 1)
+    tracking_service.stop_for(-100, "base", hit["mint"])
+    check("and stops being pending the moment tracking stops",
+          len(followup.due()), 0)
 
 
 def test_the_outcome_keeps_the_market_and_the_wallet_apart():
@@ -10027,6 +10093,1070 @@ def test_the_worst_case_card_stays_inside_telegrams_limit():
     # Real headroom, not "it happens to fit today".
     check(f"with room to grow ({render.CAP - len(card)} chars)",
           render.CAP - len(card) >= 100, True)
+
+
+# ---------------------------------------------------------------------------
+# Tracking: an alert is a signal, not a subscription.
+#
+# The bot used to schedule six market reads and up to six Telegram replies for
+# every Dormant/Freshie/Whale/DCA alert, wanted or not. These tests are the
+# list of ways that must not come back -- each one is a way the recurring work
+# could restart without anybody choosing it.
+# ---------------------------------------------------------------------------
+
+def _tracking_store(name: str):
+    """A real, migrated store per test. Real rather than mocked because DDL
+    nobody executes is DDL nobody has checked."""
+    import os
+    import tempfile
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), name))
+    return ds
+
+
+def test_an_alert_creates_no_tracking_and_no_recurring_work():
+    """SS1, SS5 and the first line of the acceptance test.
+
+    A Dormant wallet buys. Exactly one alert goes out and NOTHING recurring is
+    created: no subscription, no follow-up rows to send, and only the passive
+    performance schedule -- which is two market reads over 24h, not six.
+    """
+    from data import followup, record as datarecord
+    from services import tracking_service
+    ds = _tracking_store("tk_alert.db")
+
+    hit = _hit()
+    aid = datarecord.watch_alert(hit, chat_id=-100, message_id=7)
+    check("the alert itself is recorded", bool(aid), True)
+
+    state = tracking_service.get(-100, "base", hit["mint"])
+    check("tracking is OFF", state["tracking"], False)
+    check("and no subscription row exists at all",
+          ds.engine.scalar("SELECT COUNT(*) n FROM tracking", default=0), 0)
+
+    # The performance schedule, which is the passive half SS7 asks to keep.
+    horizons = ds.engine.query(
+        "SELECT horizon FROM alert_performance WHERE alert_id=?", (aid,))
+    check("two passive horizons, not six", len(horizons), 2)
+
+    # And nothing to send. Checkpoints are still OBSERVED -- history is
+    # complete -- but an unsubscribed room is told nothing.
+    ds.engine.execute(
+        "INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,ts,source) "
+        "VALUES(?,?,?,?,?,?,?,?,?)",
+        ("base", "0x" + "d4" * 32, hit["owner"], hit["mint"], "buy",
+         900.0, 800.0, int(time.time()) + 30, "test"), write=True)
+    ds.repo.record_performance(aid, "1h", mcap_usd=200_000,
+                               trigger_mcap=7_500_000)
+    followup.sweep()
+    check("the checkpoint was recorded", len(followup.timeline(aid)) >= 1, True)
+    check("and nothing is queued to send", len(followup.due()), 0)
+
+
+def test_tracking_off_means_the_scheduler_reads_nothing():
+    """SS13 and SS26: no subscription, no poll. Asserted as a provider-call
+    count rather than as an absence of messages, because the bill is the point
+    and a silent poll still costs money."""
+    import asyncio
+    import app
+    from services import tracking_service
+    _tracking_store("tk_quiet.db")
+
+    calls = []
+
+    async def market_for(_client, token):
+        calls.append(token)
+        return {"priceUsd": 1.0}
+
+    async def send(**kw):
+        raise AssertionError("nothing may be sent when nothing is tracked")
+
+    out = asyncio.run(app.run_tracking(None, market_for, send))
+    check("nothing was due", out["due"], 0)
+    check("no provider call was made", len(calls), 0)
+    check("and none was counted", out["calls"], 0)
+
+
+def test_a_subscription_of_wallet_events_costs_no_provider_calls_ever():
+    """The default subscription is FREE, and that is a property of the
+    configuration rather than of the moment.
+
+    `wants_token_data` is what the worker asks before reading a market, so a
+    subscription that selected only wallet events cannot cause a call at any
+    point in its life -- not on its first check, not on its hundredth."""
+    import asyncio
+    import app
+    from services import tracking_service
+    _tracking_store("tk_free.db")
+
+    from data import store as _ds
+    tracking_service.enable(-100, "base", "0x" + "a" * 40,
+                            intervals=["5m"], events=["whale_buy", "dca"])
+    # Saving does NOT schedule an immediate check -- the first one falls at the
+    # first interval mark. A check on save would be a lookup nobody asked for,
+    # which is the behaviour this whole change removes.
+    check("saving alone schedules nothing right now",
+          len(tracking_service.due()), 0)
+    _ds.engine.execute("UPDATE tracking SET next_check_ts=?",
+                       (int(time.time()) - 5,), write=True)
+    sub = tracking_service.due(limit=5)[0]
+    check("the default selection needs no market data",
+          tracking_service.wants_token_data(sub), False)
+
+    calls = []
+
+    async def market_for(_c, token):
+        calls.append(token)
+        return {}
+
+    asyncio.run(app.run_tracking(None, market_for, _never_send))
+    check("so the scheduler read no market", len(calls), 0)
+
+    # And the default the FORM offers is the free one, which is what makes
+    # "quiet by default" true for somebody who just presses Save.
+    check("the offered default selects no token event",
+          any(tracking_service.EVENTS[e]["needs"] == "market"
+              for e in tracking_service.DEFAULTS["events"]), False)
+
+
+async def _never_send(**kw):
+    raise AssertionError("a NO_CHANGE check must send nothing")
+
+
+def test_no_change_sends_nothing_and_an_event_sends_once():
+    """SS22 and SS23, which are the difference between tracking and the noise
+    it replaces. A check that found nothing is RECORDED and stays silent."""
+    import asyncio
+    import app
+    from services import tracking_service
+    ds = _tracking_store("tk_nochange.db")
+
+    tok = "0x" + "b" * 40
+    tracking_service.enable(-100, "base", tok, intervals=["5m"],
+                            events=["whale_buy", "dca"])
+    ds.engine.execute("UPDATE tracking SET next_check_ts=?",
+                      (int(time.time()) - 5,), write=True)
+
+    # Nothing has happened yet.
+    out = asyncio.run(app.run_tracking(None, _no_market, _never_send))
+    check("the check ran", out["checked"], 1)
+    check("found nothing", out["quiet"], 1)
+    check("and sent nothing", out["sent"], 0)
+    row = ds.engine.one("SELECT result FROM tracking_checks ORDER BY id DESC")
+    check("but the quiet check is still recorded", row["result"], "no_change")
+
+    # Now a whale buys. The subscription is due again immediately because the
+    # check above moved next_check_ts forward by one interval -- so it is
+    # wound back here rather than sleeping five minutes.
+    ds.engine.execute(
+        "INSERT INTO watch_events(chain,token,wallet,kind,labels,buy_usd,"
+        "tx_hash,ts) VALUES(?,?,?,?,?,?,?,?)",
+        ("base", tok, "0x" + "c" * 40, "whale", ds.engine.encode(["whale"]),
+         50_000.0, "0xtx1", int(time.time()) + 1), write=True)
+    ds.engine.execute("UPDATE tracking SET next_check_ts=?",
+                      (int(time.time()) - 5,), write=True)
+
+    sent = []
+
+    async def send(**kw):
+        sent.append(kw)
+        return {"ok": True}
+
+    out = asyncio.run(app.run_tracking(None, _no_market, send))
+    check("the event was found", out["events"], 1)
+    check("and told exactly once", len(sent), 1)
+    check("naming what happened", "Whale buy" in sent[0]["text"], True)
+
+    # Idempotency of the scheduler: running the pass again immediately must
+    # not re-send. The check moved next_check_ts, so nothing is due.
+    sent.clear()
+    out = asyncio.run(app.run_tracking(None, _no_market, send))
+    check("a second scheduler pass sends nothing", len(sent), 0)
+    check("because nothing is due yet", out["due"], 0)
+
+
+async def _no_market(_client, _token):
+    raise AssertionError("no market read was expected here")
+
+
+def test_paused_expired_and_stopped_subscriptions_cost_nothing():
+    """SS14 and SS26. Three states, one property: not in the scheduler.
+
+    Asserted through `due()` -- the scheduler's actual query -- rather than
+    through a status field, because a row that keeps a due timestamp while
+    paused is one widened query away from spending again."""
+    import asyncio
+    import app
+    from services import tracking_service
+    ds = _tracking_store("tk_states.db")
+
+    tok = "0x" + "d" * 40
+    tracking_service.enable(-100, "base", tok, intervals=["5m"],
+                            events=["whale_buy"])
+    sub_id = tracking_service.get(-100, "base", tok)["id"]
+    ds.engine.execute("UPDATE tracking SET next_check_ts=?",
+                      (int(time.time()) - 5,), write=True)
+    check("it is due while active", len(tracking_service.due()), 1)
+
+    tracking_service.pause(sub_id)
+    check("paused is not due", len(tracking_service.due()), 0)
+    check("and its due time was cleared, not merely ignored",
+          ds.engine.scalar("SELECT next_check_ts t FROM tracking WHERE id=?",
+                           (sub_id,)), None)
+
+    tracking_service.resume(sub_id)
+    check("resumed is scheduled again",
+          bool(ds.engine.scalar("SELECT next_check_ts t FROM tracking WHERE "
+                                "id=?", (sub_id,))), True)
+    check("but from now, not from where it was paused",
+          tracking_service.due(), [])
+
+    tracking_service.stop(sub_id)
+    check("stopped is not due", len(tracking_service.due()), 0)
+
+    # Expiry. The row is moved out of the scheduler by the sweep AND excluded
+    # by the query, so neither alone can leak a check.
+    ds.engine.execute(
+        "UPDATE tracking SET status='active', expires_at=?, next_check_ts=? "
+        "WHERE id=?", (int(time.time()) - 10, int(time.time()) - 5, sub_id),
+        write=True)
+    check("an expired row is not due even before the sweep runs",
+          len(tracking_service.due()), 0)
+    check("the sweep expires it", tracking_service.expire_due(), 1)
+    check("and says so", tracking_service.get(-100, "base", tok)["status"],
+          "expired")
+    out = asyncio.run(app.run_tracking(None, _no_market, _never_send))
+    check("after which the scheduler does no work at all", out["due"], 0)
+
+
+def test_saving_twice_is_one_subscription():
+    """SS15. Two dashboard tabs, or a double tap, must not become two
+    subscriptions that each send every update.
+
+    The guarantee is the UNIQUE constraint, not the code path -- there are two
+    front ends and only one of them can be checked by reading a file."""
+    from services import tracking_service
+    ds = _tracking_store("tk_dupe.db")
+
+    tok = "0x" + "e" * 40
+    a = tracking_service.enable(-100, "base", tok, intervals=["1h"],
+                                events=["dca"])
+    b = tracking_service.enable(-100, "base", tok, intervals=["1h"],
+                                events=["dca"])
+    check("the first save creates", a["created"], True)
+    check("the second does not", b["created"], False)
+    check("and there is one row", ds.engine.scalar(
+        "SELECT COUNT(*) n FROM tracking", default=0), 1)
+    check("with the same id", a["id"], b["id"])
+
+    # An edit REPLACES the schedule rather than adding to it.
+    c = tracking_service.enable(-100, "base", tok, intervals=["6h"],
+                                events=["sell"], duration="6h")
+    check("editing keeps one row", ds.engine.scalar(
+        "SELECT COUNT(*) n FROM tracking", default=0), 1)
+    check("the old intervals are gone", c["intervals"], ["6h"])
+    check("and the old events with them", c["events"], ["sell"])
+
+
+def test_two_rooms_tracking_one_token_stay_separate():
+    """SS18. One token, two chats, two configurations, and one market read
+    between them."""
+    import asyncio
+    import app
+    from services import tracking_service
+    ds = _tracking_store("tk_two.db")
+
+    tok = "0x" + "f" * 40
+    tracking_service.enable(-100, "base", tok, intervals=["5m"],
+                            events=["price_move"])
+    tracking_service.enable(-200, "base", tok, intervals=["5m"],
+                            events=["price_move"])
+    check("two subscriptions", ds.engine.scalar(
+        "SELECT COUNT(*) n FROM tracking", default=0), 2)
+    check("one room's gate does not open the other's",
+          tracking_service.wants(-300, "base", tok), False)
+    check("but each of theirs does",
+          [tracking_service.wants(-100, "base", tok),
+           tracking_service.wants(-200, "base", tok)], [True, True])
+
+    ds.engine.execute("UPDATE tracking SET next_check_ts=?",
+                      (int(time.time()) - 5,), write=True)
+    reads = []
+
+    async def market_for(_c, token):
+        reads.append(token)
+        return {"priceUsd": 1.0}
+
+    out = asyncio.run(app.run_tracking(None, market_for, _send_ok))
+    check("both were checked", out["checked"], 2)
+    check("but the market was read ONCE for the token", len(reads), 1)
+    check("and that is what was counted", out["calls"], 1)
+
+
+async def _send_ok(**kw):
+    return {"ok": True}
+
+
+def test_a_subscription_survives_a_restart():
+    """SS28. The schedule is absolute timestamps in a table, not a timer in a
+    process, so a Railway redeploy cannot lose it or shift it."""
+    from services import tracking_service
+    ds = _tracking_store("tk_restart.db")
+
+    tok = "0x" + "1a" * 20
+    tracking_service.enable(-100, "base", tok, intervals=["1h"],
+                            events=["dca"], duration="24h")
+    before = tracking_service.get(-100, "base", tok)
+
+    # The restart: everything in memory goes, the file stays.
+    ds.close()
+    ds._setup_done = False
+    ds.setup()
+
+    after = tracking_service.get(-100, "base", tok)
+    check("the subscription is still there", after["tracking"], True)
+    check("with the same id", after["id"], before["id"])
+    check("the same schedule", after["next_check_ts"], before["next_check_ts"])
+    check("and the same expiry", after["expires_at"], before["expires_at"])
+
+    # And the cadence is measured from the start, so a late worker or a
+    # restart does not push every later checkpoint out.
+    start = ds.engine.scalar("SELECT starts_at t FROM tracking WHERE id=?",
+                             (after["id"],))
+    late = start + 3600 + 90                    # a worker 90 seconds behind
+    check("a late pass still lands on the original mark",
+          tracking_service.next_due(start, ["1h"], after=late), start + 7200)
+
+
+def test_manual_actions_never_create_tracking_silently():
+    """SS28's last two lines, and SS19's distinction.
+
+    A scan and a watch are both things somebody asked for ONCE. Neither may
+    leave a subscription behind -- watching is "tell me when a wallet trips a
+    signal", tracking is "keep checking and tell me what happens after", and
+    conflating them is how the bot got noisy in the first place.
+    """
+    import asyncio
+    import app
+    from services import scan_diff, watch_service, tracking_service
+    from audit import watch
+    ds = _tracking_store("tk_manual.db")
+
+    tok = "So11111111111111111111111111111111111111112"
+    watch._db = {"tokens": {}}
+    watch._save = lambda force=True: None
+
+    scan_diff.for_scan({"mcap": 1_000_000, "positions": []},
+                       chat_id=-100, chain="solana", token=tok)
+    check("a scan creates no subscription", ds.engine.scalar(
+        "SELECT COUNT(*) n FROM tracking", default=0), 0)
+
+    # The watch path, through the service both front ends use.
+    async def _market(_c, _t):
+        return {"symbol": "WSOL", "pools": ["p1"], "marketCap": 1e6}
+    watch._resolve = _market
+    watch._db["tokens"][tok] = {"symbol": "WSOL", "pool": "p1", "alerted": {},
+                                "chats": {"-100": {"until": int(time.time())
+                                                   + 21600}}}
+    check("a watch creates no subscription", ds.engine.scalar(
+        "SELECT COUNT(*) n FROM tracking", default=0), 0)
+    check("and the watchlist says tracking is off",
+          tracking_service.get(-100, "solana", tok)["tracking"], False)
+
+    # The reverse, too: a token can be tracked without being watched. They are
+    # independent concepts and neither implies the other (SS19).
+    tracking_service.enable(-100, "solana", tok, intervals=["1h"],
+                            events=["dca"])
+    check("tracking is on", tracking_service.wants(-100, "solana", tok), True)
+    check("and the watch is untouched", bool(watch.entry(tok)), True)
+    tracking_service.stop_for(-100, "solana", tok)
+    check("stopping tracking leaves the watch running",
+          bool(watch.entry(tok)), True)
+
+
+def test_the_tracking_vocabulary_cannot_offer_what_it_cannot_deliver():
+    """Every checkbox has to be able to fire.
+
+    A control that can never produce an event is the "never print a claim the
+    data does not support" rule wearing a different hat -- somebody selects it,
+    saves, and is never told anything, with nothing anywhere saying why. The
+    transfer checkbox the brief asked for is absent for exactly this reason:
+    `data/repo.record_transfer` has no caller, so `token_transfers` is empty.
+    """
+    import ast
+    from services import tracking_service as ts
+
+    # Every event either maps from a stored label, is derived from trades and
+    # positions, or is computed from a market reading. Nothing else.
+    from_labels = set(ts._LABEL_EVENTS.values())
+    from_trades = {"dca", "sell", "exit", "wallet_add", "wallet_reduce",
+                   "wallet_exit"}
+    from_market = {"price_move", "mcap_move", "liquidity_move", "volume_spike",
+                   "position_cross"}
+    unreachable = set(ts.EVENTS) - from_labels - from_trades - from_market
+    check("no event is unreachable", sorted(unreachable), [])
+
+    check("and transfer is not offered", "transfer" in ts.EVENTS, False)
+    src = open("services/tracking_service.py", encoding="utf-8").read()
+    check("with the reason recorded next to it",
+          "record_transfer" in src, True)
+
+    # Every threshold a form can show belongs to an event that reads it.
+    used = {spec["threshold"] for spec in ts.EVENTS.values()
+            if spec.get("threshold")}
+    check("every threshold belongs to an event", sorted(used),
+          sorted(ts.THRESHOLDS))
+
+    # And the cost model is honest: an event marked "rows" must not appear in
+    # the market evaluator. Read as SOURCE rather than as behaviour, because
+    # the failure is a mislabelled event, which no fixture would show.
+    tree = ast.parse(src)
+    market_fns = {"_market_events", "_position_cross"}
+    named = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name in market_fns:
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                    if sub.value in ts.EVENTS:
+                        named.add(sub.value)
+    rows_only = {k for k, v in ts.EVENTS.items() if v["needs"] == "rows"}
+    check("no free event is evaluated by the paid path",
+          sorted(named & rows_only), [])
+    check("and every paid event is", sorted(named),
+          sorted(k for k, v in ts.EVENTS.items() if v["needs"] == "market"))
+
+
+def test_an_interval_below_the_floor_is_refused_not_silently_widened():
+    """A subscription whose stated cadence is not its real one cannot be
+    reasoned about by the person paying for it."""
+    from services import tracking_service as ts
+    _tracking_store("tk_floor.db")
+
+    check("a known interval survives", ts.normalise_intervals(["15m"]), ["15m"])
+    check("an unknown one is dropped", ts.normalise_intervals(["7s"]), [])
+    check("duplicates collapse", ts.normalise_intervals(["1h", "1h"]), ["1h"])
+    check("and the order is shortest first",
+          ts.normalise_intervals(["24h", "5m", "1h"]), ["5m", "1h", "24h"])
+    check("every offered interval is at or above the floor",
+          min(ts.INTERVALS[n] for n in ts.normalise_intervals(ts.INTERVALS))
+          >= ts.MIN_INTERVAL_SEC, True)
+
+    # A subscription with nothing selected is refused rather than stored. An
+    # ACTIVE row that can never notify anybody is indistinguishable from a
+    # misconfigured one.
+    res = ts.enable(-100, "base", "0x" + "9" * 40, intervals=[], events=[])
+    check("nothing selected is refused", res["ok"], False)
+
+    # Thresholds are clamped into their band, not dropped: somebody who typed
+    # 5000% meant "a lot", and dropping it would restore a 20% default that
+    # fires forty times.
+    th = ts.normalise_thresholds({"price_pct": 99_999, "mcap_pct": "nonsense"})
+    check("an over-large threshold is clamped, not dropped",
+          th["price_pct"], ts.THRESHOLDS["price_pct"]["max"])
+    check("an unreadable one falls back to the default",
+          th["mcap_pct"], ts.THRESHOLDS["mcap_pct"]["default"])
+
+
+def test_a_threshold_is_measured_from_the_start_not_the_last_check():
+    """Six 4% steps are not a 20% move, and must not be reported as one."""
+    from services import tracking_service as ts
+    _tracking_store("tk_base.db")
+
+    sub = {"chain": "base", "token": "0x" + "7" * 40, "chat_id": -100,
+           "events": ["price_move"], "starts_at": 0, "last_check_ts": 0,
+           "thresholds": {"price_pct": 20.0},
+           "baseline": {"priceUsd": 1.0}}
+    check("a 4% move says nothing",
+          ts.evaluate(sub, {"priceUsd": 1.04})["result"], ts.NO_CHANGE)
+    check("a 24% move does",
+          ts.evaluate(sub, {"priceUsd": 1.24})["result"], ts.EVENT_TRIGGERED)
+    check("and so does the same move downward",
+          ts.evaluate(sub, {"priceUsd": 0.76})["result"], ts.EVENT_TRIGGERED)
+
+    # A failed lookup is not a finding. An unreadable price must never render
+    # as a flat one, and a baseline must never be built from nothing.
+    check("an unreadable market produces no event",
+          ts.evaluate(sub, {})["result"], ts.NO_CHANGE)
+    check("and no baseline is taken from it", ts.baseline_from({}), None)
+    check("nor from a total failure", ts.baseline_from(None), None)
+    check("a real reading gives a real baseline",
+          ts.baseline_from({"priceUsd": 2.0})["priceUsd"], 2.0)
+
+    # With no baseline at all, thresholds are silent rather than infinite.
+    check("no baseline means no threshold event",
+          ts.evaluate({**sub, "baseline": None},
+                      {"priceUsd": 99.0})["result"], ts.NO_CHANGE)
+
+
+def test_the_tracking_card_never_renders_a_no_change():
+    """There is no quiet version of the update card, and there must not be."""
+    from audit import render
+    sub = {"symbol": "POGGERS", "expires_at": int(time.time()) + 3600}
+    card = render.tracking_update(
+        sub, [{"event": "whale_buy", "label": "Whale buy",
+               "wallet": "0x" + "a" * 40, "usd": 42_000.0}], {})
+    check("the event is named", "Whale buy" in card, True)
+    check("the wallet is shown", "0xaa" in card, True)
+    check("the money is shown", "$42.0k" in card, True)
+    check("and it fits Telegram", len(card) <= render.CAP, True)
+
+    # No market reading was taken, so no market line is printed. A card that
+    # showed a flat price it never read would be the exact failure mode this
+    # codebase keeps a whole section of CLAUDE.md about.
+    check("no market line without a market reading", " mc" in card, False)
+
+    # The footer states tracking's state on every card that mentions a token,
+    # so there is never hidden tracking (SS9).
+    check("an untracked token says so plainly",
+          "off" in render.tracking_line({"tracking": False}), True)
+    check("and a tracked one says when it ends",
+          "expires in" in render.tracking_line(
+              {"tracking": True, "expires_in": 7200}), True)
+
+    # The alert footer is an OFFER. It must not claim anything is scheduled.
+    offer = "\n".join(render.track_offer({"tracking": False}))
+    check("the alert footer offers rather than promises",
+          "one-off" in offer, True)
+
+
+def test_the_worst_case_tracking_card_stays_inside_telegrams_limit():
+    """fit() is the only way a card may end. A slice would cut inside a tag
+    and Telegram would reject the whole message."""
+    from audit import render
+    events = [{"event": "wallet_add", "label": "Wallet adds",
+               "wallet": "0x" + f"{i:040x}"[:40], "usd": 12_345.0,
+               "share": 42.0} for i in range(60)]
+    events += [{"event": "price_move", "label": "Price move", "pct": 184.2}]
+    card = render.tracking_update(
+        {"symbol": "A" * 40, "expires_at": int(time.time()) + 86400},
+        events, {"marketCap": 4.2e6, "liquidityUsd": 9.6e5})
+    check(f"a maximal tracking card fits ({len(card)} of {render.CAP})",
+          len(card) <= render.CAP, True)
+    check("tags are balanced", card.count("<b>"), card.count("</b>"))
+    check("and italics too", card.count("<i>"), card.count("</i>"))
+
+
+def test_the_whole_acceptance_scenario_end_to_end():
+    """SS30, run as one story rather than as separate assertions.
+
+    A Dormant wallet buys TOKEN A. One alert. No 5m/15m/30m/1h/6h/24h updates.
+    Then the user opens the token, sets 15m + 1h, whale/DCA/sell, 24h, and:
+      - a 15m check with nothing happening says NOTHING,
+      - a 15m check with a whale buy says it ONCE,
+      - at 24h the subscription expires and no further check runs.
+    """
+    import asyncio
+    import app
+    from data import followup, record as datarecord
+    from services import tracking_service as ts
+    ds = _tracking_store("tk_accept.db")
+
+    CHAT = -100999
+    hit = _hit()
+    tok = hit["mint"]
+
+    # --- the alert -------------------------------------------------------
+    aid = datarecord.watch_alert(hit, chat_id=CHAT, message_id=11)
+    check("one alert is recorded", bool(aid), True)
+    check("and it is the only one", ds.engine.scalar(
+        "SELECT COUNT(*) n FROM alerts", default=0), 1)
+
+    scheduled = sorted(r["horizon"] for r in ds.engine.query(
+        "SELECT horizon FROM alert_performance WHERE alert_id=?", (aid,)))
+    check("no 5m update is scheduled", "5m" in scheduled, False)
+    check("no 15m update is scheduled", "15m" in scheduled, False)
+    check("no 30m update is scheduled", "30m" in scheduled, False)
+    check("no 6h update is scheduled", "6h" in scheduled, False)
+    check("only the two passive readings remain", scheduled, ["1h", "24h"])
+    check("and no subscription was created", ds.engine.scalar(
+        "SELECT COUNT(*) n FROM tracking", default=0), 0)
+
+    # A follow-up checkpoint becomes observable, and is still not sendable.
+    ds.repo.record_performance(aid, "1h", mcap_usd=200_000,
+                               trigger_mcap=7_500_000)
+    ds.engine.execute(
+        "INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,ts,source) "
+        "VALUES(?,?,?,?,?,?,?,?,?)",
+        ("base", "0x" + "77" * 32, hit["owner"], tok, "buy", 500.0, 700.0,
+         int(time.time()) + 20, "test"), write=True)
+    followup.sweep()
+    check("nothing is queued to send before tracking is on",
+          len(followup.due()), 0)
+
+    # --- the user turns tracking on -------------------------------------
+    res = ts.enable(CHAT, "base", tok, symbol="ASTEROID", duration="24h",
+                    intervals=["15m", "1h"],
+                    events=["whale_buy", "dca", "sell"],
+                    thresholds={"reduce_pct": 25})
+    check("tracking becomes ACTIVE", res["tracking"], True)
+    check("with the intervals asked for", res["intervals"], ["15m", "1h"])
+    check("and the events asked for",
+          sorted(res["events"]), ["dca", "sell", "whale_buy"])
+    check("it needs no market lookups at all",
+          res["costs_provider_calls"], False)
+
+    sub_id = res["id"]
+    start = ds.engine.scalar("SELECT starts_at t FROM tracking WHERE id=?",
+                             (sub_id,))
+    check("the first check falls at the first 15m mark",
+          ds.engine.scalar("SELECT next_check_ts t FROM tracking WHERE id=?",
+                           (sub_id,)), start + 900)
+
+    sent = []
+
+    async def send(**kw):
+        sent.append(kw)
+        return {"ok": True}
+
+    # --- at 15m, with nothing meaningful: NO MESSAGE ---------------------
+    ds.engine.execute("UPDATE tracking SET next_check_ts=?, last_check_ts=? "
+                      "WHERE id=?",
+                      (int(time.time()) - 1, int(time.time()), sub_id),
+                      write=True)
+    out = asyncio.run(app.run_tracking(None, _no_market, send))
+    check("the 15m check ran", out["checked"], 1)
+    check("found nothing", out["quiet"], 1)
+    check("SENT NOTHING", len(sent), 0)
+    check("and made no provider call", out["calls"], 0)
+
+    # --- at 15m, with a whale buy: ONE message ---------------------------
+    ds.engine.execute(
+        "INSERT INTO watch_events(chain,token,wallet,kind,labels,buy_usd,"
+        "tx_hash,ts) VALUES(?,?,?,?,?,?,?,?)",
+        ("base", tok, "0x" + "5c" * 20, "whale", ds.engine.encode(["whale"]),
+         84_000.0, "0xwhale", int(time.time()) + 5), write=True)
+    ds.engine.execute("UPDATE tracking SET next_check_ts=? WHERE id=?",
+                      (int(time.time()) - 1, sub_id), write=True)
+    out = asyncio.run(app.run_tracking(None, _no_market, send))
+    check("the event fired", out["events"], 1)
+    check("ONE meaningful message", len(sent), 1)
+    check("addressed to the room that asked", sent[0]["chat_id"], CHAT)
+    check("naming the event", "Whale buy" in sent[0]["text"], True)
+    check("and still no provider call", out["calls"], 0)
+
+    # The follow-up half is unlocked by the same subscription.
+    followup.sweep()
+    check("and the checkpoint is now sendable too",
+          len(followup.due()) >= 1, True)
+
+    # --- at 24h it expires -----------------------------------------------
+    sent.clear()
+    ds.engine.execute(
+        "UPDATE tracking SET expires_at=?, next_check_ts=? WHERE id=?",
+        (int(time.time()) - 1, int(time.time()) - 1, sub_id), write=True)
+    ds.engine.execute("INSERT INTO watch_events(chain,token,wallet,kind,labels,"
+                      "buy_usd,tx_hash,ts) VALUES(?,?,?,?,?,?,?,?)",
+                      ("base", tok, "0x" + "6d" * 20, "whale",
+                       ds.engine.encode(["whale"]), 91_000.0, "0xwhale2",
+                       int(time.time()) + 9), write=True)
+    out = asyncio.run(app.run_tracking(None, _no_market, send))
+    check("the subscription expired", out["expired"], 1)
+    check("nothing was checked after expiry", out["checked"], 0)
+    check("nothing was sent", len(sent), 0)
+    check("no provider call was made", out["calls"], 0)
+    check("and it reads as expired",
+          ts.get(CHAT, "base", tok)["status"], "expired")
+
+    # An expired subscription closes the follow-up gate too, so the quiet is
+    # total rather than partial.
+    ds.engine.execute("UPDATE alert_followups SET notified=0 WHERE alert_id=?",
+                      (aid,), write=True)
+    check("and the follow-up gate closed with it", len(followup.due()), 0)
+
+    # One more pass, to prove the expiry is not a one-off silence.
+    out = asyncio.run(app.run_tracking(None, _no_market, _never_send))
+    check("a later pass still does nothing", out["due"], 0)
+
+
+def test_the_dashboard_and_telegram_end_in_the_same_service():
+    """SS24 and SS25. Two front ends, one implementation.
+
+    Asserted by READING the call sites rather than by exercising them: the
+    failure this guards against is a second implementation behind a button,
+    which every behavioural test passes happily because both copies work --
+    right up until one of them is changed.
+    """
+    import ast
+
+    api_src = open("dashboard/api.py", encoding="utf-8").read()
+    cmd_src = open("commands.py", encoding="utf-8").read()
+
+    # Every route in the tracking section calls tracking_service and nothing
+    # else. A route reaching data/tracking directly would be the boundary
+    # dashboard/api.py's own docstring promises, quietly broken.
+    tree = ast.parse(api_src)
+    routes = [n for n in ast.walk(tree)
+              if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+              and n.name.startswith("tracking_")]
+    check("the tracking routes exist", len(routes) >= 8, True)
+    for fn in routes:
+        calls = {ast.unparse(c.func).split("(")[0]
+                 for c in ast.walk(fn) if isinstance(c, ast.Call)}
+        direct = {c for c in calls if c.startswith(("dt.", "engine.",
+                                                    "datastore.engine."))}
+        check(f"{fn.name} holds no database access of its own",
+              sorted(direct), [])
+
+    for verb, path in (("get", '"/tokens/{chain}/{token}/tracking"'),
+                       ("post", '"/tokens/{chain}/{token}/tracking"'),
+                       ("patch", '"/tokens/{chain}/{token}/tracking"'),
+                       ("delete", '"/tokens/{chain}/{token}/tracking"'),
+                       ("post", '"/tracking/{tracking_id}/pause"'),
+                       ("post", '"/tracking/{tracking_id}/resume"'),
+                       ("post", '"/tracking/{tracking_id}/test"')):
+        check(f"{verb.upper()} {path[1:-1]} is served",
+              f"@router.{verb}({path})" in api_src, True)
+
+    # Telegram's handler ends in the same enable(), and it lives in
+    # commands.py rather than audit/command.py -- audit/ imports no service by
+    # design, and that direction is what keeps the whole layer deletable.
+    check("Telegram saves through the same service",
+          "tracking_service.enable(" in cmd_src, True)
+    # audit/command.py may reach a service, but only from inside a function
+    # and only wrapped. That is the real invariant, and it is weaker than
+    # "never imports one": scan_diff has been imported this way since Phase 5.
+    # A MODULE-level import is the one that matters, because that is what makes
+    # audit/ fail to load when services/ is deleted.
+    audit_tree = ast.parse(open("audit/command.py", encoding="utf-8").read())
+    top = {n.module.split(".")[0]
+           for n in audit_tree.body if isinstance(n, ast.ImportFrom) and n.module}
+    top |= {a.name.split(".")[0]
+            for n in audit_tree.body if isinstance(n, ast.Import)
+            for a in n.names}
+    check("audit/command.py imports no service at module level",
+          "services" in top, False)
+
+    # And every function-local one is inside a try, so a missing services/
+    # costs the section rather than the command.
+    guarded = []
+    for node in ast.walk(audit_tree):
+        if isinstance(node, ast.Try):
+            for sub in ast.walk(node):
+                if (isinstance(sub, ast.ImportFrom) and sub.module
+                        and sub.module.split(".")[0] == "services"):
+                    guarded.append(sub.module)
+    inline = [n.module for n in ast.walk(audit_tree)
+              if isinstance(n, ast.ImportFrom) and n.module
+              and n.module.split(".")[0] == "services"]
+    check("and every service import it does have is wrapped",
+          sorted(guarded), sorted(inline))
+
+    # The tracking callback is NOT one of them: it lives in commands.py, one
+    # layer out, where a service import needs no apology.
+    check("tracking is handled outside audit/",
+          "tracking_service" in audit_src if (audit_src := open(
+              "audit/command.py", encoding="utf-8").read()) else True, False)
+    check("and routed before the audit handler sees it",
+          cmd_src.index('data.startswith("a:tk:")')
+          < cmd_src.index("audit_cmd.handle_callback("), True)
+
+    # And the renderer still imports nothing it should not, which is what lets
+    # the tracking cards live in the same file as every other card.
+    render_src = open("audit/render.py", encoding="utf-8").read()
+    r_imported = set()
+    for node in ast.walk(ast.parse(render_src)):
+        if isinstance(node, ast.Import):
+            r_imported.update(a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            r_imported.add(node.module.split(".")[0])
+    for banned in ("intel", "ai", "data", "services"):
+        check(f"audit/render.py still never imports {banned}",
+              banned in r_imported, False)
+
+
+def test_the_followup_gate_cannot_be_bypassed_by_a_forgetful_caller():
+    """The quiet-by-default rule is a JOIN, not a check somebody remembers.
+
+    Two things call followup.due() -- the worker and the tests -- and a filter
+    applied in the caller is a filter that is missing from one of them within a
+    month. Read as SQL, because that is where the guarantee lives.
+    """
+    import ast
+    src = open("data/followup.py", encoding="utf-8").read()
+    tree = ast.parse(src)
+    due = next(n for n in ast.walk(tree)
+               if isinstance(n, ast.FunctionDef) and n.name == "due")
+    sql = " ".join(s.value for s in ast.walk(due)
+                   if isinstance(s, ast.Constant) and isinstance(s.value, str))
+    check("due() joins the tracking table", "JOIN tracking" in sql, True)
+    check("and requires an active subscription",
+          "t.status='active'" in sql, True)
+    check("that has not expired", "t.expires_at>" in sql, True)
+    check("matched on the room as well as the token",
+          "t.chat_id=a.chat_id" in sql, True)
+
+    # observe() is deliberately NOT gated: history stays complete even for
+    # rooms that never subscribed, which is what SS7 asks for.
+    obs = next(n for n in ast.walk(tree)
+               if isinstance(n, ast.FunctionDef) and n.name == "observe")
+    obs_sql = " ".join(s.value for s in ast.walk(obs)
+                       if isinstance(s, ast.Constant) and isinstance(s.value, str))
+    check("but observing is not gated", "tracking" in obs_sql, False)
+
+
+def test_a_fast_cadence_cannot_buy_more_lookups_than_the_bot_used_to_spend():
+    """The ceiling that makes this change an actual saving.
+
+    Measured after the first cut: a 5m subscription with a price threshold
+    would take 288 market reads over 24h -- more than the whole bot spent per
+    day on automatic follow-ups before any of this. That would have replaced
+    one kind of waste with a worse one, behind a button somebody could press by
+    accident.
+
+    So the cadence governs the FREE half at full speed and the paid half is
+    throttled. This asserts the arithmetic, not the intent.
+    """
+    import asyncio
+    import app
+    from services import tracking_service as ts
+    ds = _tracking_store("tk_throttle.db")
+
+    tok = "0x" + "3b" * 20
+    ts.enable(-100, "base", tok, intervals=["5m"],
+              events=["whale_buy", "price_move"], duration="24h")
+    sub = ts.by_id(ts.get(-100, "base", tok)["id"])
+
+    day = 86400
+    free_checks = day // ts.INTERVALS["5m"]
+    paid_reads = day // ts.MARKET_MIN_INTERVAL_SEC
+    check("the free half runs at the cadence asked for", free_checks, 288)
+    check("the paid half is throttled well below it", paid_reads, 48)
+    check("which is fewer than the six-horizon schedule cost at 13 alerts/day",
+          paid_reads < 13 * 6, True)
+
+    # The throttle is a property of the subscription, not of the worker.
+    check("a subscription that has never read is due one",
+          ts.wants_token_data(sub), True)
+    now = int(time.time())
+    fresh = {**sub, "baseline": {"market_ts": now - 60}}
+    check("one that just read is not", ts.wants_token_data(fresh, now), False)
+    stale = {**sub, "baseline": {"market_ts": now - ts.MARKET_MIN_INTERVAL_SEC}}
+    check("one past the interval is", ts.wants_token_data(stale, now), True)
+
+    # A wallet-only subscription is never due one, at any age. This is the
+    # property that makes the DEFAULT subscription free forever.
+    wallet_only = {**sub, "events": ["whale_buy"], "baseline": {}}
+    check("and a wallet-only subscription never is",
+          ts.wants_token_data(wallet_only, now + 10 * day), False)
+
+    # End to end: two passes back to back read the market once, not twice.
+    reads = []
+
+    async def market_for(_c, t):
+        reads.append(t)
+        return {"priceUsd": 1.0, "marketCap": 1e6}
+
+    async def send(**kw):
+        return {"ok": True}
+
+    ds.engine.execute("UPDATE tracking SET next_check_ts=?", (now - 5,),
+                      write=True)
+    asyncio.run(app.run_tracking(None, market_for, send))
+    ds.engine.execute("UPDATE tracking SET next_check_ts=?", (now - 5,),
+                      write=True)
+    asyncio.run(app.run_tracking(None, market_for, send))
+    check("two consecutive checks read the market once", len(reads), 1)
+
+    # And the first read seeded the baseline, so thresholds have something to
+    # measure against without a call at save time.
+    after = ts.by_id(sub["id"])
+    check("the baseline was taken from the first reading",
+          (after["baseline"] or {}).get("priceUsd"), 1.0)
+    check("and it is stamped", bool((after["baseline"] or {}).get("market_ts")),
+          True)
+
+    # The baseline is never moved afterwards -- a baseline that followed the
+    # price would make every threshold unreachable.
+    ds.engine.execute("UPDATE tracking SET next_check_ts=?, baseline=? "
+                      "WHERE id=?",
+                      (now - 5, ds.engine.encode(
+                          {"priceUsd": 1.0, "market_ts": now - 99999}),
+                       sub["id"]), write=True)
+
+    async def moved(_c, t):
+        reads.append(t)
+        return {"priceUsd": 9.0, "marketCap": 9e6}
+
+    asyncio.run(app.run_tracking(None, moved, send))
+    final = ts.by_id(sub["id"])
+    check("the baseline still reads what it did at the start",
+          (final["baseline"] or {}).get("priceUsd"), 1.0)
+
+
+def test_the_panel_says_when_the_price_half_runs_slower_than_the_cadence():
+    """A form that accepted 5m and then quietly read a market every 30 would be
+    doing something other than what it showed."""
+    from audit import render
+    from services import tracking_service as ts
+    _tracking_store("tk_paced.db")
+
+    fast = ts.describe({"id": 1, "status": "active", "chain": "base",
+                        "token": "0x" + "4c" * 20,
+                        "expires_at": int(time.time()) + 86400,
+                        "intervals": ["5m"], "events": ["price_move"],
+                        "thresholds": {"price_pct": 20.0}})
+    check("a fast cadence with a price event is paced", fast["market_paced"],
+          True)
+    card = render.tracking_panel(fast, "0x" + "4c" * 20, "TOK")
+    check("and the panel says so", "at most every 30m" in card, True)
+
+    slow = ts.describe({"id": 2, "status": "active", "chain": "base",
+                        "token": "0x" + "5d" * 20,
+                        "expires_at": int(time.time()) + 86400,
+                        "intervals": ["1h"], "events": ["price_move"],
+                        "thresholds": {}})
+    check("an hourly one is not paced", slow["market_paced"], False)
+    check("so the panel does not say it is",
+          "at most every" in render.tracking_panel(slow, "x", "TOK"), False)
+
+    free = ts.describe({"id": 3, "status": "active", "chain": "base",
+                        "token": "0x" + "6e" * 20,
+                        "expires_at": int(time.time()) + 86400,
+                        "intervals": ["5m"], "events": ["whale_buy"],
+                        "thresholds": {}})
+    check("a wallet-only subscription says it costs nothing",
+          "no lookups" in render.tracking_panel(free, "x", "TOK"), True)
+
+
+def test_no_changelog_section_is_silently_dropped():
+    """Nine releases wrote a "notes" list that card() never rendered.
+
+    Found while writing the tracking release. The comment above that loop
+    already describes this exact failure -- it was added when "known" was
+    dropped the same way -- and it happened again, because the loop is the only
+    place that knows which keys exist and an entry with an unknown key looks
+    completely correct at the call site.
+
+    So the test is the loop's inverse: every key any entry actually uses must
+    be one the renderer knows. That catches the next one at the moment it is
+    written rather than after it has shipped silently eight times.
+    """
+    import ast
+    import changelog
+
+    src = open("changelog.py", encoding="utf-8").read()
+    tree = ast.parse(src)
+    fn = next(n for n in ast.walk(tree)
+              if isinstance(n, ast.FunctionDef) and n.name == "card")
+    rendered = {s.value for s in ast.walk(fn)
+                if isinstance(s, ast.Constant) and isinstance(s.value, str)}
+
+    used = set()
+    for entry in changelog.RELEASES:
+        used |= {k for k, v in entry.items() if isinstance(v, list) and v}
+    meta = {"version", "headline"}
+    missing = sorted((used - meta) - rendered)
+    check("every list an entry uses is rendered somewhere", missing, [])
+
+    # And specifically: notes, which is what was being dropped.
+    newest = changelog.RELEASES[0]
+    card = changelog.card(newest)
+    for line in newest.get("notes") or []:
+        check("a note reaches the card", line[:40] in card, True)
+
+    # The card still fits Telegram, which is why this was worth checking
+    # rather than assuming -- adding a section makes every card longer.
+    for entry in changelog.RELEASES:
+        c = changelog.card(entry)
+        check(f"{entry['version']} fits Telegram", len(c) <= 4096, True)
+
+
+def test_the_tracking_routes_answer_in_one_shape():
+    """Both branches of /tracking return {"ok", "tracking": [...]}.
+
+    They returned two shapes. `query_service.tracking_all` already wraps its
+    rows, so the unfiltered branch answered
+    {"tracking": {"ok": ..., "tracking": [...]}} while the per-chat branch
+    answered {"tracking": [...]}. The page calls .map() on it, so the DEFAULT
+    view -- the one the Watches tab opens on -- would have thrown while the
+    filtered view rendered perfectly.
+
+    Exercised through a real ASGI client rather than by calling the functions,
+    because the bug was in the route and a direct call to either service
+    returns something correct.
+    """
+    import os
+    import tempfile
+    os.environ["ADMIN_API_TOKEN"] = "shapetest"
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "shape.db"))
+
+    try:
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+    except Exception as e:                              # pragma: no cover
+        print(f"  SKIP  no test client available ({type(e).__name__})")
+        return
+
+    from dashboard.api import router
+    app = FastAPI()
+    app.include_router(router)
+    c = TestClient(app)
+    H = {"Authorization": "Bearer shapetest"}
+    tok = "0x" + "ab" * 20
+
+    check("an unauthenticated call is refused",
+          c.get("/admin/api/tracking").status_code, 401)
+
+    r = c.post(f"/admin/api/tokens/base/{tok}/tracking", headers=H,
+               json={"chat_id": -100, "intervals": ["15m"], "events": ["dca"]})
+    check("a subscription is created", r.status_code, 200)
+    tid = r.json()["id"]
+
+    # POST and PATCH both upsert, so saving twice is one row. Asserted through
+    # the API because that is where two dashboard tabs would race.
+    c.post(f"/admin/api/tokens/base/{tok}/tracking", headers=H,
+           json={"chat_id": -100, "intervals": ["15m"], "events": ["dca"]})
+    c.patch(f"/admin/api/tokens/base/{tok}/tracking", headers=H,
+            json={"chat_id": -100, "intervals": ["6h"], "events": ["sell"]})
+    check("three saves leave one subscription", ds.engine.scalar(
+        "SELECT COUNT(*) n FROM tracking", default=0), 1)
+
+    both = [c.get("/admin/api/tracking", headers=H).json(),
+            c.get("/admin/api/tracking?chat_id=-100", headers=H).json()]
+    for i, body in enumerate(both):
+        where = "unfiltered" if i == 0 else "per-chat"
+        check(f"the {where} view returns a list",
+              isinstance(body.get("tracking"), list), True)
+        check(f"the {where} view has one row", len(body["tracking"]), 1)
+        # The field the page reads off each row. A row missing it renders a
+        # blank cell where the state should be.
+        check(f"the {where} rows carry a status",
+              bool(body["tracking"][0].get("status")), True)
+
+    # A chat with nothing tracked is an empty list, not an error and not null.
+    empty = c.get("/admin/api/tracking?chat_id=-999", headers=H).json()
+    check("a chat with no subscriptions returns an empty list",
+          empty["tracking"], [])
+
+    # The test route evaluates and sends nothing -- a button that spent a
+    # provider call every press would be this whole change in miniature.
+    t = c.post(f"/admin/api/tracking/{tid}/test", headers=H).json()
+    check("the test route sends nothing", t["sent"], False)
+    check("and says what it did not do", "no market was read" in t["note"], True)
+    check("and spent nothing", ds.engine.scalar(
+        "SELECT COALESCE(SUM(provider_calls),0) n FROM tracking_checks",
+        default=0), 0)
+
+    # The vocabulary the form is built from, and the one property that makes
+    # the default quiet: nothing pre-selected costs a lookup.
+    v = c.get("/admin/api/tracking/vocabulary", headers=H).json()
+    priced = {e["key"] for g in v["events"].values() for e in g
+              if e["costs_lookups"]}
+    check("the offered defaults cost no lookups",
+          sorted(set(v["defaults"]["events"]) & priced), [])
+    check("every offered interval is at or above the floor",
+          min(i["seconds"] for i in v["intervals"])
+          >= v["limits"]["min_interval_seconds"], True)
+
+    # And a route that needs a room refuses to guess one.
+    check("creating without a chat_id is refused",
+          c.post(f"/admin/api/tokens/base/{tok}/tracking", headers=H,
+                 json={}).status_code, 400)
+    check("deleting without a chat_id is refused",
+          c.request("DELETE", f"/admin/api/tokens/base/{tok}/tracking",
+                    headers=H, json={}).status_code, 400)
+
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

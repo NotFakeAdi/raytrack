@@ -670,9 +670,62 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
         "snapshots": snapshots,
         "missing_signals": ch.missing_signals(),
         "capabilities": sorted(ch.capabilities),
-        "note": "peak and drawdown are extremes of what was SAMPLED at the six "
-                "horizons, not continuous highs",
+        # Every room tracking this token, so the page can show the panel SS11
+        # asks for without a second call. Empty is the normal state and means
+        # exactly what it says: nothing recurring is being spent here.
+        "tracking": tracking_for_token(chain, addr),
+        "note": "peak and drawdown are extremes of what was SAMPLED at the "
+                "measured horizons, not continuous highs",
     }
+
+
+@_safe([])
+def tracking_for_token(chain: str, token: str) -> list[dict]:
+    """Who is tracking this token, and what it has cost them.
+
+    Read here rather than through tracking_service so the token page stays one
+    query -- the service's per-chat reader would be a call per room.
+    """
+    if not _ready():
+        return []
+    rows = engine.query(
+        "SELECT id, chat_id, status, intervals, events, thresholds, "
+        "expires_at, checks, no_change, events_fired, provider_calls, "
+        "last_check_ts, next_check_ts FROM tracking WHERE chain=? AND token=? "
+        "ORDER BY expires_at DESC LIMIT 50", (chain, norm_address(chain, token)))
+    now = int(time.time())
+    for r in rows:
+        for k in ("intervals", "events", "thresholds"):
+            r[k] = engine.decode(r.get(k))
+        r["live"] = r["status"] == "active" and (r.get("expires_at") or 0) > now
+        r["expires_in"] = max(0, (r.get("expires_at") or 0) - now)
+    return rows
+
+
+@_safe({"ok": False, "tracking": []})
+def tracking_all(status: str | None = None, limit: int = 100) -> dict:
+    """Every subscription in the bot, for the dashboard's watchlist page.
+
+    Joined to `tokens` for a symbol, because a page listing forty contract
+    addresses is a page nobody can read.
+    """
+    if not _ready():
+        return {"ok": False, "reason": "no durable store", "tracking": []}
+    where, args = "", []
+    if status:
+        where, args = "WHERE t.status=?", [status]
+    rows = engine.query(
+        "SELECT t.*, COALESCE(t.symbol, k.symbol) AS symbol FROM tracking t "
+        "LEFT JOIN tokens k ON k.chain=t.chain AND k.address=t.token "
+        f"{where} ORDER BY t.status, t.expires_at DESC LIMIT ?",
+        tuple(args + [limit]))
+    now = int(time.time())
+    for r in rows:
+        for k in ("intervals", "events", "thresholds", "baseline"):
+            r[k] = engine.decode(r.get(k))
+        r["live"] = r["status"] == "active" and (r.get("expires_at") or 0) > now
+        r["expires_in"] = max(0, (r.get("expires_at") or 0) - now)
+    return {"ok": True, "tracking": rows}
 
 
 # ------------------------------------------------------- one wallet, whole --

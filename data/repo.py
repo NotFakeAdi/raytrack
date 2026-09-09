@@ -14,6 +14,7 @@ durable store and has to keep being able to.
 from __future__ import annotations
 
 import functools
+import os
 import time
 
 from . import engine
@@ -355,11 +356,50 @@ def record_watch_event(chain, token, wallet, kind, *, labels=None,
          engine.encode(payload)))
 
 
-# The horizons every alert is measured at, and the only place they are named.
+# The horizons an alert CAN be measured at, and the only place they are named.
 HORIZONS: tuple[tuple[str, int], ...] = (
     ("5m", 300), ("15m", 900), ("30m", 1800),
     ("1h", 3600), ("6h", 21600), ("24h", 86400),
 )
+
+# The horizons an alert IS measured at when nobody asked for anything.
+#
+# This used to be all six, and it was the largest recurring provider cost in
+# the bot: every alert, wanted or not, bought six market reads and produced up
+# to six Telegram replies. Two is what a call still needs to be gradeable --
+# an early reading and a settled one -- and it is a 67% cut in the passive
+# bill without giving up the performance history the dashboard is built on.
+#
+# The full ladder is not gone; it is now something a person switches on per
+# token (`services/tracking_service.py`), which is the whole point of the
+# change. PERF_HORIZONS is settable back to HORIZONS from the environment for
+# anybody who wants the old behaviour.
+PASSIVE_HORIZONS: tuple[tuple[str, int], ...] = (
+    ("1h", 3600), ("24h", 86400),
+)
+
+
+def perf_horizons() -> tuple[tuple[str, int], ...]:
+    """Which horizons a new alert schedules. Read per call, not at import.
+
+    Per call so a test can move it and so `/set` could reach it later without a
+    restart -- an import-time tuple is a value nobody can change on a running
+    Railway container without a redeploy.
+    """
+    names = os.getenv("ALERT_PERF_HORIZONS", "").strip()
+    if not names:
+        return PASSIVE_HORIZONS
+    if names.lower() in ("all", "full"):
+        return HORIZONS
+    if names.lower() in ("none", "off", "0"):
+        return ()
+    wanted = {n.strip() for n in names.split(",") if n.strip()}
+    picked = tuple(h for h in HORIZONS if h[0] in wanted)
+    # An unreadable setting falls back to the default rather than to nothing.
+    # Scheduling zero horizons because somebody typed a name wrong would stop
+    # performance history silently, and silence is what this file exists to
+    # avoid producing.
+    return picked or PASSIVE_HORIZONS
 
 
 @safe()
@@ -417,12 +457,35 @@ def record_alert(chain, token, alert_type, *, symbol=None, watch_event_id=None,
     # 'pending' from the start so a horizon that is never measured is visibly
     # missing rather than silently absent.
     now = _now()
-    if trigger_price is not None or trigger_mcap is not None:
+    horizons = perf_horizons()
+    if horizons and (trigger_price is not None or trigger_mcap is not None):
         engine.executemany(
             "INSERT INTO alert_performance(alert_id,horizon,due_ts,status) "
             "VALUES(?,?,?,'pending') ON CONFLICT (alert_id,horizon) DO NOTHING",
-            [(alert_id, name, now + secs) for name, secs in HORIZONS])
+            [(alert_id, name, now + secs) for name, secs in horizons])
     return alert_id
+
+
+@safe(0)
+def schedule_horizons(alert_id: int, horizons) -> int:
+    """Add measurement horizons to an alert that is already recorded.
+
+    What tracking uses to buy back the fine-grained ladder for ONE token that
+    somebody asked about. ON CONFLICT DO NOTHING means calling it twice, or
+    calling it for a horizon the passive schedule already holds, changes
+    nothing -- so two rooms tracking one token schedule one set of readings
+    between them rather than one each.
+    """
+    known = dict(HORIZONS)
+    rows = [(alert_id, n, _now() + known[n]) for n in (horizons or [])
+            if n in known]
+    if not rows:
+        return 0
+    engine.executemany(
+        "INSERT INTO alert_performance(alert_id,horizon,due_ts,status) "
+        "VALUES(?,?,?,'pending') ON CONFLICT (alert_id,horizon) DO NOTHING",
+        rows)
+    return len(rows)
 
 
 @safe([])

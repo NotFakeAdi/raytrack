@@ -2,6 +2,7 @@
 
 import { Link, useParams } from "react-router-dom";
 import { LineChart } from "../lib/charts";
+import { TrackingPanel, type TrackingState } from "../components/TrackingPanel";
 import { useLive } from "../lib/refresh";
 import {
   Action,
@@ -27,6 +28,10 @@ import {
   usd,
 } from "../lib/ui";
 
+// Every horizon an alert CAN be measured at. Only two are scheduled passively
+// now -- 1h and 24h -- and the rest arrive when somebody turns tracking on for
+// a token. So a column here is often empty, and that is the honest reading:
+// unmeasured, not flat. The table renders a dash for it rather than a zero.
 const HORIZONS = ["5m", "15m", "30m", "1h", "6h", "24h"];
 
 interface Detail {
@@ -60,6 +65,11 @@ interface Detail {
   snapshots: { ts: number; price_usd: number | null; mcap_usd: number | null;
                liquidity_usd: number | null }[];
   missing_signals: string[];
+  tracking: { id: number; chat_id: number; status: string; live: boolean;
+              expires_at: number; expires_in: number; intervals: string[];
+              events: string[]; thresholds: Record<string, number>;
+              checks: number; no_change: number; events_fired: number;
+              provider_calls: number }[];
   note: string;
 }
 
@@ -133,6 +143,14 @@ export default function TokenDetail() {
                 question nobody asked, not an answer.
               </div>
             )}
+
+            <TrackingPanel
+              chain={d.chain}
+              token={d.token}
+              symbol={d.identity.symbol}
+              rooms={trackingRooms(d)}
+              onChanged={live.reload}
+            />
 
             <div className="grid side">
               <Panel title="Market cap since we started sampling"
@@ -269,4 +287,29 @@ export default function TokenDetail() {
       }}
     </Body>
   );
+}
+
+
+// Which rooms the panel can act on: every room already tracking this token,
+// plus every room watching it. Offered rather than typed -- a chat id somebody
+// keys in wrongly is somebody else's follow-ups going to the wrong group.
+function trackingRooms(d: Detail): { id: number; state: TrackingState }[] {
+  const out = new Map<number, TrackingState>();
+  for (const t of d.tracking ?? []) {
+    out.set(t.chat_id, {
+      tracking: t.live, id: t.id, status: t.status,
+      expires_in: t.expires_in, intervals: t.intervals, events: t.events,
+      thresholds: t.thresholds, checks: t.checks, no_change: t.no_change,
+      events_fired: t.events_fired, provider_calls: t.provider_calls,
+      chat_id: t.chat_id,
+    });
+  }
+  for (const chat of d.watch?.chats ?? []) {
+    if (!out.has(chat))
+      out.set(chat, {
+        tracking: false, status: null, expires_in: null,
+        intervals: [], events: [], thresholds: {}, chat_id: chat,
+      });
+  }
+  return [...out.entries()].map(([id, state]) => ({ id, state }));
 }

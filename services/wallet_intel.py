@@ -27,7 +27,8 @@ import time
 from data import engine, registry
 from data.models import norm_address
 from data.repo import safe
-from intel import discovery
+from intel import discovery, style, trust
+from services import wallet_perf
 
 
 def _now() -> int:
@@ -43,10 +44,114 @@ ORDERS = {
     "signals": "w.discovery_count DESC NULLS LAST",
     "tokens": "w.unique_tokens DESC NULLS LAST",
     "best_signal": "w.best_signal DESC NULLS LAST",
+    "avg_signal": "w.avg_signal DESC NULLS LAST",
     "worth": "w.worth_usd DESC NULLS LAST",
+    "capital": "w.observed_capital DESC NULLS LAST",
     "recent": "w.last_observed_ts DESC NULLS LAST",
+    "discovered": "w.first_observed_ts DESC NULLS LAST",
+    "trades": "p.trade_count DESC NULLS LAST",
+    "bot": "b.score DESC NULLS LAST",
+    "smart_money": "sm.score DESC NULLS LAST",
+    "status": "s.changed_at DESC NULLS LAST",
 }
 DEFAULT_ORDER = "discovery"
+
+# Above this on the automation score a wallet is hidden from the ordinary
+# intelligence views (§7). Not deleted, and not hidden from a search for it by
+# address -- an investigation into a bot is a real thing somebody does.
+BOT_HIDDEN_FROM = 60.0
+
+# Every filter the wallet list understands, named once.
+#
+# §25 is the reason this is a function rather than eighty lines inside
+# `leaderboard`: the export MUST return the same wallets the screen counted,
+# and the only way that survives a later edit is for both to build their WHERE
+# from this. A second filter implementation behind the download button is the
+# classic way an export quietly stops matching the page.
+FILTER_KEYS = ("chain", "status", "source", "search", "min_observations",
+               "min_tokens", "min_signal", "min_discovery", "max_bot",
+               "exclude_bots", "since_ts", "until_ts", "quality")
+
+
+def _filters(f: dict) -> tuple[str, list]:
+    """Turn the filter dict into one WHERE clause and its arguments."""
+    where = ["1=1"]
+    args: list = []
+
+    if f.get("chain"):
+        where.append("w.chain = ?")
+        args.append(f["chain"])
+    if f.get("min_observations"):
+        where.append("COALESCE(w.discovery_count,0) >= ?")
+        args.append(f["min_observations"])
+    if f.get("min_tokens"):
+        where.append("COALESCE(w.unique_tokens,0) >= ?")
+        args.append(f["min_tokens"])
+    if f.get("min_signal") is not None:
+        where.append("COALESCE(w.best_signal,0) >= ?")
+        args.append(f["min_signal"])
+    if f.get("min_discovery") is not None:
+        # In SQL, not in Python afterwards. Filtering a page of fifty in the
+        # caller returns "3 of 5000 match" when the truth is "3 of the first
+        # fifty" -- which is exactly the incomplete export §25 forbids.
+        where.append("w.discovery_value >= ?")
+        args.append(f["min_discovery"])
+    if f.get("since_ts"):
+        where.append("COALESCE(w.last_observed_ts,0) >= ?")
+        args.append(f["since_ts"])
+    if f.get("until_ts"):
+        where.append("COALESCE(w.first_observed_ts,0) <= ?")
+        args.append(f["until_ts"])
+    if f.get("quality"):
+        where.append("w.data_quality = ?")
+        args.append(f["quality"])
+    if f.get("search"):
+        where.append("w.address LIKE ?")
+        args.append(f"%{f['search']}%")
+    if f.get("status"):
+        if f["status"] == "OBSERVED":
+            # The default is absence, so "observed" means "no row, or a row
+            # that says so". Filtering on the column alone would return the
+            # handful explicitly set back to OBSERVED and none of the rest.
+            where.append("(s.status IS NULL OR s.status = 'OBSERVED')")
+        else:
+            where.append("s.status = ?")
+            args.append(f["status"])
+    if f.get("source"):
+        where.append("EXISTS (SELECT 1 FROM wallet_observations o "
+                     "WHERE o.chain=w.chain AND o.wallet=w.address "
+                     "AND o.source=?)")
+        args.append(f["source"])
+
+    # Machinery. A wallet with NO bot score is kept: unscored is not the same
+    # as clean, and dropping the wallets nobody has examined would silently
+    # turn every ranking into a list of well-studied wallets.
+    cap = f.get("max_bot")
+    if cap is None and f.get("exclude_bots"):
+        cap = BOT_HIDDEN_FROM
+    if cap is not None:
+        where.append("(b.score IS NULL OR b.score < ?)")
+        args.append(cap)
+
+    # Only wallets we have actually observed. The `wallets` table also holds
+    # rows written by enrichment and scans that never produced a sighting, and
+    # a discovery leaderboard listing wallets we never discovered anything
+    # about is a list of addresses.
+    where.append("COALESCE(w.discovery_count,0) > 0")
+    return " AND ".join(where), args
+
+
+# The joins every filtered read needs. Written once so the count query and the
+# row query cannot join differently and disagree about the total.
+_JOINS = (
+    "FROM wallets w "
+    "LEFT JOIN wallet_status s ON s.chain=w.chain AND s.wallet=w.address "
+    "LEFT JOIN wallet_profiles p ON p.chain=w.chain AND p.wallet=w.address "
+    "LEFT JOIN wallet_scores b ON b.chain=w.chain AND b.wallet=w.address "
+    "AND b.kind='bot' "
+    "LEFT JOIN wallet_scores sm ON sm.chain=w.chain AND sm.wallet=w.address "
+    "AND sm.kind='smart_money' "
+)
 
 
 @safe({"rows": [], "total": 0})
@@ -55,6 +160,12 @@ def leaderboard(*, limit: int = 50, offset: int = 0, chain: str | None = None,
                 min_observations: int | None = None,
                 min_tokens: int | None = None,
                 min_signal: float | None = None,
+                min_discovery: float | None = None,
+                max_bot: float | None = None,
+                exclude_bots: bool = False,
+                since_ts: int | None = None,
+                until_ts: int | None = None,
+                quality: str | None = None,
                 source: str | None = None,
                 search: str | None = None) -> dict:
     """The ranked wallet list, in one query plus one count.
@@ -64,46 +175,17 @@ def leaderboard(*, limit: int = 50, offset: int = 0, chain: str | None = None,
     OBSERVED is not written — are still returned. An INNER join here would
     produce a leaderboard containing only the wallets somebody had already
     triaged, which is the opposite of a discovery queue.
+
+    The count is taken over the SAME clause and the SAME joins as the rows, so
+    "42 wallets match" is a statement about the filter rather than about the
+    page size.
     """
-    where = ["1=1"]
-    args: list = []
-    if chain:
-        where.append("w.chain = ?")
-        args.append(chain)
-    if min_observations:
-        where.append("COALESCE(w.discovery_count,0) >= ?")
-        args.append(min_observations)
-    if min_tokens:
-        where.append("COALESCE(w.unique_tokens,0) >= ?")
-        args.append(min_tokens)
-    if min_signal is not None:
-        where.append("COALESCE(w.best_signal,0) >= ?")
-        args.append(min_signal)
-    if search:
-        where.append("w.address LIKE ?")
-        args.append(f"%{search}%")
-    if status:
-        if status == "OBSERVED":
-            # The default is absence, so "observed" means "no row, or a row
-            # that says so". Filtering on the column alone would return the
-            # handful explicitly set back to OBSERVED and none of the rest.
-            where.append("(s.status IS NULL OR s.status = 'OBSERVED')")
-        else:
-            where.append("s.status = ?")
-            args.append(status)
-    if source:
-        where.append("EXISTS (SELECT 1 FROM wallet_observations o "
-                     "WHERE o.chain=w.chain AND o.wallet=w.address "
-                     "AND o.source=?)")
-        args.append(source)
-
-    # Only wallets we have actually observed. The `wallets` table also holds
-    # rows written by enrichment and scans that never produced a sighting, and
-    # a discovery leaderboard listing wallets we never discovered anything
-    # about is a list of addresses.
-    where.append("COALESCE(w.discovery_count,0) > 0")
-
-    clause = " AND ".join(where)
+    f = {"chain": chain, "status": status, "source": source, "search": search,
+         "min_observations": min_observations, "min_tokens": min_tokens,
+         "min_signal": min_signal, "min_discovery": min_discovery,
+         "max_bot": max_bot, "exclude_bots": exclude_bots,
+         "since_ts": since_ts, "until_ts": until_ts, "quality": quality}
+    clause, args = _filters(f)
     order = ORDERS.get(order_by, ORDERS[DEFAULT_ORDER])
 
     rows = engine.query(
@@ -111,23 +193,28 @@ def leaderboard(*, limit: int = 50, offset: int = 0, chain: str | None = None,
         f"w.discovery_count, w.unique_tokens, w.unique_alerts, w.alert_types, "
         f"w.best_signal, w.avg_signal, w.discovery_value, w.observed_capital, "
         f"w.first_observed_ts, w.last_observed_ts, w.data_quality, "
+        f"w.tx_count, w.tx_count_exact, "
         f"COALESCE(s.status,'OBSERVED') AS status, s.changed_at AS status_at, "
-        f"p.quality AS quality, p.trade_count AS trade_count "
-        f"FROM wallets w "
-        f"LEFT JOIN wallet_status s ON s.chain=w.chain AND s.wallet=w.address "
-        f"LEFT JOIN wallet_profiles p ON p.chain=w.chain AND p.wallet=w.address "
+        f"p.quality AS quality, p.trade_count AS trade_count, "
+        f"b.score AS bot_score, sm.score AS smart_money_score "
+        f"{_JOINS}"
         f"WHERE {clause} ORDER BY {order} LIMIT ? OFFSET ?",
         tuple(args) + (limit, offset)) or []
 
     total = engine.one(
-        f"SELECT COUNT(*) AS n FROM wallets w "
-        f"LEFT JOIN wallet_status s ON s.chain=w.chain AND s.wallet=w.address "
-        f"WHERE {clause}", tuple(args)) or {}
+        f"SELECT COUNT(*) AS n {_JOINS} WHERE {clause}", tuple(args)) or {}
 
     for r in rows:
         r["alert_types"] = engine.decode(r.get("alert_types")) or []
     return {"rows": rows, "total": total.get("n", 0),
-            "limit": limit, "offset": offset, "order_by": order_by}
+            "limit": limit, "offset": offset, "order_by": order_by,
+            "filters": {k: f.get(k) for k in FILTER_KEYS},
+            "bot_note": ("Wallets scoring "
+                         f"{max_bot if max_bot is not None else BOT_HIDDEN_FROM:.0f}+ "
+                         "on automation are hidden. A wallet with no automation "
+                         "score is still shown - unscored is not the same as "
+                         "clean." if (exclude_bots or max_bot is not None)
+                         else "Automated wallets are included.")}
 
 
 @safe({})
@@ -305,6 +392,13 @@ def dossier(chain: str, wallet: str) -> dict:
                                   + peaks[len(peaks) // 2]) / 2)
     stats["graded_peaks"] = len(peaks)
 
+    # The three axes, computed together so a reader sees them together. They
+    # answer different questions and a page that shows one of them alone is a
+    # page somebody will read as the other two.
+    tstats = trust_stats(chain, addr)
+    tr = trust.score(tstats)
+    styles = style.classify(wallet_perf.style_stats(chain, addr))
+
     detail = engine.decode((row or {}).get("discovery_detail")) or {}
     out = {
         "chain": chain,
@@ -317,6 +411,14 @@ def dossier(chain: str, wallet: str) -> dict:
         "discovery": {"score": d.as_dict(),
                       "recommend": discovery.recommend(stats, d),
                       "stats": stats},
+        "trust": tr.as_dict(),
+        "trust_stats": tstats,
+        "style": styles,
+        "origin": wallet_perf.origin(chain, addr),
+        "windows": wallet_perf.windows(chain, addr),
+        "profit_capture": wallet_perf.profit_capture(chain, addr),
+        "timeline": wallet_perf.timeline(chain, addr, limit=80),
+        "relationships": relationships(chain, addr),
         "trail": registry.discovery_trail(chain, addr, limit=50),
         "observations": registry.observations(chain, addr, limit=50),
         "labels": registry.labels_for_wallet(chain, addr, limit=20),
@@ -390,3 +492,256 @@ def health() -> dict:
                         "WHERE discovery_value IS NOT NULL") or {}
     h["discovery_scored"] = scored.get("n", 0)
     return h
+
+
+# ------------------------------------------------------------------ trust --
+
+@safe({})
+def trust_stats(chain: str, wallet: str) -> dict:
+    """What `intel.trust` needs to rate our own confidence. Four reads.
+
+    Deliberately separate from `discovery_stats` even though both count
+    observations: they answer different questions and merging them would
+    produce one query that half of each caller does not need, on the page
+    where cost matters most.
+    """
+    addr = norm_address(chain, wallet)
+    base = engine.one(
+        "SELECT COUNT(*) AS observations, COUNT(DISTINCT token) AS unique_tokens "
+        "FROM wallet_observations WHERE chain=? AND wallet=?",
+        (chain, addr)) or {}
+    reg = engine.one(
+        "SELECT tx_count, tx_count_exact, data_quality FROM wallets "
+        "WHERE chain=? AND address=?", (chain, addr)) or {}
+    prof = engine.one(
+        "SELECT quality, trade_count FROM wallet_profiles "
+        "WHERE chain=? AND wallet=?", (chain, addr)) or {}
+    pos = engine.one(
+        "SELECT COUNT(*) AS n, "
+        "SUM(CASE WHEN closed_ts IS NOT NULL THEN 1 ELSE 0 END) AS closed, "
+        "SUM(CASE WHEN closed_ts IS NULL THEN 1 ELSE 0 END) AS open "
+        "FROM positions WHERE chain=? AND wallet=?", (chain, addr)) or {}
+    trades = engine.one(
+        "SELECT COUNT(*) AS n FROM trades WHERE chain=? AND wallet=?",
+        (chain, addr)) or {}
+    bot = engine.one(
+        "SELECT score FROM wallet_scores WHERE chain=? AND wallet=? "
+        "AND kind='bot'", (chain, addr)) or {}
+
+    perf = wallet_perf.performance(chain, addr, "all")
+
+    return {
+        "observations": base.get("observations"),
+        "unique_tokens": base.get("unique_tokens"),
+        "trades": trades.get("n") if trades.get("n") is not None
+                  else prof.get("trade_count"),
+        "closed_positions": pos.get("closed") if pos.get("n") else None,
+        "open_positions": pos.get("open") if pos.get("n") else None,
+        # The registry column is written by the observation path; the profile
+        # one by the profiler. Registry first because it is refreshed more
+        # often -- and either is better than the absence that would make the
+        # component unscoreable.
+        "data_quality": reg.get("data_quality") or prof.get("quality"),
+        "tx_count": reg.get("tx_count"),
+        "tx_count_exact": bool(reg.get("tx_count_exact")),
+        "graded": perf.get("graded"),
+        "outcome_spread": perf.get("outcome_spread"),
+        "bot_score": bot.get("score"),
+    }
+
+
+@safe(None)
+def refresh_trust(chain: str, wallet: str) -> dict | None:
+    """Score the evidence and keep it beside the wallet row.
+
+    Stored in `wallet_scores` under its own kind rather than in a new column,
+    because that table already exists for exactly this and a fourteenth column
+    on `wallets` is how a wide table becomes a wider one.
+    """
+    stats = trust_stats(chain, wallet)
+    t = trust.score(stats)
+    engine.execute(
+        "INSERT INTO wallet_scores(chain,wallet,kind,score,detail,computed_at) "
+        "VALUES(?,?,?,?,?,?) "
+        "ON CONFLICT(chain,wallet,kind) DO UPDATE SET score=excluded.score, "
+        "detail=excluded.detail, computed_at=excluded.computed_at",
+        (chain, norm_address(chain, wallet), "trust", t.value,
+         engine.encode(t.as_dict()), _now()), write=True)
+    return t.as_dict()
+
+
+# --------------------------------------------------------- relationships --
+
+# Routes that connect everybody to everybody. §14 is explicit: a shared
+# exchange is not a relationship, and inferring one from `A -> Binance -> B`
+# would relate several million strangers.
+@safe([])
+def relationships(chain: str, wallet: str, limit: int = 25) -> list:
+    """Non-CEX relationships only, with the evidence on each."""
+    addr = norm_address(chain, wallet)
+    rows = engine.query(
+        "SELECT wallet_a, wallet_b, kind, score, confidence, evidence, "
+        "updated_at FROM wallet_relationships "
+        "WHERE chain=? AND (wallet_a=? OR wallet_b=?) "
+        "ORDER BY score DESC LIMIT ?", (chain, addr, addr, limit)) or []
+    out = []
+    for r in rows:
+        other = r["wallet_b"] if r["wallet_a"] == addr else r["wallet_a"]
+        ev = engine.decode(r.get("evidence")) or {}
+        # Belt and braces. The relationship builder already excludes exchange
+        # hops; this is the read side refusing to render one if a future
+        # writer forgets, because the failure is silent and looks like a
+        # finding.
+        if ev.get("via_exchange") or ev.get("is_exchange"):
+            continue
+        out.append({"other": other, "kind": r["kind"], "score": r["score"],
+                    "confidence": r["confidence"], "evidence": ev,
+                    "first_seen": ev.get("first_seen"),
+                    "last_seen": r.get("updated_at")})
+    return out
+
+
+# ------------------------------------------------------------- alpha feed --
+
+# What earns a place in the feed. §33 is explicit that this must not become a
+# raw transaction stream, so the bar is a THRESHOLD rather than a recency
+# sort: an event that would not make somebody look does not belong here.
+ALPHA_MIN_SIGNAL = 70.0
+ALPHA_MIN_BUY_USD = 25_000.0
+ALPHA_MIN_WORTH_USD = 100_000.0
+
+
+@safe([])
+def alpha(limit: int = 40, since_ts: int | None = None,
+          chain: str | None = None) -> list:
+    """The high-value events, and only those.
+
+    One query per event kind, each with its own bar, merged and sorted. A
+    single query with an OR of five conditions would be shorter and would make
+    the bars impossible to read or change independently -- and these bars are
+    the entire product decision.
+    """
+    cut = since_ts or (_now() - 7 * 86400)
+    args_base: list = [cut]
+    chain_clause = ""
+    if chain:
+        chain_clause = " AND o.chain = ?"
+        args_base.append(chain)
+
+    out: list = []
+
+    # 1. A strong signal, whatever kind it was.
+    for r in engine.query(
+            f"SELECT o.chain, o.wallet, o.token, o.symbol, o.observed_at, "
+            f"o.alert_type, o.signal_score, o.buy_usd, o.worth_usd, o.alert_id "
+            f"FROM wallet_observations o "
+            f"WHERE o.observed_at >= ?{chain_clause} AND o.signal_score >= ? "
+            f"ORDER BY o.observed_at DESC LIMIT ?",
+            tuple(args_base) + (ALPHA_MIN_SIGNAL, limit)) or []:
+        out.append({**r, "kind": "HIGH_SCORE_SIGNAL", "ts": r["observed_at"],
+                    "why": f"signal {r['signal_score']:.0f} on "
+                           f"{r.get('alert_type') or 'an alert'}"})
+
+    # 2. A large buy, whatever the score said.
+    for r in engine.query(
+            f"SELECT o.chain, o.wallet, o.token, o.symbol, o.observed_at, "
+            f"o.alert_type, o.signal_score, o.buy_usd, o.worth_usd, o.alert_id "
+            f"FROM wallet_observations o "
+            f"WHERE o.observed_at >= ?{chain_clause} AND o.buy_usd >= ? "
+            f"ORDER BY o.observed_at DESC LIMIT ?",
+            tuple(args_base) + (ALPHA_MIN_BUY_USD, limit)) or []:
+        out.append({**r, "kind": "LARGE_POSITION", "ts": r["observed_at"],
+                    "why": f"bought ${r['buy_usd']:,.0f}"})
+
+    # 3. A wallet worth watching turning up at all.
+    for r in engine.query(
+            f"SELECT o.chain, o.wallet, o.token, o.symbol, o.observed_at, "
+            f"o.alert_type, o.signal_score, o.buy_usd, o.worth_usd, o.alert_id "
+            f"FROM wallet_observations o "
+            f"WHERE o.observed_at >= ?{chain_clause} AND o.worth_usd >= ? "
+            f"ORDER BY o.observed_at DESC LIMIT ?",
+            tuple(args_base) + (ALPHA_MIN_WORTH_USD, limit)) or []:
+        out.append({**r, "kind": "WHALE_EVENT", "ts": r["observed_at"],
+                    "why": f"wallet holding {r['worth_usd']:,.0f} entered"})
+
+    # 4. A wallet the system newly suggests. The queue moving IS news.
+    for r in engine.query(
+            "SELECT w.chain, w.address AS wallet, w.discovery_value, "
+            "w.discovery_computed_at AS ts, w.discovery_count, w.unique_tokens "
+            "FROM wallets w LEFT JOIN wallet_status s "
+            "ON s.chain=w.chain AND s.wallet=w.address "
+            "WHERE w.discovery_computed_at >= ? AND w.discovery_value >= ? "
+            "AND COALESCE(s.status,'OBSERVED') IN ('OBSERVED','INTERESTING') "
+            "ORDER BY w.discovery_value DESC LIMIT ?",
+            (cut, discovery.CANDIDATE_MIN_VALUE, limit)) or []:
+        out.append({**r, "kind": "NEW_CANDIDATE",
+                    "why": f"discovery value {r['discovery_value']:.0f} over "
+                           f"{r['discovery_count']} sightings"})
+
+    # 5. A person moved a wallet. The audit trail is part of the feed because
+    #    a queue nobody is working is a different problem from a quiet market.
+    for r in engine.query(
+            "SELECT chain, wallet, to_status AS status, changed_at AS ts, "
+            "changed_by, reason FROM wallet_status_events WHERE changed_at >= ? "
+            "AND to_status IN ('CANDIDATE','WATCHER','INTERESTING') "
+            "ORDER BY changed_at DESC LIMIT ?", (cut, limit)) or []:
+        out.append({**r, "kind": "PROMOTION",
+                    "why": f"moved to {r['status']}"
+                           + (f" - {r['reason']}" if r.get("reason") else "")})
+
+    # 6. A relationship worth knowing about. Weak ones are noise by definition.
+    for r in engine.query(
+            "SELECT chain, wallet_a AS wallet, wallet_b, kind AS relation, "
+            "score, confidence, updated_at AS ts FROM wallet_relationships "
+            "WHERE updated_at >= ? AND confidence IN ('likely','strong') "
+            "ORDER BY updated_at DESC LIMIT ?", (cut, limit)) or []:
+        out.append({**r, "kind": "RELATIONSHIP",
+                    "why": f"{r['relation'].replace('_', ' ')} "
+                           f"({r['confidence']})"})
+
+    # The same sighting can clear several bars -- a $200k buy at signal 88 is
+    # all three of the first rules. Keyed on the EVENT rather than on the rule,
+    # so it appears once and carries every reason it qualified. Three rows
+    # saying the same thing in different words is how a curated feed becomes
+    # the raw stream §33 forbids.
+    merged: dict = {}
+    for e in out:
+        # `alert_id` is part of the key. Without it, two alerts on the same
+        # token in the same second collapse into one row and the feed under-
+        # reports a busy minute -- which is precisely the minute somebody
+        # opened the feed to look at.
+        key = (e.get("chain"), e.get("wallet"), e.get("token"), e.get("ts"),
+               e.get("alert_id"))
+        if key in merged:
+            also = merged[key].setdefault("also", [])
+            if e["why"] not in also and e["why"] != merged[key].get("why"):
+                also.append(e["why"])
+        else:
+            merged[key] = dict(e)
+    rows = sorted(merged.values(), key=lambda e: e.get("ts") or 0, reverse=True)
+    return rows[:limit]
+
+
+@safe({})
+def counts() -> dict:
+    """The numbers the command centre leads with, in one pass each."""
+    out = {"status": registry.status_counts()}
+    for key, sql in (
+            ("wallets", "SELECT COUNT(*) AS n FROM wallets "
+                        "WHERE COALESCE(discovery_count,0) > 0"),
+            ("observations", "SELECT COUNT(*) AS n FROM wallet_observations"),
+            ("scored", "SELECT COUNT(*) AS n FROM wallets "
+                       "WHERE discovery_value IS NOT NULL"),
+            ("watchers", "SELECT COUNT(*) AS n FROM wallet_watchers "
+                         "WHERE status='active'"),
+            ("bots", "SELECT COUNT(*) AS n FROM wallet_scores "
+                     "WHERE kind='bot' AND score >= 60")):
+        out[key] = (engine.one(sql) or {}).get("n", 0)
+    day = _now() - 86400
+    out["discovered_24h"] = (engine.one(
+        "SELECT COUNT(*) AS n FROM wallets WHERE first_observed_ts >= ?",
+        (day,)) or {}).get("n", 0)
+    out["observations_24h"] = (engine.one(
+        "SELECT COUNT(*) AS n FROM wallet_observations WHERE observed_at >= ?",
+        (day,)) or {}).get("n", 0)
+    return out

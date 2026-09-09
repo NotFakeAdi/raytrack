@@ -28,7 +28,8 @@ from fastapi.responses import Response
 
 from data import registry
 from services import (query_service, tracking_service, wallet_export,
-                      wallet_intel, watch_service)
+                      wallet_intel, wallet_perf, wallet_tracking,
+                      watch_service)
 
 router = APIRouter(prefix="/admin/api", tags=["admin"])
 
@@ -675,6 +676,12 @@ def intel_wallets(limit: int = Query(50, le=200), offset: int = 0,
                   min_observations: int | None = None,
                   min_tokens: int | None = None,
                   min_signal: float | None = None,
+                  min_discovery: float | None = None,
+                  max_bot: float | None = None,
+                  exclude_bots: int = 1,
+                  since_ts: int | None = None,
+                  until_ts: int | None = None,
+                  quality: str | None = None,
                   source: str | None = None, search: str | None = None,
                   authorization: str | None = Header(default=None)):
     """The wallet leaderboard, filtered.
@@ -682,13 +689,27 @@ def intel_wallets(limit: int = Query(50, le=200), offset: int = 0,
     One query plus one count however many rows come back -- the N+1 §35
     forbids is prevented in the service, not here, because a second front end
     would otherwise have to remember it too.
+
+    `exclude_bots` defaults to ON (§7). It is a query parameter rather than a
+    server-side constant so the SHOW BOTS toggle is one request away and the
+    bot wallets are never deleted to achieve the same effect.
+
+    Every filter here is passed straight to the service and applied in SQL, so
+    the export at `/intel/export` -- which takes the identical set -- returns
+    exactly the wallets this route counted. That is §25 and it holds because
+    they are the same call, not because two functions agree today.
     """
     _auth(authorization)
+    if order_by not in wallet_intel.ORDERS:
+        raise HTTPException(400, f"order_by must be one of "
+                                 f"{sorted(wallet_intel.ORDERS)}")
     return wallet_intel.leaderboard(
         limit=limit, offset=offset, chain=chain, status=status,
         order_by=order_by, min_observations=min_observations,
-        min_tokens=min_tokens, min_signal=min_signal, source=source,
-        search=search)
+        min_tokens=min_tokens, min_signal=min_signal,
+        min_discovery=min_discovery, max_bot=max_bot,
+        exclude_bots=bool(exclude_bots), since_ts=since_ts, until_ts=until_ts,
+        quality=quality, source=source, search=search)
 
 
 @router.get("/intel/wallets/{chain}/{address}")
@@ -876,17 +897,236 @@ def intel_token_export(chain: str, token: str, fmt: str = Query("txt"),
 @router.get("/intel/export")
 def intel_export(fmt: str = Query("txt"), chain: str | None = None,
                  status: str | None = None, source: str | None = None,
+                 search: str | None = None,
+                 min_observations: int | None = None,
+                 min_tokens: int | None = None,
+                 min_signal: float | None = None,
                  min_discovery: float | None = None,
+                 max_bot: float | None = None,
+                 exclude_bots: int = 1,
+                 quality: str | None = None,
+                 order_by: str = Query("discovery"),
                  since_ts: int | None = None, until_ts: int | None = None,
                  limit: int = Query(5000, le=5000),
                  authorization: str | None = Header(default=None)):
-    """Export the observed wallet database, filtered the way the list is."""
+    """Export the observed wallet database, filtered exactly like the list.
+
+    The parameter list is deliberately identical to `/intel/wallets`, and both
+    end in `wallet_intel.leaderboard`. §25: if the screen says 42 wallets
+    match, the file has those 42 -- not the 42 that survived a second filter
+    written in Python over one page of results.
+    """
     _auth(authorization)
     out = wallet_export.render("wallets", fmt, wallet_export.gather_wallets(
-        chain=chain, status=status, source=source, min_discovery=min_discovery,
+        chain=chain, status=status, source=source, search=search,
+        min_observations=min_observations, min_tokens=min_tokens,
+        min_signal=min_signal, min_discovery=min_discovery, max_bot=max_bot,
+        exclude_bots=bool(exclude_bots), quality=quality, order_by=order_by,
         since_ts=since_ts, until_ts=until_ts, limit=limit))
     if out is None:
         raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
     body, media, filename = out
     return Response(content=body, media_type=media, headers={
         "Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+# ---------------------------------------------------------------------------
+# WALLET RESEARCH
+#
+# The measurement half. Every route reads through `services/wallet_perf`, so
+# the window arithmetic behind a dashboard chart and the window arithmetic in
+# an export are one implementation -- which is the only way "30D win rate"
+# means the same thing in both places six months from now.
+# ---------------------------------------------------------------------------
+
+
+@router.get("/intel/wallets/{chain}/{address}/performance")
+def intel_wallet_performance(chain: str, address: str,
+                             window: str | None = None,
+                             authorization: str | None = Header(default=None)):
+    """One window, or every window at once when none is named."""
+    _auth(authorization)
+    if window and window not in wallet_perf.WINDOWS:
+        raise HTTPException(400, f"window must be one of "
+                                 f"{list(wallet_perf.WINDOWS)}")
+    if window:
+        return wallet_perf.performance(chain, address, window)
+    return {"windows": wallet_perf.windows(chain, address),
+            "available": list(wallet_perf.WINDOWS)}
+
+
+@router.get("/intel/wallets/{chain}/{address}/timeline")
+def intel_wallet_timeline(chain: str, address: str,
+                          limit: int = Query(120, le=500),
+                          token: str | None = None,
+                          kinds: str | None = None,
+                          since_ts: int | None = None,
+                          min_signal: float | None = None,
+                          authorization: str | None = Header(default=None)):
+    """Meaningful events only, filterable by token, kind, date and score."""
+    _auth(authorization)
+    want = [k.strip().upper() for k in (kinds or "").split(",") if k.strip()]
+    bad = [k for k in want if k not in wallet_perf.TIMELINE_EVENTS]
+    if bad:
+        raise HTTPException(400, f"unknown event kind(s) {bad}; available "
+                                 f"{list(wallet_perf.TIMELINE_EVENTS)}")
+    return {"rows": wallet_perf.timeline(
+        chain, address, limit=limit, token=token, kinds=want or None,
+        since_ts=since_ts, min_signal=min_signal),
+        "kinds": list(wallet_perf.TIMELINE_EVENTS)}
+
+
+@router.get("/intel/wallets/{chain}/{address}/capture")
+def intel_wallet_capture(chain: str, address: str, window: str = "all",
+                         authorization: str | None = Header(default=None)):
+    """Exit against the peak of a move this wallet was actually in."""
+    _auth(authorization)
+    return wallet_perf.profit_capture(chain, address, window)
+
+
+@router.get("/intel/wallets/{chain}/{address}/origin")
+def intel_wallet_origin(chain: str, address: str,
+                        authorization: str | None = Header(default=None)):
+    """First trade, first token, first funder -- and how sure we are."""
+    _auth(authorization)
+    return wallet_perf.origin(chain, address)
+
+
+@router.get("/intel/wallets/{chain}/{address}/export")
+def intel_wallet_export(chain: str, address: str, fmt: str = Query("txt"),
+                        authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    out = wallet_export.render("wallet", fmt,
+                               wallet_export.gather_wallet(chain, address))
+    if out is None:
+        raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
+    body, media, filename = out
+    return Response(content=body, media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@router.get("/intel/rankings")
+def intel_rankings_index(authorization: str | None = Header(default=None)):
+    """Which rankings exist, and the floor each enforces."""
+    _auth(authorization)
+    return {"rows": wallet_perf.rankings_available(),
+            "windows": list(wallet_perf.WINDOWS)}
+
+
+@router.get("/intel/rankings/{kind}")
+def intel_ranking(kind: str, chain: str | None = None,
+                  limit: int = Query(25, le=200), window: str = "all",
+                  include_bots: int = 0,
+                  authorization: str | None = Header(default=None)):
+    """One ranking. Bots are excluded unless asked for -- §7."""
+    _auth(authorization)
+    if kind not in wallet_perf.RANKINGS:
+        raise HTTPException(404, f"no ranking {kind!r}; available "
+                                 f"{sorted(wallet_perf.RANKINGS)}")
+    if window not in wallet_perf.WINDOWS:
+        raise HTTPException(400, f"window must be one of "
+                                 f"{list(wallet_perf.WINDOWS)}")
+    return wallet_perf.ranking(kind, chain=chain, limit=limit, window=window,
+                               exclude_bots=not include_bots)
+
+
+@router.post("/intel/compare")
+async def intel_compare(request: Request,
+                        authorization: str | None = Header(default=None)):
+    """Two to five wallets side by side.
+
+    POST because the input is a list of objects. A GET with five repeated
+    query parameters would work and would put wallet addresses in an access
+    log, which is a small privacy leak with no upside.
+    """
+    _auth(authorization)
+    body = await request.json()
+    return wallet_perf.compare(body.get("wallets") or [],
+                               windows_wanted=body.get("windows")
+                               or ("30d", "90d", "1y", "all"))
+
+
+@router.get("/intel/alpha")
+def intel_alpha(limit: int = Query(40, le=200), chain: str | None = None,
+                since_ts: int | None = None,
+                authorization: str | None = Header(default=None)):
+    """The high-value feed. Thresholds, not a recency sort -- §33."""
+    _auth(authorization)
+    return {"rows": wallet_intel.alpha(limit=limit, chain=chain,
+                                       since_ts=since_ts),
+            "thresholds": {"min_signal": wallet_intel.ALPHA_MIN_SIGNAL,
+                           "min_buy_usd": wallet_intel.ALPHA_MIN_BUY_USD,
+                           "min_worth_usd": wallet_intel.ALPHA_MIN_WORTH_USD}}
+
+
+@router.get("/intel/counts")
+def intel_counts(authorization: str | None = Header(default=None)):
+    """The numbers the command centre leads with."""
+    _auth(authorization)
+    return wallet_intel.counts()
+
+
+# ---------------------------------------------------------------------------
+# MANUAL WALLET TRACKING (§22)
+#
+# Dashboard -> service -> wallet_watchers -> worker -> Telegram. The vocabulary
+# route exists so the form is built from the service rather than from a copy of
+# it in TypeScript: a checkbox that cannot appear without an event behind it is
+# a checkbox that cannot be decorative.
+# ---------------------------------------------------------------------------
+
+
+@router.get("/intel/tracking/vocabulary")
+def intel_tracking_vocabulary(authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    return wallet_tracking.vocabulary()
+
+
+@router.get("/intel/tracking/health")
+def intel_tracking_health(authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    return wallet_tracking.health()
+
+
+@router.get("/intel/wallets/{chain}/{address}/tracking")
+def intel_wallet_tracking(chain: str, address: str,
+                          authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    return wallet_tracking.describe(registry.get_watcher(chain, address))
+
+
+@router.post("/intel/wallets/{chain}/{address}/tracking")
+async def intel_wallet_tracking_set(chain: str, address: str, request: Request,
+                                    authorization: str | None = Header(default=None)):
+    """Start, change, pause, resume or stop tracking one wallet.
+
+    One route with an action rather than five, the same shape the token
+    tracking routes settled on: five verbs is five places to forget the audit
+    row, and the registry writes one on every transition.
+    """
+    _auth(authorization)
+    body = await request.json()
+    action = (body.get("action") or "start").lower()
+    if action == "start":
+        out = wallet_tracking.start(
+            chain, address, chat_id=body.get("chat_id"),
+            duration=body.get("duration"), intervals=body.get("intervals"),
+            events=body.get("events"), thresholds=body.get("thresholds"),
+            reason=body.get("reason"), by=body.get("by") or "dashboard")
+        if out is None:
+            raise HTTPException(400, "could not start tracking")
+        return out
+    if action == "update":
+        out = wallet_tracking.update(
+            chain, address, duration=body.get("duration"),
+            intervals=body.get("intervals"), events=body.get("events"),
+            thresholds=body.get("thresholds"))
+        if out is None:
+            raise HTTPException(404, "this wallet is not being tracked")
+        return out
+    if action in ("pause", "resume", "stop"):
+        return {"pause": wallet_tracking.pause,
+                "resume": wallet_tracking.resume,
+                "stop": wallet_tracking.stop}[action](
+                    chain, address, by=body.get("by") or "dashboard")
+    raise HTTPException(400, "action must be start, update, pause, resume or stop")

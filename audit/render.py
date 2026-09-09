@@ -3304,6 +3304,70 @@ def tracking_panel(state: dict, token: str, symbol=None,
     return fit(L)
 
 
+# What each wallet-tracking event is called on a card. Written here rather than
+# taken from the service so `audit/` keeps importing nothing from `services/` --
+# the architectural rule this package exists under. A key with no entry prints
+# the key, which is ugly and honest, rather than being dropped silently.
+_WALLET_EVENT_LABELS = {
+    "buy": "Bought",
+    "sell": "Sold",
+    "dca": "Added to a position",
+    "new_token": "New token",
+    "large_position": "Large position",
+    "score_change": "Score moved",
+    "alert": "Named on an alert",
+}
+
+
+def wallet_track_update(sub: dict, events: list) -> str:
+    """What a WALLET tracking check found. Sent only when something happened.
+
+    Same rule as `tracking_update` and for the same reason: there is no
+    "nothing changed" version of this card. A quiet check is recorded and stays
+    quiet, because a subscription that speaks every hour to say nothing is one
+    somebody mutes, and a muted subscription reports nothing at all.
+
+    The coverage line is not decoration. This tracker reads stored rows, so it
+    sees the wallet on tokens RayTrack watches and nowhere else -- and a card
+    that let somebody believe otherwise would make the bot look broken exactly
+    when it was working as built.
+    """
+    who = _short_addr(sub.get("wallet") or "")
+    L = [f"👤 <b>{esc(who)}</b> — wallet update", RULE]
+
+    by_kind: dict = {}
+    for e in events or []:
+        by_kind.setdefault(e.get("kind") or "?", []).append(e)
+
+    for kind, rows in by_kind.items():
+        label = esc(_WALLET_EVENT_LABELS.get(kind, kind.replace("_", " ")))
+        for r in rows[:4]:
+            bits = [f"<b>{label}</b>"]
+            sym = r.get("symbol")
+            if sym:
+                bits.append(f"<b>${esc(sym)}</b>")
+            elif r.get("token"):
+                bits.append(f"<code>{esc(_short_addr(r['token']))}</code>")
+            if r.get("usd"):
+                bits.append(money(r["usd"]))
+            if r.get("score") is not None and kind != "score_change":
+                bits.append(f"<i>signal {float(r['score']):.0f}</i>")
+            if r.get("detail") and kind in ("score_change", "new_token"):
+                bits.append(f"<i>{esc(r['detail'])}</i>")
+            L.append("• " + " ".join(bits))
+        if len(rows) > 4:
+            L.append(f"<i>and {len(rows) - 4} more</i>")
+
+    left = sub.get("expires_at")
+    tail = []
+    if left:
+        tail.append(f"Tracking expires in "
+                    f"{_expiry_words(int(left) - int(time.time()))}.")
+    tail.append(sub.get("coverage") or "")
+    L += ["", RULE, f"<i>{esc(' '.join(t for t in tail if t))}</i>"]
+    return fit(L)
+
+
 def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
     """What a tracking check found. Sent ONLY when something happened.
 

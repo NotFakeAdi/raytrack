@@ -1296,12 +1296,30 @@ def search(q: str, limit: int = 12) -> dict:
                 add("user", None, r["telegram_id"],
                     "@" + (r["username"] or str(r["telegram_id"])),
                     f"{r['command_count']} commands")
+            # Scans by id. The one result kind the box could not resolve:
+            # a scan id typed in returned nothing, which reads as "no such
+            # scan" rather than "nobody looked".
+            for r in engine.query(
+                    "SELECT id, chain, token, ts, scanned, notable "
+                    "FROM scan_snapshots WHERE id=? LIMIT 1", (int(text),)):
+                add("scan", r["chain"], r["id"], f"scan #{r['id']}",
+                    f"{r.get('notable') or 0} notable of "
+                    f"{r.get('scanned') or 0}")
             for r in engine.query(
                     "SELECT id, chain, token, symbol, alert_type FROM alerts "
                     "WHERE id=? LIMIT 1", (int(text),)):
                 add("alert", r["chain"], r["id"],
                     f"alert #{r['id']}",
                     f"{r['alert_type']} · {r['symbol'] or r['token'][:10]}")
+
+    # Scans of a contract somebody pasted. Same reasoning as the live-watch
+    # lookup below -- what is being searched for is often the scan that was
+    # just run on it.
+    for r in engine.query(
+            "SELECT id, chain, token, ts, scanned, notable FROM scan_snapshots "
+            "WHERE token=? ORDER BY ts DESC LIMIT 3", (key,)) or []:
+        add("scan", r["chain"], r["id"], f"scan #{r['id']}",
+            f"{r.get('notable') or 0} notable of {r.get('scanned') or 0}")
 
     # Live watches are searched too: the thing an operator is looking for is
     # often the one running right now, which may have no stored rows at all.

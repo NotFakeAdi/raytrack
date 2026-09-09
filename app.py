@@ -41,6 +41,7 @@ from data import performance as dataperf
 from data import followup as datafollowup
 from data import record as datarecord
 from services import tracking_service
+from services import wallet_intel, wallet_tracking
 from audit import chart as audit_chart
 import trackprefs
 from audit import render as audit_render
@@ -705,6 +706,63 @@ async def run_tracking(client, market_for, send, limit: int = 25) -> dict:
     return out
 
 
+async def run_wallet_tracking(send, limit: int = 25) -> dict:
+    """One pass of the WALLET tracking scheduler.
+
+    The free counterpart to `run_tracking`. Every event it can report is read
+    from a table the bot already wrote, so this whole function costs zero
+    provider calls however many subscriptions are due -- which is why it has
+    no market argument and no budget.
+
+    Silent unless something happened, same as the token side. A check that
+    found nothing is recorded and says nothing: SS22/SS23, and the reason a
+    subscription survives its first week.
+    """
+    out = {"expired": wallet_tracking.expire_due(), "due": 0, "checked": 0,
+           "events": 0, "quiet": 0, "sent": 0}
+    subs = wallet_tracking.due(limit=limit)
+    out["due"] = len(subs)
+
+    for w in subs:
+        cfg = datastore.engine.decode(w.get("config")) or {}
+        nxt = tracking_service.next_due(cfg.get("starts_at") or w["added_at"],
+                                        cfg.get("intervals"))
+        try:
+            verdict = wallet_tracking.evaluate(w)
+        except Exception as e:
+            wallet_tracking.record_check(
+                w, result=wallet_tracking.ERROR, next_check_ts=nxt,
+                error=f"{type(e).__name__}: {e}")
+            continue
+
+        out["checked"] += 1
+        events = verdict.get("events") or []
+        if verdict.get("result") == wallet_tracking.NO_CHANGE or not events:
+            out["quiet"] += 1
+            wallet_tracking.record_check(
+                w, result=wallet_tracking.NO_CHANGE,
+                config=verdict.get("config"), next_check_ts=nxt)
+            continue
+
+        out["events"] += len(events)
+        # A subscription with no room to speak to is still worth CHECKING --
+        # the counters and the high-water marks stay honest, and turning a
+        # chat on later does not replay a week of history as news.
+        if w.get("chat_id"):
+            sub = wallet_tracking.describe(w)
+            try:
+                got = await send(chat_id=w["chat_id"],
+                                 text=audit_render.wallet_track_update(sub, events))
+                if (got or {}).get("ok"):
+                    out["sent"] += 1
+            except Exception as e:
+                print("[wallet-track send]", type(e).__name__, str(e)[:90])
+        wallet_tracking.record_check(
+            w, result=wallet_tracking.EVENT_TRIGGERED,
+            config=verdict.get("config"), next_check_ts=nxt)
+    return out
+
+
 async def followup_worker() -> None:
     """Re-price alerted tokens once their follow-up falls due."""
     await asyncio.sleep(10)
@@ -808,6 +866,35 @@ async def followup_worker() -> None:
                           f"calls={t['calls']} expired={t['expired']}")
             except Exception as e:
                 print("[tracking]", type(e).__name__, str(e)[:90])
+
+            # Wallet subscriptions. Free by construction -- every event is a
+            # read of a row the bot already wrote -- so this runs on every
+            # pass regardless of what the paid side is doing.
+            try:
+                t = await asyncio.wait_for(
+                    run_wallet_tracking(
+                        lambda **kw: commands.tg(
+                            client, "sendMessage", parse_mode="HTML",
+                            disable_web_page_preview=True, **kw)), 30)
+                if t.get("events") or t.get("expired"):
+                    print(f"[wallet-track] due={t['due']} events={t['events']} "
+                          f"quiet={t['quiet']} sent={t['sent']} "
+                          f"expired={t['expired']}")
+            except Exception as e:
+                print("[wallet-track]", type(e).__name__, str(e)[:90])
+
+            # Rescore the wallets whose discovery value is missing or stale.
+            #
+            # Without this the column is never written, the leaderboard sorts
+            # on NULL and the candidate queue is permanently empty -- the
+            # feature exists, is tested, and never runs. Bounded and
+            # staleness-filtered so it cannot grow into the most expensive
+            # thing the bot does; it reads stored rows only.
+            try:
+                if (n := wallet_intel.refresh_all_discovery(limit=150)):
+                    print(f"[discovery] rescored {n} wallet(s)")
+            except Exception as e:
+                print("[discovery]", type(e).__name__, str(e)[:90])
 
             # And what the WALLET did, which is the half a chart cannot show.
             # Reads rows the bot already wrote -- no chain call, no extra API

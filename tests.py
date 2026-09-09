@@ -13062,6 +13062,446 @@ def test_the_wallet_card_hands_over_the_contract_it_is_talking_about():
           "$NEON" in card, True)
 
 
+# ---------------------------------------------------------------------------
+# Wallet discovery: find profitable, repeatable, early wallets.
+#
+# The brief's own decision table (SS35) is the spine of these tests, because it
+# is the part a scoring change is most likely to quietly break: early and
+# losing must not outrank late and profitable, and early + profitable + a bot
+# is an exclusion rather than a high score.
+# ---------------------------------------------------------------------------
+
+def _discovery_store(name: str):
+    import os
+    import tempfile
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), name))
+    return ds
+
+
+def _seed_discovery(ds, chain="base", wallets=4, tokens=5, peak_base=150.0):
+    """Alert history for N wallets across M tokens, with graded outcomes."""
+    import os
+    os.environ.pop("ANTHROPIC_API_KEY", None)
+    from data import record as datarecord
+    from ai import enrich
+    now = int(time.time())
+    addrs = ["0x" + f"{300 + i:040x}" for i in range(wallets)]
+    for wi, w in enumerate(addrs):
+        for t in range(tokens):
+            tok = "0x" + f"{t + 1:040x}"
+            hit = {"kind": "major", "chain": chain, "mint": tok, "owner": w,
+                   "sig": "0x" + f"{wi:032x}{t:032x}", "ts": now - t * 7200,
+                   "symbol": f"T{t}", "labels": ["dormant_10d", "whale"],
+                   "reasons": ["asleep 47d"], "buyUsd": 3000.0,
+                   "mcap": 60_000 * (t + 1),
+                   "token": {"mcap": 60_000 * (t + 1), "price": 0.0004,
+                             "liquidity": 90_000},
+                   "usdKnown": True, "usdTotal": 180_000,
+                   "dormantGapSec": 47 * 86400,
+                   "firstTxTs": now - 500 * 86400, "txCount": 180,
+                   "txCountExact": True,
+                   "recentTs": [now - d * 86400
+                                for d in (47, 49, 51, 54, 58, 63, 69, 76)]}
+            aid = datarecord.watch_alert(hit, chat_id=-100,
+                                         message_id=wi * 20 + t,
+                                         intel=enrich.for_alert(hit))
+            if aid:
+                ds.engine.execute(
+                    "UPDATE alerts SET peak_roi_pct=?, max_drawdown_pct=? "
+                    "WHERE id=?", (peak_base - 30 * wi, -22.0, aid), write=True)
+                ds.engine.execute(
+                    "UPDATE tokens SET first_seen=? WHERE chain=? AND address=?",
+                    (now - t * 7200 - 240, chain, tok), write=True)
+    return addrs
+
+
+def test_alpha_quality_follows_the_briefs_own_decision_table():
+    """SS35, case by case. This is the score's contract.
+
+    Written as the four cases rather than as component assertions because the
+    cases are what a reader can check against the brief, and because a weight
+    tweak that keeps every component sane can still put Case A above Case B.
+    """
+    from intel import alpha
+
+    base = dict(graded=12, tokens=7, drawdown_pct=-30.0,
+                recent_trend="stable", profit_capture=70.0,
+                bot_score=5.0, mm_score=5.0)
+
+    a = alpha.score({**base, "early_score": 94, "win_rate": 18,
+                     "median_roi": -35})
+    b = alpha.score({**base, "early_score": 51, "win_rate": 74,
+                     "median_roi": 95})
+    c = alpha.score({**base, "early_score": 93, "win_rate": 72,
+                     "median_roi": 88})
+    d = alpha.score({**base, "early_score": 95, "win_rate": 78,
+                     "median_roi": 120, "bot_score": 92})
+
+    check("A: early and losing is not a top candidate",
+          a.score < b.score and a.score < c.score, True)
+    check("and it says why", any("does not make money" in x
+                                 for x in a.cautions), True)
+    check("and it is not called PROMISING", alpha.label(a), "WATCH")
+    check("B: profitable but late still ranks well", b.band in
+          ("STRONG", "PROMISING"), True)
+    check("C: early AND profitable is the strongest", c.score > b.score, True)
+    check("D: early, profitable and automated is EXCLUDED", d.excluded, True)
+    check("with the reason named", "bot score 92" in
+          (d.exclusion_reason or ""), True)
+    check("and no score at all", d.score, None)
+
+
+def test_one_lucky_trade_does_not_make_a_proven_wallet():
+    """SS3 and SS16. The median is what carries the score, never the total.
+
+    +900% then two -80%s is a wallet that lost money and got lucky once. Five
+    steady gains is a wallet that works. A sum, or a best-of, ranks them the
+    wrong way round -- which is the failure this whole feature exists to avoid.
+    """
+    from intel import alpha
+    base = dict(tokens=7, drawdown_pct=-30.0, recent_trend="stable",
+                profit_capture=70.0, bot_score=5.0, early_score=80)
+
+    lucky = alpha.score({**base, "graded": 3, "tokens": 1, "win_rate": 33,
+                         "median_roi": -60, "best_single": 900})
+    steady = alpha.score({**base, "graded": 12, "win_rate": 80,
+                          "median_roi": 45, "best_single": 84})
+    check("steady beats lucky", steady.score > lucky.score, True)
+    check("the outlier is evidence, not an input",
+          any("not counted toward the score" in e for e in lucky.evidence), True)
+    check("and one token is not a record", alpha.label(lucky) != "ELITE", True)
+
+
+def test_elite_is_never_awarded_on_a_thin_record():
+    """SS33: respect minimum sample thresholds.
+
+    A wallet with four perfect outcomes across three tokens can out-arithmetic
+    one with forty across twelve. The label is what a person reads, so the
+    label is what the threshold guards.
+    """
+    from intel import alpha
+    thin = alpha.score({"graded": 4, "tokens": 3, "early_score": 97,
+                        "win_rate": 90, "median_roi": 150,
+                        "profit_capture": 92, "recent_trend": "improving",
+                        "drawdown_pct": -15.0, "bot_score": 3.0})
+    check("a great thin record is not ELITE", thin.band != "ELITE", True)
+    check("and it says what is missing",
+          any("needs" in c for c in thin.cautions), True)
+
+    fat = alpha.score({"graded": 20, "tokens": 9, "early_score": 97,
+                       "win_rate": 90, "median_roi": 150,
+                       "profit_capture": 92, "recent_trend": "improving",
+                       "drawdown_pct": -15.0, "bot_score": 3.0})
+    check("the same numbers on a real record can be", fat.band, "ELITE")
+
+
+def test_an_unmeasured_wallet_scores_none_not_zero():
+    """SS34, and the rule this codebase repeats most.
+
+    Missing history is not "no activity". A wallet nobody can judge must come
+    back as unknown, and must never sort below a wallet measured to be bad.
+    """
+    from intel import alpha, early
+    nothing = alpha.score({})
+    check("nothing known scores None", nothing.score, None)
+    check("and is labelled honestly", alpha.label(nothing),
+          "INSUFFICIENT DATA")
+
+    no_profit = alpha.score({"early_score": 90, "tokens": 6, "graded": 0,
+                             "bot_score": 4.0})
+    check("no profitability evidence is a ceiling, not a zero",
+          no_profit.score is not None and no_profit.score <= 70.0, True)
+    check("and it says so", any("no profitability evidence" in c
+                                for c in no_profit.cautions), True)
+    check("automation being unmeasured is a caution, not a pass",
+          any("automation not measured" in c
+              for c in alpha.score({"early_score": 50, "graded": 5,
+                                    "tokens": 3, "win_rate": 60,
+                                    "median_roi": 20}).cautions), True)
+
+    blank = early.score({})
+    check("early entry with no entries is None too", blank.score, None)
+
+
+def test_early_entry_scores_valuation_and_repeatability_apart():
+    """SS7. Buying at $40k before an expansion is not the same as buying at
+    $4M after one, and two early entries out of two is not a record."""
+    from intel import early
+    now = int(time.time())
+
+    cheap = [{"token": f"t{i}", "entry_ts": now - i * 86400,
+              "token_first_ts": now - i * 86400 - 120,
+              "entry_mcap": 40_000} for i in range(6)]
+    late = [{"token": f"t{i}", "entry_ts": now - i * 86400,
+             "token_first_ts": now - i * 86400 - 400_000,
+             "entry_mcap": 4_000_000} for i in range(6)]
+
+    from intel import features
+    a = early.score({**features.entry(cheap), "mcap_samples": 6}, entries=cheap)
+    b = early.score({**features.entry(late), "mcap_samples": 6}, entries=late)
+    check("cheap and fast beats expensive and late", a.score > b.score, True)
+    check("and the band says which", a.band in ("EARLY", "VERY EARLY"), True)
+
+    # Two-for-two is 100% and is not a habit. Below MIN_TIMED every component
+    # drops out, so the answer is None rather than a confident-looking 100 --
+    # "we cannot say" instead of a rate over two samples, which is the same
+    # rule MIN_SAMPLES enforces everywhere else in intel/.
+    two = cheap[:2]
+    thin = early.score({**features.entry(two), "mcap_samples": 2}, entries=two)
+    check("two entries produces no score at all", thin.score, None)
+    check("and says so rather than guessing", thin.confidence, "none")
+    check("naming what it needed",
+          any("needs" in m for m in thin.missing), True)
+
+    t = early.timing(cheap)
+    check("time-to-entry is measured", t["median_sec"], 120)
+    check("over the entries that HAVE a launch time", t["samples"], 6)
+    check("and is None when none do",
+          early.timing([{"token": "x", "entry_ts": now}])["median_sec"], None)
+
+
+def test_a_discovery_run_excludes_cex_infrastructure_and_bots():
+    """SS10, SS11, SS12. Excluded wallets are STORED with a reason, not hidden.
+
+    And the exclusion order is the cost model: the free checks run before
+    anything is scored, so a Binance address never reaches the stage that
+    costs anything.
+    """
+    from services import wallet_discovery as wd
+    ds = _discovery_store("disc_excl.db")
+    good = _seed_discovery(ds, wallets=3, tokens=5)
+
+    ds.repo.put_score("base", "0x" + f"{999:040x}", "bot", 95.0,
+                      {"confidence": "high"})
+    ds.repo.put_score("base", "0x" + f"{998:040x}", "market_maker", 88.0,
+                      {"confidence": "high"})
+    holders = ([{"address": w, "labels": [], "usd": 50_000 - i * 900,
+                 "rank": i + 1} for i, w in enumerate(good)]
+               + [{"address": "0x" + f"{999:040x}", "labels": [], "usd": 9e4},
+                  {"address": "0x" + f"{998:040x}", "labels": [], "usd": 8e4},
+                  {"address": "0x" + f"{777:040x}", "labels": ["exchange"],
+                   "usd": 2e6},
+                  {"address": "0x" + f"{666:040x}", "labels": ["pool"],
+                   "usd": 5e6}])
+
+    rid = wd.start_run("base", "0x" + "aa" * 20, symbol="TARGET")
+    out = wd.analyse("base", "0x" + "aa" * 20, holders, run_id=rid,
+                     symbol="TARGET")
+
+    codes = {r["exclusion_code"] for r in wd.results(rid, scope="excluded")["rows"]}
+    check("the exchange is excluded", "CEX" in codes, True)
+    check("the pool is excluded", "INFRASTRUCTURE" in codes, True)
+    check("the bot is excluded", "BOT" in codes, True)
+    check("the market maker is excluded", "MM" in codes, True)
+    check("the real wallets are not", out["counts"]["qualified"], len(good))
+
+    # Stored, not deleted -- SS10. The next run must not pay to rediscover them.
+    check("excluded wallets are kept", ds.engine.scalar(
+        "SELECT COUNT(*) n FROM discovery_wallets WHERE excluded=1",
+        default=0), 4)
+    reasons = ds.engine.query(
+        "SELECT exclusion_reason FROM discovery_wallets WHERE excluded=1")
+    check("every exclusion carries a reason",
+          all(r["exclusion_reason"] for r in reasons), True)
+
+    # Cheap before expensive: the free stage removed the CEX and the pool
+    # before any score was read.
+    check("free exclusions ran first", out["stages"]["stage2_free_excluded"], 2)
+    check("scored exclusions ran after", out["stages"]["stage3_scored_excluded"], 2)
+
+
+def test_repeated_discovery_keeps_both_runs_and_the_rank_change():
+    """SS24 and SS25. A second run never destroys the first.
+
+    "Rank 8 in March, rank 2 in June" is the question the permanent database
+    exists to answer, and a table that overwrote the earlier answer could never
+    be asked it.
+    """
+    from services import wallet_discovery as wd
+    ds = _discovery_store("disc_repeat.db")
+    good = _seed_discovery(ds, wallets=3, tokens=5)
+    holders = [{"address": w, "labels": [], "usd": 50_000 - i * 900,
+                "rank": i + 1} for i, w in enumerate(good)]
+    tok = "0x" + "aa" * 20
+
+    r1 = wd.start_run("base", tok, symbol="TARGET")
+    wd.analyse("base", tok, holders, run_id=r1, symbol="TARGET")
+    r2 = wd.start_run("base", tok, symbol="TARGET")
+    wd.analyse("base", tok, list(reversed(holders)), run_id=r2, symbol="TARGET")
+
+    check("two distinct runs", r1 != r2, True)
+    check("both are kept", len(wd.runs(chain="base", token=tok)), 2)
+    check("and neither lost its wallets", ds.engine.scalar(
+        "SELECT COUNT(DISTINCT run_id) n FROM discovery_wallets", default=0), 2)
+
+    trail = wd.wallet_runs("base", good[0])
+    check("the wallet's own history spans both", len(trail), 2)
+    check("each with the rank it had then",
+          all(t["rank"] is not None for t in trail), True)
+
+    # Re-analysing ONE run is idempotent -- a snapshot, not an append.
+    before = ds.engine.scalar("SELECT COUNT(*) n FROM discovery_wallets",
+                              default=0)
+    wd.analyse("base", tok, holders, run_id=r1, symbol="TARGET")
+    check("re-analysing a run adds no rows", ds.engine.scalar(
+        "SELECT COUNT(*) n FROM discovery_wallets", default=0), before)
+
+
+def test_discovery_survives_the_token_being_unwatched():
+    """SS47, the mandatory retention test.
+
+    Watch a token, discover a wallet, unwatch the token. The wallet, its
+    observation, its discovery run and its rank all remain -- only the active
+    watching stops.
+    """
+    from audit import watch
+    from services import wallet_discovery as wd
+    ds = _discovery_store("disc_retain.db")
+    good = _seed_discovery(ds, wallets=2, tokens=4)
+    tok = "0x" + "aa" * 20
+
+    watch._db = {"tokens": {tok: {"symbol": "TARGET", "pool": "p1",
+                                  "alerted": {},
+                                  "chats": {"-100": {"until": int(time.time())
+                                                     + 3600}}}}}
+    watch._save = lambda force=True: None
+
+    rid = wd.start_run("base", tok, symbol="TARGET")
+    wd.analyse("base", tok, [{"address": w, "usd": 40_000, "labels": []}
+                             for w in good], run_id=rid, symbol="TARGET")
+    before = {
+        "runs": len(wd.runs(token=tok, chain="base")),
+        "wallets": ds.engine.scalar("SELECT COUNT(*) n FROM discovery_wallets",
+                                    default=0),
+        "observations": ds.engine.scalar(
+            "SELECT COUNT(*) n FROM wallet_observations", default=0),
+        "alerts": ds.engine.scalar("SELECT COUNT(*) n FROM alerts", default=0),
+    }
+    check("something was discovered", before["wallets"] >= 2, True)
+
+    watch._db["tokens"].pop(tok)          # unwatch
+    check("the watch is gone", bool(watch.entry(tok)), False)
+
+    after = {
+        "runs": len(wd.runs(token=tok, chain="base")),
+        "wallets": ds.engine.scalar("SELECT COUNT(*) n FROM discovery_wallets",
+                                    default=0),
+        "observations": ds.engine.scalar(
+            "SELECT COUNT(*) n FROM wallet_observations", default=0),
+        "alerts": ds.engine.scalar("SELECT COUNT(*) n FROM alerts", default=0),
+    }
+    check("the discovery run remains", after["runs"], before["runs"])
+    check("its wallets remain", after["wallets"], before["wallets"])
+    check("the observations remain", after["observations"],
+          before["observations"])
+    check("the alert history remains", after["alerts"], before["alerts"])
+    check("and the wallet is still queryable by name",
+          len(wd.wallet_runs("base", good[0])) >= 1, True)
+
+
+def test_discovery_scores_are_frozen_at_discovery_time():
+    """SS36. What was known THEN, never rewritten from what happened after.
+
+    The whole value of keeping runs is being able to ask whether the judgement
+    was right. A row that improves itself with hindsight makes that
+    unanswerable while looking better every day.
+    """
+    from services import wallet_discovery as wd
+    ds = _discovery_store("disc_frozen.db")
+    good = _seed_discovery(ds, wallets=2, tokens=5)
+    tok = "0x" + "aa" * 20
+    holders = [{"address": w, "usd": 40_000, "labels": []} for w in good]
+
+    rid = wd.start_run("base", tok, symbol="TARGET")
+    wd.analyse("base", tok, holders, run_id=rid, symbol="TARGET")
+    first = {r["wallet"]: r["alpha_quality"]
+             for r in wd.results(rid, scope="qualified")["rows"]}
+    counts = wd.run(rid)
+
+    # The future arrives: every call turns out far better than it looked.
+    ds.engine.execute("UPDATE alerts SET peak_roi_pct=900.0", write=True)
+
+    again = {r["wallet"]: r["alpha_quality"]
+             for r in wd.results(rid, scope="qualified")["rows"]}
+    check("the stored scores did not move", again, first)
+    check("nor did the run summary", wd.run(rid)["qualified"],
+          counts["qualified"])
+
+    # A NEW run is allowed to see the new world. That is the point.
+    rid2 = wd.start_run("base", tok, symbol="TARGET")
+    wd.analyse("base", tok, holders, run_id=rid2, symbol="TARGET")
+    fresh = {r["wallet"]: r["alpha_quality"]
+             for r in wd.results(rid2, scope="qualified")["rows"]}
+    check("but a new run reflects it", fresh != first, True)
+
+
+def test_a_filtered_discovery_list_and_its_count_come_from_one_query():
+    """SS30: if the page says 24 match, the export contains exactly those 24.
+
+    Guaranteed by filtering in SQL and counting under the same clause, rather
+    than by a limit followed by a Python filter -- which is the specific
+    pattern the brief names and forbids.
+    """
+    from services import wallet_discovery as wd
+    ds = _discovery_store("disc_filter.db")
+    good = _seed_discovery(ds, wallets=6, tokens=5)
+    tok = "0x" + "aa" * 20
+    rid = wd.start_run("base", tok, symbol="TARGET")
+    wd.analyse("base", tok, [{"address": w, "usd": 50_000 - i * 800,
+                              "labels": []} for i, w in enumerate(good)],
+               run_id=rid, symbol="TARGET")
+
+    everything = wd.results(rid, scope="qualified", limit=500)
+    check("all qualified are returned", len(everything["rows"]),
+          everything["total"])
+
+    cut = sorted(r["alpha_quality"] for r in everything["rows"]
+                 if r["alpha_quality"] is not None)[len(everything["rows"]) // 2]
+    filtered = wd.results(rid, scope="qualified", limit=500,
+                          filters={"min_alpha": cut})
+    check("the filter narrows it", filtered["total"] < everything["total"], True)
+    check("count and rows agree", len(filtered["rows"]), filtered["total"])
+    check("and every row really passes",
+          all(r["alpha_quality"] >= cut for r in filtered["rows"]), True)
+
+    # Paging must not change the total, or the export would disagree with the
+    # page the moment somebody clicked "next".
+    page = wd.results(rid, scope="qualified", limit=2,
+                      filters={"min_alpha": cut})
+    check("paging returns a page", len(page["rows"]) <= 2, True)
+    check("but the total is still the whole match", page["total"],
+          filtered["total"])
+
+    # An unmeasured bot score must not be filtered out as if it were clean.
+    check("max_bot keeps wallets whose automation is unknown",
+          wd.results(rid, scope="qualified", limit=500,
+                     filters={"max_bot": 10})["total"], everything["total"])
+
+
+def test_an_unscored_wallet_sorts_after_a_scored_one_never_as_zero():
+    """A wallet nobody could judge is not the worst wallet.
+
+    `_rank_key` puts unscored rows after scored ones rather than at the bottom
+    of a numeric range, because sorting None as 0 is the same claim as scoring
+    it 0 -- one the data does not support.
+    """
+    from services import wallet_discovery as wd
+    rows = [{"alpha_quality": None, "discovery_score": None,
+             "trust_score": None, "excluded": False, "wallet": "unscored"},
+            {"alpha_quality": 12.0, "discovery_score": 10.0,
+             "trust_score": 5.0, "excluded": False, "wallet": "measured_bad"},
+            {"alpha_quality": 88.0, "discovery_score": 80.0,
+             "trust_score": 70.0, "excluded": False, "wallet": "good"},
+            {"alpha_quality": 99.0, "excluded": True, "wallet": "excluded"}]
+    rows.sort(key=wd._rank_key)
+    order = [r["wallet"] for r in rows]
+    check("best scored first", order[0], "good")
+    check("a measured-bad wallet still outranks an unknown one",
+          order.index("measured_bad") < order.index("unscored"), True)
+    check("and excluded is last however high it scored", order[-1], "excluded")
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

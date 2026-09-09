@@ -28,8 +28,8 @@ from fastapi.responses import Response
 
 from data import registry
 from services import (coverage, dormant, query_service, tracking_service,
-                      wallet_export, wallet_intel, wallet_perf,
-                      wallet_tracking, watch_service)
+                      wallet_discovery, wallet_export, wallet_intel,
+                      wallet_perf, wallet_tracking, watch_service)
 
 router = APIRouter(prefix="/admin/api", tags=["admin"])
 
@@ -1262,3 +1262,156 @@ def intel_wallet_coverage(chain: str, address: str,
     """Per-component coverage for one wallet (§24)."""
     _auth(authorization)
     return coverage.for_wallet(chain, address)
+
+
+# --------------------------------------------------- wallet discovery --
+#
+# SS1: web only. There is deliberately no Telegram command for any of this --
+# the alert path stays exactly as it was, and discovery is a research tool
+# somebody opens rather than something that interrupts a room.
+#
+# Every route calls services/wallet_discovery. No scoring, no filtering and no
+# exclusion logic lives here, for the same reason it does not live in the
+# Telegram handlers: two implementations of "what counts as a bot" is two
+# answers to one question.
+
+
+@router.get("/discovery/vocabulary")
+def discovery_vocabulary(authorization: str | None = Header(default=None)):
+    """Exclusion codes, labels, sort keys and caps, served rather than copied.
+
+    The frontend builds its EXCLUDED tab and its sort dropdown from this. A
+    TypeScript copy of the exclusion codes is a filter that silently stops
+    matching the day one is renamed here.
+    """
+    _auth(authorization)
+    from audit import chains as _chains
+    return {
+        "exclusions": [{"code": k, "label": v}
+                       for k, v in wallet_discovery.EXCLUSION_LABELS.items()],
+        "labels": ["ELITE", "STRONG", "PROMISING", "WATCH",
+                   "INSUFFICIENT DATA", "EXCLUDED"],
+        "sorts": ["rank", "alpha", "discovery", "trust", "early", "sample",
+                  "bot"],
+        "caps": {"max_holders": wallet_discovery.MAX_HOLDERS,
+                 "max_deep": wallet_discovery.MAX_DEEP},
+        # Which chains can actually answer, and what is missing on the ones
+        # that cannot (SS38). Read from the capability table rather than
+        # hard-coded, so a chain that gains wallet history gains discovery
+        # without an edit here.
+        "chains": [{"key": c.key, "name": c.name,
+                    "can_discover": c.can(_chains.WALLET_HISTORY),
+                    "missing": c.missing_signals()} for c in _chains.ALL],
+    }
+
+
+@router.get("/discovery/runs")
+def discovery_runs(chain: str | None = None, token: str | None = None,
+                   limit: int = Query(50, le=200),
+                   authorization: str | None = Header(default=None)):
+    """Run history. SS24: a newer run never destroys an older one."""
+    _auth(authorization)
+    return {"runs": wallet_discovery.runs(chain=chain, token=token,
+                                          limit=limit)}
+
+
+@router.get("/discovery/runs/{run_id}")
+def discovery_run(run_id: int,
+                  authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    row = wallet_discovery.run(run_id)
+    if not row:
+        raise HTTPException(404, "no such discovery run")
+    return row
+
+
+@router.get("/discovery/runs/{run_id}/wallets")
+def discovery_run_wallets(
+        run_id: int, scope: str = Query("qualified"),
+        order: str = Query("rank"), limit: int = Query(100, le=500),
+        offset: int = 0, min_alpha: float | None = None,
+        min_discovery: float | None = None, min_trust: float | None = None,
+        min_early: float | None = None, min_quality: float | None = None,
+        min_sample: int | None = None, max_bot: float | None = None,
+        label: str | None = None,
+        authorization: str | None = Header(default=None)):
+    """One run's wallets, filtered and ordered IN SQL.
+
+    Every filter is applied in the query and `total` is counted under the same
+    clause, which is what makes SS30 true: the number the page shows and the
+    number the export writes come from one place rather than from a limit
+    followed by a Python filter.
+    """
+    _auth(authorization)
+    if not wallet_discovery.run(run_id):
+        raise HTTPException(404, "no such discovery run")
+    return wallet_discovery.results(
+        run_id, scope=scope, order=order, limit=limit, offset=offset,
+        filters={"min_alpha": min_alpha, "min_discovery": min_discovery,
+                 "min_trust": min_trust, "min_early": min_early,
+                 "min_quality": min_quality, "min_sample": min_sample,
+                 "max_bot": max_bot, "label": label})
+
+
+@router.get("/discovery/wallets/{chain}/{address}/runs")
+def discovery_wallet_runs(chain: str, address: str,
+                          limit: int = Query(50, le=200),
+                          authorization: str | None = Header(default=None)):
+    """Every run that has seen this wallet, with its rank each time.
+
+    SS25's rank-change history and SS18's cross-token evidence: "rank 8 in
+    March, rank 2 in June" is the question the permanent database exists for.
+    """
+    _auth(authorization)
+    return {"runs": wallet_discovery.wallet_runs(chain, address, limit=limit)}
+
+
+@router.post("/discovery/runs")
+async def discovery_start(request: Request,
+                          authorization: str | None = Header(default=None)):
+    """Run the pipeline over one contract.
+
+    Stage 1 -- reading holders -- is the only part that touches a provider,
+    and it reuses the scanner the Telegram /scan already uses rather than a
+    second holder reader. Everything after it reads rows the bot already has.
+
+    A chain that cannot supply wallet history is refused with its reason
+    rather than returning an empty result, because an empty list reads as
+    "no good wallets here" and that would be a claim the data does not support.
+    """
+    _auth(authorization)
+    body = await request.json()
+    chain = (body.get("chain") or "").strip().lower()
+    token = (body.get("token") or body.get("ca") or "").strip()
+    if not token:
+        raise HTTPException(400, "token contract address is required")
+
+    from audit import chains as _chains
+    ch = _chains.get(chain or None)
+    if not ch:
+        raise HTTPException(400, f"unknown chain {chain!r}")
+    if not ch.can(_chains.WALLET_HISTORY):
+        raise HTTPException(
+            422, f"{ch.name} cannot supply wallet history on a free provider, "
+                 f"so discovery would have nothing to judge. Missing: "
+                 f"{', '.join(ch.missing_signals()) or 'wallet history'}.")
+
+    run_id = wallet_discovery.start_run(
+        ch.key, token, symbol=body.get("symbol"),
+        requested_by=body.get("requested_by"),
+        token_context=body.get("token_context"))
+    if not run_id:
+        raise HTTPException(503, "the durable store is unavailable")
+
+    try:
+        holders = await wallet_discovery.read_holders(ch.key, token)
+    except Exception as e:
+        wallet_discovery.finish_run(
+            run_id, counts={}, status=wallet_discovery.FAILED,
+            error=f"{type(e).__name__}: {str(e)[:200]}")
+        raise HTTPException(502, f"could not read holders: {type(e).__name__}")
+
+    out = wallet_discovery.analyse(
+        ch.key, token, holders, run_id=run_id, symbol=body.get("symbol"),
+        token_context=body.get("token_context"))
+    return {"ok": True, "run_id": run_id, **(out or {"counts": {}})}

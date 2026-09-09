@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 
 # --------------------------------------------------------------- reference --
@@ -570,6 +570,81 @@ CREATE TABLE IF NOT EXISTS tracking_checks (
 )"""
 
 
+# ---------------------------------------------------- wallet discovery --
+
+# One run of the discovery pipeline over one contract.
+#
+# A RUN, not a result. The same CA analysed twice is two runs and both are
+# kept, because "this wallet was rank 8 in March and rank 2 in June" is the
+# question the permanent database exists to answer -- and a table that
+# overwrote the earlier answer could never be asked it.
+#
+# The counts are stored rather than derived so a finished run reads the same
+# forever. Recomputing "excluded" from discovery_wallets would silently change
+# an old run's summary the day an exclusion rule is tightened, which is the
+# future-leakage rule (SS36) wearing a different hat.
+TABLES["discovery_runs"] = """
+CREATE TABLE IF NOT EXISTS discovery_runs (
+  id              PK_,
+  chain           TEXT_ NOT NULL,
+  token           TEXT_ NOT NULL,
+  symbol          TEXT_,
+  started_at      INT_ NOT NULL,
+  finished_at     INT_,
+  status          TEXT_ NOT NULL DEFAULT 'running',
+  requested_by    INT_,
+  analysed        INT_ NOT NULL DEFAULT 0,
+  excluded        INT_ NOT NULL DEFAULT 0,
+  qualified       INT_ NOT NULL DEFAULT 0,
+  high_confidence INT_ NOT NULL DEFAULT 0,
+  token_context   JSON_,
+  stages          JSON_,
+  provider_calls  INT_ NOT NULL DEFAULT 0,
+  duration_ms     INT_,
+  error           TEXT_
+)"""
+
+# One wallet as it looked DURING one run.
+#
+# Every score here is frozen at discovery time and must never be rewritten
+# from later performance (SS36). That is not a convention: the whole point of
+# keeping runs is to be able to ask "what did we know then, and was it right",
+# and a row that improves itself with hindsight makes that question
+# unanswerable while looking better every day.
+#
+# Excluded wallets are STORED, not dropped (SS10). A wallet excluded as a bot
+# is a finding about that wallet, and deleting it means the next run pays to
+# discover and re-exclude it.
+TABLES["discovery_wallets"] = """
+CREATE TABLE IF NOT EXISTS discovery_wallets (
+  run_id          INT_ NOT NULL,
+  chain           TEXT_ NOT NULL,
+  wallet          TEXT_ NOT NULL,
+  rank            INT_,
+  discovery_score REAL_,
+  alpha_quality   REAL_,
+  trust_score     REAL_,
+  early_entry     REAL_,
+  wallet_quality  REAL_,
+  bot_score       REAL_,
+  mm_score        REAL_,
+  excluded        BOOL_ NOT NULL DEFAULT 0,
+  exclusion_code  TEXT_,
+  exclusion_reason TEXT_,
+  exclusion_confidence TEXT_,
+  classification  TEXT_,
+  label           TEXT_,
+  sample_size     INT_,
+  data_quality    TEXT_,
+  token_metrics   JSON_,
+  performance     JSON_,
+  early           JSON_,
+  evidence        JSON_,
+  observed_at     INT_ NOT NULL,
+  PRIMARY KEY (run_id, chain, wallet)
+)"""
+
+
 TABLES["token_performance_snapshots"] = """
 CREATE TABLE IF NOT EXISTS token_performance_snapshots (
   id            PK_,
@@ -1044,6 +1119,16 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_tracking_token ON tracking(chain, token, status)",
     "CREATE INDEX IF NOT EXISTS ix_tracking_chat ON tracking(chat_id, status)",
     "CREATE INDEX IF NOT EXISTS ix_trackcheck_ts ON tracking_checks(tracking_id, ts)",
+    # "show me the runs for this contract, newest first" -- the Discovery
+    # page's history panel, and the only query it makes on open.
+    "CREATE INDEX IF NOT EXISTS ix_drun_token ON discovery_runs(chain, token, started_at)",
+    "CREATE INDEX IF NOT EXISTS ix_drun_started ON discovery_runs(started_at)",
+    # The results table, ordered the way the page reads it: qualified first,
+    # best rank first, for one run.
+    "CREATE INDEX IF NOT EXISTS ix_dwallet_run ON discovery_wallets(run_id, excluded, rank)",
+    # "every run that has ever seen this wallet" -- the cross-token evidence
+    # SS18 is built on, and the reason a wallet page can show its own history.
+    "CREATE INDEX IF NOT EXISTS ix_dwallet_wallet ON discovery_wallets(chain, wallet, observed_at)",
 
     # The permanent wallet record. Every one of these answers a question the
     # dashboard asks on a list page, where an unindexed scan is the difference

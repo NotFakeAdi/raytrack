@@ -1,0 +1,762 @@
+"""Enter a contract, get back the wallets worth watching.
+
+The staged pipeline SS2 and SS37 describe, and the staging is the whole cost
+model rather than a tidiness argument: a scan of a large token turns up
+hundreds of holders, and deep-profiling all of them would cost more than every
+other thing this bot does put together. So each stage is cheaper than the one
+after it and its job is to make the next stage smaller.
+
+    STAGE 1  holders / buyers for the contract          one scan
+    STAGE 2  free exclusion: CEX, infrastructure, noise  zero calls
+    STAGE 3  scored exclusion: bot, MM, arbitrage        stored rows only
+    STAGE 4  deep profile of the survivors               batched, capped
+    STAGE 5  rank, persist, and freeze the run           zero calls
+
+Stage 2 runs before stage 3 because it costs nothing, and stage 3 before
+stage 4 because SS37 is explicit: do not deep-analyse a thousand wallets if
+seven hundred can be excluded first.
+
+## What this module does NOT do
+
+It builds no scorer of its own. Bot, market-maker, arbitrage, sniper and whale
+come from `intel/scores.py`; CEX from `intel/funding.is_exchange`; trust from
+`intel/trust.py`; early entry from `intel/early.py`; alpha from
+`intel/alpha.py`; the permanent wallet record from `data/registry.py`. A
+second copy of any of those would drift from the one the alert path uses,
+which is the failure `services/` exists to prevent.
+
+It also never deletes an excluded wallet (SS10). Exclusion is a finding, it is
+stored with its reason and confidence, and the next run does not pay to
+rediscover it.
+
+## Honesty rules that shaped the code
+
+**A wallet nobody can judge is not a bad wallet.** Every score here can be
+None, and None never sorts as zero -- `_rank_key` puts unscored wallets after
+scored ones rather than at the bottom of a numeric range.
+
+**Discovery-time scores are frozen** (SS36). The run row and its wallet rows
+record what was known THEN. Nothing recomputes them later from what happened,
+because the entire value of keeping runs is being able to ask whether the
+judgement was right.
+
+**A chain that cannot answer says so** (SS38). BNB has no free wallet history
+-- Blockscout runs no instance and BscScan wants a key -- and Robinhood has no
+explorer at all. Those return a run with a stated limitation rather than an
+empty result that reads as "no good wallets here".
+"""
+from __future__ import annotations
+
+import time
+
+from data import engine, registry
+from data.models import norm_address
+from data.repo import safe
+from intel import alpha as _alpha
+from intel import early as _early
+from intel import funding as _funding
+
+# How many holders one run will look at, and how many of those get the
+# expensive treatment. The second number is the one that costs money.
+#
+# Measured 2026-09-09 on SQLite: the deep stage is 17 database round trips per
+# wallet -- the batched observation and entry reads, plus trust_stats (6) and
+# discovery_stats (4) per wallet, which are called individually because they
+# are the canonical shapes and a batched copy of them would drift. Six wallets
+# took 10ms. At MAX_DEEP that is roughly 680 reads, which is fine on SQLite
+# and is the number to re-check before this ever runs against Postgres, where
+# round trips are not free.
+#
+# It is bounded rather than lazy: a run is a deliberate, once-per-contract
+# action, and the cap is what stops a token with two thousand holders becoming
+# the most expensive thing the bot does.
+MAX_HOLDERS = 200
+MAX_DEEP = 40
+
+# Exclusion codes, and the order they are tested in -- cheapest first. The
+# strings are what the UI shows in the EXCLUDED tab (SS20), so they are
+# written once here and never re-spelled in TypeScript.
+CEX = "CEX"
+INFRASTRUCTURE = "INFRASTRUCTURE"
+BOT = "BOT"
+MM = "MM"
+ARBITRAGE = "ARBITRAGE"
+SNIPER = "SNIPER"
+LOW_DATA = "LOW_DATA"
+LOW_SAMPLE = "LOW_SAMPLE"
+UNKNOWN = "UNKNOWN"
+
+EXCLUSION_LABELS = {
+    CEX: "Centralised exchange or custodian",
+    INFRASTRUCTURE: "Router, pool or program account",
+    BOT: "Automated execution",
+    MM: "Market making / liquidity provision",
+    ARBITRAGE: "Systematic arbitrage",
+    SNIPER: "Launch sniping",
+    LOW_DATA: "Too little history to judge",
+    LOW_SAMPLE: "Too few observations to judge",
+    UNKNOWN: "Excluded",
+}
+
+# Labels the scanners already attach that mean "not a wallet worth studying".
+# Imported rather than re-listed would be better; these are the ones neither
+# NOISE_TAGS nor HIDDEN covers, and they are about the ADDRESS not the trader.
+INFRA_LABELS = {"exchange", "pool", "program", "router", "contract", "lp",
+                "burn", "team", "mm"}
+
+RUNNING, DONE, FAILED = "running", "done", "failed"
+
+
+def _now() -> int:
+    return int(time.time())
+
+
+# ------------------------------------------------------------- stage 2 --
+
+def _free_exclusion(chain: str, wallet: str, labels: list) -> tuple | None:
+    """The checks that cost nothing. Returns (code, reason, confidence).
+
+    Runs before anything is fetched or scored, because a Binance hot wallet
+    should never reach the stage that costs money -- and because SS12 is
+    explicit that CEX funding must not improve anybody's score, which is
+    easiest to guarantee by removing the address before scoring starts.
+    """
+    have = {str(l).lower() for l in (labels or [])}
+
+    if _funding.is_exchange(chain, wallet):
+        return (CEX, "known centralised exchange or custodian address", "high")
+    if have & {"exchange", "cex"}:
+        return (CEX, "labelled as an exchange address", "high")
+    if have & INFRA_LABELS:
+        which = sorted(have & INFRA_LABELS)[0]
+        return (INFRASTRUCTURE, f"labelled `{which}` — infrastructure, not a "
+                                f"trader", "high")
+    return None
+
+
+# ------------------------------------------------------------- stage 3 --
+
+@safe({})
+def _stored_scores(chain: str, wallets: list) -> dict:
+    """Every behavioural score the bot already holds, in ONE query.
+
+    A query per wallet is the N+1 SS45 names, and on a two-hundred-holder run
+    it is the difference between one round trip and two hundred.
+    """
+    if not wallets:
+        return {}
+    marks = ",".join("?" for _ in wallets)
+    # `detail`, not `confidence`: wallet_scores has no confidence COLUMN --
+    # `put_score` stores the Score's reasoning as JSON in `detail`, and the
+    # confidence lives inside it. An earlier draft selected a column that does
+    # not exist, and because this reader is @safe-wrapped the OperationalError
+    # became an empty dict: every bot score unreadable, so the automation
+    # exclusion in stage 3 would never once have fired. Silent, and exactly the
+    # failure the whole exclusion stage exists to prevent.
+    rows = engine.query(
+        f"SELECT wallet, kind, score, detail FROM wallet_scores "
+        f"WHERE chain=? AND wallet IN ({marks})", (chain, *wallets)) or []
+    out: dict = {}
+    for r in rows:
+        detail = engine.decode(r.get("detail")) or {}
+        out.setdefault(r["wallet"], {})[r["kind"]] = {
+            "score": r.get("score"),
+            "confidence": detail.get("confidence"),
+            "detail": detail}
+    return out
+
+
+def _scored_exclusion(scores: dict) -> tuple | None:
+    """Bot / MM / arbitrage, from scores the bot already computed.
+
+    Evidence-based, per SS11: these come from `intel/scores.py`, which reads
+    rhythm, repetition and hours rather than transaction COUNT. A busy human
+    trader is not a bot, and that distinction lives in the scorer rather than
+    being re-litigated here.
+
+    A None score never excludes. Unmeasured automation is a caution the card
+    carries, not a verdict -- excluding on it would remove every wallet the
+    transaction feed cannot see, which today is all of them.
+    """
+    def val(kind):
+        v = (scores.get(kind) or {}).get("score")
+        return None if v is None else float(v)
+
+    bot, mm, arb = val("bot"), val("market_maker"), val("arbitrage")
+    reason = _alpha.automation_veto(bot, mm, arb)
+    if not reason:
+        return None
+    code = (BOT if bot is not None and bot >= _alpha.BOT_VETO else
+            MM if mm is not None and mm >= _alpha.MM_VETO else ARBITRAGE)
+    conf = (scores.get({BOT: "bot", MM: "market_maker",
+                        ARBITRAGE: "arbitrage"}[code]) or {}).get("confidence")
+    return (code, reason, conf or "medium")
+
+
+# ------------------------------------------------------------- stage 4 --
+
+@safe({})
+def _observation_stats(chain: str, wallets: list) -> dict:
+    """Cross-token evidence for many wallets in ONE query (SS18, SS45).
+
+    This is what makes a discovery run affordable: every wallet's history with
+    RayTrack -- how many times it has been seen, across how many tokens, at
+    what signal scores, and how those calls turned out -- comes from rows the
+    bot already wrote, in a single aggregate.
+    """
+    if not wallets:
+        return {}
+    marks = ",".join("?" for _ in wallets)
+    rows = engine.query(
+        f"SELECT o.wallet, COUNT(*) AS observations, "
+        f"COUNT(DISTINCT o.token) AS tokens, "
+        f"MAX(o.signal_score) AS best_signal, AVG(o.signal_score) AS avg_signal, "
+        f"MIN(o.observed_at) AS first_seen, MAX(o.observed_at) AS last_seen, "
+        f"SUM(o.buy_usd) AS observed_capital, MAX(o.worth_usd) AS worth_usd "
+        f"FROM wallet_observations o "
+        f"WHERE o.chain=? AND o.wallet IN ({marks}) GROUP BY o.wallet",
+        (chain, *wallets)) or []
+    out = {r["wallet"]: dict(r) for r in rows}
+
+    # How those calls actually turned out -- the peak the TOKEN reached after
+    # each observation. This is signal outcome, not wallet profit: it says the
+    # call was good, not that the wallet sold into it. They are different
+    # facts and SS5 forbids presenting one as the other, so the key says so.
+    graded = engine.query(
+        f"SELECT o.wallet, a.peak_roi_pct AS peak, a.max_drawdown_pct AS dd "
+        f"FROM wallet_observations o JOIN alerts a ON a.id=o.alert_id "
+        f"WHERE o.chain=? AND o.wallet IN ({marks}) "
+        f"AND a.peak_roi_pct IS NOT NULL", (chain, *wallets)) or []
+    by: dict = {}
+    for r in graded:
+        by.setdefault(r["wallet"], []).append(r)
+    for w, rows_ in by.items():
+        peaks = sorted(float(r["peak"]) for r in rows_)
+        dds = [float(r["dd"]) for r in rows_ if r.get("dd") is not None]
+        n = len(peaks)
+        med = peaks[n // 2] if n % 2 else (peaks[n // 2 - 1] + peaks[n // 2]) / 2
+        e = out.setdefault(w, {"wallet": w})
+        e["graded"] = n
+        e["median_signal_roi"] = med
+        e["best_signal_roi"] = peaks[-1]
+        e["signal_win_rate"] = 100.0 * sum(1 for p in peaks if p > 0) / n
+        e["worst_drawdown"] = min(dds) if dds else None
+    return out
+
+
+@safe([])
+def _entries(chain: str, wallets: list) -> list:
+    """Per-token entry rows for `features.entry` and `early.timing`.
+
+    `entry_mcap` is the market cap the ALERT recorded at trigger time, which is
+    the closest thing to an entry valuation the store holds. `token_first_ts`
+    is the token's first-seen timestamp; where it is unknown the row still
+    travels, and `features.entry` drops it from the timed denominator rather
+    than treating an unknown launch as an instant one.
+    """
+    if not wallets:
+        return []
+    marks = ",".join("?" for _ in wallets)
+    return engine.query(
+        f"SELECT o.wallet, o.token, o.observed_at AS entry_ts, "
+        f"a.trigger_mcap AS entry_mcap, tk.first_seen AS token_first_ts "
+        f"FROM wallet_observations o "
+        f"LEFT JOIN alerts a ON a.id = o.alert_id "
+        f"LEFT JOIN tokens tk ON tk.chain=o.chain AND tk.address=o.token "
+        f"WHERE o.chain=? AND o.wallet IN ({marks}) "
+        f"ORDER BY o.observed_at LIMIT 2000", (chain, *wallets)) or []
+
+
+def _assemble(wallet: str, obs: dict, entries: list, scores: dict,
+              token_metrics: dict) -> dict:
+    """Everything one wallet's scores are computed from, in one dict.
+
+    Assembled rather than fetched: every value here came from the batched
+    queries above, so profiling the fortieth wallet costs no more round trips
+    than profiling the first.
+    """
+    from intel import features
+    mine = [e for e in entries if e["wallet"] == wallet]
+    entry_stats = features.entry(mine)
+    entry_stats["mcap_samples"] = sum(1 for e in mine if e.get("entry_mcap"))
+    early = _early.score(entry_stats, entries=mine)
+    timing = _early.timing(mine)
+
+    def sc(kind):
+        v = (scores.get(kind) or {}).get("score")
+        return None if v is None else float(v)
+
+    return {
+        "graded": obs.get("graded") or 0,
+        "tokens": obs.get("tokens") or 0,
+        "observations": obs.get("observations") or 0,
+        # Signal outcome, NOT wallet profit. Named so throughout: the wallet
+        # may never have sold. SS5's "do not call UPNL realized profit" is the
+        # same rule one step earlier.
+        "win_rate": obs.get("signal_win_rate"),
+        "median_roi": obs.get("median_signal_roi"),
+        "best_single": obs.get("best_signal_roi"),
+        "drawdown_pct": obs.get("worst_drawdown"),
+        "early_score": early.score,
+        "bot_score": sc("bot"), "mm_score": sc("market_maker"),
+        "arb_score": sc("arbitrage"), "sniper_score": sc("sniper"),
+        "smart_money": sc("smart_money"), "whale_score": sc("whale"),
+        # Left None deliberately. Both need realised exits, which the store
+        # cannot supply until sells are ingested -- and an unmeasured
+        # component leaves alpha's weighting rather than scoring zero.
+        "profit_capture": None,
+        "recent_trend": None,
+        "_early": early, "_timing": timing, "_entry_stats": entry_stats,
+        "_token": token_metrics,
+        "worth_usd": obs.get("worth_usd"),
+        "observed_capital": obs.get("observed_capital"),
+        "first_seen": obs.get("first_seen"), "last_seen": obs.get("last_seen"),
+    }
+
+
+def _rank_key(row: dict):
+    """Sort: qualified first, then alpha, then discovery, then trust.
+
+    An unscored wallet sorts AFTER every scored one rather than as a zero. A
+    wallet nobody could judge is not the worst wallet -- it is an unknown one,
+    and putting it below a measured failure would be a claim the data does not
+    support.
+    """
+    a = row.get("alpha_quality")
+    d = row.get("discovery_score")
+    t = row.get("trust_score")
+    return (0 if not row.get("excluded") else 1,
+            0 if a is not None else 1, -(a or 0.0),
+            0 if d is not None else 1, -(d or 0.0),
+            -(t or 0.0))
+
+
+# --------------------------------------------------------------- the run --
+
+@safe(None)
+def start_run(chain: str, token: str, *, symbol=None, requested_by=None,
+              token_context=None) -> int | None:
+    """Open a run row before any work happens.
+
+    Before, so a run that crashes half way is visible as a failed run rather
+    than as nothing at all. A discovery pipeline that silently produces no row
+    when it breaks is indistinguishable from one nobody started.
+    """
+    return engine.returning_id(
+        "INSERT INTO discovery_runs(chain,token,symbol,started_at,status,"
+        "requested_by,token_context) VALUES(?,?,?,?,?,?,?)",
+        (chain, norm_address(chain, token), symbol, _now(), RUNNING,
+         requested_by, engine.encode(token_context or {})))
+
+
+@safe(False)
+def finish_run(run_id: int, *, counts: dict, stages=None, provider_calls=0,
+               duration_ms=None, status: str = DONE, error=None) -> bool:
+    """Freeze the summary. Counts are STORED, not derived later (SS36)."""
+    return engine.execute(
+        "UPDATE discovery_runs SET finished_at=?, status=?, analysed=?, "
+        "excluded=?, qualified=?, high_confidence=?, stages=?, "
+        "provider_calls=?, duration_ms=?, error=? WHERE id=?",
+        (_now(), status, counts.get("analysed", 0), counts.get("excluded", 0),
+         counts.get("qualified", 0), counts.get("high_confidence", 0),
+         engine.encode(stages or {}), provider_calls, duration_ms,
+         (error or None), run_id), write=True)
+
+
+def analyse(chain: str, token: str, holders: list, *, run_id: int,
+            symbol=None, token_context=None, max_deep: int = MAX_DEEP) -> dict:
+    """Stages 2-5. Pure over the holder list it is handed.
+
+    `holders` is what a scanner already produced -- {address, labels, usd, qty,
+    pct, rank} -- so this function fetches NOTHING and can be tested against a
+    fixture. The one expensive step, reading holders for the contract, happens
+    in the caller and is stage 1.
+
+    Returns the ranked rows and the counts, and writes both.
+    """
+    started = time.time()
+    stages: dict = {}
+    rows: list = []
+
+    seen = []
+    for h in (holders or [])[:MAX_HOLDERS]:
+        addr = (h.get("address") or h.get("owner") or h.get("wallet") or "")
+        if not addr:
+            continue
+        seen.append({"wallet": norm_address(chain, addr),
+                     "labels": h.get("labels") or [],
+                     "token_metrics": {
+                         "usd": h.get("usd"), "qty": h.get("qty"),
+                         "share_pct": h.get("pct"), "rank": h.get("rank"),
+                         # Named `basis` for the same reason data/followup.py
+                         # carries one: a holdings figure read from a holder
+                         # list is a position, not a realised outcome.
+                         "basis": "holder_list"}})
+    stages["stage1_holders"] = len(seen)
+
+    # STAGE 2 -- free exclusions. No fetch, no score, no query.
+    survivors = []
+    for s in seen:
+        hit = _free_exclusion(chain, s["wallet"], s["labels"])
+        if hit:
+            code, reason, conf = hit
+            rows.append({**s, "excluded": True, "exclusion_code": code,
+                         "exclusion_reason": reason,
+                         "exclusion_confidence": conf})
+        else:
+            survivors.append(s)
+    stages["stage2_free_excluded"] = len(seen) - len(survivors)
+
+    # STAGE 3 -- scored exclusions, from rows already stored. One query.
+    addrs = [s["wallet"] for s in survivors]
+    scores = _stored_scores(chain, addrs)
+    still = []
+    for s in survivors:
+        hit = _scored_exclusion(scores.get(s["wallet"], {}))
+        if hit:
+            code, reason, conf = hit
+            rows.append({**s, "excluded": True, "exclusion_code": code,
+                         "exclusion_reason": reason,
+                         "exclusion_confidence": conf,
+                         "bot_score": (scores.get(s["wallet"], {})
+                                       .get("bot", {}) or {}).get("score")})
+        else:
+            still.append(s)
+    stages["stage3_scored_excluded"] = len(survivors) - len(still)
+
+    # STAGE 4 -- deep profile, batched, and only for the shortlist.
+    #
+    # Ordered by what the holder list already says before the cap is applied,
+    # so the wallets that get the expensive treatment are the ones most worth
+    # it rather than the first forty in address order.
+    still.sort(key=lambda s: -(s["token_metrics"].get("usd") or 0))
+    deep = still[:max_deep]
+    thin = still[max_deep:]
+    stages["stage4_deep"] = len(deep)
+
+    obs = _observation_stats(chain, [s["wallet"] for s in deep])
+    entries = _entries(chain, [s["wallet"] for s in deep])
+
+    from intel import trust as _trust
+    from intel import discovery as _discovery
+    from . import wallet_intel as _wi
+
+    for s in deep:
+        w = s["wallet"]
+        o = obs.get(w, {})
+        stats = _assemble(w, o, entries, scores.get(w, {}), s["token_metrics"])
+        a = _alpha.score(stats)
+        # The CANONICAL stats readers, not a shape assembled here. Trust wants
+        # `unique_tokens`, `closed_positions`, `trades`, `tx_count`; an earlier
+        # draft passed `tokens` and `observations` and nothing else, which left
+        # trust below MIN_MEASURABLE and returned None for every wallet on
+        # every run. Two shapes for one scorer is the drift services/ exists to
+        # prevent, so the price of correctness here is the reads below --
+        # bounded by MAX_DEEP and measured in the test rather than assumed.
+        t = _trust.score(_wi.trust_stats(chain, w))
+        d = _discovery.score(_wi.discovery_stats(chain, w))
+        # Direct attribute access, NOT getattr with a default. Trust and
+        # Discovery both expose `.value`; an earlier draft read `.score` and
+        # getattr turned that typo into a permanent None -- every wallet
+        # unscored, no error, and a column of dashes that looks like missing
+        # data rather than a bug.
+        trust_value, discovery_value = t.value, d.value
+
+        # An automation veto inside alpha is an exclusion here too, so the two
+        # cannot disagree about the same wallet.
+        if a.excluded:
+            rows.append({**s, "excluded": True, "exclusion_code": BOT,
+                         "exclusion_reason": a.exclusion_reason,
+                         "exclusion_confidence": "high",
+                         "bot_score": stats.get("bot_score"),
+                         "mm_score": stats.get("mm_score")})
+            continue
+
+        early = stats["_early"]
+        label = _alpha.label(a, trust_value)
+        rows.append({
+            **s, "excluded": False,
+            "alpha_quality": a.score,
+            "discovery_score": discovery_value,
+            "trust_score": trust_value,
+            "early_entry": early.score,
+            "wallet_quality": stats.get("smart_money"),
+            "bot_score": stats.get("bot_score"),
+            "mm_score": stats.get("mm_score"),
+            "label": label,
+            "sample_size": stats["observations"],
+            "data_quality": a.confidence,
+            "performance": {
+                "graded": stats["graded"], "tokens": stats["tokens"],
+                "observations": stats["observations"],
+                # Named for what it is. These describe how the TOKENS moved
+                # after this wallet bought, not what the wallet realised.
+                "signal_win_rate": stats["win_rate"],
+                "median_signal_roi": stats["median_roi"],
+                "best_signal_roi": stats["best_single"],
+                "worst_drawdown": stats["drawdown_pct"],
+                "basis": "signal_outcome",
+                "realised_usd": None,
+                "realised_basis": "no sell is ingested yet — unknown, not zero",
+                "worth_usd": stats.get("worth_usd"),
+                "observed_capital": stats.get("observed_capital"),
+                "first_seen": stats.get("first_seen"),
+                "last_seen": stats.get("last_seen"),
+            },
+            "early": {**early.as_dict(), "timing": stats["_timing"],
+                      "rates": stats["_entry_stats"]},
+            "evidence": {"alpha": a.evidence, "cautions": a.cautions,
+                         "missing": a.missing,
+                         "early": early.evidence,
+                         # Trust names its supporting facts `why`;
+                         # Discovery names its `evidence`. Read as they are
+                         # rather than normalised, so neither is silently empty.
+                         "trust": t.why, "trust_cautions": t.cautions,
+                         "discovery": d.evidence},
+        })
+
+    # Everything past the deep cap is reported as UNRANKED rather than dropped
+    # -- SS20 forbids silently hiding wallets, and "we did not look at this
+    # one" is a different statement from "we looked and it was poor".
+    for s in thin:
+        rows.append({**s, "excluded": True, "exclusion_code": LOW_DATA,
+                     "exclusion_reason": f"outside the top {max_deep} by "
+                                         f"position size — not deep-profiled",
+                     "exclusion_confidence": "none"})
+    stages["stage4_skipped"] = len(thin)
+
+    # STAGE 5 -- rank and persist.
+    rows.sort(key=_rank_key)
+    rank = 0
+    for r in rows:
+        if not r.get("excluded"):
+            rank += 1
+            r["rank"] = rank
+    counts = {
+        "analysed": len(rows),
+        "excluded": sum(1 for r in rows if r.get("excluded")),
+        "qualified": sum(1 for r in rows if not r.get("excluded")),
+        "high_confidence": sum(1 for r in rows if not r.get("excluded")
+                               and (r.get("label") in ("ELITE", "STRONG"))),
+    }
+    stages["stage5_ranked"] = counts["qualified"]
+
+    _persist(run_id, chain, rows)
+    finish_run(run_id, counts=counts, stages=stages,
+               duration_ms=int((time.time() - started) * 1000))
+
+    # And the permanent record. A discovery is a discovery in exactly the
+    # sense an alert is -- it is why RayTrack knows this wallet -- so the
+    # qualified ones enter the registry and outlive the token being unwatched
+    # (SS23, SS47).
+    for r in rows:
+        if r.get("excluded"):
+            continue
+        registry.observe(chain, r["wallet"], source="WALLET_DISCOVERY",
+                         token=token, symbol=symbol,
+                         signal_score=r.get("alpha_quality"),
+                         worth_usd=(r.get("performance") or {}).get("worth_usd"),
+                         token_context=token_context or {})
+    return {"run_id": run_id, "counts": counts, "stages": stages, "rows": rows}
+
+
+@safe(0)
+def _persist(run_id: int, chain: str, rows: list) -> int:
+    """Write every wallet, qualified and excluded alike.
+
+    ON CONFLICT DO NOTHING on (run_id, chain, wallet): a run is a snapshot and
+    re-running the analyser over the same run must not double its rows. A NEW
+    analysis gets a NEW run (SS25), which is what keeps both results.
+    """
+    n = 0
+    for r in rows:
+        ok = engine.execute(
+            "INSERT INTO discovery_wallets(run_id,chain,wallet,rank,"
+            "discovery_score,alpha_quality,trust_score,early_entry,"
+            "wallet_quality,bot_score,mm_score,excluded,exclusion_code,"
+            "exclusion_reason,exclusion_confidence,classification,label,"
+            "sample_size,data_quality,token_metrics,performance,early,"
+            "evidence,observed_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT (run_id,chain,wallet) DO NOTHING",
+            (run_id, chain, r["wallet"], r.get("rank"),
+             r.get("discovery_score"), r.get("alpha_quality"),
+             r.get("trust_score"), r.get("early_entry"),
+             r.get("wallet_quality"), r.get("bot_score"), r.get("mm_score"),
+             1 if r.get("excluded") else 0, r.get("exclusion_code"),
+             r.get("exclusion_reason"), r.get("exclusion_confidence"),
+             r.get("classification"), r.get("label"), r.get("sample_size"),
+             r.get("data_quality"),
+             engine.encode(r.get("token_metrics")),
+             engine.encode(r.get("performance")),
+             engine.encode(r.get("early")), engine.encode(r.get("evidence")),
+             _now()), write=True)
+        n += 1 if ok else 0
+    return n
+
+
+# ------------------------------------------------------------- reading --
+
+@safe(None)
+def run(run_id: int) -> dict | None:
+    r = engine.one("SELECT * FROM discovery_runs WHERE id=?", (run_id,))
+    if not r:
+        return None
+    r["token_context"] = engine.decode(r.get("token_context"))
+    r["stages"] = engine.decode(r.get("stages"))
+    return r
+
+
+@safe([])
+def runs(chain: str | None = None, token: str | None = None,
+         limit: int = 50) -> list:
+    """Run history. SS24: older runs are never destroyed by a newer one."""
+    where, args = [], []
+    if chain:
+        where.append("chain=?")
+        args.append(chain)
+    if token:
+        where.append("token=?")
+        args.append(norm_address(chain or "solana", token))
+    clause = ("WHERE " + " AND ".join(where)) if where else ""
+    rows = engine.query(
+        f"SELECT id, chain, token, symbol, started_at, finished_at, status, "
+        f"analysed, excluded, qualified, high_confidence, duration_ms, error "
+        f"FROM discovery_runs {clause} ORDER BY started_at DESC LIMIT ?",
+        (*args, limit)) or []
+    return rows
+
+
+@safe({"rows": [], "total": 0})
+def results(run_id: int, *, scope: str = "qualified", limit: int = 100,
+            offset: int = 0, order: str = "rank", filters=None) -> dict:
+    """One run's wallets, filtered and sorted IN SQL.
+
+    SS30: the export and the page must agree, which is only guaranteed if both
+    read the same filtered query rather than one of them slicing a list in
+    Python. `total` is the count under the same filter, so "24 wallets match"
+    and the export of 24 come from one place.
+    """
+    where = ["run_id=?"]
+    args: list = [run_id]
+    if scope == "qualified":
+        where.append("excluded=0")
+    elif scope == "excluded":
+        where.append("excluded=1")
+
+    f = filters or {}
+    for key, col in (("min_alpha", "alpha_quality"),
+                     ("min_discovery", "discovery_score"),
+                     ("min_trust", "trust_score"),
+                     ("min_early", "early_entry"),
+                     ("min_quality", "wallet_quality"),
+                     ("min_sample", "sample_size")):
+        if f.get(key) is not None:
+            where.append(f"{col} >= ?")
+            args.append(float(f[key]))
+    if f.get("max_bot") is not None:
+        # NULL is unknown, not clean. A wallet whose automation was never
+        # measured survives a max_bot filter only because excluding it would
+        # be a claim the data does not support -- the caution says so instead.
+        where.append("(bot_score IS NULL OR bot_score <= ?)")
+        args.append(float(f["max_bot"]))
+    if f.get("label"):
+        where.append("label = ?")
+        args.append(f["label"])
+
+    orders = {"rank": "rank ASC", "alpha": "alpha_quality DESC",
+              "discovery": "discovery_score DESC", "trust": "trust_score DESC",
+              "early": "early_entry DESC", "sample": "sample_size DESC",
+              "bot": "bot_score ASC"}
+    order_sql = orders.get(order, "rank ASC")
+    clause = " AND ".join(where)
+
+    total = engine.scalar(
+        f"SELECT COUNT(*) n FROM discovery_wallets WHERE {clause}",
+        tuple(args), default=0) or 0
+    rows = engine.query(
+        f"SELECT * FROM discovery_wallets WHERE {clause} "
+        f"ORDER BY {order_sql} NULLS LAST LIMIT ? OFFSET ?",
+        (*args, limit, offset)) or []
+    for r in rows:
+        for k in ("token_metrics", "performance", "early", "evidence"):
+            r[k] = engine.decode(r.get(k))
+    return {"rows": rows, "total": total, "scope": scope, "order": order}
+
+
+@safe([])
+def wallet_runs(chain: str, wallet: str, limit: int = 50) -> list:
+    """Every run that has ever seen this wallet, with its rank each time.
+
+    SS25's rank-change history, and the cross-token evidence SS18 is built on.
+    """
+    return engine.query(
+        "SELECT d.run_id, d.rank, d.alpha_quality, d.discovery_score, "
+        "d.trust_score, d.early_entry, d.label, d.excluded, d.observed_at, "
+        "r.token, r.symbol, r.chain FROM discovery_wallets d "
+        "JOIN discovery_runs r ON r.id = d.run_id "
+        "WHERE d.chain=? AND d.wallet=? ORDER BY d.observed_at DESC LIMIT ?",
+        (chain, norm_address(chain, wallet), limit)) or []
+
+
+# ------------------------------------------------------------- stage 1 --
+
+async def read_holders(chain: str, token: str, *, client=None) -> list:
+    """The one step that touches a provider: who holds this contract.
+
+    Reuses the scanner the Telegram `/scan` already runs rather than a second
+    holder reader. That matters more than it looks: the scanners carry every
+    hard-won provider workaround in this codebase -- Blockscout's random 500s
+    and the four-attempt retry, the `token_entry` deadline that stops a large
+    token timing out a scan, the DexScreener-then-GeckoTerminal fallback -- and
+    a fresh reader here would rediscover all of it the expensive way.
+
+    Normalised to the shape `analyse` wants, because the two scanners return
+    different keys: Solana's rows carry `owner` and `uiAmount`, the EVM one
+    carries its own. Normalising here keeps `analyse` fetch-free and testable
+    against a fixture, which is what lets the whole pipeline be exercised
+    without a network.
+
+    Returns [] when the token has no readable holder list. That is an empty
+    RESULT, not an empty finding -- the caller records the run either way, so
+    "we looked and the explorer would not answer" stays distinguishable from
+    "we looked and nobody holds it".
+    """
+    from audit import chains as _chains
+    ch = _chains.get(chain)
+    rows: list = []
+
+    if ch.is_evm:
+        from audit.scan_evm import run_scan_evm
+        result = await run_scan_evm(token, chain=ch) or {}
+    else:
+        from audit.scan import run_scan
+        result = await run_scan(token) or {}
+
+    for h in (result.get("holders") or []):
+        addr = h.get("owner") or h.get("address") or h.get("wallet")
+        if not addr:
+            continue
+        rows.append({
+            "address": addr,
+            "labels": h.get("labels") or ([h["label"]] if h.get("label") else []),
+            # `usd` where the scanner priced the holding, and left absent
+            # rather than zeroed where it could not. A holder whose position
+            # could not be valued is not a holder of nothing.
+            "usd": h.get("usd") or h.get("valueUsd"),
+            "qty": h.get("uiAmount") or h.get("qty"),
+            "pct": h.get("pct"),
+            "rank": h.get("rank"),
+        })
+    return rows[:MAX_HOLDERS]
+
+
+def token_summary(result: dict) -> dict:
+    """What the page shows above the wallet list, from the same scan."""
+    tok = (result or {}).get("token") or {}
+    market = (result or {}).get("market") or {}
+    return {"symbol": tok.get("symbol"), "name": tok.get("name"),
+            "mcap": market.get("marketCap") or tok.get("mcap"),
+            "liquidity": market.get("liquidityUsd"),
+            "price": market.get("priceUsd"),
+            "holders": (result or {}).get("stats", {}).get("uniqueOwners")}

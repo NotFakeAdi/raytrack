@@ -16,6 +16,37 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.09.88",
+        "headline": "Wallets discovered are now kept forever",
+        "added": [
+            "Every wallet an alert names is now written to a <b>permanent "
+            "record</b> \u2014 what it did, on which token, what the bot thought "
+            "of it at the time, and why. Scans add theirs too, but only the "
+            "holders the scanner actually flagged.",
+            "<b>Unwatching a token no longer forgets what it taught you.</b> "
+            "The watch ends; the wallets, their history, their alerts and "
+            "their performance all stay. That is the point of the record and "
+            "there is a test that deletes the watch outright to prove it.",
+            "A <b>Discovery Value</b> per wallet: not how good a trader it "
+            "looks like, but how much it has been worth to <i>us</i>. A wallet "
+            "that was right once on one token scores below one that has been "
+            "right repeatedly across many \u2014 measured, 49.6 against 87.2.",
+            "A candidate queue that <b>suggests</b> wallets worth promoting, "
+            "with the evidence and the blockers on every row. Nothing is "
+            "promoted automatically; the system recommends and you approve.",
+            "<b>Wallet exports</b> in three formats \u2014 readable text, CSV and "
+            "JSON \u2014 for one token or for the whole database, filtered. A "
+            "field the bot never read says <i>unknown</i> rather than 0.",
+        ],
+        "fixed": [
+            "Every scan since the line was written has silently failed to "
+            "record its holder count, and thrown away the token snapshot that "
+            "followed it \u2014 a read of the wrong field, raising inside a "
+            "guard that swallowed it. Found by putting a real scan result "
+            "through the recorder rather than a fixture.",
+        ],
+    },
+    {
         "version": "2026.09.09.87",
         "headline": "The last of the old automatic follow-ups are cleared",
         "changed": [

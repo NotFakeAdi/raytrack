@@ -16,6 +16,23 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.09.93",
+        "headline": "The dashboard stops asking the database the same thing twice",
+        "fixed": [
+            "The <b>Wallets</b> page ran one extra database query per wallet "
+            "it showed, against a table it had already read in the same "
+            "statement. A page of fifty wallets cost fifty-one reads; it now "
+            "costs one, whatever the page size.",
+            "The <b>Database</b> page counted every table with its own "
+            "separate query — 76 round trips per load. It is 3 now, with the "
+            "same numbers.",
+        ],
+        "notes": [
+            "Nothing about alerts, scoring or intelligence changed. These are "
+            "the same answers, fetched once instead of repeatedly.",
+        ],
+    },
+    {
         "version": "2026.09.09.92",
         "headline": "Wallet Discovery: paste a contract, get the wallets worth watching",
         "added": [

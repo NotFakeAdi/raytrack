@@ -1577,6 +1577,22 @@ async def health():
     except Exception as e:
         state["followups"] = {"error": f"{type(e).__name__}: {str(e)[:80]}"}
 
+    # What the per-token enrichment budget turned away.
+    #
+    # A skipped buy used to be a bare `return None` -- no log, nothing here --
+    # so a real dormant wallet putting $2.26k into a busy token produced
+    # exactly the same silence as no dormant wallet buying at all. Reported
+    # live before it was visible, which is the definition of a blind spot.
+    try:
+        lk = watch.lookup_health()
+        state["lookups"] = lk
+        if lk.get("skipped_total"):
+            missing.append(
+                f"{lk['skipped_total']} first-time buyer(s) went unexamined — "
+                f"per-token enrichment budget spent")
+    except Exception as e:
+        state["lookups"] = {"error": f"{type(e).__name__}: {str(e)[:80]}"}
+
     # Tracking, which is now the only recurring provider spend in the bot.
     #
     # SS27. The number that matters is `provider_calls`: if tracking is off

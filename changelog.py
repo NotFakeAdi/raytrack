@@ -16,6 +16,25 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.09.94",
+        "headline": "A big buy can no longer be crowded out by small ones",
+        "fixed": [
+            "<b>A dormant wallet put $2.26k into PURR and no alert arrived.</b> "
+            "PURR was watched and the buy was nine times the size floor, but "
+            "each token only enriches so many first-time buyers an hour and "
+            "smaller buys had already spent it — so the one worth seeing was "
+            "dropped, with nothing logged and nothing on the health page. "
+            "Part of that budget is now reserved for buys big enough to be "
+            "worth it, and skips are counted and reported. Same number of "
+            "lookups per hour; spent on better buys.",
+        ],
+        "notes": [
+            "Several parts of the bot asking for the same token's market data "
+            "at the same moment now share one lookup instead of making one "
+            "each — eight became one, measured.",
+        ],
+    },
+    {
         "version": "2026.09.09.93",
         "headline": "The dashboard stops asking the database the same thing twice",
         "fixed": [

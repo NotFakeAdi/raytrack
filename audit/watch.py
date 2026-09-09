@@ -1108,13 +1108,69 @@ async def remove_all(chat_id) -> list[str]:
         return stopped
 
 
-def _may_look_up(entry: dict) -> bool:
+# Of the hourly budget, this many are reserved for buys worth reserving it for.
+#
+# Reported live 2026-09-09: a wallet dormant for a month put $2.26k into PURR
+# and no alert arrived. PURR was watched, the buy was nine times the size
+# floor, and the wallet was exactly the kind this bot exists to find -- but
+# PURR is busy, forty first-time buyers had already been enriched that hour,
+# and the budget is first-come-first-served. The forty-first buyer is dropped
+# whether it put in $260 or $26,000.
+#
+# So the budget is split rather than raised: small buys may consume only the
+# unreserved part, and the reserve stays available for the ones that are worth
+# a Helius call. This spends no more credits per hour than before -- it spends
+# them on better buys.
+BIG_BUY_USD = float(os.getenv("WATCH_BIG_BUY_USD", "1000"))
+RESERVED_LOOKUPS = int(os.getenv("WATCH_RESERVED_LOOKUPS", "15"))
+
+# What the budget turned away, so it stops being invisible. A skip used to be a
+# bare `return None` with no log line and nothing on /health, which is
+# indistinguishable from "no dormant wallet bought" -- and that is precisely
+# how this was reported: a real ape, no notification, and no way to tell why.
+SKIPPED: dict[str, int] = {}
+
+
+def _may_look_up(entry: dict, usd: float = 0.0) -> bool:
+    """Is this token's hourly enrichment budget available for a buy this size?
+
+    `usd` defaults to 0 so the EVM caller, which has its own size floor before
+    this point, keeps its previous behaviour until it passes one.
+    """
     now = time.time()
     entry["lookups"] = [t for t in (entry.get("lookups") or []) if now - t < 3600]
-    if len(entry["lookups"]) >= HOURLY_LOOKUPS:
+    used = len(entry["lookups"])
+    # A big buy may use the whole budget; a small one may not touch the reserve.
+    ceiling = (HOURLY_LOOKUPS if usd >= BIG_BUY_USD
+               else max(0, HOURLY_LOOKUPS - RESERVED_LOOKUPS))
+    if used >= ceiling:
+        mint = entry.get("mint") or entry.get("symbol") or "?"
+        SKIPPED[mint] = SKIPPED.get(mint, 0) + 1
+        # Logged once per token per budget window rather than per buy: a busy
+        # token would otherwise print this hundreds of times an hour, which is
+        # the log noise SS30 asks to avoid.
+        if SKIPPED[mint] == 1 or SKIPPED[mint] % 25 == 0:
+            print(f"[watch] {mint} enrichment budget spent "
+                  f"({used}/{HOURLY_LOOKUPS} this hour); skipped a "
+                  f"${usd:,.0f} buy — {SKIPPED[mint]} skipped so far")
         return False
     entry["lookups"].append(now)
     return True
+
+
+def lookup_health() -> dict:
+    """What the budget turned away, for /health.
+
+    Non-zero here means real buyers went unexamined, which is a decision the
+    bot made and should be able to show rather than a silence somebody has to
+    notice from the outside.
+    """
+    return {"hourly_budget": HOURLY_LOOKUPS,
+            "reserved_for_big": RESERVED_LOOKUPS,
+            "big_buy_usd": BIG_BUY_USD,
+            "skipped_by_token": dict(sorted(SKIPPED.items(),
+                                            key=lambda kv: -kv[1])[:10]),
+            "skipped_total": sum(SKIPPED.values())}
 
 
 def _prior(entry: dict, wallet: str) -> dict | None:
@@ -1555,7 +1611,7 @@ async def judge_base(client, leg: dict, entry: dict) -> dict | None:
             return None
         return await _note(client, mint, wallet)
 
-    if not _may_look_up(entry):
+    if not _may_look_up(entry, usd):
         return None
     entry.setdefault("alerted", {})[wallet] = {
         "at": int(time.time()), "labels": [], "claimed": True, "buys": 1,
@@ -1807,7 +1863,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     # size floor guards.
     if usd < MIN_BUY_USD:
         return None
-    if not _may_look_up(entry):
+    if not _may_look_up(entry, usd):
         return None
 
     # Claim the wallet NOW, before anything is awaited.

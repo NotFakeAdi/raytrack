@@ -5678,17 +5678,35 @@ def test_one_token_cannot_spend_the_whole_quota():
     cap is the only thing standing between one launch and the bot's whole hour.
     """
     from audit import watch
-    entry = {}
+    watch.SKIPPED.clear()
+
+    # The cap is now SPLIT rather than flat -- part of it is reserved for buys
+    # big enough to be worth a Helius call, after a real dormant $2.26k ape was
+    # dropped because forty smaller buys had spent the hour first. The total
+    # spend per token per hour is unchanged, which is what this test is for.
+    big = {}
     allowed = sum(1 for _ in range(watch.HOURLY_LOOKUPS + 10)
-                  if watch._may_look_up(entry))
+                  if watch._may_look_up(big, watch.BIG_BUY_USD))
     check("exactly the cap gets through", allowed, watch.HOURLY_LOOKUPS)
     check("and the refusals are not forgotten",
-          len(entry["lookups"]), watch.HOURLY_LOOKUPS)
+          len(big["lookups"]), watch.HOURLY_LOOKUPS)
+
+    # A small buy may only reach the unreserved part, so it can never crowd a
+    # big one out -- but it still cannot exceed the cap either.
+    small = {}
+    got = sum(1 for _ in range(watch.HOURLY_LOOKUPS + 10)
+              if watch._may_look_up(small, 10.0))
+    check("a small buy stops at the unreserved part", got,
+          watch.HOURLY_LOOKUPS - watch.RESERVED_LOOKUPS)
+    check("which is less than the whole quota",
+          got < watch.HOURLY_LOOKUPS, True)
 
     # An hour later the window has rolled and the token can be looked at again.
     import time as _t
-    entry["lookups"] = [_t.time() - 3601] * watch.HOURLY_LOOKUPS
-    check("an hour later it may look again", watch._may_look_up(entry), True)
+    big["lookups"] = [_t.time() - 3601] * watch.HOURLY_LOOKUPS
+    check("an hour later it may look again",
+          watch._may_look_up(big, watch.BIG_BUY_USD), True)
+    watch.SKIPPED.clear()
 
 
 def test_a_first_buy_is_claimed_before_anything_is_awaited():
@@ -13656,6 +13674,214 @@ def test_the_database_page_counts_every_table_without_a_round_trip_each():
     check("empty tables read as 0, not None", len(empties) > 0, True)
     check("no table silently vanished",
           set(out["tables"]) == set(schema.TABLES), True)
+
+
+def test_concurrent_askers_for_one_token_make_one_provider_call():
+    """The TTL cache only ever helped callers that arrived one at a time.
+
+    Measured 2026-09-09: eight simultaneous asks for one token made eight
+    provider calls, because every one checked the cache before any had written
+    to it. That is the normal shape here, not a corner case -- an alert
+    snapshot, the chart's scale, a watchlist row and a scan all reach for the
+    same token at once, against a free index this bot shares with everyone
+    else on its IP.
+
+    Worse on the unhappy path: when DexScreener refused, each caller fell
+    through to Jupiter AND GeckoTerminal independently, so eight askers became
+    twenty-four calls at the exact moment the providers were least able to
+    answer.
+    """
+    import asyncio
+    from audit import market
+
+    n = {"dex": 0, "jup": 0, "gecko": 0}
+
+    async def dex_ok(c, m, attempt=0):
+        n["dex"] += 1
+        await asyncio.sleep(0.02)
+        return {"priceUsd": 1.0, "marketCap": 1e6, "pools": ["p"]}
+
+    async def dex_refuses(c, m, attempt=0):
+        n["dex"] += 1
+        await asyncio.sleep(0.02)
+        return None
+
+    async def jup(c, m):
+        n["jup"] += 1
+        await asyncio.sleep(0.02)
+        return None
+
+    async def gecko(c, m):
+        n["gecko"] += 1
+        await asyncio.sleep(0.02)
+        return {"priceUsd": 2.0, "marketCap": 2e6}
+
+    real = (market._fetch_market, market.jupiter_market, market.gecko_market)
+
+    def reset():
+        for k in n:
+            n[k] = 0
+        market._cache.clear()
+        market._inflight.clear()
+
+    SOL = "So1111111111111111111111111111111111111111"
+    try:
+        market.jupiter_market, market.gecko_market = jup, gecko
+
+        market._fetch_market = dex_ok
+        reset()
+        got = asyncio.run(_gather_market(market, SOL, 8))
+        check("eight concurrent asks make ONE call", n["dex"], 1)
+        check("and every caller gets the answer",
+              all(g and g.get("priceUsd") == 1.0 for g in got), True)
+
+        # The unhappy path is the one that mattered.
+        market._fetch_market = dex_refuses
+        reset()
+        got = asyncio.run(_gather_market(market, SOL, 8))
+        check("a refusing index is asked once, not eight times", n["dex"], 1)
+        check("and the fallback answer still reaches every caller",
+              all(g and g.get("priceUsd") == 2.0 for g in got), True)
+
+        # Different tokens must never share a flight.
+        market._fetch_market = dex_ok
+        reset()
+        asyncio.run(_gather_market_many(market, [f"So{i}" for i in range(5)]))
+        check("five different tokens make five calls", n["dex"], 5)
+
+        # A failure is shared, then released -- the next caller retries rather
+        # than inheriting a cached failure.
+        async def boom(c, m, attempt=0):
+            n["dex"] += 1
+            await asyncio.sleep(0.01)
+            raise RuntimeError("index down")
+
+        market._fetch_market = boom
+        reset()
+        out = asyncio.run(_gather_market(market, SOL, 4, catch=True))
+        check("a failing fetch is attempted once", n["dex"], 1)
+        check("and every caller sees the failure rather than a false None",
+              all(isinstance(r, Exception) for r in out), True)
+        check("the in-flight map is left clean",
+              not market._inflight, True)
+
+        market._fetch_market = dex_ok
+        n["dex"] = 0
+        asyncio.run(_gather_market(market, SOL, 1))
+        check("so the next caller starts a fresh attempt", n["dex"], 1)
+    finally:
+        market._fetch_market, market.jupiter_market, market.gecko_market = real
+        market._cache.clear()
+        market._inflight.clear()
+
+
+async def _gather_market(market, mint, n, catch=False):
+    import asyncio
+    return await asyncio.gather(*(market.market_for(None, mint)
+                                  for _ in range(n)),
+                                return_exceptions=catch)
+
+
+async def _gather_market_many(market, mints):
+    import asyncio
+    return await asyncio.gather(*(market.market_for(None, m) for m in mints))
+
+
+def test_a_cancelled_follower_cannot_cancel_the_fetch_others_are_waiting_on():
+    """A scan timing out must not take the alert path's market read with it.
+
+    Followers await through `shield` for exactly this: without it, cancelling
+    one waiter cancels the shared future, and every other caller gets a
+    CancelledError for a fetch that was going to succeed.
+    """
+    import asyncio
+    from audit import market
+
+    calls = [0]
+
+    async def slow(c, m, attempt=0):
+        calls[0] += 1
+        await asyncio.sleep(0.15)
+        return {"priceUsd": 3.0, "marketCap": 1e6}
+
+    real = market._fetch_market
+
+    async def run():
+        market._fetch_market = slow
+        market._cache.clear()
+        market._inflight.clear()
+        SOL = "So2222222222222222222222222222222222222222"
+        leader = asyncio.create_task(market.market_for(None, SOL))
+        await asyncio.sleep(0.02)
+        follower = asyncio.create_task(market.market_for(None, SOL))
+        await asyncio.sleep(0.02)
+        follower.cancel()
+        try:
+            await follower
+        except asyncio.CancelledError:
+            pass
+        return await leader
+
+    try:
+        got = asyncio.run(run())
+        check("the leader still completes", (got or {}).get("priceUsd"), 3.0)
+        check("and the provider was asked once", calls[0], 1)
+    finally:
+        market._fetch_market = real
+        market._cache.clear()
+        market._inflight.clear()
+
+def test_a_big_buy_is_not_crowded_out_by_small_ones():
+    """Reported live: a wallet dormant a month put $2.26k into PURR and no
+    alert arrived.
+
+    PURR was watched, the buy was nine times the size floor, and the wallet was
+    exactly what this bot exists to find. But PURR is busy, the per-token
+    hourly enrichment budget is first-come-first-served, and smaller first-time
+    buyers had already spent it. The next one is dropped whether it put in $260
+    or $26,000 -- with no log line and nothing on /health, so the miss was
+    indistinguishable from nobody having bought at all.
+
+    The budget is SPLIT rather than raised: the same forty Helius calls an
+    hour, spent on better buys.
+    """
+    from audit import watch
+    watch.SKIPPED.clear()
+    entry = {"mint": "PURRMINT", "symbol": "PURR", "lookups": []}
+    unreserved = watch.HOURLY_LOOKUPS - watch.RESERVED_LOOKUPS
+
+    small = sum(1 for _ in range(watch.HOURLY_LOOKUPS)
+                if watch._may_look_up(entry, 260.0))
+    check("small buys cannot consume the whole budget", small, unreserved)
+    check("the reserve is untouched by them", len(entry["lookups"]), unreserved)
+
+    check("so a big buy arriving late is still examined",
+          watch._may_look_up(entry, 2260.0), True)
+    check("while another small one is not",
+          watch._may_look_up(entry, 260.0), False)
+
+    # The cap still exists. This must spend no more per hour than before.
+    fresh = {"mint": "OTHER", "lookups": []}
+    big = sum(1 for _ in range(watch.HOURLY_LOOKUPS * 2)
+              if watch._may_look_up(fresh, 5000.0))
+    check("big buys are still capped at the hourly budget", big,
+          watch.HOURLY_LOOKUPS)
+
+    # And the skip is no longer invisible.
+    h = watch.lookup_health()
+    check("skips are counted", h["skipped_total"] > 0, True)
+    check("per token", "PURRMINT" in h["skipped_by_token"], True)
+    check("and the budget is reported", h["hourly_budget"],
+          watch.HOURLY_LOOKUPS)
+
+    # The threshold is inclusive: a buy exactly on the line is not silently
+    # treated as small.
+    edge = {"mint": "EDGE", "lookups": []}
+    for _ in range(unreserved):
+        watch._may_look_up(edge, 10.0)
+    check("a buy exactly at the threshold reaches the reserve",
+          watch._may_look_up(edge, watch.BIG_BUY_USD), True)
+    watch.SKIPPED.clear()
 
 
 if __name__ == "__main__":

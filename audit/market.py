@@ -85,12 +85,93 @@ def _note(where: str, ok: bool, status=None) -> None:
 _CACHE_TTL = 25.0
 _cache: dict[str, tuple[float, dict | None]] = {}
 
+# One in-flight fetch per mint, so CONCURRENT askers share a call.
+#
+# The TTL cache above only ever helped callers that arrived one after another.
+# Measured 2026-09-09: eight simultaneous asks for one token made eight
+# provider calls, because every one of them checked the cache before any of
+# them had written to it. That is the normal shape here rather than a corner
+# case -- an alert snapshot, the chart's scale, a watchlist row and a scan all
+# reach for the same token at once, against a free index this bot shares with
+# everyone else on its IP.
+#
+# Deliberately NOT a durable cache. A 25-second entry has expired by the time
+# a redeploy finishes, so persisting it would save nothing; the loss is
+# concurrency, not restarts, and this is the fix for that.
+_inflight: dict[str, asyncio.Future] = {}
+
+
+async def _single(flights: dict, key: str, make):
+    """Run `make()` once per key, however many callers arrive at once.
+
+    The follower awaits the leader's future through `shield`, so a follower
+    being cancelled -- a scan timing out, a request being dropped -- cannot
+    cancel the fetch that the other seven are still waiting on.
+
+    A failure is shared too, deliberately. Letting each follower retry
+    separately is how one refusing index becomes eight calls to a rate limiter
+    that is already saying no, which is the retry storm this exists to prevent.
+    The key is released either way, so the NEXT caller starts a fresh attempt
+    rather than inheriting a cached failure.
+    """
+    loop = asyncio.get_running_loop()
+    me = asyncio.current_task()
+    entry = flights.get(key)
+    running, owner = entry if entry else (None, None)
+
+    # A task must never wait on its own flight.
+    #
+    # `market_for` and the cards beneath it re-enter the same mint inside one
+    # task -- the dormant-list card is one such path. With a naive flight the
+    # task then awaits a future only it can resolve, and the whole loop stops:
+    # traced 2026-09-09 as three entries, zero exits, and a test suite that
+    # went from 200 seconds to never finishing. Re-entry runs the fetch
+    # directly instead; the TTL cache above absorbs the repeat, and the
+    # alternative is a deadlock in production rather than a duplicate call.
+    if owner is not None and owner is me:
+        return await make()
+    # A future belongs to the loop that created it. If a previous loop was torn
+    # down mid-flight -- which is every `asyncio.run` that ends while a fetch is
+    # outstanding, and every test that does so -- the entry left behind can
+    # never complete, and awaiting it here would hang forever on a dead loop.
+    # Treated as absent rather than awaited.
+    if running is not None and running.get_loop() is not loop:
+        running = None
+    if running is not None:
+        return await asyncio.shield(running)
+
+    fut: asyncio.Future = loop.create_future()
+    flights[key] = (fut, me)
+    try:
+        out = await make()
+    except BaseException as e:
+        if not fut.done():
+            fut.set_exception(e)
+        # Retrieve it, or asyncio logs a never-retrieved exception when no
+        # follower happened to be waiting.
+        fut.exception()
+        raise
+    else:
+        if not fut.done():
+            fut.set_result(out)
+        return out
+    finally:
+        # In a finally so the key is released even if this coroutine is
+        # cancelled or its loop is closing. A key left behind is a token that
+        # can never be fetched again in this process.
+        held = flights.get(key)
+        if held and held[0] is fut:
+            del flights[key]
+
 
 async def get_market(client: httpx.AsyncClient, mint: str, attempt: int = 0) -> dict | None:
     hit = _cache.get(mint)
     if hit and time.time() - hit[0] < _CACHE_TTL:
         return hit[1]
-    row = await _fetch_market(client, mint, attempt)
+
+    row = await _single(_inflight, mint,
+                        lambda: _fetch_market(client, mint, attempt))
+
     # Only a real answer is cached. Caching a failure would turn one rate limit
     # into twenty-five seconds of pretending the token does not exist.
     if row:
@@ -233,6 +314,21 @@ async def market_for(client: httpx.AsyncClient, mint: str) -> dict | None:
     DexScreener first because it is the deeper of the two and carries every
     pool. Jupiter second because it is the only one that has a launchpad token
     before its curve migrates, which is when most of these get pasted.
+
+    **Deliberately NOT single-flighted as a whole**, though the duplication is
+    real: when DexScreener refuses, concurrent callers each fall through to
+    Jupiter and GeckoTerminal, so eight askers become sixteen fallback calls.
+
+    Wrapping the whole chain fixes that and deadlocks. `market_for` is re-entered
+    for the SAME mint from inside its own call tree -- the dormant-list card is
+    one such path -- and with a flight held on the outer function that task ends
+    up awaiting a future only it can resolve. Traced 2026-09-09: three entries,
+    zero exits, and the suite went from 200 seconds to never finishing.
+
+    So the flight lives on `get_market` alone, which is a leaf and cannot
+    re-enter itself. That collapses the common case -- eight concurrent asks,
+    one DexScreener call -- and leaves the refused-path duplication as a known
+    cost rather than trading a real deadlock for it.
     """
     m = await get_market(client, mint)
     if (m or {}).get("priceUsd"):

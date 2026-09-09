@@ -51,6 +51,17 @@ RELEASES = [
             "\u201clikely\u201d, because co-occurrence is not ownership.",
         ],
         "fixed": [
+            "<b>Tracking cards now say which token.</b> A subscription "
+            "saved before the symbol was known printed “token — "
+            "tracking update” and never named the thing it was about. "
+            "The card leads with the symbol, carries the contract address, "
+            "and subscriptions already running heal themselves rather than "
+            "only new ones.",
+            "<b>Addresses on those cards can actually be copied now.</b> "
+            "They were the shortened form inside a copy block — so "
+            "tapping one gave you <code>GSa2Uw…BpWU</code>, which "
+            "pastes into nothing. Full addresses, on their own line, the "
+            "way every other card here already did it.",
             "A dormancy row could print <b>\u201cUNKNOWN \u00b7 VERIFIED\u201d "
             "on one line</b>, contradicting itself, when the stored verdict "
             "predated the column. The word now comes from the same band that "

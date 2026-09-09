@@ -110,11 +110,30 @@ def due(limit: int = 25) -> list[dict]:
     expiry passing and the sweep noticing.
     """
     now = _now()
+    # The symbol is COALESCED from `tokens` rather than trusted from the row.
+    # A subscription saved before the symbol was known stores NULL, and the
+    # card then rendered "token - tracking update" and never said which token.
+    # Filling it here fixes the rows that already exist as well as new ones,
+    # and costs one indexed join on a query that returns at most `limit` rows.
+    # Aliased to its OWN name, not to `symbol`. `t.*` already yields a column
+    # called `symbol`, and two columns of one name collapse into whichever the
+    # driver happened to keep -- which was the NULL. Merged explicitly below,
+    # where the precedence is visible.
     rows = engine.query(
-        "SELECT * FROM tracking WHERE status=? AND expires_at>? "
-        "AND next_check_ts IS NOT NULL AND next_check_ts<=? "
-        "ORDER BY next_check_ts LIMIT ?", (ACTIVE, now, now, limit))
-    return [_decode(r) for r in rows]
+        "SELECT t.*, tk.symbol AS token_symbol FROM tracking t "
+        "LEFT JOIN tokens tk ON tk.chain = t.chain AND tk.address = t.token "
+        "WHERE t.status=? AND t.expires_at>? "
+        "AND t.next_check_ts IS NOT NULL AND t.next_check_ts<=? "
+        "ORDER BY t.next_check_ts LIMIT ?", (ACTIVE, now, now, limit))
+    out = []
+    for r in rows:
+        sub = _decode(r)
+        if not sub.get("symbol"):
+            sub["symbol"] = sub.pop("token_symbol", None)
+        else:
+            sub.pop("token_symbol", None)
+        out.append(sub)
+    return out
 
 
 # ----------------------------------------------------------------- write --

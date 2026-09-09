@@ -2157,9 +2157,11 @@ def _connections_block(intel: dict) -> list[str]:
     rows = []
     for r in related[:3]:
         why = "; ".join(e["text"] for e in (r.get("evidence") or [])[:2])
-        rows.append(f"<code>{esc(_short_addr(r['wallet']))}</code> — "
-                    f"<b>{esc(r.get('level') or '')}</b> "
+        # Full address: a related wallet is one somebody goes and looks at,
+        # and a truncated code block cannot be pasted anywhere.
+        rows.append(f"<b>{esc(r.get('level') or '')}</b> "
                     f"{r['score']:.0f}/100")
+        rows.append(f"<code>{esc(r['wallet'])}</code>")
         if why:
             rows.append(f"<i>  {esc(why)}</i>")
     found = c.get("found")
@@ -3332,8 +3334,11 @@ def wallet_track_update(sub: dict, events: list) -> str:
     that let somebody believe otherwise would make the bot look broken exactly
     when it was working as built.
     """
-    who = _short_addr(sub.get("wallet") or "")
-    L = [f"👤 <b>{esc(who)}</b> — wallet update", RULE]
+    addr = str(sub.get("wallet") or "")
+    L = [f"👤 <b>{esc(_short_addr(addr))}</b> — wallet update"]
+    if addr:
+        L.append(f"<code>{esc(addr)}</code>")
+    L.append(RULE)
 
     by_kind: dict = {}
     for e in events or []:
@@ -3346,8 +3351,6 @@ def wallet_track_update(sub: dict, events: list) -> str:
             sym = r.get("symbol")
             if sym:
                 bits.append(f"<b>${esc(sym)}</b>")
-            elif r.get("token"):
-                bits.append(f"<code>{esc(_short_addr(r['token']))}</code>")
             if r.get("usd"):
                 bits.append(money(r["usd"]))
             if r.get("score") is not None and kind != "score_change":
@@ -3355,6 +3358,10 @@ def wallet_track_update(sub: dict, events: list) -> str:
             if r.get("detail") and kind in ("score_change", "new_token"):
                 bits.append(f"<i>{esc(r['detail'])}</i>")
             L.append("• " + " ".join(bits))
+            # Same rule as the token card: the whole contract, copyable. A
+            # shortened address in a code tag is a paste that fails silently.
+            if r.get("token"):
+                L.append(f"  <code>{esc(r['token'])}</code>")
         if len(rows) > 4:
             L.append(f"<i>and {len(rows) - 4} more</i>")
 
@@ -3378,8 +3385,19 @@ def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
     Events are grouped by kind so three wallets adding reads as one thing that
     happened rather than three separate interruptions.
     """
-    sym = esc(sub.get("symbol") or "token")
-    L = [f"🔔 <b>{sym}</b> — tracking update", RULE]
+    # WHICH token. The old fallback was the literal word "token", so a
+    # subscription saved without a symbol produced "token — tracking update"
+    # and the card never said what it was about. The contract address is
+    # always known -- it is the key the subscription is stored under -- so it
+    # is the honest fallback and it goes on the card either way, because the
+    # address is the thing somebody pastes somewhere else.
+    ca = str(sub.get("token") or "")
+    sym = sub.get("symbol")
+    title = f"${esc(sym)}" if sym else (esc(_short_addr(ca)) or "a token")
+    L = [f"🔔 <b>{title}</b> — tracking update"]
+    if ca:
+        L.append(f"🪙 <b>CA</b> <code>{esc(ca)}</code>")
+    L.append(RULE)
 
     by_kind: dict = {}
     for e in events or []:
@@ -3403,10 +3421,7 @@ def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
         # "this whale bought" are different amounts of information, and the
         # address is what somebody would go and look at.
         for r in rows[:4]:
-            who = _short_addr(r.get("wallet")) if r.get("wallet") else ""
             bits = [f"<b>{label}</b>"]
-            if who:
-                bits.append(f"<code>{esc(who)}</code>")
             if r.get("usd"):
                 bits.append(money(r["usd"]))
             if r.get("share") is not None:
@@ -3414,6 +3429,15 @@ def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
             if kind == "position_cross" and r.get("limit"):
                 bits.append(f"<i>past {money(r['limit'])}</i>")
             L.append("• " + " ".join(bits))
+            # The FULL address, on its own line, in <code>.
+            #
+            # It used to be the shortened form inside the code tag -- which
+            # looks copyable and is not: tapping it yields "GSa2Uw…BpWU",
+            # which cannot be pasted into an explorer, a scanner, or this bot.
+            # Every other card here puts the whole address in <code> for
+            # exactly that reason.
+            if r.get("wallet"):
+                L.append(f"  <code>{esc(r['wallet'])}</code>")
         if len(rows) > 4:
             L.append(f"<i>and {len(rows) - 4} more</i>")
 

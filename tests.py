@@ -12979,6 +12979,89 @@ def test_the_dormant_page_is_reachable_and_fails_closed():
                 headers=H).status_code, 400)
 
 
+def test_a_tracking_card_says_which_token_and_hands_over_the_address():
+    """Two shipped bugs, reported from a real card.
+
+    The header fell back to the literal word "token" when the subscription had
+    no symbol, so the card read "token - tracking update" and never said what
+    it was about. And the wallet was the SHORTENED address inside a <code>
+    tag: it looks copyable, and tapping it yields "GSa2Uw...BpWU", which
+    cannot be pasted into an explorer, a scanner, or this bot.
+    """
+    from audit import render
+
+    full = "GSa2Uw3nvHNU9pF7cVQKDqJmwEE1Yk7xhTBpWU9dZaXk"
+    events = [{"event": "whale_buy", "label": "Whale buy",
+               "wallet": full, "usd": 4600}]
+
+    # Symbol known: the card leads with it.
+    named = render.tracking_update(
+        {"symbol": "CUBE", "token": "So1CUBE"}, events)
+    check("a known symbol titles the card", "$CUBE" in named, True)
+
+    # Symbol NOT known: it must still say which token.
+    blind = render.tracking_update({"symbol": None, "token": "So1CUBE"}, events)
+    check("a missing symbol never prints the word 'token' as a title",
+          "<b>token</b>" in blind, False)
+    check("the contract is on the card either way",
+          "<code>So1CUBE</code>" in blind, True)
+    check("labelled as the CA", "CA" in blind, True)
+
+    for card in (named, blind):
+        check("the FULL wallet address is present",
+              f"<code>{full}</code>" in card, True)
+        check("and the truncated form is never inside a code tag",
+              "<code>GSa2Uw…" in card, False)
+
+
+def test_a_subscription_with_no_stored_symbol_still_names_its_token():
+    """The root cause behind the card, fixed where existing rows benefit.
+
+    `tracking.symbol` is NULL for any subscription saved before the symbol was
+    known, and stays NULL forever. `due()` now fills it from the token record,
+    so the subscriptions already out there start naming themselves rather than
+    only new ones.
+    """
+    _fresh_store()
+    from data import engine, repo
+    from services import tracking_service as ts
+
+    repo.upsert_token("solana", "So1CUBE", symbol="CUBE")
+    ts.enable(-100, "solana", "So1CUBE", symbol=None,
+              intervals=["1h"], events=["whale_buy"], duration="24h")
+    engine.execute("UPDATE tracking SET next_check_ts=0", write=True)
+
+    check("the stored row genuinely has no symbol",
+          engine.one("SELECT symbol FROM tracking")["symbol"], None)
+    sub = ts.due(limit=5)[0]
+    check("but the worker is handed one", sub.get("symbol"), "CUBE")
+    check("and the temporary join column is not left on the row",
+          "token_symbol" in sub, False)
+
+    from audit import render
+    check("so the card names it",
+          "$CUBE" in render.tracking_update(sub, [{"event": "whale_buy",
+                                                   "label": "Whale buy",
+                                                   "wallet": "W1"}]), True)
+
+
+def test_the_wallet_card_hands_over_the_contract_it_is_talking_about():
+    """Same rule on the wallet-tracking card: a token mentioned is a token
+    somebody wants to paste somewhere."""
+    from audit import render
+
+    ca = "So1NEONwwwwwwwwwwwwwwwwwwwwwwwwwwwwww"
+    card = render.wallet_track_update(
+        {"wallet": "WalAkkkkkkkkkkkkkkkkkkkkkkkkkkkk", "coverage": "note"},
+        [{"kind": "buy", "token": ca, "symbol": "NEON", "usd": 5000,
+          "score": 84}])
+    check("the wallet is in full", "<code>WalAkkkkkkkkkkkkkkkkkkkkkkkkkkkk</code>"
+          in card, True)
+    check("and so is the contract", f"<code>{ca}</code>" in card, True)
+    check("the symbol still leads, because it is what a person reads",
+          "$NEON" in card, True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

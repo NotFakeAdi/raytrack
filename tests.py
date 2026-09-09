@@ -3224,6 +3224,32 @@ def test_a_whole_watchlist_can_be_cleared_in_two_presses():
     track = [b["callback_data"] for row in kb["inline_keyboard"] for b in row
              if b["callback_data"].startswith("a:tk:ed:")]
     check("one set-alerts button per token", len(track), 3)
+
+    # EVERY watched token gets one, up to the keyboard's own bound. This was
+    # rows[:8] against a watchlist that holds ten, so a room with nine watches
+    # saw nine rows and eight buttons -- reported live as "I can't access
+    # ASTEROID on button". The ninth token is the test because eight is where
+    # it broke.
+    many = [{"mint": f"MINT{i}", "symbol": f"T{i}", "chain": "solana",
+             "until": soon, "tracking": {"tracking": False}} for i in range(10)]
+    kb_many = render.watch_list_keyboard(many)
+    buttons = [b["callback_data"] for row in kb_many["inline_keyboard"]
+               for b in row if b["callback_data"].startswith("a:tk:ed:")]
+    check("ten watches get ten buttons", len(buttons), 10)
+    check("including the ninth, which had none", "a:tk:ed:solana:MINT8" in buttons,
+          True)
+    check("and the tenth", "a:tk:ed:solana:MINT9" in buttons, True)
+    check("the bound is above the watchlist cap",
+          render.BUTTON_ROWS >= watch.MAX_PER_CHAT, True)
+
+    # And past the bound, what is missing is SAID rather than absent -- a row
+    # in the card with no button and no explanation reads as a broken bot.
+    over = [{"mint": f"M{i}", "symbol": f"S{i}", "chain": "solana",
+             "until": soon} for i in range(render.BUTTON_ROWS + 3)]
+    kb_over = render.watch_list_keyboard(over)
+    labels = [b["text"] for row in kb_over["inline_keyboard"] for b in row]
+    check("a trimmed keyboard says how many it dropped",
+          any("3 more" in t for t in labels), True)
     check("carrying the chain", track[0].split(":")[3], "solana")
     check("and the token", track[0].split(":")[4], "MINT0")
     # Telegram's hard limit. A truncated address in a callback is a button

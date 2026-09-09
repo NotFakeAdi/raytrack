@@ -1692,6 +1692,13 @@ def watch_list(rows: list[dict], cap: int = 10) -> str:
     return fit(L)
 
 
+# One button per watched token. Tracks audit/watch.MAX_PER_CHAT (10) rather
+# than importing it -- render.py takes its caps as arguments everywhere else --
+# with headroom, so raising the watch cap does not silently start dropping
+# buttons again. Telegram allows 100 keyboard rows, so this is nowhere near it.
+BUTTON_ROWS = 12
+
+
 def watch_list_keyboard(rows: list[dict]) -> dict | None:
     """A button per token, and the unwatch-all only when there is more than one.
 
@@ -1703,6 +1710,14 @@ def watch_list_keyboard(rows: list[dict]) -> dict | None:
     a button that does what the line above it already says is how a card stops
     being read.
 
+    EVERY row gets one. It was `rows[:8]` and the watchlist holds ten, so a
+    room with nine watches saw nine rows in the card and eight buttons --
+    reported as "I can't access ASTEROID on button", which reads as a broken
+    bot and was an arbitrary number. The list is already capped at
+    `watch.MAX_PER_CHAT`, so the cap here is a sanity bound rather than a
+    layout choice, and anything it drops is SAID rather than silently missing,
+    which is the same rule fit() follows for lines.
+
     callback_data has 64 bytes. "a:tk:ed:" plus a chain name plus a colon plus
     a 44-character Solana mint is 61 at worst, so a row is dropped rather than
     truncated if a longer address ever appears -- a truncated address in a
@@ -1711,7 +1726,7 @@ def watch_list_keyboard(rows: list[dict]) -> dict | None:
     rows = rows or []
     n = len(rows)
     kb = []
-    for t in rows[:8]:
+    for t in rows[:BUTTON_ROWS]:
         mint = t.get("mint") or ""
         chain = t.get("chain") or "solana"
         data = f"a:tk:ed:{chain}:{mint}"
@@ -1721,6 +1736,13 @@ def watch_list_keyboard(rows: list[dict]) -> dict | None:
         kb.append([{"text": f"{'🔔' if on else '🔕'} "
                             f"{t.get('symbol') or mint[:6]} — set alerts",
                     "callback_data": data}])
+    # If the sanity bound trimmed anything, say so on the keyboard itself.
+    # A row in the card with no button and no explanation is exactly the
+    # "quietly ends early" failure fit() exists to prevent.
+    if len(rows) > BUTTON_ROWS:
+        kb.append([{"text": f"…{len(rows) - BUTTON_ROWS} more — "
+                            f"open one with /watchlist",
+                    "callback_data": "a:noop"}])
     if n >= 2:
         kb.append([{"text": f"🛑 Unwatch all {n}", "callback_data": "a:W:ask"}])
     return {"inline_keyboard": kb} if kb else None

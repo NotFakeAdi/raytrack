@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.09.86",
+        "headline": "Every watched token has its own set-alerts button again",
+        "fixed": [
+            "<code>/watchlist</code> showed a <b>set alerts</b> button for "
+            "only the first eight tokens, so a room watching nine or ten had "
+            "rows it could see and could not open — reported on ASTEROID. "
+            "Every row has one now, up to the ten a watchlist can hold.",
+        ],
+    },
+    {
         "version": "2026.09.09.85",
         "headline": "Alerts stop replying to themselves — tracking is yours to switch on",
         "changed": [

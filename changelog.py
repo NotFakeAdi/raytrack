@@ -16,6 +16,24 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.09.87",
+        "headline": "The last of the old automatic follow-ups are cleared",
+        "changed": [
+            "Seven follow-ups were still queued from before tracking existed — "
+            "each one due to interrupt a room that never asked for it. They "
+            "are closed. Nothing was deleted: the rows stay on record, marked "
+            "as stopped rather than failed.",
+            "Follow-ups are now checked against tracking at the moment they "
+            "would <i>send</i>, not only when they are created. So turning "
+            "tracking off stops whatever was already queued, instead of "
+            "letting it arrive after you asked the bot to stop.",
+        ],
+        "notes": [
+            "Follow-ups for tokens you <i>do</i> track are unaffected and "
+            "keep arriving.",
+        ],
+    },
+    {
         "version": "2026.09.09.86",
         "headline": "Every watched token has its own set-alerts button again",
         "fixed": [

@@ -149,7 +149,7 @@ Now:
 
 | Question | Where the answer lives |
 |---|---|
-| May this room be sent an unsolicited follow-up? | `tracking_service.wants()`, and the `JOIN tracking` inside `followup.due()` |
+| May this room be sent an unsolicited follow-up? | `tracking_service.wants()`, the `JOIN tracking` inside `followup.due()`, and the same gate in the legacy claim loop — creation-time alone let queued rows outlive the decision |
 | Is this subscription due a check? | `tracking.next_check_ts`, indexed with `status` |
 | May this check read a market? | `tracking_service.wants_token_data()` — configuration AND `MARKET_MIN_INTERVAL_SEC` |
 | What did it cost? | `tracking_checks.provider_calls`, summed by `tracking.health()` |

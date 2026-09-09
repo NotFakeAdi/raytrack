@@ -11184,6 +11184,167 @@ def test_the_tracking_routes_answer_in_one_shape():
                     headers=H, json={}).status_code, 400)
 
 
+def test_a_queued_followup_for_an_untracked_room_is_closed_not_sent():
+    """The gate has to be at the SEND, not only at the creation.
+
+    Found live: seven follow-ups were already queued when tracking shipped,
+    each one due to re-price a token and interrupt a room that never asked.
+    `_schedule` stops writing new ones, but that governs only rows made from
+    now on -- and worse, the two gates would have drifted, so a room that
+    stopped tracking today would still be sent whatever was queued yesterday.
+
+    Closed as `untracked` rather than `failed`: it is a policy decision, not a
+    delivery problem, and filing it as a failure puts a phantom error on
+    /health that sends somebody looking for a bug that is not there.
+    """
+    import os
+    import tempfile
+    import app
+    import db
+    from services import tracking_service as ts
+    ds = _tracking_store("tk_drain.db")
+    db.reset_for_tests(os.path.join(tempfile.mkdtemp(), "legacy_drain.db"))
+
+    CHAT, OTHER = -100111, -100222
+    TRACKED = "So11111111111111111111111111111111111111112"
+    LOOSE = "A13oRB9FFaiUjfi6LdCg6p9ka1u8SfGkUFs4SKvPpump"
+    now = int(time.time())
+
+    # Three queued the old way: one for a token this room tracks, one for a
+    # token it does not, and one for a different room entirely.
+    db.schedule_followup(TRACKED, CHAT, 1, "buy", "WSOL", "w", 1.0, 1e6, 2.0, 60)
+    db.schedule_followup(LOOSE, CHAT, 2, "buy", "TOAD", "w", 1.0, 1e6, 2.0, 60)
+    db.schedule_followup(TRACKED, OTHER, 3, "buy", "WSOL", "w", 1.0, 1e6, 2.0, 60)
+    check("three are queued", len(db.open_followups()), 3)
+
+    ts.enable(CHAT, "solana", TRACKED, intervals=["1h"], events=["dca"])
+
+    dropped = app.drain_untracked_followups()
+    check("two are closed", dropped, 2)
+    check("the tracked one survives the ongoing gate",
+          [r["mint"] for r in db.open_followups()], [TRACKED])
+    left = db.open_followups()
+    check("one is left", len(left), 1)
+    check("and it is the tracked one", left[0]["mint"], TRACKED)
+    check("belonging to the room that asked", left[0]["chat_id"], CHAT)
+
+    # Closed, not deleted, and not counted as a failure.
+    h = db.followup_health()
+    check("the closed ones are still on record", h["by_status"].get("untracked"), 2)
+    check("they are named as a policy outcome", h["stopped_untracked"], 2)
+    check("and NOT as delivery failures", h["failed"], 0)
+    check("nor as anything still owed", h["pending"], 1)
+    with db.conn() as _c:
+        invented = _c.execute(
+            "SELECT COUNT(*) n FROM followups WHERE status='untracked' "
+            "AND sent_ts IS NOT NULL").fetchone()["n"]
+    check("no sent_ts was invented", invented, 0)
+
+    # Idempotent: running it again closes nothing further and touches nothing.
+    check("running it again is a no-op", app.drain_untracked_followups(), 0)
+    check("and the tracked one survives", len(db.open_followups()), 1)
+
+    # It runs BEFORE the claim loop, so a row is never priced and then
+    # refused -- that would spend the provider call this exists to avoid.
+    import ast
+    src = open("app.py", encoding="utf-8").read()
+    tree = ast.parse(src)
+    worker = next(n for n in ast.walk(tree)
+                  if isinstance(n, ast.AsyncFunctionDef)
+                  and n.name == "followup_worker")
+    body = ast.unparse(worker)
+    check("the drain runs before the claim loop",
+          body.index("drain_untracked_followups") < body.index("claim_followups"),
+          True)
+
+    # And when tracking stops, whatever was queued stops with it -- within the
+    # minute, rather than arriving after the user asked the bot to stop.
+    ts.stop_for(CHAT, "solana", TRACKED)
+    check("stopping tracking closes what was queued",
+          app.drain_untracked_followups(), 1)
+    check("leaving nothing owed", len(db.open_followups()), 0)
+
+
+def test_the_pre_tracking_backlog_is_closed_even_where_the_token_is_tracked():
+    """A row queued before tracking existed is old-behaviour residue.
+
+    Nobody chose it, and it would render the LEGACY follow-up card against a
+    price and market cap captured by an alert from before any of this --
+    dropping that shape into a freshly configured tracking setup is confusing
+    even when the token happens to be tracked now.
+
+    So the whole pre-tracking backlog goes, not just the untracked part. The
+    cutoff is a fixed timestamp rather than a flag, which makes it one-time by
+    construction: it cannot fire twice, a restart cannot reset it, and it stops
+    applying to anything created afterwards.
+    """
+    import os
+    import tempfile
+    import app
+    import db
+    from services import tracking_service as ts
+    _tracking_store("tk_epoch.db")
+    db.reset_for_tests(os.path.join(tempfile.mkdtemp(), "legacy_epoch.db"))
+
+    CHAT = -100333
+    TOK = "So11111111111111111111111111111111111111112"
+    ts.enable(CHAT, "solana", TOK, intervals=["1h"], events=["dca"])
+
+    # One queued BEFORE the change, one after, both for the tracked token.
+    db.schedule_followup(TOK, CHAT, 1, "buy", "WSOL", "w", 1.0, 1e6, 2.0, 60)
+    with db.conn() as c:
+        c.execute("UPDATE followups SET created_ts=? WHERE id=1",
+                  (app.TRACKING_EPOCH - 3600,))
+    db.schedule_followup(TOK, CHAT, 2, "buy", "WSOL", "w", 1.0, 1e6, 2.0, 60)
+    check("both are queued for a token that IS tracked", len(db.open_followups()), 2)
+
+    check("the pre-tracking one is closed", app.drain_untracked_followups(), 1)
+    left = db.open_followups()
+    check("the one queued after it survives", len(left), 1)
+    check("and it is the newer row", left[0]["id"], 2)
+    check("closed as policy, not failure", db.followup_health()["failed"], 0)
+    check("and counted as such", db.followup_health()["stopped_untracked"], 1)
+
+    # One-time by construction: the epoch is a constant in the past, so a
+    # second run finds nothing new and a restart cannot re-arm it.
+    check("running it again closes nothing", app.drain_untracked_followups(), 0)
+    check("the cutoff is a fixed past timestamp",
+          app.TRACKING_EPOCH < int(time.time()), True)
+
+
+def test_the_claim_loop_refuses_an_untracked_row_it_somehow_claimed():
+    """Belt and braces, and the braces are the one that matters.
+
+    The drain closes these before they come due, but a row created between the
+    drain and the claim -- or by a future caller that forgets the gate -- must
+    still not send. Asserted by reading the worker, because the failure is a
+    missing check and no fixture shows a check that is not there.
+    """
+    import ast
+    src = open("app.py", encoding="utf-8").read()
+    tree = ast.parse(src)
+    worker = next(n for n in ast.walk(tree)
+                  if isinstance(n, ast.AsyncFunctionDef)
+                  and n.name == "followup_worker")
+    body = ast.unparse(worker)
+
+    check("the claim loop asks the tracking gate",
+          "tracking_service.wants(" in body, True)
+    check("and closes rather than fails what it refuses",
+          "followup_untracked" in body, True)
+    # The gate has to come before the enrich call, or the refusal costs the
+    # provider call it exists to save.
+    check("it refuses BEFORE pricing the token",
+          body.index("tracking_service.wants(") < body.index("enrich.token"),
+          True)
+
+    # `untracked` is terminal and is not one of the failure statuses.
+    import db
+    check("untracked is not a failure status",
+          "untracked" in db.PERMANENT if isinstance(db.PERMANENT, (list, tuple, set))
+          else False, False)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

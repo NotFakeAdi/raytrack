@@ -549,6 +549,54 @@ _identity_at = [0.0]
 _worker_beat = [0.0]
 
 
+# When tracking shipped (commit 099ebf1, 2026-09-09 08:06 IST).
+#
+# Every follow-up queued before this moment was created by the old automatic
+# behaviour -- nobody chose it, and it would render the LEGACY follow-up card
+# against price and market cap captured by an alert from before any of this.
+# Dropping a card in that old shape into a freshly configured tracking setup
+# is confusing even when the token happens to be tracked now, so the whole
+# pre-tracking backlog is closed rather than only the untracked part of it.
+#
+# A fixed timestamp rather than a flag, so it is one-time by construction: it
+# cannot fire twice, cannot be reset by a restart, and stops applying to
+# anything created from here on.
+TRACKING_EPOCH = 1788921364
+
+
+def drain_untracked_followups(limit: int = 200) -> int:
+    """Close every queued follow-up nobody subscribed to. Idempotent.
+
+    Seven of these were already queued when tracking shipped, each due to
+    re-price a token and interrupt a room that never asked for it. Waiting for
+    them to come due and refusing them there would work, but it leaves the
+    backlog sitting in /health looking like an outstanding obligation for
+    however long the longest one has left.
+
+    Not a migration and not a one-off script: it runs every pass, so a room
+    that stops tracking today has whatever was queued yesterday closed within
+    the minute rather than arriving after it asked the bot to stop.
+
+    Two queries, not one per row -- `tracked_tokens` reads the whole
+    entitlement set at once, which is the same N+1 the dashboard work spent a
+    release removing.
+
+    Rows are CLOSED, never deleted: `status='untracked'` with a NULL
+    `sent_ts`, so "how many did the tracking change stop" stays answerable.
+    """
+    rows = db.open_followups(limit=limit)
+    if not rows:
+        return 0
+    live = tracking_service.tracked_tokens()
+    n = 0
+    for r in rows:
+        legacy = (r.get("created_ts") or 0) < TRACKING_EPOCH
+        if legacy or (r["chat_id"], "solana", r["mint"]) not in live:
+            db.followup_untracked(r["id"])
+            n += 1
+    return n
+
+
 async def run_tracking(client, market_for, send, limit: int = 25) -> dict:
     """One pass of the tracking scheduler. The only recurring paid work left.
 
@@ -670,8 +718,37 @@ async def followup_worker() -> None:
                 print(f"[followup] recovered {recovered} claimed by a "
                       f"previous process")
 
+            # Anything queued for a room that does not track it, closed before
+            # it can come due. Runs before the claim loop so a row is never
+            # picked up, priced, and then refused -- that would spend the
+            # provider call this exists to avoid.
+            try:
+                if dropped := drain_untracked_followups():
+                    print(f"[followup] closed {dropped} queued for rooms that "
+                          f"do not track them")
+            except Exception as e:
+                print("[followup drain]", type(e).__name__, str(e)[:90])
+
             for f in db.claim_followups():
                 fid, attempts = f["id"], f.get("attempts") or 1
+                # Gated at SEND, not only at creation.
+                #
+                # `_schedule` stops writing these for untracked rooms, but that
+                # only governs rows made from now on -- seven were already
+                # queued when tracking shipped, and each would have re-priced a
+                # token and interrupted a room that never asked. Worse, the two
+                # gates would have drifted: a room that stops tracking today
+                # would still be sent whatever was queued yesterday.
+                #
+                # So the same question is asked here, one step before the send,
+                # and the row is closed as `untracked` rather than failed: it
+                # is a policy decision, not a delivery problem, and filing it
+                # as a failure would put a phantom error on /health.
+                if not tracking_service.wants(f["chat_id"], "solana", f["mint"]):
+                    db.followup_untracked(fid)
+                    print(f"[followup] id={fid} mint={f['mint'][:10]} "
+                          f"chat={f['chat_id']} closed: nobody tracks it")
+                    continue
                 try:
                     tok = await enrich.token(client, f["mint"], fresh=True)
                     px = await enrich.sol_price(client)

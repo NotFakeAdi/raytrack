@@ -279,6 +279,38 @@ def followup_sent(fid: int):
                   "WHERE id=?", (now, fid))
 
 
+def open_followups(limit: int = 200):
+    """Every follow-up still owed, regardless of when it falls due.
+
+    Distinct from `due_followups`, which answers "what should be sent now".
+    This answers "what is still outstanding at all", which is the question the
+    untracked drain has to ask: a row queued for six hours' time is exactly as
+    unwanted as one queued for a minute ago, and waiting until it comes due to
+    discover that means interrupting somebody first.
+    """
+    with _lock, conn() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT id, chat_id, mint, kind, due_ts, created_ts FROM followups "
+            "WHERE done=0 ORDER BY due_ts LIMIT ?", (limit,)).fetchall()]
+
+
+def followup_untracked(fid: int) -> None:
+    """Close one that nobody subscribed to. Terminal, and NOT a failure.
+
+    A row queued before tracking existed, or by a room that has since stopped
+    tracking, must not send -- but it is not an error either, and filing it as
+    `failed` would show up in /health as a delivery problem and send somebody
+    looking for a bug that is not there.
+
+    The row is kept. `sent_ts` stays NULL and `status` says exactly why it
+    ended, so "how many follow-ups did the tracking change stop" is a question
+    the data can still answer.
+    """
+    with _lock, conn() as c:
+        c.execute("UPDATE followups SET done=1, status='untracked' WHERE id=?",
+                  (fid,))
+
+
 def followup_failed(fid: int, error, attempts: int = 0) -> str:
     """It did not send. Schedule a retry, or give up loudly.
 
@@ -388,6 +420,10 @@ def followup_health() -> dict:
             "pending": sum(open_by.values()) - in_flight,
             "in_flight": in_flight,
             "failed": failed,
+            # Closed because nobody subscribed, which is a policy outcome and
+            # NOT a delivery failure -- named on its own line so it cannot be
+            # read as one. `failed` above deliberately does not include it.
+            "stopped_untracked": by.get("untracked", 0),
             "oldest_due_ts": oldest}
 
 

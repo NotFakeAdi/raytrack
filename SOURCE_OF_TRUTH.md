@@ -194,6 +194,126 @@ is not a discovery, and a deduction can be outvoted by the record itself.
 Nothing promotes automatically. The system recommends; a person approves.
 
 
+## Three numbers about a wallet, and none of them is the other two (added 2026-09-09)
+
+The single most confusable thing in the codebase, and the reason it is written
+down here rather than only in three module docstrings:
+
+| | Question it answers | Lives in |
+|---|---|---|
+| **Wallet Quality** | how good a trader does this appear to be | `intel/scores.py` |
+| **Discovery Value** | how much has this wallet been worth to **us** | `intel/discovery.py` |
+| **Trust** | how much should either of the above be believed | `intel/trust.py` |
+
+They disagree by design, and the dashboard shows all three together for that
+reason. A superb trader we have seen twice has high quality, no discovery value
+and low trust — and none of those three readings is wrong.
+
+**Trust is a statement about the evidence, not about the wallet.** It does not
+say "there is a 91% chance this wallet is good". It says "of the things that
+would let us judge this wallet, we hold 91% of them", which is checkable. A low
+trust score is never a criticism of the wallet; it is a criticism of our file
+on it.
+
+All three follow the same two rules, and breaking either is the failure mode
+they exist to prevent:
+
+* **A missing input is never a passing check.** It goes in `missing`, the score
+  is taken over the weight that could actually be measured, and the gap travels
+  with the number to the screen. Scoring an unread field as zero rates the
+  wallets we know least about as the ones to trust least — accidentally right,
+  in a way that hides the actual reason.
+* **None is not zero.** Below the floor there is no answer, and a wallet nobody
+  can rate must not sort beneath one we examined and distrusted. Those are
+  different answers and a leaderboard that collapses them is ranking on how
+  much data we happen to hold.
+
+## Windows measure when the signal happened (added 2026-09-09)
+
+`services/wallet_perf.py`. Every window — 30d, 90d, 6m, 1y, all — filters
+`alerts.triggered_at` and `positions.closed_ts`. **Nothing filters on
+`measured_at`**, and that is not an oversight to be tidied up later.
+
+Filtering on the measurement date would drop the signals whose outcome arrived
+late and keep the ones that resolved fast: a survivorship filter with a date on
+it, which flatters every wallet in the same direction and cannot be spotted
+from the output. `test_a_window_filters_when_the_signal_happened_not_when_it_
+was_measured` puts two alerts in — one recent, one old, **both measured today**
+— and asserts the 30-day window sees one.
+
+The second half of the same rule: **an ungraded signal is not a loss.** Rates
+are computed over outcomes that were actually measured and the ungraded count
+is reported beside them. Counting a pending 24h horizon as 0% is how every
+recent wallet acquires a bad record for the crime of being recent.
+
+Unrealised PnL is `None` with a reason attached, never 0. There is no live
+price in the durable store, so an unrealised figure would be a guess wearing a
+currency symbol.
+
+## The export IS the filter (added 2026-09-09)
+
+§25 of the brief, and the bug it names had already shipped: `gather_wallets`
+fetched one page of the leaderboard and then filtered it in Python, so "5000
+wallets match" and "here are the 3 that survived" were both true and the file
+was wrong.
+
+The rule is now structural rather than a convention two functions agree to
+follow:
+
+```
+/admin/api/intel/wallets  ─┐
+                           ├─→ wallet_intel.leaderboard(**filters) → _filters()
+/admin/api/intel/export   ─┘
+```
+
+Both routes take the identical parameter set and both end in one
+`leaderboard` call, so the count on screen and the rows in the file cannot
+disagree. `FILTER_KEYS` names every filter once; adding one there reaches both.
+`test_the_export_contains_exactly_what_the_screen_counted` asserts the outcome
+over eight filter combinations rather than the arrangement.
+
+The other half of §25 is batching. Everything attached to an exported row —
+discovery trail, position totals, stored scores, all four performance windows —
+is fetched in grouped queries over the whole page. The trail was previously an
+N+1 hiding inside a loop: one innocent line, five thousand queries.
+
+## Tracking a wallet (added 2026-09-09)
+
+`services/wallet_tracking.py`. §22 asked for manual wallet tracking on the
+**same canonical tracking service** as token tracking, and the important half of
+that is the second: a subscription that lives in the browser and is checked by
+nothing is a button that lies.
+
+So the vocabulary is **imported, never restated** — `INTERVALS`, `DURATIONS`,
+`MIN_INTERVAL_SEC` and `next_due` are the same objects `tracking_service`
+exposes, asserted by identity in the tests because two dicts that agree today
+are still two dicts. `15m` means the same 900 seconds on both sides, and a
+worker that ran late shifts neither schedule.
+
+What is **not** shared is the storage. `tracking` is keyed
+`UNIQUE (chat_id, chain, token)` with `token NOT NULL`; putting a wallet
+address in the token column would make every token query silently include
+wallets — a corruption that surfaces as a wrong count on an unrelated page
+weeks later. `wallet_watchers` already exists for this and already has
+`config`, `chat_id`, `last_checked_ts` and `next_check_ts`, which is exactly
+§23's field list.
+
+`start()` writes through `registry.add_watcher`, so **a tracked wallet is a
+WATCHER by construction** — there is no path to a subscription the watcher list
+does not show, which is the specific failure §22 names.
+
+### What it can see, and why the panel says so
+
+Every event reads a row the bot already wrote, so a wallet subscription costs
+**zero provider calls** for its whole life. It is bounded by the same fact: it
+sees the wallet on tokens RayTrack is watching or has alerted on, and nowhere
+else. A buy on a token nobody is watching is invisible to it.
+
+`COVERAGE_NOTE` travels with `describe()` and is printed on the panel and on the
+Telegram card. A tracker that let somebody believe it had full chain coverage
+would make the bot look broken at exactly the moment it was working as built —
+the same rule as never offering a checkbox for an event that can never fire.
+
 ## Still open
 
 - **`db.events` is pruned after 7 days**, so `db.position` degrades further with

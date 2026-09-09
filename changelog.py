@@ -16,6 +16,66 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.09.89",
+        "headline": "The dashboard is now a wallet intelligence terminal",
+        "added": [
+            "A <b>wallet dossier</b> instead of a table. Three numbers side by "
+            "side, because they answer three different questions and none of "
+            "them substitutes for another: how good a trader this looks like, "
+            "how much it has been worth to <i>us</i>, and \u2014 new \u2014 "
+            "<b>how much any of that should be believed</b>. A superb trader "
+            "seen twice scores low on the third, and that is a statement about "
+            "our file, not about the trader.",
+            "<b>Performance over 30d / 90d / 6m / 1y</b>, with the sample size "
+            "beside every rate. A window filters when the <i>signal</i> "
+            "happened, never when it was measured \u2014 the other way round "
+            "quietly keeps the signals that resolved fast and drops the ones "
+            "whose outcome arrived late.",
+            "<b>Profit capture</b>: what the token did against what the wallet "
+            "actually took. A peak of +292% and an exit at -16% is a different "
+            "wallet from one that captured 76%, and paper profit reads the "
+            "same as realised until somebody measures it.",
+            "<b>Eleven rankings</b> \u2014 profit takers, most consistent, "
+            "early buyers, 2x/5x/10x rates, DCA, dormant re-entries, fresh, "
+            "smart money \u2014 each printing the minimum sample it enforced. "
+            "The floor is in the query, so a wallet below it is not ranked and "
+            "then hidden; it never enters the ordering at all.",
+            "<b>Bots are hidden by default</b> and never deleted, with a "
+            "toggle. A wallet with no automation score is still shown: "
+            "unscored is not the same as clean.",
+            "<b>Track a wallet</b>, configured from its own page and checked by "
+            "the same worker that checks tokens \u2014 same intervals, same "
+            "scheduler, real Telegram cards. It reads rows the bot already "
+            "holds, so it costs nothing to run, and the panel says plainly "
+            "what that means it cannot see.",
+            "A <b>candidate queue</b> that shows the evidence AND the blockers "
+            "on every row, and a toggle for everything it considered. A queue "
+            "you cannot disagree with is a queue nobody reviews.",
+            "An <b>alpha feed</b> of only the events worth interrupting for, "
+            "with the bar printed at the top, and <b>wallet comparison</b> for "
+            "two to five wallets \u2014 laid out rather than scored, because "
+            "the axes disagree on purpose.",
+            "<b>Exports everywhere</b>: one token, one wallet, or the whole "
+            "filtered database, in readable text, CSV or JSON.",
+        ],
+        "fixed": [
+            "The discovery score was computed by a function <b>nothing ever "
+            "called</b>. The column stayed empty, the leaderboard sorted on "
+            "nothing and the candidate queue could never have filled \u2014 a "
+            "feature that existed, was tested, and never ran.",
+            "Exporting the wallet database fetched one page and then filtered "
+            "it, so the screen could say 5,000 matched while the file held "
+            "three. The list and the download now take the same filters "
+            "through the same query; a test checks eight combinations agree.",
+            "A wallet's own page read its behaviour scores from a different "
+            "place than the list did, so the same wallet could show 77 on one "
+            "screen and \u201cnot judged\u201d on the next.",
+            "Scan ids and scanned contracts were the one thing the search box "
+            "could not resolve. It returned nothing, which reads as "
+            "\u201cno such scan\u201d rather than \u201cnobody looked\u201d.",
+        ],
+    },
+    {
         "version": "2026.09.09.88",
         "headline": "Wallets discovered are now kept forever",
         "added": [

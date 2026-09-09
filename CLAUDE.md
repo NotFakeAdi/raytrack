@@ -39,6 +39,14 @@ Confirm a deploy by polling `/health` until the release matches. Do not assume.
 | `audit/solana.py`, `audit/helius.py` | Solana equivalents |
 | `audit/market.py` | Market data: DexScreener → Jupiter (Solana) → GeckoTerminal |
 | `audit/store.py` | In-process wallet/record caches |
+| `intel/trust.py` | How much to believe our own conclusions about a wallet |
+| `intel/style.py` | What kind of trader a wallet behaves like, when there is enough to say |
+| `intel/discovery.py` | How much a wallet has been worth to US |
+| `services/wallet_intel.py` | The permanent record: leaderboard, filters, dossier, alpha feed |
+| `services/wallet_perf.py` | The measurement: windows, profit capture, rankings, comparison, timeline |
+| `services/wallet_tracking.py` | Manual wallet tracking, on the token tracker's vocabulary |
+| `services/wallet_export.py` | TXT/CSV/JSON, from durable rows only |
+| `dashboard/web` | The admin SPA. **`dist/` is committed** — rebuild or it is not deployed |
 | `tests.py` | One test per bug that actually shipped |
 | `changelog.py` | Per-release notes, newest first. Also the version string |
 | `helpmenu.py` | `/help` pages |
@@ -608,6 +616,81 @@ off the GMGN record, which need a record to have been read. Pinned by
 `test_both_judges_apply_the_same_three_label_rules`, which asserts the gap
 rather than a parity that does not exist. Fixing it properly means a cheap
 machinery signal that does not depend on an exact count.
+
+
+## The dashboard (`dashboard/web`)
+
+React + TypeScript + react-router, built with Vite. **The `dist/` build is
+committed** — `app.py` serves it from disk and there is no build step on
+Railway, so a source change nobody rebuilt is a source change nobody deployed.
+
+```bash
+cd dashboard/web && npm run build   # tsc -b && vite build
+```
+
+| File | What it owns |
+|---|---|
+| `src/lib/api.ts` | The only way the app reaches data. Bearer token in sessionStorage; `download()` for authenticated file downloads |
+| `src/lib/refresh.tsx` | Polling, and the five states a panel can be in. A failed refresh goes STALE, never to zeros |
+| `src/lib/ui.tsx` | Shared pieces. `num`/`usd`/`pct` return a dash for null, and only for null |
+| `src/lib/intel.ts` | Wallet-intelligence shapes, the status/window vocabulary, and the export helpers |
+| `src/components/DataTable.tsx` | Sortable/paginated table + `ScoreChip` (a number with its reasoning on hover) |
+| `src/components/WalletActions.tsx` | Every per-wallet control. §29: no decorative buttons |
+| `src/components/WalletTrackPanel.tsx` | The wallet tracking form, built from `/intel/tracking/vocabulary` |
+| `src/components/TokenWallets.tsx` | A token's observed wallets, twelve views over one batched fetch |
+
+### Verifying it
+
+A typecheck and a build are not verification. Seed a store, run the real app
+against it and drive the browser — every UI bug in this pass was found that
+way and none of them would have failed `tsc`:
+
+```bash
+python <scratch>/seed.py            # a store with wallets, alerts, positions
+DATA_DB_PATH=... ADMIN_API_TOKEN=... uvicorn app:app --port 8099
+```
+
+## Frontend traps
+
+**A descendant selector will reach inside a component you did not mean.**
+`.cand-scores span { display: flex }` also matched the hover card's own spans —
+whose `display: none` it outranked — so every hover card rendered permanently,
+floating over the layout with nobody hovering. Use `>` for layout rules that
+target a container's own children. The symptom is visual and silent: nothing
+errors, nothing logs, and it only shows up in a screenshot.
+
+**A width rule on `input` hits checkboxes too.** `.track-col input { width:
+100% }` made every checkbox fill its column and pushed the labels to the far
+edge, so the tracking form read as two unrelated lists side by side. Use
+`input:not([type="checkbox"])`.
+
+**A field-name mismatch renders as missing data.** The token wallet panel read
+`first_observed`/`last_observed`; the registry returns `first_seen`/`last_seen`.
+Every row said "— ago", which is precisely what the dash convention means when
+it is telling the truth — so the bug is invisible unless you know the data is
+there. When a whole column is dashes, check the key before believing it.
+
+**Two sources for one number will disagree.** The dossier read behaviour scores
+from the profile document while the leaderboard read `wallet_scores`, so a
+wallet showed 77 in the list and "not judged" on its own page. A detail page
+that contradicts the list it was opened from is worse than one that omits the
+number.
+
+**A plain `<a href>` cannot download from an authenticated route.** The admin
+token lives in sessionStorage and is sent as a bearer header — there is no
+cookie — so a link opens the URL with no credential and the server correctly
+returns 401. `download()` in `lib/api.ts` fetches with the header and hands the
+browser a blob, taking the filename from `Content-Disposition` so the name in
+the downloads folder is the one the server chose.
+
+## Test traps
+
+**`api.ADMIN_TOKEN` outlives the test that sets it.** `_auth` prefers the
+module attribute over the environment, so assigning it in a test authenticates
+every later route test against that token. Set `os.environ["ADMIN_API_TOKEN"]`
+only. This cost a debugging round when the failure landed three test names away
+from the cause — tests run in sorted order, so the blast radius is "everything
+alphabetically after you".
 
 ## Environment
 

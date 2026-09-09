@@ -182,6 +182,87 @@ Two collapses are refused structurally:
 Relationships are `possible` / `likely` / `strong`; `confirmed` does not exist.
 A shared *exchange* funder is refused outright rather than scored low.
 
+### The permanent wallet record
+
+**Token watching is temporary. Wallet intelligence is permanent.** Every wallet
+an alert names is written to `wallet_observations` — immutably, with what was
+believed at that instant — and scans add the holders they actually flagged.
+Removing a token from the watchlist touches none of it; the retention test
+empties `watch_targets` outright and asserts every observation, trail, status,
+watcher row and export still answers.
+
+`wallets` carries rollup columns (`discovery_count`, `unique_tokens`,
+`discovery_value`, …) that are a **cache** of a GROUP BY over the observations,
+maintained on write and rebuildable from them. A cache that cannot be rebuilt
+from the thing it caches is a second answer wearing a performance argument.
+
+### Three numbers, and none of them is the other two
+
+| | Question | Module |
+|---|---|---|
+| Wallet Quality | how good a trader does this appear to be | `intel/scores.py` |
+| Discovery Value | how much has this wallet been worth to **us** | `intel/discovery.py` |
+| Trust | how much should either of those be believed | `intel/trust.py` |
+
+They disagree by design and the dossier shows all three together. A superb
+trader seen twice has high quality, no discovery value and low trust — and none
+of those readings is wrong.
+
+Trust is a statement about the **evidence**, not the wallet: "of the things
+that would let us judge this wallet, we hold 91% of them". It ships its `why`
+and `cautions` lists and returns `None` below `MIN_MEASURABLE` rather than a
+low number, which would read as a finding.
+
+`intel/style.py` describes behaviour where the evidence supports it and reports
+what it could not decide **by name** — momentum, breakout and bottom-buying are
+claims about the price at the moment of entry, and without priced buys against
+a token range they go in `unavailable` rather than being guessed.
+
+### Windows, and no future leakage
+
+`services/wallet_perf.py` measures 30d / 90d / 6m / 1y / all. Every window
+filters **when the signal happened** (`alerts.triggered_at`,
+`positions.closed_ts`); nothing filters on `measured_at`, because that would
+drop the signals whose outcome arrived late and keep the ones that resolved
+fast — a survivorship filter with a date on it.
+
+An ungraded signal is not a loss: rates are over measured outcomes only and the
+ungraded count is reported beside them. Unrealised PnL is `None` with a reason,
+never 0 — there is no stored price for an open position.
+
+Eleven rankings, each enforcing a minimum sample **in the query** with HAVING
+rather than filtering afterwards, and each publishing the floor it used. Bots
+are excluded by default and never deleted; a wallet with no automation score is
+still shown, because unscored is not the same as clean.
+
+### Wallet tracking
+
+`services/wallet_tracking.py` imports the token tracker's vocabulary rather
+than restating it, so `15m` is the same 900 seconds on both sides. It stores on
+`wallet_watchers` (which already had `config`, `chat_id`, `last_checked_ts`,
+`next_check_ts`) and writes through `registry.add_watcher`, so a tracked wallet
+is a WATCHER by construction — there is no dashboard-only subscription.
+
+Every event reads a row the bot already wrote: **zero provider calls** for the
+life of a subscription. It is bounded by the same fact — it sees the wallet on
+tokens RayTrack watches or has alerted on, not the whole chain — and the panel
+and the Telegram card both say so.
+
+### Exports
+
+TXT (readable), CSV (a spreadsheet), JSON (a program), for one token, one
+wallet or the filtered database. Built from durable rows only: no provider
+call, no live price, so the same request twice gives the same file.
+
+**The export is the filter.** `/intel/wallets` and `/intel/export` take the
+identical parameter set and both end in one `leaderboard` call, so "42 wallets
+match" and the file cannot disagree. Everything attached to a row is batched —
+the discovery trail was previously an N+1 hiding inside a loop.
+
+A field the database never read prints `unknown` in TXT and an **empty cell** in
+CSV. Never 0: a spreadsheet sums a column, and a zero that meant "not read"
+becomes part of a total somebody acts on.
+
 ---
 
 ## 7. Alert performance analytics
@@ -206,8 +287,26 @@ against a trigger nobody recorded is invented from two unknowns.
 
 ## 8. Dashboard
 
-React + TypeScript + Vite at `dashboard/web`, ten pages: Overview, Users,
-Watches, Alerts, Tokens, Wallets, Scans, API usage, Health, Database.
+React + TypeScript + Vite at `dashboard/web`, nineteen pages in five groups —
+Command (command centre, alpha feed, activity), Wallets (wallets, candidates,
+watchers, rankings, compare), Market (watchlist, alerts, tokens, scans),
+Analytics (performance, behaviour, users) and System (health, API usage,
+database) — plus the alert, token, wallet, scan and user detail pages.
+
+The `dist/` build is committed and served from disk; there is no build step on
+Railway, so a source change nobody rebuilt is a change nobody deployed.
+
+**It is an intelligence terminal, not a CRUD panel.** The command centre is
+organised around three questions — what is happening now, who is interesting,
+what is performing — rather than a wall of equal panels. Tables sort, filter,
+paginate and click through; a score carries its reasoning on hover so nobody
+opens a wallet to find out what an 84 means; and every number that cannot be
+computed is a dash that sorts as **absent**, never as the bottom of the
+ranking.
+
+Reachability is tested, not assumed: one test asserts each page is routed and
+in the navigation, and that the **built bundle** contains the `/intel` calls —
+the gap that catches a page which exists in `src/` and was never wired up.
 
 **Fails closed.** With no `ADMIN_API_TOKEN` set, every route returns 503 and
 the dashboard does not exist. The token is compared with `hmac.compare_digest`.

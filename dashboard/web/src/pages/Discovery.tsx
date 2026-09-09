@@ -1,0 +1,476 @@
+// Wallet Discovery: paste a contract, get the wallets worth watching.
+//
+// Web only (§1). There is deliberately no Telegram command for this — the
+// alert path is unchanged and discovery is a research tool somebody opens,
+// not something that interrupts a room.
+//
+// The page holds no scoring, no exclusion rules and no thresholds. Every
+// number and every word comes from /discovery/*, including the exclusion
+// codes and the sort keys, because a TypeScript copy of those silently stops
+// matching the day one is renamed in Python.
+//
+// Structure follows §39: input, token summary, run summary, top candidates,
+// filters, the qualified table, the excluded table, run history. Not a CRUD
+// table — the top of the page answers "did this find anything", and the
+// evidence panel answers "why this wallet" without a click.
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { ApiError, api } from "../lib/api";
+import {
+  Badge,
+  Chain,
+  Copy,
+  Panel,
+  Stat,
+  Table,
+  WalletLink,
+  ago,
+  num,
+  short,
+  stamp,
+  usd,
+} from "../lib/ui";
+
+interface ChainOpt {
+  key: string;
+  name: string;
+  can_discover: boolean;
+  missing: string[];
+}
+interface Vocab {
+  exclusions: { code: string; label: string }[];
+  labels: string[];
+  sorts: string[];
+  caps: { max_holders: number; max_deep: number };
+  chains: ChainOpt[];
+}
+interface Run {
+  id: number;
+  chain: string;
+  token: string;
+  symbol: string | null;
+  started_at: number;
+  finished_at: number | null;
+  status: string;
+  analysed: number;
+  excluded: number;
+  qualified: number;
+  high_confidence: number;
+  duration_ms: number | null;
+  error: string | null;
+  stages?: Record<string, number>;
+  token_context?: Record<string, unknown>;
+}
+interface DWallet {
+  wallet: string;
+  chain: string;
+  rank: number | null;
+  alpha_quality: number | null;
+  discovery_score: number | null;
+  trust_score: number | null;
+  early_entry: number | null;
+  wallet_quality: number | null;
+  bot_score: number | null;
+  mm_score: number | null;
+  excluded: number;
+  exclusion_code: string | null;
+  exclusion_reason: string | null;
+  label: string | null;
+  sample_size: number | null;
+  data_quality: string | null;
+  token_metrics: Record<string, number | string | null> | null;
+  performance: Record<string, number | string | null> | null;
+  early: { score?: number | null; band?: string; evidence?: string[];
+           timing?: { median_sec?: number | null } } | null;
+  evidence: { alpha?: string[]; cautions?: string[]; missing?: string[];
+              early?: string[]; trust?: string[] } | null;
+}
+
+const LABEL_TONE: Record<string, "ok" | "warn" | "bad" | "info" | "muted"> = {
+  ELITE: "ok",
+  STRONG: "ok",
+  PROMISING: "info",
+  WATCH: "warn",
+  "INSUFFICIENT DATA": "muted",
+  EXCLUDED: "bad",
+};
+
+/** A score, or a dash. Never a zero — an unmeasured score is not a low one. */
+function Score({ v, hint }: { v: number | null | undefined; hint?: string }) {
+  if (v === null || v === undefined)
+    return <span className="muted" title="not measured">—</span>;
+  return (
+    <span title={hint} className={v >= 70 ? "ok" : v >= 50 ? "" : "muted"}>
+      {v.toFixed(0)}
+    </span>
+  );
+}
+
+function secs(s: number | null | undefined): string {
+  if (s === null || s === undefined) return "—";
+  if (s < 90) return `${Math.round(s)}s`;
+  if (s < 5400) return `${Math.round(s / 60)}m`;
+  if (s < 172800) return `${Math.round(s / 3600)}h`;
+  return `${Math.round(s / 86400)}d`;
+}
+
+export default function Discovery() {
+  const nav = useNavigate();
+  const [vocab, setVocab] = useState<Vocab | null>(null);
+  const [chain, setChain] = useState("solana");
+  const [ca, setCa] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [run, setRun] = useState<Run | null>(null);
+  const [history, setHistory] = useState<Run[]>([]);
+  const [scope, setScope] = useState<"qualified" | "excluded">("qualified");
+  const [order, setOrder] = useState("rank");
+  const [rows, setRows] = useState<DWallet[]>([]);
+  const [total, setTotal] = useState(0);
+
+  // Filters (§21). Held as strings so an empty box means "no filter" rather
+  // than 0 — a minimum of zero and no minimum are different requests.
+  const [minAlpha, setMinAlpha] = useState("");
+  const [minTrust, setMinTrust] = useState("");
+  const [minEarly, setMinEarly] = useState("");
+  const [minSample, setMinSample] = useState("");
+  const [maxBot, setMaxBot] = useState("");
+
+  useEffect(() => {
+    api
+      .get<Vocab>("/discovery/vocabulary")
+      .then((v) => {
+        setVocab(v);
+        const first = v.chains.find((c) => c.can_discover);
+        if (first) setChain(first.key);
+      })
+      .catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
+    api
+      .get<{ runs: Run[] }>("/discovery/runs?limit=25")
+      .then((d) => setHistory(d.runs))
+      .catch(() => undefined);
+  }, []);
+
+  const query = useMemo(() => {
+    const p = new URLSearchParams({ scope, order, limit: "200" });
+    if (minAlpha) p.set("min_alpha", minAlpha);
+    if (minTrust) p.set("min_trust", minTrust);
+    if (minEarly) p.set("min_early", minEarly);
+    if (minSample) p.set("min_sample", minSample);
+    if (maxBot) p.set("max_bot", maxBot);
+    return p.toString();
+  }, [scope, order, minAlpha, minTrust, minEarly, minSample, maxBot]);
+
+  const load = useCallback(
+    async (runId: number, q: string) => {
+      try {
+        const d = await api.get<{ rows: DWallet[]; total: number }>(
+          `/discovery/runs/${runId}/wallets?${q}`,
+        );
+        setRows(d.rows);
+        setTotal(d.total);
+      } catch (e) {
+        setError(e instanceof ApiError ? e.message : String(e));
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (run) load(run.id, query);
+  }, [run, query, load]);
+
+  const selected = vocab?.chains.find((c) => c.key === chain);
+
+  async function discover() {
+    if (!ca.trim()) return;
+    setBusy(true);
+    setError(null);
+    setRows([]);
+    setTotal(0);
+    try {
+      const res = await api.post<{ run_id: number }>("/discovery/runs", {
+        chain,
+        token: ca.trim(),
+      });
+      const full = await api.get<Run>(`/discovery/runs/${res.run_id}`);
+      setRun(full);
+      const h = await api.get<{ runs: Run[] }>("/discovery/runs?limit=25");
+      setHistory(h.runs);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openRun(id: number) {
+    setError(null);
+    try {
+      setRun(await api.get<Run>(`/discovery/runs/${id}`));
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    }
+  }
+
+  const top = rows.filter((r) => !r.excluded).slice(0, 3);
+
+  return (
+    <>
+      <div className="page-head">
+        <h1>Wallet discovery</h1>
+        <span className="sub">
+          find profitable, repeatable wallets that enter early — web only
+        </span>
+      </div>
+
+      <Panel
+        title="Analyse a contract"
+        note={
+          vocab
+            ? `reads up to ${vocab.caps.max_holders} holders and deep-profiles the top ${vocab.caps.max_deep}`
+            : undefined
+        }
+      >
+        <div className="discover-input">
+          <select value={chain} onChange={(e) => setChain(e.target.value)}>
+            {(vocab?.chains ?? []).map((c) => (
+              <option key={c.key} value={c.key} disabled={!c.can_discover}>
+                {c.name}
+                {c.can_discover ? "" : " — no wallet history"}
+              </option>
+            ))}
+          </select>
+          <input
+            value={ca}
+            placeholder="Paste token contract address"
+            onChange={(e) => setCa(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") discover();
+            }}
+          />
+          <button
+            onClick={discover}
+            disabled={busy || !ca.trim() || !selected?.can_discover}
+          >
+            {busy ? "discovering…" : "Discover wallets"}
+          </button>
+        </div>
+
+        {/* §38: a chain that cannot answer says so, rather than returning an
+            empty list that reads as "no good wallets here". */}
+        {selected && !selected.can_discover && (
+          <div className="gap-note">
+            {selected.name} cannot supply wallet history on a free provider, so
+            there would be nothing to judge. Missing:{" "}
+            {selected.missing.join(", ") || "wallet history"}.
+          </div>
+        )}
+        {error && <div className="gap-note">{error}</div>}
+      </Panel>
+
+      {run && (
+        <>
+          <div className="detail-head">
+            <div>
+              <h2>
+                {run.symbol ?? short(run.token, 8, 6)}{" "}
+                <span className="muted">run #{run.id}</span>
+              </h2>
+              <div className="addr">
+                <Chain chain={run.chain} />
+                <code>{run.token}</code>
+                <Copy value={run.token} />
+              </div>
+            </div>
+            <div className="detail-actions">
+              {run.status === "done" ? (
+                <Badge tone="ok">complete</Badge>
+              ) : (
+                <Badge tone="bad">{run.status}</Badge>
+              )}
+              <span className="muted">
+                {stamp(run.started_at)} · {run.duration_ms ?? "—"}ms
+              </span>
+              <button
+                onClick={() =>
+                  nav(`/admin/tokens/${run.chain}/${run.token}`)
+                }
+              >
+                Open token
+              </button>
+            </div>
+          </div>
+
+          <div className="stats" style={{ marginBottom: 12 }}>
+            <Stat label="Wallets analysed" value={num(run.analysed)} big />
+            <Stat label="Qualified" value={num(run.qualified)} />
+            <Stat label="Excluded" value={num(run.excluded)} />
+            <Stat
+              label="High confidence"
+              value={num(run.high_confidence)}
+              hint="ELITE or STRONG — earned on a record, not on one trade"
+            />
+          </div>
+
+          {/* §32: "why this wallet?" is one of the most prominent things on
+              the page, not something behind a click. */}
+          {top.length > 0 && (
+            <Panel title="Top candidates" note="why each one ranks">
+              <div className="candidates">
+                {top.map((w) => (
+                  <div className="candidate" key={w.wallet}>
+                    <div className="cand-head">
+                      <span className="cand-rank">#{w.rank}</span>
+                      <WalletLink chain={w.chain} address={w.wallet} />
+                      <Badge tone={LABEL_TONE[w.label ?? ""] ?? "muted"}>
+                        {w.label ?? "—"}
+                      </Badge>
+                    </div>
+                    <div className="cand-scores">
+                      <span>
+                        Alpha <b><Score v={w.alpha_quality} /></b>
+                      </span>
+                      <span>
+                        Early <b><Score v={w.early_entry} /></b>
+                      </span>
+                      <span>
+                        Trust <b><Score v={w.trust_score} /></b>
+                      </span>
+                      <span>
+                        Bot <b><Score v={w.bot_score} /></b>
+                      </span>
+                    </div>
+                    <ul className="cand-why">
+                      {(w.evidence?.alpha ?? []).slice(0, 5).map((e, i) => (
+                        <li key={i}>✓ {e}</li>
+                      ))}
+                    </ul>
+                    {/* Cautions are shown, not hidden. A capped score with no
+                        visible reason is a number somebody acts on. */}
+                    {(w.evidence?.cautions ?? []).map((c, i) => (
+                      <div className="cand-caution" key={i}>! {c}</div>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </Panel>
+          )}
+
+          <Panel
+            title={scope === "qualified" ? "Qualified wallets" : "Excluded wallets"}
+            note={`${total} match${total === 1 ? "" : "es"} — the export would contain exactly these`}
+            actions={
+              <>
+                <button
+                  className={scope === "qualified" ? "active" : "ghost"}
+                  onClick={() => setScope("qualified")}
+                >
+                  Qualified
+                </button>
+                <button
+                  className={scope === "excluded" ? "active" : "ghost"}
+                  onClick={() => setScope("excluded")}
+                >
+                  Excluded
+                </button>
+                <select value={order} onChange={(e) => setOrder(e.target.value)}>
+                  {(vocab?.sorts ?? []).map((s) => (
+                    <option key={s} value={s}>
+                      sort: {s}
+                    </option>
+                  ))}
+                </select>
+              </>
+            }
+          >
+            <div className="chips" style={{ marginBottom: 10 }}>
+              {(
+                [
+                  ["min alpha", minAlpha, setMinAlpha],
+                  ["min trust", minTrust, setMinTrust],
+                  ["min early", minEarly, setMinEarly],
+                  ["min sample", minSample, setMinSample],
+                  ["max bot", maxBot, setMaxBot],
+                ] as [string, string, (v: string) => void][]
+              ).map(([label, val, set]) => (
+                <label key={label} className="threshold">
+                  {label}
+                  <input
+                    type="number"
+                    value={val}
+                    placeholder="—"
+                    onChange={(e) => set(e.target.value)}
+                  />
+                </label>
+              ))}
+            </div>
+
+            {scope === "qualified" ? (
+              <Table
+                head={["#", "Wallet", "Label", "Alpha", "Early", "Trust",
+                       "Discovery", "Bot", "Seen", "Entry", "Position"]}
+                rows={rows.map((w) => [
+                  w.rank ?? "—",
+                  <WalletLink chain={w.chain} address={w.wallet} />,
+                  <Badge tone={LABEL_TONE[w.label ?? ""] ?? "muted"}>
+                    {w.label ?? "—"}
+                  </Badge>,
+                  <Score v={w.alpha_quality}
+                         hint={(w.evidence?.alpha ?? []).join(" · ")} />,
+                  <Score v={w.early_entry}
+                         hint={(w.early?.evidence ?? []).join(" · ")} />,
+                  <Score v={w.trust_score}
+                         hint={(w.evidence?.trust ?? []).join(" · ")} />,
+                  <Score v={w.discovery_score} />,
+                  <Score v={w.bot_score} />,
+                  num(w.sample_size),
+                  secs(w.early?.timing?.median_sec ?? null),
+                  usd((w.token_metrics?.usd as number) ?? null),
+                ])}
+              />
+            ) : (
+              <Table
+                head={["Wallet", "Why excluded", "Reason", "Bot", "Position"]}
+                rows={rows.map((w) => [
+                  <WalletLink chain={w.chain} address={w.wallet} />,
+                  <Badge tone="bad">{w.exclusion_code ?? "—"}</Badge>,
+                  <span className="small">{w.exclusion_reason ?? "—"}</span>,
+                  <Score v={w.bot_score} />,
+                  usd((w.token_metrics?.usd as number) ?? null),
+                ])}
+              />
+            )}
+          </Panel>
+        </>
+      )}
+
+      <Panel
+        title="Discovery runs"
+        note="every run is kept — a newer one never replaces an older one"
+      >
+        <Table
+          head={["Run", "Token", "Chain", "When", "Analysed", "Qualified",
+                 "Excluded", "Status", ""]}
+          rows={history.map((r) => [
+            `#${r.id}`,
+            r.symbol ?? short(r.token, 6, 4),
+            <Chain chain={r.chain} />,
+            `${ago(r.started_at)} ago`,
+            num(r.analysed),
+            num(r.qualified),
+            num(r.excluded),
+            r.status === "done" ? (
+              <span className="ok">done</span>
+            ) : (
+              <span className="muted">{r.status}</span>
+            ),
+            <button onClick={() => openRun(r.id)}>Open</button>,
+          ])}
+        />
+      </Panel>
+    </>
+  );
+}

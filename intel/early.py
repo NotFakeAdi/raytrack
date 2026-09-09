@@ -171,7 +171,10 @@ def score(entry_stats: dict, *, entries: list | None = None) -> Early:
     confidence = ("low" if measured < 2 or timed < MIN_TIMED else
                   "medium" if measured < 4 or timed < 8 else "high")
 
-    return Early(round(value, 1), _band(value), confidence,
+    # Whole numbers, for the reason recorded in intel/alpha.py: a displayed
+    # value that differs from the stored one makes a filter lie about its own
+    # table.
+    return Early(float(round(value)), _band(value), confidence,
                  {k: round(v, 3) for k, v in parts.items()},
                  missing, evidence, timed)
 

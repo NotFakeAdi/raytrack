@@ -266,7 +266,16 @@ def score(stats: dict) -> Alpha:
         evidence.append(f"best single outcome {float(st['best_single']):+.0f}% "
                         f"(not counted toward the score)")
 
-    return Alpha(round(value, 1), band, confidence,
+    # Whole numbers, not one decimal.
+    #
+    # A tenth of an alpha point is false precision on a weighted blend of soft
+    # components, and storing it caused a real bug found by driving the page:
+    # 76.7 DISPLAYED as 77, so filtering the dashboard at "min alpha 77" made
+    # a row showing 77 disappear. The number somebody reads has to be the
+    # number they can filter on, and that is only guaranteed when there is one
+    # number rather than a stored one and a rounded one. Ties are honest --
+    # rank order is settled by the secondary sort keys, not a hidden decimal.
+    return Alpha(float(round(value)), band, confidence,
                  {k: round(v, 3) for k, v in parts.items()},
                  missing, evidence, cautions)
 

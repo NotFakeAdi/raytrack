@@ -665,3 +665,37 @@ table.compare tr.group th:first-child { color: var(--text); font-weight: 700;
   padding-top: 12px; }
 table.compare tr.group td { padding-top: 12px; }
 .tiny-list { list-style: none; margin: 3px 0 0; padding: 0; font-size: 10px; }
+
+/* --- wallet discovery --------------------------------------------------- */
+/* The candidate cards are the answer to "why this wallet", which §32 asks to
+   be one of the most prominent things on the page -- so they sit above the
+   table rather than behind a click. */
+.discover-input { display: flex; gap: 8px; align-items: center; }
+.discover-input input {
+  flex: 1; min-width: 220px; background: var(--bg); border: 1px solid var(--line);
+  color: var(--text); border-radius: 6px; padding: 7px 10px; font-size: 13px;
+  font-family: ui-monospace, monospace;
+}
+.discover-input select {
+  background: var(--bg); border: 1px solid var(--line); color: var(--text);
+  border-radius: 6px; padding: 7px 8px; font-size: 13px;
+}
+.candidates { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); }
+.candidate {
+  border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+  background: var(--panel-2);
+}
+.cand-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.cand-rank { font-weight: 700; color: var(--accent); font-size: 15px; }
+/* `>` not a descendant selector: `.cand-scores span` also matched the spans
+   inside the hover cards and outranked their `display:none`, so every hover
+   card rendered permanently. Same bug, same fix, written down in CLAUDE.md. */
+.cand-scores { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 7px; }
+.cand-scores > span { font-size: 11px; color: var(--dim); }
+.cand-scores > span b { color: var(--text); font-size: 13px; margin-left: 3px; }
+.cand-why { margin: 0; padding-left: 2px; list-style: none; }
+.cand-why li { font-size: 11px; color: var(--dim); line-height: 1.55; }
+.cand-caution {
+  font-size: 11px; color: var(--warn, #f5a524); margin-top: 5px;
+  border-top: 1px solid var(--line-soft); padding-top: 5px;
+}

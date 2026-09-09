@@ -13479,6 +13479,46 @@ def test_a_filtered_discovery_list_and_its_count_come_from_one_query():
                      filters={"max_bot": 10})["total"], everything["total"])
 
 
+def test_a_score_you_can_see_is_a_score_you_can_filter_on():
+    """A displayed value that differs from the stored one makes a filter lie.
+
+    Found by driving the dashboard: alpha 76.7 rendered as "77", so typing 77
+    into "min alpha" removed a row that was showing 77. Nothing was wrong with
+    the filter or the display on their own -- they simply disagreed, which is
+    the same two-places-decide-one-fact failure audit/worth.py exists for.
+
+    Fixed by removing the false precision rather than by rounding in the SQL:
+    a tenth of an alpha point is not a real distinction on a weighted blend of
+    soft components, and one number cannot disagree with itself.
+    """
+    from intel import alpha, early, features
+    base = dict(graded=12, tokens=7, drawdown_pct=-30.0,
+                recent_trend="stable", profit_capture=70.0, bot_score=5.0)
+
+    seen = []
+    for e in range(40, 100, 7):
+        a = alpha.score({**base, "early_score": e, "win_rate": 62,
+                         "median_roi": 55})
+        seen.append(a.score)
+        check(f"alpha at early={e} is a whole number",
+              a.score == int(a.score), True)
+
+    # The property that actually matters: filtering at the displayed value
+    # never removes a row displaying that value.
+    for cut in seen:
+        kept = [v for v in seen if v >= cut]
+        shown = [v for v in seen if round(v) >= cut]
+        check(f"filtering at {cut:.0f} keeps every row that shows {cut:.0f}",
+              kept, shown)
+
+    now = int(time.time())
+    rows = [{"token": f"t{i}", "entry_ts": now - i * 86400,
+             "token_first_ts": now - i * 86400 - 200,
+             "entry_mcap": 60_000 + i * 9_000} for i in range(7)]
+    ee = early.score({**features.entry(rows), "mcap_samples": 7}, entries=rows)
+    check("early entry is a whole number too", ee.score == int(ee.score), True)
+
+
 def test_an_unscored_wallet_sorts_after_a_scored_one_never_as_zero():
     """A wallet nobody could judge is not the worst wallet.
 

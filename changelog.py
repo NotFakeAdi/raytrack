@@ -16,6 +16,36 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.09.92",
+        "headline": "Wallet Discovery: paste a contract, get the wallets worth watching",
+        "added": [
+            "<b>A new Discovery page on the dashboard.</b> Paste a token "
+            "contract, pick a chain, and it finds the wallets holding it, "
+            "removes the exchanges, pools, bots and market makers, then ranks "
+            "what is left by whether they get in early <i>and</i> actually "
+            "make money.",
+            "Every excluded wallet is shown with the reason it was excluded — "
+            "nothing is hidden, and the biggest holders are usually the first "
+            "to go, because a pool is not a trader.",
+            "Each top wallet carries a <b>why this one</b> panel: win rate, "
+            "median outcome, how many separate tokens, how early. The best "
+            "single trade is shown and deliberately <i>not</i> counted, so "
+            "one lucky call cannot carry a wallet.",
+            "Every run is kept. Analyse the same contract next month and you "
+            "can see how a wallet's rank moved.",
+        ],
+        "known": [
+            "Telegram is unchanged — this is web only, on purpose.",
+            "BNB Chain and Robinhood Chain say so rather than returning an "
+            "empty list: neither can supply wallet history without a paid key, "
+            "so there would be nothing to judge.",
+            "Profitability is currently measured as how the <i>tokens</i> "
+            "moved after a wallet bought, not what the wallet realised — no "
+            "sell is recorded yet, so realised PnL reads as unknown rather "
+            "than as zero.",
+        ],
+    },
+    {
         "version": "2026.09.09.91",
         "headline": "Cards that name the token, and addresses you can paste",
         "added": [],

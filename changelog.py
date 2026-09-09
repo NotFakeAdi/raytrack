@@ -16,6 +16,25 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.09.91",
+        "headline": "Cards that name the token, and addresses you can paste",
+        "added": [],
+        "fixed": [
+            "<b>A tracking card now says which token it is about.</b> A "
+            "subscription saved before the symbol was known printed "
+            "“token — tracking update” and never named the "
+            "thing. It leads with the symbol now, carries the contract "
+            "address either way, and subscriptions already running fix "
+            "themselves rather than only new ones.",
+            "<b>Wallet addresses on those cards can be copied.</b> They were "
+            "the shortened form inside a copy block — so tapping one gave "
+            "you <code>GSa2Uw…BpWU</code>, which pastes into no explorer, "
+            "no scanner, and not back into this bot. Full addresses now, on "
+            "their own line, the way every other card here already did it. "
+            "Same fix on the related-wallet rows.",
+        ],
+    },
+    {
         "version": "2026.09.09.90",
         "headline": "Dormant wallets on the web, and an honest account of what we hold",
         "added": [
@@ -51,17 +70,6 @@ RELEASES = [
             "\u201clikely\u201d, because co-occurrence is not ownership.",
         ],
         "fixed": [
-            "<b>Tracking cards now say which token.</b> A subscription "
-            "saved before the symbol was known printed “token — "
-            "tracking update” and never named the thing it was about. "
-            "The card leads with the symbol, carries the contract address, "
-            "and subscriptions already running heal themselves rather than "
-            "only new ones.",
-            "<b>Addresses on those cards can actually be copied now.</b> "
-            "They were the shortened form inside a copy block — so "
-            "tapping one gave you <code>GSa2Uw…BpWU</code>, which "
-            "pastes into nothing. Full addresses, on their own line, the "
-            "way every other card here already did it.",
             "A dormancy row could print <b>\u201cUNKNOWN \u00b7 VERIFIED\u201d "
             "on one line</b>, contradicting itself, when the stored verdict "
             "predated the column. The word now comes from the same band that "

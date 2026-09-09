@@ -19,27 +19,37 @@ import StatusBar from "./components/StatusBar";
 
 const GROUPS: { title: string; pages: [string, string, string][] }[] = [
   {
-    title: "Live",
+    title: "Command",
     pages: [
-      ["", "Overview", "◎"],
-      ["live", "Watchboard", "◉"],
+      ["", "Command centre", "◎"],
+      ["alpha", "Alpha feed", "✦"],
       ["activity", "Activity", "≡"],
     ],
   },
   {
-    title: "Intelligence",
+    title: "Wallets",
     pages: [
+      ["wallets", "Wallets", "◈"],
+      ["candidates", "Candidates", "△"],
+      ["watchers", "Watchers", "◉"],
+      ["rankings", "Rankings", "↑"],
+      ["compare", "Compare", "║"],
+    ],
+  },
+  {
+    title: "Market",
+    pages: [
+      ["live", "Watchlist", "◆"],
       ["alerts", "Alerts", "!"],
       ["tokens", "Tokens", "◇"],
-      ["wallets", "Wallets", "◈"],
-      ["intelligence", "Intelligence", "✦"],
+      ["scans", "Scans", "⌕"],
     ],
   },
   {
     title: "Analytics",
     pages: [
       ["performance", "Performance", "▲"],
-      ["scans", "Scans", "⌕"],
+      ["intelligence", "Behaviour", "❉"],
       ["users", "Users", "◍"],
     ],
   },

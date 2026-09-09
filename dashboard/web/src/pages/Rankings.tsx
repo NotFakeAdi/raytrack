@@ -1,0 +1,272 @@
+// Eleven ways of asking "who is worth looking at", each with its floor stated.
+//
+// §16, §17 and §18. The thing that makes these useful rather than decorative is
+// the minimum sample, and the thing that makes the minimum sample credible is
+// printing it: every ranking says how many observations a wallet needed before
+// it was allowed on the list at all, and that the floor is enforced in the
+// query rather than applied afterwards.
+//
+// Bots are excluded by default here as everywhere (§7). A wallet with no
+// automation score is still listed, because unscored is not the same as clean —
+// and the note under each ranking says so rather than leaving it implied.
+
+import { useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { Column, DataTable, ScoreChip } from "../components/DataTable";
+import { WINDOWS, Window } from "../lib/intel";
+import { useLive } from "../lib/refresh";
+import {
+  Badge, Body, Chain, Freshly, Panel, Tabs, WalletLink, ago, num, pct, usd,
+} from "../lib/ui";
+
+interface Row {
+  chain: string;
+  wallet: string;
+  metric: number | null;
+  sample: number | null;
+  tokens?: number | null;
+  last_seen?: number | null;
+  avg_peak?: number | null;
+  drawdown?: number | null;
+  realised?: number | null;
+  cost?: number | null;
+  closed?: number | null;
+  wins?: number | null;
+  win_rate?: number | null;
+  roi_pct?: number | null;
+  staged?: number | null;
+  buys?: number | null;
+  confidence?: number | null;
+  longest_gap?: number | null;
+  gap_ratio?: number | null;
+  avg_signal?: number | null;
+  best_peak?: number | null;
+  score?: number | null;
+  discovery_value?: number | null;
+  worth_usd?: number | null;
+  unique_tokens?: number | null;
+  best_signal?: number | null;
+}
+
+interface Meta {
+  kind: string;
+  title: string;
+  note: string;
+  window: string;
+  min_sample: number;
+  sample_unit: string;
+  excludes_bots: boolean;
+  floor_note: string;
+  bot_note: string;
+}
+
+const KINDS: [string, string][] = [
+  ["discovery", "Discovery value"],
+  ["profit_takers", "Profit takers"],
+  ["consistent", "Most consistent"],
+  ["early", "Early buyers"],
+  ["x2", "2x hit rate"],
+  ["x5", "5x hit rate"],
+  ["x10", "10x hit rate"],
+  ["dca", "DCA wallets"],
+  ["dormant", "Dormant re-entries"],
+  ["fresh", "Fresh wallets"],
+  ["smart_money", "Smart money"],
+];
+
+function days(seconds: number | null | undefined): string {
+  if (!seconds) return "—";
+  return `${(seconds / 86400).toFixed(0)}d`;
+}
+
+/** The extra columns each ranking is actually about. */
+function extras(kind: string): Column<Row>[] {
+  if (kind === "profit_takers")
+    return [
+      { key: "realised", label: "Realised", align: "right",
+        cell: (r) => <span className={(r.realised ?? 0) >= 0 ? "ok" : "bad"}>{usd(r.realised ?? null)}</span>,
+        sort: (r) => r.realised },
+      { key: "roi_pct", label: "ROI", align: "right",
+        cell: (r) => pct(r.roi_pct), sort: (r) => r.roi_pct },
+      { key: "win_rate", label: "Win", align: "right",
+        cell: (r) => (r.win_rate != null ? `${r.win_rate.toFixed(0)}%` : "—"),
+        sort: (r) => r.win_rate },
+    ];
+  if (kind === "dca")
+    return [
+      { key: "staged", label: "Staged positions", align: "right",
+        cell: (r) => num(r.staged), sort: (r) => r.staged },
+      { key: "buys", label: "Buys", align: "right",
+        cell: (r) => num(r.buys), sort: (r) => r.buys },
+      { key: "cost", label: "Committed", align: "right",
+        cell: (r) => usd(r.cost ?? null), sort: (r) => r.cost },
+    ];
+  if (kind === "dormant")
+    return [
+      { key: "confidence", label: "Dormancy", align: "right",
+        hint: "The bot's own confidence at the time that the gap was real dormancy.",
+        cell: (r) => <ScoreChip value={r.confidence} />, sort: (r) => r.confidence },
+      { key: "longest_gap", label: "Longest gap", align: "right",
+        cell: (r) => days(r.longest_gap), sort: (r) => r.longest_gap },
+      { key: "gap_ratio", label: "vs its median", align: "right",
+        hint: "How unusual the gap was against this wallet's own history.",
+        cell: (r) => (r.gap_ratio != null ? `${r.gap_ratio.toFixed(1)}×` : "—"),
+        sort: (r) => r.gap_ratio },
+      { key: "best_peak", label: "Best peak", align: "right",
+        cell: (r) => pct(r.best_peak), sort: (r) => r.best_peak },
+    ];
+  if (kind === "fresh")
+    return [
+      { key: "avg_signal", label: "Avg signal", align: "right",
+        cell: (r) => <ScoreChip value={r.avg_signal} />, sort: (r) => r.avg_signal },
+      { key: "best_peak", label: "Best peak", align: "right",
+        cell: (r) => pct(r.best_peak), sort: (r) => r.best_peak },
+    ];
+  if (kind === "smart_money" || kind === "discovery")
+    return [
+      { key: "worth_usd", label: "Worth", align: "right",
+        cell: (r) => usd(r.worth_usd ?? null), sort: (r) => r.worth_usd },
+      { key: "unique_tokens", label: "Tokens", align: "right",
+        cell: (r) => num(r.unique_tokens), sort: (r) => r.unique_tokens },
+    ];
+  return [
+    { key: "avg_peak", label: "Avg peak", align: "right",
+      cell: (r) => pct(r.avg_peak), sort: (r) => r.avg_peak },
+    { key: "drawdown", label: "Worst drawdown", align: "right",
+      cell: (r) => pct(r.drawdown), sort: (r) => r.drawdown },
+    { key: "tokens", label: "Tokens", align: "right",
+      cell: (r) => num(r.tokens), sort: (r) => r.tokens },
+  ];
+}
+
+export default function Rankings() {
+  const nav = useNavigate();
+  const [kind, setKind] = useState("discovery");
+  const [win, setWin] = useState<Window>("all");
+  const [chain, setChain] = useState("");
+  const [bots, setBots] = useState(false);
+
+  const p = new URLSearchParams({ limit: "40", window: win,
+                                  include_bots: bots ? "1" : "0" });
+  if (chain) p.set("chain", chain);
+  const live = useLive<{ rows: Row[]; meta: Meta }>(
+    `/intel/rankings/${kind}?${p}`,
+    { interval: 120, isEmpty: (d) => !(d as { rows: unknown[] }).rows?.length },
+  );
+  const meta = live.data?.meta;
+
+  const columns: Column<Row>[] = [
+    { key: "rank", label: "#", cell: (_r, i) => <b>{i + 1}</b>, width: 40 },
+    {
+      key: "wallet",
+      label: "Wallet",
+      cell: (r) => (
+        <span>
+          <WalletLink chain={r.chain} address={r.wallet} /> <Chain chain={r.chain} />
+        </span>
+      ),
+      sort: (r) => r.wallet,
+    },
+    {
+      key: "metric",
+      label: meta?.title ?? "Score",
+      align: "right",
+      hint: meta?.note,
+      cell: (r) =>
+        r.metric == null ? (
+          <span className="muted">—</span>
+        ) : kind.startsWith("x") || kind === "consistent" ? (
+          <b>{r.metric.toFixed(0)}%</b>
+        ) : kind === "profit_takers" ? (
+          <b className={r.metric >= 0 ? "ok" : "bad"}>{usd(r.metric)}</b>
+        ) : kind === "early" ? (
+          <b className="ok">{pct(r.metric)}</b>
+        ) : (
+          <b>{r.metric.toFixed(1)}</b>
+        ),
+      sort: (r) => r.metric,
+    },
+    {
+      key: "sample",
+      label: "Sample",
+      align: "right",
+      hint: meta?.floor_note,
+      cell: (r) => (
+        <span className={(r.sample ?? 0) < (meta?.min_sample ?? 0) * 2 ? "sample thin" : "sample"}>
+          {num(r.sample)}
+        </span>
+      ),
+      sort: (r) => r.sample,
+    },
+    ...extras(kind),
+    {
+      key: "last_seen",
+      label: "Last seen",
+      align: "right",
+      cell: (r) => (r.last_seen ? `${ago(r.last_seen)} ago` : "—"),
+      sort: (r) => r.last_seen,
+    },
+  ];
+
+  return (
+    <>
+      <div className="page-head">
+        <h1>Rankings</h1>
+        <span className="sub">eleven ways of asking who is worth looking at</span>
+        <span className="spacer" />
+        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
+      </div>
+
+      <div className="filters wrap">
+        <Tabs value={kind} onChange={setKind} options={KINDS as [string, string][]} />
+      </div>
+
+      <div className="filters">
+        <label>Window</label>
+        <Tabs value={win} onChange={setWin}
+              options={WINDOWS.map((k) => [k, k.toUpperCase()] as [Window, string])} />
+        <label>Chain</label>
+        <select value={chain} onChange={(e) => setChain(e.target.value)}>
+          <option value="">all</option>
+          <option value="solana">solana</option>
+          <option value="base">base</option>
+          <option value="ethereum">ethereum</option>
+        </select>
+        <label className="check" title={meta?.bot_note}>
+          <input type="checkbox" checked={bots} onChange={(e) => setBots(e.target.checked)} />
+          Show bots
+        </label>
+        {meta && (
+          <Badge tone="info" title={meta.floor_note}>
+            floor: {meta.min_sample} {meta.sample_unit}
+          </Badge>
+        )}
+      </div>
+
+      <Panel
+        title={meta?.title ?? "Ranking"}
+        note={meta?.note}
+      >
+        {meta && (
+          <p className="muted small">
+            {meta.floor_note} {meta.bot_note}
+          </p>
+        )}
+        <Body
+          live={live}
+          empty="No wallet clears this ranking's floor yet. That is a statement about how much history exists, not about the wallets."
+        >
+          {(d) => (
+            <DataTable
+              rows={d.rows}
+              columns={columns}
+              dense
+              rowKey={(r) => `${r.chain}:${r.wallet}`}
+              onRow={(r) => nav(`/admin/wallets/${r.chain}/${r.wallet}`)}
+            />
+          )}
+        </Body>
+      </Panel>
+    </>
+  );
+}

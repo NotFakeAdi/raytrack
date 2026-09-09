@@ -413,6 +413,18 @@ def dossier(chain: str, wallet: str) -> dict:
                       "stats": stats},
         "trust": tr.as_dict(),
         "trust_stats": tstats,
+        # The STORED scores, from the same table the leaderboard reads. The
+        # dossier used to take these from the profile document instead, so a
+        # wallet could show 77 for smart money in the list and "not judged" on
+        # its own page -- two sources for one number, which is the drift
+        # `services/` exists to prevent, arriving one layer further in.
+        "scores": {r["kind"]: {"score": r["score"],
+                               "detail": engine.decode(r.get("detail")),
+                               "computed_at": r.get("computed_at")}
+                   for r in engine.query(
+                       "SELECT kind, score, detail, computed_at "
+                       "FROM wallet_scores WHERE chain=? AND wallet=?",
+                       (chain, addr)) or []},
         "style": styles,
         "origin": wallet_perf.origin(chain, addr),
         "windows": wallet_perf.windows(chain, addr),
@@ -469,7 +481,22 @@ def token_wallets(chain: str, token: str, limit: int = 500,
             f"WHERE chain=? AND token=? AND wallet IN ({marks})",
             (chain, norm_address(chain, token), *addrs)) or []
     }
+    # How each wallet was FOUND here, as the distinct set rather than one
+    # arbitrary pick. A wallet seen once as a dormant re-entry and once as a
+    # whale is both, and `MAX(alert_type)` would answer "whale" for no reason
+    # beyond the alphabet. One grouped query, not one per wallet.
+    found: dict = {}
+    for x in engine.query(
+            f"SELECT wallet, alert_type, source, COUNT(*) AS n "
+            f"FROM wallet_observations WHERE chain=? AND token=? "
+            f"AND wallet IN ({marks}) GROUP BY wallet, alert_type, source",
+            (chain, norm_address(chain, token), *addrs)) or []:
+        label = x.get("alert_type") or (x.get("source") or "").lower()
+        if label:
+            found.setdefault(x["wallet"], []).append(label)
+
     for r in rows:
+        r["alert_types"] = sorted(set(found.get(r["wallet"]) or []))
         # A NULL from the registry must not overwrite a figure the
         # observations already carry. `wallets.worth_usd` is often unset --
         # nothing writes it unless an enrichment ran -- and a blind update

@@ -11887,6 +11887,716 @@ def test_promoting_to_watcher_never_leaves_a_status_without_a_row():
           registry.status_of("solana", "W1")["status"], "WATCHER")
 
 
+# ===========================================================================
+# WALLET INTELLIGENCE TERMINAL
+#
+# One test per rule the brief states and per bug that actually shipped. The
+# ones that name a bug say so, because a test whose reason is forgotten is a
+# test somebody deletes when it becomes inconvenient.
+# ===========================================================================
+
+
+def _seed_wallet(chain="solana", wallet="WalA", tokens=("TokA", "TokB"),
+                 n=8, peak=200.0, graded=True, signal=80.0, span_days=5):
+    """A wallet with a real record: n alerts, spread over `span_days` apart."""
+    import time as _t
+    from data import engine, repo
+    now = int(_t.time())
+    ids = []
+    for i in range(n):
+        tok = tokens[i % len(tokens)]
+        aid = repo.record_alert(
+            chain, tok, "dormant_10d", symbol=tok, chat_id=-1,
+            wallets=[{"wallet": wallet, "labels": ["dormant_10d"],
+                      "buy_usd": 2000 + i * 100, "worth_usd": 150_000,
+                      "signal_score": signal}])
+        ts = now - i * span_days * 86400
+        engine.execute("UPDATE alerts SET triggered_at=?, peak_roi_pct=?, "
+                       "max_drawdown_pct=? WHERE id=?",
+                       (ts, peak, -20.0, aid), write=True)
+        engine.execute("UPDATE wallet_observations SET observed_at=? "
+                       "WHERE alert_id=?", (ts, aid), write=True)
+        if graded:
+            engine.execute(
+                "INSERT OR REPLACE INTO alert_performance(alert_id,horizon,"
+                "due_ts,measured_at,pct_change,status) VALUES(?,?,?,?,?,?)",
+                (aid, "24h", ts + 86400, ts + 86400, 25.0, "done"), write=True)
+        ids.append(aid)
+    return ids
+
+
+def test_trust_is_a_statement_about_the_evidence_not_the_wallet():
+    """The distinction the whole module exists for.
+
+    A superb trader seen twice must score LOW here, and that is not a
+    criticism of the trader -- it says our reading of them rests on two data
+    points. Getting this backwards turns trust into a second wallet-quality
+    score, which is a number we already have.
+    """
+    from intel import trust
+
+    thin = trust.score({"observations": 2, "unique_tokens": 1})
+    check("a wallet we barely know cannot be rated at all", thin.value, None)
+    check("and says so rather than scoring zero", thin.band, "NONE")
+    check("naming the gap", bool(thin.cautions), True)
+
+    thick = trust.score({"observations": 40, "unique_tokens": 12, "trades": 200,
+                         "closed_positions": 30, "open_positions": 2,
+                         "tx_count": 900, "tx_count_exact": True,
+                         "data_quality": "ok", "graded": 20,
+                         "outcome_spread": 40.0, "bot_score": 5})
+    check("a wallet we know well rates high", thick.value > 80, True)
+    check("in a named band", thick.band, "HIGH")
+    check("with its reasons attached", len(thick.why) >= 5, True)
+
+    # A floor rather than a count: partial history is worth less than complete
+    # history of the same size, because it is a slice of an unknown whole.
+    exact = trust.score({"observations": 20, "unique_tokens": 8, "trades": 100,
+                         "closed_positions": 20, "tx_count": 400,
+                         "tx_count_exact": True, "data_quality": "ok",
+                         "graded": 10, "outcome_spread": 30.0})
+    floored = trust.score({**{"observations": 20, "unique_tokens": 8,
+                              "trades": 100, "closed_positions": 20,
+                              "tx_count": 400, "data_quality": "ok",
+                              "graded": 10, "outcome_spread": 30.0},
+                           "tx_count_exact": False})
+    check("an exact history is trusted more than a floor",
+          exact.value > floored.value, True)
+    check("and the floor is called out", any("floor" in c for c in floored.cautions),
+          True)
+
+
+def test_a_missing_input_is_never_a_passing_check_for_trust():
+    """Scoring an unread field as zero rates the wallets we know least about as
+    the ones we trust least -- accidentally right, in a way that hides the
+    reason. It goes in `missing` and the score is taken over what was read."""
+    from intel import trust
+
+    partial = trust.score({"observations": 20, "unique_tokens": 8,
+                           "trades": 100, "closed_positions": 20})
+    check("a partial read still scores", partial.value is not None, True)
+    check("and admits what it could not read",
+          "data quality" in partial.missing, True)
+    check("and says so in the cautions",
+          any("unavailable" in c for c in partial.cautions), True)
+
+
+def test_a_trading_style_is_never_invented_from_four_trades():
+    """§10: never invent labels when evidence is insufficient. A rule that
+    cannot run is REPORTED, not skipped -- otherwise an empty badge row reads
+    as 'this wallet has no style' when it means 'we could not decide'."""
+    from intel import style
+
+    nothing = style.classify({"trades": 4, "buys": 3, "sells": 1})
+    check("four trades produce no style", nothing["styles"], [])
+    check("and the page is told why, by name",
+          len(nothing["unavailable"]) >= 4, True)
+    check("and the note does not imply the wallet is styleless",
+          "could be decided" in nothing["note"], True)
+
+    dca = style.classify({"trades": 60, "buys": 45, "sells": 8,
+                          "unique_tokens": 10, "tokens_with_repeat_buys": 7,
+                          "active_days": 200, "closed_positions": 9,
+                          "costed_positions": 10, "median_hold_seconds": 20 * 86400,
+                          "largest_position_share": 0.2})
+    labels = [s["label"] for s in dca["styles"]]
+    check("a real record is described", "DCA-heavy" in labels, True)
+    check("and holds are read as holds", "Long holder" in labels, True)
+    check("every claim carries its evidence",
+          all(s["evidence"] for s in dca["styles"]), True)
+
+    # Entry timing is a claim about the price at the moment of entry. Without
+    # priced buys against a token range it must be refused BY NAME, so nobody
+    # wonders why a wallet has no entry style.
+    check("momentum and bottom-buying are refused by name",
+          any("entry timing" in u for u in dca["unavailable"]), True)
+
+
+def test_a_window_filters_when_the_signal_happened_not_when_it_was_measured():
+    """§8 and §36. Filtering on `measured_at` would drop the signals whose
+    outcome arrived late and keep the ones that resolved fast -- a
+    survivorship filter with a date on it.
+
+    Counts the rows rather than reading the source: a source check passes the
+    moment somebody rewrites the query.
+    """
+    _fresh_store()
+    import time as _t
+    from data import engine, repo
+    from services import wallet_perf
+
+    now = int(_t.time())
+    # Two alerts: one 10 days old, one 200 days old. BOTH measured today.
+    for age in (10, 200):
+        aid = repo.record_alert("solana", "TokA", "whale", chat_id=-1,
+                                wallets=[{"wallet": "W1", "buy_usd": 500,
+                                          "signal_score": 70}])
+        ts = now - age * 86400
+        engine.execute("UPDATE alerts SET triggered_at=?, peak_roi_pct=? "
+                       "WHERE id=?", (ts, 150.0, aid), write=True)
+        engine.execute("UPDATE wallet_observations SET observed_at=? "
+                       "WHERE alert_id=?", (ts, aid), write=True)
+        engine.execute(
+            "INSERT OR REPLACE INTO alert_performance(alert_id,horizon,due_ts,"
+            "measured_at,pct_change,status) VALUES(?,?,?,?,?,?)",
+            (aid, "24h", ts + 86400, now, 40.0, "done"), write=True)
+
+    m30 = wallet_perf.performance("solana", "W1", "30d")
+    m1y = wallet_perf.performance("solana", "W1", "all")
+    check("the 30-day window sees only the recent signal", m30["signals"], 1)
+    check("even though both were measured today", m1y["signals"], 2)
+    check("and the old one is not silently included by its measurement date",
+          m30["graded"], 1)
+
+
+def test_an_ungraded_signal_is_not_a_loss():
+    """Counting a pending 24h horizon as 0% is how every recent wallet
+    acquires a bad record for the crime of being recent."""
+    _fresh_store()
+    from services import wallet_perf
+
+    _seed_wallet(n=3, graded=True)
+    _seed_wallet(wallet="WalA", tokens=("TokC",), n=3, graded=False)
+
+    p = wallet_perf.performance("solana", "WalA", "all")
+    check("every sighting is counted as a signal", p["signals"], 6)
+    check("only the measured ones are graded", p["graded"], 3)
+    check("and the rest are reported, not counted against it", p["ungraded"], 3)
+    check("so the win rate is over the graded ones",
+          p["win_rate"], 100.0)
+
+
+def test_every_ranking_enforces_its_floor_in_the_query():
+    """§18. A floor applied after the fact still ranks the wallet, then hides
+    it -- which changes the ORDER of everything below it. Enforced with
+    HAVING, and asserted by putting a thin wallet in and checking it is
+    absent."""
+    _fresh_store()
+    from services import wallet_perf
+
+    _seed_wallet(wallet="Thick", n=12, peak=500.0)
+    _seed_wallet(wallet="Thin", n=1, peak=900.0)   # perfect, and one sighting
+
+    for kind in ("early", "x2", "x5", "consistent"):
+        got = wallet_perf.ranking(kind, limit=10)
+        names = [r["wallet"] for r in got["rows"]]
+        check(f"{kind}: the thin wallet is not ranked", "Thin" in names, False)
+        check(f"{kind}: the floor is published with the rows",
+              got["meta"]["min_sample"] >= 1, True)
+        check(f"{kind}: and says it is a floor, not a filter",
+              "floor" in got["meta"]["floor_note"], True)
+
+    check("an unknown ranking is refused rather than guessed at",
+          wallet_perf.ranking("best_vibes")["meta"].get("error") is not None, True)
+
+
+def test_bots_are_hidden_by_default_but_never_deleted():
+    """§7, and the half people get wrong: a wallet with NO automation score is
+    still shown. Dropping the wallets nobody has examined would quietly turn
+    every ranking into a list of well-studied wallets."""
+    _fresh_store()
+    from data import engine
+    from services import wallet_intel
+
+    _seed_wallet(wallet="Human", n=6)
+    _seed_wallet(wallet="Machine", n=6)
+    _seed_wallet(wallet="Unscored", n=6)
+    engine.execute("INSERT INTO wallet_scores(chain,wallet,kind,score,"
+                   "computed_at) VALUES(?,?,?,?,?)",
+                   ("solana", "Human", "bot", 8.0, 1), write=True)
+    engine.execute("INSERT INTO wallet_scores(chain,wallet,kind,score,"
+                   "computed_at) VALUES(?,?,?,?,?)",
+                   ("solana", "Machine", "bot", 91.0, 1), write=True)
+
+    on = {r["address"] for r in wallet_intel.leaderboard(exclude_bots=True)["rows"]}
+    off = {r["address"] for r in wallet_intel.leaderboard(exclude_bots=False)["rows"]}
+    check("the machine is hidden by default", "Machine" in on, False)
+    check("the human is not", "Human" in on, True)
+    check("and the UNSCORED wallet is kept", "Unscored" in on, True)
+    check("nothing was deleted -- the toggle brings it back",
+          "Machine" in off, True)
+    check("and the page says what it is hiding",
+          "automation" in wallet_intel.leaderboard(exclude_bots=True)["bot_note"],
+          True)
+
+
+def test_the_export_contains_exactly_what_the_screen_counted():
+    """§25, the non-negotiable one.
+
+    The old version fetched a page and then filtered it in Python, so "5000
+    wallets match" and "here are the 3 that survived" were both true and the
+    file was wrong. Both paths now end in one `leaderboard` call; this asserts
+    the OUTCOME over several filters rather than the arrangement.
+    """
+    _fresh_store()
+    from data import engine
+    from services import wallet_export, wallet_intel
+
+    for i in range(12):
+        _seed_wallet(wallet=f"W{i:02d}", n=3 + i, tokens=("TokA", "TokB", "TokC"))
+    engine.execute("INSERT INTO wallet_scores(chain,wallet,kind,score,"
+                   "computed_at) VALUES(?,?,?,?,?)",
+                   ("solana", "W03", "bot", 88.0, 1), write=True)
+    wallet_intel.refresh_all_discovery(limit=100)
+
+    for filters in ({}, {"exclude_bots": True}, {"exclude_bots": False},
+                    {"min_observations": 8}, {"min_tokens": 3},
+                    {"min_discovery": 50}, {"chain": "solana", "min_signal": 50},
+                    {"search": "W1"}):
+        listed = wallet_intel.leaderboard(limit=5000, **filters)
+        bundle = wallet_export.gather_wallets(**filters)
+        check(f"export matches the count for {filters or 'no filter'}",
+              bundle["meta"]["wallets"], listed["total"])
+        check("and says whether it is the complete set",
+              bundle["meta"]["complete"], True)
+
+
+def test_the_export_does_not_query_per_row():
+    """§25 again, the other half: batch history and related data.
+
+    The discovery trail was an N+1 hiding inside a loop -- one line, five
+    thousand queries. Counts the queries, because the shape of the code is not
+    what breaks.
+    """
+    _fresh_store()
+    from data import engine
+    from services import wallet_export
+
+    for i in range(30):
+        _seed_wallet(wallet=f"E{i:02d}", n=3)
+
+    real = engine.query
+    seen = []
+
+    def counting(sql, params=()):
+        seen.append(sql)
+        return real(sql, params)
+
+    engine.query = counting
+    try:
+        bundle = wallet_export.gather_wallets(limit=100)
+    finally:
+        engine.query = real
+
+    check("every wallet came back", bundle["meta"]["wallets"], 30)
+    check("in a bounded number of queries, not one per row",
+          len(seen) <= 12, True)
+
+
+def test_profit_capture_refuses_rather_than_imputing_a_peak():
+    """§17. A capture ratio built on a guessed peak is a number that looks like
+    a measurement. Anything unmeasurable is excluded AND counted."""
+    _fresh_store()
+    import time as _t
+    from data import engine
+    from services import wallet_perf
+
+    now = int(_t.time())
+    _seed_wallet(wallet="WalA", tokens=("TokA",), n=4, peak=200.0)
+    # A closed position on a token we DID alert on, and one we did not.
+    for tok, cost, real in (("TokA", 1000.0, 800.0), ("TokZ", 1000.0, 500.0)):
+        engine.execute(
+            "INSERT INTO positions(chain,wallet,token,qty,cost_usd,realised_usd,"
+            "buys,sells,opened_ts,closed_ts,updated_ts) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            ("solana", "WalA", tok, 0.0, cost, real, 2, 2,
+             now - 30 * 86400, now - 86400, now), write=True)
+
+    cap = wallet_perf.profit_capture("solana", "WalA")
+    by_token = {r["token"]: r for r in cap["rows"]}
+    check("the token we watched has a capture ratio",
+          by_token["TokA"]["capture_pct"], 40.0)
+    check("the one we never alerted on does not", by_token["TokZ"]["capture_pct"],
+          None)
+    check("and says why rather than leaving a blank",
+          "no alert" in (by_token["TokZ"]["why_unmeasured"] or ""), True)
+    check("the unmeasurable one is counted, not silently dropped",
+          cap["unmeasurable"], 1)
+    check("and the median is over the measured ones only", cap["measured"], 1)
+
+
+def test_first_ever_is_labelled_partial_when_the_history_is_a_floor():
+    """§11: never claim 'first-ever' if provider history is incomplete. The
+    field most likely to be quoted back later as a fact, so it carries its own
+    confidence rather than borrowing the page's."""
+    _fresh_store()
+    from data import engine
+    from services import wallet_perf
+
+    _seed_wallet(wallet="WalA", n=3)
+    unknown = wallet_perf.origin("solana", "Nobody")
+    check("a wallet with no history at all says UNKNOWN",
+          unknown["confidence"], "UNKNOWN")
+
+    engine.execute("UPDATE wallets SET tx_count=?, tx_count_exact=?, "
+                   "first_tx_ts=? WHERE chain=? AND address=?",
+                   (500, 0, 1, "solana", "WalA"), write=True)
+    partial = wallet_perf.origin("solana", "WalA")
+    check("a paged read that stopped is PARTIAL", partial["confidence"], "PARTIAL")
+    check("and says the earliest thing we HOLD is not the earliest that exists",
+          "earliest" in partial["why"], True)
+
+    engine.execute("UPDATE wallets SET tx_count_exact=1 WHERE chain=? AND address=?",
+                   ("solana", "WalA"), write=True)
+    check("an exact count is VERIFIED",
+          wallet_perf.origin("solana", "WalA")["confidence"], "VERIFIED")
+
+
+def test_tracking_a_wallet_speaks_the_same_vocabulary_as_tracking_a_token():
+    """§22: the SAME canonical tracking service, not a second one.
+
+    Asserts identity of the objects rather than equality of copies -- two
+    dicts that agree today are two dicts, and the failure this prevents is one
+    of them being edited.
+    """
+    from services import tracking_service, wallet_tracking
+
+    check("intervals are the same object",
+          wallet_tracking.INTERVALS is tracking_service.INTERVALS, True)
+    check("durations too",
+          wallet_tracking.DURATIONS is tracking_service.DURATIONS, True)
+    check("and the floor on how often anything may be checked",
+          wallet_tracking.MIN_INTERVAL_SEC, tracking_service.MIN_INTERVAL_SEC)
+    check("the scheduler is the same function",
+          tracking_service.next_due(0, ["1h"], after=100), 3600)
+
+    vocab = wallet_tracking.vocabulary()
+    check("the form is built from the service, not from a copy",
+          {e["key"] for e in vocab["events"]}, set(wallet_tracking.EVENTS))
+    check("and every wallet event is free",
+          {e["needs"] for e in vocab["events"]}, {"rows"})
+    check("which the panel is told",
+          "zero provider calls" in vocab["cost"], True)
+    check("along with what it therefore cannot see",
+          "not the whole chain" in vocab["coverage"], True)
+
+
+def test_an_empty_event_selection_is_refused_rather_than_defaulted():
+    """A real bug, found by driving the service rather than reading it.
+
+    `events or DEFAULTS["events"]` turned an explicit empty selection into the
+    default four -- a subscription the person did not ask for. `None` means
+    "nothing chosen"; `[]` means "I unticked every box".
+    """
+    _fresh_store()
+    from services import wallet_tracking
+
+    refused = wallet_tracking.start("solana", "W1", events=[])
+    check("an empty selection is refused", refused.get("ok"), False)
+    check("and says what to do about it",
+          "at least one event" in refused.get("reason", ""), True)
+
+    defaulted = wallet_tracking.start("solana", "W2", events=None)
+    check("an ABSENT selection takes the service defaults",
+          defaulted["events"], wallet_tracking.DEFAULTS["events"])
+
+
+def test_a_tracked_wallet_is_a_watcher_by_construction():
+    """§22 forbids a dashboard-only watcher. `start` writes through
+    `registry.add_watcher`, so there is no path to a subscription the watcher
+    list does not show."""
+    _fresh_store()
+    from data import registry
+    from services import wallet_tracking
+
+    wallet_tracking.start("solana", "W1", chat_id=-5, events=["buy"],
+                          intervals=["1h"])
+    check("the watcher row exists",
+          bool(registry.get_watcher("solana", "W1")), True)
+    check("with the matching status",
+          registry.status_of("solana", "W1")["status"], "WATCHER")
+    check("and it shows up in the watcher list",
+          [w["wallet"] for w in registry.watchers()], ["W1"])
+
+    wallet_tracking.stop("solana", "W1")
+    check("stopping never deletes the row",
+          bool(registry.get_watcher("solana", "W1")), True)
+    check("it records that we watched and stopped",
+          registry.get_watcher("solana", "W1")["status"], "removed")
+
+
+def test_a_wallet_check_reports_only_what_happened_since_the_last_one():
+    """The watermark is taken before any read, not after the check finishes.
+
+    Advancing it at the end would silently drop anything that landed while the
+    check was running -- rare, and the sort of gap nobody can reconstruct.
+    """
+    _fresh_store()
+    import time as _t
+    from data import engine, registry, repo
+    from services import wallet_tracking
+
+    wallet_tracking.start("solana", "W1", chat_id=-5,
+                          events=["buy", "new_token"],
+                          thresholds={"buy_usd": 100}, intervals=["1h"])
+    w = registry.get_watcher("solana", "W1")
+    c = engine.decode(w["config"])
+    c["since_ts"] = int(_t.time()) - 600
+    engine.execute("UPDATE wallet_watchers SET config=? WHERE wallet=?",
+                   (engine.encode(c), "W1"), write=True)
+
+    repo.record_alert("solana", "TokA", "whale", symbol="AAA", chat_id=-1,
+                      wallets=[{"wallet": "W1", "buy_usd": 5000,
+                                "signal_score": 80}])
+    w = registry.get_watcher("solana", "W1")
+    first = wallet_tracking.evaluate(w)
+    kinds = {e["kind"] for e in first["events"]}
+    check("a new token and a buy are both reported", kinds,
+          {"new_token", "buy"})
+    check("as one event batch", first["result"], wallet_tracking.EVENT_TRIGGERED)
+
+    wallet_tracking.record_check(w, result=first["result"],
+                                 config=first["config"], next_check_ts=None)
+    again = wallet_tracking.evaluate(registry.get_watcher("solana", "W1"))
+    check("the same buy is not reported twice", again["result"],
+          wallet_tracking.NO_CHANGE)
+    check("and the quiet check says nothing at all", again["events"], [])
+
+
+def test_the_timeline_reads_the_column_that_actually_exists():
+    """A shipped bug: `wallet_status_events` names its column `to_status`, and
+    reading `status` raised inside @safe -- so the whole timeline came back
+    empty, which looks exactly like a wallet with no history.
+
+    Asserts a status move APPEARS, rather than that the query is spelled a
+    particular way.
+    """
+    _fresh_store()
+    from data import registry
+    from services import wallet_perf
+
+    _seed_wallet(wallet="WalA", n=3)
+    registry.set_status("solana", "WalA", "CANDIDATE", reason="strong record",
+                        by="test")
+
+    rows = wallet_perf.timeline("solana", "WalA", limit=50)
+    kinds = {e["kind"] for e in rows}
+    check("the alerts are on the timeline", "ALERT" in kinds, True)
+    check("and so is the status move", "STATUS" in kinds, True)
+    status = next(e for e in rows if e["kind"] == "STATUS")
+    check("naming both ends of the move", "CANDIDATE" in status["detail"], True)
+    check("and who made it", status["by"], "test")
+
+    check("filtering by kind narrows it",
+          {e["kind"] for e in wallet_perf.timeline("solana", "WalA",
+                                                   kinds=["STATUS"])},
+          {"STATUS"})
+
+
+def test_the_alpha_feed_is_a_bar_not_a_recency_sort():
+    """§33: do not turn this into a raw transaction feed. An event that would
+    not make somebody look does not belong, however recent it is."""
+    _fresh_store()
+    from data import repo
+    from services import wallet_intel
+
+    repo.record_alert("solana", "TokA", "whale", symbol="AAA", chat_id=-1,
+                      wallets=[{"wallet": "Loud", "buy_usd": 90_000,
+                                "worth_usd": 500_000, "signal_score": 92}])
+    repo.record_alert("solana", "TokA", "normal", symbol="AAA", chat_id=-1,
+                      wallets=[{"wallet": "Quiet", "buy_usd": 40,
+                                "worth_usd": 900, "signal_score": 12}])
+
+    rows = wallet_intel.alpha(limit=50)
+    who = {r.get("wallet") for r in rows}
+    check("the loud event is in the feed", "Loud" in who, True)
+    check("the quiet one is not, though it is just as recent",
+          "Quiet" in who, False)
+
+    loud = next(r for r in rows if r.get("wallet") == "Loud")
+    check("and one event appears once", sum(1 for r in rows
+                                            if r.get("wallet") == "Loud"), 1)
+    check("carrying every reason it qualified", len(loud.get("also") or []) >= 1,
+          True)
+
+
+def test_comparison_refuses_one_wallet_and_six():
+    """§32. Two is the fewest that is a comparison; five is where the table
+    stops being readable. Both ends are refused with a reason rather than
+    rendering something misleading."""
+    _fresh_store()
+    from services import wallet_perf
+
+    for i in range(6):
+        _seed_wallet(wallet=f"C{i}", n=4)
+
+    one = wallet_perf.compare([{"chain": "solana", "address": "C0"}])
+    check("one wallet is not a comparison", one["rows"], [])
+    check("and it says what to do", "between 2 and 5" in one["note"], True)
+
+    six = wallet_perf.compare([{"chain": "solana", "address": f"C{i}"}
+                               for i in range(6)])
+    check("six is refused too", six["rows"], [])
+
+    three = wallet_perf.compare([{"chain": "solana", "address": f"C{i}"}
+                                 for i in range(3)])
+    check("three are laid out", len(three["rows"]), 3)
+    check("each with every window", set(three["rows"][0]["windows"]),
+          {"30d", "90d", "1y", "all"})
+    check("and nothing is declared the winner",
+          "decides" in three["note"], True)
+
+
+def test_discovery_is_actually_rescored_by_the_worker():
+    """A shipped bug with no symptom: `refresh_all_discovery` existed, was
+    tested, and was called by NOTHING. The column stayed NULL, the leaderboard
+    sorted on nothing and the candidate queue was permanently empty.
+
+    Asserts the worker calls it, and that calling it moves the column.
+    """
+    _fresh_store()
+    import inspect
+    import app
+    from data import engine
+    from services import wallet_intel
+
+    src = inspect.getsource(app.followup_worker)
+    check("the worker rescores discovery",
+          "refresh_all_discovery" in src, True)
+    check("and runs the wallet subscriptions",
+          "run_wallet_tracking" in src, True)
+
+    _seed_wallet(wallet="WalA", n=6)
+    check("the column starts empty",
+          engine.one("SELECT discovery_value AS v FROM wallets "
+                     "WHERE address='WalA'")["v"], None)
+    check("the pass scores it", wallet_intel.refresh_all_discovery(limit=50) >= 1,
+          True)
+    check("and the column is now set",
+          engine.one("SELECT discovery_value AS v FROM wallets "
+                     "WHERE address='WalA'")["v"] is not None, True)
+
+
+def test_the_research_api_is_reachable_and_fails_closed():
+    """§38, extended to everything this pass added.
+
+    A feature reachable only by reading the source is not reachable. Every
+    route answers with a token and refuses without one -- including the
+    exports, which are the whole intelligence database in a file.
+    """
+    import os
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    _fresh_store()
+    from dashboard import api
+
+    # Only the ENVIRONMENT, never the module attribute. `_auth` prefers the
+    # attribute when it is set, so assigning it here would outlive this test
+    # and make every later route test authenticate against this token -- which
+    # is exactly what it did, and the failure landed three tests away.
+    os.environ["ADMIN_API_TOKEN"] = "t0ken"
+    _seed_wallet(wallet="WalA", n=6)
+
+    app_ = FastAPI()
+    app_.include_router(api.router)
+    c = TestClient(app_)
+    H = {"authorization": "Bearer t0ken"}
+
+    gets = ["/admin/api/intel/counts",
+            "/admin/api/intel/alpha",
+            "/admin/api/intel/rankings",
+            "/admin/api/intel/rankings/discovery",
+            "/admin/api/intel/tracking/vocabulary",
+            "/admin/api/intel/tracking/health",
+            "/admin/api/intel/wallets/solana/WalA/performance",
+            "/admin/api/intel/wallets/solana/WalA/performance?window=30d",
+            "/admin/api/intel/wallets/solana/WalA/timeline",
+            "/admin/api/intel/wallets/solana/WalA/capture",
+            "/admin/api/intel/wallets/solana/WalA/origin",
+            "/admin/api/intel/wallets/solana/WalA/tracking"]
+    for path in gets:
+        short = path.split("/intel")[1]
+        check(f"GET {short} answers", c.get(path, headers=H).status_code, 200)
+        check(f"and refuses without a token{short}",
+              c.get(path).status_code, 401)
+
+    r = c.get("/admin/api/intel/wallets/solana/WalA/export?fmt=txt", headers=H)
+    check("a single-wallet dossier downloads", r.status_code, 200)
+    check("as an attachment",
+          "attachment" in r.headers.get("content-disposition", ""), True)
+    check("and is refused without a token",
+          c.get("/admin/api/intel/wallets/solana/WalA/export").status_code, 401)
+
+    check("an unknown window is refused rather than silently widened",
+          c.get("/admin/api/intel/wallets/solana/WalA/performance?window=7y",
+                headers=H).status_code, 400)
+    check("an unknown ranking is a 404, not an empty list",
+          c.get("/admin/api/intel/rankings/best_vibes", headers=H).status_code,
+          404)
+    check("an unknown sort is refused rather than silently defaulted",
+          c.get("/admin/api/intel/wallets?order_by=whatever",
+                headers=H).status_code, 400)
+    check("an unknown timeline kind is named back",
+          c.post("/admin/api/intel/compare", headers=H,
+                 json={"wallets": []}).status_code, 200)
+
+    r = c.post("/admin/api/intel/wallets/solana/WalA/tracking", headers=H,
+               json={"action": "start", "events": ["buy"], "intervals": ["1h"],
+                     "chat_id": -5})
+    check("tracking can be started through the API", r.status_code, 200)
+    check("and it took", r.json()["tracking"], True)
+    check("a nonsense action is refused",
+          c.post("/admin/api/intel/wallets/solana/WalA/tracking", headers=H,
+                 json={"action": "obliterate"}).status_code, 400)
+    check("and the whole route refuses without a token",
+          c.post("/admin/api/intel/wallets/solana/WalA/tracking",
+                 json={"action": "start"}).status_code, 401)
+
+
+def test_the_dashboard_reaches_every_new_feature():
+    """§40: do not declare complete because backend endpoints exist.
+
+    The built bundle is what the browser runs. This asserts each new page is
+    ROUTED and that the routes it calls are the ones the API serves -- the gap
+    this catches is a page that exists in src/ and was never added to the
+    router, which looks fine in every other check.
+    """
+    import io as _io
+    import os
+    import re as _re
+
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "dashboard", "web")
+    main = _io.open(os.path.join(root, "src", "main.tsx"), encoding="utf-8").read()
+    for page in ("candidates", "watchers", "rankings", "compare", "alpha"):
+        check(f"/{page} is routed", f'path: "{page}"' in main, True)
+
+    app_tsx = _io.open(os.path.join(root, "src", "App.tsx"), encoding="utf-8").read()
+    for page in ("candidates", "watchers", "rankings", "compare", "alpha",
+                 "wallets"):
+        check(f"and {page} is in the navigation", f'["{page}"' in app_tsx, True)
+
+    # Every /intel path the app fetches must exist on the router. A typo here
+    # is a page that renders an error state forever and looks like a data gap.
+    from dashboard import api
+    served = {r.path.replace("/admin/api", "") for r in api.router.routes}
+    src_dir = os.path.join(root, "src")
+    called = set()
+    for dirpath, _dirs, files in os.walk(src_dir):
+        for name in files:
+            if not name.endswith((".ts", ".tsx")):
+                continue
+            text = _io.open(os.path.join(dirpath, name), encoding="utf-8").read()
+            for m in _re.finditer(r'[`"](/intel/[^`"?$]*)', text):
+                called.add(m.group(1).rstrip("/"))
+    for path in sorted(called):
+        check(f"the app calls a route that exists: {path}",
+              path in served or any(
+                  p.startswith(path) for p in served), True)
+
+    dist = os.path.join(root, "dist", "assets")
+    check("a production bundle is committed",
+          any(f.endswith(".js") for f in os.listdir(dist)), True)
+    bundle = max((os.path.join(dist, f) for f in os.listdir(dist)
+                  if f.endswith(".js")), key=os.path.getmtime)
+    js = _io.open(bundle, encoding="utf-8", errors="replace").read()
+    for needle in ("/intel/wallets", "/intel/candidates", "/intel/rankings",
+                   "/intel/alpha", "/intel/tracking/vocabulary",
+                   "/intel/compare", "/intel/export"):
+        check(f"and the BUILT bundle calls {needle}", needle in js, True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

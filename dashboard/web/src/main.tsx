@@ -18,6 +18,11 @@ import Scans from "./pages/Scans";
 import ScanDetail from "./pages/ScanDetail";
 import Performance from "./pages/Performance";
 import Intelligence from "./pages/Intelligence";
+import Candidates from "./pages/Candidates";
+import Watchers from "./pages/Watchers";
+import Rankings from "./pages/Rankings";
+import Compare from "./pages/Compare";
+import Alpha from "./pages/Alpha";
 import ApiUsage from "./pages/ApiUsage";
 import Health from "./pages/Health";
 import Database from "./pages/Database";
@@ -47,6 +52,11 @@ const router = createBrowserRouter([
       { path: "scans/detail", element: <ScanDetail /> },
       { path: "performance", element: <Performance /> },
       { path: "intelligence", element: <Intelligence /> },
+      { path: "candidates", element: <Candidates /> },
+      { path: "watchers", element: <Watchers /> },
+      { path: "rankings", element: <Rankings /> },
+      { path: "compare", element: <Compare /> },
+      { path: "alpha", element: <Alpha /> },
       { path: "api", element: <ApiUsage /> },
       { path: "health", element: <Health /> },
       { path: "database", element: <Database /> },

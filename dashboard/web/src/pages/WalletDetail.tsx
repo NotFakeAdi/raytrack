@@ -1,7 +1,36 @@
-// One wallet: who it is, how it performs, what it trades, and who it is near.
+// One wallet, as an intelligence dossier rather than a table (§5).
+//
+// The page is organised around a distinction that is easy to lose and
+// expensive to lose: **three different numbers answer three different
+// questions about a wallet, and none of them substitutes for another.**
+//
+//   Discovery value  how much this wallet has been worth to US
+//   Wallet quality   how good a trader it appears to be
+//   Trust            how much either of those should be believed
+//
+// They are shown together, at the top, with their reasoning one hover away —
+// because a reader who sees only one of them will read it as all three.
+//
+// Everything below carries its sample size. §5 is explicit that a wallet must
+// not be ranked from a tiny history as though it had a large one, and the only
+// version of that rule which survives a redesign is shipping the denominator
+// beside every rate.
 
+import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { ScoreChip } from "../components/DataTable";
+import { ExportMenu, StatusControl, WatcherControl } from "../components/WalletActions";
+import { WalletTrackPanel } from "../components/WalletTrackPanel";
 import { LineChart, Meter } from "../lib/charts";
+import {
+  Dossier,
+  Perf,
+  TimelineEvent,
+  Tracking,
+  WINDOWS,
+  Window,
+  exportWallet,
+} from "../lib/intel";
 import { useLive } from "../lib/refresh";
 import {
   Action,
@@ -13,6 +42,7 @@ import {
   Signal,
   Stat,
   Table,
+  Tabs,
   TokenLink,
   WalletLink,
   ago,
@@ -24,8 +54,9 @@ import {
   usd,
 } from "../lib/ui";
 
-interface Detail {
-  ok: boolean; chain: string; wallet: string; reason?: string;
+interface Legacy {
+  ok: boolean;
+  reason?: string;
   stored: { worth_usd: number | null; worth_kind: string | null;
             tx_count: number | null; tx_count_exact: number | null;
             first_tx_ts: number | null; last_tx_ts: number | null;
@@ -36,166 +67,439 @@ interface Detail {
     trading: { trade_count: number; graded_positions: number;
                win_rate: number | null; median_hold_seconds: number | null };
     pnl: { realised_usd: number | null; unrealised_usd: number | null;
-           roi_pct: number | null; priced_positions: number;
-           positions: number };
+           roi_pct: number | null; priced_positions: number; positions: number };
     activity: { last_seen: number | null; source: string };
     data_quality: { level: string; gaps?: string[] };
-    entry: { early_rate: number | null; samples: number; basis?: string };
   } | null;
   profile_state: string;
-  trades: { tx_hash: string; token: string; symbol: string | null;
-            side: string; qty: number | null; usd: number | null;
-            price_usd: number | null; ts: number }[];
+  trades: { tx_hash: string; token: string; symbol: string | null; side: string;
+            usd: number | null; price_usd: number | null; ts: number }[];
   positions: { token: string; symbol: string | null; qty: number;
                cost_usd: number; realised_usd: number; buys: number;
-               sells: number; opened_ts: number | null;
-               updated_ts: number | null }[];
-  alerts: { id: number; token: string; symbol: string | null;
-            alert_type: string; triggered_at: number; labels: string[];
-            buy_usd: number | null }[];
+               sells: number; updated_ts: number | null }[];
   funding: { in: { src: string; usd: number | null; ts: number | null;
                    is_exchange: number }[];
              out: { dst: string; usd: number | null; ts: number | null }[] };
-  relationships: { other: string; kind: string; score: number;
-                   confidence: string }[];
-  labels: { label: string; source: string; confidence: number | null }[];
   pnl_series: { ts: number; cum_usd: number }[];
-  activity: { ts: number; kind: string; detail: string; usd?: number | null;
-              alert_id?: number }[];
+  labels: { label: string; source: string }[];
   note: string;
 }
 
 const SHOWN = ["smart_money", "trader", "bot", "whale", "kol_like", "sniper",
                "machine", "arbitrage", "investor", "market_maker"];
 
+const ORIGIN_TONE: Record<string, "ok" | "warn" | "muted"> = {
+  VERIFIED: "ok",
+  PARTIAL: "warn",
+  UNKNOWN: "muted",
+};
+
 export default function WalletDetail() {
   const { chain, address } = useParams();
-  const live = useLive<Detail>(`/wallets/${chain}/${address}`, { interval: 60 });
-  const hist = useLive<{ signals: { id: number; symbol: string | null;
-                                    token: string; alert_type: string;
-                                    triggered_at: number;
-                                    signal_score: number | null;
-                                    peak_roi_pct: number | null }[] }>(
-    `/signals/recent?chain=${chain}&wallet=${address}&limit=5`,
-    { interval: 120 });
+  const base = `/intel/wallets/${chain}/${address}`;
+  const d = useLive<Dossier>(base, { interval: 90 });
+  const legacy = useLive<Legacy>(`/wallets/${chain}/${address}`, { interval: 120 });
+  const track = useLive<Tracking>(`${base}/tracking`, { interval: 60 });
+  const [win, setWin] = useState<Window>("all");
+  const [tlKind, setTlKind] = useState("");
+
+  const reloadAll = () => {
+    d.reload();
+    track.reload();
+  };
 
   return (
-    <Body live={live}>
-      {(d) => {
-        if (!d.ok) return <p className="error">{d.reason ?? "Not found."}</p>;
-        const p = d.profile;
-        const t = p?.trading;
+    <Body live={d}>
+      {(w) => {
+        const p = legacy.data?.profile;
+        // Stored scores first, profile document second. They are the same
+        // numbers when both exist; when they disagree the stored table is the
+        // one the leaderboard sorted on, and a page that contradicts the list
+        // it was opened from is worse than one that omits a number.
+        const stored = (w as unknown as {
+          scores?: Record<string, { score: number | null }>;
+        }).scores ?? {};
+        const scoreOf = (k: string) =>
+          stored[k]?.score ?? p?.scores?.[k]?.score ?? null;
+        const perf: Perf | undefined = w.windows?.[win];
+        const rec = w.discovery?.recommend;
+        const status = w.status?.status ?? "OBSERVED";
+        const watcher = w.watcher as { status?: string } | null;
+
         return (
           <>
             <div className="detail-head">
               <div>
                 <Link className="back" to="/admin/wallets">← wallets</Link>
-                <h1 className="mono">{short(d.wallet, 10, 8)}</h1>
+                <h1 className="mono">{short(w.address, 10, 8)}</h1>
                 <div className="addr">
-                  <Chain chain={d.chain} />
-                  <code>{d.wallet}</code>
-                  <Copy value={d.wallet} />
-                  {(d.labels ?? []).map((l) => (
-                    <Badge key={l.label + l.source} tone="info"
-                           title={`asserted by ${l.source}`}>{l.label}</Badge>
+                  <Chain chain={w.chain} />
+                  <code>{w.address}</code>
+                  <Copy value={w.address} />
+                  <Badge tone={status === "WATCHER" ? "ok" : "info"}>
+                    {status.toLowerCase()}
+                  </Badge>
+                  {w.status?.default && (
+                    <em className="muted small">
+                      default — nobody has triaged this wallet
+                    </em>
+                  )}
+                  {(w.style?.styles ?? []).map((s) => (
+                    <Badge key={s.label} tone="muted" title={s.evidence.join(" · ")}>
+                      {s.label} · {s.confidence}
+                    </Badge>
                   ))}
                 </div>
               </div>
               <div className="detail-actions">
-                {explorer(d.chain, "addr", d.wallet) && (
-                  <a href={explorer(d.chain, "addr", d.wallet)!} target="_blank"
-                     rel="noreferrer"><button>Explorer</button></a>
+                {explorer(w.chain, "addr", w.address) && (
+                  <a href={explorer(w.chain, "addr", w.address)!} target="_blank"
+                     rel="noreferrer">
+                    <button>Explorer</button>
+                  </a>
                 )}
-                <Action label="Recompute profile"
-                        path="/jobs/refresh-profile"
-                        body={{ chain: d.chain, wallet: d.wallet }}
-                        onDone={live.reload} />
+                <ExportMenu label="Export wallet"
+                            run={(f) => exportWallet(w.chain, w.address, f)} />
+                <Action label="Recompute profile" path="/jobs/refresh-profile"
+                        body={{ chain: w.chain, wallet: w.address }}
+                        onDone={() => legacy.reload()} />
               </div>
             </div>
 
+            {/* ---------------------------------------------- the three axes */}
             <div className="stats" style={{ marginBottom: 12 }}>
-              <Stat label="Worth" big value={usd(d.stored?.worth_usd ?? null)}
-                    hint={d.stored?.worth_kind ?? "unknown"} />
-              <Stat label="Realised PnL" big
-                    value={usd(p?.pnl?.realised_usd ?? null)}
-                    tone={(p?.pnl?.realised_usd ?? 0) >= 0 ? "ok" : "bad"}
-                    hint={p?.pnl ? `over ${p.pnl.priced_positions} of ${p.pnl.positions} positions` : undefined} />
-              <Stat label="Win rate"
-                    value={t?.win_rate != null ? `${t.win_rate.toFixed(0)}%` : "—"}
-                    hint={t ? `${num(t.graded_positions)} closed` : "not enough closed positions"} />
-              <Stat label="Trades" value={num(t?.trade_count)} />
-              <Stat label="Transactions" value={num(d.stored?.tx_count)}
-                    hint={d.stored?.tx_count_exact ? "exact" : "at least"} />
-              <Stat label="First seen"
-                    value={d.stored?.first_tx_ts ? `${ago(d.stored.first_tx_ts)} ago` : "—"} />
-              <Stat label="Last active"
-                    value={p?.activity?.last_seen ? `${ago(p.activity.last_seen)} ago` : "—"} />
-              <Stat label="Data quality" value={p?.data_quality?.level ?? "—"} />
+              <Stat
+                label="Discovery value" big
+                value={
+                  <ScoreChip
+                    value={w.discovery?.score?.score}
+                    lines={[w.discovery?.score?.reason].filter(Boolean) as string[]}
+                    cautions={w.discovery?.score?.missing}
+                    absent="fewer than 3 sightings — we cannot say"
+                  />
+                }
+                hint={`how much it has been worth to us · ${w.discovery?.score?.confidence ?? "no"} confidence`}
+              />
+              <Stat
+                label="Trust" big
+                value={
+                  <ScoreChip value={w.trust?.score} band={w.trust?.band}
+                             lines={w.trust?.why} cautions={w.trust?.cautions}
+                             absent="too little evidence to rate our own confidence" />
+                }
+                hint="how much to believe the rest of this page"
+              />
+              <Stat
+                label="Wallet quality"
+                value={<ScoreChip value={scoreOf("smart_money")} />}
+                hint="how good a trader it looks like"
+              />
+              <Stat label="Automation"
+                    value={<ScoreChip value={scoreOf("bot")} good={101} poor={-1} />}
+                    hint="high is not bad — it means the buy says less about conviction" />
+              <Stat label="Worth" value={usd(legacy.data?.stored?.worth_usd ?? null)}
+                    hint={legacy.data?.stored?.worth_kind ?? "unknown basis"} />
+              <Stat label="Observed capital"
+                    value={usd((w.registry?.observed_capital as number) ?? null)}
+                    hint="what we have watched it spend" />
+              <Stat label="Signals"
+                    value={num((w.registry?.discovery_count as number) ?? null)}
+                    hint={`across ${num((w.registry?.unique_tokens as number) ?? null)} tokens`} />
+              <Stat label="Data quality"
+                    value={(w.registry?.data_quality as string)
+                      ?? p?.data_quality?.level ?? "—"} />
             </div>
 
-            {p?.data_quality?.gaps?.length ? (
-              <div className="gap-note">
-                What could not be computed for this wallet:
-                <ul>{p.data_quality.gaps.map((g) => <li key={g}>{g}</li>)}</ul>
+            {rec && (
+              <div className={rec.recommended ? "rec-note yes" : "rec-note"}>
+                <b>
+                  {rec.recommended
+                    ? "The system suggests promoting this wallet."
+                    : "Not suggested for promotion yet."}
+                </b>
+                <span className="muted"> Nothing is promoted automatically — you approve.</span>
+                <div className="rec-cols">
+                  <ul>
+                    {rec.evidence.map((e) => <li key={e}>{e}</li>)}
+                  </ul>
+                  <ul className="blockers">
+                    {rec.blockers.map((b) => <li key={b}>{b}</li>)}
+                  </ul>
+                </div>
               </div>
-            ) : null}
+            )}
 
+            <Panel title="Status and watcher"
+                   note="Every move is stored with who made it and why.">
+              <StatusControl chain={w.chain} address={w.address}
+                             current={status} onDone={reloadAll} />
+              <div style={{ marginTop: 8 }}>
+                <b className="small">Watcher: </b>
+                <WatcherControl chain={w.chain} address={w.address}
+                                status={watcher?.status} onDone={reloadAll} />
+              </div>
+              {(w.status_history ?? []).length > 0 && (
+                <Table
+                  dense
+                  head={["When", "Move", "Who", "Why"]}
+                  rows={w.status_history.map((h) => [
+                    stamp(h.changed_at),
+                    h.from_status ? `${h.from_status} → ${h.to_status}` : h.to_status,
+                    h.changed_by ?? "—",
+                    h.reason ?? <span className="muted">not given</span>,
+                  ])}
+                />
+              )}
+            </Panel>
+
+            <WalletTrackPanel chain={w.chain} address={w.address}
+                              state={track.data} onChanged={reloadAll} />
+
+            {/* ------------------------------------------------- performance */}
+            <Panel
+              title="Performance"
+              note="Rates are over MEASURED outcomes only. An ungraded signal is not a loss."
+              actions={
+                <Tabs value={win} onChange={setWin}
+                      options={WINDOWS.map((k) => [k, k.toUpperCase()] as [Window, string])} />
+              }
+            >
+              {perf ? (
+                <>
+                  <div className="stats">
+                    <Stat label="Signals" value={num(perf.signals)}
+                          hint={`${num(perf.graded)} graded · ${num(perf.ungraded)} still pending`} />
+                    <Stat label="Win rate"
+                          value={perf.win_rate != null ? `${perf.win_rate.toFixed(0)}%` : "—"}
+                          hint={`${num(perf.wins)}W / ${num(perf.losses)}L of ${num(perf.graded)}`}
+                          tone={perf.win_rate != null && perf.win_rate >= 50 ? "ok" : undefined} />
+                    <Stat label="Median outcome" value={pct(perf.median_roi)}
+                          hint="the typical result, not the best one" />
+                    <Stat label="Average outcome" value={pct(perf.avg_roi)} />
+                    <Stat label="Median peak" value={pct(perf.median_peak)}
+                          hint={`over ${num(perf.graded_peaks)} measured peaks`} />
+                    <Stat label="Best peak" value={pct(perf.peak_roi)} />
+                    <Stat label="Worst drawdown" value={pct(perf.max_drawdown)}
+                          tone="bad" />
+                    <Stat label="Realised PnL" value={usd(perf.realised_usd)}
+                          tone={(perf.realised_usd ?? 0) >= 0 ? "ok" : "bad"}
+                          hint={`${num(perf.closed_positions)} positions closed in window`} />
+                    <Stat label="Unrealised PnL" value="unknown"
+                          hint={perf.unrealised_note} />
+                    <Stat label="2x rate"
+                          value={perf.x2_rate != null ? `${perf.x2_rate.toFixed(0)}%` : "—"} />
+                    <Stat label="5x rate"
+                          value={perf.x5_rate != null ? `${perf.x5_rate.toFixed(0)}%` : "—"} />
+                    <Stat label="10x rate"
+                          value={perf.x10_rate != null ? `${perf.x10_rate.toFixed(0)}%` : "—"} />
+                  </div>
+                  <Table
+                    dense
+                    head={["Window", "Signals", "Graded", "Win", "Median", "Peak",
+                           "2x", "5x", "10x", "Realised"]}
+                    rows={WINDOWS.map((k) => {
+                      const q = w.windows?.[k];
+                      return [
+                        <b className={k === win ? "ok" : ""}>{k}</b>,
+                        num(q?.signals), num(q?.graded),
+                        q?.win_rate != null ? `${q.win_rate.toFixed(0)}%` : "—",
+                        pct(q?.median_roi), pct(q?.peak_roi),
+                        q?.x2_rate != null ? `${q.x2_rate.toFixed(0)}%` : "—",
+                        q?.x5_rate != null ? `${q.x5_rate.toFixed(0)}%` : "—",
+                        q?.x10_rate != null ? `${q.x10_rate.toFixed(0)}%` : "—",
+                        usd(q?.realised_usd ?? null),
+                      ];
+                    })}
+                  />
+                </>
+              ) : (
+                <p className="empty">No performance recorded in this window.</p>
+              )}
+            </Panel>
+
+            <div className="grid two">
+              <Panel
+                title="Profit capture"
+                note={w.profit_capture?.note}
+              >
+                <div className="stats tight">
+                  <Stat label="Median capture"
+                        value={w.profit_capture?.median_capture != null
+                          ? `${w.profit_capture.median_capture.toFixed(0)}%` : "—"}
+                        hint={`measured on ${num(w.profit_capture?.measured)} position(s)`} />
+                  <Stat label="Not measurable"
+                        value={num(w.profit_capture?.unmeasurable)}
+                        hint="no alert recorded a peak while this wallet was in — excluded, not counted as zero" />
+                </div>
+                <Table
+                  dense
+                  head={["Token", "Wallet exit", "Token peak", "Captured"]}
+                  rows={(w.profit_capture?.rows ?? []).slice(0, 12).map((r) => [
+                    <TokenLink chain={w.chain} token={r.token} symbol={r.symbol} />,
+                    <span className={r.exit_roi_pct >= 0 ? "ok" : "bad"}>
+                      {pct(r.exit_roi_pct)}
+                    </span>,
+                    r.token_peak_pct != null ? pct(r.token_peak_pct)
+                      : <span className="muted" title={r.why_unmeasured ?? ""}>—</span>,
+                    r.capture_pct != null ? `${r.capture_pct.toFixed(0)}%`
+                      : <span className="muted">—</span>,
+                  ])}
+                  empty="No closed position with a recorded cost."
+                />
+              </Panel>
+
+              <Panel title="Origin"
+                     note={w.origin?.note}
+                     actions={
+                       <Badge tone={ORIGIN_TONE[w.origin?.confidence ?? "UNKNOWN"]}>
+                         {w.origin?.confidence ?? "UNKNOWN"}
+                       </Badge>
+                     }>
+                <p className="muted small">{w.origin?.why}</p>
+                <Table
+                  dense
+                  head={["What", "Value"]}
+                  rows={[
+                    ["First transaction",
+                     w.origin?.first_tx_ts ? stamp(w.origin.first_tx_ts) : "unknown"],
+                    ["Transactions",
+                     w.origin?.tx_count != null
+                       ? `${num(w.origin.tx_count)}${w.origin.tx_count_exact ? "" : " (at least)"}`
+                       : "unknown"],
+                    ["First trade we hold",
+                     w.origin?.first_trade
+                       ? <span>
+                           {w.origin.first_trade.side}{" "}
+                           <TokenLink chain={w.chain} token={w.origin.first_trade.token}
+                                      symbol={w.origin.first_trade.symbol} />{" "}
+                           {usd(w.origin.first_trade.usd)} · {stamp(w.origin.first_trade.ts)}
+                         </span>
+                       : "unknown"],
+                    ["First sighting",
+                     w.origin?.first_observation
+                       ? <span>
+                           <TokenLink chain={w.chain}
+                                      token={w.origin.first_observation.token}
+                                      symbol={w.origin.first_observation.symbol} />{" "}
+                           · {w.origin.first_observation.alert_type
+                              ?? w.origin.first_observation.source}
+                           · {stamp(w.origin.first_observation.observed_at)}
+                         </span>
+                       : "unknown"],
+                    ["First non-exchange funder",
+                     w.origin?.first_non_exchange_funder
+                       ? <WalletLink chain={w.chain}
+                                     address={w.origin.first_non_exchange_funder.src} />
+                       : "unknown"],
+                  ]}
+                />
+              </Panel>
+            </div>
+
+            {/* ------------------------------------------------ how we know */}
             <div className="grid side">
-              <Panel title="Behaviour scores"
-                     note="A dash means there was not enough evidence to judge — never a score of zero.">
-                {p?.scores ? SHOWN.map((k) => (
-                  <Meter key={k} label={k.replace(/_/g, " ")}
-                         value={p.scores[k]?.score ?? null}
-                         hint={p.scores[k]?.confidence} />
-                )) : (
-                  <p className="empty">
-                    No profile yet ({d.profile_state}). Scores appear once the
-                    wallet has enough recorded history to judge.
-                  </p>
-                )}
+              <Panel title="Why we know this wallet"
+                     note="One row per token that taught us something. This is what survives a token being unwatched.">
+                <Table
+                  head={["Token", "Found as", "Sightings", "Best signal", "First", "Last"]}
+                  rows={(w.trail ?? []).map((t) => [
+                    <TokenLink chain={w.chain} token={t.token} symbol={t.symbol} />,
+                    <Signal kind={t.alert_type ?? t.source} />,
+                    num(t.sightings),
+                    <ScoreChip value={t.best_signal} />,
+                    `${ago(t.first_seen)} ago`,
+                    `${ago(t.last_seen)} ago`,
+                  ])}
+                  empty="Nothing recorded — this wallet has never been on an alert or a scan."
+                />
               </Panel>
 
               <div>
-                <Panel title="Realised PnL over time"
-                       note="Unpriced trades are skipped, never counted as zero.">
-                  <LineChart
-                    points={(d.pnl_series ?? []).map((s) => ({ x: s.ts, y: s.cum_usd }))}
-                    format={(v) => usd(v)}
-                    zeroLine
-                    note="No priced trades recorded for this wallet yet."
-                  />
+                <Panel title="Behaviour scores"
+                       note="A dash means not enough evidence to judge — never a score of zero.">
+                  {p?.scores || Object.keys(stored).length ? (
+                    SHOWN.map((k) => (
+                      <Meter key={k} label={k.replace(/_/g, " ")}
+                             value={scoreOf(k)}
+                             hint={p?.scores?.[k]?.confidence
+                               ?? (stored[k] ? "stored" : undefined)} />
+                    ))
+                  ) : (
+                    <p className="empty">
+                      No profile yet ({legacy.data?.profile_state ?? "unknown"}).
+                      Scores appear once there is enough recorded history to judge.
+                    </p>
+                  )}
                 </Panel>
-                <Panel title="Last 5 signals"
-                       note="Score when called, result after.">
-                  <Body live={hist} empty="This wallet has not appeared on an alert.">
-                    {(h) => (
-                      <Table
-                        dense
-                        head={["When", "Token", "Type", "Score", "Peak"]}
-                        rows={(h.signals ?? []).map((s) => [
-                          <Link to={`/admin/alerts/${s.id}`}>{ago(s.triggered_at)} ago</Link>,
-                          <TokenLink chain={d.chain} token={s.token} symbol={s.symbol} />,
-                          <Signal kind={s.alert_type} />,
-                          s.signal_score != null ? s.signal_score.toFixed(0)
-                            : <span className="muted">—</span>,
-                          s.peak_roi_pct != null ? pct(s.peak_roi_pct)
-                            : <span className="muted">pending</span>,
-                        ])}
-                      />
-                    )}
-                  </Body>
+
+                <Panel title="Trading style" note={w.style?.note}>
+                  {(w.style?.styles ?? []).map((s) => (
+                    <div key={s.label} className="style-row">
+                      <b>{s.label}</b>
+                      <Badge tone={s.confidence === "high" ? "ok" : "muted"}>
+                        {s.confidence}
+                      </Badge>
+                      <ul>
+                        {s.evidence.map((e) => <li key={e}>{e}</li>)}
+                      </ul>
+                    </div>
+                  ))}
+                  {!(w.style?.styles ?? []).length && (
+                    <p className="empty">
+                      No style could be decided from what is recorded.
+                    </p>
+                  )}
+                  {(w.style?.unavailable ?? []).length > 0 && (
+                    <details className="gap-note">
+                      <summary>
+                        What could not be decided ({w.style.unavailable.length})
+                      </summary>
+                      <ul>
+                        {w.style.unavailable.map((u) => <li key={u}>{u}</li>)}
+                      </ul>
+                    </details>
+                  )}
                 </Panel>
               </div>
             </div>
 
             <div className="grid two">
-              <Panel title="Open and closed positions">
+              <Panel title="Realised PnL over time"
+                     note="Unpriced trades are skipped, never counted as zero.">
+                <LineChart
+                  points={(legacy.data?.pnl_series ?? []).map((s) => ({ x: s.ts, y: s.cum_usd }))}
+                  format={(v) => usd(v)}
+                  zeroLine
+                  note="No priced trades recorded for this wallet yet."
+                />
+              </Panel>
+
+              <Panel title="Connections"
+                     note="Exchange routes are excluded. A shared exchange relates millions of wallets and is not evidence of anything.">
                 <Table
                   dense
-                  head={["Token", "Qty", "Cost", "Realised", "Buys", "Sells", "Updated"]}
-                  rows={(d.positions ?? []).map((q) => [
-                    <TokenLink chain={d.chain} token={q.token} symbol={q.symbol} />,
-                    num(q.qty, 0),
+                  head={["Wallet", "Why", "Strength", "Confidence", "Last seen"]}
+                  rows={(w.relationships ?? []).map((r) => [
+                    <WalletLink chain={w.chain} address={r.other} />,
+                    r.kind.replace(/_/g, " "),
+                    r.score.toFixed(2),
+                    <Badge tone={r.confidence === "strong" ? "warn" : "muted"}>
+                      {r.confidence}
+                    </Badge>,
+                    r.last_seen ? `${ago(r.last_seen)} ago` : "—",
+                  ])}
+                  empty="No non-exchange relationship recorded. Common ownership is never claimed."
+                />
+              </Panel>
+            </div>
+
+            <div className="grid two">
+              <Panel title="Positions">
+                <Table
+                  dense
+                  head={["Token", "Cost", "Realised", "Buys", "Sells", "Updated"]}
+                  rows={(legacy.data?.positions ?? []).map((q) => [
+                    <TokenLink chain={w.chain} token={q.token} symbol={q.symbol} />,
                     usd(q.cost_usd),
                     <span className={q.realised_usd >= 0 ? "ok" : "bad"}>
                       {usd(q.realised_usd)}
@@ -207,80 +511,66 @@ export default function WalletDetail() {
                 />
               </Panel>
 
-              <Panel title="Recent trades">
-                <Table
-                  dense
-                  head={["When", "Token", "Side", "USD", "Price"]}
-                  rows={(d.trades ?? []).map((tr) => [
-                    `${ago(tr.ts)} ago`,
-                    <TokenLink chain={d.chain} token={tr.token} symbol={tr.symbol} />,
-                    <span className={tr.side === "buy" ? "ok" : "bad"}>{tr.side}</span>,
-                    usd(tr.usd),
-                    tr.price_usd != null ? `$${tr.price_usd.toPrecision(3)}` : "—",
-                  ])}
-                  empty="No trades recorded."
-                />
-              </Panel>
-            </div>
-
-            <div className="grid two">
               <Panel title="Funding"
-                     note="A shared exchange funder is not evidence of anything — exchanges fund millions of wallets.">
+                     note="A shared exchange funder is not evidence of anything.">
                 <Table
                   dense
                   head={["Direction", "Counterparty", "USD", "When"]}
                   rows={[
-                    ...(d.funding?.in ?? []).map((f) => [
+                    ...(legacy.data?.funding?.in ?? []).map((x) => [
                       <Badge tone="info">in</Badge>,
                       <span>
-                        <WalletLink chain={d.chain} address={f.src} />
-                        {f.is_exchange ? <Badge tone="muted">exchange</Badge> : null}
+                        <WalletLink chain={w.chain} address={x.src} />
+                        {x.is_exchange ? <Badge tone="muted">exchange</Badge> : null}
                       </span>,
-                      usd(f.usd),
-                      f.ts ? `${ago(f.ts)} ago` : "—",
+                      usd(x.usd), x.ts ? `${ago(x.ts)} ago` : "—",
                     ]),
-                    ...(d.funding?.out ?? []).map((f) => [
+                    ...(legacy.data?.funding?.out ?? []).map((x) => [
                       <Badge tone="muted">out</Badge>,
-                      <WalletLink chain={d.chain} address={f.dst} />,
-                      usd(f.usd),
-                      f.ts ? `${ago(f.ts)} ago` : "—",
+                      <WalletLink chain={w.chain} address={x.dst} />,
+                      usd(x.usd), x.ts ? `${ago(x.ts)} ago` : "—",
                     ]),
                   ]}
-                  empty="No funding edges recorded for this wallet."
-                />
-              </Panel>
-
-              <Panel title="Related wallets" note={d.note}>
-                <Table
-                  dense
-                  head={["Wallet", "Why", "Strength", "Confidence"]}
-                  rows={(d.relationships ?? []).map((r) => [
-                    <WalletLink chain={d.chain} address={r.other} />,
-                    r.kind.replace(/_/g, " "),
-                    r.score.toFixed(2),
-                    <Badge tone={r.confidence === "strong" ? "warn" : "muted"}>
-                      {r.confidence}
-                    </Badge>,
-                  ])}
-                  empty="No relationships recorded. Common ownership is never claimed."
+                  empty="No funding edges recorded."
                 />
               </Panel>
             </div>
 
-            <Panel title="Activity timeline">
+            <Panel
+              title="Timeline"
+              note="Meaningful events only — this is not a transaction log."
+              actions={
+                <select value={tlKind} onChange={(e) => setTlKind(e.target.value)}>
+                  <option value="">every kind</option>
+                  {["ALERT", "OBSERVATION", "BUY", "SELL", "POSITION_OPENED",
+                    "POSITION_CLOSED", "STATUS", "RELATIONSHIP"].map((k) => (
+                    <option key={k} value={k}>{k.toLowerCase().replace(/_/g, " ")}</option>
+                  ))}
+                </select>
+              }
+            >
               <ul className="timeline">
-                {(d.activity ?? []).map((e, i) => (
-                  <li key={i} className={e.kind}>
-                    <span className="t-when">{stamp(e.ts)}</span>
-                    <span>{e.kind.replace(/_/g, " ")}</span>
-                    <span className="muted">{e.detail}</span>
-                    {e.usd != null && <span>{usd(e.usd)}</span>}
-                    {e.alert_id && (
-                      <Link to={`/admin/alerts/${e.alert_id}`}>open alert</Link>
-                    )}
-                  </li>
-                ))}
-                {!(d.activity ?? []).length && (
+                {(w.timeline ?? [])
+                  .filter((e: TimelineEvent) => !tlKind || e.kind === tlKind)
+                  .slice(0, 60)
+                  .map((e, i) => (
+                    <li key={i} className={e.kind.toLowerCase()}>
+                      <span className="t-when">{stamp(e.ts)}</span>
+                      <span className="t-kind">{e.kind.replace(/_/g, " ").toLowerCase()}</span>
+                      {e.token && (
+                        <TokenLink chain={w.chain} token={e.token} symbol={e.symbol} />
+                      )}
+                      <span className="muted">{e.detail}</span>
+                      {e.signal_score != null && (
+                        <span className="ok">signal {e.signal_score.toFixed(0)}</span>
+                      )}
+                      {e.usd != null && <span>{usd(e.usd)}</span>}
+                      {e.alert_id ? (
+                        <Link to={`/admin/alerts/${e.alert_id}`}>open alert</Link>
+                      ) : null}
+                    </li>
+                  ))}
+                {!(w.timeline ?? []).length && (
                   <li className="empty">Nothing recorded for this wallet yet.</li>
                 )}
               </ul>

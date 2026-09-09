@@ -1,0 +1,221 @@
+// The buttons on a wallet, and one rule: every one of them does something.
+//
+// §29 says not to create decorative buttons, which sounds obvious and is the
+// most commonly broken rule on an admin surface — a [Track] that opens a modal
+// that saves to nothing looks identical to one that works. So each control
+// here posts to a route, reports what the server actually said, and refreshes
+// the thing it changed.
+
+import { useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { ApiError } from "../lib/api";
+import { exportWallet, setStatus, setWatcher, type Status } from "../lib/intel";
+import { Copy, explorer } from "../lib/ui";
+
+export function ExportMenu({
+  label = "Export",
+  run,
+}: {
+  label?: string;
+  run: (fmt: string) => Promise<void>;
+}) {
+  const [state, setState] = useState<"idle" | "busy" | "fail">("idle");
+  const [msg, setMsg] = useState("");
+
+  const go = async (fmt: string) => {
+    setState("busy");
+    try {
+      await run(fmt);
+      setState("idle");
+    } catch (e) {
+      setState("fail");
+      setMsg(e instanceof ApiError ? e.message : String(e));
+    }
+  };
+
+  if (state === "busy") return <span className="action busy">preparing…</span>;
+  return (
+    <span className="export-menu">
+      <span className="export-label">{label}</span>
+      {["txt", "csv", "json"].map((f) => (
+        <button key={f} className="ghost tiny" onClick={(e) => {
+          e.stopPropagation();
+          go(f);
+        }}>
+          {f}
+        </button>
+      ))}
+      {state === "fail" && <span className="action failed">{msg.slice(0, 40)}</span>}
+    </span>
+  );
+}
+
+/**
+ * Move one wallet through the lifecycle (§20, §21).
+ *
+ * The reason box is not optional decoration: `wallet_status_events` stores who
+ * changed it and why, and a status history of seven moves with no reasons is
+ * an audit trail that answers "when" and nothing else.
+ */
+export function StatusControl({
+  chain,
+  address,
+  current,
+  onDone,
+  compact,
+}: {
+  chain: string;
+  address: string;
+  current?: Status;
+  onDone?: () => void;
+  compact?: boolean;
+}) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [reason, setReason] = useState("");
+
+  const move = async (status: Status) => {
+    setBusy(status);
+    setErr(null);
+    try {
+      await setStatus(chain, address, { status, reason: reason || undefined });
+      setReason("");
+      onDone?.();
+    } catch (e) {
+      setErr(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // The row gets the two moves somebody actually makes while scanning a list;
+  // the full lifecycle lives on the dossier. Five buttons per row wrapped onto
+  // two lines and turned a fifty-row table into a list of cards.
+  const offer: Status[] = compact
+    ? ["CANDIDATE", "WATCHER"]
+    : ["INTERESTING", "CANDIDATE", "WATCHER", "REVIEWED", "IGNORED", "SNOOZED"];
+
+  return (
+    <span className="status-control" onClick={(e) => e.stopPropagation()}>
+      {!compact && (
+        <input
+          className="reason"
+          placeholder="why (stored with the change)"
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+        />
+      )}
+      {offer.map((s) => (
+        <button
+          key={s}
+          className={current === s ? "active tiny" : "tiny"}
+          disabled={busy !== null || current === s}
+          title={current === s ? "already here" : `move to ${s}`}
+          onClick={() => move(s)}
+        >
+          {busy === s ? "…" : s.toLowerCase()}
+        </button>
+      ))}
+      {err && <span className="action failed">{err.slice(0, 48)}</span>}
+    </span>
+  );
+}
+
+export function WatcherControl({
+  chain,
+  address,
+  status,
+  onDone,
+}: {
+  chain: string;
+  address: string;
+  status?: string | null;
+  onDone?: () => void;
+}) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  const act = async (action: string) => {
+    setBusy(action);
+    setErr(null);
+    try {
+      await setWatcher(chain, address, { action });
+      onDone?.();
+    } catch (e) {
+      setErr(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const actions =
+    status === "active"
+      ? ["pause", "remove"]
+      : status === "paused"
+        ? ["resume", "remove"]
+        : ["add"];
+
+  return (
+    <span onClick={(e) => e.stopPropagation()}>
+      {actions.map((a) => (
+        <button key={a} className="tiny" disabled={busy !== null} onClick={() => act(a)}>
+          {busy === a ? "…" : a}
+        </button>
+      ))}
+      {status && status !== "active" && (
+        <em className="muted small"> ({status} — history kept)</em>
+      )}
+      {err && <span className="action failed">{err.slice(0, 48)}</span>}
+    </span>
+  );
+}
+
+/** Everything you can do to a wallet from a row. §29. */
+export function WalletActions({
+  chain,
+  address,
+  status,
+  onDone,
+  compare,
+}: {
+  chain: string;
+  address: string;
+  status?: Status;
+  onDone?: () => void;
+  compare?: { on: boolean; toggle: () => void };
+}) {
+  const nav = useNavigate();
+  const link = explorer(chain, "addr", address);
+  return (
+    <span className="row-actions" onClick={(e) => e.stopPropagation()}>
+      <button className="tiny" onClick={() => nav(`/admin/wallets/${chain}/${address}`)}>
+        open
+      </button>
+      <button
+        className="tiny"
+        title="Configure tracking on the wallet's own page"
+        onClick={() => nav(`/admin/wallets/${chain}/${address}#track`)}
+      >
+        track
+      </button>
+      <StatusControl chain={chain} address={address} current={status}
+                     onDone={onDone} compact />
+      <ExportMenu label="" run={(f) => exportWallet(chain, address, f)} />
+      <Copy value={address} />
+      {link && (
+        <a href={link} target="_blank" rel="noreferrer" className="ghost tiny">
+          explorer
+        </a>
+      )}
+      {compare && (
+        <button
+          className={compare.on ? "tiny active" : "tiny"}
+          title="add to the comparison"
+          onClick={compare.toggle}
+        >
+          {compare.on ? "comparing" : "compare"}
+        </button>
+      )}
+    </span>
+  );
+}

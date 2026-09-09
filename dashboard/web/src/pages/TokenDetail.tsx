@@ -3,6 +3,7 @@
 import { Link, useParams } from "react-router-dom";
 import { LineChart } from "../lib/charts";
 import { TrackingPanel, type TrackingState } from "../components/TrackingPanel";
+import { TokenWallets } from "../components/TokenWallets";
 import { useLive } from "../lib/refresh";
 import {
   Action,
@@ -236,8 +237,11 @@ export default function TokenDetail() {
               />
             </Panel>
 
+            <TokenWallets chain={d.chain} token={d.token} />
+
             <div className="grid two">
-              <Panel title="Wallets that triggered alerts here">
+              <Panel title="Wallets on the alerts themselves"
+                     note="What each alert named, in order. The panel above is the permanent record across every sighting.">
                 <Table
                   dense
                   head={["Wallet", "Signal", "Bought", "Worth", "When"]}

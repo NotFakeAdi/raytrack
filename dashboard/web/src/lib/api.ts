@@ -59,6 +59,47 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+/**
+ * Download a file from an authenticated endpoint.
+ *
+ * A plain `<a href>` cannot do this. The admin token lives in sessionStorage
+ * and is sent as a bearer header -- there is no cookie -- so a link opens the
+ * URL with no credential and the server correctly returns 401. The file has to
+ * be fetched with the header and handed to the browser as a blob.
+ *
+ * The filename comes from the server's Content-Disposition, so the name in the
+ * downloads folder is the one `wallet_export.render` chose. Guessing it here
+ * would be a second naming scheme that drifts from the first.
+ */
+export async function download(path: string): Promise<void> {
+  const token = getToken();
+  const res = await fetch(`/admin/api${path}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      detail = (await res.json())?.detail ?? detail;
+    } catch {
+      /* a non-JSON error body is still an error */
+    }
+    throw new ApiError(detail, res.status);
+  }
+  const blob = await res.blob();
+  const cd = res.headers.get("content-disposition") ?? "";
+  const named = /filename="?([^"]+)"?/.exec(cd)?.[1];
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = named ?? "raytrack-export";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  // Revoked on the next tick rather than immediately: Safari cancels a
+  // download whose blob URL is freed before it has started reading it.
+  window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
 export const api = {
   get: <T,>(path: string) => request<T>(path),
   post: <T,>(path: string, body: unknown) =>

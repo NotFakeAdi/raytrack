@@ -456,3 +456,212 @@ button.danger:hover { background: rgba(242,84,91,.1); border-color: var(--bad); 
   width: 74px; background: var(--bg); border: 1px solid var(--line);
   color: var(--text); border-radius: 5px; padding: 2px 5px; font-size: 12px;
 }
+
+/* ================================================== intelligence terminal ==
+ *
+ * Everything below serves the wallet-intelligence pages. Two rules carried
+ * from the palette note at the top of this file:
+ *
+ *   Green, amber and red MEAN something. Nothing decorative uses them, so a
+ *   red cell on a wallet page is always a finding rather than a flourish.
+ *
+ *   Density is the point. This is read across a desk while something else is
+ *   happening, so rows are tight, numbers are tabular, and anything that only
+ *   explains itself lives in a hover rather than in a paragraph.
+ */
+
+/* ------------------------------------------------------- section headings */
+h2.section { font-size: 10px; letter-spacing: 1.6px; text-transform: uppercase;
+  color: var(--muted); margin: 22px 0 9px; padding-bottom: 5px;
+  border-bottom: 1px solid var(--line-soft); font-weight: 700; }
+h2.section:first-of-type { margin-top: 6px; }
+
+/* ------------------------------------------------------ sortable tables */
+table.sortable th.sortable-th { cursor: pointer; user-select: none; }
+table.sortable th.sortable-th:hover { color: var(--dim); }
+table.sortable th.sorted { color: var(--accent); }
+.sort-mark { font-style: normal; font-size: 8px; margin-left: 4px;
+  opacity: .45; }
+th.sorted .sort-mark { opacity: 1; }
+td.right, th.right { text-align: right; }
+table td.right, table th.right { padding-right: 10px; }
+td, th { font-variant-numeric: tabular-nums; }
+th.pick, td.pick { width: 26px; padding-right: 0; }
+td.pick input { accent-color: var(--accent); cursor: pointer; }
+tr.clickable:hover { background: var(--panel-2); cursor: pointer; }
+
+.table-foot { display: flex; align-items: center; gap: 12px; padding-top: 7px;
+  font-size: 10.5px; color: var(--muted); flex-wrap: wrap; }
+.table-foot .note { flex: 1; }
+.pager { display: inline-flex; align-items: center; gap: 6px;
+  font-variant-numeric: tabular-nums; }
+.pager button { padding: 0 7px; }
+.pager button:disabled { opacity: .3; cursor: default; }
+
+/* ------------------------------------------------- a score, and its reasons
+ *
+ * §28: an operator must not have to open a wallet to find out what an 84
+ * means. Pure CSS rather than a mounted popover -- 200 rows would otherwise be
+ * 200 listeners for something nobody hovered.
+ */
+.chip-hover { position: relative; display: inline-block; cursor: help; }
+.chip-hover .band { font-style: normal; font-size: 9px; color: var(--muted);
+  text-transform: uppercase; letter-spacing: .6px; }
+.hover-card { display: none; position: absolute; right: 0; top: 100%; z-index: 60;
+  min-width: 250px; max-width: 340px; padding: 8px 10px; margin-top: 4px;
+  background: var(--raise); border: 1px solid var(--line);
+  border-radius: var(--radius); box-shadow: 0 12px 28px rgba(0,0,0,.55);
+  font-size: 11px; line-height: 1.5; text-align: left; white-space: normal; }
+.chip-hover:hover .hover-card { display: block; }
+.hc-line { display: block; color: var(--dim); }
+.hc-line.caution { color: var(--warn); }
+
+/* ----------------------------------------------------------- row actions */
+/* One line, never a stack. Wrapping these made every row four lines tall and
+ * turned a dense table into a list of cards -- the table scrolls sideways
+ * instead, which costs nothing and keeps fifty rows on a screen. */
+.row-actions { display: inline-flex; gap: 4px; align-items: center;
+  flex-wrap: nowrap; white-space: nowrap; opacity: .5;
+  transition: opacity .12s; }
+tr:hover .row-actions { opacity: 1; }
+td .row-actions button, td .row-actions a { flex: none; }
+.status-control { display: inline-flex; gap: 3px; align-items: center;
+  flex-wrap: nowrap; white-space: nowrap; }
+.row-actions .status-control { flex-wrap: nowrap; }
+.panel > .status-control { flex-wrap: wrap; }
+.status-control button.active { border-color: var(--accent); color: var(--accent); }
+.status-control input.reason { background: var(--bg-1); border: 1px solid var(--line);
+  color: var(--dim); border-radius: 5px; padding: 2px 7px; font-size: 11px;
+  min-width: 210px; }
+.export-menu { display: inline-flex; gap: 3px; align-items: center; }
+.export-label { font-size: 10px; color: var(--muted); text-transform: uppercase;
+  letter-spacing: .7px; }
+
+.bulk-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+  background: rgba(78,161,255,.08); border: 1px solid rgba(78,161,255,.3);
+  border-radius: var(--radius); padding: 8px 12px; margin-bottom: 10px;
+  font-size: 12px; }
+.bulk-bar .note { color: var(--dim); }
+
+.filters.wrap { row-gap: 6px; }
+.filters .check, label.check { display: inline-flex; align-items: center; gap: 5px;
+  font-size: 11px; text-transform: none; letter-spacing: 0; color: var(--dim);
+  cursor: pointer; }
+label.check input { accent-color: var(--accent); }
+.filters .note { font-size: 10.5px; color: var(--muted); }
+.filters button.active { border-color: var(--accent); color: var(--accent); }
+
+.stats.tight { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+/* Label above value, not beside it. `.field` is built for a two-column
+ * definition list; inside a stats grid the pair collides and the label of one
+ * cell reads as part of the value of the last. */
+.stats.tight > .field { flex-direction: column; align-items: flex-start;
+  gap: 2px; background: var(--panel); padding: 7px 10px; border-bottom: 0; }
+.stats.tight > .field .field-value { text-align: left; }
+
+/* ------------------------------------------------------- candidate cards */
+.cand { background: var(--panel); border: 1px solid var(--line);
+  border-radius: var(--radius); padding: 11px 13px; }
+.cand.yes { border-color: rgba(53,208,127,.4);
+  background: linear-gradient(180deg, rgba(53,208,127,.05), transparent 60%),
+              var(--panel); }
+.cand > header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding-bottom: 8px; border-bottom: 1px solid var(--line-soft); }
+.cand > header .spacer { flex: 1; }
+.cand-scores { display: grid; gap: 1px; background: var(--line-soft);
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  border: 1px solid var(--line-soft); margin: 9px 0; }
+/* Direct children only. A descendant selector here also matched the hover
+ * card's own spans -- which are display:none until hovered, and a later
+ * `display: flex` from a more specific selector switched every one of them on
+ * permanently. The card then floated over the layout with nobody hovering. */
+.cand-scores > span { background: var(--panel); padding: 6px 9px;
+  display: flex; flex-direction: column; gap: 2px; }
+.cand-scores > span > em { font-style: normal; font-size: 9px;
+  color: var(--muted); text-transform: uppercase; letter-spacing: .7px; }
+.cand-why { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.cand-why h4 { font-size: 9.5px; text-transform: uppercase; letter-spacing: .9px;
+  color: var(--muted); margin: 0 0 4px; }
+.cand-why ul { margin: 0; padding-left: 16px; font-size: 11.5px; color: var(--dim); }
+.cand-why ul.blockers li { color: var(--warn); }
+.cand > footer { display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+  margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line-soft); }
+.cand > footer .status-control { flex-wrap: wrap; white-space: normal; }
+.cand > footer .status-control input.reason { min-width: 150px; flex: 1 1 150px; }
+
+.rec-note { background: var(--panel); border: 1px solid var(--line);
+  border-left: 3px solid var(--muted); border-radius: var(--radius);
+  padding: 10px 13px; margin-bottom: 12px; font-size: 12px; }
+.rec-note.yes { border-left-color: var(--ok); }
+.rec-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px;
+  margin-top: 6px; }
+.rec-cols ul { margin: 0; padding-left: 16px; font-size: 11.5px; color: var(--dim); }
+.rec-cols ul.blockers li { color: var(--warn); }
+
+/* -------------------------------------------------------- trading styles */
+.style-row { padding: 7px 0; border-bottom: 1px solid var(--line-soft);
+  display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.style-row:last-child { border-bottom: 0; }
+.style-row ul { margin: 2px 0 0; padding-left: 16px; font-size: 11px;
+  color: var(--muted); flex-basis: 100%; }
+details.gap-note summary { cursor: pointer; font-size: 11.5px; }
+
+/* --------------------------------------------------- wallet tracking form */
+.coverage { font-size: 11.5px; color: var(--dim); background: var(--bg-1);
+  border-left: 2px solid var(--info); padding: 7px 10px; margin: 0 0 9px;
+  border-radius: 0 5px 5px 0; }
+.track-form { display: grid; grid-template-columns: repeat(3, 1fr);
+  gap: 16px; margin-top: 11px; padding-top: 11px;
+  border-top: 1px solid var(--line-soft); }
+.track-col h4 { font-size: 9.5px; text-transform: uppercase; letter-spacing: .9px;
+  color: var(--muted); margin: 0 0 5px; }
+.track-col h4:not(:first-child) { margin-top: 11px; }
+.track-col .check { display: flex; margin-bottom: 3px; }
+.track-col .field { flex-direction: column; align-items: stretch; gap: 3px;
+  border-bottom: 0; padding: 3px 0; }
+/* Text and number fields fill the column; a CHECKBOX must not. Without the
+ * :not() a 100%-wide checkbox pushed every event label to the far edge of the
+ * column, which read as two unrelated lists side by side. */
+.track-col input:not([type="checkbox"]), .track-col select {
+  background: var(--bg-1); color: var(--dim);
+  border: 1px solid var(--line); border-radius: 5px; padding: 3px 7px;
+  font-size: 11.5px; width: 100%; }
+.track-col input[type="checkbox"] { accent-color: var(--accent); flex: none; }
+.track-col .check { gap: 7px; justify-content: flex-start; }
+.track-actions { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center;
+  flex-wrap: wrap; padding-top: 9px; border-top: 1px solid var(--line-soft); }
+
+/* ---------------------------------------------------------- the alpha feed */
+.feed { list-style: none; margin: 0; padding: 0; }
+.feed-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+  padding: 6px 4px; border-bottom: 1px solid var(--line-soft); font-size: 11.5px; }
+.feed-row:last-child { border-bottom: 0; }
+.feed-row.clickable:hover { background: var(--panel-2); cursor: pointer; }
+.f-when { color: var(--muted); min-width: 58px; font-size: 10.5px;
+  font-variant-numeric: tabular-nums; }
+.f-why { color: var(--dim); }
+.f-link { margin-left: auto; font-size: 10.5px; }
+.feed.compact .feed-row { padding: 4px 2px; }
+
+/* ---------------------------------------------------------- the timeline */
+.timeline li.observation::before { background: var(--info); }
+.timeline li.buy::before { background: var(--ok); }
+.timeline li.sell::before { background: var(--bad); }
+.timeline li.position_opened::before { background: var(--accent); }
+.timeline li.position_closed::before { background: var(--accent-2); }
+.timeline li.status::before { background: var(--warn); }
+.timeline li.relationship::before { background: var(--dormant); }
+.t-kind { color: var(--dim); text-transform: capitalize; min-width: 108px;
+  font-size: 10.5px; }
+
+/* ---------------------------------------------------------- comparison */
+table.compare th:first-child { width: 190px; color: var(--dim);
+  text-transform: none; font-size: 11.5px; letter-spacing: 0;
+  border-right: 1px solid var(--line-soft); padding-right: 12px; }
+table.compare thead th { vertical-align: bottom; }
+table.compare thead th > * { display: block; margin-bottom: 2px; }
+table.compare td { padding: 4px 12px 4px 0; }
+table.compare tr.group th:first-child { color: var(--text); font-weight: 700;
+  padding-top: 12px; }
+table.compare tr.group td { padding-top: 12px; }
+.tiny-list { list-style: none; margin: 3px 0 0; padding: 0; font-size: 10px; }

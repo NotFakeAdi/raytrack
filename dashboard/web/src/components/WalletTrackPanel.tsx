@@ -1,0 +1,255 @@
+// Manual wallet tracking, configured here and checked by the worker (§22).
+//
+// The form is built from `/intel/tracking/vocabulary`, not from a copy of the
+// event list in TypeScript. That is deliberate: a checkbox can only appear
+// here if an event exists behind it in the service, so the form cannot offer
+// something nothing evaluates — which is the specific way a tracking UI ends
+// up lying about what it is doing.
+//
+// The coverage line is shown before the controls rather than under them. This
+// tracker reads stored rows, so it sees the wallet on tokens RayTrack watches
+// and nowhere else; somebody who configures it believing otherwise will read
+// the silence as a broken bot.
+
+import { useState } from "react";
+import { ApiError } from "../lib/api";
+import { setTracking, type Tracking } from "../lib/intel";
+import { useLive } from "../lib/refresh";
+import { Badge, Panel, num } from "../lib/ui";
+
+interface Vocab {
+  intervals: { key: string; seconds: number }[];
+  durations: { key: string; seconds: number }[];
+  events: { key: string; label: string; needs: string; threshold?: string }[];
+  thresholds: { key: string; label: string; default: number; min: number;
+                max: number; unit: string }[];
+  defaults: { duration: string; intervals: string[]; events: string[] };
+  coverage: string;
+  cost: string;
+}
+
+function left(seconds: number | null | undefined): string {
+  if (!seconds) return "—";
+  const h = Math.floor(seconds / 3600);
+  if (h >= 24) return `${Math.floor(h / 24)}d ${h % 24}h`;
+  return h >= 1 ? `${h}h` : `${Math.floor(seconds / 60)}m`;
+}
+
+export function WalletTrackPanel({
+  chain,
+  address,
+  state,
+  onChanged,
+}: {
+  chain: string;
+  address: string;
+  state: Tracking | null;
+  onChanged: () => void;
+}) {
+  const vocab = useLive<Vocab>("/intel/tracking/vocabulary", {});
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const [chat, setChat] = useState(state?.chat_id ? String(state.chat_id) : "");
+  const [duration, setDuration] = useState(state?.expires_at ? "" : "7d");
+  const [intervals, setIntervals] = useState<string[]>(state?.intervals ?? []);
+  const [events, setEvents] = useState<string[]>(state?.events ?? []);
+  const [thresholds, setThresholds] = useState<Record<string, number>>(
+    state?.thresholds ?? {},
+  );
+
+  const v = vocab.data;
+  const on = state?.tracking === true;
+
+  // Seed from the service's own defaults the first time the form opens, so an
+  // untouched form saves the same subscription the service would have made.
+  const openForm = () => {
+    if (v && !events.length) setEvents(v.defaults.events);
+    if (v && !intervals.length) setIntervals(v.defaults.intervals);
+    if (v && !duration) setDuration(v.defaults.duration);
+    setOpen(true);
+  };
+
+  const act = async (action: string) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const body =
+        action === "start" || action === "update"
+          ? {
+              action,
+              chat_id: chat ? Number(chat) : null,
+              duration: duration || undefined,
+              intervals,
+              events,
+              thresholds,
+            }
+          : { action };
+      const res = await setTracking(chain, address, body);
+      if ((res as unknown as { ok?: boolean })?.ok === false)
+        setErr((res as unknown as { reason?: string }).reason ?? "refused");
+      else {
+        setOpen(false);
+        onChanged();
+      }
+    } catch (e) {
+      setErr(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggle = (list: string[], set: (v: string[]) => void, key: string) =>
+    set(list.includes(key) ? list.filter((k) => k !== key) : [...list, key]);
+
+  return (
+    <Panel
+      title="Track this wallet"
+      note={v?.cost}
+      actions={
+        on ? (
+          <Badge tone="ok">tracking · {left(state?.expires_in)} left</Badge>
+        ) : (
+          <Badge tone="muted">not tracked</Badge>
+        )
+      }
+    >
+      <p className="coverage">{state?.coverage ?? v?.coverage ?? ""}</p>
+
+      {on && (
+        <div className="stats tight">
+          <span className="field">
+            <span className="field-label">Events</span>
+            <span className="field-value">{state!.events.join(", ") || "—"}</span>
+          </span>
+          <span className="field">
+            <span className="field-label">Cadence</span>
+            <span className="field-value">{state!.intervals.join(", ") || "—"}</span>
+          </span>
+          <span className="field">
+            <span className="field-label">Checks</span>
+            <span className="field-value">
+              {num(state!.checks)} · {num(state!.events_fired)} fired ·{" "}
+              {num(state!.no_change)} quiet
+            </span>
+          </span>
+          <span className="field">
+            <span className="field-label">Room</span>
+            <span className="field-value">
+              {state!.chat_id ?? "none — checked but not sent anywhere"}
+            </span>
+          </span>
+          <span className="field">
+            <span className="field-label">Provider calls</span>
+            <span className="field-value ok">0 — reads stored rows only</span>
+          </span>
+        </div>
+      )}
+      {state?.last_error && (
+        <p className="error">Last check failed: {state.last_error}</p>
+      )}
+
+      <div className="detail-actions" style={{ marginTop: 8 }}>
+        {!open && (
+          <button onClick={openForm}>{on ? "Change" : "Start tracking"}</button>
+        )}
+        {on && (
+          <>
+            <button disabled={busy} onClick={() => act(state?.status === "paused"
+              ? "resume" : "pause")}>
+              {state?.status === "paused" ? "Resume" : "Pause"}
+            </button>
+            <button className="danger" disabled={busy} onClick={() => act("stop")}>
+              Stop
+            </button>
+          </>
+        )}
+      </div>
+
+      {open && v && (
+        <div className="track-form">
+          <div className="track-col">
+            <h4>Events</h4>
+            {v.events.map((e) => (
+              <label key={e.key} className="check">
+                <input
+                  type="checkbox"
+                  checked={events.includes(e.key)}
+                  onChange={() => toggle(events, setEvents, e.key)}
+                />
+                {e.label}
+                {e.needs === "market" && <em className="warn small"> costs a call</em>}
+              </label>
+            ))}
+            {!events.length && (
+              <p className="warn small">
+                Nothing selected. A subscription with no events can never fire,
+                so this will be refused rather than saved quietly.
+              </p>
+            )}
+          </div>
+
+          <div className="track-col">
+            <h4>How often</h4>
+            {v.intervals.map((i) => (
+              <label key={i.key} className="check">
+                <input
+                  type="checkbox"
+                  checked={intervals.includes(i.key)}
+                  onChange={() => toggle(intervals, setIntervals, i.key)}
+                />
+                {i.key}
+              </label>
+            ))}
+            <h4>For how long</h4>
+            <select value={duration} onChange={(e) => setDuration(e.target.value)}>
+              {v.durations.map((d) => (
+                <option key={d.key} value={d.key}>
+                  {d.key}
+                </option>
+              ))}
+            </select>
+            <h4>Send to</h4>
+            <input
+              placeholder="telegram chat id (blank = check only)"
+              value={chat}
+              onChange={(e) => setChat(e.target.value)}
+            />
+          </div>
+
+          <div className="track-col">
+            <h4>Thresholds</h4>
+            {v.thresholds.map((t) => (
+              <label key={t.key} className="field">
+                <span className="field-label">
+                  {t.label} ({t.unit})
+                </span>
+                <input
+                  type="number"
+                  value={thresholds[t.key] ?? t.default}
+                  min={t.min}
+                  max={t.max}
+                  onChange={(e) =>
+                    setThresholds({ ...thresholds, [t.key]: Number(e.target.value) })
+                  }
+                />
+              </label>
+            ))}
+          </div>
+
+          <div className="track-actions">
+            <button
+              disabled={busy || !events.length}
+              onClick={() => act(on ? "update" : "start")}
+            >
+              {busy ? "saving…" : on ? "Save changes" : "Start tracking"}
+            </button>
+            <button onClick={() => setOpen(false)}>Cancel</button>
+            {err && <span className="action failed">{err}</span>}
+          </div>
+        </div>
+      )}
+    </Panel>
+  );
+}

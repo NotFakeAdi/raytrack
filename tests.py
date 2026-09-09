@@ -13542,6 +13542,122 @@ def test_an_unscored_wallet_sorts_after_a_scored_one_never_as_zero():
     check("and excluded is last however high it scored", order[-1], "excluded")
 
 
+def test_a_list_endpoint_costs_the_same_whether_it_returns_ten_rows_or_two_hundred():
+    """N+1 asserted as a SHAPE, not as a number.
+
+    `/wallets` ran one query per row against the same `wallet_profiles` table
+    the statement was already LEFT JOINing -- so the row was fetched twice and
+    only the second fetch read `profile`. Measured 2026-09-09: 11 reads for 10
+    wallets, 51 for 50, while `/intel/wallets` stayed flat at 2 over the same
+    data.
+
+    The test scales the data and asserts the read count does NOT, because a
+    constant would pass the day somebody adds a second per-row query and the
+    first one is removed. Counting `query()` only: it is the sole function in
+    the engine funnel that touches a cursor, so it is the round trips rather
+    than the wrapper calls.
+    """
+    import os
+    import tempfile
+    from data import engine, store as ds
+    from services import query_service
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "nplus1.db"))
+
+    def seed(n, start):
+        for i in range(start, start + n):
+            ds.repo.upsert_wallet("base", "0x" + f"{i:040x}", worth_usd=1000.0,
+                                  tx_count=50, tx_count_exact=True)
+
+    real = engine.query
+    counts = []
+
+    def counted(sql, params=()):
+        counts[-1][0] += 1
+        return real(sql, params)
+
+    sizes = (5, 20, 60)
+    reads = []
+    made = 0
+    try:
+        engine.query = counted
+        for n in sizes:
+            seed(n - made, made)
+            made = n
+            counts.append([0])
+            out = query_service.wallets(limit=500)
+            reads.append(counts[-1][0])
+            check(f"{n} wallets are returned", len(out["wallets"]), n)
+    finally:
+        engine.query = real
+
+    check(f"reads do not grow with rows {list(zip(sizes, reads))}",
+          len(set(reads)), 1)
+    check("and it is a small constant", reads[0] <= 3, True)
+
+    # The join must still deliver what the per-row query used to.
+    out = query_service.wallets(limit=5)
+    check("every row still carries a scores key",
+          all("scores" in w for w in out["wallets"]), True)
+    check("and the raw profile blob is not leaked to the browser",
+          any("profile" in w for w in out["wallets"]), False)
+
+
+def test_the_database_page_counts_every_table_without_a_round_trip_each():
+    """A diagnostics page must not get slower as the database it describes grows.
+
+    It ran 48 bare COUNT(*) statements plus 28 growth/span statements: 76 round
+    trips. On SQLite that is milliseconds and looks free; on Postgres every
+    COUNT is a sequential scan AND a network round trip, so the page is slowest
+    exactly when an operator most wants it.
+
+    Batched into UNION ALL statements: 76 -> 3, with the same output.
+    """
+    import os
+    import tempfile
+    import time
+    from data import engine, schema, store as ds
+    from services import query_service
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "dbstats.db"))
+
+    now = int(time.time())
+    for i in range(6):
+        ds.repo.record_alert("base", "0x" + f"{i:040x}", "whale",
+                             trigger_mcap=1e6, wallets=[])
+
+    real = engine.query
+    n = [0]
+
+    def counted(sql, params=()):
+        n[0] += 1
+        return real(sql, params)
+
+    try:
+        engine.query = counted
+        out = query_service.database_stats()
+    finally:
+        engine.query = real
+
+    check("the whole page is a handful of round trips", n[0] <= 6, True)
+    check("far fewer than one per table", n[0] < len(schema.TABLES) // 4, True)
+
+    # Same answers as the per-table loop gave.
+    check("every table is still reported",
+          len(out["tables"]), len(schema.TABLES))
+    check("the alert count is right", out["tables"]["alerts"], 6)
+    check("growth in the last day is right",
+          (out["growth_24h"] or {}).get("alerts"), 6)
+    check("span is reported for a table that has rows",
+          bool((out["span"] or {}).get("alerts")), True)
+    check("and total_rows still adds up", out["total_rows"] >= 6, True)
+
+    # A table with no rows reports 0, and an unreadable one reports None. Zero
+    # and unknown are different answers and the page must not merge them.
+    empties = [k for k, v in out["tables"].items() if v == 0]
+    check("empty tables read as 0, not None", len(empties) > 0, True)
+    check("no table silently vanished",
+          set(out["tables"]) == set(schema.TABLES), True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

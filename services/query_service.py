@@ -335,14 +335,20 @@ def wallets(limit: int = 50, chain: str | None = None,
         f"w.first_tx_ts, w.last_seen, "
         f"(SELECT COUNT(*) FROM trades t WHERE t.chain=w.chain AND "
         f" t.wallet=w.address) AS trade_count, "
-        f"p.quality, p.computed_at "
+        f"p.quality, p.computed_at, p.profile "
         f"FROM wallets w LEFT JOIN wallet_profiles p "
         f"  ON p.chain=w.chain AND p.wallet=w.address "
         f"{clause} ORDER BY {order} LIMIT ?", (*args, limit))
+    # The profile document comes from the join above, not from a query per row.
+    #
+    # This was one `engine.one` per wallet against the SAME table the statement
+    # was already LEFT JOINing for `p.quality` -- so the row was fetched twice
+    # and the second fetch was the only one that read `profile`. Measured
+    # 2026-09-09: reads scaled exactly with the page, 11 for 10 wallets, 51 for
+    # 50, while /intel/wallets stayed flat at 2 for the same data. Free to fix,
+    # because the join was already paid for.
     for r in rows:
-        prof = engine.one("SELECT profile FROM wallet_profiles WHERE chain=? "
-                          "AND wallet=?", (r["chain"], r["address"]))
-        doc = engine.decode(prof["profile"]) if prof else None
+        doc = engine.decode(r.pop("profile", None))
         r["scores"] = (doc or {}).get("scores") if doc else None
     return {"ok": True, "wallets": rows}
 
@@ -360,14 +366,37 @@ def database_stats() -> dict:
         return {"ok": False, "reason": "no durable store"}
     from data import schema
     day = int(time.time()) - 86400
+    # Every row count in ONE statement rather than one round trip per table.
+    #
+    # Measured 2026-09-09: this page cost 76 round trips, 48 of them a bare
+    # COUNT(*) per table. On SQLite that is a couple of milliseconds and looks
+    # free; on Postgres each COUNT is a sequential scan AND a network round
+    # trip, so the page gets slower exactly as the database it is describing
+    # gets bigger -- which is when an operator is most likely to open it.
+    #
+    # Table names come from `schema.TABLES`, which this module defines, so they
+    # are not user input; they are still validated against that dict before
+    # being interpolated, because an identifier reaching SQL by string is worth
+    # one cheap assertion whatever its provenance.
     counts, growth = {}, {}
+    safe_names = [n for n in schema.TABLES if n.replace("_", "").isalnum()]
+    try:
+        union = " UNION ALL ".join(
+            f"SELECT '{n}' AS t, COUNT(*) AS n FROM {n}" for n in safe_names)
+        for row in engine.query(union) or []:
+            counts[row["t"]] = row["n"]
+    except Exception:
+        # One unreadable table must not lose the other 47, so fall back to the
+        # per-table loop and let each fail on its own.
+        for name in safe_names:
+            try:
+                counts[name] = engine.scalar(
+                    f"SELECT COUNT(*) AS n FROM {name}", default=0)
+            except Exception:
+                counts[name] = None
     for name in schema.TABLES:
-        try:
-            counts[name] = engine.scalar(f"SELECT COUNT(*) AS n FROM {name}",
-                                         default=0)
-        except Exception:
-            # None, not 0. A table that could not be counted is not empty.
-            counts[name] = None
+        # None, not 0. A table that could not be counted is not empty.
+        counts.setdefault(name, None)
 
     # Only tables with a timestamp can report growth, and they are named rather
     # than guessed: a column called `ts` on one table and `triggered_at` on
@@ -378,18 +407,39 @@ def database_stats() -> dict:
                "watch_targets": "started_ts", "prices": "ts",
                "position_snapshots": "ts", "funding_edges": "ts",
                "token_performance_snapshots": "ts"}
+    # Growth and span together, one scan per table, one round trip for all of
+    # them. It was two statements per table -- a COUNT with a WHERE and a
+    # separate MIN/MAX -- which is 28 round trips over the same 14 tables, and
+    # both facts come out of the same pass with a conditional SUM.
     span = {}
-    for name, col in STAMPED.items():
-        try:
-            growth[name] = engine.scalar(
-                f"SELECT COUNT(*) AS n FROM {name} WHERE {col}>=?", (day,),
-                default=0)
-            row = engine.one(f"SELECT MIN({col}) AS oldest, MAX({col}) AS "
-                             f"newest FROM {name}")
-            if row and row.get("newest"):
-                span[name] = {"oldest": row["oldest"], "newest": row["newest"]}
-        except Exception:
-            growth[name] = None
+    try:
+        parts, args = [], []
+        for name, col in STAMPED.items():
+            parts.append(
+                f"SELECT '{name}' AS t, "
+                f"SUM(CASE WHEN {col}>=? THEN 1 ELSE 0 END) AS grew, "
+                f"MIN({col}) AS oldest, MAX({col}) AS newest FROM {name}")
+            args.append(day)
+        for row in engine.query(" UNION ALL ".join(parts), tuple(args)) or []:
+            growth[row["t"]] = row["grew"] or 0
+            if row.get("newest"):
+                span[row["t"]] = {"oldest": row["oldest"],
+                                  "newest": row["newest"]}
+    except Exception:
+        # Same reasoning as the counts above: one unreadable table must not
+        # cost the other thirteen their growth figure.
+        for name, col in STAMPED.items():
+            try:
+                growth[name] = engine.scalar(
+                    f"SELECT COUNT(*) AS n FROM {name} WHERE {col}>=?", (day,),
+                    default=0)
+                row = engine.one(f"SELECT MIN({col}) AS oldest, MAX({col}) AS "
+                                 f"newest FROM {name}")
+                if row and row.get("newest"):
+                    span[name] = {"oldest": row["oldest"],
+                                  "newest": row["newest"]}
+            except Exception:
+                growth[name] = None
     return {"ok": True, "backend": engine.backend(), "tables": counts,
             "growth_24h": growth, "span": span,
             "total_rows": sum(v for v in counts.values() if v is not None),

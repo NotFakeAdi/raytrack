@@ -110,6 +110,90 @@ two workers cannot send the same update. `recover_followups()` returns anything
 a killed process left claimed. `/health` counts failures, so a lost update is
 visible instead of indistinguishable from a delivered one.
 
+## Unwatch does not delete intelligence (added 2026-09-09)
+
+The product rule, and the one most likely to be broken by accident later:
+
+> **Token watching is temporary. Wallet intelligence is permanent.**
+
+Four separate concepts, and conflating any two of them is the bug this section
+exists to prevent:
+
+| | What it is | Lives in |
+|---|---|---|
+| **Watchlist** | tokens a room is watching | `watch_targets`, `watches.json` |
+| **Tracking** | recurring monitoring somebody configured for a token | `tracking` |
+| **Observed wallets** | every wallet the bot has meaningfully seen | `wallet_observations` + `wallets` |
+| **Watchers** | wallets explicitly promoted for ongoing monitoring | `wallet_watchers` |
+
+`/unwatch` ends the first. It must not touch the other three.
+
+Nothing in the permanent record is keyed on a watch, joined to one, or deleted
+with one. `watch_targets` can be emptied entirely and every observation,
+discovery trail, status, watcher row and export still answers — which is what
+`test_unwatching_a_token_does_not_forget_its_wallets` asserts, including after
+a hard `DELETE FROM watch_targets`, because that is what a cascade would break.
+
+### Where the permanent record lives
+
+| Domain | Source of truth | Notes |
+|---|---|---|
+| **Wallet registry** | `wallets` | One row per (chain, address). The rollup columns (`discovery_count`, `unique_tokens`, `discovery_value`, …) are a CACHE of a GROUP BY over the observations, maintained on write and rebuildable by `registry.rebuild_rollups` |
+| **Wallet observations** | `wallet_observations` | **Immutable.** One row per sighting. Never edited by a later one |
+| **Wallet status** | `wallet_status` | Current state. Absence means `OBSERVED` — the default is not written |
+| **Status history** | `wallet_status_events` | Every move, with who and why. The feedback a future ranking trains against |
+| **Watchers** | `wallet_watchers` | Removal sets a status, never DELETEs |
+| **Human verdicts** | `observation_labels` | VALID / FALSE_POSITIVE / UNKNOWN. Stored, not acted on |
+
+### Two things that are deliberately NOT what they look like
+
+**`wallet_observations` does not replace `alert_wallets`.** That table answers
+"who was in alert 91" and goes when an alert is pruned. This one answers "why
+does RayTrack know this wallet at all", including the times it was not an alert
+— a scan that found a notable holder is a real observation with no alert row to
+hang off.
+
+**The rollups are not a second source of truth.** Every column is derivable
+from the observations. They exist so a leaderboard over ten thousand wallets is
+one indexed scan rather than ten thousand subqueries, and a cache that cannot
+be rebuilt from the thing it caches is a second answer wearing a performance
+argument.
+
+### Where capture happens
+
+| Source | Called from | What is captured |
+|---|---|---|
+| Every alert | `repo.record_alert` | Every wallet in it, automatically |
+| Scans | `record.scan` | Only holders the scanner FLAGGED, capped at 25 |
+
+Capture lives in `record_alert` rather than in the alert path so no caller can
+forget: a new alert kind gets its wallets recorded because it recorded an alert
+at all. It is wrapped, so a store that is down costs an observation rather than
+a card.
+
+A scan deliberately does not record all fifty holders — that would make the
+registry a log of everyone who has ever held anything. The line is the label:
+a holder the scanner flagged is one it had something to say about.
+
+### Discovery Value is not Wallet Quality
+
+`intel/discovery.py`. Quality asks how good a trader this looks like; discovery
+value asks how much it has been worth to **us**. A superb trader seen once has
+high quality and no discovery value, because one sighting says nothing about
+whether following it would have paid.
+
+The weights encode the brief's rule rather than a hit rate: measured
+2026-09-09, a wallet with one perfect outcome on one token scores **49.6** and
+is refused, while thirty consistent signals across twelve tokens score **87.2**
+and are recommended. A hit-rate-led formula reverses that, because 1-for-1 is
+100%.
+
+Machinery is a **multiplier**, not a deduction — a solver with a perfect record
+is not a discovery, and a deduction can be outvoted by the record itself.
+
+Nothing promotes automatically. The system recommends; a person approves.
+
+
 ## Still open
 
 - **`db.events` is pruned after 7 days**, so `db.position` degrades further with

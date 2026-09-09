@@ -11612,6 +11612,281 @@ def test_a_human_verdict_on_an_alert_is_kept_for_later():
     check("and its author", rows[0]["labelled_by"], "aditya")
 
 
+def test_discovery_value_is_not_a_hit_rate_with_extra_steps():
+    """The brief's own rule: a wallet that made $500K once must not outrank one
+    with thirty consistently strong signals.
+
+    A hit-rate-led score does exactly that, because 1-for-1 is 100%. So sample
+    and spread-across-tokens are weighted above it, and this pins the ordering
+    rather than the formula -- the weights may move, the verdict may not.
+    """
+    from intel import discovery
+
+    one_hit = {"observations": 3, "unique_tokens": 1, "graded": 1, "wins": 1,
+               "avg_signal": 95, "days_since_last": 5, "bot_score": 10}
+    consistent = {"observations": 30, "unique_tokens": 12, "graded": 22,
+                  "wins": 15, "avg_signal": 78, "days_since_last": 2,
+                  "bot_score": 8}
+
+    a = discovery.score(one_hit)
+    b = discovery.score(consistent)
+    check("the one-hit wallet scores lower", a.value < b.value, True)
+    check("even though its hit rate is perfect",
+          one_hit["wins"] / one_hit["graded"], 1.0)
+    check("and it is not recommended",
+          discovery.recommend(one_hit, a)["recommended"], False)
+    check("while the consistent one is",
+          discovery.recommend(consistent, b)["recommended"], True)
+
+
+def test_discovery_refuses_rather_than_guessing():
+    """MIN_OBSERVATIONS is checked before any arithmetic. A wallet nobody can
+    rate must not sort below one that was rated badly: those are different
+    answers, and a leaderboard collapsing them ranks on how much data we
+    happen to hold."""
+    from intel import discovery
+
+    thin = discovery.score({"observations": 2, "unique_tokens": 1})
+    check("a thin wallet gets no score", thin.value, None)
+    check("and says why", "need 3" in thin.reason, True)
+
+    # One dimension is not a score. Sightings alone is a count with a number
+    # painted on it.
+    only_sample = discovery.score({"observations": 12})
+    check("sightings alone is refused", only_sample.value, None)
+    check("and names what was missing", bool(only_sample.missing), True)
+
+    # A missing field is never a passing check: it comes out in `missing` and
+    # the score is taken over what could be measured.
+    partial = discovery.score({"observations": 10, "unique_tokens": 5,
+                               "avg_signal": 80, "days_since_last": 3})
+    check("a partial read still scores", partial.value is not None, True)
+    check("and admits the outcomes were missing",
+          "graded outcomes" in partial.missing, True)
+
+
+def test_machinery_cannot_be_outvoted_by_a_good_record():
+    """A solver with a perfect record is not a discovery -- there is nothing a
+    person can copy. Applied as a multiplier for that reason: a deduction can
+    be outvoted by the record itself."""
+    from intel import discovery
+
+    base = {"observations": 40, "unique_tokens": 20, "graded": 30, "wins": 22,
+            "avg_signal": 85, "days_since_last": 1}
+    human = discovery.score({**base, "bot_score": 8})
+    machine = discovery.score({**base, "bot_score": 92})
+    check("the same record scores lower on a machine",
+          machine.value < human.value, True)
+    check("and the machine is not recommended",
+          discovery.recommend({**base, "bot_score": 92}, machine)["recommended"],
+          False)
+
+
+def test_the_leaderboard_does_not_query_per_row():
+    """§35: one profile query, one relationship query and one performance query
+    per wallet is six hundred round trips at two hundred rows -- a page that
+    looks fine on local SQLite and times out against Postgres.
+
+    Counts the queries rather than reading the source, because a source check
+    passes the moment somebody restores the call.
+    """
+    _fresh_store()
+    from data import repo, engine
+    from services import wallet_intel
+
+    for i in range(25):
+        repo.record_alert("solana", "Tok%d" % (i % 6), "major", chat_id=-1,
+                          wallets=[{"wallet": "W%d" % i, "labels": ["whale"],
+                                    "buy_usd": 100, "signal_score": 70}])
+
+    real = engine.query
+    seen = []
+
+    def counting(sql, params=()):
+        seen.append(sql)
+        return real(sql, params)
+
+    engine.query = counting
+    try:
+        got = wallet_intel.leaderboard(limit=25)
+    finally:
+        engine.query = real
+
+    check("every wallet came back", len(got["rows"]), 25)
+    check("in a bounded number of queries, not one per row",
+          len(seen) <= 3, True)
+
+
+def test_a_token_export_survives_the_token_being_unwatched():
+    """The export reads observations, never the watch. This is the file
+    somebody wants precisely BECAUSE the watch is over."""
+    _fresh_store()
+    from data import repo, engine
+    from services import wallet_export
+
+    repo.upsert_token("solana", "TokA", symbol="CUBE")
+    repo.open_watch("solana", "TokA", -100, user_id=1, symbol="CUBE")
+    repo.record_alert("solana", "TokA", "major", symbol="CUBE", chat_id=-100,
+                      wallets=[{"wallet": "WalA", "labels": ["dormant_10d"],
+                                "buy_usd": 2400, "worth_usd": 88_000,
+                                "signal_score": 91}])
+    repo.close_watch("solana", "TokA", -100)
+    engine.execute("DELETE FROM watch_targets", write=True)
+
+    bundle = wallet_export.gather_token("solana", "TokA")
+    check("the export still finds the wallet", len(bundle["rows"]), 1)
+    body, media, name = wallet_export.render("token", "txt", bundle)
+    check("and the file names the token", "$CUBE" in body, True)
+    check("and the wallet", "WalA" in body, True)
+    check("and what it bought", "$2.4k" in body, True)
+    check("and is named for the token", "CUBE" in name, True)
+
+
+def test_an_export_says_unknown_rather_than_zero():
+    """The rule the cards follow, arriving in a file that outlives the session
+    that made it. Nobody remembers in a month which columns were guesses, so a
+    field the database never read must not print as 0."""
+    _fresh_store()
+    from data import repo
+    from services import wallet_export
+
+    repo.record_alert("solana", "TokA", "major", chat_id=-1,
+                      wallets=[{"wallet": "WalA", "buy_usd": 500}])
+    bundle = wallet_export.gather_token("solana", "TokA")
+    body = wallet_export.render("token", "txt", bundle)[0]
+
+    check("an unread worth says unknown", "Wallet Worth:     unknown" in body, True)
+    check("and is never printed as a dollar zero", "$0.00 (" in body, False)
+    check("a wallet with no position walk says so",
+          "no position recorded" in body, True)
+    check("and does not claim the position is open",
+          "Position closed:   still open" in body, False)
+
+    # CSV leaves unknown cells EMPTY. A zero would be summed by a spreadsheet
+    # into a total somebody acts on; a blank cannot be added by accident.
+    csv_body = wallet_export.render("token", "csv", bundle)[0]
+    header, row = csv_body.strip().split("\n")[:2]
+    cols = header.split(",")
+    cells = row.split(",")
+    worth = cells[cols.index("worth_usd")]
+    check("the CSV leaves an unknown cell empty, not zero", worth, "")
+
+
+def test_every_export_format_is_actually_that_format():
+    _fresh_store()
+    import json as _json
+    from data import repo
+    from services import wallet_export
+
+    repo.upsert_token("solana", "TokA", symbol="CUBE")
+    repo.record_alert("solana", "TokA", "major", symbol="CUBE", chat_id=-1,
+                      wallets=[{"wallet": "WalA", "buy_usd": 500,
+                                "signal_score": 80}])
+    bundle = wallet_export.gather_token("solana", "TokA")
+
+    body, media, name = wallet_export.render("token", "json", bundle)
+    parsed = _json.loads(body)
+    check("the JSON parses", isinstance(parsed, dict), True)
+    check("and carries the rows", len(parsed["rows"]), 1)
+    check("with the right media type", media, "application/json")
+
+    body, media, name = wallet_export.render("token", "csv", bundle)
+    import csv as _csv, io as _io
+    rows = list(_csv.reader(_io.StringIO(body)))
+    check("the CSV has a header and a row", len(rows), 2)
+    check("with matching widths", len(rows[0]), len(rows[1]))
+
+    check("an unknown format is refused rather than guessed at",
+          wallet_export.render("token", "pdf", bundle), None)
+
+
+def test_the_intelligence_api_is_reachable_and_fails_closed():
+    """§38: this is every wallet the bot ever found interesting, and an
+    unauthenticated download of it is the whole database. Asserts the routes
+    exist AND that they refuse without a token -- a feature reachable only by
+    reading the source is not reachable."""
+    import os
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    _fresh_store()
+    from data import repo
+    from dashboard import api
+
+    os.environ["ADMIN_API_TOKEN"] = "t0ken"
+    repo.upsert_token("solana", "TokA", symbol="CUBE")
+    repo.record_alert("solana", "TokA", "major", symbol="CUBE", chat_id=-1,
+                      wallets=[{"wallet": "WalA", "labels": ["whale"],
+                                "buy_usd": 500, "signal_score": 88}])
+
+    app = FastAPI()
+    app.include_router(api.router)
+    c = TestClient(app)
+    H = {"authorization": "Bearer t0ken"}
+
+    for path in ("/admin/api/intel/wallets",
+                 "/admin/api/intel/candidates",
+                 "/admin/api/intel/watchers",
+                 "/admin/api/intel/health",
+                 "/admin/api/intel/wallets/solana/WalA",
+                 "/admin/api/intel/wallets/solana/WalA/observations",
+                 "/admin/api/intel/wallets/solana/WalA/discovery",
+                 "/admin/api/intel/tokens/solana/TokA/wallets"):
+        check(f"GET {path.split('/intel')[1]} answers",
+              c.get(path, headers=H).status_code, 200)
+        check(f"and refuses without a token{path.split('/intel')[1]}",
+              c.get(path).status_code, 401)
+
+    for path in ("/admin/api/intel/export?fmt=txt",
+                 "/admin/api/intel/tokens/solana/TokA/export?fmt=csv"):
+        r = c.get(path, headers=H)
+        check(f"export {path.split('fmt=')[1]} downloads", r.status_code, 200)
+        check("as an attachment",
+              "attachment" in r.headers.get("content-disposition", ""), True)
+        check("and is refused without a token", c.get(path).status_code, 401)
+
+    r = c.post("/admin/api/intel/wallets/solana/WalA/status", headers=H,
+               json={"status": "CANDIDATE", "reason": "strong record"})
+    check("a wallet can be promoted through the API", r.status_code, 200)
+    check("and it took", r.json()["status"], "CANDIDATE")
+    check("a nonsense status is refused",
+          c.post("/admin/api/intel/wallets/solana/WalA/status", headers=H,
+                 json={"status": "GREAT"}).status_code, 400)
+
+    r = c.post("/admin/api/intel/wallets/solana/WalA/watcher", headers=H,
+               json={"action": "add", "reason": "69% win rate"})
+    check("and promoted to watcher", r.json()["status"], "active")
+
+    r = c.post("/admin/api/intel/bulk/status", headers=H,
+               json={"status": "IGNORED",
+                     "wallets": [{"chain": "solana", "address": "WalA"},
+                                 {"chain": "solana"}]})
+    check("a bulk action reports what actually changed",
+          r.json()["changed"], 1)
+    check("and names what did not, rather than saying ok",
+          len(r.json()["failed"]), 1)
+
+
+def test_promoting_to_watcher_never_leaves_a_status_without_a_row():
+    """A wallet marked WATCHER that no watcher registry knows about is a
+    subscription nothing will ever check. The status route routes WATCHER to
+    the promotion, rather than writing the word."""
+    _fresh_store()
+    import inspect
+    from dashboard import api
+    from data import registry
+
+    src = inspect.getsource(api.intel_set_status)
+    check("the status route hands WATCHER to add_watcher",
+          "registry.add_watcher(" in src, True)
+
+    registry.add_watcher("solana", "W1", reason="x", by="test")
+    check("a promoted wallet has a watcher row",
+          bool(registry.get_watcher("solana", "W1")), True)
+    check("and the matching status",
+          registry.status_of("solana", "W1")["status"], "WATCHER")
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

@@ -24,8 +24,11 @@ import os
 import time
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
+from fastapi.responses import Response
 
-from services import query_service, tracking_service, watch_service
+from data import registry
+from services import (query_service, tracking_service, wallet_export,
+                      wallet_intel, watch_service)
 
 router = APIRouter(prefix="/admin/api", tags=["admin"])
 
@@ -650,3 +653,240 @@ def tracking_health(hours: int = Query(1, ge=1, le=168),
     """
     _auth(authorization)
     return tracking_service.health(hours=hours)
+
+
+# ---------------------------------------------------------------------------
+# WALLET INTELLIGENCE
+#
+# The permanent record, reachable. Every route below reads or writes through
+# `services/`, so the dashboard and Telegram cannot disagree about what a
+# promotion does or which thresholds a recommendation used.
+#
+# Exports sit behind the same `_auth` as everything else (§38): this data is
+# every wallet the bot has ever found interesting, and an unauthenticated
+# download of it is the whole intelligence database.
+# ---------------------------------------------------------------------------
+
+
+@router.get("/intel/wallets")
+def intel_wallets(limit: int = Query(50, le=200), offset: int = 0,
+                  chain: str | None = None, status: str | None = None,
+                  order_by: str = Query("discovery"),
+                  min_observations: int | None = None,
+                  min_tokens: int | None = None,
+                  min_signal: float | None = None,
+                  source: str | None = None, search: str | None = None,
+                  authorization: str | None = Header(default=None)):
+    """The wallet leaderboard, filtered.
+
+    One query plus one count however many rows come back -- the N+1 §35
+    forbids is prevented in the service, not here, because a second front end
+    would otherwise have to remember it too.
+    """
+    _auth(authorization)
+    return wallet_intel.leaderboard(
+        limit=limit, offset=offset, chain=chain, status=status,
+        order_by=order_by, min_observations=min_observations,
+        min_tokens=min_tokens, min_signal=min_signal, source=source,
+        search=search)
+
+
+@router.get("/intel/wallets/{chain}/{address}")
+def intel_wallet_detail(chain: str, address: str,
+                        authorization: str | None = Header(default=None)):
+    """The dossier: registry, status, discovery score, trail, observations."""
+    _auth(authorization)
+    return wallet_intel.dossier(chain, address)
+
+
+@router.get("/intel/wallets/{chain}/{address}/observations")
+def intel_wallet_observations(chain: str, address: str,
+                              limit: int = Query(100, le=500), offset: int = 0,
+                              authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    return {"rows": registry.observations(chain, address, limit=limit,
+                                          offset=offset)}
+
+
+@router.get("/intel/wallets/{chain}/{address}/discovery")
+def intel_wallet_discovery(chain: str, address: str,
+                           authorization: str | None = Header(default=None)):
+    """Why RayTrack knows this wallet: one row per token that taught us."""
+    _auth(authorization)
+    return {"trail": registry.discovery_trail(chain, address),
+            "stats": wallet_intel.discovery_stats(chain, address)}
+
+
+@router.get("/intel/candidates")
+def intel_candidates(limit: int = Query(50, le=200), all: int = 0,
+                     authorization: str | None = Header(default=None)):
+    """Wallets the system suggests looking at, with the evidence on each.
+
+    A suggestion only. Nothing here promotes anything -- the system
+    recommends and a person approves, which is §41 and is also why the
+    blockers travel with every row that did not make it.
+    """
+    _auth(authorization)
+    return {"rows": wallet_intel.candidates(
+        limit=limit, include_recommended_only=not all)}
+
+
+@router.get("/intel/watchers")
+def intel_watchers(status: str | None = "active",
+                   authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    return {"rows": registry.watchers(status=status)}
+
+
+@router.get("/intel/health")
+def intel_health(authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    return wallet_intel.health()
+
+
+@router.post("/intel/wallets/{chain}/{address}/status")
+async def intel_set_status(chain: str, address: str, request: Request,
+                           authorization: str | None = Header(default=None)):
+    """Move a wallet through the workflow.
+
+    One route for every transition rather than five verbs, because they are
+    the same operation with a different value and five routes is five places
+    to forget the audit row.
+    """
+    _auth(authorization)
+    body = await request.json()
+    status = (body.get("status") or "").upper()
+    if status not in registry.STATUSES:
+        raise HTTPException(400, f"status must be one of {registry.STATUSES}")
+    if status == "WATCHER":
+        # Promotion is its own operation: it writes a watcher row as well, and
+        # letting it happen through a bare status write would leave a wallet
+        # marked WATCHER that no watcher registry knows about.
+        return registry.add_watcher(chain, address, reason=body.get("reason"),
+                                    by=body.get("by") or "dashboard",
+                                    config=body.get("config"))
+    return registry.set_status(
+        chain, address, status, reason=body.get("reason"),
+        notes=body.get("notes"), by=body.get("by") or "dashboard",
+        snoozed_until=body.get("snoozed_until"))
+
+
+@router.post("/intel/wallets/{chain}/{address}/watcher")
+async def intel_watcher(chain: str, address: str, request: Request,
+                        authorization: str | None = Header(default=None)):
+    """Promote, pause, resume or remove a watcher.
+
+    Removing sets a status and never DELETEs -- "we watched this and stopped"
+    is an answer worth keeping, and a missing row would say "we never watched
+    it", which is a different and false one.
+    """
+    _auth(authorization)
+    body = await request.json()
+    action = (body.get("action") or "add").lower()
+    if action == "add":
+        return registry.add_watcher(chain, address, reason=body.get("reason"),
+                                    by=body.get("by") or "dashboard",
+                                    config=body.get("config"),
+                                    chat_id=body.get("chat_id"))
+    if action in ("pause", "resume", "remove"):
+        mapped = {"pause": "paused", "resume": "active", "remove": "removed"}
+        return registry.set_watcher_status(chain, address, mapped[action],
+                                           by=body.get("by") or "dashboard")
+    raise HTTPException(400, "action must be add, pause, resume or remove")
+
+
+@router.post("/intel/wallets/{chain}/{address}/label")
+async def intel_label(chain: str, address: str, request: Request,
+                      authorization: str | None = Header(default=None)):
+    """A human verdict on something the bot claimed. Kept, not acted on."""
+    _auth(authorization)
+    body = await request.json()
+    out = registry.label_observation(
+        chain, address, (body.get("verdict") or "").upper(),
+        alert_id=body.get("alert_id"),
+        observation_id=body.get("observation_id"),
+        reason=body.get("reason"), by=body.get("by") or "dashboard")
+    if out is None:
+        raise HTTPException(400, "verdict must be VALID, FALSE_POSITIVE or UNKNOWN")
+    return {"id": out}
+
+
+@router.post("/intel/bulk/status")
+async def intel_bulk_status(request: Request,
+                            authorization: str | None = Header(default=None)):
+    """The same transition over many wallets.
+
+    Reports per-wallet outcomes rather than one boolean: a bulk action that
+    half worked and says "ok" is worse than one that failed, because nobody
+    goes back to check which half.
+    """
+    _auth(authorization)
+    body = await request.json()
+    status = (body.get("status") or "").upper()
+    wallets = body.get("wallets") or []
+    if status not in registry.STATUSES:
+        raise HTTPException(400, f"status must be one of {registry.STATUSES}")
+    if not isinstance(wallets, list) or not wallets:
+        raise HTTPException(400, "wallets must be a non-empty list")
+    if len(wallets) > 200:
+        raise HTTPException(400, "at most 200 wallets at a time")
+
+    done, failed = [], []
+    for w in wallets:
+        chain, addr = w.get("chain"), w.get("address")
+        if not chain or not addr:
+            failed.append({"wallet": w, "why": "chain and address required"})
+            continue
+        fn = (registry.add_watcher if status == "WATCHER"
+              else lambda c, a, **k: registry.set_status(c, a, status, **k))
+        out = fn(chain, addr, reason=body.get("reason"),
+                 by=body.get("by") or "dashboard")
+        (done if out else failed).append({"chain": chain, "address": addr})
+    return {"changed": len(done), "failed": failed, "status": status}
+
+
+@router.get("/intel/tokens/{chain}/{token}/wallets")
+def intel_token_wallets(chain: str, token: str, limit: int = Query(200, le=500),
+                        offset: int = 0,
+                        authorization: str | None = Header(default=None)):
+    """Every wallet a token taught us about.
+
+    Reads observations, never the watch -- this keeps answering after the
+    token is unwatched, which is the product rule the whole layer exists for.
+    """
+    _auth(authorization)
+    return {"rows": wallet_intel.token_wallets(chain, token, limit=limit,
+                                               offset=offset)}
+
+
+@router.get("/intel/tokens/{chain}/{token}/export")
+def intel_token_export(chain: str, token: str, fmt: str = Query("txt"),
+                       limit: int = Query(5000, le=5000),
+                       authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    out = wallet_export.render(
+        "token", fmt, wallet_export.gather_token(chain, token, limit=limit))
+    if out is None:
+        raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
+    body, media, filename = out
+    return Response(content=body, media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@router.get("/intel/export")
+def intel_export(fmt: str = Query("txt"), chain: str | None = None,
+                 status: str | None = None, source: str | None = None,
+                 min_discovery: float | None = None,
+                 since_ts: int | None = None, until_ts: int | None = None,
+                 limit: int = Query(5000, le=5000),
+                 authorization: str | None = Header(default=None)):
+    """Export the observed wallet database, filtered the way the list is."""
+    _auth(authorization)
+    out = wallet_export.render("wallets", fmt, wallet_export.gather_wallets(
+        chain=chain, status=status, source=source, min_discovery=min_discovery,
+        since_ts=since_ts, until_ts=until_ts, limit=limit))
+    if out is None:
+        raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
+    body, media, filename = out
+    return Response(content=body, media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"'})

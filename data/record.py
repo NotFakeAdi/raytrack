@@ -237,11 +237,16 @@ def scan(result: dict, *, telegram_id=None, chat_id=None, duration_ms=None,
          ok=True, error=None) -> None:
     """A finished scan, and the tokens and wallets it turned up.
 
-    The holders themselves are deliberately NOT written here. A scan reads
-    fifty wallets and writing fifty rows on every one would make the wallets
-    table a log of everyone who has ever held anything, most of them never
-    referred to again. What is worth keeping is the scan happened, on what, and
-    how big it was.
+    Most holders are deliberately NOT written. A scan reads fifty wallets and
+    a row for every one would make the registry a log of everyone who has ever
+    held anything, most of them never referred to again.
+
+    The NOTABLE ones are different, and they are recorded. A scan that found a
+    dormant whale is a discovery in exactly the sense an alert is -- it is why
+    RayTrack knows that wallet -- and leaving it out meant the permanent record
+    could only ever answer "which alert introduced us", never "which scan".
+    The line between them is the label: a holder the scanner flagged is one it
+    had something to say about, and one it did not flag is a row in a table.
     """
     stats = (result or {}).get("stats") or {}
     token = (result or {}).get("mint") or ""
@@ -256,13 +261,74 @@ def scan(result: dict, *, telegram_id=None, chat_id=None, duration_ms=None,
         repo.upsert_token(chain, token,
                           symbol=(result or {}).get("symbol"),
                           decimals=((result or {}).get("token") or {}).get("decimals"),
-                          holder_count=((result or {}).get("holders") or {}).get("owners"))
+                          # stats.uniqueOwners, not holders.owners. `holders`
+                          # is the LIST of scanned holders, so .get on it threw
+                          # AttributeError -- inside @safe, so every scan
+                          # silently recorded no holder count and no token
+                          # snapshot after it. Found by passing a real scan
+                          # result through this function.
+                          holder_count=stats.get("uniqueOwners"))
         if market.get("priceUsd") or market.get("marketCap"):
             repo.snapshot_token(chain, token, price_usd=market.get("priceUsd"),
                                 mcap_usd=market.get("marketCap"),
                                 liquidity_usd=market.get("liquidityUsd"),
                                 volume24h=market.get("volume24h"),
                                 source="scan")
+
+        # The notable holders, into the permanent record.
+        #
+        # Capped, and only the flagged ones: a scan of a large token can carry
+        # fifty rows and the ones worth remembering are the ones it had
+        # something to say about. NOISE_TAGS are excluded the same way the card
+        # excludes them -- "new_holder" is not a discovery.
+        _observe_scan_holders(chain, token, (result or {}).get("symbol"),
+                              (result or {}).get("holders") or [], market)
+
+
+# How many flagged holders one scan may add to the registry. A scan of a large
+# token can flag dozens; the point is the wallets worth remembering, and past
+# this the tail is holders that cleared a threshold rather than wallets
+# anybody would look at.
+SCAN_OBSERVE_CAP = 25
+
+
+@safe()
+def _observe_scan_holders(chain, token, symbol, holders, market) -> int:
+    """Write a sighting for each notable holder a scan turned up."""
+    # Two sets, because there are two kinds of label that are not a discovery
+    # and they live in different modules for good reasons. `NOISE_TAGS` is the
+    # trading terminal a wallet used (bullx, photon) -- true, and not a finding
+    # about the wallet. `HIDDEN` is what the card refuses to badge at all
+    # (new_holder, normal). Imported rather than re-listed here: a third copy
+    # of "labels that mean nothing" would drift from both within a month, and
+    # the drift would show up as a registry quietly filling with every holder.
+    from audit.classify import NOISE_TAGS
+    from audit.render import HIDDEN
+    from data import registry
+
+    ignore = set(NOISE_TAGS) | set(HIDDEN)
+    n = 0
+    for h in holders:
+        labels = [l for l in (h.get("labels") or []) if l not in ignore]
+        owner = h.get("owner")
+        if not labels or not owner:
+            continue
+        registry.observe(
+            chain, owner, source="SCAN", token=token, symbol=symbol,
+            event_type="holder", labels=labels,
+            worth_usd=h.get("worthUsd"), worth_kind=h.get("worthKind"),
+            position_state="holding",
+            token_context={"mcap": (market or {}).get("marketCap"),
+                           "price": (market or {}).get("priceUsd")},
+            evidence={"rank": h.get("rank"), "pct": h.get("pct"),
+                      "reasons": (h.get("reasons") or [])[:4],
+                      "label": h.get("label")},
+            data_quality=None if h.get("txExact") is None
+            else ("exact" if h.get("txExact") else "partial"))
+        n += 1
+        if n >= SCAN_OBSERVE_CAP:
+            break
+    return n
 
 
 @safe()

@@ -100,6 +100,18 @@ export default function WalletDetail() {
   const d = useLive<Dossier>(base, { interval: 90 });
   const legacy = useLive<Legacy>(`/wallets/${chain}/${address}`, { interval: 120 });
   const track = useLive<Tracking>(`${base}/tracking`, { interval: 60 });
+  // §13 asks for the last five signals as their own row-per-signal table, and
+  // it is not the timeline with a filter: the columns a reader wants here are
+  // score-when-called against what-happened-after, side by side. The timeline
+  // answers "what has this wallet been doing"; this answers "were we right".
+  const last5 = useLive<{ signals: { id: number; token: string;
+                                     symbol: string | null; alert_type: string;
+                                     triggered_at: number;
+                                     signal_score: number | null;
+                                     buy_significance: number | null;
+                                     peak_roi_pct: number | null }[] }>(
+    `/signals/recent?chain=${chain}&wallet=${address}&limit=5`,
+    { interval: 120 });
   const [win, setWin] = useState<Window>("all");
   const [tlKind, setTlKind] = useState("");
 
@@ -415,6 +427,35 @@ export default function WalletDetail() {
               </Panel>
 
               <div>
+                <Panel title="Last 5 signals"
+                       note="Score when we called it, against what the market did after.">
+                  <Body live={last5} empty="This wallet has not appeared on an alert.">
+                    {(h) => (
+                      <Table
+                        dense
+                        head={["When", "Token", "Type", "Score", "Buy sig", "Peak"]}
+                        rows={(h.signals ?? []).map((sig) => [
+                          <Link to={`/admin/alerts/${sig.id}`}>
+                            {ago(sig.triggered_at)} ago
+                          </Link>,
+                          <TokenLink chain={w.chain} token={sig.token}
+                                     symbol={sig.symbol} />,
+                          <Signal kind={sig.alert_type} />,
+                          <ScoreChip value={sig.signal_score} />,
+                          sig.buy_significance != null
+                            ? sig.buy_significance.toFixed(0)
+                            : <span className="muted">—</span>,
+                          sig.peak_roi_pct != null
+                            ? <span className={sig.peak_roi_pct >= 0 ? "ok" : "bad"}>
+                                {pct(sig.peak_roi_pct)}
+                              </span>
+                            : <span className="muted">pending</span>,
+                        ])}
+                      />
+                    )}
+                  </Body>
+                </Panel>
+
                 <Panel title="Behaviour scores"
                        note="A dash means not enough evidence to judge — never a score of zero.">
                   {p?.scores || Object.keys(stored).length ? (

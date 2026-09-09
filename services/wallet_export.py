@@ -644,6 +644,310 @@ def wallet_one_csv(bundle: dict) -> str:
     return _csv(d.get("timeline") or [], WALLET_ONE_COLUMNS)
 
 
+# ------------------------------------------------------- dormant wallets
+
+# The extra scores a dormant row carries beyond the three the listing joins.
+# Fetched in one grouped query for the whole page, never per row.
+_DORMANT_SCORES = ("trader", "whale", "kol_like", "sniper", "machine")
+
+
+@safe({"rows": [], "meta": {}})
+def gather_dormant(*, limit: int = MAX_ROWS, **filters) -> dict:
+    """The /dormantlist equivalent, from durable rows (§16).
+
+    Same filters the dashboard list uses and the same `listing()` call, so a
+    screen that says 24 produces a file of 24 (§18). Everything attached to a
+    row -- the remaining scores, the position, the connections, the first
+    contract -- is batched per chain.
+    """
+    from services import dormant
+
+    got = dormant.listing(limit=min(limit, MAX_ROWS),
+                          order_by=filters.pop("order_by", None)
+                          or dormant.DEFAULT_ORDER, **filters)
+    rows = got.get("rows") or []
+
+    by_chain: dict = {}
+    for r in rows:
+        by_chain.setdefault(r["chain"], set()).add(r["wallet"])
+
+    for ch, addrs in by_chain.items():
+        addrs = sorted(addrs)
+        marks = ",".join("?" for _ in addrs)
+
+        scores: dict = {}
+        for x in engine.query(
+                f"SELECT wallet, kind, score FROM wallet_scores "
+                f"WHERE chain=? AND wallet IN ({marks})", (ch, *addrs)) or []:
+            scores.setdefault(x["wallet"], {})[x["kind"]] = x["score"]
+
+        positions: dict = {}
+        for x in engine.query(
+                f"SELECT wallet, COUNT(*) AS n, "
+                f"SUM(CASE WHEN closed_ts IS NOT NULL THEN 1 ELSE 0 END) AS closed, "
+                f"SUM(cost_usd) AS cost_usd, SUM(realised_usd) AS realised_usd, "
+                f"SUM(buys) AS buys, SUM(sells) AS sells FROM positions "
+                f"WHERE chain=? AND wallet IN ({marks}) GROUP BY wallet",
+                (ch, *addrs)) or []:
+            positions[x["wallet"]] = x
+
+        trades: dict = {}
+        for x in engine.query(
+                f"SELECT wallet, COUNT(*) AS n, MIN(ts) AS first_ts, "
+                f"MAX(ts) AS last_ts FROM trades WHERE chain=? "
+                f"AND wallet IN ({marks}) GROUP BY wallet",
+                (ch, *addrs)) or []:
+            trades[x["wallet"]] = x
+
+        # The first contract we ever saw each wallet on. Not "first ever" --
+        # the earliest thing WE hold, which the export labels as such.
+        first_ca: dict = {}
+        for x in engine.query(
+                f"SELECT wallet, token, symbol, MIN(observed_at) AS ts "
+                f"FROM wallet_observations WHERE chain=? AND wallet IN ({marks}) "
+                f"GROUP BY wallet", (ch, *addrs)) or []:
+            first_ca[x["wallet"]] = x
+
+        links: dict = {}
+        for x in engine.query(
+                f"SELECT wallet_a, wallet_b, kind, confidence "
+                f"FROM wallet_relationships WHERE chain=? "
+                f"AND (wallet_a IN ({marks}) OR wallet_b IN ({marks}))",
+                (ch, *addrs, *addrs)) or []:
+            for side in ("wallet_a", "wallet_b"):
+                if x[side] in addrs:
+                    links.setdefault(x[side], []).append(x)
+
+        sources: dict = {}
+        for x in engine.query(
+                f"SELECT wallet, source, COUNT(*) AS n FROM wallet_observations "
+                f"WHERE chain=? AND wallet IN ({marks}) GROUP BY wallet, source",
+                (ch, *addrs)) or []:
+            sources.setdefault(x["wallet"], []).append(x["source"])
+
+        for r in rows:
+            if r["chain"] != ch:
+                continue
+            a = r["wallet"]
+            r["scores"] = scores.get(a) or {}
+            r["position"] = positions.get(a)
+            r["trades"] = trades.get(a)
+            r["first_ca"] = first_ca.get(a)
+            r["connections"] = links.get(a) or []
+            r["discovery_sources"] = sorted(set(sources.get(a) or []))
+
+    return {"rows": rows,
+            "meta": {**(got.get("filters") or {}),
+                     "wallets": len(rows),
+                     "total_matching": got.get("total"),
+                     "complete": got.get("total") is not None
+                     and len(rows) >= got.get("total"),
+                     "order_by": got.get("order_by"),
+                     "verified_from": got.get("verified_from"),
+                     "capped_at": MAX_ROWS if len(rows) >= MAX_ROWS else None,
+                     "generated_at": int(time.time())}}
+
+
+def _days(seconds) -> str:
+    if seconds is None:
+        return "unknown"
+    try:
+        d = float(seconds) / 86400.0
+    except (TypeError, ValueError):
+        return "unknown"
+    return f"{d:.1f} days" if d < 10 else f"{d:.0f} days"
+
+
+def dormant_txt(bundle: dict) -> str:
+    """The readable one, in the shape §17 asks for.
+
+    Written to be read top to bottom by somebody deciding which wallet to
+    look at. Every field that was never read prints `unknown`; none of them
+    prints 0, because a wallet holding nothing and a wallet nobody priced are
+    different facts and this file outlives the session that made it.
+    """
+    m = bundle.get("meta") or {}
+    rows = bundle.get("rows") or []
+
+    L = ["RAYTRACK DORMANT WALLETS",
+         "=" * 40, "",
+         f"WALLETS:     {m.get('wallets')}"
+         + (f" of {m.get('total_matching')} matching"
+            if m.get("total_matching") is not None else ""),
+         f"CHAIN:       {m.get('chain') or 'all'}",
+         f"SORTED BY:   {m.get('order_by')}",
+         f"VERIFIED AT: {m.get('verified_from')}/100 dormancy confidence",
+         f"GENERATED:   {_stamp(m.get('generated_at'))}",
+         ""]
+    filt = [f"{k}={v}" for k, v in m.items()
+            if v not in (None, False, "") and k in
+            ("min_confidence", "min_gap_days", "max_gap_days", "min_signal",
+             "min_quality", "min_buy_usd", "verified_only", "exclude_bots",
+             "classification", "token", "wallet")]
+    if filt:
+        L += ["FILTERS:     " + ", ".join(filt), ""]
+    if m.get("capped_at"):
+        L += [f"NOTE: capped at {m['capped_at']} rows. Narrow the filters for "
+              f"a complete set.", ""]
+    L += ["Dormancy is a comparison against each wallet's OWN history, never an",
+          "old timestamp. A wallet that traded during its quiet period is shown",
+          "as an active rotator rather than hidden. Fields RayTrack never read",
+          "say 'unknown' — they are not zero.",
+          ""]
+
+    for i, r in enumerate(rows, 1):
+        sc = r.get("scores") or {}
+        pos = r.get("position") or {}
+        tr = r.get("trades") or {}
+        ca = r.get("first_ca") or {}
+        conf = r.get("dormancy_confidence")
+
+        L += ["", "-" * 40, f"#{i}", "",
+              f"Wallet:              {r.get('wallet')}",
+              f"Chain:               {(r.get('chain') or '').title()}",
+              f"Status:              {r.get('status')}",
+              f"Token that woke it:  ${r.get('symbol') or '?'}  ({r.get('token')})",
+              f"Seen:                {_stamp(r.get('observed_at'))}",
+              "",
+              f"Dormancy:            {_days(r.get('gap_sec'))}",
+              f"Dormancy Confidence: {_num(conf)}/100 · "
+              f"{(r.get('dormancy_verdict') or 'unknown').upper()}"
+              f"{' · VERIFIED' if r.get('verified') else ''}",
+              f"Classification:      {r.get('dormancy_class') or 'unknown'}",
+              f"Why:                 {r.get('why')}",
+              "",
+              f"Historical Gap:      median {_days(r.get('gap_median_sec'))}, "
+              f"max {_days(r.get('gap_max_sec'))}",
+              f"Gap vs its median:   "
+              + (f"{r['gap_ratio']:.1f}x" if r.get("gap_ratio") is not None
+                 else "unknown"),
+              f"Trades during gap:   "
+              + ("unknown" if r.get("trades_in_gap") is None
+                 else str(r["trades_in_gap"])),
+              f"Active days (90d):   "
+              + ("unknown" if r.get("active_days_90d") is None
+                 else str(r["active_days_90d"])),
+              "",
+              f"First CA we hold:    "
+              + (f"${ca.get('symbol') or '?'} ({ca.get('token')}) "
+                 f"{_day(ca.get('ts'))}" if ca else "unknown"),
+              f"First trade we hold: {_stamp(tr.get('first_ts')) if tr.get('first_ts') else 'unknown'}",
+              f"Last trade we hold:  {_stamp(tr.get('last_ts')) if tr.get('last_ts') else 'unknown'}",
+              f"Transactions:        {_num(r.get('tx_count'))}"
+              + ("" if r.get("tx_count_exact") else " (at least)"),
+              "",
+              f"Wallet Worth:        {_money(r.get('wallet_worth') or r.get('worth_usd'))}"
+              f"  ({r.get('worth_kind') or 'unknown basis'})",
+              f"Wallet Quality:      {_num(r.get('wallet_quality'))}",
+              f"Trust:               {_num(r.get('trust_score'))}",
+              f"Discovery Value:     {_num(r.get('discovery_value'))}",
+              f"Smart Money:         {_num(r.get('smart_money_score') or sc.get('smart_money'))}",
+              f"Trader:              {_num(sc.get('trader'))}",
+              f"Whale:               {_num(sc.get('whale'))}",
+              f"Bot:                 {_num(r.get('bot_score') or sc.get('bot'))}",
+              "",
+              f"Current Re-entry:    {_money(r.get('buy_usd'))}",
+              f"Buy Significance:    {_num(r.get('buy_significance'))}",
+              f"Signal:              {_num(r.get('signal_score'))}",
+              f"Position before:     {_money(r.get('position_before_usd'))}",
+              f"Position after:      {_money(r.get('position_after_usd'))}",
+              f"Peak after alert:    {_pct(r.get('peak_roi_pct'))}",
+              f"Max drawdown:        {_pct(r.get('max_drawdown_pct'))}",
+              ""]
+
+        if pos:
+            L += [f"Positions:           {pos.get('n') or 0} "
+                  f"({pos.get('closed') or 0} closed)",
+                  f"Total bought:        {_money(pos.get('cost_usd'))}",
+                  f"Realized PnL:        {_money(pos.get('realised_usd'))}"]
+        else:
+            L += ["Positions:           none recorded",
+                  "Realized PnL:        unknown"]
+        L += ["Unrealized PnL:      unknown — no stored price for an open "
+              "position, and a zero here would be a guess",
+              f"Win Rate:            {_num(r.get('win_rate'), '%')}"
+              + (f" over {r['graded_positions']} graded"
+                 if r.get("graded_positions") else ""),
+              f"Trade Count:         {_num((tr or {}).get('n'))}",
+              "",
+              f"Discovery Source:    "
+              + (", ".join(r.get("discovery_sources") or []) or "unknown"),
+              f"Sightings:           {_num(r.get('discovery_count'))} across "
+              f"{_num(r.get('unique_tokens'))} token(s)",
+              f"Connections:         "
+              + (f"{len(r['connections'])} non-CEX"
+                 if r.get("connections") else "none recorded"),
+              f"Data Quality:        {r.get('wallet_data_quality') or r.get('data_quality') or 'unknown'}",
+              ""]
+
+    L += ["", "=" * 40, f"END OF EXPORT — {len(rows)} dormant sighting(s)", ""]
+    return "\n".join(L)
+
+
+DORMANT_COLUMNS = [
+    ("chain", "chain"), ("wallet", "wallet"), ("status", "status"),
+    ("token", "token"), ("symbol", "symbol"), ("observed_at", "seen"),
+    ("gap_days", "dormancy_days"),
+    ("dormancy_confidence", "dormancy_confidence"),
+    ("dormancy_verdict", "dormancy_verdict"),
+    ("dormancy_class", "classification"),
+    ("gap_median_days", "gap_median_days"), ("gap_max_days", "gap_max_days"),
+    ("gap_ratio", "gap_vs_median"), ("trades_in_gap", "trades_in_gap"),
+    ("active_days_90d", "active_days_90d"),
+    ("wallet_quality", "wallet_quality"), ("trust_score", "trust"),
+    ("discovery_value", "discovery_value"),
+    ("smart_money_score", "smart_money"), ("_trader", "trader"),
+    ("_whale", "whale"), ("bot_score", "bot"),
+    ("signal_score", "signal_score"), ("buy_usd", "reentry_usd"),
+    ("buy_significance", "buy_significance"),
+    ("position_before_usd", "position_before_usd"),
+    ("position_after_usd", "position_after_usd"),
+    ("peak_roi_pct", "peak_after_alert_pct"),
+    ("max_drawdown_pct", "max_drawdown_pct"),
+    ("wallet_worth", "wallet_worth_usd"), ("worth_kind", "worth_basis"),
+    ("_total_bought", "total_bought_usd"), ("_realised", "realised_pnl_usd"),
+    ("_unrealised", "unrealised_pnl_usd"),
+    ("win_rate", "win_rate"), ("_trade_count", "trade_count"),
+    ("_positions", "positions"), ("_closed", "closed_positions"),
+    ("tx_count", "transactions"), ("first_tx_ts", "first_transaction"),
+    ("_first_ca", "first_ca_we_hold"),
+    ("_sources", "discovery_source"), ("_connections", "connections"),
+    ("wallet_data_quality", "data_quality"),
+]
+
+
+def _flatten_dormant(r: dict) -> dict:
+    """Lift the batched extras onto the row for the CSV writer.
+
+    Unknown stays None the whole way, so `_csv` writes an empty cell. A zero
+    here would be summed by a spreadsheet into a total somebody acts on.
+    """
+    out = dict(r)
+    sc = r.get("scores") or {}
+    pos = r.get("position") or {}
+    tr = r.get("trades") or {}
+    out["_trader"] = sc.get("trader")
+    out["_whale"] = sc.get("whale")
+    out["_total_bought"] = pos.get("cost_usd")
+    out["_realised"] = pos.get("realised_usd")
+    # Named and left EMPTY on purpose: the column exists so a reader knows we
+    # did not forget it, and holds nothing because there is no stored price.
+    out["_unrealised"] = None
+    out["_positions"] = pos.get("n")
+    out["_closed"] = pos.get("closed")
+    out["_trade_count"] = tr.get("n")
+    ca = r.get("first_ca") or {}
+    out["_first_ca"] = ca.get("token")
+    out["_sources"] = " ".join(r.get("discovery_sources") or []) or None
+    out["_connections"] = len(r.get("connections") or []) or None
+    return out
+
+
+def dormant_csv(bundle: dict) -> str:
+    return _csv([_flatten_dormant(r) for r in bundle.get("rows") or []],
+                DORMANT_COLUMNS)
+
+
 # ---------------------------------------------------------------- facade
 
 FORMATS = ("txt", "csv", "json")
@@ -665,6 +969,10 @@ def render(kind: str, fmt: str, bundle: dict) -> tuple[str, str, str] | None:
     if kind == "token":
         stem = f"raytrack-{m.get('symbol') or 'token'}-wallets-{day}"
         body = {"txt": token_txt, "csv": token_csv, "json": as_json}[fmt](bundle)
+    elif kind == "dormant":
+        stem = f"raytrack-dormant-wallets-{day}"
+        body = {"txt": dormant_txt, "csv": dormant_csv,
+                "json": as_json}[fmt](bundle)
     elif kind == "wallet":
         addr = m.get("wallet") or "wallet"
         stem = f"raytrack-wallet-{addr[:10]}-{day}"

@@ -299,9 +299,7 @@ def assess(recent_ts: list[int], entry_ts: int, *,
 
     score = max(0.0, min(100.0, score))
     out["confidence"] = round(score, 1)
-    out["verdict"] = ("verified" if score >= 75 else
-                      "probable" if score >= 55 else
-                      "weak" if score >= 30 else "contradicted")
+    out["verdict"] = verdict_for(score)
 
     # §6: the name follows the evidence.
     if score >= 70:
@@ -327,6 +325,28 @@ NAMES = {
               "it kept trading through the supposed quiet period"),
     UNKNOWN: ("❔", "UNVERIFIED GAP", "its history could not be read"),
 }
+
+
+# Where a confidence score becomes a word. One definition, because the
+# dashboard and the export both have to say the same thing about the same
+# number -- and because a row whose stored verdict is missing must be described
+# by the same rule that would have produced it, not by "unknown" next to a
+# score of 83.
+VERDICT_BANDS = ((75.0, "verified"), (55.0, "probable"), (30.0, "weak"))
+
+
+def verdict_for(score) -> str:
+    """The word for a dormancy confidence. `None` in, `None` out."""
+    if score is None:
+        return None
+    try:
+        v = float(score)
+    except (TypeError, ValueError):
+        return None
+    for edge, name in VERDICT_BANDS:
+        if v >= edge:
+            return name
+    return "contradicted"
 
 
 def label(assessment: dict) -> tuple[str, str, str]:

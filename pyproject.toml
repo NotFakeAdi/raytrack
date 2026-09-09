@@ -1,0 +1,26 @@
+# Pytest configuration. There was none, which is why `pytest` used to collect
+# three manual scripts, read `../.helius_key` at import and make live calls.
+#
+# `tests.py` is the suite. It is not a pytest module -- it is a script with its
+# own `check()` and its own runner, run as `python tests.py` -- so pytest is
+# pointed at the pytest-shaped tests and told to ignore the rest.
+
+[tool.pytest.ini_options]
+minversion = "7.0"
+
+# Manual scripts, not tests. Each does real work at import time and two of them
+# reach a provider by design; collecting them was the bug. They stay runnable
+# by hand: `python test_e2e.py`.
+# The manual scripts are named in `conftest.py` via `collect_ignore`, so a new
+# `test_*.py` is still picked up automatically. Only the frontend tree is
+# excluded here, because nothing in it is Python.
+addopts = ["--ignore=dashboard/web", "-q"]
+
+markers = [
+    "live: needs a real provider. Skipped unless --live is passed.",
+    "integration: touches a real database file, but never the network.",
+]
+
+# No `timeout` key here on purpose: it needs pytest-timeout, and an ini option
+# that depends on an uninstalled plugin is a warning on every run. The socket
+# guard in conftest.py is the real defence and needs no plugin.

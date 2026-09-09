@@ -1,7 +1,30 @@
 """Offline check: does parse() read real Helius swaps correctly?"""
 import os
 import json, os
-os.environ.setdefault("HELIUS_API_KEY", os.environ.get("HELIUS_API_KEY") or open("../.helius_key").read().strip())
+def _helius_key() -> str:
+    """The key, read only when this script is actually RUN.
+
+    It used to be read at import, which meant `pytest` collecting this
+    file opened `../.helius_key` -- crashing where the file is absent and
+    configuring a real credential where it is not. This is a manual
+    script; it should cost nothing until somebody runs it deliberately.
+    """
+    import os as _os
+    import pathlib as _pathlib
+    key = _os.environ.get("HELIUS_API_KEY")
+    if key:
+        return key
+    for candidate in (_pathlib.Path("../.helius_key"),
+                      _pathlib.Path(".helius_key")):
+        if candidate.exists():
+            return candidate.read_text().strip()
+    raise SystemExit(
+        "This script needs a real Helius key and makes live calls. "
+        "Set HELIUS_API_KEY, or put one in ../.helius_key, then run it "
+        "directly with python.")
+
+
+os.environ["HELIUS_API_KEY"] = _helius_key()
 from app import parse
 import store
 WALLETS = store.all()

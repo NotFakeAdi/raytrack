@@ -1,0 +1,424 @@
+// Dormant intelligence: the /dormantlist question, asked of the whole record.
+//
+// The Telegram command answers for one room and one live watch. This answers
+// for everything RayTrack has ever judged, and keeps answering after the token
+// is unwatched — which is why the download button belongs here.
+//
+// The rule this page exists to make visible: **an old timestamp is not
+// dormancy.** Every row carries the wallet's own median gap beside the current
+// one, the ratio between them, and how many trades happened during the
+// supposed quiet period. A wallet that kept trading is shown as what it is
+// rather than quietly dropped, because "we checked and it was not dormant" is
+// a finding and an empty row is not.
+
+import { useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { Column, DataTable, ScoreChip } from "../components/DataTable";
+import { ExportMenu, WalletActions } from "../components/WalletActions";
+import { download } from "../lib/api";
+import { filterParams } from "../lib/intel";
+import { useLive } from "../lib/refresh";
+import {
+  Badge, Body, Chain, Freshly, Panel, Stat, TokenLink, WalletLink,
+  ago, num, pct, stamp, usd,
+} from "../lib/ui";
+
+interface Row {
+  chain: string;
+  wallet: string;
+  token: string;
+  symbol: string | null;
+  observed_at: number;
+  alert_id: number | null;
+  alert_type: string | null;
+  signal_score: number | null;
+  buy_usd: number | null;
+  worth_usd: number | null;
+  wallet_worth: number | null;
+  worth_kind: string | null;
+  dormancy_confidence: number | null;
+  dormancy_class: string | null;
+  dormancy_verdict: string | null;
+  verdict_derived?: boolean;
+  verified: boolean;
+  why: string;
+  gap_days: number | null;
+  gap_median_days: number | null;
+  gap_max_days: number | null;
+  gap_ratio: number | null;
+  trades_in_gap: number | null;
+  active_days_90d: number | null;
+  wallet_quality: number | null;
+  buy_significance: number | null;
+  peak_roi_pct: number | null;
+  max_drawdown_pct: number | null;
+  trust_score: number | null;
+  smart_money_score: number | null;
+  bot_score: number | null;
+  discovery_value: number | null;
+  status: string;
+  wallet_data_quality: string | null;
+}
+
+interface Summary {
+  sightings: number;
+  wallets: number;
+  tokens: number;
+  verified: number;
+  longest_gap_days: number | null;
+  most_unusual_ratio: number | null;
+  avg_confidence: number | null;
+  bought_usd: number | null;
+  by_class: Record<string, number>;
+  verified_from: number;
+}
+
+interface Payload {
+  rows: Row[];
+  total: number;
+  order_by: string;
+  note: string;
+  verified_from: number;
+  summary: Summary;
+}
+
+const ORDERS: [string, string][] = [
+  ["confidence", "Dormancy confidence"],
+  ["gap", "Longest gap"],
+  ["unusual", "Most unusual vs its own history"],
+  ["performance", "Best performing after"],
+  ["buy", "Biggest re-entry"],
+  ["signal", "Signal score"],
+  ["quality", "Wallet quality"],
+  ["worth", "Wallet worth"],
+  ["discovery", "Discovery value"],
+  ["recent", "Most recent"],
+];
+
+const empty = {
+  chain: "",
+  min_confidence: "",
+  min_gap_days: "",
+  min_signal: "",
+  min_buy_usd: "",
+  classification: "",
+  verified_only: false,
+  exclude_bots: true,
+  order_by: "confidence",
+};
+
+function Gap({ r }: { r: Row }) {
+  if (r.gap_days == null) return <span className="muted">—</span>;
+  return (
+    <span className="chip-hover">
+      <b>{r.gap_days.toFixed(0)}d</b>
+      <span className="hover-card">
+        <span className="hc-line">+ {r.why}</span>
+        {r.gap_median_days != null && (
+          <span className="hc-line">
+            + its own median gap is {r.gap_median_days.toFixed(1)}d, longest{" "}
+            {r.gap_max_days?.toFixed(0) ?? "—"}d
+          </span>
+        )}
+        {r.trades_in_gap ? (
+          <span className="hc-line caution">
+            ! it traded {r.trades_in_gap}× during the gap
+          </span>
+        ) : null}
+      </span>
+    </span>
+  );
+}
+
+export default function Dormant() {
+  const nav = useNavigate();
+  const [f, setF] = useState({ ...empty });
+  const [offset, setOffset] = useState(0);
+
+  const query = { ...f, limit: 150, offset };
+  const live = useLive<Payload>(`/intel/dormant?${filterParams(query)}`, {
+    interval: 60,
+    isEmpty: (d) => !(d as Payload).rows?.length,
+  });
+  const s = live.data?.summary;
+
+  const set = (k: string, v: unknown) => {
+    setOffset(0);
+    setF((old) => ({ ...old, [k]: v }));
+  };
+
+  const columns: Column<Row>[] = [
+    {
+      key: "wallet",
+      label: "Wallet",
+      cell: (r) => (
+        <span>
+          <WalletLink chain={r.chain} address={r.wallet} /> <Chain chain={r.chain} />
+        </span>
+      ),
+      sort: (r) => r.wallet,
+    },
+    {
+      key: "confidence",
+      label: "Dormancy",
+      align: "right",
+      hint: "The bot's own confidence AT ALERT TIME that the gap was real dormancy. Never recomputed.",
+      cell: (r) => (
+        <span>
+          <ScoreChip
+            value={r.dormancy_confidence}
+            lines={[r.why]}
+            cautions={r.trades_in_gap ? [`traded ${r.trades_in_gap}× during the gap`] : []}
+          />
+          {r.verified && <Badge tone="ok">verified</Badge>}
+        </span>
+      ),
+      sort: (r) => r.dormancy_confidence,
+    },
+    {
+      key: "verdict",
+      label: "Verdict",
+      cell: (r) => (
+        <Badge
+          tone={r.dormancy_verdict === "verified" ? "ok"
+            : r.dormancy_verdict === "probable" ? "warn" : "muted"}
+          title={r.verdict_derived
+            ? "derived from the stored confidence — this row predates the verdict column"
+            : "as recorded at alert time"}
+        >
+          {r.dormancy_verdict ?? "unknown"}
+        </Badge>
+      ),
+      sort: (r) => r.dormancy_verdict,
+    },
+    {
+      key: "gap",
+      label: "Gap",
+      align: "right",
+      hint: "Current quiet period. Hover for the wallet's own usual gap.",
+      cell: (r) => <Gap r={r} />,
+      sort: (r) => r.gap_days,
+    },
+    {
+      key: "ratio",
+      label: "vs median",
+      align: "right",
+      hint: "How unusual this gap is against the wallet's OWN history. This is the number that matters, not the raw duration.",
+      cell: (r) =>
+        r.gap_ratio == null ? <span className="muted">—</span>
+          : <b className={r.gap_ratio >= 3 ? "ok" : ""}>{r.gap_ratio.toFixed(1)}×</b>,
+      sort: (r) => r.gap_ratio,
+    },
+    {
+      key: "trades_in_gap",
+      label: "Traded in gap",
+      align: "right",
+      hint: "Anything above zero undermines the dormancy claim, and is shown rather than hidden.",
+      cell: (r) =>
+        r.trades_in_gap == null ? <span className="muted">—</span>
+          : r.trades_in_gap > 0 ? <span className="bad">{r.trades_in_gap}</span>
+            : <span className="ok">0</span>,
+      sort: (r) => r.trades_in_gap,
+    },
+    {
+      key: "token",
+      label: "Woke on",
+      cell: (r) => <TokenLink chain={r.chain} token={r.token} symbol={r.symbol} />,
+    },
+    {
+      key: "buy_usd",
+      label: "Re-entry",
+      align: "right",
+      cell: (r) => usd(r.buy_usd),
+      sort: (r) => r.buy_usd,
+    },
+    {
+      key: "buy_significance",
+      label: "Buy sig",
+      align: "right",
+      cell: (r) => <ScoreChip value={r.buy_significance} />,
+      sort: (r) => r.buy_significance,
+    },
+    {
+      key: "signal_score",
+      label: "Signal",
+      align: "right",
+      cell: (r) => <ScoreChip value={r.signal_score} />,
+      sort: (r) => r.signal_score,
+    },
+    {
+      key: "wallet_quality",
+      label: "Quality",
+      align: "right",
+      cell: (r) => <ScoreChip value={r.wallet_quality} />,
+      sort: (r) => r.wallet_quality,
+    },
+    {
+      key: "trust_score",
+      label: "Trust",
+      align: "right",
+      cell: (r) => <ScoreChip value={r.trust_score} />,
+      sort: (r) => r.trust_score,
+    },
+    {
+      key: "peak_roi_pct",
+      label: "Peak after",
+      align: "right",
+      hint: "What the token did after this alert — the outcome of believing it.",
+      cell: (r) =>
+        r.peak_roi_pct == null ? <span className="muted">pending</span>
+          : <span className={r.peak_roi_pct >= 0 ? "ok" : "bad"}>{pct(r.peak_roi_pct)}</span>,
+      sort: (r) => r.peak_roi_pct,
+    },
+    {
+      key: "wallet_worth",
+      label: "Worth",
+      align: "right",
+      cell: (r) => usd(r.wallet_worth ?? r.worth_usd),
+      sort: (r) => r.wallet_worth ?? r.worth_usd,
+    },
+    {
+      key: "observed_at",
+      label: "Seen",
+      align: "right",
+      cell: (r) => <span title={stamp(r.observed_at)}>{ago(r.observed_at)} ago</span>,
+      sort: (r) => r.observed_at,
+    },
+    {
+      key: "actions",
+      label: "",
+      cell: (r) => (
+        <WalletActions chain={r.chain} address={r.wallet}
+                       status={r.status as never} onDone={live.reload} />
+      ),
+    },
+  ];
+
+  return (
+    <>
+      <div className="page-head">
+        <h1>Dormant wallets</h1>
+        <span className="sub">
+          every gap RayTrack has judged, with the evidence it judged on
+        </span>
+        <span className="spacer" />
+        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
+      </div>
+
+      <div className="stats" style={{ marginBottom: 12 }}>
+        <Stat label="Sightings" value={num(s?.sightings)} big
+              hint={`${num(s?.wallets)} wallets across ${num(s?.tokens)} tokens`} />
+        <Stat label="Verified" value={num(s?.verified)} big tone="ok"
+              hint={`confidence ≥ ${s?.verified_from ?? 75} — the scorer believed the gap`} />
+        <Stat label="Longest gap"
+              value={s?.longest_gap_days != null ? `${s.longest_gap_days.toFixed(0)}d` : "—"} />
+        <Stat label="Most unusual"
+              value={s?.most_unusual_ratio != null ? `${s.most_unusual_ratio.toFixed(1)}×` : "—"}
+              hint="the biggest jump against a wallet's own median" />
+        <Stat label="Average confidence"
+              value={s?.avg_confidence != null ? s.avg_confidence.toFixed(0) : "—"} />
+        <Stat label="Re-entry capital" value={usd(s?.bought_usd ?? null)}
+              hint="what these wallets spent waking up" />
+      </div>
+
+      <div className="filters wrap">
+        <label>Chain</label>
+        <select value={f.chain} onChange={(e) => set("chain", e.target.value)}>
+          <option value="">all</option>
+          <option value="solana">solana</option>
+          <option value="base">base</option>
+          <option value="ethereum">ethereum</option>
+        </select>
+        <label>Sort</label>
+        <select value={f.order_by} onChange={(e) => set("order_by", e.target.value)}>
+          {ORDERS.map(([k, l]) => (
+            <option key={k} value={k}>{l}</option>
+          ))}
+        </select>
+        <label>Class</label>
+        <select value={f.classification}
+                onChange={(e) => set("classification", e.target.value)}>
+          <option value="">any</option>
+          {Object.keys(s?.by_class ?? {}).map((k) => (
+            <option key={k} value={k}>{k.replace(/_/g, " ")}</option>
+          ))}
+        </select>
+        <label className="check"
+               title={`Only gaps the scorer rated ${s?.verified_from ?? 75}+ — never a filter on age alone.`}>
+          <input type="checkbox" checked={f.verified_only}
+                 onChange={(e) => set("verified_only", e.target.checked)} />
+          Verified only
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={!f.exclude_bots}
+                 onChange={(e) => set("exclude_bots", !e.target.checked)} />
+          Show bots
+        </label>
+      </div>
+
+      <div className="filters wrap">
+        <label>Min confidence</label>
+        <input type="number" min={0} max={100} style={{ width: 70 }}
+               value={f.min_confidence}
+               onChange={(e) => set("min_confidence", e.target.value)} />
+        <label>Min gap (days)</label>
+        <input type="number" min={0} style={{ width: 70 }} value={f.min_gap_days}
+               onChange={(e) => set("min_gap_days", e.target.value)} />
+        <label>Min signal</label>
+        <input type="number" min={0} max={100} style={{ width: 70 }}
+               value={f.min_signal}
+               onChange={(e) => set("min_signal", e.target.value)} />
+        <label>Min re-entry $</label>
+        <input type="number" min={0} style={{ width: 90 }} value={f.min_buy_usd}
+               onChange={(e) => set("min_buy_usd", e.target.value)} />
+        <button className="ghost tiny"
+                onClick={() => { setF({ ...empty }); setOffset(0); }}>
+          reset
+        </button>
+        <span className="spacer" />
+        <ExportMenu
+          label="Download these"
+          run={(fmt) => {
+            const p = filterParams({ ...f, fmt });
+            p.delete("limit");
+            p.delete("offset");
+            return download(`/intel/dormant/export?${p}`);
+          }}
+        />
+      </div>
+
+      <Panel
+        title={`${num(live.data?.total)} dormant sightings match`}
+        note={live.data?.note}
+        actions={
+          <span className="pager">
+            <button disabled={offset === 0}
+                    onClick={() => setOffset(Math.max(0, offset - 150))}>←</button>
+            <span>
+              {live.data?.total ? offset + 1 : 0}–
+              {Math.min(offset + 150, live.data?.total ?? 0)}
+            </span>
+            <button disabled={offset + 150 >= (live.data?.total ?? 0)}
+                    onClick={() => setOffset(offset + 150)}>→</button>
+          </span>
+        }
+      >
+        <Body
+          live={live}
+          empty="No dormant sighting matches. Dormancy evidence is written when an alert fires with a gap the scorer could assess — it fills in as alerts land."
+        >
+          {(d) => (
+            <DataTable
+              rows={d.rows}
+              columns={columns}
+              dense
+              rowKey={(r) => `${r.chain}:${r.wallet}:${r.alert_id}`}
+              onRow={(r) => nav(`/admin/wallets/${r.chain}/${r.wallet}`)}
+              note="One row per sighting — the same wallet waking on three tokens is three findings."
+            />
+          )}
+        </Body>
+      </Panel>
+    </>
+  );
+}

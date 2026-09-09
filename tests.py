@@ -12597,6 +12597,388 @@ def test_the_dashboard_reaches_every_new_feature():
         check(f"and the BUILT bundle calls {needle}", needle in js, True)
 
 
+# ===========================================================================
+# DORMANT INTELLIGENCE, DATA COVERAGE, AND THE TEST GUARDS
+# ===========================================================================
+
+
+def _dormant_fixture(chain="solana", wallet="WalA", token="TokA",
+                     confidence=88.0, gap_days=17, median_days=2.1,
+                     max_days=31, ratio=8.1, trades_in_gap=0,
+                     signal=91.0, buy=8400.0, quality=84.0):
+    """One dormant sighting with its evidence, written the way an alert does.
+
+    Goes through `repo.record_alert` so the observation is created by the same
+    path production uses -- a fixture that inserts rows directly would pass
+    while the real capture was broken.
+    """
+    import time as _t
+    from data import engine, repo
+    now = int(_t.time())
+    repo.upsert_token(chain, token, symbol=token)
+    aid = repo.record_alert(
+        chain, token, "dormant_10d", symbol=token, chat_id=-1,
+        wallets=[{"wallet": wallet, "labels": ["dormant_10d"],
+                  "buy_usd": buy, "worth_usd": 312_000,
+                  "worth_kind": "exact", "signal_score": signal}])
+    engine.execute("UPDATE alerts SET triggered_at=?, peak_roi_pct=? WHERE id=?",
+                   (now - 3600, 240.0, aid), write=True)
+    engine.execute("UPDATE wallet_observations SET observed_at=? WHERE alert_id=?",
+                   (now - 3600, aid), write=True)
+    engine.execute(
+        "INSERT INTO alert_intel(alert_id,chain,token,wallet,signal_score,"
+        "wallet_quality,buy_significance,dormancy_confidence,dormancy_class,"
+        "dormancy_verdict,gap_sec,gap_median_sec,gap_max_sec,gap_ratio,"
+        "trades_in_gap,active_days_90d,computed_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (aid, chain, token, wallet, signal, quality, 88.0, confidence,
+         "dormant", None, int(gap_days * 86400), int(median_days * 86400),
+         int(max_days * 86400), ratio, trades_in_gap, 12, now), write=True)
+    return aid
+
+
+def test_the_dormant_list_survives_the_token_being_unwatched():
+    """The whole reason this is built on the durable side.
+
+    `/dormantlist` in Telegram reads the live watch state and answers for one
+    room. This reads what was recorded, so it keeps answering after the watch
+    is gone -- which is exactly when somebody wants the file.
+    """
+    _fresh_store()
+    from data import engine, repo
+    from services import dormant, wallet_export
+
+    repo.open_watch("solana", "TokA", -100, user_id=1, symbol="TokA")
+    _dormant_fixture()
+    repo.close_watch("solana", "TokA", -100)
+    engine.execute("DELETE FROM watch_targets", write=True)
+
+    got = dormant.listing()
+    check("the sighting is still there", got["total"], 1)
+    check("with its evidence", got["rows"][0]["gap_days"], 17.0)
+    body = wallet_export.render(
+        "dormant", "txt", wallet_export.gather_dormant())[0]
+    check("and the export still names the wallet", "WalA" in body, True)
+    check("and the token that woke it", "TokA" in body, True)
+
+
+def test_an_old_timestamp_alone_is_never_dormancy():
+    """§5, enforced by what the page can and cannot filter on.
+
+    `verified_only` filters on the CONFIDENCE the scorer produced, never on
+    the age of the gap -- so a long quiet period on a wallet that always
+    pauses that long does not qualify, and a shorter one on a busy wallet
+    does.
+    """
+    _fresh_store()
+    from services import dormant
+
+    # 90 days quiet, but this wallet always pauses ~80. Low confidence.
+    _dormant_fixture(wallet="Slow", token="TokS", confidence=31.0,
+                     gap_days=90, median_days=80, ratio=1.1)
+    # 17 days quiet on a wallet that pauses ~2. High confidence.
+    _dormant_fixture(wallet="Sleeper", token="TokD", confidence=88.0,
+                     gap_days=17, median_days=2.1, ratio=8.1)
+
+    longest = dormant.listing(order_by="gap")["rows"]
+    check("the longest gap is the slow wallet", longest[0]["wallet"], "Slow")
+
+    verified = dormant.listing(verified_only=True)["rows"]
+    check("but only the unusual one is verified", len(verified), 1)
+    check("and it is the shorter gap", verified[0]["wallet"], "Sleeper")
+    check("ranking by unusualness agrees",
+          dormant.listing(order_by="unusual")["rows"][0]["wallet"], "Sleeper")
+
+
+def test_a_wallet_that_traded_through_its_gap_is_shown_not_hidden():
+    """A contradicted gap is a finding. Filtering it out silently would leave
+    a reader believing the bot never considered it."""
+    _fresh_store()
+    from services import dormant
+
+    _dormant_fixture(wallet="Rotator", token="TokR", confidence=22.0,
+                     gap_days=14, median_days=2.0, ratio=7.0, trades_in_gap=9)
+    rows = dormant.listing()["rows"]
+    check("it is listed", len(rows), 1)
+    check("with the contradiction on the row", rows[0]["trades_in_gap"], 9)
+    check("and stated in words",
+          "during the gap" in rows[0]["why"], True)
+    check("but it is not verified", rows[0]["verified"], False)
+
+
+def test_a_stored_confidence_never_prints_an_unknown_verdict():
+    """A shipped bug: rows written before the verdict column existed showed
+    'UNKNOWN · VERIFIED' on one line, contradicting themselves. The word is
+    now derived from the same band the scorer uses."""
+    _fresh_store()
+    from intel import dormancy
+    from services import dormant
+
+    _dormant_fixture(confidence=83.4)     # `_dormant_fixture` stores no verdict
+    r = dormant.listing()["rows"][0]
+    check("the verdict is filled in", r["dormancy_verdict"], "verified")
+    check("and is marked as derived", r.get("verdict_derived"), True)
+    check("from the same band the scorer uses",
+          dormancy.verdict_for(83.4), "verified")
+
+
+def test_the_dormant_export_matches_what_the_screen_counted():
+    """§18, for this page specifically: filter to 24 and get 24."""
+    _fresh_store()
+    from services import dormant, wallet_export
+
+    for i in range(12):
+        _dormant_fixture(wallet=f"D{i:02d}", token=f"Tok{i:02d}",
+                         confidence=40.0 + i * 5, gap_days=5 + i,
+                         signal=50.0 + i * 4, buy=1000.0 * (i + 1))
+
+    for f in ({}, {"verified_only": True}, {"min_confidence": 70},
+              {"min_gap_days": 10}, {"min_signal": 70},
+              {"min_buy_usd": 5000}, {"exclude_bots": True}):
+        listed = dormant.listing(limit=5000, **f)
+        bundle = wallet_export.gather_dormant(**f)
+        check(f"dormant export matches for {f or 'no filter'}",
+              bundle["meta"]["wallets"], listed["total"])
+        check("and says it is complete", bundle["meta"]["complete"], True)
+
+
+def test_the_dormant_export_is_readable_and_never_prints_a_guess():
+    """§17's shape, and the rule every export here follows."""
+    _fresh_store()
+    from services import wallet_export
+
+    _dormant_fixture()
+    bundle = wallet_export.gather_dormant()
+    body, media, name = wallet_export.render("dormant", "txt", bundle)
+
+    check("it is a plain text file", media.startswith("text/plain"), True)
+    check("named for what it holds", "dormant" in name, True)
+    for needed in ("RAYTRACK DORMANT WALLETS", "Dormancy:", "Dormancy Confidence:",
+                   "Historical Gap:", "Trades during gap:", "Wallet Worth:",
+                   "Current Re-entry:", "Buy Significance:", "Data Quality:"):
+        check(f"it carries {needed!r}", needed in body, True)
+    check("unrealised PnL says why it is unknown rather than printing 0",
+          "Unrealized PnL:      unknown" in body, True)
+    check("and no field the store never read prints as a dollar zero",
+          "$0.00" in body, False)
+
+    csv_body = wallet_export.render("dormant", "csv", bundle)[0]
+    header, row = csv_body.strip().split("\n")[:2]
+    cols, cells = header.split(","), row.split(",")
+    check("the CSV names the unrealised column", "unrealised_pnl_usd" in cols, True)
+    check("and leaves it EMPTY rather than zero",
+          cells[cols.index("unrealised_pnl_usd")], "")
+    check("every format is that format",
+          wallet_export.render("dormant", "pdf", bundle), None)
+
+
+def test_coverage_says_which_component_is_missing_not_just_thin():
+    """§24. `data = thin` was one word for six situations, and every dash on
+    the wallet page looked like a judgement rather than a gap."""
+    _fresh_store()
+    from data import engine
+    from services import coverage
+
+    _dormant_fixture(wallet="WalA")
+    engine.execute("UPDATE wallets SET tx_count=?, tx_count_exact=? "
+                   "WHERE address=?", (412, 0, "WalA"), write=True)
+
+    c = coverage.for_wallet("solana", "WalA")
+    comp = c["components"]
+    check("history is partial when the count is a floor",
+          comp["history"]["state"], "PARTIAL")
+    check("and says why", "stopped paging" in comp["history"]["detail"], True)
+    check("trades are NONE when nothing was ingested",
+          comp["trades"]["state"], "NONE")
+    check("and name the reason rather than the symptom",
+          "alerted buy" in comp["trades"]["detail"], True)
+    check("relationships too", comp["relationships"]["state"], "NONE")
+    check("the gaps are listed", len(c["gaps"]) >= 2, True)
+    check("and coverage is scored", isinstance(c["score"], float), True)
+    check("with the point said out loud",
+          "different from having looked" in c["note"], True)
+
+
+def test_the_system_coverage_report_names_the_tables_nothing_writes():
+    """The audit finding, kept as a test so it cannot rot silently.
+
+    If somebody wires up a writer for one of these, this test tells them to
+    update the report rather than leaving the dashboard claiming the table is
+    still empty.
+    """
+    _fresh_store()
+    from services import coverage
+
+    sysrep = coverage.system()
+    by_table = {r["table"]: r for r in sysrep["tables"]}
+    for empty in ("transactions", "transaction_events", "token_transfers",
+                  "swaps"):
+        check(f"{empty} is reported empty", by_table[empty]["state"], "NONE")
+        check(f"and {empty} says what it costs",
+              bool(by_table[empty]["affects"]), True)
+    check("the consequence is spelled out, not left to be inferred",
+          any("structurally unavailable" in l for l in sysrep["limits"]), True)
+
+
+def test_co_trading_never_relates_a_crowd():
+    """§14 and §23. Co-occurrence always produces something, which is exactly
+    why it needs guards: 'both bought TOAD' is true of four hundred wallets."""
+    _fresh_store()
+    import time as _t
+    from data import engine, repo
+    from services import wallet_intel
+
+    now = int(_t.time())
+    for i, tok in enumerate(["T1", "T2", "T3", "T4"]):
+        repo.upsert_token("solana", tok, symbol=tok)
+        for w, off in (("WalA", 0), ("WalB", 600), ("WalFar", 60 * 86400)):
+            aid = repo.record_alert("solana", tok, "whale", symbol=tok,
+                                    chat_id=-1,
+                                    wallets=[{"wallet": w, "buy_usd": 900,
+                                              "signal_score": 70}])
+            engine.execute("UPDATE wallet_observations SET observed_at=? "
+                           "WHERE alert_id=?", (now - i * 86400 + off, aid),
+                           write=True)
+    repo.upsert_token("solana", "BUSY", symbol="BUSY")
+    for k in range(50):
+        aid = repo.record_alert("solana", "BUSY", "whale", symbol="BUSY",
+                                chat_id=-1,
+                                wallets=[{"wallet": f"Crowd{k:02d}",
+                                          "buy_usd": 500, "signal_score": 60}])
+        engine.execute("UPDATE wallet_observations SET observed_at=? "
+                       "WHERE alert_id=?", (now + k, aid), write=True)
+
+    wrote = wallet_intel.derive_cotrading()
+    pairs = engine.query("SELECT wallet_a, wallet_b, score, confidence "
+                         "FROM wallet_relationships") or []
+    names = {(r["wallet_a"].lower(), r["wallet_b"].lower()) for r in pairs}
+
+    check("the pair that kept arriving together is related",
+          ("wala", "walb") in names, True)
+    check("the fifty-wallet launch relates nobody",
+          any("crowd" in a or "crowd" in b for a, b in names), False)
+    check("and neither does a wallet two months behind",
+          any("far" in a or "far" in b for a, b in names), False)
+    check("nothing is claimed above 'likely'",
+          all(r["confidence"] in ("possible", "likely") for r in pairs), True)
+    check("or scored where it would read as ownership",
+          all(r["score"] <= 0.75 for r in pairs), True)
+    check("running it again rewrites rather than accumulates",
+          wallet_intel.derive_cotrading() >= 0
+          and len(engine.query("SELECT 1 FROM wallet_relationships") or []),
+          len(pairs))
+
+
+def test_a_normal_pytest_run_cannot_reach_a_provider():
+    """§26. Asserted by reading the guard's behaviour, not its source.
+
+    The three manual scripts used to be collected by pytest, read
+    `../.helius_key` at import and make live calls. `conftest.collect_ignore`
+    excludes them and the socket guard fails anything that tries anyway.
+    """
+    import os
+    import socket
+
+    # `conftest` sets ADMIN_API_TOKEN and HELIUS_API_KEY at import, which is
+    # right under pytest and wrong here: this suite has a test that asserts an
+    # UNCONFIGURED dashboard returns 503, and it runs later in the alphabet.
+    # Snapshot and restore, rather than letting one test configure the process
+    # for every test after it.
+    before = {k: os.environ.get(k) for k in
+              ("HELIUS_API_KEY", "ADMIN_API_TOKEN", "TELEGRAM_BOT_TOKEN")}
+    import conftest
+    for k, v in before.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+
+    check("the manual scripts are excluded from collection",
+          {"test_e2e.py", "test_parse.py",
+           "test_policy.py"} <= set(conftest.collect_ignore), True)
+    check("loopback is allowed, so TestClient and SQLite still work",
+          conftest._is_local(("127.0.0.1", 8000)), True)
+    check("and anything else is not",
+          conftest._is_local(("api.helius.xyz", 443)), False)
+
+    # The guard itself, applied by hand: the fixture is session-scoped and
+    # this suite is not running under pytest.
+    real = socket.socket.connect
+    blocked = []
+
+    def guard(self, address, *a, **kw):
+        if not conftest._is_local(address):
+            raise conftest.NetworkBlocked(str(address))
+        return real(self, address, *a, **kw)
+
+    socket.socket.connect = guard
+    try:
+        s = socket.socket()
+        try:
+            s.connect(("api.helius.xyz", 443))
+        except conftest.NetworkBlocked as e:
+            blocked.append(str(e))
+        finally:
+            s.close()
+    finally:
+        socket.socket.connect = real
+    check("an outbound call is refused with the address it wanted",
+          bool(blocked) and "helius" in blocked[0], True)
+
+    # And the scripts no longer read a key file merely by being imported.
+    import io
+    for name in ("test_e2e.py", "test_parse.py", "test_policy.py"):
+        src = io.open(name, encoding="utf-8").read()
+        check(f"{name} no longer opens the key file at import",
+              'open("../.helius_key")' in src, False)
+        check(f"{name} defers it behind a function",
+              "_helius_key()" in src, True)
+
+
+def test_the_dormant_page_is_reachable_and_fails_closed():
+    """§36: not complete because the backend exists. The route answers, the
+    export downloads, and both refuse without a token."""
+    import os
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    _fresh_store()
+    from dashboard import api
+
+    os.environ["ADMIN_API_TOKEN"] = "t0ken"
+    _dormant_fixture()
+
+    app_ = FastAPI()
+    app_.include_router(api.router)
+    c = TestClient(app_)
+    H = {"authorization": "Bearer t0ken"}
+
+    for path in ("/admin/api/intel/dormant",
+                 "/admin/api/intel/dormant/highlights",
+                 "/admin/api/intel/coverage",
+                 "/admin/api/intel/wallets/solana/WalA/coverage"):
+        short = path.split("/intel")[1]
+        check(f"GET {short} answers", c.get(path, headers=H).status_code, 200)
+        check(f"and refuses without a token{short}",
+              c.get(path).status_code, 401)
+
+    r = c.get("/admin/api/intel/dormant", headers=H)
+    check("the list carries its summary", "summary" in r.json(), True)
+    check("and the verified threshold it used",
+          r.json()["summary"]["verified_from"], 75.0)
+
+    for fmt in ("txt", "csv", "json"):
+        r = c.get(f"/admin/api/intel/dormant/export?fmt={fmt}", headers=H)
+        check(f"the {fmt} download works", r.status_code, 200)
+        check("as an attachment",
+              "attachment" in r.headers.get("content-disposition", ""), True)
+    check("and the download refuses without a token",
+          c.get("/admin/api/intel/dormant/export").status_code, 401)
+    check("an unknown sort is refused rather than silently defaulted",
+          c.get("/admin/api/intel/dormant?order_by=vibes",
+                headers=H).status_code, 400)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

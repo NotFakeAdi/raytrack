@@ -23,6 +23,8 @@ import Watchers from "./pages/Watchers";
 import Rankings from "./pages/Rankings";
 import Compare from "./pages/Compare";
 import Alpha from "./pages/Alpha";
+import Dormant from "./pages/Dormant";
+import Coverage from "./pages/Coverage";
 import ApiUsage from "./pages/ApiUsage";
 import Health from "./pages/Health";
 import Database from "./pages/Database";
@@ -57,6 +59,8 @@ const router = createBrowserRouter([
       { path: "rankings", element: <Rankings /> },
       { path: "compare", element: <Compare /> },
       { path: "alpha", element: <Alpha /> },
+      { path: "dormant", element: <Dormant /> },
+      { path: "coverage", element: <Coverage /> },
       { path: "api", element: <ApiUsage /> },
       { path: "health", element: <Health /> },
       { path: "database", element: <Database /> },

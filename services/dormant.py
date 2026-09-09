@@ -1,0 +1,284 @@
+"""Dormant wallets, from the permanent record rather than from a chat.
+
+`/dormantlist` in Telegram reads `audit/watch.py`'s in-memory watch state: the
+sleepers who bought a token THIS ROOM is watching, right now. That is the right
+answer for a chat command and the wrong one for a research tool — it disappears
+when the watch ends, it is scoped to one room, and §31 forbids building an
+export from it for exactly that reason.
+
+This module answers the same question from the durable side:
+
+    every wallet RayTrack has ever judged dormant, with the evidence
+    it judged on, whether or not anyone is still watching the token
+
+The evidence is `alert_intel`, which freezes the dormancy verdict AS IT WAS at
+alert time — gap, the wallet's own median and maximum gap, the ratio between
+them, how many trades happened during the supposed quiet period, and the
+confidence that came out. Nothing here recomputes it: a later re-read of the
+wallet must not change what an alert claimed, which is §34 and is also the only
+thing that makes the history usable later.
+
+## An old timestamp is not dormancy
+
+§5 is explicit and the data already agrees. `dormancy_confidence` is a
+comparison against the wallet's OWN history, not a threshold on a date, and
+`trades_in_gap` is carried on every row: a wallet that kept trading through its
+supposed quiet period is an `active_rotator`, and it is shown as one rather
+than filtered out silently. `verified_only` filters on the confidence the
+scorer produced, never on the age of the gap.
+
+## Everything is filtered in SQL
+
+§18: if the screen says 24 wallets, the file has those 24. One `_where()` feeds
+the list, its count and the export, the same arrangement `wallet_intel` uses —
+because two functions that agree today are two functions.
+"""
+from __future__ import annotations
+
+import time
+
+from data import engine
+from data.models import norm_address
+from data.repo import safe
+from intel import dormancy
+
+DAY = 86400
+
+# The confidence at which `intel/dormancy` calls a gap verified. Imported in
+# spirit rather than by value would be a second threshold; this is the same
+# number the scorer used and is named so a reader can find it there.
+VERIFIED_FROM = 75.0
+
+# What a list may sort by, mapped to a real expression. An allowlist, because
+# `order_by` arrives from a query string.
+ORDERS = {
+    "confidence": "i.dormancy_confidence DESC NULLS LAST",
+    "gap": "i.gap_sec DESC NULLS LAST",
+    "unusual": "i.gap_ratio DESC NULLS LAST",
+    "quality": "i.wallet_quality DESC NULLS LAST",
+    "signal": "o.signal_score DESC NULLS LAST",
+    "buy": "o.buy_usd DESC NULLS LAST",
+    "worth": "w.worth_usd DESC NULLS LAST",
+    "discovery": "w.discovery_value DESC NULLS LAST",
+    "performance": "a.peak_roi_pct DESC NULLS LAST",
+    "recent": "o.observed_at DESC NULLS LAST",
+}
+DEFAULT_ORDER = "confidence"
+
+FILTER_KEYS = ("chain", "token", "wallet", "min_confidence", "min_gap_days",
+               "max_gap_days", "min_signal", "min_quality", "min_buy_usd",
+               "exclude_bots", "verified_only", "classification",
+               "since_ts", "until_ts")
+
+# The join every read shares. `alert_intel` is UNIQUE (chain, alert_id) and
+# names the wallet its reasoning was about, so this joins on BOTH -- joining on
+# the alert alone would attach one wallet's dormancy verdict to every other
+# wallet on the same alert, which is a wrong number that looks right.
+_JOINS = (
+    "FROM wallet_observations o "
+    "JOIN alert_intel i ON i.alert_id = o.alert_id AND i.wallet = o.wallet "
+    "JOIN alerts a ON a.id = o.alert_id "
+    "LEFT JOIN wallets w ON w.chain = o.chain AND w.address = o.wallet "
+    "LEFT JOIN tokens tk ON tk.chain = o.chain AND tk.address = o.token "
+    "LEFT JOIN wallet_status s ON s.chain = o.chain AND s.wallet = o.wallet "
+    "LEFT JOIN wallet_scores b ON b.chain = o.chain AND b.wallet = o.wallet "
+    "AND b.kind = 'bot' "
+    "LEFT JOIN wallet_scores tr ON tr.chain = o.chain AND tr.wallet = o.wallet "
+    "AND tr.kind = 'trust' "
+    "LEFT JOIN wallet_scores sm ON sm.chain = o.chain AND sm.wallet = o.wallet "
+    "AND sm.kind = 'smart_money' "
+)
+
+
+def _now() -> int:
+    return int(time.time())
+
+
+def _where(f: dict) -> tuple[str, list]:
+    """One WHERE clause for the list, its count and the export."""
+    where = ["i.dormancy_confidence IS NOT NULL"]
+    args: list = []
+
+    if f.get("chain"):
+        where.append("o.chain = ?")
+        args.append(f["chain"])
+    if f.get("token"):
+        where.append("o.token = ?")
+        args.append(norm_address(f.get("chain") or "solana", f["token"]))
+    if f.get("wallet"):
+        where.append("o.wallet LIKE ?")
+        args.append(f"%{f['wallet']}%")
+    if f.get("min_confidence") is not None:
+        where.append("i.dormancy_confidence >= ?")
+        args.append(float(f["min_confidence"]))
+    if f.get("verified_only"):
+        where.append("i.dormancy_confidence >= ?")
+        args.append(VERIFIED_FROM)
+    if f.get("min_gap_days"):
+        where.append("i.gap_sec >= ?")
+        args.append(float(f["min_gap_days"]) * DAY)
+    if f.get("max_gap_days"):
+        where.append("i.gap_sec <= ?")
+        args.append(float(f["max_gap_days"]) * DAY)
+    if f.get("min_signal") is not None:
+        where.append("COALESCE(o.signal_score,0) >= ?")
+        args.append(float(f["min_signal"]))
+    if f.get("min_quality") is not None:
+        where.append("COALESCE(i.wallet_quality,0) >= ?")
+        args.append(float(f["min_quality"]))
+    if f.get("min_buy_usd") is not None:
+        where.append("COALESCE(o.buy_usd,0) >= ?")
+        args.append(float(f["min_buy_usd"]))
+    if f.get("classification"):
+        where.append("i.dormancy_class = ?")
+        args.append(f["classification"])
+    if f.get("since_ts"):
+        where.append("o.observed_at >= ?")
+        args.append(int(f["since_ts"]))
+    if f.get("until_ts"):
+        where.append("o.observed_at <= ?")
+        args.append(int(f["until_ts"]))
+    # Machinery, hidden by default like everywhere else. A wallet with NO bot
+    # score is kept: unscored is not the same as clean, and on this store no
+    # bot score has ever been computed, so excluding the unscored would empty
+    # the page entirely.
+    if f.get("exclude_bots"):
+        where.append("(b.score IS NULL OR b.score < 60)")
+    return " AND ".join(where), args
+
+
+@safe({"rows": [], "total": 0})
+def listing(*, limit: int = 100, offset: int = 0,
+            order_by: str = DEFAULT_ORDER, **filters) -> dict:
+    """Dormant sightings, ranked, with the evidence on every row.
+
+    One row per SIGHTING rather than per wallet: the same wallet waking on
+    three tokens is three findings, and collapsing them would hide two. The
+    wallet-level roll-up is on the wallet's own page.
+    """
+    f = {k: filters.get(k) for k in FILTER_KEYS}
+    clause, args = _where(f)
+    order = ORDERS.get(order_by, ORDERS[DEFAULT_ORDER])
+
+    rows = engine.query(
+        f"SELECT o.chain, o.wallet, o.token, "
+        f"COALESCE(o.symbol, tk.symbol) AS symbol, o.observed_at, "
+        f"o.alert_id, o.alert_type, o.signal_score, o.buy_usd, o.worth_usd, "
+        f"o.worth_kind, o.data_quality, "
+        f"i.dormancy_confidence, i.dormancy_class, i.dormancy_verdict, "
+        f"i.gap_sec, i.gap_median_sec, i.gap_max_sec, i.gap_ratio, "
+        f"i.trades_in_gap, i.active_days_90d, i.wallet_quality, "
+        f"i.buy_significance, i.first_entry, i.position_before_usd, "
+        f"i.position_after_usd, i.win_rate, i.graded_positions, "
+        f"a.peak_roi_pct, a.max_drawdown_pct, a.trigger_mcap, "
+        f"w.worth_usd AS wallet_worth, w.tx_count, w.tx_count_exact, "
+        f"w.first_tx_ts, w.discovery_value, w.discovery_count, "
+        f"w.unique_tokens, w.data_quality AS wallet_data_quality, "
+        f"COALESCE(s.status,'OBSERVED') AS status, "
+        f"b.score AS bot_score, tr.score AS trust_score, "
+        f"sm.score AS smart_money_score "
+        f"{_JOINS}WHERE {clause} ORDER BY {order} LIMIT ? OFFSET ?",
+        tuple(args) + (limit, offset)) or []
+
+    total = (engine.one(f"SELECT COUNT(*) AS n {_JOINS}WHERE {clause}",
+                        tuple(args)) or {}).get("n", 0)
+
+    for r in rows:
+        r["gap_days"] = (None if not r.get("gap_sec")
+                         else round(r["gap_sec"] / DAY, 1))
+        r["gap_median_days"] = (None if not r.get("gap_median_sec")
+                                else round(r["gap_median_sec"] / DAY, 1))
+        r["gap_max_days"] = (None if not r.get("gap_max_sec")
+                             else round(r["gap_max_sec"] / DAY, 1))
+        r["verified"] = (r.get("dormancy_confidence") or 0) >= VERIFIED_FROM
+        # A row written before the verdict column existed has a confidence and
+        # no word for it. Derived from the SAME band the scorer uses rather
+        # than printed as "unknown", which sat next to "VERIFIED" on the same
+        # line and contradicted it.
+        if not r.get("dormancy_verdict"):
+            r["dormancy_verdict"] = dormancy.verdict_for(
+                r.get("dormancy_confidence"))
+            r["verdict_derived"] = True
+        # The one line that decides whether this is a finding or noise, spelled
+        # out rather than left for a reader to derive from four columns.
+        r["why"] = _why(r)
+
+    return {"rows": rows, "total": total, "limit": limit, "offset": offset,
+            "order_by": order_by,
+            "filters": {k: f.get(k) for k in FILTER_KEYS},
+            "note": ("Read from the permanent record, so a token being "
+                     "unwatched does not remove its sleepers. The verdict is "
+                     "the one made AT ALERT TIME and is never recomputed."),
+            "verified_from": VERIFIED_FROM}
+
+
+def _why(r: dict) -> str:
+    """Why this gap was, or was not, believed."""
+    bits = []
+    if r.get("gap_days") and r.get("gap_median_days"):
+        bits.append(f"{r['gap_days']:.0f}d quiet against a usual "
+                    f"{r['gap_median_days']:.1f}d")
+    elif r.get("gap_days"):
+        bits.append(f"{r['gap_days']:.0f}d quiet, no history to compare against")
+    if r.get("gap_ratio"):
+        bits.append(f"{r['gap_ratio']:.1f}x its own median")
+    trades = r.get("trades_in_gap")
+    if trades:
+        bits.append(f"but it made {trades} trade(s) during the gap")
+    elif trades == 0:
+        bits.append("nothing at all during the gap")
+    if r.get("active_days_90d") is not None:
+        bits.append(f"active {r['active_days_90d']}d of the last 90")
+    return " · ".join(bits) or "no gap statistics recorded"
+
+
+@safe({})
+def summary(**filters) -> dict:
+    """The headline numbers above the list, in one pass each."""
+    f = {k: filters.get(k) for k in FILTER_KEYS}
+    clause, args = _where(f)
+    agg = engine.one(
+        f"SELECT COUNT(*) AS sightings, COUNT(DISTINCT o.wallet) AS wallets, "
+        f"COUNT(DISTINCT o.token) AS tokens, "
+        f"SUM(CASE WHEN i.dormancy_confidence >= {VERIFIED_FROM} THEN 1 ELSE 0 END) "
+        f"AS verified, MAX(i.gap_sec) AS longest_gap, "
+        f"MAX(i.gap_ratio) AS most_unusual, AVG(i.dormancy_confidence) AS avg_conf, "
+        f"SUM(o.buy_usd) AS bought_usd "
+        f"{_JOINS}WHERE {clause}", tuple(args)) or {}
+    by_class = engine.query(
+        f"SELECT i.dormancy_class AS kind, COUNT(*) AS n "
+        f"{_JOINS}WHERE {clause} GROUP BY i.dormancy_class", tuple(args)) or []
+    return {
+        "sightings": agg.get("sightings") or 0,
+        "wallets": agg.get("wallets") or 0,
+        "tokens": agg.get("tokens") or 0,
+        "verified": agg.get("verified") or 0,
+        "longest_gap_days": (None if not agg.get("longest_gap")
+                             else round(agg["longest_gap"] / DAY, 1)),
+        "most_unusual_ratio": agg.get("most_unusual"),
+        "avg_confidence": agg.get("avg_conf"),
+        "bought_usd": agg.get("bought_usd"),
+        "by_class": {r["kind"] or "unknown": r["n"] for r in by_class},
+        "verified_from": VERIFIED_FROM,
+    }
+
+
+@safe({})
+def highlights(chain: str | None = None, limit: int = 5) -> dict:
+    """The three questions §5 says must be easy to answer.
+
+    Three small queries rather than one clever one: they rank on different
+    columns and a single query would need a window function per ranking to
+    say the same thing less clearly.
+    """
+    base = {"chain": chain, "exclude_bots": True}
+    return {
+        "longest_verified": listing(limit=limit, order_by="gap",
+                                    verified_only=True, **base)["rows"],
+        "most_unusual": listing(limit=limit, order_by="unusual", **base)["rows"],
+        "best_performing": listing(limit=limit, order_by="performance",
+                                   verified_only=True, **base)["rows"],
+        "note": ("Longest verified is a long gap the scorer believed; most "
+                 "unusual is the biggest jump against a wallet's OWN history, "
+                 "which is often the more interesting of the two."),
+    }

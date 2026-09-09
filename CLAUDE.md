@@ -692,6 +692,47 @@ only. This cost a debugging round when the failure landed three test names away
 from the cause — tests run in sorted order, so the blast radius is "everything
 alphabetically after you".
 
+## Two test suites, and why `pytest` is safe now
+
+    python tests.py      the main suite: one test per bug that actually shipped
+    pytest               golden tests: conclusions that must not drift
+
+`tests.py` is a SCRIPT with its own `check()` and its own runner. It is not a
+pytest module and pytest does not collect it.
+
+`pytest` used to be dangerous. Ten files here are named `test_*.py` (or close)
+and are manual scripts that do their work at IMPORT time; three of them read
+`../.helius_key` and make live calls. A bare `pytest` either crashed during
+collection or spent credits, depending on whether the key file existed.
+
+Three defences, in `conftest.py`:
+
+* `collect_ignore` names the script-shaped files. A genuinely new `test_*.py`
+  is still collected automatically -- the exclusion is a fact about those
+  files, not a rule about the directory.
+* The three scripts read the key inside `_helius_key()`, at run time.
+* **A socket guard** fails any outbound connection to a non-loopback address.
+  Patched on `socket.socket`, not on httpx, so it catches the call nobody
+  remembered to mock -- including from a library this repo has never heard of.
+
+A test that genuinely needs a provider: `@pytest.mark.live`, skipped unless
+`--live`. Never on by default.
+
+## What the store actually holds
+
+Read `SOURCE_OF_TRUTH.md` before trusting any wallet metric. The short version:
+`transactions`, `transaction_events`, `token_transfers`, `swaps`,
+`funding_edges` and `wallet_clusters` **have no writer**, `trades` gets buys
+only, and `positions` therefore never closes.
+
+So bot scores are always `None`, and win rate / realised PnL / hold time /
+profit capture are structurally unavailable rather than merely sparse. The
+scorers are right to say "not enough evidence"; what was missing was any way to
+tell that apart from "we looked and found nothing", which is what
+`services/coverage.py` and `/admin/coverage` now say out loud.
+
+Do not "fix" a blank column by defaulting it. Check the Coverage page first.
+
 ## Environment
 
 `.env` is gitignored. Needed: `TELEGRAM_BOT_TOKEN`, `HELIUS_API_KEY`,

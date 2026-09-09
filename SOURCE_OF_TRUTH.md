@@ -314,6 +314,128 @@ Telegram card. A tracker that let somebody believe it had full chain coverage
 would make the bot look broken at exactly the moment it was working as built —
 the same rule as never offering a checkbox for an event that can never fire.
 
+## What the store actually holds (audited 2026-09-09)
+
+The most important thing written down here, because everything downstream of it
+reads as a bug when it is not one.
+
+**Most of the activity schema has no writer.** Traced by grepping for callers of
+every INSERT, then confirmed against a live store's row counts:
+
+| Table | Written by | Populated |
+|---|---|---|
+| `wallet_observations` | `repo.record_alert` → `registry.observe_alert` | yes, every alert |
+| `alerts`, `alert_intel`, `alert_wallets` | `data.record.watch_alert` | yes |
+| `alert_performance` | the follow-up worker | yes |
+| `wallets`, `tokens` | upserted from alerts | yes |
+| `trades` | `repo.ingest_trade` | **buys only** — one per alerted buy that carried a USD value |
+| `positions` | folded from those buys | **never closes** — no sell is ever ingested |
+| `transactions` | `repo.record_transaction` | **no caller** |
+| `transaction_events` | — | **no writer exists** |
+| `token_transfers` | `repo.record_transfer` | **no caller** |
+| `swaps` | `repo.record_swap` | **no caller** |
+| `funding_edges` | `intel.funding.record_edge` | **no caller** |
+| `wallet_clusters` | `intel.relations.save_cluster` | **no caller** |
+| `wallet_relationships` | the co-trading pass (added this pass) | yes, sparsely |
+
+### What that costs
+
+* **Bot and machine scores are always `None`.** They need 30 transactions and
+  `transactions` is empty. Bot exclusion across the dashboard is therefore
+  *inert*: it hides nothing, and nothing is being wrongly hidden either.
+* **Win rate, realised PnL, hold time and profit capture are structurally
+  unavailable**, not merely sparse. They all need a CLOSED position, a position
+  closes on a sell, and no sell is ever ingested.
+* **Trading style mostly refuses**, because most of its rules read positions.
+* **First-ever claims are PARTIAL at best** — the earliest thing held is the
+  first *alerted* buy, not the wallet's first trade.
+* **The Connections panel** had nothing to show at all until the co-trading
+  pass.
+
+None of that is a fault in the scorers. They correctly return "not enough
+evidence" and would be wrong to return anything else. What was missing was any
+way to tell that apart from "we looked and this wallet is unremarkable" — which
+is what `services/coverage.py` and the Coverage page now exist to say.
+
+`test_the_system_coverage_report_names_the_tables_nothing_writes` pins this. If
+somebody wires up a writer, that test tells them to update the report rather
+than leaving the dashboard claiming the table is still empty.
+
+## Dormant on the web is not /dormantlist
+
+Two answers to one question, and they are allowed to differ:
+
+| | `/dormantlist` (Telegram) | `/admin/dormant` (web) |
+|---|---|---|
+| Source | `audit/watch.py` in-memory watch state | `alert_intel`, durable |
+| Scope | one room, one live watch | everything ever judged |
+| Lifetime | gone when the watch ends | permanent |
+| Recomputes? | reads the chain on open | never — the verdict is frozen |
+
+The web one is what §31 requires an export to be built from: the database, not
+a chat's current state. It keeps answering after the token is unwatched, which
+is usually exactly when somebody wants the file.
+
+`services/dormant.py` owns it. One `_where()` feeds the list, its count and the
+export, so a screen that says 24 produces a file of 24.
+
+### An old timestamp is still not dormancy
+
+The page cannot be filtered on age alone into looking like a finding.
+`verified_only` filters on the CONFIDENCE the scorer produced — a comparison
+against the wallet's own history — never on the gap length. A 90-day pause by a
+wallet that always pauses 80 days is listed, sorted top by "longest gap", and
+is *not* verified; a 17-day pause by a wallet that usually pauses two days is.
+`test_an_old_timestamp_alone_is_never_dormancy` asserts exactly that ordering.
+
+A wallet that traded through its supposed quiet period is shown with the
+contradiction on the row rather than filtered out. "We checked and it was not
+dormant" is a finding; an absent row is not.
+
+## Co-trading is the only relationship we can derive
+
+`funding_edges` and `token_transfers` have no writer, so funding-based
+inference cannot run at all. Co-occurrence can, and is dangerous precisely
+because it always produces something — "both bought TOAD" is true of four
+hundred wallets.
+
+So `wallet_intel.derive_cotrading` has three guards, and all three are tested:
+
+| Guard | Value | Stops |
+|---|---|---|
+| `TOGETHER_ON_TOKENS` | 3 | one shared contract being a relationship |
+| `CROWD_MAX` | 40 | a busy launch relating everybody on it |
+| `TOGETHER_WITHIN` | 6h | two wallets months apart being "together" |
+
+Even then the score is capped at 0.75 and the confidence at `likely`. Common
+ownership is not claimed, and `confirmed` does not exist in this vocabulary.
+
+## `pytest` costs nothing, by construction
+
+It used to collect `test_e2e.py`, `test_parse.py` and `test_policy.py` — manual
+scripts that read `../.helius_key` **at import** and make live calls. A bare
+`pytest` therefore either crashed on collection or spent credits, depending on
+whether the key file happened to exist.
+
+Three things now prevent that:
+
+* `conftest.collect_ignore` names the ten script-shaped files, so they stay
+  runnable by hand and a genuinely new `test_*.py` is still collected.
+* The three scripts read the key inside `_helius_key()`, called at run time.
+* **A session-wide socket guard** fails any outbound connection to a
+  non-loopback address with `NetworkBlocked` and the address it wanted.
+  Loopback stays open so `TestClient` and SQLite still work.
+
+A test that genuinely needs a provider marks itself `@pytest.mark.live` and is
+skipped unless `--live` is passed. The guard is patched on `socket.socket`
+rather than on httpx, because the point is to catch the call nobody remembered
+to mock — including one made by a library this repo has never heard of.
+
+Two suites, deliberately:
+
+    python tests.py      3,399 checks — one per bug that actually shipped
+    pytest               13 golden tests — conclusions that must not drift
+
 ## Still open
 
 - **`db.events` is pruned after 7 days**, so `db.position` degrades further with

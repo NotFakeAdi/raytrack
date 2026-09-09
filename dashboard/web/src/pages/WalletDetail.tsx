@@ -112,6 +112,13 @@ export default function WalletDetail() {
                                      peak_roi_pct: number | null }[] }>(
     `/signals/recent?chain=${chain}&wallet=${address}&limit=5`,
     { interval: 120 });
+  // Per-component coverage (§24). Replaces the single "thin" word, which was
+  // one label for six different situations -- and which left every dash on
+  // this page looking like a judgement rather than a gap.
+  const cov = useLive<{
+    components: Record<string, { state: string; detail: string }>;
+    score: number; band: string; gaps: string[]; note: string;
+  }>(`${base}/coverage`, { interval: 180 });
   const [win, setWin] = useState<Window>("all");
   const [tlKind, setTlKind] = useState("");
 
@@ -217,9 +224,12 @@ export default function WalletDetail() {
               <Stat label="Signals"
                     value={num((w.registry?.discovery_count as number) ?? null)}
                     hint={`across ${num((w.registry?.unique_tokens as number) ?? null)} tokens`} />
-              <Stat label="Data quality"
-                    value={(w.registry?.data_quality as string)
-                      ?? p?.data_quality?.level ?? "—"} />
+              <Stat label="Data coverage"
+                    value={cov.data ? `${cov.data.score.toFixed(0)}%` : "—"}
+                    tone={(cov.data?.score ?? 0) >= 60 ? "ok"
+                      : (cov.data?.score ?? 0) >= 30 ? "warn" : "bad"}
+                    hint={`${(w.registry?.data_quality as string)
+                      ?? p?.data_quality?.level ?? "unknown"} — see the panel below`} />
             </div>
 
             {rec && (
@@ -240,6 +250,39 @@ export default function WalletDetail() {
                 </div>
               </div>
             )}
+
+            <Panel
+              title="What we actually hold about this wallet"
+              note={cov.data?.note}
+            >
+              <Body live={cov} empty="Coverage could not be read.">
+                {(c) => (
+                  <>
+                    <Table
+                      dense
+                      head={["Component", "", "What we have"]}
+                      rows={Object.entries(c.components).map(([k, v]) => [
+                        <b>{k.replace(/_/g, " ")}</b>,
+                        <Badge
+                          tone={v.state === "VERIFIED" || v.state === "HIGH" ? "ok"
+                            : v.state === "PARTIAL" ? "warn" : "muted"}
+                        >
+                          {v.state.toLowerCase()}
+                        </Badge>,
+                        <span className="muted small">{v.detail}</span>,
+                      ])}
+                    />
+                    {c.gaps.length > 0 && (
+                      <p className="muted small" style={{ marginTop: 8 }}>
+                        A component at <b>none</b> means we hold nothing, which
+                        is different from having looked and found nothing. Every
+                        dash above is explained by one of these.
+                      </p>
+                    )}
+                  </>
+                )}
+              </Body>
+            </Panel>
 
             <Panel title="Status and watcher"
                    note="Every move is stored with who made it and why.">

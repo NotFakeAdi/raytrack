@@ -16,6 +16,53 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.09.90",
+        "headline": "Dormant wallets on the web, and an honest account of what we hold",
+        "added": [
+            "A <b>Dormant wallets</b> page and download \u2014 the "
+            "<code>/dormantlist</code> question asked of the whole permanent "
+            "record instead of one room's live watch. It keeps answering after "
+            "the token is unwatched, which is usually exactly when you want "
+            "the file. TXT, CSV and JSON.",
+            "Every dormant row carries the evidence it was judged on: the "
+            "current gap, <b>the wallet's own median and longest gap</b>, the "
+            "ratio between them, and how many trades happened during the "
+            "supposed quiet period. A 90-day pause by a wallet that always "
+            "pauses 80 days is listed and is <i>not</i> verified; a 17-day "
+            "pause by one that usually pauses two days is.",
+            "A wallet that kept trading through its gap is <b>shown with the "
+            "contradiction on the row</b> rather than quietly dropped. "
+            "\u201cWe checked and it was not dormant\u201d is a finding; a "
+            "missing row is not.",
+            "A <b>Data coverage</b> page that says which tables are filled, by "
+            "what, and what each gap costs. Every dash on the wallet pages now "
+            "has a reason you can read in one click instead of guessing "
+            "whether it is a bug.",
+            "Per-wallet coverage on the dossier \u2014 history, trades, "
+            "positions, funding, relationships, first activity \u2014 instead "
+            "of the single word <i>thin</i>, which meant six different things.",
+            "The Wallets page becomes a workspace: a summary strip, six "
+            "ranking blocks, more filters, and a <b>Compact / Normal / Dense</b> "
+            "control that changes which columns you get rather than only the "
+            "font size.",
+            "<b>Connections finally have a source.</b> Wallets that keep "
+            "arriving together on quiet tokens within hours are linked \u2014 "
+            "with hard guards so a busy launch relates nobody, and never above "
+            "\u201clikely\u201d, because co-occurrence is not ownership.",
+        ],
+        "fixed": [
+            "A dormancy row could print <b>\u201cUNKNOWN \u00b7 VERIFIED\u201d "
+            "on one line</b>, contradicting itself, when the stored verdict "
+            "predated the column. The word now comes from the same band that "
+            "produced the number.",
+            "<b>Running the test suite could spend provider credits.</b> Three "
+            "manual scripts were being collected as tests, read the API key at "
+            "import and made live calls. They are excluded by name, the key is "
+            "read only when they are run deliberately, and any outbound call "
+            "during a test now fails loudly instead of quietly billing.",
+        ],
+    },
+    {
         "version": "2026.09.09.89",
         "headline": "The dashboard is now a wallet intelligence terminal",
         "added": [

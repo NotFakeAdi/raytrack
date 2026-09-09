@@ -896,6 +896,17 @@ async def followup_worker() -> None:
             except Exception as e:
                 print("[discovery]", type(e).__name__, str(e)[:90])
 
+            # Co-trading edges the observations already prove. The only
+            # relationship source that can run at all: funding_edges and
+            # token_transfers have no writer, so funding-based inference has
+            # nothing to read. Guarded hard against relating everyone to
+            # everyone -- see derive_cotrading for the three thresholds.
+            try:
+                if (n := wallet_intel.derive_cotrading()):
+                    print(f"[relations] {n} co-trading pair(s)")
+            except Exception as e:
+                print("[relations]", type(e).__name__, str(e)[:90])
+
             # And what the WALLET did, which is the half a chart cannot show.
             # Reads rows the bot already wrote -- no chain call, no extra API
             # cost -- and sends only the checkpoints where something actually

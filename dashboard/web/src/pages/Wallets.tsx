@@ -29,9 +29,66 @@ import {
   filterParams,
 } from "../lib/intel";
 import { useLive } from "../lib/refresh";
-import { Badge, Body, Chain, Freshly, Panel, WalletLink, ago, num, usd } from "../lib/ui";
+import { Link } from "react-router-dom";
+import {
+  Badge, Body, Chain, Freshly, Panel, Stat, Table, Tabs, WalletLink, ago,
+  num, pct, usd,
+} from "../lib/ui";
 
 const PAGE = 100;
+
+// §13. Dense exposes the columns a researcher wants and a scanner does not.
+// Stored per browser, not per account: it is a preference about this screen on
+// this monitor, and syncing it would be a setting nobody asked for.
+type Density = "compact" | "normal" | "dense";
+const DENSITY_KEY = "raytrack.wallets.density";
+
+function loadDensity(): Density {
+  try {
+    const v = localStorage.getItem(DENSITY_KEY);
+    if (v === "compact" || v === "normal" || v === "dense") return v;
+  } catch {
+    /* private mode; the default is fine */
+  }
+  return "normal";
+}
+
+/** The ranking strips above the table (§3). Each links to its full page. */
+function RankStrip({
+  title,
+  kind,
+  note,
+  format,
+}: {
+  title: string;
+  kind: string;
+  note: string;
+  format: (v: number | null) => React.ReactNode;
+}) {
+  const live = useLive<{ rows: { chain: string; wallet: string;
+                                 metric: number | null; sample: number | null }[] }>(
+    `/intel/rankings/${kind}?limit=5`,
+    { interval: 180, isEmpty: (d) => !(d as { rows: unknown[] }).rows?.length },
+  );
+  return (
+    <Panel title={title} note={note}
+           actions={<Link to="/admin/rankings">all →</Link>}>
+      <Body live={live} empty="Nothing clears this ranking's floor yet.">
+        {(d) => (
+          <Table
+            dense
+            head={["Wallet", "", "n"]}
+            rows={d.rows.map((r) => [
+              <WalletLink chain={r.chain} address={r.wallet} />,
+              format(r.metric),
+              <span className="sample">{num(r.sample)}</span>,
+            ])}
+          />
+        )}
+      </Body>
+    </Panel>
+  );
+}
 
 const emptyFilters = {
   chain: "",
@@ -42,6 +99,10 @@ const emptyFilters = {
   min_tokens: "",
   min_signal: "",
   min_discovery: "",
+  max_bot: "",
+  quality: "",
+  since_ts: "",
+  until_ts: "",
   exclude_bots: true,
   order_by: "discovery",
 };
@@ -53,6 +114,11 @@ export default function Wallets() {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [bulk, setBulk] = useState<string | null>(null);
   const [bulkMsg, setBulkMsg] = useState<string | null>(null);
+  const [density, setDensity] = useState<Density>(loadDensity);
+  const counts = useLive<{ wallets: number; scored: number; watchers: number;
+                           bots: number; discovered_24h: number;
+                           status: Record<string, number> }>(
+    "/intel/counts", { interval: 120 });
 
   const query = { ...f, limit: PAGE, offset };
   const live = useLive<Leaderboard>(`/intel/wallets?${filterParams(query)}`, {
@@ -103,7 +169,13 @@ export default function Wallets() {
     }
   };
 
-  const columns: Column<WalletRow>[] = [
+  // Which columns each density earns. Compact is for scanning a list; dense is
+  // for deciding something. Padding alone would be a smaller font, not a more
+  // useful screen.
+  const LEVEL: Record<string, number> = { compact: 0, normal: 1, dense: 2 };
+  const shown = (need: Density) => LEVEL[density] >= LEVEL[need];
+
+  const all: (Column<WalletRow> & { need?: Density })[] = [
     {
       key: "address",
       label: "Wallet",
@@ -176,6 +248,7 @@ export default function Wallets() {
       key: "smart_money_score",
       label: "Smart $",
       align: "right",
+      need: "normal",
       cell: (w) => <ScoreChip value={w.smart_money_score} />,
       sort: (w) => w.smart_money_score,
     },
@@ -200,6 +273,7 @@ export default function Wallets() {
       key: "observed_capital",
       label: "Observed $",
       align: "right",
+      need: "normal",
       hint: "What we have actually watched this wallet spend.",
       cell: (w) => usd(w.observed_capital),
       sort: (w) => w.observed_capital,
@@ -210,6 +284,38 @@ export default function Wallets() {
       align: "right",
       cell: (w) => (w.last_observed_ts ? `${ago(w.last_observed_ts)} ago` : "—"),
       sort: (w) => w.last_observed_ts,
+    },
+    {
+      key: "tx_count",
+      label: "Txs",
+      align: "right",
+      need: "dense",
+      hint: "Transaction history we hold. 'at least' means the explorer stopped paging.",
+      cell: (w) =>
+        w.tx_count == null ? <span className="muted">—</span> : (
+          <span title={w.tx_count_exact ? "exact" : "a floor, not a count"}>
+            {num(w.tx_count)}{w.tx_count_exact ? "" : "+"}
+          </span>
+        ),
+      sort: (w) => w.tx_count,
+    },
+    {
+      key: "data_quality",
+      label: "Data",
+      need: "dense",
+      cell: (w) => (
+        <span className="muted small">{w.data_quality ?? w.quality ?? "—"}</span>
+      ),
+      sort: (w) => w.data_quality ?? w.quality,
+    },
+    {
+      key: "first_observed_ts",
+      label: "Found",
+      align: "right",
+      need: "dense",
+      cell: (w) =>
+        w.first_observed_ts ? `${ago(w.first_observed_ts)} ago` : "—",
+      sort: (w) => w.first_observed_ts,
     },
     {
       key: "actions",
@@ -225,7 +331,10 @@ export default function Wallets() {
     },
   ];
 
+  const columns: Column<WalletRow>[] = all.filter(
+    (c) => !c.need || shown(c.need));
   const total = live.data?.total ?? 0;
+  const st = counts.data?.status ?? {};
 
   return (
     <>
@@ -234,6 +343,49 @@ export default function Wallets() {
         <span className="sub">every wallet RayTrack has discovered, kept forever</span>
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
+      </div>
+
+      <div className="stats" style={{ marginBottom: 12 }}>
+        <Stat label="Observed wallets" value={num(counts.data?.wallets)} big
+              hint={`${num(counts.data?.discovered_24h)} found in the last 24h`} />
+        <Stat label="Candidates" value={num(st.CANDIDATE ?? 0)}
+              to="/admin/candidates" hint="suggested, awaiting your call" />
+        <Stat label="Watchers" value={num(counts.data?.watchers)}
+              to="/admin/watchers" hint="under ongoing watch" />
+        <Stat label="Interesting" value={num(st.INTERESTING ?? 0)}
+              hint="flagged by a person" />
+        <Stat label="Scored" value={num(counts.data?.scored)}
+              hint="have a discovery value — needs 3 sightings" />
+        <Stat label="Machines" value={num(counts.data?.bots)}
+              hint="scored 60+ on automation, hidden by default" />
+      </div>
+
+      <div className="grid three">
+        <RankStrip title="Top discoveries" kind="discovery"
+                   note="Worth to us, not trading skill."
+                   format={(v) => <ScoreChip value={v} />} />
+        <RankStrip title="Best dormant re-entries" kind="dormant"
+                   note="The bot's own confidence at the time."
+                   format={(v) => <ScoreChip value={v} />} />
+        <RankStrip title="Best profit takers" kind="profit_takers"
+                   note="Realised only, over positions that closed."
+                   format={(v) => (
+                     <b className={(v ?? 0) >= 0 ? "ok" : "bad"}>{usd(v)}</b>
+                   )} />
+      </div>
+
+      <div className="grid three">
+        <RankStrip title="Best smart money" kind="smart_money"
+                   note="From the independent score, not from PnL alone."
+                   format={(v) => <ScoreChip value={v} />} />
+        <RankStrip title="Most consistent" kind="consistent"
+                   note="Share of graded signals that went positive."
+                   format={(v) => (v == null ? <span className="muted">—</span>
+                     : <b>{v.toFixed(0)}%</b>)} />
+        <RankStrip title="Best early buyers" kind="early"
+                   note="Median peak AFTER we saw them enter."
+                   format={(v) => (v == null ? <span className="muted">—</span>
+                     : <b className="ok">{pct(v)}</b>)} />
       </div>
 
       <div className="filters wrap">
@@ -321,6 +473,23 @@ export default function Wallets() {
           />
           Show bots
         </label>
+        <label>Max bot</label>
+        <input
+          type="number"
+          min={0}
+          max={100}
+          style={{ width: 70 }}
+          title="Hide anything scoring above this on automation. Blank uses the default of 60."
+          value={f.max_bot}
+          onChange={(e) => set("max_bot", e.target.value)}
+        />
+        <label>Data</label>
+        <select value={f.quality} onChange={(e) => set("quality", e.target.value)}>
+          <option value="">any</option>
+          <option value="ok">ok</option>
+          <option value="partial">partial</option>
+          <option value="thin">thin</option>
+        </select>
         <button
           className="ghost tiny"
           onClick={() => {
@@ -331,7 +500,21 @@ export default function Wallets() {
           reset
         </button>
         <span className="spacer" />
-        <ExportMenu label="Export these" run={(fmt) => exportWallets(f, fmt)} />
+        <label>View</label>
+        <Tabs
+          value={density}
+          onChange={(v: Density) => {
+            setDensity(v);
+            try {
+              localStorage.setItem(DENSITY_KEY, v);
+            } catch {
+              /* private mode; the choice just does not persist */
+            }
+          }}
+          options={[["compact", "Compact"], ["normal", "Normal"],
+                    ["dense", "Dense"]] as [Density, string][]}
+        />
+        <ExportMenu label="Download wallets" run={(fmt) => exportWallets(f, fmt)} />
       </div>
 
       {picked.size > 0 && (

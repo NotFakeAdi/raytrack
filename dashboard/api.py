@@ -27,9 +27,9 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import Response
 
 from data import registry
-from services import (query_service, tracking_service, wallet_export,
-                      wallet_intel, wallet_perf, wallet_tracking,
-                      watch_service)
+from services import (coverage, dormant, query_service, tracking_service,
+                      wallet_export, wallet_intel, wallet_perf,
+                      wallet_tracking, watch_service)
 
 router = APIRouter(prefix="/admin/api", tags=["admin"])
 
@@ -1130,3 +1130,135 @@ async def intel_wallet_tracking_set(chain: str, address: str, request: Request,
                 "stop": wallet_tracking.stop}[action](
                     chain, address, by=body.get("by") or "dashboard")
     raise HTTPException(400, "action must be start, update, pause, resume or stop")
+
+
+# ---------------------------------------------------------------------------
+# DORMANT INTELLIGENCE
+#
+# The durable counterpart to `/dormantlist` in Telegram. That command reads the
+# in-memory watch state and answers for one room; this reads `alert_intel`,
+# which froze the dormancy verdict at alert time, and keeps answering after the
+# token is unwatched.
+#
+# The parameter list is shared with the export below, deliberately and for the
+# same reason as the wallet list: if the screen says 24, the file has those 24.
+# ---------------------------------------------------------------------------
+
+
+def _dormant_filters(chain, token, wallet, min_confidence, min_gap_days,
+                     max_gap_days, min_signal, min_quality, min_buy_usd,
+                     classification, verified_only, exclude_bots,
+                     since_ts, until_ts) -> dict:
+    """One place the query string becomes a filter dict.
+
+    Written once because the list route and the export route must pass the
+    identical set -- and a second copy is how they drift apart in a month.
+    """
+    return {"chain": chain, "token": token, "wallet": wallet,
+            "min_confidence": min_confidence, "min_gap_days": min_gap_days,
+            "max_gap_days": max_gap_days, "min_signal": min_signal,
+            "min_quality": min_quality, "min_buy_usd": min_buy_usd,
+            "classification": classification,
+            "verified_only": bool(verified_only),
+            "exclude_bots": bool(exclude_bots),
+            "since_ts": since_ts, "until_ts": until_ts}
+
+
+@router.get("/intel/dormant")
+def intel_dormant(limit: int = Query(100, le=500), offset: int = 0,
+                  order_by: str = Query("confidence"),
+                  chain: str | None = None, token: str | None = None,
+                  wallet: str | None = None,
+                  min_confidence: float | None = None,
+                  min_gap_days: float | None = None,
+                  max_gap_days: float | None = None,
+                  min_signal: float | None = None,
+                  min_quality: float | None = None,
+                  min_buy_usd: float | None = None,
+                  classification: str | None = None,
+                  verified_only: int = 0, exclude_bots: int = 1,
+                  since_ts: int | None = None, until_ts: int | None = None,
+                  authorization: str | None = Header(default=None)):
+    """Every dormant sighting RayTrack has recorded, filtered and ranked."""
+    _auth(authorization)
+    if order_by not in dormant.ORDERS:
+        raise HTTPException(400, f"order_by must be one of "
+                                 f"{sorted(dormant.ORDERS)}")
+    f = _dormant_filters(chain, token, wallet, min_confidence, min_gap_days,
+                         max_gap_days, min_signal, min_quality, min_buy_usd,
+                         classification, verified_only, exclude_bots,
+                         since_ts, until_ts)
+    out = dormant.listing(limit=limit, offset=offset, order_by=order_by, **f)
+    out["summary"] = dormant.summary(**f)
+    return out
+
+
+@router.get("/intel/dormant/highlights")
+def intel_dormant_highlights(chain: str | None = None,
+                             limit: int = Query(5, le=25),
+                             authorization: str | None = Header(default=None)):
+    """Longest verified, most unusual, best performing -- §5's three questions."""
+    _auth(authorization)
+    return dormant.highlights(chain=chain, limit=limit)
+
+
+@router.get("/intel/dormant/export")
+def intel_dormant_export(fmt: str = Query("txt"),
+                         limit: int = Query(5000, le=5000),
+                         order_by: str = Query("confidence"),
+                         chain: str | None = None, token: str | None = None,
+                         wallet: str | None = None,
+                         min_confidence: float | None = None,
+                         min_gap_days: float | None = None,
+                         max_gap_days: float | None = None,
+                         min_signal: float | None = None,
+                         min_quality: float | None = None,
+                         min_buy_usd: float | None = None,
+                         classification: str | None = None,
+                         verified_only: int = 0, exclude_bots: int = 1,
+                         since_ts: int | None = None,
+                         until_ts: int | None = None,
+                         authorization: str | None = Header(default=None)):
+    """The /dormantlist dataset as a file (§16).
+
+    Identical parameters to the list route, and both end in one
+    `dormant.listing` call, so the count on screen and the rows in the file
+    cannot disagree.
+    """
+    _auth(authorization)
+    f = _dormant_filters(chain, token, wallet, min_confidence, min_gap_days,
+                         max_gap_days, min_signal, min_quality, min_buy_usd,
+                         classification, verified_only, exclude_bots,
+                         since_ts, until_ts)
+    out = wallet_export.render("dormant", fmt, wallet_export.gather_dormant(
+        limit=limit, order_by=order_by, **f))
+    if out is None:
+        raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
+    body, media, filename = out
+    return Response(content=body, media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+# ---------------------------------------------------------------------------
+# DATA COVERAGE
+#
+# What the store actually holds, per component. Exists because "data = thin" is
+# one word for six different situations, and because a score that says "not
+# enough evidence" is indistinguishable from one that looked and found nothing
+# unless the missing input is named.
+# ---------------------------------------------------------------------------
+
+
+@router.get("/intel/coverage")
+def intel_coverage(authorization: str | None = Header(default=None)):
+    """System-wide: which tables are filled, by what, and what each gap costs."""
+    _auth(authorization)
+    return coverage.system()
+
+
+@router.get("/intel/wallets/{chain}/{address}/coverage")
+def intel_wallet_coverage(chain: str, address: str,
+                          authorization: str | None = Header(default=None)):
+    """Per-component coverage for one wallet (§24)."""
+    _auth(authorization)
+    return coverage.for_wallet(chain, address)

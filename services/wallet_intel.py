@@ -772,3 +772,104 @@ def counts() -> dict:
         "SELECT COUNT(*) AS n FROM wallet_observations WHERE observed_at >= ?",
         (day,)) or {}).get("n", 0)
     return out
+
+
+# ------------------------------------------------------- derived relations
+
+# Co-trading, derived from observations, and the three guards that stop it
+# relating everyone to everyone.
+#
+# This is the only relationship source available without new ingestion:
+# `funding_edges` and `token_transfers` have no writer, so funding-based
+# inference cannot run at all. Co-occurrence CAN run, and is dangerous exactly
+# because it always produces something -- "both bought TOAD" is true of four
+# hundred wallets and means nothing.
+#
+# So a pair has to clear all three:
+#
+#   TOGETHER_ON_TOKENS   the same two wallets on the same MULTIPLE tokens.
+#                        One shared token is a coincidence with a contract.
+#   CROWD_MAX            neither sighting may come from a token so busy that
+#                        being on it says nothing. A launch with 300 observed
+#                        buyers relates nobody.
+#   TOGETHER_WITHIN      and they have to have arrived close together. Two
+#                        wallets on the same token four months apart did not
+#                        act together, whatever the pair count says.
+#
+# Even then the result is `possible` or `likely`, never `strong`, and never
+# `confirmed` -- `intel/relations.py` does not have that word and neither does
+# this. Common ownership is not claimed.
+TOGETHER_ON_TOKENS = 3
+CROWD_MAX = 40
+TOGETHER_WITHIN = 6 * 3600
+
+
+@safe(0)
+def derive_cotrading(limit_pairs: int = 400, since_days: int = 90) -> int:
+    """Write co-trading edges the observations already prove.
+
+    Bounded and idempotent: `relations.record` upserts on
+    (chain, wallet_a, wallet_b, kind), so running this every pass rewrites the
+    same rows rather than accumulating. Returns how many pairs were written.
+    """
+    from intel import relations
+
+    cutoff = _now() - since_days * 86400
+
+    # Tokens quiet enough for co-occurrence on them to mean anything. Done as
+    # its own query so the crowd guard is applied BEFORE the pair join rather
+    # than filtered out of a cartesian product afterwards -- on a busy token
+    # that product is hundreds of thousands of rows.
+    quiet = engine.query(
+        "SELECT chain, token FROM wallet_observations "
+        "WHERE token IS NOT NULL AND observed_at >= ? "
+        "GROUP BY chain, token HAVING COUNT(DISTINCT wallet) BETWEEN 2 AND ?",
+        (cutoff, CROWD_MAX)) or []
+    if not quiet:
+        return 0
+
+    pairs: dict = {}
+    for t in quiet:
+        seen = engine.query(
+            "SELECT wallet, MIN(observed_at) AS ts FROM wallet_observations "
+            "WHERE chain=? AND token=? AND observed_at >= ? "
+            "GROUP BY wallet ORDER BY ts", (t["chain"], t["token"], cutoff)) or []
+        for i, a in enumerate(seen):
+            for b in seen[i + 1:]:
+                gap = abs((b["ts"] or 0) - (a["ts"] or 0))
+                if gap > TOGETHER_WITHIN:
+                    continue
+                key = (t["chain"], *sorted((a["wallet"], b["wallet"])))
+                hit = pairs.setdefault(
+                    key, {"tokens": set(), "gaps": [], "first": None})
+                hit["tokens"].add(t["token"])
+                hit["gaps"].append(gap)
+                earliest = min(a["ts"] or 0, b["ts"] or 0)
+                if hit["first"] is None or earliest < hit["first"]:
+                    hit["first"] = earliest
+
+    written = 0
+    for (chain, a, b), hit in sorted(
+            pairs.items(), key=lambda kv: -len(kv[1]["tokens"])):
+        n = len(hit["tokens"])
+        if n < TOGETHER_ON_TOKENS:
+            continue
+        if written >= limit_pairs:
+            break
+        # Saturating, and capped below `strong`. The evidence here supports
+        # "these two keep turning up together"; it does not support a claim
+        # about who owns them, and a score that could reach 1.0 would read as
+        # one.
+        score = min(0.75, 0.25 + 0.12 * (n - TOGETHER_ON_TOKENS + 1))
+        relations.record(
+            chain, a, b, "co_trading", score,
+            confidence="likely" if n >= TOGETHER_ON_TOKENS + 2 else "possible",
+            evidence={"shared_tokens": n,
+                      "tokens": sorted(hit["tokens"])[:10],
+                      "median_gap_sec": sorted(hit["gaps"])[len(hit["gaps"]) // 2],
+                      "window_sec": TOGETHER_WITHIN,
+                      "crowd_max": CROWD_MAX,
+                      "basis": "observed on the same quiet tokens within hours",
+                      "first_seen": hit["first"]})
+        written += 1
+    return written

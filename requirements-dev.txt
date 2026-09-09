@@ -1,0 +1,14 @@
+# Test-time only. Deliberately NOT in requirements.txt: nothing here ships to
+# Railway, and installing a test runner in production is how a test helper ends
+# up importable from the app.
+#
+#     pip install -r requirements-dev.txt
+#     pytest          # golden intelligence tests, offline, costs nothing
+#     python tests.py # the main suite
+#
+# The main suite needs no runner at all -- it is a script with its own
+# `check()`. Only the golden tests in `test_intelligence.py` need pytest.
+
+-r requirements.txt
+
+pytest>=8.0

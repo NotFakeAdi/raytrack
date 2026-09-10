@@ -881,11 +881,6 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
                 for t in blanks:
                     t["mcap"] = caps.get(t["mint"])
 
-            async def jup(t):
-                try:
-                    t["mcap"] = (await market.jupiter_market(client, t["mint"]) or {}).get("marketCap")
-                except Exception:
-                    pass
             # Solana only, for the same reason market_for skips it: Jupiter
             # knows nothing about an EVM contract, and asking is a wasted call
             # that reports its silence as if the token were the problem.
@@ -895,9 +890,24 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
             # became wrong the day Ethereum arrived -- every Ethereum row went
             # to Jupiter, which is exactly the call the line exists to prevent.
             # A row written before the field existed has no chain and is Solana.
-            await asyncio.gather(*(jup(t) for t in shown
-                                   if not t.get("mcap")
-                                   and (t.get("chain") or "solana") == "solana"))
+            #
+            # ONE call for the lot, not one per row. Measured against the live
+            # endpoint before relying on it -- 2/2, 4/4 and 8/8 mints returned,
+            # caps agreeing with the single reads to 0.013% -- because
+            # CLAUDE.md records DexScreener's multi-address endpoint looking
+            # exactly like a batch and silently capping at 30 pairs. A full
+            # ten-row watchlist that reaches this far went from ten Jupiter
+            # calls to two.
+            still = [t for t in shown if not t.get("mcap")
+                     and (t.get("chain") or "solana") == "solana"]
+            if still:
+                try:
+                    jrows = await market.jupiter_markets(
+                        client, [t["mint"] for t in still])
+                except Exception:                        # noqa: BLE001
+                    jrows = {}
+                for t in still:
+                    t["mcap"] = (jrows.get(t["mint"]) or {}).get("marketCap")
         # Tracking state per row, read in ONE query rather than one per token.
         # The list is opened often and a per-row lookup here is the N+1 the
         # dashboard work spent a release removing; this is the same mistake

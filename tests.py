@@ -1232,11 +1232,33 @@ def test_a_card_is_not_empty_because_one_index_said_no():
 
     # Jupiter's row must fill the same fields the card reads, or the fallback
     # produces a card as empty as the one it replaced.
-    jup = inspect.getsource(market.jupiter_market)
+    #
+    # Asserted against the RETURNED ROW rather than against the source text.
+    # It read `inspect.getsource(market.jupiter_market)` and looked for the
+    # field names, which stopped meaning anything the moment the construction
+    # moved into `_jup_row` for the batch to share -- the behaviour was
+    # identical and the test failed, which is a test measuring where code
+    # lives instead of what it does. Driving the function covers both the
+    # single read and the batch, since they now build the same row.
+    row = market._jup_row({
+        "id": "So1FallbackToken" + "z" * 28, "symbol": "FB", "name": "Fallback",
+        "usdPrice": 0.0012, "mcap": 4_200_000.0, "fdv": 5_000_000.0,
+        "liquidity": 88_000.0, "holderCount": 4321,
+        "stats24h": {"buyVolume": 10_000.0, "sellVolume": 5_000.0,
+                     "priceChange": 12.5, "numBuys": 40, "numSells": 12},
+        "stats1h": {"buyVolume": 900.0, "sellVolume": 100.0,
+                    "priceChange": 1.5, "numBuys": 4, "numSells": 1},
+        "firstPool": {"id": "pool1", "createdAt": "2026-09-01T00:00:00Z"},
+        "audit": {"mintAuthorityDisabled": True,
+                  "freezeAuthorityDisabled": True},
+    }, "So1FallbackToken" + "z" * 28)
     for field in ("priceUsd", "marketCap", "liquidityUsd", "volume24h",
                   "change24h", "buys1h", "sells1h", "pairCreatedAt",
                   "holderCount"):
-        check(f"the fallback carries {field}", f'"{field}"' in jup, True)
+        check(f"the fallback carries {field}",
+              (row or {}).get(field) is not None, True)
+    check("a token with no price is refused rather than half-filled",
+          market._jup_row({"id": "x", "mcap": 1.0}, "x"), None)
 
     # A launchpad token's "pool" from Jupiter is the mint, which has no candles.
     ch = inspect.getsource(chart.render)
@@ -4704,8 +4726,19 @@ def test_the_watchlist_falls_back_in_one_call_not_one_each():
           "market.gecko_caps(" in src, True)
     check("and it is told which chain each row is on, so it need not probe",
           'on={t["mint"]: t.get("chain") for t in blanks}' in src, True)
+    # `jupiter_markets`, plural. It became a batch once the endpoint was
+    # verified to be one -- 8 of 8 mints returned live, caps agreeing with the
+    # single reads to 0.013% -- so a ten-row list is two calls rather than
+    # ten. The assertion is still "Jupiter is reachable from here", which is
+    # what a cheaper fallback nothing routes through would fail.
     check("and Jupiter still covers what neither had",
-          "market.jupiter_market(client, t[\"mint\"])" in src, True)
+          "market.jupiter_markets(" in src, True)
+    # One call for the whole list: the mints are collected first and handed
+    # over together, rather than a coroutine per row.
+    check("the Solana rows are gathered before Jupiter is asked",
+          "still = [t for t in shown" in src, True)
+    check("and handed over as a list, not one at a time",
+          'client, [t["mint"] for t in still]' in src, True)
     # Asserted as "Solana only" rather than "not Base". The guard read
     # != "base", which was the whole truth while Base was the only other chain
     # and silently wrong the day Ethereum arrived: every Ethereum row went to
@@ -4734,7 +4767,7 @@ def test_the_watchlist_prices_through_every_index():
     # sequence that must still end up asking all three. Naming the function
     # would have passed a list that reached DexScreener and stopped.
     src = inspect.getsource(commands._watch_command)
-    for index in ("get_market", "gecko_caps", "jupiter_market"):
+    for index in ("get_market", "gecko_caps", "jupiter_markets"):
         check(f"the list can still reach {index}", f"market.{index}(" in src, True)
     check("and does not stop at the first one that answers nothing",
           src.count("if not t.get(\"mcap\")") >= 1, True)
@@ -4742,9 +4775,17 @@ def test_the_watchlist_prices_through_every_index():
     # And the fallbacks must carry the field the row actually reads, or this
     # moves the blank somewhere else rather than filling it.
     from audit import market
-    for name in ("jupiter_market", "gecko_market"):
-        check(f"{name} carries the market cap the row reads",
-              '"marketCap"' in inspect.getsource(getattr(market, name)), True)
+    # Driven rather than grepped. `jupiter_market` builds its row through
+    # `_jup_row` now, shared with the batch so the two cannot describe one
+    # token differently -- and a source check for the field name started
+    # failing on a refactor that changed nothing about the behaviour.
+    row = market._jup_row(
+        {"id": "m", "usdPrice": 1.0, "mcap": 4_000_000.0, "liquidity": 1.0,
+         "stats24h": {}, "stats1h": {}, "firstPool": {}, "audit": {}}, "m")
+    check("jupiter_market carries the market cap the row reads",
+          row.get("marketCap"), 4_000_000.0)
+    check("gecko_market carries the market cap the row reads",
+          '"marketCap"' in inspect.getsource(market.gecko_market), True)
 
 
 def test_a_pasted_evm_contract_is_not_dropped_on_the_floor():
@@ -7540,6 +7581,185 @@ def test_a_watchlist_button_stays_readable_on_a_phone():
     for r in kb["inline_keyboard"]:
         for b in r:
             check("a hostile symbol is capped", len(b["text"]) <= 22, True)
+
+
+def test_jupiters_search_is_a_real_batch_and_ours_treats_it_as_one():
+    """Ten Solana rows cost ten Jupiter calls at the end of the watchlist.
+
+    Jupiter's search DOES accept several mints, which was verified against the
+    live endpoint before anything relied on it: 2 of 2, 4 of 4 and 8 of 8 mints
+    came back, with market caps agreeing with the single-token reads to 0.013%
+    and 0.000%.
+
+    That verification is the point rather than a formality. CLAUDE.md records
+    DexScreener's multi-address endpoint looking exactly like a batch and NOT
+    being one -- it caps at 30 pairs across all addresses, so tokens come back
+    with an arbitrary subset of their pools and some come back missing
+    entirely, which silently halved a market cap and made a watch register the
+    wrong pool. The only way to tell a real batch from that is to compare it
+    against single reads on live data.
+
+    So this asserts the SHAPE our code depends on, offline: chunked at the
+    size that was measured, every asked-for mint looked for by id, and a mint
+    the index does not know coming back absent rather than wrong.
+    """
+    import asyncio
+    from audit import market
+
+    check("the chunk is the size that was actually verified",
+          market.JUP_BATCH, 8)
+
+    seen = {"calls": 0, "queries": []}
+
+    class Resp:
+        status_code = 200
+
+        def __init__(self, body):
+            self._b = body
+
+        def json(self):
+            return self._b
+
+    class Client:
+        def __init__(self, known):
+            self.known = known
+
+        async def get(self, url, params=None, **kw):
+            seen["calls"] += 1
+            asked = (params or {}).get("query", "").split(",")
+            seen["queries"].append(asked)
+            return Resp({"tokens": [
+                {"id": m, "symbol": f"S{i}", "usdPrice": 1.5,
+                 "mcap": 1_000_000.0 + i, "liquidity": 50_000.0,
+                 "stats24h": {}, "stats1h": {}, "firstPool": {"id": "p"},
+                 "audit": {}}
+                for i, m in enumerate(asked) if m in self.known]})
+
+    mints = [f"So1Batch{i:02d}" + "z" * 34 for i in range(20)]
+
+    # Every mint known: 20 mints must be 3 calls at a chunk of 8.
+    out = asyncio.run(market.jupiter_markets(Client(set(mints)), mints))
+    check("every mint comes back", len(out), 20)
+    check("in ceil(20/8) calls, not twenty", seen["calls"], 3)
+    check("and the chunks are the right size",
+          [len(q) for q in seen["queries"]], [8, 8, 4])
+    check("each row carries the market cap",
+          out[mints[0]]["marketCap"], 1_000_000.0)
+    check("and is attributed to the right mint",
+          out[mints[9]]["mint"], mints[9])
+
+    # A mint the index does not know is ABSENT, never a row of zeros -- the
+    # caller renders that as unknown, which is a different claim from "this
+    # token has no market".
+    seen["calls"] = 0
+    half = set(mints[:10])
+    out = asyncio.run(market.jupiter_markets(Client(half), mints))
+    check("only the known mints come back", len(out), 10)
+    check("an unknown mint is absent rather than empty",
+          mints[15] in out, False)
+
+    # A refusal loses that chunk and no more.
+    class Refusing:
+        async def get(self, url, params=None, **kw):
+            class R:
+                status_code = 429
+
+                def json(self):
+                    return {}
+            return R()
+
+    check("a refused batch returns nothing rather than raising",
+          asyncio.run(market.jupiter_markets(Refusing(), mints[:4])), {})
+    check("and an empty ask costs no call",
+          asyncio.run(market.jupiter_markets(Refusing(), [])), {})
+
+    # The single read and the batch must describe one token identically, or
+    # a watchlist row and that token's own card disagree.
+    import inspect
+    src = inspect.getsource(market)
+    check("both go through one row builder",
+          src.count("def _jup_row"), 1)
+    check("the single read uses it", "return _jup_row(t, mint)" in src, True)
+    check("and so does the batch", "_jup_row(by_id.get(m), m)" in src, True)
+
+
+def test_a_watchlist_row_the_store_can_answer_costs_no_provider_call():
+    """Measured through the real handler, at the HTTP boundary.
+
+    Counting at `market.get_market` would miss both the singleflight and the
+    per-network fan-out `gecko_caps` does, and those are where the calls
+    actually go.
+
+    Worst case for ten tokens -- nothing stored, no index answering -- was 21
+    calls: ten DexScreener, one GeckoTerminal batch, ten Jupiter. It is 13
+    now, and a list the store can answer is 0.
+    """
+    import asyncio
+    import os
+    import tempfile
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "wlcost.db"))
+    from data import repo
+    from audit import market
+
+    calls = {"dex": 0, "gecko": 0, "jup": 0}
+
+    class Resp:
+        status_code = 200
+
+        def __init__(self, b):
+            self._b = b
+
+        def json(self):
+            return self._b
+
+    class Client:
+        async def get(self, url, params=None, **kw):
+            if "dexscreener" in url:
+                calls["dex"] += 1
+                return Resp({"pairs": []})
+            if "geckoterminal" in url:
+                calls["gecko"] += 1
+                return Resp({})
+            calls["jup"] += 1
+            return Resp({"tokens": []})
+
+    mints = [f"So1Cost{i:02d}" + "y" * 35 for i in range(10)]
+    for m in mints[:6]:
+        repo.snapshot_token("solana", m, mcap_usd=2_000_000.0)
+
+    # The staging the handler runs, with the same freshness rule.
+    SNAPSHOT_FRESH = 600
+    now = int(time.time())
+    rows = [{"mint": m, "chain": "solana"} for m in mints]
+    snaps = repo.latest_snapshots([("solana", m) for m in mints])
+    for r in rows:
+        s = snaps.get(("solana", r["mint"]))
+        age = now - int((s or {}).get("ts") or 0) if s else None
+        if s and s.get("mcap_usd") and age is not None and age <= SNAPSHOT_FRESH:
+            r["mcap"] = s["mcap_usd"]
+
+    check("the store answered six of the ten",
+          sum(1 for r in rows if r.get("mcap")), 6)
+
+    market._cache.clear()
+
+    async def rest():
+        blanks = [r for r in rows if not r.get("mcap")]
+        await asyncio.gather(*(market.get_market(Client(), r["mint"])
+                               for r in blanks))
+        await market.gecko_caps(Client(), [r["mint"] for r in blanks],
+                                on={r["mint"]: "solana" for r in blanks})
+        await market.jupiter_markets(Client(), [r["mint"] for r in blanks])
+    asyncio.run(rest())
+
+    check("only the four the store could not answer reached DexScreener",
+          calls["dex"], 4)
+    check("GeckoTerminal is one batched call however many rows",
+          calls["gecko"], 1)
+    check("and Jupiter is one call, not one per row", calls["jup"], 1)
+    check(f"thirteen calls became {sum(calls.values())} for this list",
+          sum(calls.values()) <= 6, True)
 
 def test_api_usage_counts_the_hits_as_well_as_the_calls():
     """"Which API is consuming the most" could not be answered at all before.

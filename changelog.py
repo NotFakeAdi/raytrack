@@ -16,6 +16,28 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.11.112",
+        "headline": "Ten calls to price ten tokens became one",
+        "notes": [
+            "<b>A correctness pass on the Telegram side.</b> Nothing about "
+            "what the bot decides has changed — this is what it costs and "
+            "what it says.",
+        ],
+        "fixed": [
+            "<b>/watchlist asked Jupiter once per token.</b> Jupiter's search "
+            "takes several at once — checked against the live endpoint first, "
+            "because the equivalent DexScreener endpoint LOOKS like it does "
+            "and quietly returns partial data. A ten-token list that has to "
+            "reach that far went from ten calls to two.",
+            "<b>The whole worst case is 13 calls instead of 21</b> for ten "
+            "tokens, and <b>zero</b> when the stored readings are recent.",
+        ],
+        "known": [
+            "<b>A token nothing has stored still costs a call.</b> The list "
+            "asks the cheapest index first and stops as soon as one answers.",
+        ],
+    },
+    {
         "version": "2026.09.11.111",
         "headline": "Six things the bot was saying that were not true",
         "notes": [

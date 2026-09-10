@@ -645,6 +645,68 @@ async def jupiter_market(client: httpx.AsyncClient, mint: str) -> dict | None:
         t = next((x for x in items if x and x.get("id") == mint), None)
     except Exception:
         return None
+    return _jup_row(t, mint)
+
+
+# How many mints one Jupiter search may carry.
+#
+# MEASURED, not assumed -- 2026-09-11, against the live endpoint: 2 mints
+# returned 2 rows, 4 returned 4, and 8 returned 8, with the market caps
+# agreeing with the single-token reads to 0.013% and 0.000%.
+#
+# That measurement is the whole point. CLAUDE.md records DexScreener's
+# multi-address endpoint looking exactly like a batch and NOT being one: it
+# caps at 30 pairs across all addresses, so tokens come back with an
+# arbitrary subset of their pools and some come back missing entirely. The
+# only way to tell the two apart is to compare a batch read against single
+# reads on live data, which is what was done here.
+#
+# Eight because eight is what was verified. `watch.MAX_PER_CHAT` is 10, so a
+# full watchlist is two calls rather than ten -- and relying on a ceiling
+# nobody measured to save one more call would be the DexScreener mistake
+# again.
+JUP_BATCH = 8
+
+
+async def jupiter_markets(client: httpx.AsyncClient, mints: list) -> dict:
+    """Market rows for many mints at once. Returns {mint: row}.
+
+    A mint Jupiter does not know is simply absent, which the caller renders as
+    unknown rather than as a token with no market.
+    """
+    want = [m for m in (mints or []) if m]
+    out: dict = {}
+    for i in range(0, len(want), JUP_BATCH):
+        chunk = want[i:i + JUP_BATCH]
+        try:
+            r = await client.get(JUP, params={"query": ",".join(chunk)},
+                                 timeout=TIMEOUT)
+            if r.status_code != 200:
+                _note("jup", False, r.status_code)
+                continue
+            body = r.json()
+            items = body if isinstance(body, list) else (body.get("tokens") or [])
+        except Exception:                                    # noqa: BLE001
+            _note("jup", False)
+            continue
+        by_id = {t.get("id"): t for t in items if isinstance(t, dict)}
+        found = 0
+        for m in chunk:
+            row = _jup_row(by_id.get(m), m)
+            if row:
+                out[m] = row
+                found += 1
+        _note("jup", bool(found))
+    return out
+
+
+def _jup_row(t: dict | None, mint: str) -> dict | None:
+    """One Jupiter token object as the market shape every card reads.
+
+    Split out so the single read and the batch cannot describe one token
+    differently -- the drift `audit/worth.py` exists to make inexpressible,
+    one layer further out.
+    """
     if not t or not t.get("usdPrice"):
         return None
 

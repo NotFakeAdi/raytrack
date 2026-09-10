@@ -19,6 +19,7 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ScoreChip } from "../components/DataTable";
+import { Term } from "../lib/glossary";
 import { ExportMenu, StatusControl, WatcherControl } from "../components/WalletActions";
 import { WalletTrackPanel } from "../components/WalletTrackPanel";
 import { LineChart, Meter } from "../lib/charts";
@@ -188,7 +189,7 @@ export default function WalletDetail() {
             {/* ---------------------------------------------- the three axes */}
             <div className="stats" style={{ marginBottom: 12 }}>
               <Stat
-                label="Discovery value" big
+                label={<Term name="Discovery Value" />} big
                 value={
                   <ScoreChip
                     value={w.discovery?.score?.score}
@@ -200,7 +201,7 @@ export default function WalletDetail() {
                 hint={`how much it has been worth to us · ${w.discovery?.score?.confidence ?? "no"} confidence`}
               />
               <Stat
-                label="Trust" big
+                label={<Term name="Trust" />} big
                 value={
                   <ScoreChip value={w.trust?.score} band={w.trust?.band}
                              lines={w.trust?.why} cautions={w.trust?.cautions}
@@ -209,7 +210,7 @@ export default function WalletDetail() {
                 hint="how much to believe the rest of this page"
               />
               <Stat
-                label="Wallet quality"
+                label={<Term name="Wallet Quality" />}
                 value={<ScoreChip value={scoreOf("smart_money")} />}
                 hint="how good a trader it looks like"
               />

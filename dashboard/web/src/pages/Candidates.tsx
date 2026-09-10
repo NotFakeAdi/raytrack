@@ -54,7 +54,9 @@ export default function Candidates() {
     <>
       <div className="page-head">
         <h1>Candidates</h1>
-        <span className="sub">wallets worth a person's attention</span>
+        <span className="sub">
+          recommended, never promoted — the system suggests and you approve
+        </span>
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
       </div>

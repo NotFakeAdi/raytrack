@@ -255,7 +255,9 @@ export function Stat({
   to,
   big,
 }: {
-  label: string;
+  // ReactNode, so a label can carry its own glossary definition rather than
+  // repeating the wording in a `hint` that then drifts from it.
+  label: React.ReactNode;
   value: React.ReactNode;
   hint?: React.ReactNode;
   tone?: "ok" | "warn" | "bad" | "muted";

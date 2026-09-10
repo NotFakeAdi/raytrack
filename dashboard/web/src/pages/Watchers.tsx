@@ -163,7 +163,9 @@ export default function Watchers() {
     <>
       <div className="page-head">
         <h1>Watchers</h1>
-        <span className="sub">wallets under ongoing watch</span>
+        <span className="sub">
+          approved monitoring — a wallet is here because a person put it here
+        </span>
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
       </div>

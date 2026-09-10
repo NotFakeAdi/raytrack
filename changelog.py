@@ -16,6 +16,70 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.11.106",
+        "headline": "A high score on a deployer is not a verdict on the token",
+        "notes": [
+            "<b>The number you have been reading was answering a different "
+            "question.</b> A deployment signal says how interesting the "
+            "WALLET is. It has never said whether the thing that wallet "
+            "launched can be bought and sold, and the two were arriving as "
+            "one figure — which is how a 98 out of 100 ended up printed over "
+            "a token with no way out of it.",
+        ],
+        "added": [
+            "<b>Every deployment alert now carries three separate answers.</b> "
+            "DEPLOYMENT SIGNAL — how interesting the deployer is. "
+            "TRADEABILITY — whether a route was found in both directions. "
+            "RISK — what is obviously wrong with the token. They are printed "
+            "apart because they are not the same judgement, and the card says "
+            "outright that the signal is not a trade rating.",
+            "<b>Sellability is checked by quoting the way out, not just the "
+            "way in.</b> A buy is quoted, then a sell of exactly what that buy "
+            "would produce. On live launches this separates tokens that route "
+            "both ways from ones that only route inward.",
+            "<b>A block list of three, and everything else warns.</b> An alert "
+            "is stopped only when the venue itself refuses the token, when "
+            "there is no market at all, or when the pool is nominal. A refused "
+            "sell leg warns instead: a pool minutes old may simply not have "
+            "its reverse leg indexed yet, and one check cannot tell that from "
+            "a real restriction. There is a setting to make it a block.",
+            "<b>Every card now lists what was NOT checked.</b> A check that "
+            "did not run is named rather than quietly left out, because an "
+            "absent check and a passed one look identical when one of them is "
+            "simply missing from the card.",
+            "<b>The dashboard shows tradeability and risk as columns</b> beside "
+            "the signal, a walk of where deployments stop, and a generated "
+            "answer to «when will I get an alert?» that now includes the "
+            "security half.",
+        ],
+        "fixed": [
+            "<b>«Qualified: 40» was counting wallets nothing is known about.</b> "
+            "It meant «not rejected» and was read as «these are good», so a "
+            "wallet with three trades sat in the same number as one with a "
+            "two-year record. Split into usable and needs-more-evidence.",
+            "<b>Search could not find a deployment at all.</b> A contract that "
+            "was spotted but never alerted on has no alert row, so pasting its "
+            "address returned nothing — which reads as «never seen», the one "
+            "thing the deployment record exists to answer.",
+            "<b>The token list offered three chains of five</b>, so BNB and "
+            "Robinhood could not be filtered to at all.",
+            "Eleven ranking tabs are now grouped under the four questions they "
+            "answer.",
+        ],
+        "known": [
+            "<b>Both routes can only be verified on Solana.</b> No free way "
+            "exists to quote a trade on Ethereum, Base, BNB or Robinhood, so "
+            "those chains report tradeability as not measurable rather than "
+            "guessing. That is a gap, not a fault, and the card says which.",
+            "<b>LP lock status cannot be established anywhere.</b> It is "
+            "reported as unknown on every chain, and unknown is deliberately "
+            "not the same word as unlocked.",
+            "<b>A quote proves a route exists, not that a transfer will "
+            "succeed.</b> Nothing here simulates an actual trade. No card will "
+            "ever call a token safe.",
+        ],
+    },
+    {
         "version": "2026.09.11.105",
         "headline": "The dashboard explains itself",
         "added": [

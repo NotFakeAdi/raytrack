@@ -75,7 +75,11 @@ export default function Compare() {
     <>
       <div className="page-head">
         <h1>Compare</h1>
-        <span className="sub">two to five wallets, laid out rather than scored</span>
+        <span className="sub">
+          two to five wallets on each axis separately. There is deliberately no
+          combined winner: the axes measure different things and averaging them
+          would invent a number none of them supports
+        </span>
       </div>
 
       <div className="filters">

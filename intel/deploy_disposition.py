@@ -65,6 +65,17 @@ DUPLICATE = "DUPLICATE"
 CHAT_DISABLED = "CHAT_DISABLED"
 SEND_FAILED = "SEND_FAILED"
 
+# Which threshold belongs to which trigger. Named here rather than tested
+# inline so the mapping is one readable table -- and so a trigger added
+# without a row appears in none of them, which fails open (no extra gate)
+# rather than silently acquiring all three.
+#
+# `funded_deploy` is deliberately NOT a wealth trigger: its deployer is
+# expected to be a fresh wallet, and the rich party is the funder.
+WEALTH_TRIGGERS = frozenset({"rich_deploy", "first_deploy", "dormant_deploy"})
+FUNDING_TRIGGERS = frozenset({"funded_deploy", "funded_buy"})
+DORMANCY_TRIGGERS = frozenset({"dormant_deploy"})
+
 # Every filter code, mapped to the disposition that reports it. One table, so
 # a code added to `deploy_filter` without a mapping shows up as itself rather
 # than being silently folded into a catch-all.
@@ -187,30 +198,60 @@ def for_chat(assessment: dict, settings: dict, *,
     # BELOW_SCORE. A candidate rejected for an unread wallet worth is a
     # coverage problem; one rejected for a low score is a threshold question,
     # and §10 turns on being able to tell them apart before tuning anything.
+    # Each threshold gates the trigger it belongs to, and no others.
+    #
+    # All three used to apply to every trigger, and it suppressed the feature
+    # in three separate ways -- measured against the shipped defaults
+    # (min_wealth $50k, min_funding $50k):
+    #
+    #   a rich wallet's DORMANT deploy with no traceable funder
+    #       -> MISSING_FUNDING. min_funding is the bar for "a rich wallet
+    #          backed this"; a dormant deploy is about the gap, and most
+    #          deployers have no non-CEX funder to find.
+    #   §14's headline pattern, a $8.4M wallet funding a fresh one that
+    #   deploys three minutes later
+    #       -> MISSING_WEALTH, "worth $420 is under $50,000". The deployer
+    #          being poor is the POINT of that pattern; the rich party is the
+    #          funder, and requiring both blocked it outright.
+    #
+    # `_trigger_for` already applies min_wealth when deciding whether a
+    # deployment is "rich" and min_funding when deciding whether it is
+    # "funded", so a trigger arrives here having passed its own bar. What
+    # follows re-checks it per chat -- the trigger was named under this chat's
+    # settings, but the assessment behind it was made under `_widest`.
     worth = a.get("worth")
-    need_worth = float(th.get("min_wealth") or 0)
-    if need_worth:
-        if worth is None:
-            return MISSING_WEALTH, "the deployer's worth was never read"
-        if float(worth) < need_worth:
-            return MISSING_WEALTH, (f"worth ${float(worth):,.0f} is under "
-                                    f"${need_worth:,.0f}")
-    need_funding = float(th.get("min_funding") or 0)
-    if need_funding:
-        fund = (a.get("funding") or {}).get("usd")
-        if fund is None:
-            return MISSING_FUNDING, "no funding could be traced"
-        if float(fund) < need_funding:
-            return MISSING_FUNDING, (f"funding ${float(fund):,.0f} is under "
-                                     f"${need_funding:,.0f}")
-    need_dormant = float(th.get("min_dormant_days") or 0)
-    if need_dormant:
-        gap = (a.get("history") or {}).get("gap_days")
-        if gap is None:
-            return MISSING_HISTORY, "no prior deployment to measure a gap from"
-        if float(gap) < need_dormant:
-            return MISSING_HISTORY, (f"{float(gap):.0f}d since its last deploy, "
-                                     f"under {need_dormant:.0f}d")
+    if trigger in WEALTH_TRIGGERS:
+        need_worth = float(th.get("min_wealth") or 0)
+        if need_worth:
+            if worth is None:
+                return MISSING_WEALTH, "the deployer's worth was never read"
+            if float(worth) < need_worth:
+                return MISSING_WEALTH, (f"worth ${float(worth):,.0f} is under "
+                                        f"${need_worth:,.0f}")
+    if trigger in FUNDING_TRIGGERS:
+        need_funding = float(th.get("min_funding") or 0)
+        if need_funding:
+            f_ = a.get("funding") or {}
+            fund = f_.get("usd")
+            if fund is None:
+                # A trace that could not run and one that found nothing are
+                # different answers, and only the second is about this
+                # deployment. `searched` distinguishes them.
+                return MISSING_FUNDING, (
+                    "no funding could be traced" if f_.get("searched", True)
+                    else f_.get("reason") or "the funding trace could not run")
+            if float(fund) < need_funding:
+                return MISSING_FUNDING, (f"funding ${float(fund):,.0f} is under "
+                                         f"${need_funding:,.0f}")
+    if trigger in DORMANCY_TRIGGERS:
+        need_dormant = float(th.get("min_dormant_days") or 0)
+        if need_dormant:
+            gap = (a.get("history") or {}).get("gap_days")
+            if gap is None:
+                return MISSING_HISTORY, "no prior deployment to measure a gap from"
+            if float(gap) < need_dormant:
+                return MISSING_HISTORY, (f"{float(gap):.0f}d since its last "
+                                         f"deploy, under {need_dormant:.0f}d")
 
     if already_sent:
         return DUPLICATE, "this chat already has this card"

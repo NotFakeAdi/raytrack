@@ -138,6 +138,22 @@ def score(*, worth_usd=None, history=None, funding=None, track_record=None,
         missing.append("deployment history")
 
     # --- funding ----------------------------------------------------------
+    #
+    # A trace that could not RUN contributes nothing and is reported as
+    # missing; a trace that ran and found no backer contributes zero, which is
+    # a real reading. Measured before this split existed, on one dormant
+    # candidate: trace never attempted 96, explorer refused 75, chain cannot
+    # trace 75, genuinely unfunded 75. So a provider having a bad minute cost
+    # 21 points and was indistinguishable from a finding -- and on BNB and
+    # Robinhood, where the trace can never succeed, every candidate carried
+    # that penalty permanently for a capability the chain does not have.
+    #
+    # `searched` comes from `deploy_funding.trace`. A funding dict from
+    # anywhere else without the key is treated as searched, because every
+    # pre-existing caller passed one only when it had a real answer.
+    if funding and not funding.get("searched", True):
+        missing.append("funding trace")
+        funding = None
     if funding:
         usd = funding.get("usd")
         gap = funding.get("gap_seconds")

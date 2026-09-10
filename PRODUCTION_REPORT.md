@@ -390,6 +390,203 @@ the model layer.
 
 ---
 
+## 11b. Deployment intelligence
+
+Chain-wide surveillance for new token launches, the wallet behind each one,
+and a Telegram card when that wallet is worth knowing about. Configured per
+chat with `/deployintel`; it ships OFF and sends nothing until a chat enables
+it. Collection is **not** gated on that — see below.
+
+Every claim below is labelled: **[code]** verified from source or the offline
+suite, **[live]** observed in production on 2026-09-10, **[limit]** a known
+limitation.
+
+### Architecture
+
+Two halves, deliberately independent **[code]**:
+
+```
+COLLECT  (always on, cheap, ~13 provider calls/pass)
+    rpc_first_mint    address-less eth_getLogs -> token creation
+    gt_new_pools      GeckoTerminal /new_pools -> new pools
+        both merged onto ONE row per (chain, token)
+             |
+        deployments table, priority scored from local data only
+             |
+ENRICH   (bounded, prioritised, resumable -- MAX_ENRICH_PER_POLL = 12)
+    claim -> resolve deployer -> history -> wealth -> funding -> signal
+             |
+    candidate disposition, then ONE disposition per (candidate, chat)
+             |
+    Telegram send -> deployment_alerts
+```
+
+The single production loop is `app.deployintel_worker`, started at
+`app.py:125` and cancelled on shutdown; `POLL_SECONDS = 60` **[code]**. There
+is no second loop — a `deploy_worker.worker()` that nothing started was
+removed, and a test asserts exactly one `while True` deployment loop exists
+**[code]**.
+
+**Collection is unconditional.** It runs whether or not any chat has alerts
+on, because the deployment record is what every later first-ever and dormancy
+verdict is built from and it cannot be backfilled for an hour nobody was
+listening. Only *sending* is gated per chat **[code]**.
+
+### Chain coverage
+
+| Chain | Creation detection | Pool discovery | Deployer | Wallet wealth / funding |
+|---|---|---|---|---|
+| Ethereum | yes, address-less `eth_getLogs` | yes | yes | yes |
+| Base | yes, address-less `eth_getLogs` | yes | yes | yes |
+| Robinhood | yes, address-less `eth_getLogs` | yes | yes | no explorer |
+| Solana | **no** — pool discovery only | yes | yes | yes |
+| BNB | **no** — pool discovery only | yes | yes | no explorer |
+
+Solana is pool-only because the token program emits >100 signatures a second,
+which cannot be paged on any budget. BNB is pool-only because no free RPC
+answers an address-less log query. Both are recorded as such on `/health`
+and neither is a configuration away **[code]**.
+
+BNB and Robinhood can name a deployer and can never read that deployer's
+wallet — no Blockscout instance exists for either. No wealth-requiring
+trigger can fire there, and the card says so rather than printing zeroes
+**[code]**.
+
+### Queue and fairness
+
+Three mechanisms, weakest to strongest **[code]**:
+
+1. **Age bonus** — `effective_priority` adds up to 25 points over 6 hours.
+   Soft; deliberately never enough to lift a worthless row over a known rich
+   deployer.
+2. **Oldest reserve** — 2 slots per pass go to the longest waiters whatever
+   they score. Each fairness rule draws its **own** bounded candidate set;
+   a single ranked pool sliced three ways meant the longest waiter was not
+   in the pool at all.
+3. **Creation reserve** — pool-less creations cannot earn liquidity points
+   and would otherwise never win a slot.
+
+Verified by driving the store **[code]**: an old low-priority row is claimed
+on the very next pass against 60 higher-scoring arrivals; one pool-less
+creation at priority 5 is claimed alongside 200 rich pools at priority 90+.
+
+**Lifecycle.** `claim_for_enrichment` increments `attempts` on every claim and
+selects `attempts < max_attempts` (3). Measured end to end **[code]**:
+
+```
+attempt 1 fail -> FAILED, attempts=1, retry in 900s
+attempt 2 fail -> FAILED, attempts=2, retry in 1800s
+attempt 3 fail -> FAILED, attempts=3, retry in 3600s
+attempt 4      -> NOT CLAIMABLE (attempts == max)
+after 24h      -> retire_stale moves it to STALE
+```
+
+At every step the raw row — chain, token, source, kind, timestamps — is
+intact, and the row is never deleted. STALE removes a candidate from the
+**queue**, not from the table. A pool arriving for a pool-less creation
+resets `attempts` to 0 and re-queues the row for a second look, on the same
+row rather than a new one **[code]**.
+
+### Deduplication
+
+One row per `(chain, token)`; both feeds merge onto it and both sources are
+kept, with `first_source` recording which saw it first **[code]**. Alerts are
+unique per `(chain, deployment, chat, trigger)`. `already_alerted` tests
+`message_id IS NOT NULL` rather than row existence, so a card Telegram
+refused is retried rather than suppressed as a duplicate forever **[code]**.
+
+### Send accounting
+
+`_send_one` returns `(result, error)` and only a real delivery increments
+`alerted`. All response shapes verified **[code]**: a dict with
+`result.message_id` and a bare integer both count as sent; `{"ok": false}`, a
+raised exception, `None`, and a malformed `{}` all count as failures, store no
+`message_id`, and leave the candidate retryable.
+
+### Dispositions
+
+Every enriched candidate gets one outcome, and every `(candidate, chat)` pair
+gets its own — `_widest` decides only what to **enrich**, never what to send.
+Two chats with different chains, triggers and floors reach different verdicts
+from one shared assessment **[code]**.
+
+Observed over 5 consecutive passes, 50 enriched candidates **[live]**:
+
+```
+stage-2 exclusions   NO_DEPLOYER 33 · STALE 5 · NOT_TRADEABLE 5
+candidate verdicts   AWAITING_POOL 16 · WOULD_ALERT 1
+per-chat rejections  AWAITING_POOL 32 · BELOW_SCORE 2
+sends                0 attempted, 0 delivered, 0 failed
+```
+
+So the current zero-alert result is **coverage-dominated, not threshold-
+dominated**: two thirds of enriched candidates cannot have their deployer
+resolved at all, and the next largest group is correctly waiting for a pool.
+Only two candidate-chat pairs in the window were rejected on score.
+
+### Provider usage
+
+Measured over the same 5 passes **[live]**:
+
+```
+detected            837   (gt_new_pools 456 · rpc_first_mint 381)
+new rows stored     129
+enriched             50   (capped at 10/pass by the idle/active budget)
+provider calls      234
+calls per enriched candidate   4.68
+```
+
+Detection is ~13 calls per pass; the rest is enrichment. No paid provider is
+used anywhere in this pipeline.
+
+### Known limitations
+
+1. **The queue cannot drain, and rows will age out unexamined.** [live]
+   Measured across 5 consecutive passes: arrivals 17–38 new rows/pass against
+   an enrichment budget of 10, `waiting` growing monotonically 5,969 → 6,012,
+   `oldest_waiting_age` 13,274s → 13,548s. `/health` states this itself:
+   *"never at this rate ... candidates over that age are retired unexamined."*
+   The 24h stale horizon is what bounds the backlog; the backlog had not yet
+   reached it, so `STALE` was still 0 during the window. The oldest cohort
+   does drain (5 → 3 → 1 rows in that second before moving on), so the
+   fairness reserve is working — it is simply outpaced.
+
+2. **Deployer resolution fails once a candidate is older than the chain's log
+   lookback window.** [live] The EVM route walks back from the chain head, and
+   `max_log_lookback` is 64 blocks on Ethereum — **12.8 minutes** of history —
+   against a backlog running ~3.8 hours behind. Measured against live pools:
+   Solana 8/8 at ~5 minutes, Base 8/8 up to 23 minutes, Ethereum 1/8 with
+   everything past 33 minutes returning *"no logs in the recent range"*. This
+   is the direct cause of `NO_DEPLOYER 33/50` above, and it means limitation 1
+   and this one compound: the longer the queue, the fewer candidates are
+   resolvable at all.
+
+3. **The creation feed cannot tell a new token's first mint from an
+   established token's routine mint.** [live] `_events` keeps the earliest
+   mint log per contract *within the scan window*, and the only guard is
+   `MAX_MINTS_PER_TOKEN = 40`. USDC on Base
+   (`0x833589fcd6edb6…`) was observed being emitted as a `token_creation`,
+   and its stored `deploy_tx` is a routine 2026 mint rather than its creation
+   — the explorer names a different transaction entirely. These rows currently
+   fail resolution rather than producing false alerts, but the permanent
+   record is polluted, and that record is what first-ever verdicts read.
+
+4. **`deploy_tx` is captured and never used.** [code] `deploy_mints` stores
+   the transaction hash of the mint log it detected; `intel/deployer` re-
+   derives the transaction by walking logs instead. Using the stored hash
+   would be one call and age-independent — but per limitation 3 it is not
+   reliably the creation transaction, so it cannot simply be trusted. Fixing
+   3 is a precondition for fixing this.
+
+5. **Funding trace is one hop.** [code] §16 permits 2–3; only the direct
+   funder is walked.
+
+6. **`funded_buy` has no detector.** [code] The trigger is listed in the
+   settings vocabulary and marked pending in `/deployintel`; nothing can
+   currently emit it, and the toggle refuses rather than storing a preference
+   nothing reads.
+---
+
 ## 12. Known limitations
 
 1. **The machinery gate is EVM-only.** `MACHINE_TXS` lives in `judge_base`.

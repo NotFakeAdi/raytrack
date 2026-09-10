@@ -57,16 +57,29 @@ async def trace(client, chain, wallet: str, *, hops: int = DEFAULT_HOPS,
     including it would build the §14 sequence backwards.
     """
     ch = chains.get(chain) if isinstance(chain, str) else chain
+    # `searched` is the difference between "we looked and this wallet has no
+    # backer" and "we could not look". Both used to come back as an identical
+    # shape -- funder None, usd None, a reason nobody read -- and
+    # `deploy_score` scored the funding axis 0.0 for both, so a Base explorer
+    # having a bad minute cost a candidate 21 points and read exactly like a
+    # wallet nobody had funded. That is the "a failed lookup is not a finding"
+    # rule, which this file was on the wrong side of.
+    #
+    # False until a provider actually answers. Only the paths below that
+    # completed a search set it True.
     out = {"chain": getattr(ch, "key", chain), "wallet": wallet,
            "funder": None, "usd": None, "amount": None, "asset": None,
            "tx": None, "ts": None, "gap_seconds": None, "is_exchange": False,
            "hops": 0, "quality": "unknown", "reason": None, "calls": 0,
-           "path": []}
+           "searched": False, "path": []}
     if ch is None:
         out["reason"] = "unknown chain"
         return out
     if not ch.can(chains.WALLET_HISTORY):
         # The honest answer on BNB and Robinhood, and it is NOT "no funder".
+        # Permanent on those chains, which is why scoring it as zero funding
+        # penalised every candidate there forever for a capability the chain
+        # does not have.
         out["reason"] = f"{ch.key} has no wallet history source"
         return out
 
@@ -80,8 +93,15 @@ async def trace(client, chain, wallet: str, *, hops: int = DEFAULT_HOPS,
         return out
 
     if not first:
-        out["reason"] = out["reason"] or "no incoming funding found"
+        # A helper sets `reason` when it was PREVENTED (an explorer refusing,
+        # a history too deep to page). Reaching here with no reason means it
+        # searched and there was nothing -- which IS a finding, and the only
+        # case that legitimately scores zero.
+        if not out["reason"]:
+            out["searched"] = True
+            out["reason"] = "no incoming funding found"
         return out
+    out["searched"] = True
 
     out.update(first)
     out["hops"] = 1

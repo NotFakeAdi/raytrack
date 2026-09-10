@@ -16083,16 +16083,31 @@ def test_each_chat_decides_for_itself():
                      _settings(thresholds={"min_score": 10,
                                            "min_wealth": 1_000_000}))[0],
           d.MISSING_WEALTH)
-    check("untraceable funding is MISSING_FUNDING",
-          d.for_chat(_fake_assessment(funding=None),
+    # ...but each threshold gates only the trigger it belongs to. These two
+    # used to be asserted against `rich_deploy`, which is what the bug looked
+    # like from inside the suite: a funding bar and a dormancy bar applied to
+    # a trigger about neither, and the test agreed with them.
+    check("untraceable funding is MISSING_FUNDING on a FUNDED trigger",
+          d.for_chat(_fake_assessment(funding=None, trigger="funded_deploy"),
                      _settings(thresholds={"min_score": 10,
                                            "min_funding": 10_000}))[0],
           d.MISSING_FUNDING)
-    check("no prior deployment is MISSING_HISTORY",
-          d.for_chat(_fake_assessment(gap_days=None),
+    check("but a funding bar does not block a rich deploy",
+          d.for_chat(_fake_assessment(funding=None, trigger="rich_deploy"),
+                     _settings(thresholds={"min_score": 10,
+                                           "min_funding": 10_000}))[0],
+          d.WOULD_ALERT)
+    check("no prior deployment is MISSING_HISTORY on a DORMANT trigger",
+          d.for_chat(_fake_assessment(gap_days=None,
+                                      trigger="dormant_deploy"),
                      _settings(thresholds={"min_score": 10,
                                            "min_dormant_days": 180}))[0],
           d.MISSING_HISTORY)
+    check("but a dormancy bar does not block a first-ever deploy",
+          d.for_chat(_fake_assessment(gap_days=None, trigger="first_deploy"),
+                     _settings(thresholds={"min_score": 10,
+                                           "min_dormant_days": 180}))[0],
+          d.WOULD_ALERT)
 
 
 def test_a_telegram_failure_is_never_counted_as_an_alert():
@@ -16304,6 +16319,242 @@ def test_solana_and_bnb_stay_honestly_pool_based():
         check(f"{key} says why", bool(dm.COVERAGE[key]["note"]), True)
     for key in ("ethereum", "base", "robinhood"):
         check(f"{key} does have one", dm.COVERAGE[key]["creation"], "full")
+
+
+def test_a_funding_bar_does_not_suppress_triggers_that_are_not_about_funding():
+    """Found by the final audit pass, with the SHIPPED defaults.
+
+    `for_chat` applied every threshold to every trigger, so `min_funding` --
+    which exists to answer "did a rich wallet back this" -- also had to be
+    cleared by a dormant deploy, a first-ever deploy and a plain rich deploy.
+    Most deployers have no traceable non-CEX funder, and two of the five
+    chains cannot trace one at all, so at the default $50,000 this refused
+    almost everything that was not a funding story.
+
+    Measured on one rich dormant candidate scoring exactly the 75 floor:
+    MISSING_FUNDING at the default, WOULD_ALERT with min_funding at 0. The
+    threshold nobody had touched was the thing rejecting it.
+    """
+    import time
+    from intel import deploy_disposition as d
+    from intel import deploy_history as dh, deploy_score as dsc
+    from services import deploy_intel, deploy_settings as st
+
+    now = int(time.time())
+    day = 86400
+    token = {"liq_usd": 40_000.0, "fdv_usd": 200_000.0}
+    # A trace that RAN and found no backer -- a real finding, not a failure.
+    none_found = {"funder": None, "usd": None, "searched": True,
+                  "reason": "no incoming funding found"}
+
+    def candidate(hist, worth, funding):
+        return {"event": {"chain": "base", "token": "0x" + "1" * 40,
+                          "symbol": "T", "age_seconds": 60, "source": "t",
+                          "kind": "pool_created", **token},
+                "resolution": {"deployer": "0x" + "2" * 40, "quality": "high"},
+                "history": hist, "funding": funding, "worth": worth,
+                "score": dsc.score(worth_usd=worth, history=hist,
+                                   funding=funding, token=token,
+                                   automation=5),
+                "calls": 3, "stage": 5}
+
+    s = st.defaults()
+    s["enabled"] = True
+    s["chains"] = ["base"]
+
+    dormant = dh.classify([{"deployed_at": now - x * day}
+                           for x in (425, 455, 480, 510, 540)], now)
+    a = candidate(dormant, 5_000_000.0, none_found)
+    a["trigger"] = deploy_intel.trigger_for(a, s)
+    check("a rich wallet waking up after 14 months is a dormant deploy",
+          a["trigger"], "dormant_deploy")
+    verdict, why = d.for_chat(a, s, already_sent=False, trigger=a["trigger"])
+    check("and an untraceable funder no longer refuses it",
+          verdict, d.WOULD_ALERT)
+
+    # The bar still applies where it means something.
+    funded = {"funder": "0x" + "9" * 40, "usd": 1_000.0, "gap_seconds": 300,
+              "is_exchange": False, "funder_worth": 9_000_000.0,
+              "searched": True}
+    b = candidate(dh.classify([], now), 100.0, funded)
+    # min_score dropped for this one only: score is checked BEFORE the
+    # thresholds, so at the default floor this candidate returns BELOW_SCORE
+    # and never reaches the funding gate the check is about. Asserting it
+    # without lowering the floor tests the wrong branch and passes for the
+    # wrong reason.
+    low = {**s, "thresholds": {**s["thresholds"], "min_score": 10}}
+    check("a $1k backer does not clear a $50k funding bar",
+          d.for_chat(b, low, already_sent=False,
+                     trigger="funded_deploy")[0], d.MISSING_FUNDING)
+
+
+def test_the_rich_wallet_funds_a_fresh_wallet_pattern_is_not_blocked_by_wealth():
+    """§14's headline pattern, refused by the deployer's own poverty.
+
+    "RICH WALLET -> meaningful non-CEX funding -> WALLET B -> deployment" is
+    the case the brief calls one of the highest-value patterns, and the
+    deployer in it is a fresh wallet BY DEFINITION -- the rich party is the
+    funder. `for_chat` applied `min_wealth` to it anyway, so the exact shape
+    the brief describes came back MISSING_WEALTH, "worth $420 is under
+    $50,000", at the shipped defaults.
+    """
+    import time
+    from intel import deploy_disposition as d
+    from intel import deploy_history as dh, deploy_score as dsc
+    from services import deploy_intel, deploy_settings as st
+
+    now = int(time.time())
+    token = {"liq_usd": 40_000.0, "fdv_usd": 200_000.0}
+    funding = {"funder": "0x" + "9" * 40, "usd": 90_000.0,
+               "gap_seconds": 180, "is_exchange": False,
+               "funder_worth": 8_400_000.0, "searched": True}
+    hist = dh.classify([], now, coverage_from=now - 200 * 86400)
+    a = {"event": {"chain": "base", "token": "0x" + "1" * 40, "symbol": "T",
+                   "age_seconds": 60, "source": "t", "kind": "pool_created",
+                   **token},
+         "resolution": {"deployer": "0x" + "2" * 40, "quality": "high"},
+         "history": hist, "funding": funding,
+         "worth": 420.0,                      # the fresh recipient
+         "score": dsc.score(worth_usd=420.0, history=hist, funding=funding,
+                            token=token, automation=5),
+         "calls": 3, "stage": 5}
+    s = st.defaults()
+    s["enabled"] = True
+    s["chains"] = ["base"]
+
+    check("the score reads the backer's money, not the deployer's",
+          any("8.4M" in w for w in a["score"]["why"]), True)
+    verdict, why = d.for_chat(a, s, already_sent=False,
+                              trigger="funded_deploy")
+    check("a fresh wallet funded by $8.4M is not refused for being poor",
+          verdict, d.WOULD_ALERT)
+
+    # And the wealth bar still governs the triggers that are about wealth.
+    check("a poor wallet's own deploy is still MISSING_WEALTH",
+          d.for_chat({**a, "worth": 420.0}, s, already_sent=False,
+                     trigger="rich_deploy")[0], d.MISSING_WEALTH)
+
+
+def test_a_funding_trace_that_could_not_run_is_not_scored_as_no_funding():
+    """The most repeated rule in this codebase, on the funding axis.
+
+    `deploy_funding.trace` returned an identical shape -- funder None, usd
+    None -- whether it had searched and found nothing or had been prevented
+    from searching at all, and `deploy_score` scored the funding axis 0.0 for
+    both. Measured on one dormant candidate: 96 when the trace was never
+    attempted, 75 when a Base explorer answered HTTP 500. So a provider
+    having a bad minute cost 21 points and was indistinguishable from a
+    finding -- and on BNB and Robinhood, where the trace can NEVER succeed,
+    every candidate carried that penalty permanently for a capability the
+    chain does not have.
+
+    `searched` is the discriminator. A completed search that found nothing
+    still scores zero, because that IS a reading.
+    """
+    import time
+    from intel import deploy_history as dh, deploy_score as ds
+
+    now = int(time.time())
+    day = 86400
+    hist = dh.classify([{"deployed_at": now - x * day}
+                        for x in (425, 455, 480, 510, 540)], now)
+    token = {"liq_usd": 40_000.0, "fdv_usd": 200_000.0}
+
+    def sc(funding):
+        return ds.score(worth_usd=5_000_000.0, history=hist, funding=funding,
+                        token=token, automation=5)
+
+    never = sc(None)
+    refused = sc({"funder": None, "usd": None, "searched": False,
+                  "reason": "explorer HTTP 500"})
+    blind = sc({"funder": None, "usd": None, "searched": False,
+                "reason": "bnb has no wallet history source"})
+    found_none = sc({"funder": None, "usd": None, "searched": True,
+                     "reason": "no incoming funding found"})
+
+    check("a refused explorer costs nothing",
+          refused["value"], never["value"])
+    check("nor does a chain that cannot trace at all",
+          blind["value"], never["value"])
+    check("and both are reported as unchecked rather than as zero",
+          "funding trace" in refused["missing"]
+          and "funding trace" in blind["missing"], True)
+    check("neither contributes a funding axis",
+          refused["axes"].get("funding") is None
+          and blind["axes"].get("funding") is None, True)
+
+    # A completed search finding nothing is a different answer, and it counts.
+    check("a search that found no backer does score zero",
+          found_none["axes"].get("funding"), 0.0)
+    check("which is lower than never having looked",
+          found_none["value"] < never["value"], True)
+    check("and is NOT reported as unchecked",
+          "funding trace" in found_none["missing"], False)
+
+
+def test_the_funding_tracer_says_whether_it_actually_searched():
+    """The flag the score above depends on, asserted at its source.
+
+    Driven through `trace` with stubbed providers rather than checked by
+    reading it: the value matters only if the real function sets it, and a
+    test of the consumer alone would pass with the producer never writing it.
+    """
+    import asyncio
+    from audit import chains
+    from intel import deploy_funding as df
+
+    class FakeResp:
+        def __init__(self, status=200, payload=None):
+            self.status_code = status
+            self._p = payload or {}
+
+        def json(self):
+            return self._p
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+    class Client:
+        def __init__(self, get=None, post=None):
+            self._get, self._post = get, post
+
+        async def get(self, *a, **k):
+            return self._get
+
+        async def post(self, *a, **k):
+            return self._post
+
+    base = chains.get("base")
+    bnb = chains.get("bnb")
+
+    # A chain with no wallet history cannot search at all.
+    out = asyncio.run(df.trace(Client(), bnb, "0x" + "1" * 40))
+    check("a chain with no history source did not search", out["searched"],
+          False)
+    check("and says why", "no wallet history" in (out["reason"] or ""), True)
+
+    # An explorer refusing is not an answer either.
+    out = asyncio.run(df.trace(Client(get=FakeResp(500)), base,
+                               "0x" + "1" * 40))
+    check("an explorer refusal did not search", out["searched"], False)
+    check("and reports the status", "500" in (out["reason"] or ""), True)
+
+    # An explorer answering with no incoming transfers IS an answer.
+    out = asyncio.run(df.trace(Client(get=FakeResp(200, {"items": []})), base,
+                               "0x" + "1" * 40))
+    check("an empty but successful read DID search", out["searched"], True)
+    check("and reports no funder found",
+          out["reason"], "no incoming funding found")
+    check("with no funder", out["funder"], None)
+
+    # And a real funder.
+    items = [{"value": str(3 * 10 ** 18), "timestamp": "2026-09-01T00:00:00Z",
+              "from": {"hash": "0x" + "9" * 40}, "hash": "0xtx"}]
+    out = asyncio.run(df.trace(Client(get=FakeResp(200, {"items": items})),
+                               base, "0x" + "1" * 40))
+    check("a real funder counts as searched", out["searched"], True)
+    check("and is named", out["funder"], "0x" + "9" * 40)
 
 
 if __name__ == "__main__":

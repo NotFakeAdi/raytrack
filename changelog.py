@@ -16,6 +16,36 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.10.101",
+        "headline": "Three thresholds were refusing deployments they were "
+                    "never meant to judge",
+        "fixed": [
+            "<b>A rich wallet waking up after 14 months was refused for "
+            "having no traceable funder.</b> The funding threshold applied to "
+            "every trigger, not just the funding one — so a dormant deploy, a "
+            "first-ever deploy and a plain rich deploy all had to clear a bar "
+            "about somebody else's money. Most deployers have no traceable "
+            "non-CEX funder and two chains cannot look for one at all.",
+            "<b>The rich-wallet-funds-a-fresh-wallet pattern could never "
+            "fire.</b> An $8.4M wallet funding a fresh one that deploys three "
+            "minutes later came back “worth $420 is under $50,000” "
+            "— the deployer being poor is the whole point of that pattern, "
+            "and the rich party is the funder.",
+            "<b>A provider having a bad minute cost a deployment 21 points.</b> "
+            "A funding trace that could not run scored the same as one that "
+            "ran and found nothing, so a refused explorer read as a finding — "
+            "and on the two chains that can never trace funding, every "
+            "candidate carried that penalty forever.",
+        ],
+        "known": [
+            "Deployer resolution still fails once a candidate has waited "
+            "longer than its chain can serve logs for — 12.8 minutes on "
+            "Ethereum, against a queue running hours behind. That is the "
+            "largest remaining gap and it is written up in the production "
+            "report rather than guessed at.",
+        ],
+    },
+    {
         "version": "2026.09.10.100",
         "headline": "Three things the last note said were fixed, and were not",
         "notes": [

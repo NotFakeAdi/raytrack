@@ -84,6 +84,12 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # new menu keeps the conservative defaults rather than a NULL that reads
     # as "allow everything".
     ("deployintel_settings", "ADD COLUMN risk JSON_"),
+    # v18: §5. What RayTrack is telling you to DO -- separate from status,
+    # tradeability and risk, because "SIGNAL 98 · TRADEABLE: not checked" was
+    # accurate in every field and still told an operator nothing.
+    ("deployments", "ADD COLUMN actionability TEXT_"),
+    ("deployments", "ADD COLUMN actionability_code TEXT_"),
+    ("deployments", "ADD COLUMN actionability_why TEXT_"),
     # v17: §21. "QUALIFIED: 40" counted every wallet that was not EXCLUDED --
     # including the ones labelled INSUFFICIENT DATA, which are wallets nothing
     # could be established about. A low-sample wallet then sat in the same

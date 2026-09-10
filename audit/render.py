@@ -3558,14 +3558,31 @@ def _deploy_validation_block(a: dict) -> list[str]:
         return []
     L: list[str] = []
 
+    # §7. What RayTrack is TELLING you, first, so the 98 above it can never be
+    # read on its own. `SIGNAL 98 · TRADEABLE: not checked` was accurate in
+    # every field and left the operator to guess what to do with it.
+    act = a.get("actionability") or {}
+    if act.get("label"):
+        L.append(f"<b>ALERT: {esc(str(act['label']))}</b>")
+        if act.get("why"):
+            L.append(f"<i>{esc(str(act['why']))}</i>")
+        L.append("")
+
     icon = ("✅" if v.get("verified") else
             "⛔" if v.get("confirmed_untradeable") else "⚠️")
-    L.append(f"{icon} <b>TRADEABILITY: {esc(str(v.get('state') or 'UNKNOWN'))}</b>")
+    # §8: its own heading, so the WHY block above -- which is about the
+    # DEPLOYER -- can never be read as a statement about the token.
+    L.append("📈 <b>TRADE / RISK</b>")
+    L.append(f"{icon} TRADEABILITY: <b>{esc(str(v.get('state') or 'UNKNOWN'))}</b>")
     L.append(f"<i>{esc(str(v.get('state_meaning') or ''))}</i>")
     L.append(f"Buy route: {esc(str(v.get('buy')))} · "
              f"Sell route: {esc(str(v.get('sell')))}")
     if v.get("round_trip_pct") is not None:
         L.append(f"Round trip: {float(v['round_trip_pct']):.1f}% of the buy")
+    # §17. "Jupiter route verified", never "Axiom tradable" -- the evidence is
+    # about an aggregator's routing, not about any particular venue's UI.
+    if v.get("route_source") and v.get("verified"):
+        L.append(f"<i>{esc(str(v['route_source']))} verified</i>")
     bits = []
     if v.get("venue"):
         bits.append(f"Venue: {esc(str(v['venue']))}")
@@ -3750,8 +3767,6 @@ def deploy_alert(a: dict) -> str:
         L.append("<i>how interesting the deployer is — not a trade rating</i>")
         L.append("")
 
-    L += _deploy_validation_block(a)
-
     # --- why (§39: 3-5 lines, no paragraphs) -------------------------------
     why = (sc.get("why") or [])[:5]
     if why:
@@ -3765,6 +3780,11 @@ def deploy_alert(a: dict) -> str:
     if missing:
         L.append(f"<i>Not checked: {esc(', '.join(missing[:4]))}</i>")
         L.append("")
+
+    # §8. WHY is about the DEPLOYER. Everything below is about the TOKEN, and
+    # printing it above the WHY made the trade evidence read as the reasoning
+    # for the deployer verdict.
+    L += _deploy_validation_block(a)
 
     # --- the contract, in full ---------------------------------------------
     # In a <code> block as well as on a copy button: tap-to-copy on a code

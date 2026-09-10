@@ -1742,6 +1742,10 @@ async def health():
         di["token_validation"] = {
             "validated_last_pass": di.get("validated"),
             "risk_blocked_last_pass": di.get("risk_blocked"),
+            # §21: whether the feed is quiet because nothing happened, or
+            # because everything interesting failed a gate.
+            "actionability_last_pass": di.get("actionability"),
+            "intelligence_only_last_pass": di.get("intel_only"),
             "tradeability_last_pass": di.get("tradeability"),
             "risk_levels_last_pass": di.get("risk_levels"),
             # Said here because it is the most surprising fact about the

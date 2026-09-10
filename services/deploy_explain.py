@@ -192,7 +192,58 @@ def rules(chat_id) -> dict:
     out["will_not_alert"] += [r["blocks"] for r in out["risk"]["policy"]
                               if r.get("blocks")]
     out["steps"] = _steps(s)
+    out["modes"] = _modes(s)
     return out
+
+
+def _modes(s: dict) -> list[dict]:
+    """§14. The three outcomes, generated from the live policy.
+
+    Written from the settings the worker actually reads, because the page copy
+    describing this has drifted twice already -- it described a new-pool feed
+    for a month after the creation scan shipped.
+    """
+    from intel import actionability as act
+    from services import token_check
+    r = s.get("risk") or {}
+    mode = r.get("alert_mode", "actionable_only")
+    quotable = sorted(token_check.QUOTABLE)
+    other = [c for c in (s.get("chains") or []) if c not in quotable]
+    return [
+        {"mode": act.ACTIONABLE, "label": "ACTIONABLE ALERT",
+         "sends": True,
+         "when": [
+             "A configured deployment trigger matches.",
+             f"It scores at least "
+             f"{int(float((s.get('thresholds') or {}).get('min_score') or 0))}.",
+             f"A buy AND a sell route are quoted — possible on "
+             f"{', '.join(quotable) or 'no chain here'} only.",
+             "Your risk policy passes.",
+             "Your chain and filter settings allow it, and it has not been "
+             "sent before.",
+         ]},
+        {"mode": act.INTELLIGENCE_ONLY, "label": "INTELLIGENCE ONLY",
+         "sends": mode == act.MODE_WITH_INTEL,
+         "when": [
+             (f"The chain cannot quote a route at all "
+              f"({', '.join(other) or 'none selected'}), so nothing can be "
+              f"verified either way."),
+             "Or a buy routes and the sell leg does not — unverified, which "
+             "is not a confirmed failure.",
+             ("Stored and visible in RayTrack. "
+              + ("Sent to Telegram, because this chat's alert mode includes "
+                 "intelligence-only." if mode == act.MODE_WITH_INTEL else
+                 "NOT sent to Telegram: this chat is set to actionable only.")),
+         ]},
+        {"mode": act.BLOCKED, "label": "BLOCKED", "sends": False,
+         "when": [
+             "The venue itself reports the token cannot be traded.",
+             "Or there is no market at all, or the pool is nominal.",
+             "Or your risk policy refused it.",
+             "The deployment, deployer, score and validation are all still "
+             "stored — only the card is withheld.",
+         ]},
+    ]
 
 
 def _risk_rules(s: dict) -> dict:

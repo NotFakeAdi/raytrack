@@ -750,6 +750,80 @@ a chat that wants it.
 4. **The two original bad alerts are annotated, not blocked**, under the
    default policy. They carry TRADEABILITY: BUYABLE_ONLY and RISK: MEDIUM.
 
+---
+
+## 11d. Actionable vs intelligence-only
+
+The token validation in §11c established WHAT IS TRUE about a token. It did not
+say what RayTrack was telling you to DO, and the default policy let this go out
+as an ordinary Telegram card: [live]
+
+    SIGNAL: 98 EXCEPTIONAL
+    TRADEABLE: not checked
+    RISK: not_checked
+
+Every field is accurate. Together they tell an operator nothing, and the card's
+shape -- identical to a fully verified one -- implies they should act.
+
+### The fourth concept [code]
+
+| | answers |
+|---|---|
+| DEPLOYMENT SIGNAL | how interesting the deployer is |
+| TRADEABILITY | whether a route was established |
+| RISK | what is wrong with the token |
+| **ACTIONABILITY** | **what RayTrack is telling you to do** |
+
+`ACTIONABLE` / `INTELLIGENCE_ONLY` / `BLOCKED`, in `intel/actionability.py`.
+
+### Capability-aware policy [code]
+
+    chain CAN quote a route   -> verification REQUIRED for an actionable alert
+    chain CANNOT              -> INTELLIGENCE_ONLY, and the card says why
+
+Only Solana can quote (`services/token_check.QUOTABLE`). Requiring
+verification uniformly would silence four chains and look broken; sending
+anyway is what produced the card above. An unsupported chain is never called
+tradeable and never called untradeable -- it is called unverifiable.
+
+`alert_mode` defaults to `actionable_only`. **This means Ethereum, Base, BNB
+and Robinhood send nothing to Telegram by default**, and an operator on those
+chains must choose `actionable_and_intel`. That is a deliberate trade and the
+Alerts page says so in generated text.
+
+### The bad alerts, re-run [live]
+
+| case | signal | tradeability | actionability | telegram |
+|---|---|---|---|---|
+| rich dormant, $39,822 pool, no sell route | 98 | BUYABLE_ONLY | INTELLIGENCE_ONLY | no |
+| rich first-ever, no sell route | 98 | BUYABLE_ONLY | INTELLIGENCE_ONLY | no |
+| tradeability never checked | 98 | NOT_CHECKED | INTELLIGENCE_ONLY | no |
+| on Base, nothing quotable | 98 | UNSUPPORTED | INTELLIGENCE_ONLY | no |
+| venue refuses outright | 98 | NO_ACTIONABLE_ROUTE | BLOCKED | no |
+| verified Solana token | 98 | BUYABLE_SELLABLE_VERIFIED | ACTIONABLE | **sends** |
+
+Live pass, 60 deployments observed / 12 validated: [live]
+3 actionable, 5 intelligence-only, 4 blocked; 3 verified, 9 unknown, 0 failed.
+
+### Current values [code]
+
+    MAX_ENRICH_PER_POLL   36
+    alert_mode            actionable_only
+    min_liquidity         $1,000
+    max_allowed_risk      HIGH
+    require_tradeable     off (superseded by the capability-aware policy)
+    block_sell_failures   off (BUYABLE_ONLY is already non-actionable)
+
+### Limitations [limit]
+
+1. **Only Solana can be actionable.** No EVM quote path exists without a new
+   provider.
+2. **LP lock is never establishable** on any chain. Reported UNKNOWN, which the
+   UI must never render as unlocked.
+3. **A quote proves a route, not a transfer.** Nothing simulates execution.
+4. **The default silences four chains.** Intentional, reversible in one
+   setting, and stated on the Alerts page.
+
 ## 12. Known limitations
 
 1. **The machinery gate is EVM-only.** `MACHINE_TXS` lives in `judge_base`.

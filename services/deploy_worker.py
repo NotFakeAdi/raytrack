@@ -42,7 +42,7 @@ from intel import deploy_disposition as disposition
 from intel import deploy_priority
 from intel import deploy_funnel as funnel
 from intel import deploy_resolution as disposition_rs
-from intel import deploy_risk, token_validation
+from intel import actionability, deploy_risk, token_validation
 from services import (deploy_feed, deploy_mints, deploy_intel,
                       deploy_settings, token_check)
 
@@ -215,8 +215,8 @@ async def pass_once(client, *, send=None, now: int | None = None,
            "send_skipped": 0, "send_failure_reasons": [],
            "duplicate_suppressed": 0, "stale_retired": 0,
            # §2/§9: what the token validation and the risk gate did.
-           "validated": 0, "risk_blocked": 0,
-           "tradeability": {}, "risk_levels": {},
+           "validated": 0, "risk_blocked": 0, "intel_only": 0,
+           "tradeability": {}, "risk_levels": {}, "actionability": {},
            "touched": 0, "enrich_seconds": 0.0}
 
     # --- Stage A: always-on -------------------------------------------
@@ -423,8 +423,41 @@ async def pass_once(client, *, send=None, now: int | None = None,
             a["validation_view"] = token_validation.card_view(
                 validation, risk)
 
-            allowed, code, rwhy = deploy_risk.gate(
-                risk, validation, c["settings"].get("risk") or {})
+            policy = c["settings"].get("risk") or {}
+            allowed, code, rwhy = deploy_risk.gate(risk, validation, policy)
+
+            # §5. What RayTrack is TELLING you, which is not the same as what
+            # it found. A verified route on a chain that can verify is
+            # actionable; an unverified one on that same chain is a real gap
+            # and is held back; a chain with no quote path at all is
+            # intelligence-only and says so rather than being dressed as a
+            # trade. `SIGNAL 98 · TRADEABLE: not checked` was accurate in
+            # every field and told an operator nothing about what to do.
+            mode, mcode, mwhy = actionability.decide(
+                validation, risk, policy, chain=ev.get("chain"),
+                gate_ok=allowed, gate_code=code, gate_why=rwhy)
+            a["actionability"] = actionability.summary(mode)
+            a["actionability"]["why"] = mwhy
+            out["actionability"][mode] = out["actionability"].get(mode, 0) + 1
+            deploy_store.record_actionability(dep_id, mode, mcode, mwhy)
+
+            if not actionability.will_send(mode, policy):
+                # §6: nothing is discarded. The deployment, the deployer, the
+                # score, the validation and the risk are all already stored --
+                # this decides DELIVERY, and only delivery.
+                out["per_chat"][key].pop(verdict, None)
+                out["per_chat"][key][mcode] =                     out["per_chat"][key].get(mcode, 0) + 1
+                out["chat_rejections"][mcode] =                     out["chat_rejections"].get(mcode, 0) + 1
+                if mode == actionability.BLOCKED:
+                    out["risk_blocked"] += 1
+                else:
+                    out["intel_only"] += 1
+                deploy_store.record_funnel(dep_id, funnel.RISK_GATE_PASSED
+                                           if allowed else funnel.SIGNAL_PASSED,
+                                           mwhy)
+                continue
+            deploy_store.record_funnel(dep_id, funnel.ACTIONABILITY_PASSED, mwhy)
+
             if not allowed:
                 # BLOCKED, not dismissed. The deployment, the deployer, the
                 # score and this validation are all already in the store --
@@ -432,7 +465,8 @@ async def pass_once(client, *, send=None, now: int | None = None,
                 # intelligence, because they are two different products.
                 out["per_chat"][key].pop(verdict, None)
                 out["per_chat"][key][code] = out["per_chat"][key].get(code, 0) + 1
-                out["chat_rejections"][code] =                     out["chat_rejections"].get(code, 0) + 1
+                out["chat_rejections"][code] = (
+                    out["chat_rejections"].get(code, 0) + 1)
                 out["risk_blocked"] += 1
                 deploy_store.record_funnel(dep_id, funnel.SIGNAL_PASSED, rwhy)
                 continue

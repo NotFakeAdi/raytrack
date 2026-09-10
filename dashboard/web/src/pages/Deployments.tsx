@@ -135,7 +135,45 @@ function RiskCell({ level, flags }: { level?: string; flags?: string[] }) {
 }
 
 
+/** §5. What RayTrack is telling you to DO — not what it found. Deliberately
+ *  no green tone for INTELLIGENCE_ONLY: §9 forbids success styling for
+ *  anything unverified. */
+const ACT_TONE: Record<string, "ok" | "warn" | "bad" | "muted"> = {
+  ACTIONABLE: "ok",
+  INTELLIGENCE_ONLY: "muted",
+  BLOCKED: "bad",
+  NOT_CHECKED: "muted",
+};
+const ACT_WORDS: Record<string, string> = {
+  ACTIONABLE: "a route was verified and the risk policy passed",
+  INTELLIGENCE_ONLY: "worth recording, not something to act on",
+  BLOCKED: "a confirmed condition or your policy refused it",
+  NOT_CHECKED: "not evaluated",
+};
+
+function Actionable({ mode, why }: { mode?: string; why?: string | null }) {
+  const k = mode ?? "NOT_CHECKED";
+  return (
+    <Badge tone={ACT_TONE[k] ?? "muted"} title={why || ACT_WORDS[k] || k}>
+      {k === "INTELLIGENCE_ONLY" ? "intel only" : k.toLowerCase()}
+    </Badge>
+  );
+}
+
+
 interface Alert {
+  actionability?: string;
+  actionability_why?: string | null;
+  /** §15: one row per (deployment, trigger); these are the chats
+   *  it went to. `delivered` counts the ones with a message id --
+   *  a row written by a FAILED send has none. */
+  chats?: number;
+  delivered?: number;
+  deliveries?: { chat_id: number; message_id: number | null;
+                 delivered: boolean }[];
+  name?: string | null;
+  fdv_usd?: number | null;
+  liq_usd?: number | null;
   tradeability_state?: string;
   risk_level?: string;
   risk_flags?: string[];
@@ -237,6 +275,8 @@ interface Rules {
   filters: { key: string; name: string; enabled: boolean }[];
   will_not_alert: string[];
   steps?: { stage: string; text: string }[];
+  modes?: { mode: string; label: string; sends: boolean;
+            when: string[] }[];
   risk?: {
     policy: { key: string; name: string; value: unknown; default: unknown;
               why: string; blocks: string | null }[];
@@ -549,8 +589,27 @@ export default function Deployments() {
                 </div>
               </div>
 
-              {/* §15. Generated from the same policy the gate reads, never
-                  page copy -- the copy on this page drifted twice already. */}
+              {/* §14. What actually reaches Telegram, in three outcomes,
+                  generated from the live policy rather than written as page
+                  copy -- the copy here has drifted twice already. */}
+              {rules.modes && (
+                <div className="rulebook">
+                  {rules.modes.map((m) => (
+                    <div key={m.mode}
+                         className={`rule ${m.sends ? "on" : "off"}`}>
+                      <h4>
+                        {m.sends ? "📨" : "⬜"} {m.label}
+                        {m.sends ? "" : " — not sent to Telegram"}
+                      </h4>
+                      <ul className="reasons">
+                        {m.when.map((w, i) => <li key={i}>{w}</li>)}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* §15. Generated from the same policy the gate reads. */}
               {rules.steps && (
                 <div className="rulebook">
                   <div>
@@ -636,8 +695,10 @@ export default function Deployments() {
               "Token",
               "Trigger",
               "Signal",
+              "Alert",
               "Tradeable",
               "Risk",
+              "Sent to",
               "Deployer",
               "Worth",
               "Funder",
@@ -647,7 +708,16 @@ export default function Deployments() {
               ago(a.sent_at),
               <span key="t">
                 <Chain chain={a.chain} /> ${a.symbol ?? "?"}{" "}
+                {a.name ? <i className="muted">{a.name}</i> : null}{" "}
                 <Copy value={a.token} />
+                {a.fdv_usd || a.liq_usd ? (
+                  <i className="muted small">
+                    {" "}
+                    {a.fdv_usd ? `MC ${usd(a.fdv_usd)}` : ""}
+                    {a.fdv_usd && a.liq_usd ? " · " : ""}
+                    {a.liq_usd ? `LIQ ${usd(a.liq_usd)}` : ""}
+                  </i>
+                ) : null}
               </span>,
               <Badge key="g" tone="info">
                 {triggerName(a.trigger)}
@@ -663,8 +733,21 @@ export default function Deployments() {
                  two say whether the token can be traded and what is wrong
                  with it, and they sit beside it so a 98 over an unsellable
                  token is visible at a glance rather than by opening a row. */
+              <Actionable key="ac" mode={a.actionability}
+                          why={a.actionability_why} />,
               <Tradeable key="tr" state={a.tradeability_state} />,
               <RiskCell key="rk" level={a.risk_level} flags={a.risk_flags} />,
+              /* §15: two chats receiving one finding is one alert delivered
+                 twice, which the flat table rendered as two deployments. */
+              <span key="ch" title={(a.deliveries ?? [])
+                .map((d) => `${d.chat_id}${d.delivered ? "" : " (failed)"}`)
+                .join(", ")}>
+                {a.chats && a.chats > 1
+                  ? `${a.delivered ?? 0}/${a.chats} chats`
+                  : a.delivered === 0
+                    ? <i className="bad">not delivered</i>
+                    : "1 chat"}
+              </span>,
               a.deployer ? (
                 <span key="d">
                   {short(a.deployer)} <Copy value={a.deployer} />

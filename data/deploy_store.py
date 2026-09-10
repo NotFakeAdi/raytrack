@@ -557,6 +557,29 @@ def record_validation(deployment_id: int, validation: dict | None,
 
 
 @safe(False)
+def record_actionability(deployment_id: int, mode: str, code: str,
+                         why: str = "") -> bool:
+    """What RayTrack decided to DO about this deployment, and why.
+
+    Stored per deployment rather than per chat: two chats can differ on it,
+    and the row keeps the most actionable verdict any chat reached, because
+    the question the record answers is "could this ever have been acted on"
+    rather than "what did the last chat looked at decide".
+    """
+    rank = {"BLOCKED": 0, "INTELLIGENCE_ONLY": 1, "ACTIONABLE": 2}
+    row = engine.one("SELECT actionability FROM deployments WHERE id=?",
+                     (deployment_id,))
+    if not row:
+        return False
+    if rank.get(mode, 0) < rank.get(row.get("actionability"), -1):
+        return False
+    return engine.execute(
+        "UPDATE deployments SET actionability=?, actionability_code=?, "
+        "actionability_why=? WHERE id=?",
+        (mode, code, (why or "")[:300], deployment_id), write=True)
+
+
+@safe(False)
 def record_funnel(deployment_id: int, stage: str, detail: str = "") -> bool:
     """How far this deployment got. Forward-only, like `status`.
 
@@ -905,6 +928,50 @@ def recent_alerts(*, since: int | None = None, trigger: str | None = None,
     for r in rows:
         r["evidence"] = engine.decode(r.get("evidence"))
     return rows
+
+
+@safe([])
+def recent_alerts_grouped(*, since: int | None = None,
+                          trigger: str | None = None,
+                          limit: int = 100) -> list[dict]:
+    """The same alerts, one row per (deployment, trigger). §15.
+
+    The table showed `FLY first-ever deploy` twice and `ROCK first-ever
+    deploy` twice, which reads as duplicate DEPLOYMENTS. They were not: they
+    were one deployment delivered to two chats, and the table had no column
+    saying so. Aggregated here rather than in the page, because the page
+    cannot tell a real second finding from a second delivery -- the key is
+    (deployment, trigger), which is exactly what `already_alerted` dedupes on,
+    so two genuinely different findings about one launch stay two rows.
+
+    `deliveries` keeps each chat and its message id, so the detail view can
+    still show who actually received what and whether it landed.
+    """
+    rows = recent_alerts(since=since, trigger=trigger, limit=limit * 4) or []
+    out: dict = {}
+    for r in rows:
+        key = (r.get("deployment_id"), r.get("trigger"))
+        head = out.get(key)
+        if head is None:
+            head = dict(r)
+            head["deliveries"] = []
+            head["chats"] = 0
+            head["delivered"] = 0
+            out[key] = head
+        head["deliveries"].append({
+            "chat_id": r.get("chat_id"), "message_id": r.get("message_id"),
+            "sent_at": r.get("sent_at"),
+            # A row with no message id was written by a send that FAILED --
+            # `record_alert` keeps what the scorer knew either way. Counting
+            # it as a delivery would repeat the §5 accounting bug in a new
+            # place.
+            "delivered": r.get("message_id") is not None})
+        head["chats"] += 1
+        if r.get("message_id") is not None:
+            head["delivered"] += 1
+        head["sent_at"] = max(head.get("sent_at") or 0, r.get("sent_at") or 0)
+    return sorted(out.values(), key=lambda r: r.get("sent_at") or 0,
+                  reverse=True)[:limit]
 
 
 @safe(None)

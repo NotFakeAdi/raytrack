@@ -1572,6 +1572,10 @@ def _with_validation(row: dict) -> dict:
     out["funnel_meaning"] = fn.MEANING.get(stage, stage)
     out["funnel_detail"] = row.get("funnel_detail")
     out["funnel_rank"] = fn.rank(stage)
+    # §19: so the operator can tell interesting from tradable from actionable
+    # in one glance at the table.
+    out["actionability"] = row.get("actionability") or "NOT_CHECKED"
+    out["actionability_why"] = row.get("actionability_why")
     return out
 
 
@@ -1618,19 +1622,25 @@ def deployments_alerts(window: str = Query("24h"), trigger: str | None = None,
     """§28's Recent Alerts, and the source of the four dedicated views."""
     _auth(authorization)
     since = _deploy_since(window)
-    rows = deploy_store.recent_alerts(since=since, trigger=trigger,
-                                      limit=limit)
+    # §15: one row per (deployment, trigger). Two chats receiving one finding
+    # is one alert delivered twice, not two alerts, and the flat table made it
+    # look like duplicate deployments.
+    rows = deploy_store.recent_alerts_grouped(since=since, trigger=trigger,
+                                              limit=limit)
     # §19: the ALERTS table shows tradeability and risk beside the signal, so
     # a reader can see at a glance that a 98 sat on an unsellable token.
     from data import engine
     for r in rows:
         dep = engine.one("SELECT tradeability, risk_level, risk_flags, "
-                         "funnel_stage FROM deployments WHERE id=?",
+                         "funnel_stage, actionability, actionability_why "
+                         "FROM deployments WHERE id=?",
                          (r.get("deployment_id"),)) or {}
         r["tradeability_state"] = dep.get("tradeability") or "NOT_CHECKED"
         r["risk_level"] = dep.get("risk_level") or "NOT_CHECKED"
         r["risk_flags"] = engine.decode(dep.get("risk_flags")) or []
         r["funnel_stage"] = dep.get("funnel_stage")
+        r["actionability"] = dep.get("actionability") or "NOT_CHECKED"
+        r["actionability_why"] = dep.get("actionability_why")
     return {"window": window, "alerts": rows, "count": len(rows)}
 
 

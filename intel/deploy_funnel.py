@@ -27,11 +27,12 @@ SECURITY_CHECKED = "SECURITY_CHECKED"
 TRIGGER_MATCHED = "TRIGGER_MATCHED"
 SIGNAL_PASSED = "SIGNAL_PASSED"
 RISK_GATE_PASSED = "RISK_GATE_PASSED"
+ACTIONABILITY_PASSED = "ACTIONABILITY_PASSED"
 SENT = "SENT"
 
 ORDER = [DETECTED, DEPLOYER_RESOLVED, INTELLIGENCE_READY, TRADEABILITY_CHECKED,
          SECURITY_CHECKED, TRIGGER_MATCHED, SIGNAL_PASSED, RISK_GATE_PASSED,
-         SENT]
+         ACTIONABILITY_PASSED, SENT]
 
 MEANING = {
     DETECTED: "a feed saw this token",
@@ -42,6 +43,7 @@ MEANING = {
     TRIGGER_MATCHED: "one of this chat's triggers describes it",
     SIGNAL_PASSED: "it clears this chat's minimum signal",
     RISK_GATE_PASSED: "it clears this chat's risk policy",
+    ACTIONABILITY_PASSED: "it is something to act on, not only to record",
     SENT: "a card was delivered",
 }
 

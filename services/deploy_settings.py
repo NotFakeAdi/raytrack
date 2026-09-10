@@ -94,6 +94,17 @@ RISK_POLICY = {
     "max_allowed_risk": (
         "Highest risk allowed", "HIGH",
         "LOW, MEDIUM, HIGH or CRITICAL. Blockers are refused regardless."),
+    # §13. The one setting that decides what reaches Telegram at all.
+    # Default conservative: only candidates whose route was verified. On a
+    # chain that CAN verify, an unverified result is a real gap and is held
+    # back; on a chain that cannot, the deployment is intelligence-only and
+    # says so rather than being dressed as a trade.
+    "alert_mode": (
+        "Alert mode", "actionable_only",
+        "actionable_only sends only verified-route deployments. "
+        "actionable_and_intel also sends the intelligence-only ones -- "
+        "useful on Ethereum, Base, BNB and Robinhood, where no route can be "
+        "quoted at all and nothing would otherwise send."),
     "allow_unknown_security": (
         "Allow unmeasured security", True,
         "Off means a chain that cannot answer a security question never "
@@ -102,6 +113,7 @@ RISK_POLICY = {
 
 RISK_LIMITS = {"min_liquidity": (0.0, 1e9)}
 RISK_LEVELS = ("LOW", "MEDIUM", "HIGH", "CRITICAL")
+ALERT_MODES = ("actionable_only", "actionable_and_intel")
 
 
 def default_chains() -> list[str]:
@@ -220,6 +232,10 @@ def save(chat_id, *, updated_by=None, **fields) -> bool:
                 lv = str(v).upper()
                 if lv in RISK_LEVELS:
                     cur["risk"][k] = lv
+                continue
+            if k == "alert_mode":
+                if str(v) in ALERT_MODES:
+                    cur["risk"][k] = str(v)
                 continue
             if k in RISK_LIMITS:
                 try:

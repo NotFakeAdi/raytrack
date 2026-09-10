@@ -252,6 +252,15 @@ def is_confirmed_untradeable(v: dict) -> bool:
             in CONFIRMED_UNTRADEABLE)
 
 
+def _route_source(chain):
+    """What the route evidence IS. §17: an aggregator's routing, not a venue."""
+    try:
+        from services import token_check
+        return token_check.route_source(chain)
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
 def card_view(validation: dict | None, risk: dict | None) -> dict | None:
     """The validation, flattened into strings a renderer can print.
 
@@ -282,6 +291,7 @@ def card_view(validation: dict | None, risk: dict | None) -> dict | None:
         "sell": leg(t.get("sell_route")),
         "round_trip_pct": t.get("round_trip_pct"),
         "venue": (v.get("venue") or {}).get("dex"),
+        "route_source": _route_source(v.get("chain")),
         "liquidity_usd": (v.get("liquidity") or {}).get("usd"),
         "authority_model": sec.get("authority_model"),
         "mint_authority": str(sec.get("mint_authority") or "").lower(),

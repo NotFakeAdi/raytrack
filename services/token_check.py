@@ -55,6 +55,26 @@ MIN_ROUND_TRIP_PCT = 50.0
 
 TIMEOUT = 12.0
 
+# Which chains this build can quote a route on. ONE place, read by the
+# actionability policy rather than restated there -- a chain that gains a
+# quote path gains actionable alerts without a second edit, and cannot be
+# claimed to have one it does not (§4, §17).
+QUOTABLE = frozenset({"solana"})
+
+# What the route evidence actually is, for the card. §17: "Jupiter route
+# verified", never "Axiom tradable" -- the system has evidence about an
+# aggregator's routing, not about any particular venue's UI.
+ROUTE_SOURCE = {"solana": "Jupiter route"}
+
+
+def can_quote(chain: str | None) -> bool:
+    return (chain or "") in QUOTABLE
+
+
+def route_source(chain: str | None) -> str:
+    return ROUTE_SOURCE.get(chain or "", "no quote path")
+
+
 
 async def _quote(client, inp: str, out: str, amount: int) -> tuple[dict | None, str | None]:
     """One quote. Returns (body, error-code). Never raises, never mutates."""
@@ -258,7 +278,7 @@ async def validate(client, event: dict, *, market: dict | None = None,
         v["tradeability"]["state"] = tv.TOO_ILLIQUID
         tv.record(v, "buy_route", tv.UNKNOWN, "pool too thin to quote meaningfully")
         tv.record(v, "sell_route", tv.UNKNOWN, "pool too thin to quote meaningfully")
-    elif chain == "solana":
+    elif can_quote(chain):
         v["sources"].append("jupiter-quote")
         await _solana_routes(client, mint, v)
     else:

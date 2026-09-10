@@ -14393,7 +14393,12 @@ def test_the_deployment_worker_stores_everything_and_enriches_a_few():
     _dep_reset()
     now = int(time.time())
     st.save(321, enabled=True, chains=["base"],
-            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0})
+            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0},
+            # "base" cannot quote a route, so the default
+            # actionable-only policy would hold every candidate
+            # back. This test is about the SEND path, so it opts
+            # into the mode an operator on an EVM chain must use.
+            risk={"alert_mode": "actionable_and_intel"})
 
     made = []
 
@@ -14476,7 +14481,12 @@ def test_the_enrichment_budget_buys_the_best_candidates():
     _dep_reset()
     now = int(time.time())
     st.save(322, enabled=True, chains=["base"],
-            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0})
+            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0},
+            # "base" cannot quote a route, so the default
+            # actionable-only policy would hold every candidate
+            # back. This test is about the SEND path, so it opts
+            # into the mode an operator on an EVM chain must use.
+            risk={"alert_mode": "actionable_and_intel"})
     seen = []
 
     async def run():
@@ -16161,6 +16171,242 @@ def test_every_ranking_belongs_to_a_group_and_none_can_go_missing():
     check("the table is restored", "invented" in wp.RANKINGS, False)
 
 
+def _act_case(chain, state, liq=25_000.0, policy=None):
+    from intel import actionability as act, deploy_risk
+    from intel import token_validation as tv
+    from services import deploy_settings
+    v = tv.empty(chain)
+    v["tradeability"]["state"] = state
+    v["tradeability"]["buy_route"] = state not in (
+        tv.NO_ACTIONABLE_ROUTE, tv.UNSUPPORTED, tv.NOT_CHECKED)
+    v["tradeability"]["sell_route"] = state == tv.BUYABLE_SELLABLE_VERIFIED
+    v["liquidity"]["usd"] = liq
+    v["liquidity"]["pool"] = "P" * 20
+    r = deploy_risk.assess(v, event={"chain": chain})
+    pol = policy if policy is not None else deploy_settings.defaults()["risk"]
+    ok, code, why = deploy_risk.gate(r, v, pol)
+    mode, mcode, mwhy = act.decide(v, r, pol, chain=chain, gate_ok=ok,
+                                   gate_code=code, gate_why=why)
+    return mode, mcode, act.will_send(mode, pol), v, r
+
+
+def test_a_verified_solana_route_is_the_only_thing_actionable_by_default():
+    """SS2, SS3. The default is conservative where the chain CAN answer.
+
+    "SIGNAL 98 / TRADEABLE: not checked / RISK: not_checked" went out as an
+    ordinary card. Every field was accurate; together they told an operator
+    nothing about whether to act, and the card's shape -- identical to a
+    fully verified one -- implied they should.
+    """
+    from intel import actionability as act
+    from intel import token_validation as tv
+
+    mode, code, sends, _v, _r = _act_case("solana", tv.BUYABLE_SELLABLE_VERIFIED)
+    check("a verified round trip is actionable", mode, act.ACTIONABLE)
+    check("and sends", sends, True)
+
+    for state in (tv.SELLABILITY_UNKNOWN, tv.BUYABILITY_UNKNOWN,
+                  tv.PROVIDER_UNAVAILABLE, tv.NOT_CHECKED):
+        mode, code, sends, _v, _r = _act_case("solana", state)
+        check(f"{state} on a chain that CAN verify is not actionable",
+              mode, act.INTELLIGENCE_ONLY)
+        check(f"and {state} does not send by default", sends, False)
+
+    mode, code, sends, _v, _r = _act_case("solana", tv.BUYABLE_ONLY)
+    check("a refused sell leg is not actionable", mode, act.INTELLIGENCE_ONLY)
+    check("named unverified, NOT a confirmed honeypot",
+          code, "INTEL_SELLABILITY_UNVERIFIED")
+    check("and it does not send by default", sends, False)
+
+
+def test_a_confirmed_negative_blocks_and_an_unverifiable_chain_does_not():
+    """SS4. Blocked and unverifiable are different verdicts.
+
+    A chain with no quote path has not failed a check -- there was no check.
+    Calling that BLOCKED reports a capability gap as a property of the token.
+    """
+    from intel import actionability as act
+    from intel import token_validation as tv
+
+    for state in (tv.NO_ACTIONABLE_ROUTE, tv.NO_POOL, tv.TOO_ILLIQUID):
+        mode, code, sends, _v, _r = _act_case("solana", state, liq=26.0)
+        check(f"{state} blocks", mode, act.BLOCKED)
+        check(f"and {state} never sends", sends, False)
+
+    for chain in ("ethereum", "base", "bnb", "robinhood"):
+        mode, code, sends, _v, _r = _act_case(chain, tv.UNSUPPORTED)
+        check(f"{chain} is intelligence-only, not blocked",
+              mode, act.INTELLIGENCE_ONLY)
+        check(f"and {chain} says the chain is why",
+              code, "INTEL_CHAIN_CANNOT_VERIFY")
+        check(f"{chain} does not send under the default mode", sends, False)
+
+    from services import deploy_settings
+    pol = dict(deploy_settings.defaults()["risk"])
+    pol["alert_mode"] = "actionable_and_intel"
+    mode, code, sends, _v, _r = _act_case("base", tv.UNSUPPORTED, policy=pol)
+    check("with intelligence-only enabled it does send", sends, True)
+    check("while still labelled intelligence-only", mode, act.INTELLIGENCE_ONLY)
+
+
+def test_the_chats_own_policy_beats_the_capability_answer():
+    """Both are true; only one is why the card was withheld.
+
+    A chat that set a $1,000,000 floor and got a $25,000 token must be told
+    THAT, not "this chain cannot quote routes" -- otherwise the operator goes
+    and changes the wrong setting.
+    """
+    from intel import actionability as act
+    from intel import token_validation as tv
+    from services import deploy_settings
+    pol = dict(deploy_settings.defaults()["risk"])
+    pol["min_liquidity"] = 1_000_000.0
+
+    mode, code, sends, _v, _r = _act_case("base", tv.UNSUPPORTED, policy=pol)
+    check("the policy refusal wins", mode, act.BLOCKED)
+    check("and names the floor, not the chain",
+          code, "BLOCKED_BELOW_MIN_LIQUIDITY")
+
+
+def test_actionability_never_deletes_the_intelligence():
+    """SS6. It is a DELIVERY decision. The record is written first, and kept."""
+    import asyncio
+    import time
+    from data import deploy_store as store, engine
+    from services import deploy_intel, deploy_settings as st, deploy_worker
+    _dep_reset()
+    now = int(time.time())
+    st.save(909, enabled=True, chains=["base"],
+            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0})
+    store.record_deployment(
+        {"chain": "base", "token": "0xkeep", "symbol": "KEEP",
+         "kind": "pool_created", "source": "test", "liq_usd": 25_000.0,
+         "pool": "0xp", "deployed_at": now - 60, "detected_at": now - 60},
+        None, stage=1, priority=99.0)
+
+    async def nothing(client, ch, **kw):
+        return {"chain": getattr(ch, "key", ch), "events": [], "calls": 0,
+                "error": None}
+
+    async def assess(client, ev, settings, **kw):
+        return _fake_assessment(token=ev["token"])
+
+    sent = []
+
+    async def send(chat_id, text, kb):
+        sent.append(chat_id)
+        return {"ok": True, "result": {"message_id": 1}}
+
+    real = (deploy_worker.deploy_feed.poll, deploy_worker.deploy_mints.poll,
+            deploy_intel.assess)
+    deploy_worker.deploy_feed.poll = nothing
+    deploy_worker.deploy_mints.poll = nothing
+    deploy_intel.assess = assess
+    try:
+        out = asyncio.run(deploy_worker.pass_once(None, send=send, now=now))
+    finally:
+        (deploy_worker.deploy_feed.poll, deploy_worker.deploy_mints.poll,
+         deploy_intel.assess) = real
+
+    check("nothing was sent", sent, [])
+    check("it is counted as intelligence-only", out["intel_only"], 1)
+    check("not as a risk block", out["risk_blocked"], 0)
+    check("and not as an alert", out["alerted"], 0)
+    check("the reason names the chain",
+          "INTEL_CHAIN_CANNOT_VERIFY" in out["chat_rejections"], True)
+
+    row = engine.one("SELECT * FROM deployments WHERE token=?", ("0xkeep",))
+    for field in ("deployer", "score", "validation", "risk_level",
+                  "actionability"):
+        check(f"{field} survived the withheld card", bool(row[field]), True)
+    check("the actionability is on the row",
+          row["actionability"], "INTELLIGENCE_ONLY")
+    check("with its reason", bool(row["actionability_why"]), True)
+
+
+def test_two_chats_are_two_deliveries_and_one_alert_row():
+    """SS15. "FLY first-ever deploy" twice was one deployment, two chats.
+
+    Aggregated on (deployment, trigger) -- the same key `already_alerted`
+    dedupes on -- so two genuinely different findings about one launch stay
+    two rows, while one finding delivered twice becomes one.
+    """
+    import time
+    from data import deploy_store as store
+    _dep_reset()
+    now = int(time.time())
+    tok = "So" + "5" * 30
+    dep = store.record_deployment(
+        {"chain": "solana", "token": tok, "symbol": "FLY",
+         "kind": "pool_created", "source": "test", "detected_at": now},
+        {"deployer": "D" * 43}, stage=3)
+
+    for chat, mid in ((111, 9001), (222, 9002)):
+        store.record_alert(dep, chain="solana", token=tok, chat_id=chat,
+                           trigger="first_deploy", score=90.0, message_id=mid)
+    store.record_alert(dep, chain="solana", token=tok, chat_id=111,
+                       trigger="dormant_deploy", score=91.0, message_id=9003)
+
+    check("the store still holds every delivery",
+          len(store.recent_alerts(limit=50)), 3)
+
+    grouped = store.recent_alerts_grouped(limit=50)
+    check("but the history shows two findings", len(grouped), 2)
+    first = next(g for g in grouped if g["trigger"] == "first_deploy")
+    check("the two-chat one says so", first["chats"], 2)
+    check("and counts what landed", first["delivered"], 2)
+    check("keeping each delivery for the detail view",
+          sorted(d["chat_id"] for d in first["deliveries"]), [111, 222])
+
+    store.record_alert(dep, chain="solana", token=tok, chat_id=333,
+                       trigger="first_deploy", score=90.0, message_id=None)
+    again = next(g for g in store.recent_alerts_grouped(limit=50)
+                 if g["trigger"] == "first_deploy")
+    check("a third chat is counted", again["chats"], 3)
+    check("but a refused send is not a delivery", again["delivered"], 2)
+
+
+def test_the_card_says_what_raytrack_is_telling_you():
+    """SS7. The operator must never be left guessing what the 98 means."""
+    from audit import render
+    from intel import actionability as act
+    from intel import deploy_risk
+    from intel import token_validation as tv
+
+    def card(chain, state, mode):
+        v = tv.empty(chain)
+        v["tradeability"]["state"] = state
+        v["liquidity"]["usd"] = 20_000.0
+        r = deploy_risk.assess(v, event={"chain": chain})
+        return render.deploy_alert({
+            "event": {"chain": chain, "token": "T" * 40, "symbol": "X",
+                      "source": "test"},
+            "resolution": {"deployer": "D" * 40, "quality": "high"},
+            "history": {}, "funding": {},
+            "score": {"value": 98.0, "band": "EXCEPTIONAL",
+                      "why": ["a rich wallet"], "missing": []},
+            "trigger": "rich_deploy", "worth": 9_000_000.0,
+            "validation_view": tv.card_view(v, r),
+            "actionability": {**act.summary(mode), "why": "because"}})
+
+    good = card("solana", tv.BUYABLE_SELLABLE_VERIFIED, act.ACTIONABLE)
+    check("an actionable card says so", "ACTIONABLE" in good, True)
+    check("and names the route evidence",
+          "Jupiter route verified" in good, True)
+    check("never a venue's own name", "Axiom" in good, False)
+
+    intel = card("base", tv.UNSUPPORTED, act.INTELLIGENCE_ONLY)
+    check("an unverifiable one is labelled intelligence only",
+          "INTELLIGENCE ONLY" in intel, True)
+
+    for c in (good, intel):
+        check("no card claims safety",
+              any(w in c.upper() for w in ("SAFE", "LEGIT", "NOT A RUG")),
+              False)
+        check("WHY comes before TRADE / RISK",
+              c.index("WHY") < c.index("TRADE / RISK"), True)
+
+
 def test_the_enrichment_queue_defers_rather_than_discards():
     """§23 and §24.
 
@@ -16492,7 +16738,12 @@ def test_a_failed_enrichment_leaves_the_raw_deployment_intact():
     _dep_reset()
     now = int(time.time())
     st.save(77, enabled=True, chains=["base"],
-            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0})
+            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0},
+            # "base" cannot quote a route, so the default
+            # actionable-only policy would hold every candidate
+            # back. This test is about the SEND path, so it opts
+            # into the mode an operator on an EVM chain must use.
+            risk={"alert_mode": "actionable_and_intel"})
 
     async def poll(client, ch, **kw):
         key = getattr(ch, "key", ch)
@@ -16547,7 +16798,12 @@ def test_a_queued_candidate_keeps_the_flags_the_feed_derived():
     _dep_reset()
     now = int(time.time())
     st.save(55, enabled=True, chains=["base"],
-            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0})
+            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0},
+            # "base" cannot quote a route, so the default
+            # actionable-only policy would hold every candidate
+            # back. This test is about the SEND path, so it opts
+            # into the mode an operator on an EVM chain must use.
+            risk={"alert_mode": "actionable_and_intel"})
 
     store.record_deployment(
         {"chain": "base", "token": "0xdeep", "symbol": "DEEP",
@@ -16806,7 +17062,12 @@ def test_a_telegram_failure_is_never_counted_as_an_alert():
     _dep_reset()
     now = int(time.time())
     st.save(11, enabled=True, chains=["base"],
-            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0})
+            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0},
+            # "base" cannot quote a route, so the default
+            # actionable-only policy would hold every candidate
+            # back. This test is about the SEND path, so it opts
+            # into the mode an operator on an EVM chain must use.
+            risk={"alert_mode": "actionable_and_intel"})
 
     store.record_deployment(
         {"chain": "base", "token": "0xsend", "symbol": "SEND",
@@ -16849,7 +17110,12 @@ def test_a_telegram_failure_is_never_counted_as_an_alert():
     # 2. The commoner failure: a refusal that does not raise.
     _dep_reset()
     st.save(11, enabled=True, chains=["base"],
-            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0})
+            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0},
+            # "base" cannot quote a route, so the default
+            # actionable-only policy would hold every candidate
+            # back. This test is about the SEND path, so it opts
+            # into the mode an operator on an EVM chain must use.
+            risk={"alert_mode": "actionable_and_intel"})
     store.record_deployment(
         {"chain": "base", "token": "0xsend", "symbol": "SEND",
          "kind": "pool_created", "source": "test", "liq_usd": 25_000.0,
@@ -16868,7 +17134,12 @@ def test_a_telegram_failure_is_never_counted_as_an_alert():
     # 3. A real send.
     _dep_reset()
     st.save(11, enabled=True, chains=["base"],
-            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0})
+            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0},
+            # "base" cannot quote a route, so the default
+            # actionable-only policy would hold every candidate
+            # back. This test is about the SEND path, so it opts
+            # into the mode an operator on an EVM chain must use.
+            risk={"alert_mode": "actionable_and_intel"})
     store.record_deployment(
         {"chain": "base", "token": "0xsend", "symbol": "SEND",
          "kind": "pool_created", "source": "test", "liq_usd": 25_000.0,
@@ -16895,7 +17166,12 @@ def test_the_same_deployment_from_two_sources_is_one_alert():
     _dep_reset()
     now = int(time.time())
     st.save(22, enabled=True, chains=["base"],
-            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0})
+            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0},
+            # "base" cannot quote a route, so the default
+            # actionable-only policy would hold every candidate
+            # back. This test is about the SEND path, so it opts
+            # into the mode an operator on an EVM chain must use.
+            risk={"alert_mode": "actionable_and_intel"})
 
     sent = []
 
@@ -18103,7 +18379,12 @@ def test_the_alert_explanation_is_derived_from_the_real_trigger_logic():
 
     st.save(1, enabled=True, chains=["base"],
             thresholds={"min_wealth": 50_000, "min_funding": 50_000,
-                        "dormant_days": 180, "min_score": 75})
+                        "dormant_days": 180, "min_score": 75},
+            # "base" cannot quote a route, so the default
+            # actionable-only policy would hold every candidate
+            # back. This test is about the SEND path, so it opts
+            # into the mode an operator on an EVM chain must use.
+            risk={"alert_mode": "actionable_and_intel"})
     rules = {t["key"]: t for t in ex.rules(1)["triggers"]}
     check("every trigger is described", set(rules), set(st.TRIGGERS))
 
@@ -18142,7 +18423,12 @@ def test_changing_a_setting_changes_the_explanation():
 
     st.save(2, enabled=True, chains=["base"],
             thresholds={"min_wealth": 50_000, "dormant_days": 180,
-                        "min_score": 75})
+                        "min_score": 75},
+            # "base" cannot quote a route, so the default
+            # actionable-only policy would hold every candidate
+            # back. This test is about the SEND path, so it opts
+            # into the mode an operator on an EVM chain must use.
+            risk={"alert_mode": "actionable_and_intel"})
     before = dormant(2)["sentence"]
     check("the live numbers are in the sentence",
           "$50K" in before and "180 days" in before

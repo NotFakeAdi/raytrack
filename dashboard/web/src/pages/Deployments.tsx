@@ -68,7 +68,78 @@ interface Deployment {
   disposition: string | null;
   status: string | null;
 }
+/** §19/§29. One vocabulary for tradeability, everywhere it is shown.
+ *
+ * NOT_CHECKED renders as its own state rather than as a blank cell: an empty
+ * cell reads as a pass, and the whole point of this column is that unknown is
+ * not pass. */
+const TRADEABLE_TONE: Record<string, "ok" | "warn" | "bad" | "muted"> = {
+  BUYABLE_SELLABLE_VERIFIED: "ok",
+  BUYABLE_ONLY: "warn",
+  SELLABILITY_UNKNOWN: "warn",
+  BUYABILITY_UNKNOWN: "warn",
+  NO_ACTIONABLE_ROUTE: "bad",
+  NO_POOL: "bad",
+  TOO_ILLIQUID: "bad",
+  PROVIDER_UNAVAILABLE: "muted",
+  UNSUPPORTED: "muted",
+  NOT_CHECKED: "muted",
+};
+
+const TRADEABLE_WORDS: Record<string, string> = {
+  BUYABLE_SELLABLE_VERIFIED: "a route was quoted in both directions",
+  BUYABLE_ONLY: "a buy routes; the sell leg was refused",
+  SELLABILITY_UNKNOWN: "a buy routes; the sell could not be established",
+  BUYABILITY_UNKNOWN: "the buy leg could not be established",
+  NO_ACTIONABLE_ROUTE: "the venue reports this token cannot be traded",
+  NO_POOL: "no pool yet, so there is nothing to route through",
+  TOO_ILLIQUID: "the pool is too thin for a quote to mean anything",
+  PROVIDER_UNAVAILABLE: "the quote provider could not be reached",
+  UNSUPPORTED: "no quote path exists for this chain — not a fault",
+  NOT_CHECKED: "not checked",
+};
+
+function Tradeable({ state }: { state?: string }) {
+  const k = state ?? "NOT_CHECKED";
+  const label =
+    k === "BUYABLE_SELLABLE_VERIFIED" ? "verified"
+      : k === "BUYABLE_ONLY" ? "buy only"
+      : k === "NO_ACTIONABLE_ROUTE" ? "no route"
+      : k === "UNSUPPORTED" ? "n/a here"
+      : k === "NOT_CHECKED" ? "not checked"
+      : k.toLowerCase().replace(/_/g, " ");
+  return (
+    <Badge tone={TRADEABLE_TONE[k] ?? "muted"} title={TRADEABLE_WORDS[k] ?? k}>
+      {label}
+    </Badge>
+  );
+}
+
+const RISK_TONE: Record<string, "ok" | "warn" | "bad" | "muted"> = {
+  LOW: "ok", MEDIUM: "warn", HIGH: "warn", CRITICAL: "bad",
+  UNKNOWN: "muted", NOT_CHECKED: "muted",
+};
+
+function RiskCell({ level, flags }: { level?: string; flags?: string[] }) {
+  const k = level ?? "NOT_CHECKED";
+  const hint = (flags ?? []).length
+    ? (flags ?? []).join(", ")
+    : k === "UNKNOWN"
+      ? "checks could not be completed — this is a coverage gap, not a verdict"
+      : "nothing flagged";
+  return (
+    <Badge tone={RISK_TONE[k] ?? "muted"} title={hint}>
+      {k.toLowerCase()}
+    </Badge>
+  );
+}
+
+
 interface Alert {
+  tradeability_state?: string;
+  risk_level?: string;
+  risk_flags?: string[];
+  funnel_stage?: string | null;
   id: number;
   chain: string;
   token: string;
@@ -105,6 +176,19 @@ interface TopDeployer {
   last_seen: number;
 }
 /** B14: the stages between "seen" and "sent". */
+/** §13. The ORDERED stage walk, distinct from `Funnel` above: that one
+ *  counts detected/resolved/enriched/alerted, this one says where a
+ *  deployment's progress ENDED, including the tradeability and risk-gate
+ *  stages that predate neither. */
+interface Stages {
+  total: number;
+  stages: {
+    stage: string; meaning: string; reached: number;
+    stopped_here: number; pct_of_total: number | null;
+  }[];
+  note: string;
+}
+
 interface Funnel {
   detected: number;
   deployer_resolved: number;
@@ -152,6 +236,14 @@ interface Rules {
   }[];
   filters: { key: string; name: string; enabled: boolean }[];
   will_not_alert: string[];
+  steps?: { stage: string; text: string }[];
+  risk?: {
+    policy: { key: string; name: string; value: unknown; default: unknown;
+              why: string; blocks: string | null }[];
+    coverage: { chain: string; tradeability: string }[];
+    lp_note: string;
+    never_says: string[];
+  };
   vocabulary: {
     disposition: Record<string, { plain: string }>;
     resolution: Record<
@@ -184,6 +276,7 @@ export default function Deployments() {
   const [feed, setFeed] = useState<Deployment[]>([]);
   const [deployers, setDeployers] = useState<TopDeployer[]>([]);
   const [funnel, setFunnel] = useState<Funnel | null>(null);
+  const [stages, setStages] = useState<Stages | null>(null);
   const [deployerStats, setDeployerStats] = useState<Record<
     string,
     number
@@ -256,6 +349,10 @@ export default function Deployments() {
       .get<Funnel>(`/deployments/funnel?window=${window_}`)
       .then(setFunnel)
       .catch(() => setFunnel(null));
+    api
+      .get<Stages>(`/deployments/stages?window=${window_}`)
+      .then(setStages)
+      .catch(() => setStages(null));
   }, [window_]);
 
   useEffect(() => {
@@ -452,6 +549,47 @@ export default function Deployments() {
                 </div>
               </div>
 
+              {/* §15. Generated from the same policy the gate reads, never
+                  page copy -- the copy on this page drifted twice already. */}
+              {rules.steps && (
+                <div className="rulebook">
+                  <div>
+                    <h4>When will I get an alert?</h4>
+                    <ol className="reasons">
+                      {rules.steps.map((st, i) => (
+                        <li key={i}>{st.text}</li>
+                      ))}
+                    </ol>
+                  </div>
+                  {rules.risk && (
+                    <div>
+                      <h4>Tradeability and risk policy</h4>
+                      <Table
+                        dense
+                        head={["Setting", "Value", "Blocks"]}
+                        rows={rules.risk.policy.map((r) => [
+                          <span key="n" title={r.why}>{r.name}</span>,
+                          <b key="v">{String(r.value)}</b>,
+                          r.blocks ?? <i key="b" className="muted">nothing</i>,
+                        ])}
+                      />
+                      <p className="note">{rules.risk.lp_note}</p>
+                      <p className="note">
+                        Route checks:{" "}
+                        {rules.risk.coverage
+                          .map((c) => `${c.chain} — ${c.tradeability}`)
+                          .join(" · ")}
+                      </p>
+                      <p className="note">
+                        This page never says{" "}
+                        {rules.risk.never_says.join(", ")}. Security is
+                        evidence, not a guarantee.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {rules.chains.some((c) => c.selected && c.limitation) && (
                 <p className="note">
                   {rules.chains
@@ -462,6 +600,27 @@ export default function Deployments() {
               )}
             </>
           )}
+        </Panel>
+      )}
+
+      {/* §13. "No alert" is not an answer; "stopped at X" is. Ordered, so
+          the drop-off between two adjacent stages is readable without
+          knowing what either one means. */}
+      {tab === "alerts" && stages && stages.total > 0 && (
+        <Panel title="Where deployments stop" note={stages.note}>
+          <Table
+            dense
+            head={["Stage", "What it means", "Reached", "Stopped here", "%"]}
+            rows={stages.stages.map((st) => [
+              <b key="s">{st.stage.toLowerCase().replace(/_/g, " ")}</b>,
+              <i key="m" className="muted">{st.meaning}</i>,
+              num(st.reached),
+              st.stopped_here
+                ? <span key="x" className="bad">{num(st.stopped_here)}</span>
+                : <span key="x" className="muted">0</span>,
+              st.pct_of_total != null ? `${st.pct_of_total}%` : "—",
+            ])}
+          />
         </Panel>
       )}
 
@@ -477,6 +636,8 @@ export default function Deployments() {
               "Token",
               "Trigger",
               "Signal",
+              "Tradeable",
+              "Risk",
               "Deployer",
               "Worth",
               "Funder",
@@ -498,6 +659,12 @@ export default function Deployments() {
                   <b>{num(a.score)}</b> {a.band ?? ""}
                 </span>
               ),
+              /* §11: the signal says how interesting the DEPLOYER is. These
+                 two say whether the token can be traded and what is wrong
+                 with it, and they sit beside it so a 98 over an unsellable
+                 token is visible at a glance rather than by opening a row. */
+              <Tradeable key="tr" state={a.tradeability_state} />,
+              <RiskCell key="rk" level={a.risk_level} flags={a.risk_flags} />,
               a.deployer ? (
                 <span key="d">
                   {short(a.deployer)} <Copy value={a.deployer} />

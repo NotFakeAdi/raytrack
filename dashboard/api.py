@@ -1498,7 +1498,8 @@ async def deployments_save(chat_id: int, request: Request,
     body = await request.json()
     deploy_settings.save(chat_id, **{
         k: v for k, v in (body or {}).items()
-        if k in ("enabled", "chains", "triggers", "filters", "thresholds")})
+        if k in ("enabled", "chains", "triggers", "filters", "thresholds",
+                 "risk")})
     # §32: the editor writes the SAME record Telegram writes, so the rules
     # explanation comes back reflecting the change immediately rather than
     # the page keeping its own idea of what was saved.
@@ -1527,8 +1528,74 @@ def deployments_list(window: str = Query("24h"), chain: str | None = None,
     since = _deploy_since(window)
     rows = deploy_store.recent(since=since, chain=chain, excluded=excluded,
                                order=order, limit=limit)
-    return {"window": window, "since": since, "deployments": rows,
+    return {"window": window, "since": since,
+            "deployments": [_with_validation(r) for r in rows],
             "count": len(rows)}
+
+
+def _with_validation(row: dict) -> dict:
+    """One deployment row, with its tradeability and risk made readable.
+
+    §19 wants tradeability and risk as COLUMNS rather than as a JSON blob the
+    operator has to open, and §29 wants one vocabulary: a row that was never
+    validated says NOT_CHECKED rather than showing an empty cell that reads
+    like a pass.
+    """
+    from data import engine
+    from intel import deploy_funnel as fn
+    from intel import token_validation as tv
+    out = dict(row)
+    v = engine.decode(row.get("validation")) or {}
+    t = (v.get("tradeability") or {})
+    state = t.get("state") or row.get("tradeability") or tv.NOT_CHECKED
+    out["validation"] = v or None
+    out["tradeability_state"] = state
+    out["tradeability_meaning"] = tv.TRADEABILITY_MEANING.get(state, "not checked")
+    out["tradeability_verified"] = state in tv.FULLY_VERIFIED
+    out["risk_level"] = row.get("risk_level") or "NOT_CHECKED"
+    out["risk_flags"] = engine.decode(row.get("risk_flags")) or []
+    stage = row.get("funnel_stage") or fn.DETECTED
+    out["funnel_stage"] = stage
+    out["funnel_meaning"] = fn.MEANING.get(stage, stage)
+    out["funnel_detail"] = row.get("funnel_detail")
+    out["funnel_rank"] = fn.rank(stage)
+    return out
+
+
+@router.get("/deployments/stages")
+def deployments_stages(window: str = Query("24h"),
+                       authorization: str | None = Header(default=None)):
+    """§13. How far deployments get, and where they stop.
+
+    NOT `/deployments/funnel`, which already exists and answers a different
+    question -- that one counts detected / resolved / enriched / alerted plus
+    the reasons. This is the ORDERED stage walk, including the tradeability
+    and risk-gate stages that funnel predates. Registering a second route on
+    the same path would have shadowed it silently, since FastAPI takes the
+    first match and the two shapes are nothing alike.
+
+    Ordered, with the drop-off between adjacent stages, so "no alerts" reads
+    as a specific stage rather than as a mystery. Counted from stored rows,
+    so a restart does not zero it.
+    """
+    _auth(authorization)
+    from intel import deploy_funnel as fn
+    counts = deploy_store.funnel_counts(since=_deploy_since(window))
+    total = sum(counts.values()) or 0
+    stages, running = [], total
+    for stage in fn.ORDER:
+        stopped = counts.get(stage, 0)
+        stages.append({
+            "stage": stage, "meaning": fn.MEANING.get(stage, stage),
+            "reached": running, "stopped_here": stopped,
+            "pct_of_total": (round(running / total * 100, 1) if total else None),
+        })
+        running -= stopped
+    return {"window": window, "total": total, "stages": stages,
+            # §19: never call a provider failure a dismissal.
+            "note": ("`stopped_here` is where a deployment's progress ended. "
+                     "A stage that could not run is a coverage gap, not a "
+                     "decision about the token.")}
 
 
 @router.get("/deployments/alerts")
@@ -1540,6 +1607,17 @@ def deployments_alerts(window: str = Query("24h"), trigger: str | None = None,
     since = _deploy_since(window)
     rows = deploy_store.recent_alerts(since=since, trigger=trigger,
                                       limit=limit)
+    # §19: the ALERTS table shows tradeability and risk beside the signal, so
+    # a reader can see at a glance that a 98 sat on an unsellable token.
+    from data import engine
+    for r in rows:
+        dep = engine.one("SELECT tradeability, risk_level, risk_flags, "
+                         "funnel_stage FROM deployments WHERE id=?",
+                         (r.get("deployment_id"),)) or {}
+        r["tradeability_state"] = dep.get("tradeability") or "NOT_CHECKED"
+        r["risk_level"] = dep.get("risk_level") or "NOT_CHECKED"
+        r["risk_flags"] = engine.decode(dep.get("risk_flags")) or []
+        r["funnel_stage"] = dep.get("funnel_stage")
     return {"window": window, "alerts": rows, "count": len(rows)}
 
 

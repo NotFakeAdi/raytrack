@@ -15874,6 +15874,133 @@ def test_audit_still_imports_nothing_from_intel():
           "validation_view" in code, True)
 
 
+def test_the_dashboard_shows_tradeability_and_risk_as_columns():
+    """§19. Not a JSON blob an operator has to open.
+
+    And NOT_CHECKED is its own state rather than an empty cell -- a blank
+    reads as a pass, which is the one thing this column exists to prevent.
+    """
+    import os
+    import tempfile
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "dash.db"))
+    from data import deploy_store as store
+    from dashboard import api
+    from intel import token_validation as tv
+
+    dep = store.record_deployment(
+        {"chain": "solana", "token": "So" + "1" * 30, "kind": "pool_created",
+         "source": "test", "liq_usd": 20_000.0, "detected_at": 1},
+        None, stage=3)
+    row = api._with_validation(
+        dict(chain="solana", token="x", id=dep, validation=None,
+             risk_flags=None, risk_level=None, tradeability=None,
+             funnel_stage=None, funnel_detail=None))
+    check("an unvalidated row says NOT_CHECKED, not blank",
+          row["tradeability_state"], tv.NOT_CHECKED)
+    check("and its risk says the same", row["risk_level"], "NOT_CHECKED")
+    check("never an empty string", row["tradeability_state"] != "", True)
+
+    from intel import deploy_risk
+    v = tv.empty("solana")
+    v["tradeability"]["state"] = tv.BUYABLE_ONLY
+    v["liquidity"]["usd"] = 20_000.0
+    r = deploy_risk.assess(v)
+    store.record_validation(dep, v, r)
+    store.record_funnel(dep, "SIGNAL_PASSED", "blocked")
+    from data import engine
+    fresh = engine.one("SELECT * FROM deployments WHERE id=?", (dep,))
+    out = api._with_validation(fresh)
+    check("a validated row carries the state",
+          out["tradeability_state"], tv.BUYABLE_ONLY)
+    check("with its plain meaning",
+          "sell leg was refused" in out["tradeability_meaning"], True)
+    check("the risk level", out["risk_level"], deploy_risk.MEDIUM)
+    check("the flags as a list", isinstance(out["risk_flags"], list), True)
+    check("and how far it got", out["funnel_stage"], "SIGNAL_PASSED")
+    check("with the stage explained in words",
+          bool(out["funnel_meaning"]), True)
+
+
+def test_the_stage_walk_is_not_the_funnel_route():
+    """Two endpoints, two shapes, one path would have shadowed the other.
+
+    `/deployments/funnel` already existed and counts detected / resolved /
+    enriched / alerted. Registering the ordered stage walk on the same path
+    would have silently won -- FastAPI takes the first match -- and the page
+    reading the old shape would have broken with no error anywhere.
+    """
+    import io as _io
+    src = _io.open("dashboard/api.py", encoding="utf-8").read()
+    check("only one funnel route exists",
+          src.count('@router.get("/deployments/funnel")'), 1)
+    check("the stage walk has its own path",
+          src.count('@router.get("/deployments/stages")'), 1)
+
+    web = _io.open("dashboard/web/src/pages/Deployments.tsx",
+                   encoding="utf-8").read()
+    check("the page fetches both", "/deployments/funnel?" in web
+          and "/deployments/stages?" in web, True)
+
+
+def test_the_tokens_page_offers_every_supported_chain():
+    """§22. Three of five were hardcoded, so BNB and Robinhood could not be
+    filtered to at all -- and missing is not zero."""
+    import io as _io
+    src = _io.open("dashboard/web/src/pages/Tokens.tsx", encoding="utf-8").read()
+    check("the chain list is not hardcoded",
+          '<option value="solana">' in src, False)
+    check("it comes from the vocabulary endpoint",
+          "/deployments/vocabulary" in src, True)
+
+    from services import deploy_settings
+    keys = {c["key"] for c in deploy_settings.vocabulary()["chains"]}
+    check("and that vocabulary carries all five",
+          keys, {"solana", "ethereum", "base", "bnb", "robinhood"})
+
+
+def test_health_reports_token_validation_as_its_own_pipeline():
+    """§27. Including that four chains cannot do it, which is not an outage."""
+    from services import coverage
+
+    rows = coverage.pipelines({
+        "store": {"connected": True, "backend": "sqlite", "tables": 40,
+                  "schema_version": 16},
+        "api": {},
+        "deployintel": {
+            "validated": 6, "risk_blocked": 2,
+            "tradeability": {"BUYABLE_SELLABLE_VERIFIED": 4,
+                             "UNSUPPORTED": 2},
+            "token_validation": {"lp_lock": "not establishable by this build "
+                                            "on any chain"},
+            "queue": {"waiting": 10},
+        }})
+    names = [r["name"] for r in rows]
+    check("token validation has a row", "Token validation" in names, True)
+    check("and LP has its own", "LP lock status" in names, True)
+
+    tvrow = next(r for r in rows if r["name"] == "Token validation")
+    check("it counts what was verified", "4 verified both ways" in tvrow["why"], True)
+    check("and names the chains that cannot",
+          "no quote path" in tvrow["why"], True)
+
+    lp = next(r for r in rows if r["name"] == "LP lock status")
+    check("LP is UNSUPPORTED, not degraded", lp["status"], "UNSUPPORTED")
+    check("and says unknown is not unlocked",
+          "not the same as unlocked" in str(lp["detail"]), True)
+
+    # A provider failure must read as a coverage gap, never as a verdict.
+    degraded = coverage.pipelines({
+        "store": {"connected": True}, "api": {},
+        "deployintel": {"validated": 3, "risk_blocked": 0,
+                        "tradeability": {"PROVIDER_UNAVAILABLE": 3},
+                        "queue": {}}})
+    row = next(r for r in degraded if r["name"] == "Token validation")
+    check("an unquotable batch degrades", row["status"], "DEGRADED")
+    check("and says it is not a verdict",
+          "not a verdict" in row["why"], True)
+
+
 def test_the_enrichment_queue_defers_rather_than_discards():
     """§23 and §24.
 

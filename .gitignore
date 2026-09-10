@@ -29,6 +29,11 @@ access.bak
 raytrack-data.db
 raytrack-data.db-wal
 raytrack-data.db-shm
+# ...and any other SQLite sidecar. Named one at a time, a new
+# database file's -wal and -shm get committed the first time
+# somebody makes one -- which has already happened twice.
+*.db-wal
+*.db-shm
 # ...and the LEGACY store's sidecars. `*.db` covers raytrack.db itself
 # but not these, so running the bot locally left two binary runtime
 # files staged by `git add -A` -- which is how they reached a commit.

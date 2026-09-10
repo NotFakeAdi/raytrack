@@ -23,6 +23,8 @@ export default function Tokens() {
                                   min_alerts: minAlerts });
   if (chain) p.set("chain", chain);
   if (q.trim()) p.set("q", q.trim());
+  const vocab = useLive<{ chains: { key: string; name: string }[] }>(
+    "/deployments/vocabulary", { interval: 600 });
   const live = useLive<{ tokens: T[] }>(`/tokens?${p}`, {
     interval: 45,
     isEmpty: (d) => !(d as { tokens: T[] }).tokens?.length,
@@ -39,11 +41,16 @@ export default function Tokens() {
 
       <div className="filters">
         <label>Chain</label>
+        {/* §22: every supported chain, read from the scanner's own registry.
+            Three of the five were hardcoded here, so BNB and Robinhood could
+            not be filtered to at all -- and an operator reading an empty
+            Solana-Base-Ethereum list had no way to tell "no BNB tokens" from
+            "BNB is not offered". Missing is not zero. */}
         <select value={chain} onChange={(e) => setChain(e.target.value)}>
           <option value="">all</option>
-          <option value="solana">solana</option>
-          <option value="base">base</option>
-          <option value="ethereum">ethereum</option>
+          {(vocab.data?.chains ?? []).map((c) => (
+            <option key={c.key} value={c.key}>{c.key}</option>
+          ))}
         </select>
         <label>Sort</label>
         <select value={order} onChange={(e) => setOrder(e.target.value)}>

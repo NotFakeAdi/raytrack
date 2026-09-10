@@ -451,6 +451,46 @@ def pipelines(state: dict) -> list[dict]:
         add("Enrichment queue", HEALTHY,
             f"{q.get('waiting', 0):,} waiting, keeping up")
 
+    # --- token validation --------------------------------------------------
+    #
+    # §27. UNSUPPORTED is the honest state for four of the five chains and it
+    # is NOT a fault: no EVM chain in this build has a quote path, so
+    # tradeability there can never reach VERIFIED. An operator who cannot tell
+    # that from an outage chases the wrong thing, which is the whole reason
+    # this row exists rather than a silent absence.
+    tvs = di.get("token_validation") or {}
+    trade = di.get("tradeability") or {}
+    validated = di.get("validated")
+    if validated is None:
+        add("Token validation", UNSUPPORTED_P,
+            "no candidate reached the risk gate last pass, so nothing was "
+            "checked")
+    elif not validated:
+        add("Token validation", HEALTHY,
+            "nothing needed checking last pass — validation runs only on "
+            "candidates that would otherwise be sent")
+    else:
+        unsupported = trade.get("UNSUPPORTED", 0)
+        unavailable = trade.get("PROVIDER_UNAVAILABLE", 0)
+        verified = trade.get("BUYABLE_SELLABLE_VERIFIED", 0)
+        blocked = di.get("risk_blocked") or 0
+        if unavailable:
+            add("Token validation", DEGRADED,
+                f"{unavailable} of {validated} could not be quoted — "
+                f"a coverage gap, not a verdict about the token",
+                trade)
+        else:
+            add("Token validation", HEALTHY,
+                f"{validated} checked, {verified} verified both ways, "
+                f"{unsupported} on chains with no quote path, "
+                f"{blocked} blocked by the risk gate", trade)
+
+    # LP is its own row because it is permanently unavailable and that has to
+    # be visible rather than inferred from its absence everywhere else.
+    if tvs.get("lp_lock"):
+        add("LP lock status", UNSUPPORTED_P, str(tvs["lp_lock"]),
+            "reported UNKNOWN, which is not the same as unlocked")
+
     # --- telegram ----------------------------------------------------------
     fails = di.get("send_failure") or 0
     if fails:

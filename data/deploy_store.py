@@ -376,6 +376,86 @@ def retire_stale(now: int | None = None, limit: int = 500) -> int:
     return n
 
 
+@safe({})
+def sweep_free_rejections(*, fresh_within: int, min_liq_usd: float,
+                          now: int | None = None, limit: int = 2000) -> dict:
+    """Give a verdict to rows that need no provider call to judge, in bulk.
+
+    Measured live 2026-09-11: a pass claimed 36 candidates, spent a slot on
+    each, and 13 of them -- 36% of the whole budget -- were dismissed by
+    `deploy_filter.free_exclusion` before a single provider call. Meanwhile
+    6,025 rows sat in the queue already past the freshness window, each one a
+    future wasted slot, while arrivals outran enrichment 51 to 25 a minute.
+
+    The verdicts are IDENTICAL to the ones `free_exclusion` reaches, and the
+    reasons are the same sentences -- this is where they are applied, not a
+    second opinion about them. Nothing is deleted and nothing is silently
+    dropped: every row still leaves the queue FILTERED with its reason, which
+    is what the funnel and the unresolved view read.
+
+    The thresholds are passed IN rather than imported. `data/` must not
+    import `services/`, and `STALE_AFTER` is the worker's window while
+    `MIN_LIQ_USD` is the feed's -- borrowing either through a back door is how
+    two copies of a threshold start disagreeing.
+    """
+    now = int(now or _now())
+    out = {"established": 0, "not_tradeable": 0, "stale": 0}
+    live = ("COALESCE(status,'RAW') IN ('RAW','QUEUED','FAILED')")
+
+    def bulk(where: str, params: tuple, code: str, reason: str,
+             key: str) -> None:
+        rows = engine.query(
+            f"SELECT id FROM deployments WHERE {live} AND {where} LIMIT ?",
+            (*params, int(limit))) or []
+        for r in rows:
+            if engine.execute(
+                    "UPDATE deployments SET status=?, excluded=?, "
+                    "exclude_detail=?, assessed_at=?, disposition=?, "
+                    "disposition_why=? WHERE id=?",
+                    (FILTERED, code, reason, now, code, reason, r["id"]),
+                    write=True):
+                out[key] += 1
+
+    # 1. An established token minting again. `free_exclusion`'s first and
+    #    largest rejection, and it reads one column.
+    bulk("COALESCE(mint_windows,0) > 1", (),
+         "ESTABLISHED_TOKEN",
+         "minted in separate scan windows; an established token, not a launch",
+         "established")
+
+    # 2. Too late to be actionable. Age only ever increases, so this verdict
+    #    cannot become wrong -- and it is the same one the claim path already
+    #    reaches for these rows, just without spending a slot to reach it.
+    #    Spares the creation feed's candidates: a token found before it has a
+    #    pool has no freshness claim to fail, which is `awaiting_pool`.
+    awaiting = ("(kind IN ('token_creation','first_mint_observed') "
+                "AND COALESCE(liq_usd,0) = 0)")
+    bulk(f"COALESCE(deployed_at, detected_at, 0) < ? AND NOT {awaiting}",
+         (now - int(fresh_within),),
+         "STALE", "the feed showed this one late; not a live event", "stale")
+
+    # NOT_TRADEABLE is deliberately NOT swept, and this is the important part
+    # of the file.
+    #
+    # A thin pool is the one free verdict that can become WRONG: almost every
+    # real launch is first seen with nearly nothing in it and fills minutes
+    # later. The claim path re-derives `tradeable` on every pass, so a row
+    # that fills is judged on what it is worth NOW.
+    #
+    # A swept row cannot come back. `record_deployment`'s requeue exception
+    # fires only when the stored row has NO pool and NO liquidity at all --
+    # it exists for the mint scan's pool-less tokens -- so a row filtered at
+    # $3 stays FILTERED at $200,000. Measured directly: status FILTERED,
+    # liq_usd updated to 200000.0, still not claimable.
+    #
+    # So sweeping it would silently delete real launches to save a slot,
+    # which is a worse trade than any throughput number justifies. Caught by
+    # `test_a_queued_candidate_is_judged_on_what_it_is_worth_now`, which
+    # asserts a $3 pool still reaches `assess`.
+    out["total"] = sum(v for k, v in out.items() if k != "total")
+    return out
+
+
 @safe(0)
 def claim_for_enrichment(limit: int = 12, *, retry_after: int = 900,
                          max_attempts: int = 3,

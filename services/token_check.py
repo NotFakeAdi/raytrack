@@ -298,6 +298,20 @@ async def validate(client, event: dict, *, market: dict | None = None,
                       tv.PASS if val == tv.AUTH_REVOKED else
                       tv.FAIL if val == tv.AUTH_ACTIVE else tv.UNKNOWN,
                       f"{key.replace('_', ' ')} is {val.lower()}")
+        # The mirror of what `_evm_security` does for the two authorities:
+        # say NOT_APPLICABLE rather than saying nothing.
+        #
+        # An unrecorded check is reported as "not checked", so a Solana card
+        # was telling the reader that contract verification and proxy status
+        # had not been established -- implying they could have been. There is
+        # no published source to verify and no proxy pattern on an SPL mint;
+        # those questions do not exist here. Padding "WHAT WAS NOT CHECKED"
+        # with items that can NEVER be filled is how a reader learns to skip
+        # the block, and then it fails to warn on the day it matters.
+        tv.record(v, "contract_verified", tv.NOT_APPLICABLE,
+                  "an SPL mint has no published source to verify")
+        tv.record(v, "proxy", tv.NOT_APPLICABLE,
+                  "SPL mints are not proxied the way an ERC-20 can be")
     else:
         _evm_security(v, resolution)
 

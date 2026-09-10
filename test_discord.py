@@ -185,7 +185,14 @@ asyncio.run(facade())
 # --- the real renderers survive the trip -------------------------------------
 import alerts as cards                           # noqa: E402
 import helpmenu                                  # noqa: E402
-from audit import menu as amenu                  # noqa: E402
+
+# `audit.menu` used to be imported here. It was deleted with /audit in
+# a2be465 and this line went with it in spirit but not in fact, so the script
+# has raised ImportError on every run since -- which is what PRODUCTION_REPORT
+# recorded as "dcord/ is broken at import". The PACKAGE was never broken:
+# dcord, dcord.api, dcord.alerts, dcord.fmt and dcord.bot all import cleanly.
+# One stale line in the test script was, and a script nobody could run is a
+# front end nobody was checking.
 
 tok = {"mint": "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263", "symbol": "WIF",
        "price_usd": 0.00000123, "mcap": 4_200_000, "supply": 1e9}
@@ -202,7 +209,7 @@ for name, text in [
     ("help track", helpmenu.panel("track", is_admin=True)),
     ("help watch", helpmenu.panel("watch")),
     ("help audit", helpmenu.panel("audit")),
-    ("audit menu", amenu.panel("tracks")),
+    ("help deployer", helpmenu.panel("deployer")),
 ]:
     es = fmt.to_embeds(text)
     ok(f"{name} renders", es and all(e.description for e in es))
@@ -239,8 +246,14 @@ async def router_flow():
         return ch
     api.channel = fake_channel
 
-    for text in ("/help", "/status", "/id", "/settings", "/list", "/top",
-                 "/walletalerts", "/audit", "/watchlist"):
+    # `/id` and `/audit` were here and neither command exists any more --
+    # /audit was deleted outright in a2be465 and /id went with it. A router
+    # test asserting that a deleted command answers is a test that can only
+    # ever fail, and this script has not been runnable since, so nobody saw
+    # it. Replaced with two that are live, so the check still covers what it
+    # was for: the Discord router reaching the real Telegram handlers.
+    for text in ("/help", "/status", "/deploy", "/settings", "/list", "/top",
+                 "/walletalerts", "/tracked", "/watchlist"):
         before = len(ch.sent)
         await router.handle(None, message(text))
         ok(f"{text} answers", len(ch.sent) > before)

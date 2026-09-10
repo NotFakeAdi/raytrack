@@ -6927,6 +6927,247 @@ def test_a_high_signal_never_asserts_anything_about_the_token():
           any(w in str(view).lower() for w in ("safe", "legit", "not a rug")),
           False)
 
+
+def test_a_card_never_lists_a_check_that_could_not_exist_on_that_chain():
+    """A Solana card said contract verification had not been established.
+
+    There is no published source to verify on an SPL mint and no proxy
+    pattern to detect. Listing them under "WHAT WAS NOT CHECKED" implies they
+    could have been -- and padding that block with items that can NEVER be
+    filled is how a reader learns to skip it, at which point it stops warning
+    about the things that genuinely were not established.
+
+    `_evm_security` already said NOT_APPLICABLE for the two authorities an
+    ERC-20 does not have. This is the mirror of it, and the asymmetry is what
+    made the bug: an unrecorded check reports as "not checked", so the side
+    that said nothing was the side that got it wrong.
+    """
+    import asyncio
+    from intel import token_validation as tv
+    from services import token_check
+
+    class Body:
+        status_code = 200
+
+        def __init__(self, b):
+            self._b = b
+
+        def json(self):
+            return self._b
+
+    class Quoting:
+        """Jupiter answering both legs, as on a healthy Solana token."""
+
+        async def get(self, url, **kw):
+            p = kw.get("params") or {}
+            if p.get("inputMint") == token_check.WSOL:
+                return Body({"outAmount": "1000000000",
+                             "priceImpactPct": "0.004"})
+            return Body({"outAmount":
+                         str(int(token_check.PROBE_LAMPORTS * 0.984))})
+
+    class Helius:
+        async def get_account_info(self, mint):
+            return {"data": {"parsed": {"info": {"mintAuthority": None,
+                                                 "freezeAuthority": None}}}}
+
+    market = {"liquidityUsd": 134_000.0, "fdv": 900_000.0,
+              "pairAddress": "pool", "dex": "raydium"}
+    sol = asyncio.run(token_check.validate(
+        Quoting(), {"chain": "solana", "token": "So1" + "x" * 41,
+                    "pool": "pool", "liq_usd": 134_000.0},
+        market=market, helius=Helius()))
+
+    check("the routes verified", sol["tradeability"]["state"],
+          tv.BUYABLE_SELLABLE_VERIFIED)
+    missing = tv.unchecked(sol)
+    check("a verified route is NOT listed as unchecked",
+          "buy route" in missing or "sell route" in missing, False)
+    check("nor is an authority that was read",
+          "mint authority" in missing, False)
+    check("nor liquidity that was reported", "liquidity" in missing, False)
+    for absent in ("contract verification", "proxy contract"):
+        check(f"{absent} does not exist on Solana and is not listed",
+              absent in missing, False)
+    # What IS genuinely unavailable stays listed. The block has to keep
+    # meaning something.
+    check("LP lock status is still listed", "LP lock status" in missing, True)
+    check("and holder concentration", "holder concentration" in missing, True)
+
+    # The EVM side, which was already right, must stay right -- the two
+    # families report NOT_APPLICABLE for opposite halves of the list.
+    class NoQuote:
+        async def get(self, url, **kw):
+            raise RuntimeError("no quote path on this chain")
+
+    evm = asyncio.run(token_check.validate(
+        NoQuote(), {"chain": "base", "token": "0x" + "a" * 40,
+                    "pool": "pool", "liq_usd": 50_000.0},
+        market=market,
+        resolution={"verified": True, "proxy": False}))
+    evm_missing = tv.unchecked(evm)
+    check("an ERC-20's absent mint authority is not listed as unchecked",
+          "mint authority" in evm_missing, False)
+    check("its verified source is not listed either",
+          "contract verification" in evm_missing, False)
+    check("but the route genuinely was not established",
+          "buy route" in evm_missing, True)
+    check("and the state says why", evm["tradeability"]["state"],
+          tv.UNSUPPORTED)
+
+    # The card the reader actually sees.
+    from intel import deploy_risk
+    view = tv.card_view(sol, deploy_risk.assess(sol))
+    check("the card's not-checked list is the honest one",
+          [x for x in view["not_checked"]
+           if x in ("buy route", "sell route", "contract verification")], [])
+    check("and it still has something in it",
+          len(view["not_checked"]) > 0, True)
+
+
+def test_a_candidate_nobody_needs_to_call_a_provider_about_costs_no_slot():
+    """36% of the enrichment budget was spent reaching free verdicts.
+
+    Measured live 2026-09-11: a pass claimed 36 candidates and 13 of them were
+    dismissed by `free_exclusion` before any provider call -- while 6,025 rows
+    already past the freshness window sat in the queue waiting to do exactly
+    the same thing, on a queue growing 26 a minute.
+
+    The risk of sweeping them in bulk is that the bulk rule and the real
+    filter drift, so this drives BOTH over the same rows and demands the same
+    verdict from each.
+    """
+    import os
+    import tempfile
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "sweep.db"))
+    from data import deploy_store as dst
+    from intel import deploy_filter, deploy_resolution as rs
+
+    from data import engine
+
+    now = int(time.time())
+    FRESH = 2 * 3600
+    MIN_LIQ = 1_000.0
+
+    def add(**kw):
+        ev = {"chain": "solana", "source": "gt_new_pools",
+              "detected_at": now, "deployed_at": now, "kind": rs.POOL}
+        ev.update(kw)
+        return dst.record_deployment(ev, None), ev
+
+    rows = {
+        # `mint_windows` is DERIVED by record_deployment -- it counts the
+        # scan windows a mint has been seen in -- so it is produced by
+        # recording the same token twice, not by passing a number.
+        "established": add(token="Est" + "a" * 41, liq_usd=50_000.0,
+                           kind=rs.FIRST_MINT, deploy_tx="0xmint1",
+                           first_mint_tx="0xmint1"),
+        "thin": add(token="Thin" + "b" * 40, liq_usd=42.0),
+        "no_liq": add(token="Zero" + "c" * 40, liq_usd=0.0),
+        "old": add(token="Old" + "d" * 41, liq_usd=90_000.0,
+                   detected_at=now - 6 * 3600, deployed_at=now - 6 * 3600),
+        # Must SURVIVE: a healthy, fresh, liquid pool.
+        "good": add(token="Good" + "e" * 40, liq_usd=140_000.0),
+        # Must SURVIVE: the creation feed finds tokens before they have a
+        # pool, and that is the whole point of it. No liquidity and no
+        # freshness claim to fail.
+        "awaiting": add(token="Wait" + "f" * 40, liq_usd=0.0,
+                        kind=rs.CREATION),
+        "awaiting_mint": add(token="Wai2" + "g" * 40, liq_usd=0.0,
+                             kind=rs.FIRST_MINT),
+    }
+
+    # Seen a second time in a later window: that is what makes it an
+    # established token minting rather than a launch.
+    # A DIFFERENT mint transaction is what makes it a second window -- the
+    # same event re-delivered must not inflate the count, which is why
+    # record_deployment compares the transaction rather than counting rows.
+    add(token="Est" + "a" * 41, liq_usd=50_000.0, kind=rs.FIRST_MINT,
+        deploy_tx="0xmint2", detected_at=now + 1)
+
+    got = dst.sweep_free_rejections(fresh_within=FRESH, min_liq_usd=MIN_LIQ,
+                                    now=now)
+    check("the established token was swept", got["established"], 1)
+    check("and the late one", got["stale"], 1)
+    check("two in total", got["total"], 2)
+    # NOT the thin pool. See `sweep_free_rejections` for why: age only
+    # increases, but a $3 pool becomes a $200k pool, and a swept row cannot
+    # come back -- `record_deployment`'s requeue exception fires only when
+    # the stored row has NO liquidity at all. Measured directly: status
+    # FILTERED, liq_usd updated to 200000.0, still not claimable. Sweeping it
+    # would silently delete real launches to save a slot.
+    check("a thin pool is NOT swept -- it can fill", got["not_tradeable"], 0)
+
+    def status(key):
+        rid = rows[key][0]
+        return (engine_one(rid) or {})
+
+    from data import engine
+
+    def engine_one(rid):
+        return engine.one("SELECT status, excluded, exclude_detail, "
+                          "disposition FROM deployments WHERE id=?", (rid,))
+
+    for key, code in (("established", "ESTABLISHED_TOKEN"),
+                      ("old", "STALE")):
+        r = status(key)
+        check(f"{key} left the queue", r["status"], dst.FILTERED)
+        check(f"{key} carries its code", r["excluded"], code)
+        check(f"{key} carries a reason a person can read",
+              bool(r["exclude_detail"]) and len(r["exclude_detail"]) > 10,
+              True)
+        check(f"{key} is stamped for the funnel", r["disposition"], code)
+
+    for key in ("good", "awaiting", "awaiting_mint", "thin", "no_liq"):
+        r = status(key)
+        check(f"{key} was NOT swept", r["status"] in (None, "RAW"), True)
+        check(f"{key} keeps a clean sheet", r["excluded"], None)
+
+    # The real filter and the bulk rule must AGREE, row for row. This is the
+    # assertion that matters: a faster sweep reaching a different verdict
+    # would be worse than the slot it saves.
+    for key, (rid, ev) in rows.items():
+        # Rebuilt from the ROW, exactly as `deploy_worker` does. `mint_windows`
+        # is derived by the store and is not on the event the feed produced,
+        # so comparing against the original dict would ask `free_exclusion` a
+        # question with the deciding column missing -- and it would answer
+        # NO_DEPLOYER, which is a different verdict for a different reason.
+        stored = engine.one("SELECT mint_windows, liq_usd, deployed_at, "
+                            "detected_at, kind FROM deployments WHERE id=?",
+                            (rid,)) or {}
+        age = now - (stored.get("deployed_at")
+                     or stored.get("detected_at") or now)
+        event = {**ev, "age_seconds": age,
+                 "mint_windows": stored.get("mint_windows"),
+                 "tradeable": (stored.get("liq_usd") or 0) >= MIN_LIQ,
+                 "fresh": age <= FRESH}
+        real = deploy_filter.free_exclusion(event, None, {})
+        swept = status(key)["status"] == dst.FILTERED
+        # `free_exclusion` also rejects for a missing deployer, which is not
+        # a free-sweep case -- only the three that need no resolution.
+        # Only the two verdicts that cannot become wrong. NOT_TRADEABLE is
+        # deliberately excluded from the sweep, so it must NOT be swept here
+        # even though `free_exclusion` reaches it.
+        free_only = real and real[0] in ("ESTABLISHED_TOKEN", "STALE")
+        check(f"{key}: the sweep agrees with free_exclusion",
+              swept, bool(free_only))
+        if free_only:
+            check(f"{key}: and on the same code",
+                  status(key)["excluded"], real[0])
+
+    # Idempotent: a second pass finds nothing, because the first gave every
+    # row a verdict rather than leaving it to be found again.
+    again = dst.sweep_free_rejections(fresh_within=FRESH, min_liq_usd=MIN_LIQ,
+                                      now=now)
+    check("a second sweep has nothing left to do", again["total"], 0)
+
+    # And the queue is genuinely shorter for it.
+    waiting = engine.scalar(
+        "SELECT COUNT(*) AS n FROM deployments WHERE "
+        "COALESCE(status,'RAW') IN ('RAW','QUEUED','FAILED')")
+    check("only the real candidates are still waiting", waiting, 5)
+
 def test_api_usage_counts_the_hits_as_well_as_the_calls():
     """"Which API is consuming the most" could not be answered at all before.
 

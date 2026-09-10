@@ -249,6 +249,22 @@ async def pass_once(client, *, send=None, now: int | None = None,
     # `claim_for_enrichment` retires too; calling it first means that one finds
     # nothing left, which is what idempotent means here.
     out["stale_retired"] = deploy_store.retire_stale(now=now)
+
+    # Judged in bulk, before a single slot is spent on them.
+    #
+    # Measured live: 13 of 36 claimed candidates -- 36% of the budget -- were
+    # dismissed by `free_exclusion` before any provider call, while 6,025
+    # rows already past the freshness window waited in the queue to do the
+    # same thing again. Each of those was a slot a real candidate did not
+    # get, on a queue growing 26 a minute.
+    #
+    # The verdicts are the ones `free_exclusion` would have reached, applied
+    # where they cost one UPDATE instead of one claim. Nothing is discarded:
+    # the row keeps its evidence and leaves the queue FILTERED with its
+    # reason, which is what the funnel and the unresolved view read.
+    out["free_swept"] = deploy_store.sweep_free_rejections(
+        fresh_within=STALE_AFTER, min_liq_usd=deploy_feed.MIN_LIQ_USD,
+        now=now)
     claimed = deploy_store.claim_for_enrichment(limit=budget)
     out["queued"] = len(claimed)
 

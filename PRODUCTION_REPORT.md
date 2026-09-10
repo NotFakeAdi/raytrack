@@ -901,8 +901,16 @@ state name: `TRADEABILITY: NOT VERIFIABLE — INTELLIGENCE ONLY`.
 1. **Single provider per chain.** No failover for any explorer or RPC.
 2. **`test_policy.py`'s stale double means cluster and escalation alerting is
    unverified.** This is the highest-value cheap fix available.
-3. **`dcord/` is broken at import** and therefore untested — decide whether
-   Discord is supported or remove it.
+3. ~~**`dcord/` is broken at import**~~ — **wrong, and worth keeping because
+   it was wrong in a specific way.** Measured 2026-09-11: `dcord`, `dcord.api`,
+   `dcord.alerts`, `dcord.fmt` and `dcord.bot` all import cleanly, and
+   `discord.py==2.7.1` is pinned in `requirements.txt`. What was broken was
+   `test_discord.py`, which still imported `audit.menu` — a module deleted
+   with `/audit` in a2be465 — and asserted that `/id` and `/audit` answer,
+   two commands that no longer exist. So a router test could only ever fail,
+   the script was unrunnable, and nobody saw either fact. Fixed rather than
+   removed: **Discord is a supported surface** and `python test_discord.py`
+   now reports `all discord checks passed` [test].
 4. **All state on one container's disk** unless Postgres is provisioned.
 5. **Robinhood's Cloudflare posture may change in either direction** — re-probe
    with `validate_chains.py` each release.
@@ -911,9 +919,69 @@ state name: `TRADEABILITY: NOT VERIFIABLE — INTELLIGENCE ONLY`.
 
 ---
 
+## 13b. Measured cost, 2026-09-11 [live] [test]
+
+Everything here was counted rather than estimated. Query counts come from a
+cursor wrapper around `data/engine`, request rates from the poll intervals in
+`dashboard/web/src`, provider figures from the `api_usage` table.
+
+### Dashboard database queries per request [test]
+
+| Endpoint | Before | After | What it was |
+|---|---|---|---|
+| `/health` (public) | **254** | **24** | one alert read per candidate, plus one delivery check per candidate PER CHAT — so it grew with the number of rooms |
+| `/deployments/alerts` | 49 | **2** | one tradeability read per row, against a limit of 500 |
+| `/intel/wallets/{c}/{w}/performance` | 20 | **4** | five window reads, five of them the identical open-position count |
+| `/intel/wallets/{c}/{w}` (dossier) | 61 | **45** | carries the above |
+| `/wallets/{c}/{w}` | 17 | **10** | carries the above |
+
+Measured against a seeded store of 500 deployments / 400 alerts / 300 wallets
+with two chats enabled. The `/health` figure is the one that mattered most:
+it is polled, and the old shape was rows × rooms.
+
+### Browser request rate [code]
+
+| Page | Before | After |
+|---|---|---|
+| Command centre (the default route) | **790/hr** | **420/hr** |
+| Health | 420/hr | 300/hr |
+| Alert detail | 300/hr | 201/hr |
+| Scan detail | 240/hr | 181/hr |
+| API usage | 240/hr | 200/hr |
+
+The command centre was ten endpoints on six clocks; it is `/command` plus
+`/alerts` now. 180/hr of every figure is the always-on status bar and activity
+feed, which is why none of them reaches zero.
+
+### Provider calls [code]
+
+- One `/addresses/{token}` per EVM creation candidate instead of two.
+  `_confirm_creation` and `deployer.resolve` wanted two fields of the same
+  body and each fetched it.
+- No dashboard GET reaches any provider. Asserted with a socket guard over
+  every route, not read off the source [test].
+
+### What is NOT claimed
+
+The wall-clock latency of `/health` in production did not visibly change
+(~0.5s before and after), because it is dominated by the round trip to
+Railway and by the other work the endpoint does. The query reduction is real
+and is measured; the visible latency win is on Postgres, where 230 saved
+queries are 230 saved network round trips rather than 230 in-process reads.
+
+---
+
 ## 14. Future improvements
 
 1. Write `transactions` rows so automation scoring works in production (§12.2).
+   **Decision 2026-09-11: LEFT AS A KNOWN LIMITATION.** The data is not
+   cheaply available from the current provider set — it needs a full
+   transaction history per wallet, which on Solana means paging signatures
+   (capped at 3,000, see CLAUDE.md) and on EVM means an explorer call per
+   wallet. `bot` and `arbitrage` therefore return `None` in production, which
+   the scorers report honestly as "not enough evidence" and Coverage says out
+   loud. Manufacturing the score by adding a paid provider is the one thing
+   the brief and the user's standing constraint both rule out.
 2. Fix `test_policy.py`'s double; restore cluster coverage.
 3. Provision Postgres, set `DATABASE_URL`, run `migrate.import_legacy()` once,
    then measure the API-call drop with the `api_usage` table.

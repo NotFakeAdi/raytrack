@@ -3461,3 +3461,280 @@ def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
               f"{esc(_expiry_words(int(left) - int(time.time())))}. "
               f"Open the token to change or stop it.</i>"]
     return fit(L)
+
+
+# ------------------------------------------------------ deployment intel --
+#
+# A SEPARATE card family. §24 and §51 both say the Dormant/Freshie/Whale
+# cards must not change, so nothing here touches `watch_alert` -- these are
+# new functions with their own callback prefixes, and the only shared code is
+# `fit`, `esc`, `money` and `_link`, all of which are formatting rather than
+# vocabulary.
+#
+# §24 also asks for concise rather than a dossier: the deep investigation is
+# the dashboard's job, and a card that scrolls is a card nobody reads on a
+# phone during a launch.
+
+# The trigger's own headline, keyed by the name the settings module owns, so
+# a new trigger needs a row here and nothing else.
+_DEPLOY_HEADS = {
+    "dormant_deploy": ("\U0001f6cc", "RICH DORMANT DEPLOY"),
+    "first_deploy": ("\U0001f4b0", "RICH FIRST DEPLOY"),
+    "funded_deploy": ("\U0001f4b0", "RICH WALLET → DEPLOY"),
+    "rich_deploy": ("\U0001f4b0", "RICH DEPLOY"),
+    "funded_buy": ("\U0001f4b0", "RICH WALLET → EARLY BUY"),
+}
+
+_DEPLOY_RULE = "━" * 22
+
+
+def _age_words(seconds) -> str:
+    """How long ago, in the compact form the card header wants."""
+    if seconds is None:
+        return "—"
+    s = max(0, int(seconds))
+    if s < 90:
+        return f"{s}s"
+    if s < 5400:
+        return f"{s // 60}m"
+    if s < 172800:
+        return f"{s // 3600}h"
+    return f"{s // 86400}d"
+
+
+def _gap_words_deploy(days) -> str:
+    if days is None:
+        return "—"
+    d = float(days)
+    if d < 60:
+        return f"{d:.0f} days ago"
+    if d < 730:
+        return f"{d / 30.0:.0f} months ago"
+    return f"{d / 365.0:.1f} years ago"
+
+
+def _chain_reads_wallets(chain) -> bool:
+    """Whether this chain can value a wallet at all.
+
+    render.py deliberately imports nothing from intel/, data/ or services/.
+    audit/chains.py is the one module it may reach for, because the
+    capability table is exactly what a card is supposed to consult before
+    claiming a signal nobody could have looked up.
+    """
+    try:
+        from . import chains as _chains
+        return _chains.get(chain).can(_chains.PORTFOLIO)
+    except Exception:
+        return True
+
+
+def _deployer_caveat(res: dict) -> str:
+    """One sentence saying why the deployer is not fully trusted."""
+    if res.get("quality") == "partial":
+        return res.get("reason") or "sources disagree on the deployer"
+    return res.get("reason") or "deployer could not be fully verified"
+
+
+def deploy_alert(a: dict) -> str:
+    """The card for one deployment intelligence event.
+
+    `a` is an assessment from `services/deploy_intel.assess` plus the trigger
+    it fired on. Everything printed here is something that was actually read:
+    a section whose input is missing is omitted or says it is missing, and is
+    never filled in with a zero.
+    """
+    ev = a.get("event") or {}
+    res = a.get("resolution") or {}
+    hist = a.get("history") or {}
+    fund = a.get("funding") or {}
+    sc = a.get("score") or {}
+    trigger = a.get("trigger") or "rich_deploy"
+    chain = ev.get("chain") or "solana"
+    emoji, head = _DEPLOY_HEADS.get(trigger, _DEPLOY_HEADS["rich_deploy"])
+
+    # The headline may not say RICH about a wallet whose worth we never read.
+    # Caught by rendering the BNB case: the card led with "RICH FIRST DEPLOY"
+    # and then said "Worth: not readable on this chain" four lines down --
+    # the badge claiming money the card itself could not show, which is the
+    # one rule this file exists to keep. The triggers all require a measured
+    # worth today, so this cannot fire from the worker; it is here so that a
+    # trigger added later cannot quietly reintroduce it.
+    if a.get("worth") is None and head.startswith("RICH"):
+        head = head[len("RICH "):].strip() or "DEPLOY"
+
+    L = [_DEPLOY_RULE, f"{emoji} {esc(head)}", _DEPLOY_RULE, ""]
+
+    # --- the token ---------------------------------------------------------
+    sym = ev.get("symbol")
+    L.append(f"\U0001fa99 <b>${esc(sym)}</b>" if sym
+             else "\U0001fa99 <b>New deployment</b>")
+    facts = []
+    if ev.get("fdv_usd"):
+        facts.append(f"MC: {money(ev['fdv_usd'])}")
+    if ev.get("liq_usd"):
+        facts.append(f"LIQ: {money(ev['liq_usd'])}")
+    facts.append(f"AGE: {_age_words(ev.get('age_seconds'))}")
+    L.append(esc(" · ".join(facts)))
+    L.append("")
+
+    # --- the deployer ------------------------------------------------------
+    dep = res.get("deployer")
+    if dep:
+        L.append("\U0001f680 <b>DEPLOYER</b>")
+        L.append(f"<code>{esc(_short_addr(dep))}</code>")
+        worth = a.get("worth")
+        if worth is not None:
+            L.append(f"Worth: {money(worth)}")
+        elif not _chain_reads_wallets(chain):
+            # Permanent on BNB and Robinhood: those chains can name a
+            # deployer (the RPC route needs no index) and cannot read its
+            # wallet at all. "$0" here would be a claim nobody checked.
+            L.append("Worth: not readable on this chain")
+        else:
+            L.append("Worth: unknown")
+        if res.get("quality") in ("partial", "unknown"):
+            L.append(f"<i>{esc(_deployer_caveat(res))}</i>")
+        L.append("")
+
+    # --- what kind of deployment this is -----------------------------------
+    kind = hist.get("classification")
+    if kind:
+        L.append(f"\U0001f4cc <b>{esc(hist.get('headline') or kind.upper())}</b>")
+        if kind == "dormant":
+            L.append(esc("Last deploy: "
+                         + _gap_words_deploy(hist.get("gap_days"))))
+            if hist.get("median_gap_days"):
+                L.append(esc(f"Usually every {hist['median_gap_days']:.0f}d "
+                             f"· {hist.get('prior_deploys')} prior"))
+            conf = hist.get("confidence")
+            if conf is not None:
+                L.append(esc(f"Dormancy confidence: {conf:.0f}/100"))
+        elif kind == "first_observed":
+            # §7: the sentence that must NOT say "first-ever". A wallet whose
+            # earlier launches predate our feed is a wallet we have no
+            # history for, not a first-time deployer.
+            L.append("<i>No earlier deployment on record — our history "
+                     "for this wallet is short</i>")
+        elif kind == "first_verified":
+            L.append("<i>Verified: no earlier deployment</i>")
+        L.append("")
+
+    # --- funding -----------------------------------------------------------
+    if fund.get("funder"):
+        if fund.get("is_exchange"):
+            # §17. Printed rather than hidden, because "came from an
+            # exchange" is a real answer -- it is simply not a relationship.
+            L.append("\U0001f4b8 <b>FUNDED FROM AN EXCHANGE</b>")
+            L.append("<i>Not counted as a wallet relationship</i>")
+        else:
+            L.append("\U0001f4b8 <b>FUNDED BY</b>")
+            L.append(f"<code>{esc(_short_addr(fund['funder']))}</code>")
+            bits = []
+            if fund.get("usd"):
+                bits.append(money(fund["usd"]))
+            elif fund.get("amount"):
+                bits.append(f"{fund['amount']:.4g} "
+                            f"{esc(fund.get('asset') or '')}".strip())
+            if fund.get("gap_seconds") is not None:
+                bits.append("deployed "
+                            + _age_words(fund["gap_seconds"]) + " later")
+            if bits:
+                L.append(esc(" · ".join(bits)))
+            if fund.get("funder_worth"):
+                L.append(f"Funder worth: {money(fund['funder_worth'])}")
+        L.append("")
+    elif fund.get("reason"):
+        # §37: a failed or impossible trace is stated, not left blank. An
+        # empty funding section reads as "nobody funded it", which is a much
+        # stronger claim than "we could not look".
+        L.append(f"\U0001f4b8 <i>Funding: {esc(fund['reason'])}</i>")
+        L.append("")
+
+    # --- the signal --------------------------------------------------------
+    if sc.get("value") is not None:
+        L.append(f"\U0001f3af <b>SIGNAL: {sc['value']:.0f}/100</b> · "
+                 f"{esc(sc.get('band') or '')}")
+        L.append("")
+
+    # --- why (§39: 3-5 lines, no paragraphs) -------------------------------
+    why = (sc.get("why") or [])[:5]
+    if why:
+        L.append("\U0001f9e0 <b>WHY</b>")
+        L += [f"• {esc(w)}" for w in why]
+        L.append("")
+
+    # What could not be checked. §38: a reader who cannot tell an absent axis
+    # from a zero one cannot judge the score above it.
+    missing = sc.get("missing") or []
+    if missing:
+        L.append(f"<i>Not checked: {esc(', '.join(missing[:4]))}</i>")
+        L.append("")
+
+    # --- the contract, in full ---------------------------------------------
+    # In a <code> block as well as on a copy button: tap-to-copy on a code
+    # block is what works on desktop clients, and §27 wants the raw address
+    # reachable rather than only the shortened form.
+    L.append("CA:")
+    L.append(f"<code>{esc(ev.get('token'))}</code>")
+
+    # Where the claim came from, in one line. The feed sees new POOLS rather
+    # than every contract creation, and a reader should be able to tell those
+    # apart instead of assuming full coverage.
+    L.append("")
+    L.append(f"<i>via {esc(ev.get('source') or 'unknown source')}</i>")
+    return fit(L)
+
+
+def deploy_keyboard(a: dict) -> dict:
+    """§27's copy buttons -- the raw address, and nothing but.
+
+    These are `copy_text` buttons, not `callback_data` ones, and that
+    distinction is the whole requirement. A callback button cannot put
+    anything on a clipboard; it can only send a signal back to the bot. Every
+    "COPY" button built that way is decorative, which is what §27 means by
+    "do not just render decorative buttons".
+
+    `copy_text` is a Bot API 7.11 button that copies its payload client-side.
+    Verified against THIS bot's API on 2026-09-10 by posting a keyboard to a
+    chat id that cannot exist: the `copy_text` keyboard came back "chat not
+    found", meaning the markup parsed, while a deliberately invalid button
+    type came back "can't parse InlineKeyboardButton". So the API accepts it
+    and these buttons are real rather than assumed.
+
+    Every button carries the FULL address -- never the shortened form the
+    card prints, never a label, never a URL. A button that copies
+    "8x...91a" is worse than no button, because it looks like it worked.
+    """
+    ev = a.get("event") or {}
+    res = a.get("resolution") or {}
+    fund = a.get("funding") or {}
+    rows: list = []
+
+    token = ev.get("token")
+    if token:
+        rows.append([{"text": "\U0001f4cb COPY CA",
+                      "copy_text": {"text": str(token)}}])
+
+    pair = []
+    if res.get("deployer"):
+        pair.append({"text": "\U0001f4cb COPY DEPLOYER",
+                     "copy_text": {"text": str(res["deployer"])}})
+    # An exchange is not a counterparty worth copying (§17), so this button
+    # is offered only for a real relationship.
+    if fund.get("funder") and not fund.get("is_exchange"):
+        pair.append({"text": "\U0001f4cb COPY FUNDER",
+                     "copy_text": {"text": str(fund["funder"])}})
+    if pair:
+        rows.append(pair)
+
+    links = []
+    if token:
+        links.append({"text": "\U0001f4c8 OPEN TOKEN",
+                      "url": _link(ev.get("chain"), "chart", token)})
+    if res.get("deployer"):
+        links.append({"text": "\U0001f578 DEPLOYER",
+                      "url": _link(ev.get("chain"), "address",
+                                   res["deployer"])})
+    if links:
+        rows.append(links)
+    return {"inline_keyboard": rows}

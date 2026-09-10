@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 
 # --------------------------------------------------------------- reference --
@@ -1069,6 +1069,103 @@ CREATE TABLE IF NOT EXISTS intel_cursors (
   PRIMARY KEY (chain, wallet, job)
 )"""
 
+# ------------------------------------------------------- deployment intel --
+#
+# One row per deployment the chain-wide feed showed us, whether or not it was
+# ever interesting. Storing the boring ones is the point: "has this wallet
+# ever deployed before" is answerable only from a record that kept the
+# deployments nobody alerted on, and a table holding only the alerts would
+# answer "first-ever deploy" wrong for every wallet whose earlier launches
+# were unremarkable.
+#
+# It is SEPARATE from `contracts`, which is a cache of what an explorer says
+# about a contract address. This is an event: a thing that happened at a time,
+# with a deployer attached and a data-quality verdict on that attachment.
+# Folding them together would make `checked_at` mean two things.
+TABLES["deployments"] = """
+CREATE TABLE IF NOT EXISTS deployments (
+  id            PK_,
+  chain         TEXT_ NOT NULL,
+  token         TEXT_ NOT NULL,
+  pool          TEXT_,
+  symbol        TEXT_,
+  name          TEXT_,
+  deployer      TEXT_,
+  deploy_tx     TEXT_,
+  deployed_at   INT_,
+  detected_at   INT_ NOT NULL,
+  source        TEXT_ NOT NULL,
+  kind          TEXT_,
+  deployer_via  TEXT_,
+  -- Nullable, and deliberately without a DEFAULT. NULL is "we have not
+  -- resolved this one", which is what lets COALESCE leave an earlier good
+  -- verdict alone when a later read fails. With NOT NULL DEFAULT 'unknown'
+  -- the re-read wrote the literal string, and the whole upsert then failed
+  -- the constraint -- so a provider having a bad minute stopped the row's
+  -- liquidity and market cap updating too. Readers treat NULL as unknown.
+  quality       TEXT_,
+  factory       TEXT_,
+  fdv_usd       REAL_,
+  liq_usd       REAL_,
+  stage         INT_ NOT NULL DEFAULT 1,
+  excluded      TEXT_,
+  exclude_detail TEXT_,
+  UNIQUE (chain, token)
+)"""
+
+# One row per deployment we actually judged worth a card, frozen at alert
+# time. Separate from `deployments` for the same reason `alert_intel` is
+# separate from `alerts`: this holds what the scorer knew THEN, and must never
+# acquire a column that could name a future fact. The outcome of a deployment
+# belongs beside the token's performance, not here.
+TABLES["deployment_alerts"] = """
+CREATE TABLE IF NOT EXISTS deployment_alerts (
+  id             PK_,
+  deployment_id  INT_ NOT NULL,
+  chain          TEXT_ NOT NULL,
+  token          TEXT_ NOT NULL,
+  chat_id        INT_,
+  trigger        TEXT_ NOT NULL,
+  score          REAL_,
+  band           TEXT_,
+  deployer       TEXT_,
+  deployer_worth REAL_,
+  funder         TEXT_,
+  funder_worth   REAL_,
+  funding_usd    REAL_,
+  funding_gap_s  INT_,
+  dormancy_days  REAL_,
+  dormancy_conf  REAL_,
+  prior_deploys  INT_,
+  evidence       JSON_,
+  quality        TEXT_,
+  sent_at        INT_ NOT NULL,
+  message_id     INT_,
+  -- Chain leads the key even though `deployment_id` already implies it:
+  -- the schema's own test asserts that every key naming an address or a
+  -- token names a chain first, and this table names both. The rule is worth
+  -- more than the redundancy it costs -- weakening the guard so a new table
+  -- could pass is how the guard stops catching the next one.
+  UNIQUE (chain, deployment_id, chat_id, trigger)
+)"""
+
+# Settings are per chat, because two rooms watching the same chain want
+# different floors -- and because a global setting is a setting one person can
+# change for everybody. Defaults live in the service, not here: a DEFAULT in
+# DDL is a second place the number is written, and the two drift.
+TABLES["deployintel_settings"] = """
+CREATE TABLE IF NOT EXISTS deployintel_settings (
+  chat_id     INT_ NOT NULL,
+  enabled     BOOL_ NOT NULL DEFAULT 0,
+  chains      JSON_,
+  triggers    JSON_,
+  filters     JSON_,
+  thresholds  JSON_,
+  updated_at  INT_ NOT NULL,
+  updated_by  INT_,
+  PRIMARY KEY (chat_id)
+)"""
+
 
 INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_wallets_chain ON wallets(chain)",
@@ -1129,6 +1226,18 @@ INDEXES = [
     # "every run that has ever seen this wallet" -- the cross-token evidence
     # SS18 is built on, and the reason a wallet page can show its own history.
     "CREATE INDEX IF NOT EXISTS ix_dwallet_wallet ON discovery_wallets(chain, wallet, observed_at)",
+
+    # "has this wallet deployed before, and when" -- asked once per candidate
+    # deployment, and the whole of first-ever and dormant classification rests
+    # on it. Without the index it is a scan of every deployment ever seen, on
+    # the latency path of an alert that is supposed to be fast.
+    "CREATE INDEX IF NOT EXISTS ix_deploy_deployer ON deployments(chain, deployer, deployed_at)",
+    # The feed's own dedupe check, on every polled pool.
+    "CREATE INDEX IF NOT EXISTS ix_deploy_token ON deployments(chain, token)",
+    # The dashboard's recent list, and the 1h/6h/24h/7d/30d filters.
+    "CREATE INDEX IF NOT EXISTS ix_deploy_detected ON deployments(detected_at)",
+    "CREATE INDEX IF NOT EXISTS ix_deployalert_sent ON deployment_alerts(sent_at)",
+    "CREATE INDEX IF NOT EXISTS ix_deployalert_deployer ON deployment_alerts(chain, deployer)",
 
     # The permanent wallet record. Every one of these answers a question the
     # dashboard asks on a list page, where an unindexed scan is the difference

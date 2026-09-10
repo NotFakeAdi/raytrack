@@ -24,6 +24,7 @@ import notify
 import chatlist
 import dmusers
 import announce
+import deployintel_menu
 import broadcast
 import flaglist
 import flags
@@ -510,6 +511,26 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
                  reply_markup=kb)
         return
 
+    # Deployment intelligence settings. Its own prefix and its own module:
+    # §24 and §51 both say the existing alert cards must not change, and a
+    # settings menu that shared a parser with them is a change waiting to
+    # happen. `di|` was checked against every other prefix in this file.
+    if data.startswith(deployintel_menu.PREFIX):
+        if data == deployintel_menu.PREFIX + "recent":
+            await tg(client, "answerCallbackQuery",
+                     callback_query_id=cq.get("id"),
+                     text="Recent deployments are on the dashboard.",
+                     show_alert=False)
+            return
+        out = deployintel_menu.handle(
+            chat_id, data, uid=(cq.get("from") or {}).get("id"))
+        if out:
+            text, kb = out
+            await tg(client, "editMessageText", chat_id=chat_id,
+                     message_id=mid, text=text, parse_mode="HTML",
+                     disable_web_page_preview=True, reply_markup=kb)
+        return
+
     # Buttons on /walletalerts cards already sitting in chats. That command has
     # been folded into /trackedwallets, but a card someone scrolls back to
     # should still work rather than do nothing when tapped.
@@ -593,7 +614,8 @@ KNOWN = ("help", "home", "info", "scan", "price", "holders", "holdercount", "wal
          "flag", "unflag", "flags",
          "list", "top", "settings", "redeem", "add", "remove", "set",
          "newcode", "chats", "lock", "terminatebot", "selftest", "dmuser",
-         "lockdown", "usage", "health", "announce")
+         "lockdown", "usage", "health", "announce",
+         "deployintel", "deploy", "deployments")
 
 
 # Commands that work in a locked chat, because they are how it stops being one.
@@ -1613,6 +1635,14 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
     elif cmd in ("trackedwallets", "tracked", "following",
                  "walletalerts", "alerts"):
         text, kb = tracked.panel(chat_id)
+        await reply(client, chat_id, text, mid, markup=kb)
+
+    elif cmd in ("deployintel", "deploy", "deployments"):
+        # §21 asks for /deployintel specifically rather than /deployer, and
+        # the aliases exist because a name nobody can remember is a feature
+        # nobody uses. The panel is the whole command -- everything is
+        # changed by tapping, so there is no argument grammar to get wrong.
+        text, kb = deployintel_menu.panel(chat_id)
         await reply(client, chat_id, text, mid, markup=kb)
 
     elif cmd in ("watch", "unwatch", "watchlist", "watcherlist", "watching", "watches",

@@ -27,6 +27,8 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import Response
 
 from data import registry
+from data import deploy_store
+from services import deploy_export, deploy_settings
 from services import (coverage, dormant, query_service, tracking_service,
                       wallet_discovery, wallet_export, wallet_intel,
                       wallet_perf, wallet_tracking, watch_service)
@@ -1415,3 +1417,142 @@ async def discovery_start(request: Request,
         ch.key, token, holders, run_id=run_id, symbol=body.get("symbol"),
         token_context=body.get("token_context"))
     return {"ok": True, "run_id": run_id, **(out or {"counts": {}})}
+
+
+# ---------------------------------------------------- deployment intel --
+#
+# §28-§31 and §40-§45. Everything here reads durable rows: the dashboard is
+# where the deep investigation happens (§54), but "deep" means more of what
+# was already concluded and stored, never a live re-analysis triggered by
+# somebody opening a page.
+
+
+@router.get("/deployments/vocabulary")
+def deployments_vocabulary(authorization: str | None = Header(default=None)):
+    """What the settings form is built from.
+
+    Fetched rather than hard-coded, exactly as the tracking panel does it:
+    the triggers, filters and thresholds live in `services/deploy_settings`
+    and a second copy in TypeScript is a second place they drift.
+    """
+    _auth(authorization)
+    return deploy_settings.vocabulary()
+
+
+@router.get("/deployments/settings/{chat_id}")
+def deployments_settings(chat_id: int,
+                         authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    return deploy_settings.get(chat_id)
+
+
+@router.post("/deployments/settings/{chat_id}")
+async def deployments_save(chat_id: int, request: Request,
+                           authorization: str | None = Header(default=None)):
+    """§22 from the web, landing on the same function /deployintel uses."""
+    _auth(authorization)
+    body = await request.json()
+    deploy_settings.save(chat_id, **{
+        k: v for k, v in (body or {}).items()
+        if k in ("enabled", "chains", "triggers", "filters", "thresholds")})
+    return deploy_settings.get(chat_id)
+
+
+@router.get("/deployments")
+def deployments_list(window: str = Query("24h"), chain: str | None = None,
+                     excluded: bool | None = None,
+                     order: str = Query("detected_at"),
+                     limit: int = Query(100, le=500),
+                     authorization: str | None = Header(default=None)):
+    """§40's window filters over every deployment seen, alerted or not.
+
+    Including the excluded ones, because §18 stores rather than deletes them
+    and "why did nothing fire on this launch" is a question only answerable
+    from the rows that were dismissed.
+    """
+    _auth(authorization)
+    since = _deploy_since(window)
+    rows = deploy_store.recent(since=since, chain=chain, excluded=excluded,
+                               order=order, limit=limit)
+    return {"window": window, "since": since, "deployments": rows,
+            "count": len(rows)}
+
+
+@router.get("/deployments/alerts")
+def deployments_alerts(window: str = Query("24h"), trigger: str | None = None,
+                       limit: int = Query(100, le=500),
+                       authorization: str | None = Header(default=None)):
+    """§28's Recent Alerts, and the source of the four dedicated views."""
+    _auth(authorization)
+    since = _deploy_since(window)
+    rows = deploy_store.recent_alerts(since=since, trigger=trigger,
+                                      limit=limit)
+    return {"window": window, "alerts": rows, "count": len(rows)}
+
+
+@router.get("/deployments/rich")
+def deployments_rich(window: str = Query("24h"),
+                     limit: int = Query(50, le=200),
+                     authorization: str | None = Header(default=None)):
+    """§41: what are the notable wallets deploying right now.
+
+    Grouped in SQL rather than by walking alerts in Python -- one query
+    instead of one per deployer, which is the N+1 shape this codebase has
+    already paid for twice.
+    """
+    _auth(authorization)
+    return {"window": window,
+            "deployers": deploy_store.top_deployers(
+                since=_deploy_since(window), limit=limit)}
+
+
+@router.get("/deployments/deployer/{chain}/{address}")
+def deployments_deployer(chain: str, address: str,
+                         authorization: str | None = Header(default=None)):
+    """§30's deployer detail: identity, history, and what we could not read."""
+    from audit import chains as _chains
+    _auth(authorization)
+    summary = deploy_store.deployer_summary(chain, address)
+    if not summary or not summary.get("deploys"):
+        raise HTTPException(404, "no deployments on record for that wallet")
+    history = deploy_store.prior_deployments(chain, address, limit=200)
+    ch = _chains.get(chain)
+    return {
+        "chain": chain, "address": address, "summary": summary,
+        "deployments": history,
+        # §38 and §30's "do not expose fake precision": the page says which
+        # signals this chain can never answer, rather than rendering them as
+        # empty and letting a reader assume we looked.
+        "unavailable": [] if ch.can(_chains.PORTFOLIO) else
+                       ["wallet worth", "funding trace", "wallet history"],
+    }
+
+
+@router.get("/deployments/export")
+def deployments_export(fmt: str = Query("txt"), window: str = Query("7d"),
+                       trigger: str | None = None,
+                       limit: int = Query(2000, le=5000),
+                       authorization: str | None = Header(default=None)):
+    """§45. The export matches the filter -- a download that quietly returned
+    everything while the page showed a filtered view is a file that does not
+    say what the reader thinks it says."""
+    _auth(authorization)
+    rows = deploy_export.gather(since=_deploy_since(window), trigger=trigger,
+                                limit=limit)
+    out = deploy_export.render(fmt, rows)
+    if out is None:
+        raise HTTPException(400, f"fmt must be one of {deploy_export.FORMATS}")
+    body, media, filename = out
+    return Response(content=body, media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+# The §40 windows, in one place. A string the browser sends is never
+# interpolated into SQL -- it is mapped to a number here or rejected.
+_DEPLOY_WINDOWS = {"1h": 3600, "6h": 21600, "24h": 86400, "7d": 604800,
+                   "30d": 2592000, "all": None}
+
+
+def _deploy_since(window: str) -> int | None:
+    secs = _DEPLOY_WINDOWS.get((window or "24h").lower(), 86400)
+    return None if secs is None else int(time.time()) - secs

@@ -16,6 +16,38 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.10.95",
+        "headline": "Raytrack now watches all five chains for new deployments",
+        "added": [
+            "<b>Deployment intelligence.</b> Every supported chain is watched "
+            "for new launches, the wallet that deployed each one is identified, "
+            "and a card goes out when a wealthy, dormant or freshly funded "
+            "wallet is behind it. <code>/deployintel</code> opens the settings "
+            "— it ships OFF and sends nothing until you turn it on.",
+            "<b>Copy buttons that actually copy.</b> The deployment card puts "
+            "the full contract, deployer and funder addresses on tap-to-copy "
+            "buttons — the whole address, not the shortened form on the card.",
+            "<b>A Deployment intel page</b> on the dashboard: what fired, "
+            "everything detected, what was dismissed and why, and the wallets "
+            "deploying repeatedly. Downloads as TXT, CSV or JSON.",
+        ],
+        "notes": [
+            "Deployers are resolved from the chain itself rather than from an "
+            "explorer, which is why this works on BNB and Robinhood — neither "
+            "has an explorer at all. Those two can show you a deployment and "
+            "cannot tell you anything about the wallet behind it, and the card "
+            "says so instead of printing zeroes.",
+            "Detection is a new-pool feed, so a token launched with no pool is "
+            "not seen. Every row records where it came from rather than "
+            "implying it saw every contract ever created.",
+        ],
+        "known": [
+            "Roughly 55,000 pools a day appear on Solana alone, and only the "
+            "deepest handful per minute can be enriched — the budget goes to "
+            "the biggest pools first.",
+        ],
+    },
+    {
         "version": "2026.09.09.94",
         "headline": "A big buy can no longer be crowded out by small ones",
         "fixed": [

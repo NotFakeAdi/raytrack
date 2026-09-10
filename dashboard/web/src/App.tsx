@@ -27,6 +27,10 @@ const GROUPS: { title: string; pages: [string, string, string][] }[] = [
     ],
   },
   {
+    title: "Deployments",
+    pages: [["deployments", "Deployment intel", "◆"]],
+  },
+  {
     title: "Wallets",
     pages: [
       ["discovery", "Discovery", "◎"],

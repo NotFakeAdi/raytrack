@@ -14,6 +14,7 @@ import Tokens from "./pages/Tokens";
 import TokenDetail from "./pages/TokenDetail";
 import Wallets from "./pages/Wallets";
 import WalletDetail from "./pages/WalletDetail";
+import Deployments from "./pages/Deployments";
 import Discovery from "./pages/Discovery";
 import Scans from "./pages/Scans";
 import ScanDetail from "./pages/ScanDetail";
@@ -52,6 +53,7 @@ const router = createBrowserRouter([
       { path: "wallets", element: <Wallets /> },
       { path: "wallets/:chain/:address", element: <WalletDetail /> },
       { path: "discovery", element: <Discovery /> },
+      { path: "deployments", element: <Deployments /> },
       { path: "scans", element: <Scans /> },
       { path: "scans/detail", element: <ScanDetail /> },
       { path: "performance", element: <Performance /> },

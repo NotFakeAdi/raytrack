@@ -115,6 +115,7 @@ async def lifespan(_: FastAPI):
     asyncio.create_task(_explain_addressing())
     asyncio.create_task(_recover_scans())
     _worker = asyncio.create_task(followup_worker())
+    asyncio.create_task(deployintel_worker())
     yield
     # Shutdown. Anything the per-buy coalescing was holding is written first --
     # a graceful stop should lose nothing, and a redeploy is the common case.
@@ -761,6 +762,62 @@ async def run_wallet_tracking(send, limit: int = 25) -> dict:
             w, result=wallet_tracking.EVENT_TRIGGERED,
             config=verdict.get("config"), next_check_ts=nxt)
     return out
+
+
+async def deployintel_worker() -> None:
+    """Chain-wide deployment intelligence, once a minute.
+
+    Costs nothing until somebody turns it on: `enabled_chats()` is one
+    indexed read, and a bot nobody has enabled it in never opens a client.
+    That matters because this polls five chains rather than a watchlist --
+    it is the one loop here whose cost does not scale with what users watch.
+
+    A Helius client is opened only for the Solana wealth read, and only when
+    Solana is among the chains somebody selected: `SolanaAdapter` takes a
+    Helius client rather than an httpx one, and the portfolio call is the
+    only thing in this pipeline that needs it.
+    """
+    from services import deploy_settings, deploy_worker
+    await asyncio.sleep(25)                  # let the store migrate first
+    while True:
+        try:
+            chats = deploy_settings.enabled_chats()
+            if chats:
+                wants_solana = any("solana" in c["settings"]["chains"]
+                                   for c in chats)
+                hh = None
+                async with httpx.AsyncClient(
+                        timeout=httpx.Timeout(25.0, connect=8.0),
+                        transport=httpx.AsyncHTTPTransport(retries=1),
+                        headers={"accept": "application/json"}) as hc:
+                    try:
+                        if wants_solana and os.getenv("HELIUS_API_KEY"):
+                            hh = Helius(os.getenv("HELIUS_API_KEY", ""))
+                            await hh.__aenter__()
+                        await deploy_worker.pass_once(
+                            hc, send=_send_deploy_card, helius=hh)
+                    finally:
+                        if hh:
+                            await hh.__aexit__(None, None, None)
+        except Exception as e:
+            print("[deployintel]", type(e).__name__, str(e)[:140])
+        await asyncio.sleep(deploy_worker.POLL_SECONDS)
+
+
+async def _send_deploy_card(chat_id, text, keyboard):
+    """Send one deployment card. Returns the message id, or None.
+
+    Deliberately NOT routed through broadcast.py's approval gate. That gate
+    exists for things the bot says to rooms unasked; this is a subscription a
+    chat turned on itself, in the same class as a watch alert, and putting it
+    behind an owner approval would make a time-sensitive feed useless.
+    """
+    from commands import tg
+    async with httpx.AsyncClient(timeout=20.0) as c:
+        r = await tg(c, "sendMessage", chat_id=chat_id, text=text,
+                     parse_mode="HTML", disable_web_page_preview=True,
+                     reply_markup=keyboard)
+    return ((r or {}).get("result") or {}).get("message_id")
 
 
 async def followup_worker() -> None:
@@ -1592,6 +1649,28 @@ async def health():
                 f"per-token enrichment budget spent")
     except Exception as e:
         state["lookups"] = {"error": f"{type(e).__name__}: {str(e)[:80]}"}
+
+    # Deployment intelligence. Reported even when it is off, because "off"
+    # and "on but detecting nothing" look identical from outside and are
+    # completely different problems -- the enrichment budget hid 508 skipped
+    # buyers for exactly that reason before it was instrumented.
+    try:
+        from services import deploy_settings, deploy_worker
+        di = deploy_worker.health()
+        di["enabled_chats"] = len(deploy_settings.enabled_chats())
+        state["deployintel"] = di
+        if di["enabled_chats"] and di.get("last_pass_ts"):
+            behind = int(time.time()) - int(di["last_pass_ts"])
+            if behind > 5 * deploy_worker.POLL_SECONDS:
+                missing.append(
+                    f"deployment feed has not run for {behind // 60}m")
+            elif di.get("detected") and not di.get("enriched"):
+                # Detecting but never enriching means every deployment is
+                # being dismissed before stage 3, which is a filter fault
+                # rather than a quiet chain.
+                missing.append("deployment feed detects but enriches nothing")
+    except Exception as e:
+        state["deployintel"] = {"error": f"{type(e).__name__}: {str(e)[:80]}"}
 
     # Tracking, which is now the only recurring provider spend in the bot.
     #

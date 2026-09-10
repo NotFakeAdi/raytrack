@@ -13884,6 +13884,578 @@ def test_a_big_buy_is_not_crowded_out_by_small_ones():
     watch.SKIPPED.clear()
 
 
+# --- deployment intelligence -------------------------------------------------
+#
+# §48's list. Each of these is a thing that was wrong, or that the brief names
+# as an acceptance case, rather than coverage for its own sake.
+
+def _dep_reset():
+    """A fresh store for one deployment test."""
+    import os
+    import tempfile
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "deploy.db"))
+
+
+def _dep_priors(now, *days_ago):
+    return [{"deployed_at": now - int(d * 86400)} for d in days_ago]
+
+
+def test_a_deployer_keeping_its_own_rhythm_is_not_announced_as_dormant():
+    """§11, and the same bug intel/dormancy.py exists for, one layer up.
+
+    A wallet that has deployed every 180 days for two years, deploying again
+    at 200 days, came out DORMANT at 54 confidence on the first run of this
+    code -- purely because 200 is past the 180-day default. That is its
+    Tuesday. The absolute threshold may only decide when there is no cadence
+    to compare against; where a rhythm exists, the rhythm wins.
+    """
+    import time
+    from intel import deploy_history as dh
+    now = int(time.time())
+
+    slow = dh.classify(_dep_priors(now, 200, 380, 560, 740, 920), now)
+    check("a 200d gap on a 180d cadence is a repeat, not a waking",
+          slow["classification"], dh.REPEAT)
+    check("and the card says why rather than just reclassifying",
+          "always" in slow["why"][0], True)
+
+    woke = dh.classify(_dep_priors(now, 900, 1080, 1260, 1440), now)
+    check("the same wallet after 900d IS dormant", woke["classification"],
+          dh.DORMANT)
+
+    # The most interesting shape in the brief: frequent, then gone.
+    burst = dh.classify(_dep_priors(now, 120, 141, 162, 183, 204), now)
+    check("a 21d-cadence wallet silent for 120d is dormant",
+          burst["classification"], dh.DORMANT)
+    check("and it says which multiple of its own gap that is",
+          any("its own median" in w for w in burst["why"]), True)
+
+    # §53 CASE F.
+    check("deploying 20d after a regular cadence is a repeat",
+          dh.classify(_dep_priors(now, 20, 48, 75, 103), now)["classification"],
+          dh.REPEAT)
+
+
+def test_thin_deployment_history_is_low_confidence_not_high():
+    """One prior deployment is not a rhythm to be unusual against.
+
+    The maximum test must not override the ratio either: a wallet that keeps
+    perfect time has max == median, so ANY longer gap breaks its record, and
+    letting that set the band printed DORMANT over a metronome once already.
+    """
+    import time
+    from intel import deploy_history as dh
+    now = int(time.time())
+
+    thin = dh.classify(_dep_priors(now, 700), now)
+    rich = dh.classify(_dep_priors(now, 700, 730, 760, 790, 820, 850, 880,
+                                   910, 940), now)
+    check("one prior deploy classifies dormant", thin["classification"],
+          dh.DORMANT)
+    check("but with low confidence", thin["confidence"] <= 40.0, True)
+    check("nine priors reach high confidence", rich["confidence"] >= 90.0, True)
+    check("and thin is always below rich",
+          thin["confidence"] < rich["confidence"], True)
+
+
+def test_first_ever_is_not_claimed_from_a_history_we_do_not_have():
+    """§7. Two different sentences, and only one of them is a claim.
+
+    A wallet whose earlier launches predate our feed is a wallet we have no
+    history for -- not a first-time deployer. Printing "FIRST-EVER" there is
+    the "never print a claim the data does not support" rule with a new hat.
+    """
+    import time
+    from intel import deploy_history as dh
+    now = int(time.time())
+
+    blind = dh.classify([], now)
+    check("with no coverage it is only OBSERVED",
+          blind["classification"], dh.FIRST_OBSERVED)
+    check("and the headline does not say first-ever",
+          "FIRST-EVER" in blind["headline"], False)
+    check("nor does it claim verification", blind["verified"], False)
+
+    seen = dh.classify([], now, coverage_from=now - 200 * 86400)
+    check("with long coverage it is VERIFIED",
+          seen["classification"], dh.FIRST_VERIFIED)
+    check("and the headline may say first-ever",
+          seen["headline"], "FIRST-EVER DEPLOY")
+    check("a verified first scores higher confidence than an observed one",
+          seen["confidence"] > blind["confidence"], True)
+
+    # Coverage that is too short must not promote the claim.
+    short = dh.classify([], now, coverage_from=now - 3 * 86400)
+    check("three days of coverage is not enough to verify a first-ever",
+          short["classification"], dh.FIRST_OBSERVED)
+
+
+def test_an_exchange_hop_is_never_a_rich_wallet_relationship():
+    """§17 and §53's CASE E.
+
+    A -> Binance -> B is sharing a bank. The specific failure guarded here is
+    the exchange's own balance becoming the deployer's wealth: an exchange
+    holds billions, so borrowing it would make every withdrawal look like a
+    whale funding a launch.
+    """
+    import time
+    from intel import deploy_score as ds, deploy_history as dh
+    now = int(time.time())
+    hist = dh.classify([], now)
+    token = {"liq_usd": 31000, "fdv_usd": 84000}
+
+    real = ds.score(worth_usd=50_000, history=hist, token=token,
+                    automation=12,
+                    funding={"usd": 74_200, "gap_seconds": 120,
+                             "is_exchange": False, "funder_worth": 8.4e6})
+    cex = ds.score(worth_usd=50_000, history=hist, token=token, automation=12,
+                   funding={"usd": 74_200, "gap_seconds": 120,
+                            "is_exchange": True, "funder_worth": 8.4e9})
+
+    check("a real backer lifts the score", real["value"] >= 75, True)
+    check("an exchange route does not", cex["value"] < 60, True)
+    check("the exchange's own balance is never borrowed as wealth",
+          cex["value"] < real["value"], True)
+    check("and the card says so in as many words",
+          any("not a relationship" in w for w in cex["why"]), True)
+
+    # Timing matters too: money that arrived two days earlier did not pay for
+    # this deployment, so its backer's wealth is not this deployment's wealth.
+    late = ds.score(worth_usd=50_000, history=hist, token=token, automation=12,
+                    funding={"usd": 74_200, "gap_seconds": 40 * 3600,
+                             "is_exchange": False, "funder_worth": 8.4e6})
+    check("funding outside the window does not lend its wealth either",
+          late["value"] < real["value"], True)
+
+
+def test_a_single_axis_never_becomes_a_deployment_verdict():
+    """§19, and the lesson significance.py already paid for.
+
+    A wallet being rich, with nothing else known, must not read 90. Measured
+    on the wallet side of this codebase, one dimension produced a "strong"
+    75 and an "exceptional" 90 -- which is the badge with a number painted on
+    it. Below MIN_AXES the answer is None, and None is not zero.
+    """
+    import time
+    from intel import deploy_score as ds, deploy_history as dh
+    now = int(time.time())
+
+    check("wealth alone does not score",
+          ds.score(worth_usd=8.4e6)["value"], None)
+    check("two axes still do not score",
+          ds.score(worth_usd=8.4e6,
+                   history=dh.classify([], now))["value"], None)
+    three = ds.score(worth_usd=8.4e6, history=dh.classify([], now),
+                     token={"liq_usd": 38000, "fdv_usd": 92000})
+    check("three axes do", three["value"] is not None, True)
+    check("and a refusal says why rather than returning 0",
+          ds.score(worth_usd=8.4e6)["reason"] is not None, True)
+
+    # A chain that cannot read wallets must degrade rather than invent.
+    blind = ds.score(history=dh.classify([], now), automation=None,
+                     token={"liq_usd": 20000, "fdv_usd": 60000})
+    check("a wealth-blind chain reports what it could not check",
+          "wallet worth" in blind["missing"], True)
+
+
+def test_the_deployment_card_cannot_say_rich_about_an_unread_wallet():
+    """The badge may not claim money the card itself cannot show.
+
+    Caught by rendering the BNB case: the header read "RICH FIRST DEPLOY"
+    while four lines below it the same card said "Worth: not readable on this
+    chain". Two chains can name a deployer and never read its wallet, so this
+    is a permanent state rather than a transient one.
+    """
+    import time
+    from audit import render
+    from intel import deploy_history as dh, deploy_score as ds
+    now = int(time.time())
+    hist = dh.classify([], now)
+    base = {"event": {"chain": "bnb", "token": "0x" + "a" * 40,
+                      "symbol": "T", "age_seconds": 60, "fdv_usd": 60000,
+                      "liq_usd": 20000, "source": "geckoterminal/new_pools"},
+            "resolution": {"deployer": "0x" + "b" * 40, "quality": "high"},
+            "history": hist, "funding": {"reason": "bnb has no wallet history"},
+            "score": ds.score(history=hist,
+                              token={"liq_usd": 20000, "fdv_usd": 60000}),
+            "trigger": "first_deploy"}
+
+    unread = render.deploy_alert({**base, "worth": None})
+    known = render.deploy_alert({**base, "worth": 8.4e6})
+    check("no RICH in the headline when worth was never read",
+          "RICH" in unread.split("\n")[1], False)
+    check("but the deployment is still reported",
+          "FIRST DEPLOY" in unread.split("\n")[1], True)
+    check("RICH returns once the wallet is priced",
+          "RICH" in known.split("\n")[1], True)
+    check("an unreadable chain says so rather than printing $0",
+          "not readable on this chain" in unread, True)
+    check("and $0 never appears", "Worth: $0" in unread, False)
+
+
+def test_every_copy_button_carries_the_whole_address():
+    """§27, which is explicit and non-negotiable.
+
+    The card prints `8x...91a` and the BUTTON must carry the full string.
+    They are `copy_text` buttons rather than `callback_data` ones because a
+    callback cannot reach a clipboard at all -- it can only send a signal
+    back -- so a COPY button built that way is decorative, which is the exact
+    thing §27 forbids.
+    """
+    from audit import render
+    token = "8RNUw4N655VSrZKuhGdywhbSMDTrheguFPfxbpE2NZHQ"
+    dep = "BSkhFeLdCEvsP3CHwJDiK823gdkA1JzG2QEgvaN2EuHL"
+    fun = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+    a = {"event": {"chain": "solana", "token": token, "symbol": "PURR"},
+         "resolution": {"deployer": dep, "quality": "high"},
+         "funding": {"funder": fun, "usd": 86000, "is_exchange": False}}
+
+    kb = render.deploy_keyboard(a)
+    copies = {b["text"]: b["copy_text"]["text"]
+              for row in kb["inline_keyboard"] for b in row
+              if "copy_text" in b}
+    check("there is a copy button for the CA",
+          any("CA" in t for t in copies), True)
+    check("the CA button carries the FULL mint",
+          copies["\U0001f4cb COPY CA"], token)
+    check("the deployer button carries the full address",
+          copies["\U0001f4cb COPY DEPLOYER"], dep)
+    check("the funder button carries the full address",
+          copies["\U0001f4cb COPY FUNDER"], fun)
+    check("no button carries an ellipsis",
+          any("…" in v for v in copies.values()), False)
+    check("and none of them is a URL",
+          any(v.startswith("http") for v in copies.values()), False)
+
+    # An exchange is not a counterparty worth copying (§17).
+    a["funding"]["is_exchange"] = True
+    kb2 = render.deploy_keyboard(a)
+    check("no COPY FUNDER button for an exchange",
+          any("FUNDER" in b.get("text", "") for row in kb2["inline_keyboard"]
+              for b in row), False)
+
+    # The card body may shorten; the button may not.
+    card = render.deploy_alert({**a, "history": None, "score": {}, "worth": None,
+                                "trigger": "funded_deploy"})
+    check("the card body shows the shortened deployer",
+          "BSkhFe" in card, True)
+    check("and the full CA is still reachable from the card text",
+          token in card, True)
+
+
+def test_a_deployment_survives_a_restart_and_a_failed_re_read():
+    """§32 and §48's restart case, plus the COALESCE bug found writing it.
+
+    A later poll that could not resolve a deployer wrote `quality='unknown'`
+    over `verified` -- and because the column was NOT NULL, the whole upsert
+    then failed the constraint, so the row's liquidity and market cap stopped
+    updating too. A provider having a bad minute silently froze the record.
+    """
+    import time
+    from data import deploy_store as dst, engine
+    _dep_reset()
+    now = int(time.time())
+    tok = "0x" + "c" * 40
+    ev = {"chain": "base", "token": tok, "symbol": "T", "deployed_at": now - 300,
+          "detected_at": now, "source": "gt", "kind": "pool_created",
+          "fdv_usd": 1000.0, "liq_usd": 500.0}
+    good = {"deployer": "0x" + "D" * 40, "quality": "verified",
+            "via": "rpc_first_log", "tx": "0xtx"}
+
+    first = dst.record_deployment(ev, good)
+    check("a deployment is stored", bool(first), True)
+    check("storing it twice is idempotent",
+          dst.record_deployment(ev, good), first)
+    check("EVM addresses are folded to one spelling",
+          engine.one("SELECT deployer FROM deployments WHERE id=?",
+                     (first,))["deployer"], "0x" + "d" * 40)
+
+    # The bad re-read.
+    dst.record_deployment({**ev, "liq_usd": 99_999.0},
+                          {"deployer": None, "quality": "unknown"})
+    row = engine.one("SELECT deployer, quality, liq_usd FROM deployments "
+                     "WHERE id=?", (first,))
+    check("a failed re-read does not blank the deployer",
+          row["deployer"], "0x" + "d" * 40)
+    check("nor downgrade a verified verdict to unknown",
+          row["quality"], "verified")
+    check("and the rest of the row still updates",
+          row["liq_usd"], 99_999.0)
+
+    # Survives the process going away.
+    from data import store as _ds
+    _ds.reset_for_tests(_ds.db_path() if hasattr(_ds, "db_path") else None)
+    check("the deployment is still there after a reconnect",
+          (engine.one("SELECT COUNT(*) AS n FROM deployments") or {}).get("n"),
+          1)
+
+
+def test_prior_deployments_never_include_the_one_being_judged():
+    """A deployment cannot be its own predecessor.
+
+    Without the `before` bound every launch would find itself in its own
+    history, and so would never be a first deploy and would always have a
+    zero gap -- which reads as a repeat, for every wallet, forever.
+    """
+    import time
+    from data import deploy_store as dst
+    _dep_reset()
+    now = int(time.time())
+    dep = "0x" + "e" * 40
+    for i, ago in enumerate((400, 200, 0)):
+        dst.record_deployment(
+            {"chain": "base", "token": f"0x{i:040x}", "symbol": f"T{i}",
+             "deployed_at": now - ago * 86400, "detected_at": now,
+             "source": "gt", "kind": "pool_created"},
+            {"deployer": dep, "quality": "high"})
+
+    latest = now
+    prior = dst.prior_deployments("base", dep, before=latest)
+    check("all three are on record",
+          len(dst.prior_deployments("base", dep)), 3)
+    check("but the current one is excluded from its own history",
+          len(prior), 2)
+    check("a wallet with no deployments has no priors",
+          dst.prior_deployments("base", "0x" + "f" * 40), [])
+
+    summary = dst.deployer_summary("base", dep)
+    check("the deployer summary counts them", summary["deploys"], 3)
+
+
+def test_one_sequence_produces_one_card():
+    """§34. A re-poll shows the same pool again; that is not a new finding."""
+    import time
+    from data import deploy_store as dst
+    _dep_reset()
+    now = int(time.time())
+    dep_id = dst.record_deployment(
+        {"chain": "base", "token": "0x" + "1" * 40, "symbol": "T",
+         "deployed_at": now, "detected_at": now, "source": "gt",
+         "kind": "pool_created"},
+        {"deployer": "0x" + "2" * 40, "quality": "high"})
+
+    check("nothing has been alerted yet",
+          dst.already_alerted(dep_id, 7, "rich_deploy"), False)
+    dst.record_alert(dep_id, chain="base", token="0x" + "1" * 40, chat_id=7,
+                     trigger="rich_deploy", score=91.0, band="HIGH")
+    check("now it has", dst.already_alerted(dep_id, 7, "rich_deploy"), True)
+    check("a different chat has not been told",
+          dst.already_alerted(dep_id, 8, "rich_deploy"), False)
+    check("and a different finding about it is still allowed",
+          dst.already_alerted(dep_id, 7, "dormant_deploy"), False)
+
+    # Writing the same alert twice must not create two rows.
+    dst.record_alert(dep_id, chain="base", token="0x" + "1" * 40, chat_id=7,
+                     trigger="rich_deploy", score=91.0, band="HIGH")
+    from data import engine
+    check("re-recording the same alert leaves one row",
+          engine.scalar("SELECT COUNT(*) AS n FROM deployment_alerts"), 1)
+
+
+def test_deployment_settings_are_off_until_somebody_turns_them_on():
+    """§21 ships OFF, and the worker must spend nothing until it is not.
+
+    A chain-wide feed that defaulted to on would start alerting every room
+    the bot is in, about deployments nobody asked to see, on the release that
+    shipped it.
+    """
+    _dep_reset()
+    from services import deploy_settings as st
+    check("a chat that has never opened the menu is off",
+          st.get(555)["enabled"], False)
+    check("and no chat is enabled", st.enabled_chats(), [])
+    check("the default floor is not zero",
+          st.get(555)["thresholds"]["min_score"] > 0, True)
+
+    st.save(555, enabled=True)
+    check("enabling it takes effect",
+          [c["chat_id"] for c in st.enabled_chats()], [555])
+
+    # Out-of-range values are clamped, not dropped: leaving the old number in
+    # place while the form shows the new one is worse than either.
+    st.save(555, thresholds={"min_score": 5000, "dormant_days": 90})
+    s = st.get(555)
+    check("an absurd score is clamped to the ceiling",
+          s["thresholds"]["min_score"], 100.0)
+    check("a valid threshold is kept", s["thresholds"]["dormant_days"], 90.0)
+
+    # A trigger added in a later release must be ON for a chat that saved its
+    # settings before that trigger existed.
+    check("every known trigger has a value",
+          set(s["triggers"]) == set(st.TRIGGERS), True)
+    st.toggle(555, "filters", "exclude_cex")
+    check("a toggle flips one filter", st.get(555)["filters"]["exclude_cex"],
+          False)
+    check("and leaves the others alone",
+          st.get(555)["filters"]["exclude_bot"], True)
+
+
+def test_the_deployment_filters_store_what_they_exclude():
+    """§18: excluded is not deleted, and activity is not automation."""
+    from intel import deploy_filter as df
+
+    fresh = {"chain": "base", "tradeable": True, "fresh": True}
+    check("a pool with no liquidity is dismissed for free",
+          df.free_exclusion({**fresh, "tradeable": False},
+                            {"deployer": "0x" + "a" * 40})[0],
+          df.NOT_TRADEABLE)
+    check("a stale pool is dismissed too",
+          df.free_exclusion({**fresh, "fresh": False},
+                            {"deployer": "0x" + "a" * 40})[0], df.STALE)
+    check("an unresolved deployer is NO_DEPLOYER, not 'no deployer exists'",
+          df.free_exclusion(fresh, {"deployer": None,
+                                    "reason": "provider refused"})[0],
+          df.NO_DEPLOYER)
+    check("and it carries the reason forward",
+          df.free_exclusion(fresh, {"deployer": None,
+                                    "reason": "provider refused"})[1],
+          "provider refused")
+    check("a launch factory is infrastructure, not a rich deployer",
+          df.free_exclusion(fresh, {"deployer":
+                                    "0x814643195a74e6662dcccd681d70cfb36af4ee21"})[0],
+          df.INFRASTRUCTURE)
+    check("but a human who USED a factory is not excluded",
+          df.free_exclusion(fresh, {"deployer": "0x" + "9" * 40,
+                                    "factory": "0x814643195a74e6662dcccd681d70cfb36af4ee21"}),
+          None)
+
+    # Stored verdicts only, and an unmeasured wallet is neither guilty nor
+    # innocent -- refusing on a missing score would drop every deployer the
+    # intelligence engine has not reached.
+    check("a wallet with no scores is not excluded",
+          df.scored_exclusion(None), None)
+    check("a wallet with an unmeasured bot score is not excluded",
+          df.scored_exclusion({"bot": {"value": None}}), None)
+    check("a high stored bot score does exclude",
+          df.scored_exclusion({"bot": {"value": 88.0}})[0], df.BOT)
+    check("a low one does not",
+          df.scored_exclusion({"bot": {"value": 20.0}}), None)
+    check("and the filter can be turned off",
+          df.scored_exclusion({"bot": {"value": 88.0}},
+                              {"exclude_bot": False}), None)
+
+
+def test_the_deployment_worker_stores_everything_and_enriches_a_few():
+    """§3 and §49, asserted as a SHAPE rather than a number.
+
+    Measured live 2026-09-10: 111 deployments detected in one pass across
+    five chains, of which 12 were enriched. The point is that stored scales
+    with the feed and enriched does not -- a constant would pass the day the
+    cap is removed and everything is enriched.
+    """
+    import asyncio
+    import time
+    from services import deploy_intel, deploy_settings as st, deploy_worker
+    _dep_reset()
+    now = int(time.time())
+    st.save(321, enabled=True, chains=["base"],
+            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0})
+
+    made = []
+
+    def fake_events(n):
+        return [{"chain": "base", "token": f"0x{i:040x}", "symbol": f"T{i}",
+                 "name": f"T{i} / ETH", "deployed_at": now - 60,
+                 "detected_at": now, "age_seconds": 60, "liq_usd": 5000.0 + i,
+                 "fdv_usd": 50_000.0, "source": "test", "kind": "pool_created",
+                 "fresh": True, "tradeable": True} for i in range(n)]
+
+    async def run(n):
+        async def poll(client, ch, **kw):
+            return {"chain": "base", "events": fake_events(n), "calls": 1,
+                    "pages": 1, "error": None}
+
+        async def assess(client, ev, settings, **kw):
+            made.append(ev["token"])
+            return {"event": ev, "resolution": {"deployer": "0x" + "b" * 40,
+                                                "quality": "high"},
+                    "excluded": None, "history": None, "funding": None,
+                    "score": {"value": None}, "trigger": None, "worth": None,
+                    "calls": 3, "stage": 5}
+
+        real_poll, real_assess = deploy_worker.deploy_feed.poll, deploy_intel.assess
+        deploy_worker.deploy_feed.poll = poll
+        deploy_intel.assess = assess
+        try:
+            return await deploy_worker.pass_once(None, now=now)
+        finally:
+            deploy_worker.deploy_feed.poll = real_poll
+            deploy_intel.assess = real_assess
+
+    small = asyncio.run(run(10))
+    made.clear()
+    big = asyncio.run(run(90))
+
+    check("every detected deployment is stored, however many arrive",
+          big["stored"], 90 - 10)          # the first ten are already on record
+    check("but enrichment stays at its cap",
+          big["enriched"], deploy_intel.MAX_ENRICH_PER_POLL)
+    check("which is fewer than were stored",
+          big["enriched"] < big["stored"], True)
+    check("a small feed is enriched entirely, being under the cap",
+          small["enriched"], 10)
+    check("a feed nine times larger is not nine times the enrichment",
+          big["enriched"] < small["enriched"] * 3, True)
+
+    # The record must hold the ones nobody could afford to judge -- §6's
+    # first-ever check is only as good as the launches nobody alerted on.
+    from data import engine
+    check("the un-enriched deployments are on record too",
+          engine.scalar("SELECT COUNT(*) AS n FROM deployments") >= 90, True)
+
+
+def test_the_enrichment_budget_buys_the_best_candidates():
+    """A cap spent in arrival order is an arbitrary sample.
+
+    111 detected and 12 enrichable means a $200k launch and a $1.1k one were
+    equally likely to get the call. Liquidity is already on the row from the
+    detection read, so ordering by it costs nothing.
+    """
+    import asyncio
+    import time
+    from services import deploy_intel, deploy_settings as st, deploy_worker
+    _dep_reset()
+    now = int(time.time())
+    st.save(322, enabled=True, chains=["base"],
+            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0})
+    seen = []
+
+    async def run():
+        async def poll(client, ch, **kw):
+            # Deliberately worst-first, so arrival order and value order
+            # disagree.
+            return {"chain": "base", "calls": 1, "pages": 1, "error": None,
+                    "events": [{"chain": "base", "token": f"0x{i:040x}",
+                                "symbol": f"T{i}", "deployed_at": now - 60,
+                                "detected_at": now, "age_seconds": 60,
+                                "liq_usd": float(i * 1000),
+                                "fdv_usd": 50_000.0, "source": "test",
+                                "kind": "pool_created", "fresh": True,
+                                "tradeable": True} for i in range(40)]}
+
+        async def assess(client, ev, settings, **kw):
+            seen.append(ev["liq_usd"])
+            return {"event": ev, "resolution": None, "excluded": None,
+                    "score": {"value": None}, "trigger": None, "worth": None,
+                    "calls": 0, "stage": 5}
+
+        real_poll, real_assess = deploy_worker.deploy_feed.poll, deploy_intel.assess
+        deploy_worker.deploy_feed.poll = poll
+        deploy_intel.assess = assess
+        try:
+            await deploy_worker.pass_once(None, now=now)
+        finally:
+            deploy_worker.deploy_feed.poll = real_poll
+            deploy_intel.assess = real_assess
+
+    asyncio.run(run())
+    check("the budget went to the deepest pools",
+          seen == sorted(seen, reverse=True), True)
+    check("and the very shallowest never got a call",
+          min(seen) > 0.0, True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

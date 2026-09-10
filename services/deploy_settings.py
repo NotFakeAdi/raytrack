@@ -1,0 +1,190 @@
+"""What each chat wants from deployment intelligence (§21, §22, §32).
+
+The vocabulary lives HERE and nowhere else -- which triggers exist, which
+filters exist, what a threshold defaults to, which chains may be selected.
+`tracking_service` carries a comment about why, and it applies exactly the
+same here: this is reachable from a Telegram inline keyboard, a dashboard
+form and a background worker, and three copies of "what does 'rich' mean" is
+three chances for an alert to fire on a floor nobody set.
+
+Defaults live in code rather than in DDL for the same reason: a DEFAULT in
+the schema is a second place the number is written, and the two drift.
+
+**Off until somebody turns it on.** A chain-wide feed that alerted by default
+would start sending the moment this deploys, to every room the bot is in,
+about deployments nobody asked to see. §21's example shows `Status: OFF` and
+that is the shipped default.
+"""
+from __future__ import annotations
+
+import time
+
+from audit import chains
+from data import engine
+from data.repo import safe
+from intel import deploy_history as dh
+
+# The five triggers §22 lists. Value is the display name; the card and the
+# settings menu both read it from here rather than spelling it themselves.
+TRIGGERS = {
+    "first_deploy": "First-ever deploy",
+    "rich_deploy": "Rich deploy",
+    "dormant_deploy": "Dormant deploy",
+    "funded_deploy": "Rich-funded deploy",
+    "funded_buy": "Rich-funded early buy",
+}
+
+FILTERS = {
+    "exclude_cex": "Exclude CEX",
+    "exclude_bot": "Exclude bots",
+    "exclude_mm": "Exclude market makers",
+    "exclude_arb": "Exclude arbitrage",
+    "exclude_infra": "Exclude infrastructure",
+}
+
+THRESHOLDS = {
+    "min_wealth": ("Minimum wealth", 50_000.0),
+    "min_funding": ("Minimum funding", 50_000.0),
+    "dormant_days": ("Dormant threshold", float(dh.DEFAULT_DORMANT_DAYS)),
+    "min_score": ("Minimum alert score", 75.0),
+}
+
+# Bounds, so a typo cannot make the feed either silent or a firehose. A
+# min_score of 0 would send every deployment on five chains.
+LIMITS = {
+    "min_wealth": (0.0, 1e9),
+    "min_funding": (0.0, 1e9),
+    "dormant_days": (1.0, 3650.0),
+    "min_score": (1.0, 100.0),
+}
+
+
+def default_chains() -> list[str]:
+    return [c.key for c in chains.ALL if c.can(chains.DEPLOY_FEED)]
+
+
+def defaults() -> dict:
+    return {
+        "enabled": False,
+        "chains": default_chains(),
+        "triggers": {k: True for k in TRIGGERS},
+        "filters": {k: True for k in FILTERS},
+        "thresholds": {k: v for k, (_, v) in THRESHOLDS.items()},
+    }
+
+
+def vocabulary() -> dict:
+    """What the dashboard form and the Telegram menu are both built from."""
+    return {
+        "triggers": [{"key": k, "name": v} for k, v in TRIGGERS.items()],
+        "filters": [{"key": k, "name": v} for k, v in FILTERS.items()],
+        "thresholds": [{"key": k, "name": n, "default": d,
+                        "min": LIMITS[k][0], "max": LIMITS[k][1]}
+                       for k, (n, d) in THRESHOLDS.items()],
+        "chains": [{"key": c.key, "name": c.name,
+                    "can_wealth": c.can(chains.PORTFOLIO),
+                    "can_history": c.can(chains.WALLET_HISTORY)}
+                   for c in chains.ALL if c.can(chains.DEPLOY_FEED)],
+        "dormant_options": list(dh.ALLOWED_DAYS),
+    }
+
+
+@safe(None)
+def _row(chat_id) -> dict | None:
+    return engine.one("SELECT * FROM deployintel_settings WHERE chat_id=?",
+                      (int(chat_id),))
+
+
+def get(chat_id) -> dict:
+    """Settings for one chat, merged over the defaults.
+
+    Merged rather than replaced so a trigger added in a later release is ON
+    for a chat that saved its settings before that trigger existed -- the
+    alternative is a new feature silently off for everyone who ever opened
+    the menu.
+    """
+    out = defaults()
+    row = _row(chat_id)
+    if not row:
+        return out
+    out["enabled"] = bool(row.get("enabled"))
+    for key, decoded in (("chains", engine.decode(row.get("chains"))),
+                         ("triggers", engine.decode(row.get("triggers"))),
+                         ("filters", engine.decode(row.get("filters"))),
+                         ("thresholds", engine.decode(row.get("thresholds")))):
+        if isinstance(decoded, dict):
+            out[key].update(decoded)
+        elif isinstance(decoded, list) and key == "chains":
+            out[key] = [c for c in decoded if c in default_chains()]
+    return out
+
+
+@safe(False)
+def save(chat_id, *, updated_by=None, **fields) -> bool:
+    """Write one chat's settings. Unknown keys are ignored, not stored."""
+    cur = get(chat_id)
+    if "enabled" in fields:
+        cur["enabled"] = bool(fields["enabled"])
+    if isinstance(fields.get("chains"), list):
+        cur["chains"] = [c for c in fields["chains"] if c in default_chains()]
+    for group, allowed in (("triggers", TRIGGERS), ("filters", FILTERS)):
+        upd = fields.get(group)
+        if isinstance(upd, dict):
+            cur[group].update({k: bool(v) for k, v in upd.items()
+                               if k in allowed})
+    upd = fields.get("thresholds")
+    if isinstance(upd, dict):
+        for k, v in upd.items():
+            if k not in THRESHOLDS:
+                continue
+            try:
+                fv = float(v)
+            except (TypeError, ValueError):
+                continue
+            lo, hi = LIMITS[k]
+            # Clamped rather than refused. A value out of range is somebody
+            # meaning "as much as possible"; dropping it silently would leave
+            # the old number in place while the form showed the new one.
+            cur["thresholds"][k] = max(lo, min(hi, fv))
+
+    engine.execute(
+        "INSERT INTO deployintel_settings(chat_id,enabled,chains,triggers,"
+        "filters,thresholds,updated_at,updated_by) VALUES(?,?,?,?,?,?,?,?) "
+        "ON CONFLICT (chat_id) DO UPDATE SET enabled=excluded.enabled, "
+        "chains=excluded.chains, triggers=excluded.triggers, "
+        "filters=excluded.filters, thresholds=excluded.thresholds, "
+        "updated_at=excluded.updated_at, updated_by=excluded.updated_by",
+        (int(chat_id), bool(cur["enabled"]), engine.encode(cur["chains"]),
+         engine.encode(cur["triggers"]), engine.encode(cur["filters"]),
+         engine.encode(cur["thresholds"]), int(time.time()),
+         int(updated_by) if updated_by else None), write=True)
+    return True
+
+
+def toggle(chat_id, group: str, key: str, *, updated_by=None) -> dict:
+    """Flip one checkbox and return the new settings, for the inline menu."""
+    cur = get(chat_id)
+    if group in ("triggers", "filters") and key in cur[group]:
+        save(chat_id, updated_by=updated_by,
+             **{group: {key: not cur[group][key]}})
+    elif group == "chains":
+        picked = set(cur["chains"])
+        picked.symmetric_difference_update({key})
+        save(chat_id, updated_by=updated_by, chains=sorted(picked))
+    elif group == "enabled":
+        save(chat_id, updated_by=updated_by, enabled=not cur["enabled"])
+    return get(chat_id)
+
+
+@safe([])
+def enabled_chats() -> list[dict]:
+    """Every chat the worker has to consider. One query per poll, not per chat."""
+    rows = engine.query(
+        "SELECT chat_id, chains, triggers, filters, thresholds "
+        "FROM deployintel_settings WHERE enabled=?", (True,))
+    out = []
+    for r in rows:
+        s = get(r["chat_id"])
+        if s["enabled"] and s["chains"]:
+            out.append({"chat_id": r["chat_id"], "settings": s})
+    return out

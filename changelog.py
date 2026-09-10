@@ -16,6 +16,31 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.10.98",
+        "headline": "The new deployment feed was finding launches and then ignoring them",
+        "added": [],
+        "fixed": [
+            "<b>Tokens spotted before they had a pool were recorded and then "
+            "never looked at.</b> The filter that decides what is worth "
+            "examining asks \u201ccan this be bought yet\u201d \u2014 and a "
+            "token found the moment it is created cannot be, by definition. So "
+            "the feed built to catch launches early was throwing away "
+            "everything it caught. Those are now examined for who deployed "
+            "them, and still never alerted, because a card about a token "
+            "nobody can buy is noise.",
+            "<b>A $3.1M pool was dismissed for having no liquidity.</b> Two "
+            "facts the feed works out on arrival \u2014 is it tradeable, is it "
+            "fresh \u2014 were lost when a deployment waited in the queue "
+            "instead of being examined immediately.",
+            "<b>Early-detected launches were starved by the ones with pools.</b> "
+            "A token with no pool has no liquidity to be ranked on, so it lost "
+            "every time. A few slots are now held back for them \u2014 not to "
+            "alert on, but so Raytrack learns who deployed them, which is what "
+            "makes tomorrow's \u201cfirst-ever\u201d and \u201cdormant "
+            "deployer\u201d verdicts true rather than guesses.",
+        ],
+    },
+    {
         "version": "2026.09.10.97",
         "headline": "It watches for deployments now, not just for new pools",
         "added": [

@@ -741,7 +741,8 @@ a chat that wants it.
 
 1. **Tradeability can only reach VERIFIED on Solana.** No EVM chain in this
    build has a quote path. Ethereum, Base, BNB and Robinhood report
-   UNSUPPORTED, which never satisfies `require_tradeable`.
+   UNSUPPORTED, which is never ACTIONABLE. (`require_tradeable` used to be
+   named here; it was removed in .108 -- see the actionability section.)
 2. **LP lock status is never establishable.** Reported UNKNOWN on every chain.
    The UI must not render that as unlocked.
 3. **A quote proves a route, not a transfer.** Nothing here simulates a
@@ -968,6 +969,48 @@ The wall-clock latency of `/health` in production did not visibly change
 Railway and by the other work the endpoint does. The query reduction is real
 and is measured; the visible latency win is on Postgres, where 230 saved
 queries are 230 saved network round trips rather than 230 in-process reads.
+
+---
+
+## 13c. Queue and Telegram, 2026-09-11 [live]
+
+### The deployment queue, before and after the free-rejection sweep
+
+Both readings are two samples 75 seconds apart from production's own
+`/health`, on releases .110 and .111.
+
+| | .110 | .111 |
+|---|---|---|
+| waiting | 8,522 | **3,035** |
+| oldest waiting | 9h 22m | **4h 51m**, and falling |
+| arrivals | 51.1/min | 44.0/min |
+| enrichment | 25.1/min | **32.0/min** |
+| net | **-26.0/min** | **-12.0/min** |
+| past freshness window | 6,025 | **708** |
+| deadline passed before enrichment | 4,028 (21.1%) | 1,792 (8.7%) |
+| detected rows never judged | 44.6% | **14.7%** |
+
+**The queue is still GROWING**, at 12 a minute against 26 before. It is not
+fixed and this report does not say it is. What changed is that the budget is
+no longer spent reaching verdicts that need no provider call: 5,500 rows left
+the queue with their reason recorded rather than waiting to be claimed and
+dismissed one slot at a time.
+
+Coverage -- the share of everything detected that ever reached enrichment --
+is **22.7%**, effectively unchanged from 22.1%. Sweeping does not enrich
+more candidates; it stops wasting slots on ones that were never going to
+qualify. Raising coverage needs either a higher budget (which buys throughput
+with provider load) or a cheaper candidate.
+
+### Telegram [test]
+
+`callback_data` across all five chains, worst case: **60 bytes of 64**
+(`a:tk:ed:robinhood:` plus a 42-byte address). Nothing is over. Built through
+`render.cb()`, which returns None rather than a truncated string.
+
+`/watchlist` reads the durable snapshot first and calls a provider only for
+rows it cannot answer or that are over ten minutes old. Previously up to one
+DexScreener call per row on every open.
 
 ---
 

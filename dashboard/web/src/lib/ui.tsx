@@ -562,3 +562,143 @@ export function Missing({ signals }: { signals: string[] | undefined }) {
     </Badge>
   );
 }
+
+// ---------------------------------------------------------------- §18 ----
+//
+// ONE vocabulary for "we do not have this", and one place that decides how
+// each word looks.
+//
+// The rule it enforces is the oldest one in this codebase: a blank cell, a
+// dash and a zero are three different claims, and only one of them is ever
+// true of an unread number. Pages were each choosing their own wording --
+// "none", "n/a", "not judged", "—", "0" -- so an operator could not learn
+// what any of them meant, and two pages describing one fact differently is
+// how "dismissed" came to cover four unrelated states.
+//
+// Nothing here is decorative. Every word answers a different question:
+//
+//   LIVE               read just now, and it worked
+//   STALE              the last read failed; this is older than it looks
+//   UNKNOWN            we have no value and no reason to offer
+//   NOT MEASURED       nothing has ever collected this. NOT zero.
+//   UNAVAILABLE        a provider could not answer, this time
+//   UNSUPPORTED        this chain or provider cannot ever answer it
+//   INSUFFICIENT DATA  some data exists; not enough for the number to mean
+//                      anything
+//   RATE LIMITED       refused for asking too often. No conclusion drawn.
+//   NO ROUTE           no trading route could be established
+
+export type State =
+  | "live"
+  | "stale"
+  | "unknown"
+  | "not_measured"
+  | "unavailable"
+  | "unsupported"
+  | "insufficient"
+  | "rate_limited"
+  | "no_route";
+
+export const STATE_WORD: Record<State, string> = {
+  live: "LIVE",
+  stale: "STALE",
+  unknown: "UNKNOWN",
+  not_measured: "NOT MEASURED",
+  unavailable: "UNAVAILABLE",
+  unsupported: "UNSUPPORTED",
+  insufficient: "INSUFFICIENT DATA",
+  rate_limited: "RATE LIMITED",
+  no_route: "NO ROUTE",
+};
+
+export const STATE_WHY: Record<State, string> = {
+  live: "Read successfully just now.",
+  stale: "The last refresh failed. What is shown is older than it looks.",
+  unknown: "No value, and no reason recorded for why not.",
+  not_measured: "Nothing has ever collected this. It is not zero.",
+  unavailable: "A provider could not answer this time. Worth asking again.",
+  unsupported: "This chain or provider cannot supply it, and never will. A limit, not a fault.",
+  insufficient: "Some data exists, but not enough for the number to mean anything.",
+  rate_limited: "A provider refused us for asking too often. Nothing was concluded.",
+  no_route: "No trading route could be established.",
+};
+
+const STATE_TONE: Record<State, "ok" | "warn" | "bad" | "info" | "muted"> = {
+  live: "ok",
+  stale: "warn",
+  unknown: "muted",
+  not_measured: "muted",
+  unavailable: "warn",
+  // Deliberately NOT a warning. An unsupported chain is not a fault waiting
+  // to be fixed, and colouring it like one sends an operator chasing it.
+  unsupported: "muted",
+  insufficient: "muted",
+  rate_limited: "warn",
+  no_route: "bad",
+};
+
+/** One of the nine words, with its explanation on hover. */
+export function DataState({ state, note }: { state: State; note?: string }) {
+  return (
+    <Badge tone={STATE_TONE[state]} title={note ?? STATE_WHY[state]}>
+      {STATE_WORD[state]}
+    </Badge>
+  );
+}
+
+/**
+ * A number, or the reason there isn't one — never a zero standing in for a
+ * missing reading.
+ *
+ * `value` null and no `missing` given is UNKNOWN rather than a bare dash,
+ * because a dash on its own is exactly the ambiguity this file is here to
+ * remove. Pass `missing` whenever the reason is known.
+ */
+export function Metric({
+  value,
+  missing = "unknown",
+  format = (v: number) => num(v),
+  suffix,
+}: {
+  value: number | null | undefined;
+  missing?: State;
+  format?: (v: number) => string;
+  suffix?: string;
+}) {
+  if (value == null) return <DataState state={missing} />;
+  return (
+    <span>
+      {format(value)}
+      {suffix}
+    </span>
+  );
+}
+
+/**
+ * A score with its sample size, refusing to look confident on thin evidence.
+ *
+ * §27: an insufficient sample must never render as a bad score. A wallet with
+ * three trades and a wallet with a two-year losing record are different
+ * findings, and a bare number cannot tell them apart.
+ */
+export function Score({
+  value,
+  sample,
+  min = 5,
+}: {
+  value: number | null | undefined;
+  sample?: number | null;
+  min?: number;
+}) {
+  if (value == null) return <DataState state="not_measured" />;
+  const thin = sample != null && sample < min;
+  return (
+    <span className={`score ${thin ? "thin" : ""}`}
+          title={thin
+            ? `Computed from ${sample} samples, under the ${min} this needs to mean much.`
+            : undefined}>
+      {Math.round(value)}
+      {thin && <i className="muted"> · thin</i>}
+    </span>
+  );
+}

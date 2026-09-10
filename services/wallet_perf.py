@@ -146,7 +146,40 @@ def performance(chain: str, wallet: str, window: str = DEFAULT_WINDOW) -> dict:
     addr = norm_address(chain, wallet)
     cut = _cutoff(window)
     rows = graded_alerts(chain, addr, window)
+    closed, open_now = _positions(chain, addr, cut)
+    return _summarise(window, cut, rows, closed, open_now)
 
+
+@safe(([], {}))
+def _positions(chain: str, addr: str, cut: int | None) -> tuple[list, dict]:
+    """Closed positions inside the window, and the open count.
+
+    Ordered, which it was not. Without an ORDER BY the LIMIT takes an
+    arbitrary thousand rows, so the same wallet could summarise differently
+    between two reads -- and `windows` below now slices one read into five
+    windows, which is only sound if the truncation is the newest rows rather
+    than whichever ones the planner happened to reach first.
+    """
+    args: list = [chain, addr]
+    clause = ""
+    if cut is not None:
+        clause = " AND closed_ts >= ?"
+        args.append(cut)
+    closed = engine.query(
+        f"SELECT token, qty, cost_usd, realised_usd, buys, sells, opened_ts, "
+        f"closed_ts FROM positions WHERE chain=? AND wallet=? "
+        f"AND closed_ts IS NOT NULL{clause} "
+        f"ORDER BY closed_ts DESC LIMIT 1000", tuple(args)) or []
+    open_now = engine.one(
+        "SELECT COUNT(*) AS n, SUM(cost_usd) AS cost FROM positions "
+        "WHERE chain=? AND wallet=? AND closed_ts IS NULL AND qty > 0",
+        (chain, addr)) or {}
+    return closed, open_now
+
+
+def _summarise(window: str, cut: int | None, rows: list, closed: list,
+               open_now: dict) -> dict:
+    """The numbers, from rows already read. No queries -- see `windows`."""
     outcomes = [r["outcome_pct"] for r in rows if r["outcome_pct"] is not None]
     peaks = [r["peak_roi_pct"] for r in rows if r["peak_roi_pct"] is not None]
     draws = [r["max_drawdown_pct"] for r in rows
@@ -154,25 +187,10 @@ def performance(chain: str, wallet: str, window: str = DEFAULT_WINDOW) -> dict:
     graded = len(outcomes)
     wins = sum(1 for p in outcomes if p > 0)
 
-    # Positions CLOSED inside the window. Realised PnL is the only PnL that is
-    # a fact; unrealised is a price we do not hold and is reported as unknown
-    # rather than as zero, which is §34 and is also the difference between a
-    # ledger and a hope.
-    pos_args: list = [chain, addr]
-    pos_clause = ""
-    if cut is not None:
-        pos_clause = " AND closed_ts >= ?"
-        pos_args.append(cut)
-    closed = engine.query(
-        f"SELECT token, qty, cost_usd, realised_usd, buys, sells, opened_ts, "
-        f"closed_ts FROM positions WHERE chain=? AND wallet=? "
-        f"AND closed_ts IS NOT NULL{pos_clause} LIMIT 1000",
-        tuple(pos_args)) or []
-    open_now = engine.one(
-        "SELECT COUNT(*) AS n, SUM(cost_usd) AS cost FROM positions "
-        "WHERE chain=? AND wallet=? AND closed_ts IS NULL AND qty > 0",
-        (chain, addr)) or {}
-
+    # Positions CLOSED inside the window are supplied by the caller. Realised
+    # PnL is the only PnL that is a fact; unrealised is a price we do not hold
+    # and is reported as unknown rather than as zero, which is §34 and is also
+    # the difference between a ledger and a hope.
     pos_roi = [100.0 * p["realised_usd"] / p["cost_usd"] for p in closed
                if p.get("cost_usd")]
     realised = sum(p["realised_usd"] for p in closed
@@ -223,8 +241,35 @@ def performance(chain: str, wallet: str, window: str = DEFAULT_WINDOW) -> dict:
 
 @safe({})
 def windows(chain: str, wallet: str) -> dict:
-    """Every window at once, for the wallet page's period switcher."""
-    return {w: performance(chain, wallet, w) for w in WINDOWS}
+    """Every window at once, for the wallet page's period switcher.
+
+    Read ONCE and sliced, rather than five reads that differ only in a cutoff.
+    Measured on a seeded store: twenty queries became four, and five of the
+    twenty were the same open-position count asked five times -- that one does
+    not depend on the window at all.
+
+    Slicing is exact rather than approximate. Both underlying reads are
+    newest-first with a LIMIT, so the widest window's rows are a superset of
+    every narrower window's: taking the most recent N and then filtering by
+    date gives the same set as filtering by date and then taking the most
+    recent N. It is also MORE consistent than before -- all five windows now
+    describe one snapshot, where five separate reads could straddle a write.
+    """
+    addr = norm_address(chain, wallet)
+    rows = graded_alerts(chain, addr, DEFAULT_WINDOW)
+    closed, open_now = _positions(chain, addr, None)
+    out = {}
+    for w in WINDOWS:
+        cut = _cutoff(w)
+        if cut is None:
+            out[w] = _summarise(w, None, rows, closed, open_now)
+            continue
+        out[w] = _summarise(
+            w, cut,
+            [r for r in rows if (r.get("triggered_at") or 0) >= cut],
+            [p for p in closed if (p.get("closed_ts") or 0) >= cut],
+            open_now)
+    return out
 
 
 # ---------------------------------------------------------- profit capture --

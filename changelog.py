@@ -16,6 +16,63 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.11.109",
+        "headline": "The dashboard got faster, and the home page got shorter",
+        "notes": [
+            "<b>A finalisation pass: nothing new, several things cheaper and "
+            "clearer.</b> The intelligence is untouched — this is about what "
+            "the dashboard costs to leave open and how long it takes to read.",
+        ],
+        "fixed": [
+            "<b>/health was running about three hundred database queries per "
+            "request.</b> It read one row per candidate and then asked, once "
+            "per candidate per room, whether a card had already gone out — so "
+            "adding a room made the health check slower. Both are one query "
+            "now: <b>254 down to 24</b>, and it no longer grows with the "
+            "number of rooms.",
+            "<b>The deployment alerts table asked the database once per "
+            "row.</b> A busy window was up to five hundred queries to draw "
+            "one table. Now one.",
+            "<b>A wallet's five time windows were five separate reads</b>, "
+            "and five of the twenty queries were the same open-position count "
+            "asked five times. They are read once and sliced, which is also "
+            "more honest — all five now describe the same moment rather than "
+            "five moments up to a refresh apart.",
+            "<b>The unresolved deployments list said «pending» about rows it "
+            "had already decided on</b>, while the column beside it said «an "
+            "existing token minting». Two columns contradicting each other "
+            "about one row. Each answers its own question now.",
+            "<b>«Cache hits: 0» was not a measurement.</b> It appeared "
+            "against every provider across eighteen thousand calls because "
+            "nothing was counting them. The caches that do save calls now "
+            "report it, and a provider nobody counts says so instead of "
+            "showing a zero.",
+        ],
+        "added": [
+            "<b>The command centre is one request instead of ten.</b> It was "
+            "six polling loops on six clocks — about 790 requests an hour "
+            "from a single open tab, showing six moments as one picture.",
+            "<b>And it leads with six numbers and four tables.</b> Active "
+            "watches, alerts today, new deployments, interesting wallets, "
+            "tracking, system health — then live alerts, interesting "
+            "deployments, wallets to watch, and anything wrong. The chain "
+            "tables and provider counters moved to the pages that already "
+            "owned them.",
+            "<b>«When will I get an alert?» is eight short lines and a "
+            "table.</b> It was five cards of prose. Same rules, still "
+            "generated from your live settings — the full policy is behind "
+            "«show details».",
+            "<b>Pages stopped refetching things that cannot change.</b> A "
+            "finished scan was being reloaded every minute; so was a "
+            "ninety-day history and an alert that is frozen the moment it is "
+            "sent.",
+        ],
+        "known": [
+            "<b>Cache hit counting covers DexScreener, Helius and GMGN.</b> "
+            "The others report it as not measured rather than as zero.",
+        ],
+    },
+    {
         "version": "2026.09.11.108",
         "headline": "Two settings were answering the same question differently",
         "notes": [

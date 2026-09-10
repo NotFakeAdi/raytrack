@@ -737,3 +737,23 @@ table.compare tr.group td { padding-top: 12px; }
   color: var(--muted); cursor: help;
 }
 .filters.wrap { flex-wrap: wrap; gap: 14px; align-items: flex-start; }
+
+/* §18. The score chip, which has to look different when the sample is thin.
+   A confident-looking number over three trades is the thing the whole
+   insufficient-sample rule exists to stop, and colour is what a reader
+   actually notices -- the tooltip is for afterwards. */
+.score { font-variant-numeric: tabular-nums; font-weight: 600; }
+.score.thin { color: var(--dim); font-weight: 500; }
+.score.thin i { font-size: 10px; font-weight: 400; }
+
+/* §4. The numbered "what has to happen" list. Short lines, generous
+   leading -- it is read once and then scanned, so the numbers have to be
+   findable rather than pretty. */
+.steps { margin: 0; padding-left: 20px; }
+.steps li { margin: 0 0 7px; line-height: 1.45; color: var(--fg); }
+.steps li::marker { color: var(--dim); font-variant-numeric: tabular-nums; }
+/* Eight short steps read better as two columns than as one long list --
+   the point is to scan them, not to work down them. */
+.steps.two-up { columns: 2; column-gap: 28px; }
+.steps.two-up li { break-inside: avoid; }
+@media (max-width: 900px) { .steps.two-up { columns: 1; } }

@@ -31,6 +31,27 @@ try:
 except Exception:                                   # pragma: no cover
     _durable = None
 
+try:
+    from data import usage as _usage
+except Exception:                                   # pragma: no cover
+    _usage = None
+
+
+def _note_cached(source: str, category: str) -> None:
+    """One provider call this cache made unnecessary.
+
+    Without it the usage table could only ever report `cache_hits: 0`, which
+    on a page headed "what is costing me requests" reads as "the cache never
+    helps" -- a claim about the cache that the data did not support. It is a
+    buffered append, not a write, so it stays off the cost of the alert path.
+    """
+    if _usage is None:
+        return
+    try:
+        _usage.record(source, category, cache_hit=True, ok=True)
+    except Exception:
+        pass
+
 WALLET_TTL = 6 * 3600
 # A wallet's thirty-day record barely moves in an hour, and GMGN's free tier
 # bans an IP for asking too often, so this cache is what makes the feature
@@ -79,6 +100,8 @@ def get_wallet(address: str, chain: str | None = None) -> dict | None:
         _wallets[_key(address, chain)] = w
     if time.time() - (w.get("enrichedAt") or 0) > WALLET_TTL:
         return None
+    # A wallet answered from here is a Helius enrichment that did not happen.
+    _note_cached("helius", "wallet_cached")
     # A copy, not the stored object.
     #
     # Callers enrich what they are given -- w.update(await portfolio(...)) --
@@ -177,6 +200,9 @@ def get_gmgn(address: str, chain: str | None = None) -> dict | None:
     # the feature working and the feature being unusable across repeated scans.
     if time.time() - (r.get("fetchedAt") or 0) > GMGN_TTL:
         return None
+    # GMGN bans an IP for asking too often, so this is the cache whose hit
+    # rate matters most -- and it was the one reporting zero.
+    _note_cached("gmgn", "record_cached")
     return r
 
 

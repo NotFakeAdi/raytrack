@@ -148,6 +148,26 @@ def timed(source: str, category: str, **kw):
                ok=ok, status=status, **kw)
 
 
+# Which sources have a cache in front of them that reports its hits.
+#
+# The distinction this exists for: a source with no caching and a source whose
+# cache is not instrumented both come back with `SUM(cache_hit) = 0`, and the
+# API Usage page rendered both as "cache hits: 0" -- which reads as "the cache
+# never helps" about a cache that does. Anything not in here reports its hit
+# count as UNKNOWN rather than as nothing, because that is what it is.
+#
+# Add a source the moment something calls `record(..., cache_hit=True)` for
+# it; leaving one out understates a saving, and putting one in early claims a
+# measurement that was never taken.
+#
+# The list is a floor, never a ceiling: an actual recorded hit always wins
+# over it. Caught by `test_api_usage_counts_the_hits_as_well_as_the_calls`,
+# which records a blockscout hit directly -- a whitelist that could suppress a
+# measurement somebody took is worse than no whitelist, because the number it
+# hides is the one that was true.
+CACHE_REPORTED = frozenset({"dexscreener", "helius", "gmgn", "claude"})
+
+
 def summary(hours: int = 24) -> dict:
     """Per-source totals over a window. What /health and the dashboard read."""
     flush_pending()
@@ -168,8 +188,14 @@ def summary(hours: int = 24) -> dict:
         # entirely from cache shows calls without spend, which is the number
         # worth looking at.
         live = calls - hits
+        counted = hits > 0 or r["source"] in CACHE_REPORTED
         out[r["source"]] = {
-            "calls": calls, "cache_hits": hits, "live": live,
+            # None, not 0, where nothing counts hits for this source. A dash
+            # says "we do not know"; a zero says "there were none", and only
+            # one of those is true.
+            "calls": calls, "cache_hits": hits if counted else None,
+            "cache_counted": counted,
+            "live": live,
             "failures": int(r["failures"] or 0),
             "rate_limited": int(r["limited"] or 0),
             "avg_ms": round((r["latency"] or 0) / live) if live else None,

@@ -9,7 +9,7 @@
 // Measured from row counts, never from configuration. A table reported empty
 // is empty.
 
-import { useLive } from "../lib/refresh";
+import { REFRESH, useLive } from "../lib/refresh";
 import { Badge, Body, Freshly, Panel, Table, num, stamp } from "../lib/ui";
 
 interface TableRow {
@@ -39,7 +39,7 @@ interface Payload {
 }
 
 export default function Coverage() {
-  const live = useLive<Payload>("/intel/coverage", { interval: 120 });
+  const live = useLive<Payload>("/intel/coverage", { interval: REFRESH.historical });
 
   return (
     <>

@@ -5,7 +5,7 @@
 // which -- so the gaps are printed at the top rather than left as empty
 // panels for a reader to misinterpret.
 
-import { useLive } from "../lib/refresh";
+import { REFRESH, useLive } from "../lib/refresh";
 import {
   Body, Chain, Freshly, Panel, Table, WalletLink, ago, num, usd,
 } from "../lib/ui";
@@ -51,7 +51,7 @@ function ScoreTable({ rows, chain: _c }: { rows: Scored[]; chain?: string }) {
 }
 
 export default function Intelligence() {
-  const live = useLive<Intel>("/intelligence?limit=15", { interval: 120 });
+  const live = useLive<Intel>("/intelligence?limit=15", { interval: REFRESH.slow });
 
   return (
     <>

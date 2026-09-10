@@ -109,6 +109,70 @@ def overview(hours: int = Query(24, ge=1, le=720),
 _BOOTED = time.time()
 
 
+@router.get("/command")
+def command_centre(hours: int = Query(24, ge=1, le=720),
+                   authorization: str | None = Header(default=None)):
+    """Everything the Command Centre shows, in ONE response.
+
+    §3 and §20-§21. The page was six independent polling loops on six clocks
+    -- overview 30s, watches 15s, counts 60s, alpha 45s, candidates 120s,
+    signals 180s, plus three ranking panels and the always-on status bar.
+    Measured: **790 requests an hour from one open tab**, on the page that is
+    the default route and therefore the one most likely to be left open.
+
+    It is one request now, and one clock. Not merely fewer: a page assembled
+    from six reads taken up to three minutes apart was describing six
+    different moments and presenting them as one picture.
+
+    Everything here is a stored read. Nothing on this route calls a provider
+    -- §23's rule that the browser must not be able to drive the rate limit.
+    """
+    _auth(authorization)
+    from data import deploy_store as dstore
+    from data import store as datastore
+    from audit import evm, market
+    from services import deploy_worker
+
+    since = int(time.time()) - hours * 3600
+    out = query_service.overview(hours=hours)
+    out["counts"] = wallet_intel.counts()
+    out["watches"] = watch_service.counts()
+    out["alpha"] = wallet_intel.alpha(limit=8)
+    out["candidates"] = wallet_intel.candidates(limit=5,
+                                                include_recommended_only=True)
+
+    # §3's deployment row, which the Command Centre did not have at all --
+    # the most active pipeline in the system was invisible from the page an
+    # operator opens first.
+    out["deployments"] = {
+        "recent": dstore.recent_alerts_grouped(since=since, limit=6),
+        "funnel": dstore.funnel(since=since),
+        "deployers": dstore.deployer_summary_stats(since=since),
+    }
+
+    # §3's SYSTEM WARNINGS. Derived from the same pipeline states /health
+    # reads, so the home page cannot say healthy while Health says blocked.
+    try:
+        pipelines = coverage.pipelines({
+            "store": datastore.health(), "market": market.health(),
+            "explorers": evm.explorer_health(),
+            "market_cooldown": market.dex_health(),
+            "deployintel": deploy_worker.health(),
+        })
+    except Exception as e:                                   # noqa: BLE001
+        pipelines = [{"name": "Health check", "status": "DEGRADED",
+                      "why": f"{type(e).__name__}: {str(e)[:80]}"}]
+    out["warnings"] = [p for p in pipelines
+                       if p.get("status") in ("DEGRADED", "BLOCKED")]
+    out["overall"] = ("BLOCKED" if any(p["status"] == "BLOCKED"
+                                       for p in pipelines)
+                      else "DEGRADED" if out["warnings"] else "HEALTHY")
+    out["tracking"] = tracking_service.health(hours=hours)
+    out["uptime_seconds"] = int(time.time() - _BOOTED)
+    out["hours"] = hours
+    return out
+
+
 @router.get("/users")
 def users(days: int = Query(30, ge=1, le=365), limit: int = Query(100, le=500),
           authorization: str | None = Header(default=None)):
@@ -1629,12 +1693,14 @@ def deployments_alerts(window: str = Query("24h"), trigger: str | None = None,
                                               limit=limit)
     # §19: the ALERTS table shows tradeability and risk beside the signal, so
     # a reader can see at a glance that a 98 sat on an unsellable token.
+    #
+    # One query for the page. This was one per row, so `limit=500` meant 500
+    # queries on a route the Deployment Intel tab loads on every open.
     from data import engine
+    verdicts = deploy_store.verdicts_for(
+        [r.get("deployment_id") for r in rows])
     for r in rows:
-        dep = engine.one("SELECT tradeability, risk_level, risk_flags, "
-                         "funnel_stage, actionability, actionability_why "
-                         "FROM deployments WHERE id=?",
-                         (r.get("deployment_id"),)) or {}
+        dep = verdicts.get(r.get("deployment_id")) or {}
         r["tradeability_state"] = dep.get("tradeability") or "NOT_CHECKED"
         r["risk_level"] = dep.get("risk_level") or "NOT_CHECKED"
         r["risk_flags"] = engine.decode(dep.get("risk_flags")) or []

@@ -9,7 +9,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Column, DataTable } from "../components/DataTable";
 import { WatcherControl } from "../components/WalletActions";
-import { useLive } from "../lib/refresh";
+import { REFRESH, useLive } from "../lib/refresh";
 import {
   Badge, Body, Chain, Freshly, Panel, Stat, WalletLink, ago, num, stamp,
 } from "../lib/ui";
@@ -47,7 +47,7 @@ export default function Watchers() {
     `/intel/watchers?status=${status}`,
     { interval: 60, isEmpty: (d) => !(d as { rows: unknown[] }).rows?.length },
   );
-  const health = useLive<Health>("/intel/tracking/health", { interval: 60 });
+  const health = useLive<Health>("/intel/tracking/health", { interval: REFRESH.slow });
 
   const cfg = (w: Watcher) =>
     (typeof w.config === "string"

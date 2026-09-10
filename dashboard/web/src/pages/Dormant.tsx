@@ -17,7 +17,7 @@ import { Column, DataTable, ScoreChip } from "../components/DataTable";
 import { ExportMenu, WalletActions } from "../components/WalletActions";
 import { download } from "../lib/api";
 import { filterParams } from "../lib/intel";
-import { useLive } from "../lib/refresh";
+import { REFRESH, useLive } from "../lib/refresh";
 import {
   Badge, Body, Chain, Freshly, Panel, Stat, TokenLink, WalletLink,
   ago, num, pct, stamp, usd,
@@ -137,7 +137,7 @@ export default function Dormant() {
 
   const query = { ...f, limit: 150, offset };
   const live = useLive<Payload>(`/intel/dormant?${filterParams(query)}`, {
-    interval: 60,
+    interval: REFRESH.slow,
     isEmpty: (d) => !(d as Payload).rows?.length,
   });
   const s = live.data?.summary;

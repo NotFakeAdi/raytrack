@@ -294,38 +294,52 @@ def _risk_rules(s: dict) -> dict:
 
 
 def _steps(s: dict) -> list[dict]:
-    """"When will I get an alert?" as ordered steps, from the live settings."""
+    """"When will I get an alert?" as ordered steps, from the live settings.
+
+    §4 asks for five to seven SHORT conditions, and short is the requirement
+    rather than a preference: this is the block an operator reads to find out
+    why their feed is quiet, and a step that runs to three clauses with a
+    semicolon in it gets skipped exactly like the paragraphs it replaced.
+
+    So each step is one clause, and the qualification that used to be inside
+    step six -- what happens on a chain with no quote path -- is `detail`,
+    which the page shows on hover. Nothing is lost; it is just not in the way.
+    """
     from intel import deploy_funnel as fn
+    from services import token_check
     th = s.get("thresholds") or {}
     r = s.get("risk") or {}
     chosen = ", ".join(s.get("chains") or []) or "no chains"
+    quotable = ", ".join(sorted(token_check.QUOTABLE)) or "no chain here"
+    sends_intel = r.get("alert_mode") == "actionable_and_intel"
     return [
         {"stage": fn.DETECTED,
-         "text": "A supported deployment or pool event is detected."},
+         "text": "A supported deployment is detected."},
         {"stage": fn.DEPLOYER_RESOLVED,
          "text": "RayTrack establishes who deployed it."},
         {"stage": fn.INTELLIGENCE_READY,
          "text": "Enough is known about that wallet to score it."},
         {"stage": fn.TRIGGER_MATCHED,
-         "text": "One of your enabled triggers describes the deployment."},
+         "text": "One of your enabled triggers describes it."},
         {"stage": fn.SIGNAL_PASSED,
-         "text": f"It scores at least {int(float(th.get('min_score') or 0))} "
-                 f"out of 100."},
+         "text": f"It scores at least "
+                 f"{int(float(th.get('min_score') or 0))} out of 100."},
         {"stage": fn.TRADEABILITY_CHECKED,
-         "text": ("A buy and a sell route are looked for. On a chain that "
-                  "can quote one, both must verify before the alert is "
-                  "ACTIONABLE; on a chain that cannot, it is "
-                  "INTELLIGENCE_ONLY and "
-                  + ("is still sent, labelled as such."
-                     if r.get("alert_mode") == "actionable_and_intel"
-                     else "is not sent."))},
+         "text": "A buy and a sell route are both verified.",
+         "detail": (f"Only {quotable} can quote a route in this build. "
+                    + ("Elsewhere the deployment is INTELLIGENCE_ONLY and is "
+                       "still sent, labelled as such."
+                       if sends_intel else
+                       "Elsewhere the deployment is INTELLIGENCE_ONLY and is "
+                       "not sent to Telegram."))},
         {"stage": fn.RISK_GATE_PASSED,
-         "text": (f"The token clears your risk policy: liquidity at least "
-                  f"${float(r.get('min_liquidity') or 0):,.0f}, risk no worse than "
-                  f"{r.get('max_allowed_risk') or 'HIGH'}.")},
+         "text": f"It clears your risk policy.",
+         "detail": (f"Liquidity at least "
+                    f"${float(r.get('min_liquidity') or 0):,.0f}, and risk no "
+                    f"worse than {r.get('max_allowed_risk') or 'HIGH'}.")},
         {"stage": fn.SENT,
-         "text": f"Your chain filter allows it ({chosen}) and the same card "
-                 f"has not already been sent."},
+         "text": "It is on a chain you selected and has not been sent before.",
+         "detail": f"Selected: {chosen}."},
     ]
 
 

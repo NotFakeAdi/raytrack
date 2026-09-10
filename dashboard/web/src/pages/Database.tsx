@@ -1,4 +1,4 @@
-import { useLive } from "../lib/refresh";
+import { REFRESH, useLive } from "../lib/refresh";
 import { Body, Freshly, Panel, Stat, Table, ago, num, stamp } from "../lib/ui";
 
 interface D {
@@ -11,7 +11,7 @@ interface D {
 }
 
 export default function Database() {
-  const live = useLive<D>("/database", { interval: 120 });
+  const live = useLive<D>("/database", { interval: REFRESH.historical });
 
   return (
     <>

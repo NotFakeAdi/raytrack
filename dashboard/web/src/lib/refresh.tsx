@@ -178,3 +178,32 @@ export function useAgeSeconds(updatedAt: number | null): number | null {
   if (!updatedAt) return null;
   return Math.max(0, Math.floor((Date.now() - updatedAt) / 1000));
 }
+
+// ---------------------------------------------------------------- §20 ----
+//
+// How often a page should refetch, named rather than typed as a number at
+// each call site.
+//
+// The audit that produced this: intervals had been chosen one page at a time,
+// so a completed scan -- a historical record that cannot change -- was
+// refetched every 60 seconds, while the page an operator leaves open all day
+// ran six loops on six clocks for 790 requests an hour. Neither number was
+// decided; both were inherited.
+//
+// The question each name answers is "how fast does this data actually
+// change", which is a property of the DATA and not of the page showing it --
+// the same reasoning `data/cache.py` uses for its TTLs.
+export const REFRESH = {
+  /** A trading screen. Prices and countdowns that are wrong in ten seconds. */
+  live: 10,
+  /** Things that happen: alerts arriving, watches ending. */
+  active: 30,
+  /** Working state that moves over minutes. */
+  steady: 60,
+  /** Aggregates and rankings. Recomputed on a schedule, not per request. */
+  slow: 180,
+  /** Windows measured in days. Refetching faster cannot change the answer. */
+  historical: 600,
+  /** A record of something that already finished. Fetch once; it is done. */
+  fixed: 0,
+} as const;

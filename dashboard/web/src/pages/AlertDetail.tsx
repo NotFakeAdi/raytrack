@@ -7,7 +7,7 @@
 
 import { Link, useParams } from "react-router-dom";
 import { HBars, Meter } from "../lib/charts";
-import { useLive } from "../lib/refresh";
+import { REFRESH, useLive } from "../lib/refresh";
 import {
   Badge,
   Body,
@@ -100,9 +100,9 @@ function ratio(v: number | null | undefined): string {
 export default function AlertDetail() {
   const { id } = useParams();
   const live = useLive<{ ok: boolean; alert: Alert }>(`/alerts/${id}`, {
-    interval: 60,
+    interval: REFRESH.fixed,
   });
-  const out = useLive<Outcome>(`/alerts/${id}/outcome`, { interval: 60 });
+  const out = useLive<Outcome>(`/alerts/${id}/outcome`, { interval: REFRESH.slow });
 
   return (
     <Body live={live}>

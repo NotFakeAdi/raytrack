@@ -268,13 +268,17 @@ interface Rules {
     key: string;
     name: string;
     enabled: boolean;
+    /** The one-line premise: what this rule is looking for. */
+    premise: string;
+    /** The live thresholds this rule actually consults, in words. */
+    conditions: string[];
     sentence: string;
     not_applicable: string[];
     pending?: string;
   }[];
   filters: { key: string; name: string; enabled: boolean }[];
   will_not_alert: string[];
-  steps?: { stage: string; text: string }[];
+  steps?: { stage: string; text: string; detail?: string }[];
   modes?: { mode: string; label: string; sends: boolean;
             when: string[] }[];
   risk?: {
@@ -322,7 +326,9 @@ export default function Deployments() {
     number
   > | null>(null);
   const [rules, setRules] = useState<Rules | null>(null);
-  const [showRules, setShowRules] = useState(true);
+  // §1: details COLLAPSED by default. The panel's job is to answer the
+  // question in seven lines; the full policy is one click away.
+  const [showRules, setShowRules] = useState(false);
   /** B12: a discovered deployer need not have alerted to be worth seeing. */
   const [onlyAlerted, setOnlyAlerted] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -521,45 +527,73 @@ export default function Deployments() {
           note={rules.headline}
           actions={
             <button className="ghost" onClick={() => setShowRules(!showRules)}>
-              {showRules ? "Hide rules" : "Show rules"}
+              {showRules ? "Hide details" : "Show details"}
             </button>
           }
         >
+          {/* §4. Seven short conditions and a table, in place of five cards
+              of prose. The prose was accurate and nobody read it: §1 says an
+              operator must not have to read a paragraph to learn whether a
+              rule is on. Every value here is still GENERATED from the live
+              settings -- only the shape changed. */}
+          <div>
+            <div>
+              <h4>What has to happen</h4>
+              <ol className="steps two-up">
+                {(rules.steps ?? []).map((st, i) => (
+                  <li key={i} title={st.detail}>
+                    {st.text}
+                    {st.detail && <i className="muted"> ⓘ</i>}
+                  </li>
+                ))}
+              </ol>
+            </div>
+            <div>
+              <h4>Your rules</h4>
+              <Table
+                dense
+                head={["Rule", "State", "What it looks for", "Requires"]}
+                rows={rules.triggers.map((t) => [
+                  <b key="n" title={t.sentence}>{t.name}</b>,
+                  t.pending ? (
+                    <Badge key="s" tone="muted"
+                           title={`Not built yet — ${t.pending}. Shown rather than hidden, because a rule that cannot fire must not look like one that simply has not.`}>
+                      CANNOT FIRE
+                    </Badge>
+                  ) : t.enabled ? (
+                    <Badge key="s" tone="ok">ON</Badge>
+                  ) : (
+                    <Badge key="s" tone="muted">OFF</Badge>
+                  ),
+                  <span key="p" className="small">{t.premise}</span>,
+                  t.pending ? (
+                    <i key="c" className="muted">nothing feeds it yet</i>
+                  ) : t.conditions?.length ? (
+                    <span key="c" className="small">
+                      {t.conditions.join("; ")}
+                    </span>
+                  ) : (
+                    <i key="c" className="muted">no threshold applies</i>
+                  ),
+                ])}
+              />
+            </div>
+          </div>
+
+          {/* The one policy line that is the same for every rule, so it is
+              said once rather than repeated down a column. */}
+          {rules.risk && (
+            <p className="note">
+              Route checks:{" "}
+              {rules.risk.coverage
+                .map((c) => `${c.chain} — ${c.tradeability}`)
+                .join(" · ")}
+              . {rules.risk.lp_note}
+            </p>
+          )}
+
           {showRules && (
             <>
-              <div className="rulebook">
-                {rules.triggers.map((t) => (
-                  <div
-                    key={t.key}
-                    className={`rule ${t.enabled && !t.pending ? "on" : "off"}`}
-                  >
-                    <h4>
-                      {t.enabled && !t.pending ? "✅" : t.pending ? "⏳" : "⬜"}{" "}
-                      {t.name}
-                    </h4>
-                    {t.pending ? (
-                      <p className="muted">
-                        Not built yet — {t.pending}. It cannot fire, so it is
-                        shown here rather than hidden.
-                      </p>
-                    ) : t.enabled ? (
-                      <p>{t.sentence}</p>
-                    ) : (
-                      <p className="muted">
-                        Switched off for this chat, so nothing of this kind
-                        will be sent.
-                      </p>
-                    )}
-                    {t.enabled && t.not_applicable.length > 0 && (
-                      <p className="muted small">
-                        Does not apply to this trigger:{" "}
-                        {t.not_applicable.join(", ")}.
-                      </p>
-                    )}
-                  </div>
-                ))}
-              </div>
-
               <div className="split">
                 <div>
                   <h4>Your thresholds</h4>
@@ -570,9 +604,7 @@ export default function Deployments() {
                       t.name,
                       <b key="v">{t.display}</b>,
                       t.applies_to_all ? (
-                        <i key="a" className="muted">
-                          every trigger
-                        </i>
+                        <i key="a" className="muted">every trigger</i>
                       ) : (
                         t.applies_to.join(", ")
                       ),
@@ -598,7 +630,7 @@ export default function Deployments() {
                     <div key={m.mode}
                          className={`rule ${m.sends ? "on" : "off"}`}>
                       <h4>
-                        {m.sends ? "📨" : "⬜"} {m.label}
+                        {m.label}
                         {m.sends ? "" : " — not sent to Telegram"}
                       </h4>
                       <ul className="reasons">
@@ -609,43 +641,22 @@ export default function Deployments() {
                 </div>
               )}
 
-              {/* §15. Generated from the same policy the gate reads. */}
-              {rules.steps && (
-                <div className="rulebook">
-                  <div>
-                    <h4>When will I get an alert?</h4>
-                    <ol className="reasons">
-                      {rules.steps.map((st, i) => (
-                        <li key={i}>{st.text}</li>
-                      ))}
-                    </ol>
-                  </div>
-                  {rules.risk && (
-                    <div>
-                      <h4>Tradeability and risk policy</h4>
-                      <Table
-                        dense
-                        head={["Setting", "Value", "Blocks"]}
-                        rows={rules.risk.policy.map((r) => [
-                          <span key="n" title={r.why}>{r.name}</span>,
-                          <b key="v">{String(r.value)}</b>,
-                          r.blocks ?? <i key="b" className="muted">nothing</i>,
-                        ])}
-                      />
-                      <p className="note">{rules.risk.lp_note}</p>
-                      <p className="note">
-                        Route checks:{" "}
-                        {rules.risk.coverage
-                          .map((c) => `${c.chain} — ${c.tradeability}`)
-                          .join(" · ")}
-                      </p>
-                      <p className="note">
-                        This page never says{" "}
-                        {rules.risk.never_says.join(", ")}. Security is
-                        evidence, not a guarantee.
-                      </p>
-                    </div>
-                  )}
+              {rules.risk && (
+                <div>
+                  <h4>Tradeability and risk policy</h4>
+                  <Table
+                    dense
+                    head={["Setting", "Value", "Blocks"]}
+                    rows={rules.risk.policy.map((r) => [
+                      <span key="n" title={r.why}>{r.name}</span>,
+                      <b key="v">{String(r.value)}</b>,
+                      r.blocks ?? <i key="b" className="muted">nothing</i>,
+                    ])}
+                  />
+                  <p className="note">
+                    This page never says {rules.risk.never_says.join(", ")}.
+                    Security is evidence, not a guarantee.
+                  </p>
                 </div>
               )}
 
@@ -839,26 +850,50 @@ export default function Deployments() {
                 </i>
               ),
               // The plain sentence first, the code in the tooltip (§1).
+              //
+              // Order matters, and getting it wrong was visible on screen:
+              // this used to read `resolution` and then guess a code out of
+              // whatever preceded the first colon of `exclude_detail`. An
+              // ESTABLISHED_TOKEN row has a plain-English detail with no
+              // colon in it, so the guess produced nothing and the cell said
+              // "pending" -- on a row whose neighbouring column already said
+              // "An existing token minting, not a new launch". Two columns
+              // contradicting each other about one row.
+              //
+              // The stored CODE is the answer wherever there is one. The
+              // colon parse survives only as the last resort for rows written
+              // before `excluded` was a column, and it can no longer invent a
+              // state out of a sentence that merely contains a colon.
               (() => {
                 const raw = d.exclude_detail || "";
-                const i = raw.indexOf(":");
-                const state =
-                  d.resolution ?? (i > 0 ? raw.slice(0, i) : null);
-                const v = state ? rules?.vocabulary?.resolution?.[state] : null;
+                const head = raw.split(":")[0];
+                const legacy =
+                  head && /^[A-Z][A-Z_]+$/.test(head) ? head : null;
+                const state = d.resolution ?? d.excluded ?? legacy;
                 if (!state)
                   return (
-                    <i key="r" className="muted">
-                      pending
+                    <i key="r" className="muted" title="This candidate has not been assessed yet.">
+                      not assessed yet
                     </i>
                   );
+                const v = rules?.vocabulary?.resolution?.[state];
+                // A RESOLUTION state says what the deployer lookup did. An
+                // EXCLUSION code says why the candidate was dropped -- and
+                // the Alert column already prints that, so repeating it here
+                // gave every row two identical cells. When the lookup never
+                // ran, the honest answer to "what could not be established"
+                // is that nobody looked, and the reason is a hover away.
+                if (!v)
+                  return (
+                    <span key="r" className="muted"
+                          title={`${state}${raw ? ` — ${raw}` : ""}`}>
+                      no deployer lookup was attempted
+                    </span>
+                  );
                 return (
-                  <span key="r" title={state}>
-                    <Badge tone={v?.evaluable ? "ok" : "warn"}>
-                      {v?.plain ?? state}
-                    </Badge>
-                    {v && !v.evaluable && (
-                      <i className="muted"> {v.outlook}</i>
-                    )}
+                  <span key="r" title={`${state}${raw ? ` — ${raw}` : ""}`}>
+                    <Badge tone={v.evaluable ? "ok" : "warn"}>{v.plain}</Badge>
+                    {v.outlook ? <i className="muted"> {v.outlook}</i> : null}
                   </span>
                 );
               })(),

@@ -8,7 +8,7 @@
 
 import { useState } from "react";
 import { HBars } from "../lib/charts";
-import { useLive } from "../lib/refresh";
+import { REFRESH, useLive } from "../lib/refresh";
 import {
   Body, Freshly, Panel, Sample, Signal, Stat, Table, Tabs, num, pct,
 } from "../lib/ui";
@@ -38,9 +38,9 @@ interface Buckets {
 
 export default function Performance() {
   const [horizon, setHorizon] = useState<H>("24h");
-  const m = useLive<Matrix>("/performance?days=90", { interval: 300 });
+  const m = useLive<Matrix>("/performance?days=90", { interval: REFRESH.historical });
   const b = useLive<Buckets>(`/performance/score?horizon=${horizon}&days=90`,
-                             { interval: 300 });
+                             { interval: REFRESH.historical });
 
   return (
     <>

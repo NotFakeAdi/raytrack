@@ -78,6 +78,28 @@ def _note(where: str, ok: bool, status=None) -> None:
             pass
 
 
+def _note_cached(where: str) -> None:
+    """A call this cache made unnecessary, recorded as such.
+
+    /health reported `cache_hits: 0` against every provider -- 18,374 calls
+    and not one hit -- and it was reading a column nothing outside `ai/`ever
+    wrote. The caches work; the counter was measuring a different thing, so a
+    page built to answer "what is costing me requests" was printing a zero it
+    could not support.
+
+    Recorded here rather than at each caller, for the same reason `_note` is:
+    two counts of one event drift, and this one has to be comparable with the
+    live calls it sits beside.
+    """
+    STATS[f"{where}_cached"] = STATS.get(f"{where}_cached", 0) + 1
+    if _usage is not None:
+        try:
+            _usage.record(_PROVIDER.get(where, where), "market",
+                          cache_hit=True, ok=True)
+        except Exception:
+            pass
+
+
 # A token asked about twice in the same minute is the same answer. Several
 # things ask independently -- the quote, the chart's scale, an alert's snapshot,
 # the market-cap fallback, a scan -- and each was its own call against a free
@@ -212,6 +234,7 @@ async def _single(flights: dict, key: str, make):
 async def get_market(client: httpx.AsyncClient, mint: str, attempt: int = 0) -> dict | None:
     hit = _cache.get(mint)
     if hit and time.time() - hit[0] < _CACHE_TTL:
+        _note_cached("dex")
         return hit[1]
 
     row = await _single(_inflight, mint,

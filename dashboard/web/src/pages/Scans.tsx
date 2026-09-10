@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { useLive } from "../lib/refresh";
+import { REFRESH, useLive } from "../lib/refresh";
 import {
   Body, Chain, Freshly, Panel, Table, TokenLink, ago, num, short,
 } from "../lib/ui";
@@ -20,7 +20,7 @@ export default function Scans() {
   if (chain) p.set("chain", chain);
   if (okOnly) p.set("ok", okOnly);
   const live = useLive<{ scans: S[] }>(`/scans?${p}`, {
-    interval: 60,
+    interval: REFRESH.steady,
     isEmpty: (d) => !(d as { scans: S[] }).scans?.length,
   });
 

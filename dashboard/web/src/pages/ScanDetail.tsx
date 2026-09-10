@@ -5,7 +5,7 @@
 // both cost the API budget and answer a different question.
 
 import { Link, useSearchParams } from "react-router-dom";
-import { useLive } from "../lib/refresh";
+import { REFRESH, useLive } from "../lib/refresh";
 import {
   Badge, Body, Chain, Freshly, Panel, Stat, Table, num, short, stamp, usd,
 } from "../lib/ui";
@@ -73,7 +73,7 @@ export default function ScanDetail() {
   const chain = params.get("chain") ?? "";
   const token = params.get("token") ?? "";
   const q = `chat_id=${encodeURIComponent(chat)}&chain=${chain}&token=${token}`;
-  const live = useLive<D>(`/scans/detail?${q}`, { interval: 60, skip: !token });
+  const live = useLive<D>(`/scans/detail?${q}`, { interval: REFRESH.fixed, skip: !token });
 
   if (!token)
     return (

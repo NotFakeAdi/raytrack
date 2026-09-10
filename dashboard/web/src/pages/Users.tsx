@@ -1,5 +1,5 @@
 import { useNavigate } from "react-router-dom";
-import { useLive } from "../lib/refresh";
+import { REFRESH, useLive } from "../lib/refresh";
 import { Body, Freshly, Panel, Table, ago, num, short } from "../lib/ui";
 
 interface U { telegram_id: number; username: string | null; first_seen: number;
@@ -11,7 +11,7 @@ interface R { command: string; telegram_id: number | null; chain: string | null;
 export default function Users() {
   const nav = useNavigate();
   const live = useLive<{ users: U[]; frequency: C[]; recent: R[] }>(
-    "/users?days=30", { interval: 60,
+    "/users?days=30", { interval: REFRESH.slow,
       isEmpty: (d) => !(d as { users: U[] }).users?.length });
 
   return (

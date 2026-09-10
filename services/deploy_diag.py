@@ -25,12 +25,15 @@ from intel import deploy_disposition as disposition
 from services import deploy_intel, deploy_settings
 
 
-def _rebuild(row: dict) -> dict:
+def _rebuild(row: dict, alert: dict | None = None) -> dict:
     """The assessment shape, reconstructed from what was stored.
 
     Not a re-assessment. Everything here was written when the candidate was
     enriched; this only puts it back into the shape `disposition` reads, so
     the replayed verdict is the one that was actually reached.
+
+    `alert` is passed in by the caller, which fetches every row's in one
+    query. It used to be read here, per row -- see `explain` for the cost.
     """
     ev = {"chain": row.get("chain"), "token": row.get("token"),
           "symbol": row.get("symbol"), "kind": row.get("kind"),
@@ -47,9 +50,7 @@ def _rebuild(row: dict) -> dict:
     # back NULL and the verdict was always INSUFFICIENT_EVIDENCE / NO_TRIGGER,
     # whatever had really happened. The alert row is still read, but only for
     # the things that are genuinely alert-time facts.
-    alert = engine.one(
-        "SELECT * FROM deployment_alerts WHERE deployment_id=? "
-        "ORDER BY sent_at DESC LIMIT 1", (row.get("id"),)) or {}
+    alert = alert or {}
 
     def pick(col, alert_col=None):
         """Prefer the stamped assessment; fall back to the alert row.
@@ -96,11 +97,23 @@ def explain(limit: int = 100, chain: str | None = None) -> dict:
     if chain:
         rows = [r for r in rows if r.get("chain") == chain]
 
+    # Two queries for the whole page, not two per row per chat.
+    #
+    # This function runs inside `/health`, which is polled. Measured against a
+    # seeded store: 100 rows and 2 chats cost 232 of the endpoint's 254
+    # queries -- 100 alert reads and 132 delivery checks -- and the total grew
+    # with the number of listening chats, so adding a room made the health
+    # check slower. Both are now one batched read each, and the verdicts are
+    # identical because the delivery test is the same one.
+    ids = [r["id"] for r in rows if r.get("id")]
+    alerts_by_id = deploy_store.alert_rows_for(ids)
+    delivered = deploy_store.delivered_for(ids)
+
     out, codes = [], []
     per_chat: dict = {}
     unassessed = 0
     for row in rows:
-        a = _rebuild(row)
+        a = _rebuild(row, alerts_by_id.get(row.get("id")))
         if not a.get("_assessed"):
             unassessed += 1
         # The stamped verdict is the one the worker actually reached, with the
@@ -119,8 +132,7 @@ def explain(limit: int = 100, chain: str | None = None) -> dict:
             # the same §4 conflation the worker fixes, and a diagnostic that
             # disagreed with the worker would be worse than none.
             trig = deploy_intel.trigger_for(a, c["settings"])
-            dup = bool(trig) and deploy_store.already_alerted(
-                row["id"], c["chat_id"], trig)
+            dup = bool(trig) and (row["id"], c["chat_id"], trig) in delivered
             verdict, cwhy = disposition.for_chat(a, c["settings"],
                                                  already_sent=dup,
                                                  trigger=trig)

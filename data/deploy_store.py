@@ -879,6 +879,85 @@ def already_alerted(deployment_id: int, chat_id, trigger: str) -> bool:
         (deployment_id, chat_id, trigger)))
 
 
+@safe(set())
+def delivered_for(deployment_ids: list) -> set:
+    """Every (deployment, chat, trigger) already DELIVERED, in one query.
+
+    `already_alerted` is right for the worker, which asks about one candidate
+    it has in its hand. It is the wrong shape for anything looking at a page
+    of rows: the diagnostic asked it once per row per chat, so explaining a
+    hundred candidates to two chats cost two hundred queries -- and that runs
+    inside `/health`, which is polled.
+
+    Same delivery test as the singular version (`message_id IS NOT NULL`), and
+    it must stay the same: a refused send writes the row without an id, and
+    counting rows would report a card nobody received as already sent.
+    """
+    ids = [int(i) for i in (deployment_ids or []) if i]
+    if not ids:
+        return set()
+    out = set()
+    # Chunked because SQLite refuses more than 999 bound parameters and
+    # Postgres slows down long before its own limit.
+    for i in range(0, len(ids), 400):
+        chunk = ids[i:i + 400]
+        marks = ",".join("?" for _ in chunk)
+        for r in engine.query(
+                f"SELECT deployment_id, chat_id, trigger FROM "
+                f"deployment_alerts WHERE deployment_id IN ({marks}) "
+                f"AND message_id IS NOT NULL", tuple(chunk)) or []:
+            out.add((r["deployment_id"], r["chat_id"], r["trigger"]))
+    return out
+
+
+@safe({})
+def verdicts_for(deployment_ids: list) -> dict:
+    """Tradeability, risk and actionability for many deployments, in one query.
+
+    Returns {deployment_id: row}. The alerts table shows these beside the
+    signal -- which is the whole point of computing them apart -- and read one
+    row at a time that is one query per line of the table.
+    """
+    ids = [int(i) for i in (deployment_ids or []) if i]
+    if not ids:
+        return {}
+    out: dict = {}
+    for i in range(0, len(ids), 400):
+        chunk = ids[i:i + 400]
+        marks = ",".join("?" for _ in chunk)
+        for r in engine.query(
+                f"SELECT id, tradeability, risk_level, risk_flags, "
+                f"funnel_stage, actionability, actionability_why "
+                f"FROM deployments WHERE id IN ({marks})", tuple(chunk)) or []:
+            out[r["id"]] = r
+    return out
+
+
+@safe({})
+def alert_rows_for(deployment_ids: list) -> dict:
+    """The latest alert row per deployment, in one query.
+
+    Returns {deployment_id: row}. The diagnostic reads these for the handful
+    of facts that are genuinely alert-time only -- the funder, the dormancy
+    confidence, the prior count -- and was fetching them one row at a time.
+    """
+    ids = [int(i) for i in (deployment_ids or []) if i]
+    if not ids:
+        return {}
+    out: dict = {}
+    for i in range(0, len(ids), 400):
+        chunk = ids[i:i + 400]
+        marks = ",".join("?" for _ in chunk)
+        # Ascending, so the LAST row written for a deployment is the one that
+        # survives the overwrite -- which is what `ORDER BY sent_at DESC
+        # LIMIT 1` meant per row.
+        for r in engine.query(
+                f"SELECT * FROM deployment_alerts WHERE deployment_id "
+                f"IN ({marks}) ORDER BY sent_at ASC", tuple(chunk)) or []:
+            out[r["deployment_id"]] = r
+    return out
+
+
 @safe([])
 def recent(*, since: int | None = None, chain: str | None = None,
            excluded: bool | None = None, limit: int = 100,

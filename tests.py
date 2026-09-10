@@ -6272,6 +6272,361 @@ def test_an_alert_is_stored_with_enough_to_grade_it_later():
                            "WHERE alert_id=?", (blind,), default=0), 0)
 
 
+
+def test_the_health_check_does_not_get_slower_when_a_room_is_added():
+    """/health ran a query per candidate per listening chat.
+
+    Measured on a seeded store: 254 database round trips for one request, of
+    which 232 were `deploy_diag.explain` reading one alert row per candidate
+    and then asking `already_alerted` once per candidate per chat. CLAUDE.md
+    calls /health "the only window into the running bot" and it is polled, so
+    the cost is paid whether anybody is looking or not -- and it GREW with the
+    number of rooms, which is the shape that matters: adding a chat made the
+    health check slower.
+
+    Counted rather than read off the source. A source check passes the moment
+    somebody restores the per-row call, which is exactly how this arrived.
+    """
+    import os
+    import tempfile
+    from data import engine
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "diag.db"))
+    from data import deploy_store as dst
+    from intel import deploy_resolution as rs
+    from services import deploy_diag, deploy_settings
+
+    now = int(time.time())
+    for i in range(40):
+        did = dst.record_deployment(
+            {"chain": "solana", "token": f"T{i}" + "x" * 40, "symbol": f"S{i}",
+             "kind": rs.POOL, "source": "gt_new_pools", "detected_at": now - i,
+             "liq_usd": 30_000.0, "fdv_usd": 200_000.0},
+            {"deployer": f"D{i}" + "y" * 40, "quality": "high",
+             "resolution": rs.RESOLVED}, stage=3)
+        dst.mark(did, dst.ENRICHED)
+        dst.record_assessment(
+            did, {"score": {"value": 80.0, "band": "HIGH"},
+                  "trigger": "rich_deploy", "worth": 9e6,
+                  "history": {}, "funding": None},
+            "WOULD_ALERT", "seeded", now=now)
+
+    def _round_trips(n_chats):
+        for c in range(1, n_chats + 1):
+            deploy_settings.save(c, enabled=True)
+        seen = {"n": 0}
+        real = engine.query
+
+        def counting(*a, **kw):
+            seen["n"] += 1
+            return real(*a, **kw)
+        engine.query = counting
+        try:
+            deploy_diag.explain(limit=40)
+        finally:
+            engine.query = real
+        return seen["n"]
+
+    one = _round_trips(1)
+    four = _round_trips(4)
+    check(f"explaining 40 candidates is a handful of queries "
+          f"(measured {one})", one <= 12, True)
+    # The real assertion, and it is about the SHAPE rather than the number.
+    # Three more rooms may cost a few queries -- each one's settings are read,
+    # which is bounded by how many rooms exist. What it must not cost is
+    # rows x chats: per-candidate work would have added 120 here, not 3.
+    check(f"three more rooms cost a few queries, not forty each "
+          f"(1 chat {one}, 4 chats {four})", four - one <= 6, True)
+    check("which is nowhere near per-row", four < 40, True)
+
+    # It must still be RIGHT. The batched delivery test has to agree with the
+    # per-candidate one it replaced, or this is faster and wrong.
+    rows = dst.enriched_recent(limit=40)
+    ids = [r["id"] for r in rows]
+    dst.record_alert(ids[0], chain="solana", token=rows[0]["token"], chat_id=1,
+                     trigger="rich_deploy", message_id=7)
+    # A REFUSED send: a row with no message id. Not a delivery.
+    dst.record_alert(ids[1], chain="solana", token=rows[1]["token"], chat_id=1,
+                     trigger="rich_deploy", message_id=None)
+    batched = dst.delivered_for(ids)
+    for i in ids:
+        for chat in (1, 2):
+            check(f"batched matches already_alerted for {i}/{chat}",
+                  (i, chat, "rich_deploy") in batched,
+                  dst.already_alerted(i, chat, "rich_deploy"))
+    check("a delivered card is in the set", (ids[0], 1, "rich_deploy") in batched, True)
+    check("a refused one is not", (ids[1], 1, "rich_deploy") in batched, False)
+    check("nothing is claimed for an empty list", dst.delivered_for([]), set())
+
+
+def test_the_alerts_table_costs_one_query_however_many_rows():
+    """The deployment alerts table read tradeability once per row.
+
+    `limit` on that route goes to 500, so a busy window was 500 queries to
+    render one table -- and it is the tab Deployment Intel opens on.
+    """
+    import os
+    import tempfile
+    from data import engine
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "alerts.db"))
+    from data import deploy_store as dst
+    from intel import deploy_resolution as rs
+
+    now = int(time.time())
+    ids = []
+    for i in range(25):
+        did = dst.record_deployment(
+            {"chain": "solana", "token": f"A{i}" + "z" * 40, "symbol": f"A{i}",
+             "kind": rs.POOL, "source": "gt_new_pools", "detected_at": now - i},
+            {"deployer": f"W{i}" + "q" * 40, "quality": "high",
+             "resolution": rs.RESOLVED}, stage=3)
+        ids.append(did)
+        dst.record_validation(did, {"tradeability": {"state": "BUYABLE_ONLY"},
+                                    "liquidity": {}, "security": {},
+                                    "venue": {}, "checks": {}, "sources": []},
+                              {"risk_level": "HIGH", "risk_flags": ["LP_UNKNOWN"],
+                               "blockers": [], "warnings": [], "unknown_checks": []})
+        dst.record_alert(did, chain="solana", token=f"A{i}" + "z" * 40,
+                         chat_id=1, trigger="rich_deploy", score=80.0,
+                         message_id=100 + i)
+
+    seen = {"n": 0}
+    real = engine.query
+
+    def counting(*a, **kw):
+        seen["n"] += 1
+        return real(*a, **kw)
+    engine.query = counting
+    try:
+        got = dst.verdicts_for(ids)
+    finally:
+        engine.query = real
+    check("every verdict comes back", len(got), 25)
+    check(f"in one query, not one per row (measured {seen['n']})",
+          seen["n"], 1)
+    check("and it is the right one",
+          got[ids[3]]["tradeability"], "BUYABLE_ONLY")
+    check("risk travels with it", got[ids[3]]["risk_level"], "HIGH")
+    check("an empty list asks nothing", dst.verdicts_for([]), {})
+
+
+def test_every_window_of_a_wallet_agrees_with_reading_it_alone():
+    """The wallet page asked five windows as five separate reads.
+
+    Twenty queries where four do, and five of the twenty were the same
+    open-position count asked five times -- a figure that does not depend on
+    the window at all. Worse than the cost: five reads taken at five moments
+    were rendered side by side as one comparison.
+
+    The risk of slicing one read instead is that a window quietly starts
+    meaning something else, so this drives both and demands they agree.
+    """
+    import os
+    import tempfile
+    from data import engine
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "win.db"))
+    from data import repo
+    from services import wallet_perf
+
+    now = int(time.time())
+    W = "So1WindowWallet1111111111111111111111111111"
+    for i in range(30):
+        # Spread across the windows: some inside 30d, some only inside 1y.
+        age = [3, 20, 60, 200, 500][i % 5] * 86400
+        aid = repo.record_alert(
+            "solana", f"tok{i}" + "k" * 20, "dormant", symbol=f"T{i}",
+            wallets=[{"wallet": W, "labels": ["dormant"], "buy_usd": 500.0}])
+        if aid:
+            engine.execute("UPDATE alerts SET triggered_at=?, "
+                           "peak_roi_pct=?, max_drawdown_pct=? WHERE id=?",
+                           (now - age, 40.0 + i, -12.0, aid), write=True)
+            engine.execute("UPDATE wallet_observations SET observed_at=? "
+                           "WHERE alert_id=?", (now - age, aid), write=True)
+            engine.execute(
+                "INSERT INTO alert_performance(alert_id,horizon,due_ts,"
+                "status,pct_change) VALUES(?,?,?,?,?)",
+                (aid, "24h", now - age + 86400, "done", 25.0 + i), write=True)
+
+    per_window = {w: wallet_perf.performance("solana", W, w)
+                  for w in wallet_perf.WINDOWS}
+    seen = {"n": 0}
+    real = engine.query
+
+    def counting(*a, **kw):
+        seen["n"] += 1
+        return real(*a, **kw)
+    engine.query = counting
+    try:
+        sliced = wallet_perf.windows("solana", W)
+    finally:
+        engine.query = real
+
+    check(f"all five windows cost a handful of queries "
+          f"(measured {seen['n']})", seen["n"] <= 4, True)
+    check("and there are still five of them", len(sliced), 5)
+    for w in wallet_perf.WINDOWS:
+        for key in ("signals", "graded", "wins", "win_rate", "median_roi",
+                    "best_roi", "worst_roi", "x2_rate", "open_positions"):
+            check(f"{w}.{key} matches the single-window read",
+                  sliced[w].get(key), per_window[w].get(key))
+    # The windows must actually differ, or the comparison above is vacuous.
+    check("a 30-day window is narrower than all time",
+          sliced["30d"]["signals"] < sliced["all"]["signals"], True)
+
+
+def test_a_provider_with_no_cache_accounting_does_not_report_zero_hits():
+    """/health said `cache_hits: 0` for every provider, over 18,374 calls.
+
+    Nothing outside `ai/` had ever recorded one, so the column was measuring
+    something else -- and on a page headed "what is costing me requests" a
+    zero reads as "the cache never helps". The caches do help; the counter was
+    not wired to them.
+
+    Two halves: the hits that are real are now recorded, and a provider nobody
+    counts hits for reports UNKNOWN rather than nothing.
+    """
+    import os
+    import tempfile
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "hits.db"))
+    from data import usage
+
+    usage.record("rpc", "eth_getLogs")
+    usage.record("dexscreener", "market")
+    usage.record("dexscreener", "market", cache_hit=True)
+    usage.flush_pending()
+    s = usage.summary(hours=1)["sources"]
+
+    check("a counted provider reports its hits",
+          s["dexscreener"]["cache_hits"], 1)
+    check("and says the count is real", s["dexscreener"]["cache_counted"], True)
+    check("an uncounted one reports unknown, never zero",
+          s["rpc"]["cache_hits"], None)
+    check("and says so", s["rpc"]["cache_counted"], False)
+    check("live calls are unaffected either way", s["rpc"]["live"], 1)
+
+    # A hit recorded against a source not on the list must still be reported.
+    # A whitelist that can suppress a measurement somebody took is worse than
+    # no whitelist -- the number it hides is the one that was true.
+    usage.record("blockscout", "addresses", cache_hit=True)
+    usage.flush_pending()
+    s = usage.summary(hours=1)["sources"]
+    check("a recorded hit always wins over the list",
+          s["blockscout"]["cache_hits"], 1)
+    check("and is marked counted", s["blockscout"]["cache_counted"], True)
+
+    # And the caches actually record. Driven through the real function rather
+    # than asserted from the source: a cache hit that does not reach the
+    # counter is exactly the bug this test exists for.
+    from audit import store as astore
+    astore._wallets.clear()
+    astore.put_wallet({"address": "CacheTestWallet111", "chain": "solana",
+                       "enrichedAt": int(time.time()), "usdKnown": True,
+                       "usdTotal": 1000.0})
+    astore.get_wallet("CacheTestWallet111", "solana")
+    usage.flush_pending()
+    s = usage.summary(hours=1)["sources"]
+    check("a wallet answered from cache is a Helius call that did not happen",
+          (s.get("helius") or {}).get("cache_hits"), 1)
+
+
+def test_the_command_centre_is_one_request():
+    """§3/§20. The home page was ten endpoints on six clocks.
+
+    Measured: 790 requests an hour from one open tab, on the default route --
+    the page most likely to be left open all day. And because the six loops
+    ran on six clocks, the panels described six moments up to three minutes
+    apart while being read as one picture.
+    """
+    import io
+    import re
+    src = io.open("dashboard/web/src/pages/Overview.tsx", encoding="utf-8").read()
+    calls = re.findall(r'useLive<[^>]*>\(\s*"([^"]+)"', src)
+    check("the command centre polls at most two endpoints", len(calls) <= 2, True)
+    check("and one of them is the aggregate",
+          any(c.startswith("/command") for c in calls), True)
+
+    # The endpoint has to actually carry the sections §3 asks for, or the page
+    # is one request and missing half its content.
+    import os
+    import tempfile
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "cmd.db"))
+    os.environ["ADMIN_API_TOKEN"] = "cmd-test-token"
+    from fastapi.testclient import TestClient
+    from dashboard import api as dapi
+    from fastapi import FastAPI
+    app = FastAPI()
+    app.include_router(dapi.router)
+    r = TestClient(app).get("/admin/api/command?hours=24",
+                            headers={"Authorization": "Bearer cmd-test-token"})
+    check("it answers", r.status_code, 200)
+    body = r.json()
+    for section in ("watches", "counts", "alpha", "candidates", "deployments",
+                    "tracking", "warnings", "overall"):
+        check(f"it carries {section}", section in body, True)
+    check("deployments carries the funnel",
+          "funnel" in (body.get("deployments") or {}), True)
+    # A healthy system reports no warnings rather than an empty panel with a
+    # reassuring heading.
+    check("warnings is a list", isinstance(body.get("warnings"), list), True)
+
+
+def test_no_dashboard_page_polls_something_that_cannot_change():
+    """§20. Intervals had been chosen one page at a time, never together.
+
+    A completed scan is a historical record -- it cannot change -- and it was
+    refetched every sixty seconds for as long as the tab was open. So was a
+    ninety-day user history, and an alert row that is frozen the moment it is
+    sent.
+
+    Asserted against the named cadences rather than against numbers, so the
+    rule is "this data is historical" rather than "this number is 600".
+    """
+    import io
+    import re
+    SRC = "dashboard/web/src"
+    named = dict(re.findall(r"(\w+):\s*(\d+),",
+                            io.open(f"{SRC}/lib/refresh.tsx",
+                                    encoding="utf-8").read()
+                            .split("REFRESH = {")[-1]))
+    check("the cadences are named in one place", len(named) >= 5, True)
+    check("and a fixed record has no interval at all", named.get("fixed"), "0")
+
+    def interval_of(page, needle):
+        src = io.open(f"{SRC}/pages/{page}", encoding="utf-8").read()
+        i = src.index(needle)
+        m = re.search(r"interval:\s*(?:REFRESH\.(\w+)|(\d+))", src[i:i + 300])
+        if not m:
+            return None
+        return int(named[m.group(1)]) if m.group(1) else int(m.group(2))
+
+    # Each of these is a record of something that already happened.
+    check("a finished scan is not polled",
+          interval_of("ScanDetail.tsx", "/scans/detail"), 0)
+    check("nor is a sent alert",
+          interval_of("AlertDetail.tsx", "/alerts/${id}`"), 0)
+    for page, needle, floor in (
+            ("UserDetail.tsx", "/users/${id}", 120),
+            ("Users.tsx", "/users?days=30", 120),
+            ("Performance.tsx", "/performance?days=90", 300),
+            ("Coverage.tsx", "/intel/coverage", 300),
+            ("Database.tsx", "/database", 300)):
+        got = interval_of(page, needle)
+        check(f"{page} polls no faster than {floor}s (is {got}s)",
+              got is not None and got >= floor, True)
+
+    # /health is polled by the status bar on EVERY page. A page that also
+    # polls it faster is two clocks racing on one route.
+    bar = re.search(r"interval:\s*(\d+)",
+                    io.open(f"{SRC}/components/StatusBar.tsx",
+                            encoding="utf-8").read())
+    page = interval_of("Health.tsx", '"/health"')
+    check("the health page does not outpace the status bar",
+          page >= int(bar.group(1)), True)
+
 def test_api_usage_counts_the_hits_as_well_as_the_calls():
     """"Which API is consuming the most" could not be answered at all before.
 

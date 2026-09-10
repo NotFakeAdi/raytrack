@@ -1,9 +1,13 @@
 import { StackedBars } from "../lib/charts";
-import { useLive } from "../lib/refresh";
-import { Badge, Body, Freshly, Panel, Stat, Table, ago, num, usd } from "../lib/ui";
+import { REFRESH, useLive } from "../lib/refresh";
+import { Badge, Body, DataState, Freshly, Panel, Stat, Table, ago, num, usd } from "../lib/ui";
 
 interface ProviderUsage {
-  calls: number; cache_hits: number; live: number; failures: number;
+  calls: number;
+  /** null where nothing counts hits for this provider — see cache_counted. */
+  cache_hits: number | null;
+  cache_counted: boolean;
+  live: number; failures: number;
   rate_limited: number; avg_ms: number | null; est_cost: number | null;
 }
 interface CategoryUsage {
@@ -29,16 +33,13 @@ interface Resp {
 }
 
 export default function ApiUsage() {
-  const live = useLive<Resp>("/api-usage?hours=24", { interval: 60 });
+  const live = useLive<Resp>("/api-usage?hours=24", { interval: REFRESH.slow });
 
   return (
     <>
       <div className="page-head">
         <h1>API usage</h1>
-        <span className="sub">
-          the cache hit rate is what says whether the durable layer pays for
-          itself
-        </span>
+        <span className="sub">what is costing me requests</span>
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
       </div>
@@ -156,7 +157,17 @@ export default function ApiUsage() {
                   head={["Provider", "Calls", "Cached", "Live", "Failures",
                          "Rate limited", "Avg ms", "Est cost"]}
                   rows={sources.map(([n, u]) => [
-                    n, num(u.calls), num(u.cache_hits), num(u.live),
+                    n, num(u.calls),
+                    // §15/§18. `0` here used to be printed for every
+                    // provider -- 18,374 calls and not one hit -- because
+                    // nothing outside ai/ ever recorded one. A zero says
+                    // "the cache never helped"; NOT MEASURED says we do not
+                    // count it, which is the true statement.
+                    u.cache_counted
+                      ? num(u.cache_hits)
+                      : <DataState key="c" state="not_measured"
+                                   note="No cache-hit accounting exists for this provider yet. It is not that there were none." />,
+                    num(u.live),
                     u.failures ? <span className="bad">{num(u.failures)}</span> : "0",
                     u.rate_limited ? <span className="warn">{num(u.rate_limited)}</span> : "0",
                     num(u.avg_ms),

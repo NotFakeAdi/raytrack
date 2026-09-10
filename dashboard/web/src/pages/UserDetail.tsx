@@ -1,5 +1,5 @@
 import { Link, useParams } from "react-router-dom";
-import { useLive } from "../lib/refresh";
+import { REFRESH, useLive } from "../lib/refresh";
 import {
   Body, Chain, Freshly, Panel, Stat, Table, TokenLink, ago, num, stamp,
 } from "../lib/ui";
@@ -23,7 +23,7 @@ interface D {
 
 export default function UserDetail() {
   const { id } = useParams();
-  const live = useLive<D>(`/users/${id}?days=90`, { interval: 60 });
+  const live = useLive<D>(`/users/${id}?days=90`, { interval: REFRESH.slow });
 
   return (
     <Body live={live}>

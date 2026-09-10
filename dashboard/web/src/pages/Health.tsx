@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { useLive } from "../lib/refresh";
+import { REFRESH, useLive } from "../lib/refresh";
 import {
   Badge, Body, Chain, Dot, Freshly, Missing, Panel, Stat, Table, num,
 } from "../lib/ui";
@@ -31,7 +31,7 @@ interface H {
 }
 
 export default function Health() {
-  const live = useLive<H>("/health", { interval: 15 });
+  const live = useLive<H>("/health", { interval: REFRESH.active });
 
   return (
     <>

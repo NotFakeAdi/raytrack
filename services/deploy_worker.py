@@ -1,21 +1,35 @@
 """The loop: poll the chains, judge what is new, send what qualifies.
 
-Runs once a minute, and does nothing at all unless some chat has turned
-deployment intelligence on -- §21 ships it OFF, and a feed that polls five
-chains for nobody is five wasted calls a minute forever.
+Runs once a minute. COLLECTION IS UNCONDITIONAL -- it does not wait for
+anybody to turn alerts on, and `COLLECT_CHAINS` below says why at length:
+the permanent deployment record is what every later first-ever and dormancy
+verdict is built from, and an hour nobody was listening is an hour of that
+record that cannot be reconstructed afterwards. Only SENDING is gated, per
+chat, by `/deployintel`.
+
+This docstring used to say the opposite -- "does nothing at all unless some
+chat has turned deployment intelligence on" -- which was true of the first
+version and contradicted by the comment forty lines below it in this same
+file. A file that disagrees with itself about its own entry condition is
+worse than one that says nothing.
 
 The two halves stay separate for the reason §2 gives. Detection is wide and
 cheap and runs once per chain regardless of how many chats are listening;
 enrichment is narrow and expensive and is capped per pass. One assessment is
 then measured against each interested chat's own floors, so ten chats do not
-cost ten enrichments of the same deployment.
+cost ten enrichments of the same deployment. `_widest` decides only what to
+ENRICH; every send decision, including which trigger is named, is re-derived
+from the individual chat's settings.
 
-WHAT THIS COSTS, per pass, measured 2026-09-10:
-    detection   7 calls (3 pages for Solana, 1 for each other chain)
-    enrichment  2-5 calls per candidate, capped at MAX_ENRICH_PER_POLL
-So a quiet minute is 7 calls and a busy one is about 60, against
-GeckoTerminal's ~30/min ceiling for the detection half only -- which the
-7 fits inside with room for the market reads the rest of the bot makes.
+WHAT THIS COSTS, per pass, measured in production 2026-09-10 over 26 passes:
+    detection   13 calls  (one measured collect(): 5 chains, both feeds --
+                the chain-wide mint scan adds eth_blockNumber + eth_getLogs
+                per EVM chain, which the old figure of 7 predates)
+    enrichment  ~2.5 calls per candidate, capped at MAX_ENRICH_PER_POLL
+    TOTAL       43.3 mean, 30 min, 60 max
+Against GeckoTerminal's ~30/min ceiling for the pool half only, which the
+detection share fits inside with room for the market reads the rest of the
+bot makes.
 """
 from __future__ import annotations
 
@@ -66,10 +80,17 @@ COLLECT_CHAINS = ("solana", "ethereum", "base", "bnb", "robinhood")
 # merely observed.
 IDLE_ENRICH_PER_POLL = 3
 
-# How long a queued candidate stays worth enriching. Longer than the
-# feed's own FRESH_SECONDS because a row that waited three passes for the
-# budget has not become uninteresting -- it has become slower to reach,
-# which is what the queue exists to make survivable.
+# How old a queued candidate may be and still be called FRESH when the event
+# is rebuilt for enrichment. Longer than the feed's own FRESH_SECONDS because
+# a row that waited three passes for the budget has not become uninteresting
+# -- it has become slower to reach, which is what the queue exists to make
+# survivable.
+#
+# NOT the queue's retirement horizon, despite the name: that is
+# `deploy_store.STALE_AFTER` (24h), and it is what actually removes a
+# candidate from the queue. This one only sets `ev["fresh"]`. Two constants
+# share the name and neither is the other; the comment used to imply this one
+# decided how long a row stayed enrichable, which it never has.
 STALE_AFTER = 2 * 3600
 
 
@@ -205,6 +226,13 @@ async def pass_once(client, *, send=None, now: int | None = None,
     budget = (deploy_intel.MAX_ENRICH_PER_POLL if chats
               else IDLE_ENRICH_PER_POLL)
 
+    # Retired BEFORE the claim, so the count is the number retired THIS PASS.
+    # `out["stale_retired"]` used to be assigned the queue's total STALE row
+    # count -- a cumulative figure wearing a per-pass name, which could only
+    # ever go up and read as though one pass had retired thousands of rows.
+    # `claim_for_enrichment` retires too; calling it first means that one finds
+    # nothing left, which is what idempotent means here.
+    out["stale_retired"] = deploy_store.retire_stale(now=now)
     claimed = deploy_store.claim_for_enrichment(limit=budget)
     out["queued"] = len(claimed)
 
@@ -258,6 +286,16 @@ async def pass_once(client, *, send=None, now: int | None = None,
             ev, a.get("resolution"), excluded=a.get("excluded"),
             stage=a.get("stage", 1)) or row["id"]
         if a.get("excluded"):
+            # Stamped before it leaves, exactly like a candidate that survives.
+            #
+            # It was not, and `assessed_at` is what the diagnostic uses to tell
+            # a row it can explain from a row written before the assessment
+            # columns existed. So every excluded candidate was reported as an
+            # unassessed legacy row: 66 of the last 100 live, when in fact all
+            # 66 had been assessed minutes earlier and their verdict -- STALE
+            # or NO_DEPLOYER -- was the most useful thing in the panel.
+            xcode, xwhy = disposition.candidate(a, enabled_chats=len(chats))
+            deploy_store.record_assessment(dep_id, a, xcode, xwhy, now=now)
             deploy_store.mark(dep_id, deploy_store.FILTERED, error=code)
             continue
         deploy_store.mark(dep_id, deploy_store.ENRICHED)
@@ -337,8 +375,12 @@ async def pass_once(client, *, send=None, now: int | None = None,
     out["throughput_per_pass"] = round(rate, 2)
     out["arrivals_per_pass"] = round(arate, 2)
     out["queue"] = deploy_store.queue_health(
-        now=now, throughput=rate * per_min, arrivals=arate * per_min)
-    out["stale_retired"] = out["queue"].get("STALE", 0)
+        now=now, throughput=rate * per_min, arrivals=arate * per_min,
+        # So the panel can say how many rows will be excluded as STALE the
+        # moment they are claimed. `data/` must not import this constant, and
+        # it is this module's window, not the store's retirement horizon.
+        fresh_within=STALE_AFTER)
+    out["stale_total"] = out["queue"].get("STALE", 0)
 
     STATE.update(out)
     STATE["last_pass_ts"] = now
@@ -452,20 +494,22 @@ async def _send_one(send, chat_id, a: dict, dep_id: int,
     return result, err
 
 
-async def worker(client_factory, send) -> None:
-    """The once-a-minute loop. Never dies on one bad pass."""
-    await asyncio.sleep(20)              # let the store migrate first
-    while True:
-        try:
-            # No `if enabled_chats()` here. Collection is always-on (§2), and
-            # this loop is currently unused -- app.py has its own -- which is
-            # exactly why the gate is worth removing rather than leaving as a
-            # trap for whoever wires this one up next.
-            async with client_factory() as client:
-                await pass_once(client, send=send)
-        except Exception as e:                               # noqa: BLE001
-            print("[deployintel worker]", type(e).__name__, str(e)[:120])
-        await asyncio.sleep(POLL_SECONDS)
+# THERE IS NO LOOP IN THIS MODULE, DELIBERATELY.
+#
+# There used to be a `worker(client_factory, send)` here: a second
+# once-a-minute loop calling `pass_once`, with nothing anywhere importing or
+# starting it. `app.deployintel_worker` is and always was the live one, and it
+# opens its own client because it also needs a Helius client for the Solana
+# wealth read, which a generic `client_factory` cannot supply.
+#
+# A dead loop beside a live one is not free. It drifted -- it carried its own
+# copy of the "is anyone listening" gate long after the live path stopped
+# gating on that -- and anyone wiring it up "because it looks like the entry
+# point" would have had two loops claiming from the same queue and two chances
+# to send the same card. `test_there_is_exactly_one_deployment_loop` fails if a
+# second one reappears.
+#
+# `pass_once` is the entry point. Call it from a loop you own.
 
 
 def health() -> dict:

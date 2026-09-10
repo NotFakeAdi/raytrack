@@ -430,7 +430,8 @@ def mark(deployment_id: int, status: str, *, error: str | None = None) -> bool:
 
 @safe({})
 def queue_health(now: int | None = None, throughput: float | None = None,
-                 arrivals: float | None = None) -> dict:
+                 arrivals: float | None = None,
+                 fresh_within: int | None = None) -> dict:
     """What the queue is holding, and how long it would take to drain.
 
     §1E. `throughput` is the measured recent enrichment rate, passed in by the
@@ -460,6 +461,34 @@ def queue_health(now: int | None = None, throughput: float | None = None,
         "WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED','FAILED')")
     out["oldest_waiting_ts"] = oldest
     out["oldest_waiting_age"] = (now - int(oldest)) if oldest else None
+
+    # How many rows share that oldest second -- WITHOUT this, the age above is
+    # unfalsifiable.
+    #
+    # `detected_at` is the write time, and one collect pass writes ~200 rows
+    # across about five seconds: 79 of them shared a single second when this
+    # was measured. So a MIN that does not move for half an hour is what BOTH
+    # "the oldest cohort is draining two rows a pass" and "nothing is ever
+    # claimed" look like, and those are opposite conclusions about whether the
+    # queue works. It cost a full measurement window to tell them apart by
+    # other means. The cohort size settles it: if it is falling, the reserve
+    # is reaching the oldest rows.
+    out["oldest_waiting_cohort"] = engine.scalar(
+        "SELECT COUNT(*) AS n FROM deployments "
+        "WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED','FAILED') "
+        "AND detected_at = ?", (oldest,)) if oldest else 0
+
+    # Rows that will be excluded as STALE the moment they ARE claimed, because
+    # they aged past the freshness window while queued. Enrichment spent on
+    # these buys a record and never a card, and a backlog deep enough to
+    # produce them is the queue's capacity problem showing up as wasted calls.
+    if fresh_within:
+        out["past_freshness_window"] = engine.scalar(
+            "SELECT COUNT(*) AS n FROM deployments "
+            "WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED','FAILED') "
+            "AND COALESCE(detected_at,0) < ?",
+            (now - int(fresh_within),))
+        out["freshness_window_seconds"] = int(fresh_within)
     out["stale_after_hours"] = STALE_AFTER // 3600
     out["age_bonus_max"] = AGE_FULL_BONUS
     out["reserved_oldest"] = OLDEST_RESERVE
@@ -491,10 +520,21 @@ def queue_health(now: int | None = None, throughput: float | None = None,
             out["drain_note"] = (f"net {net:.1f}/min after {arrivals:.1f}/min "
                                  f"arriving")
 
-    out["by_source"] = {r["first_source"] or "unknown": r["n"] for r in
-                        (engine.query("SELECT first_source, COUNT(*) AS n "
-                                      "FROM deployments GROUP BY first_source")
-                         or [])}
+    # Scoped to the QUEUE, which is what every other key in this payload
+    # describes. It counted the whole table -- so it reported 1,454 rows from a
+    # source that no longer writes, sat next to `waiting`, and read as "1,454
+    # of the backlog are legacy rows" when the real answer was "1,454 rows have
+    # ever existed with no recorded source, most of them long since enriched".
+    # The table-wide figure is still useful, so it is kept and named as such.
+    def by_src(where: str, params=()) -> dict:
+        return {r["first_source"] or "unknown": r["n"] for r in
+                (engine.query(f"SELECT first_source, COUNT(*) AS n FROM "
+                              f"deployments {where} GROUP BY first_source",
+                              params) or [])}
+
+    out["by_source"] = by_src(
+        "WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED','FAILED')")
+    out["by_source_all_time"] = by_src("")
     return out
 
 

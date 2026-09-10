@@ -1591,7 +1591,8 @@ def intel_deploy_queue(authorization: str | None = Header(default=None)):
     return {"queue": deploy_store.queue_health(
                 throughput=rate * per_min,
                 arrivals=(float(arrivals) * per_min
-                          if arrivals is not None else None)),
+                          if arrivals is not None else None),
+                fresh_within=deploy_worker.STALE_AFTER),
             "last_pass": {k: state.get(k) for k in
                           ("detected", "stored", "touched", "enriched",
                            "alerted", "queued", "failed", "send_attempts",

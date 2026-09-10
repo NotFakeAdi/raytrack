@@ -50,11 +50,12 @@ from config import QUOTE_MINTS, WEBHOOK_SECRET, TG_SECRET, CHAT_IDS
 
 client: httpx.AsyncClient | None = None
 _worker: asyncio.Task | None = None
+_deploy_worker: asyncio.Task | None = None
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    global client, _worker
+    global client, _worker, _deploy_worker
     db.init()
     store.load_settings()
     # The durable store, opened and migrated on every boot. Idempotent, and it
@@ -115,7 +116,13 @@ async def lifespan(_: FastAPI):
     asyncio.create_task(_explain_addressing())
     asyncio.create_task(_recover_scans())
     _worker = asyncio.create_task(followup_worker())
-    asyncio.create_task(deployintel_worker())
+    # The handle is KEPT, like followup_worker's above. `create_task` returns a
+    # task the event loop holds only weakly once it is not scheduled, so a
+    # fire-and-forget loop can be collected mid-flight -- the asyncio docs say
+    # to save the reference for exactly this reason. It also means this one can
+    # be cancelled on shutdown instead of being torn down mid-pass, which is
+    # the common case here because a redeploy is how this process usually ends.
+    _deploy_worker = asyncio.create_task(deployintel_worker())
     yield
     # Shutdown. Anything the per-buy coalescing was holding is written first --
     # a graceful stop should lose nothing, and a redeploy is the common case.
@@ -133,6 +140,8 @@ async def lifespan(_: FastAPI):
         pass
     if _worker:
         _worker.cancel()
+    if _deploy_worker:
+        _deploy_worker.cancel()
     await client.aclose()
     db.close()
 
@@ -767,15 +776,24 @@ async def run_wallet_tracking(send, limit: int = 25) -> dict:
 async def deployintel_worker() -> None:
     """Chain-wide deployment intelligence, once a minute.
 
-    Costs nothing until somebody turns it on: `enabled_chats()` is one
-    indexed read, and a bot nobody has enabled it in never opens a client.
-    That matters because this polls five chains rather than a watchlist --
-    it is the one loop here whose cost does not scale with what users watch.
+    THIS RUNS WHETHER OR NOT ANYBODY HAS ALERTS ON, and it opens an httpx
+    client every pass to do it. It used to say "costs nothing until somebody
+    turns it on -- a bot nobody has enabled it in never opens a client",
+    which was accurate before §7 separated collection from alerting and is
+    now the opposite of what the code does. The standing cost is ~13 provider
+    calls a minute for detection plus a small idle enrichment budget
+    (`IDLE_ENRICH_PER_POLL`), and it is deliberate: the deployment record is
+    the product, and it cannot be backfilled for an hour nobody was
+    listening.
+
+    `enabled_chats()` is still read every pass, but only to decide who gets
+    SENT to and how big the enrichment budget is -- never whether to collect.
 
     A Helius client is opened only for the Solana wealth read, and only when
     Solana is among the chains somebody selected: `SolanaAdapter` takes a
     Helius client rather than an httpx one, and the portfolio call is the
-    only thing in this pipeline that needs it.
+    only thing in this pipeline that needs it. With no chat asking for
+    Solana that stays closed even though Solana is still collected.
     """
     from services import deploy_settings, deploy_worker
     await asyncio.sleep(25)                  # let the store migrate first

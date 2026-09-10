@@ -15197,6 +15197,298 @@ def test_a_growing_queue_is_not_given_a_drain_time():
           "assumes nothing else arrives" in (blind["drain_note"] or ""), True)
 
 
+def test_there_is_exactly_one_deployment_loop():
+    """§2. Two similar worker paths is a bug we have already had once.
+
+    `services.deploy_worker` used to define `worker(client_factory, send)` --
+    a second once-a-minute loop around `pass_once` that nothing imported or
+    started. It drifted from the live one (it kept its own copy of the "is
+    anyone listening" gate long after collection went unconditional), and
+    anyone wiring it up because it looked like the entry point would have had
+    two loops claiming from the same queue and two chances to send one card.
+
+    Asserted structurally rather than by reading a comment: this fails if a
+    second loop reappears in the module, or if app.py starts something other
+    than the one worker.
+    """
+    import inspect
+    import app
+    from services import deploy_worker
+
+    check("the module exposes no loop of its own",
+          hasattr(deploy_worker, "worker"), False)
+    src = inspect.getsource(deploy_worker)
+    code = "\n".join(ln for ln in src.splitlines()
+                     if not ln.lstrip().startswith("#"))
+    check("and nothing in it sleeps in a while-loop",
+          "while True:" in code, False)
+
+    boot = inspect.getsource(app.lifespan)
+    started = [ln.strip() for ln in boot.splitlines()
+               if "create_task" in ln and not ln.lstrip().startswith("#")]
+    deploy = [ln for ln in started if "deployintel_worker" in ln]
+    check("app.py starts the deployment worker exactly once", len(deploy), 1)
+    check("and keeps the handle so it cannot be collected mid-pass",
+          deploy[0].startswith("_deploy_worker ="), True)
+    check("it is cancelled on shutdown", "_deploy_worker.cancel()" in boot, True)
+
+    live = inspect.getsource(app.deployintel_worker)
+    live = "\n".join(ln for ln in live.splitlines()
+                     if not ln.lstrip().startswith("#"))
+    check("the live loop calls pass_once", "deploy_worker.pass_once" in live, True)
+    check("and does not gate collection on anyone listening",
+          "if chats:" in live or "if not chats" in live, False)
+
+
+def test_the_worker_docs_do_not_contradict_the_worker():
+    """CLAUDE.md's rule: a comment that is wrong is worse than no comment.
+
+    Both of these files claimed collection was gated on somebody enabling
+    alerts -- true of the first version, and contradicted by the code and by
+    another comment in the same file. Pinned to the claims themselves so the
+    wording cannot quietly drift back.
+    """
+    import inspect
+    import app
+    from services import deploy_worker
+
+    def retracted(doc: str, claim: str) -> bool:
+        """Is `claim` absent, or present only as a quoted retraction?
+
+        A bare `claim not in doc` cannot tell a live assertion from a
+        docstring quoting the wording it is correcting -- and both of these
+        docstrings do quote it, on purpose, so the next reader knows the old
+        sentence was wrong rather than merely missing.
+        """
+        i = doc.find(claim)
+        if i < 0:
+            return True
+        return "used to say" in doc[:i]
+
+    mod = inspect.getdoc(deploy_worker) or ""
+    check("the module does not still claim it idles until somebody opts in",
+          retracted(mod, "does nothing at all unless"), True)
+    check("it says collection is unconditional",
+          "COLLECTION IS UNCONDITIONAL" in mod, True)
+
+    live = inspect.getdoc(app.deployintel_worker) or ""
+    check("app's worker no longer claims it costs nothing until enabled",
+          retracted(live, "costs nothing until somebody"), True)
+    check("nor that it never opens a client",
+          retracted(live, "never opens a client"), True)
+    check("it says the opposite, in the words the reader will act on",
+          "RUNS WHETHER OR NOT ANYBODY HAS ALERTS ON" in live, True)
+
+    # The two STALE_AFTERs are different horizons and must not be conflated.
+    from data import deploy_store
+    check("the worker's freshness window is not the queue's retirement one",
+          deploy_worker.STALE_AFTER != deploy_store.STALE_AFTER, True)
+    src = inspect.getsource(deploy_worker)
+    marker = src[src.index("STALE_AFTER = 2 * 3600") - 700:
+                 src.index("STALE_AFTER = 2 * 3600")]
+    check("and the comment says which is which",
+          "deploy_store.STALE_AFTER" in marker, True)
+
+
+def test_the_queue_age_says_how_many_rows_share_it():
+    """A MIN that does not move is two opposite conclusions at once.
+
+    `detected_at` is the write time and one collect pass writes ~200 rows over
+    about five seconds -- 79 in a single second, measured. So the oldest
+    timestamp holds still for a long while even when the reserve is draining
+    that second's rows two per pass, and "the queue is working" and "nothing
+    is ever claimed" produce an identical `oldest_waiting_age` climbing at one
+    second per second. The cohort size is what tells them apart.
+    """
+    import time
+    from data import deploy_store as store
+    _dep_reset()
+    now = int(time.time())
+
+    # One pass's worth of rows, all stamped the same second, as production
+    # writes them.
+    for i in range(30):
+        store.record_deployment(
+            {"chain": "base", "token": f"0xcoh{i:03d}", "kind": "pool_created",
+             "source": "test", "detected_at": now - 9000}, None, stage=1,
+            priority=float(i))
+    for i in range(10):
+        store.record_deployment(
+            {"chain": "base", "token": f"0xnew{i:03d}", "kind": "pool_created",
+             "source": "test", "detected_at": now - 60}, None, stage=1,
+            priority=99.0)
+
+    h = store.queue_health(now=now)
+    check("the age is reported", h["oldest_waiting_age"], 9000)
+    check("and so is how many rows share it",
+          h["oldest_waiting_cohort"], 30)
+
+    # Drain some of that cohort and the age must NOT move while the count does.
+    for r in store.claim_for_enrichment(limit=6, reserve_creations=0, now=now):
+        store.mark(r["id"], store.ENRICHED)
+    h2 = store.queue_health(now=now)
+    check("the age is unchanged, which alone would look like a stall",
+          h2["oldest_waiting_age"], 9000)
+    check("but the cohort is visibly draining",
+          h2["oldest_waiting_cohort"] < 30, True)
+
+
+def test_the_queue_panel_counts_the_queue_not_the_whole_table():
+    """`by_source` sat beside `waiting` and counted every row ever stored.
+
+    In production it reported 1,454 rows from a source that no longer writes,
+    which read as "1,454 of the backlog are legacy" when almost all of them
+    had been enriched hours earlier.
+    """
+    import time
+    from data import deploy_store as store
+    _dep_reset()
+    now = int(time.time())
+    for i in range(5):
+        dep = store.record_deployment(
+            {"chain": "base", "token": f"0xold{i}", "kind": "pool_created",
+             "source": "legacy_feed", "detected_at": now}, None, stage=1)
+        store.mark(dep, store.ENRICHED)
+    for i in range(3):
+        store.record_deployment(
+            {"chain": "base", "token": f"0xwait{i}", "kind": "pool_created",
+             "source": "gt_new_pools", "detected_at": now}, None, stage=1)
+
+    h = store.queue_health(now=now)
+    check("by_source describes what is WAITING",
+          h["by_source"], {"gt_new_pools": 3})
+    check("and the all-time figure is kept, named as such",
+          h["by_source_all_time"], {"legacy_feed": 5, "gt_new_pools": 3})
+    check("the counts agree with waiting", sum(h["by_source"].values()),
+          h["waiting"])
+
+
+def test_the_panel_says_how_much_of_the_backlog_is_already_too_old_to_alert():
+    """A row that ages past the freshness window while queued is excluded as
+    STALE the moment it IS claimed -- the call buys a record and never a card.
+
+    Live, 18 of the last 100 assessed candidates went that way. That is the
+    queue's capacity problem showing up as wasted provider calls, and it was
+    not visible anywhere.
+    """
+    import time
+    from data import deploy_store as store
+    from services import deploy_worker
+    _dep_reset()
+    now = int(time.time())
+    for i in range(4):
+        store.record_deployment(
+            {"chain": "base", "token": f"0xstaleish{i}", "kind": "pool_created",
+             "source": "test", "detected_at": now - 3 * 3600}, None, stage=1)
+    for i in range(6):
+        store.record_deployment(
+            {"chain": "base", "token": f"0xfresh{i}", "kind": "pool_created",
+             "source": "test", "detected_at": now - 60}, None, stage=1)
+
+    h = store.queue_health(now=now, fresh_within=deploy_worker.STALE_AFTER)
+    check("the ones past the window are counted", h["past_freshness_window"], 4)
+    check("and the window it used is named",
+          h["freshness_window_seconds"], deploy_worker.STALE_AFTER)
+    check("without the window it does not invent the number",
+          "past_freshness_window" in store.queue_health(now=now), False)
+
+
+def test_an_excluded_candidate_is_still_a_candidate_that_was_assessed():
+    """`assessed_at` is how the diagnostic tells "I can explain this" from
+    "this predates the columns". Excluded rows were never stamped, so all of
+    them were reported as unassessed legacy rows -- 66 of the last 100 live,
+    when every one of them had been assessed minutes earlier and its verdict
+    was the single most useful thing in the panel.
+    """
+    import asyncio
+    import time
+    from data import deploy_store as store, engine
+    from services import deploy_intel, deploy_settings, deploy_worker
+    _dep_reset()
+    now = int(time.time())
+    deploy_settings.save(818, enabled=True, chains=["base"],
+                         thresholds={"min_score": 1, "min_wealth": 0,
+                                     "min_funding": 0})
+
+    async def poll(client, ch, **kw):
+        return {"chain": "base", "calls": 1, "pages": 1, "error": None,
+                "events": [{"chain": "base", "token": "0x" + "e" * 40,
+                            "symbol": "EX", "deployed_at": now - 60,
+                            "detected_at": now, "age_seconds": 60,
+                            "liq_usd": 90_000.0, "fdv_usd": 50_000.0,
+                            "source": "test", "kind": "pool_created",
+                            "fresh": True, "tradeable": True}]}
+
+    async def nothing(client, ch, **kw):
+        return {"events": [], "calls": 0, "error": None}
+
+    async def assess(client, ev, settings, **kw):
+        return {"event": ev, "resolution": None,
+                "excluded": ("NO_DEPLOYER", "deployer not resolved"),
+                "score": {"value": None}, "trigger": None, "worth": None,
+                "calls": 1, "stage": 3}
+
+    real = (deploy_worker.deploy_feed.poll, deploy_worker.deploy_mints.poll,
+            deploy_intel.assess)
+    deploy_worker.deploy_feed.poll = poll
+    deploy_worker.deploy_mints.poll = nothing
+    deploy_intel.assess = assess
+    try:
+        out = asyncio.run(deploy_worker.pass_once(None, now=now))
+    finally:
+        (deploy_worker.deploy_feed.poll, deploy_worker.deploy_mints.poll,
+         deploy_intel.assess) = real
+
+    check("it was counted as excluded", out["excluded"], {"NO_DEPLOYER": 1})
+    row = engine.one("SELECT * FROM deployments WHERE token=?",
+                     ("0x" + "e" * 40,))
+    check("and left the queue", row["status"], store.FILTERED)
+    check("but it WAS stamped as assessed", row["assessed_at"] is not None, True)
+    check("with the verdict a reader needs", row["disposition"], "NO_DEPLOYER")
+    check("and the reason", bool(row["disposition_why"]), True)
+
+    from services import deploy_diag
+    summary = deploy_diag.explain(limit=10)["summary"]
+    check("so the panel does not call it a legacy row",
+          summary["unassessed_legacy_rows"], 0)
+    check("and reports the real verdict",
+          summary["by_disposition"], {"NO_DEPLOYER": 1})
+
+
+def test_stale_retired_counts_this_pass_not_every_pass():
+    """It was assigned the queue's TOTAL stale count -- a cumulative figure
+    wearing a per-pass name, which could only ever go up."""
+    import asyncio
+    import time
+    from data import deploy_store as store
+    from services import deploy_intel, deploy_worker
+    _dep_reset()
+    now = int(time.time())
+
+    for i in range(3):
+        store.record_deployment(
+            {"chain": "base", "token": f"0xancient{i}", "kind": "pool_created",
+             "source": "test", "detected_at": now - 30 * 3600}, None, stage=1)
+
+    async def nothing(client, ch, **kw):
+        return {"events": [], "calls": 0, "error": None}
+
+    real = (deploy_worker.deploy_feed.poll, deploy_worker.deploy_mints.poll)
+    deploy_worker.deploy_feed.poll = nothing
+    deploy_worker.deploy_mints.poll = nothing
+    try:
+        first = asyncio.run(deploy_worker.pass_once(None, now=now))
+        second = asyncio.run(deploy_worker.pass_once(None, now=now))
+    finally:
+        (deploy_worker.deploy_feed.poll,
+         deploy_worker.deploy_mints.poll) = real
+
+    check("the first pass retired the three", first["stale_retired"], 3)
+    check("the second retired none", second["stale_retired"], 0)
+    check("while the running total is reported separately",
+          second["stale_total"], 3)
+
+
 def test_the_enrichment_queue_defers_rather_than_discards():
     """§23 and §24.
 

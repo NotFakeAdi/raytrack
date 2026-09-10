@@ -7,6 +7,7 @@ Deliberately non-fatal throughout: a token with no pair yet is still worth
 auditing, and none of the holder analysis depends on any of this.
 """
 import asyncio
+import os
 import time
 
 import httpx
@@ -100,6 +101,50 @@ _cache: dict[str, tuple[float, dict | None]] = {}
 # concurrency, not restarts, and this is the fix for that.
 _inflight: dict[str, asyncio.Future] = {}
 
+# ------------------------------------------------------- shared cooldown --
+#
+# Singleflight already stops N callers asking for the SAME token at once. It
+# does nothing about N callers asking for N different tokens, which is the
+# shape that actually produces the flood: measured live 2026-09-10,
+# DexScreener answered 2,712 calls with 669 refusals -- 24.7% -- and in one
+# window 12 of 19.
+#
+# Every one of those refusals was a call we knew would fail, because the
+# refusal before it had already told us. A 429 is a statement about the HOST
+# for the next little while, not about the token that happened to ask.
+#
+# So a refusal parks the host briefly and every caller in that window skips
+# straight to the fallback chain, which already exists and already works
+# (jupiter 4/4, gecko 2/2 in the same window). It spends a cheaper provider
+# instead of spending a refusal. Deliberately short: the ceiling is per-IP
+# and clears fast, and a long cooldown would push traffic onto the fallbacks
+# for tokens DexScreener would happily have answered.
+DEX_COOLDOWN_SECONDS = float(os.getenv("DEX_COOLDOWN_SECONDS", "20"))
+_dex_cooldown_until = 0.0
+DEX_SKIPPED = {"skipped": 0, "cooldowns": 0}
+
+
+def dex_cooling() -> float:
+    """Seconds left on the DexScreener cooldown, 0 when it is open."""
+    return max(0.0, _dex_cooldown_until - time.time())
+
+
+def _dex_park(status) -> None:
+    """A refusal parks the host for everybody, not just this caller."""
+    global _dex_cooldown_until
+    if str(status) != "429":
+        return
+    if dex_cooling() <= 0:
+        DEX_SKIPPED["cooldowns"] += 1
+    _dex_cooldown_until = time.time() + DEX_COOLDOWN_SECONDS
+
+
+def dex_health() -> dict:
+    return {"cooling_for": round(dex_cooling(), 1),
+            "cooldown_seconds": DEX_COOLDOWN_SECONDS,
+            "calls_skipped": DEX_SKIPPED["skipped"],
+            "cooldowns_entered": DEX_SKIPPED["cooldowns"]}
+
 
 async def _single(flights: dict, key: str, make):
     """Run `make()` once per key, however many callers arrive at once.
@@ -183,10 +228,18 @@ async def get_market(client: httpx.AsyncClient, mint: str, attempt: int = 0) -> 
 
 
 async def _fetch_market(client: httpx.AsyncClient, mint: str, attempt: int = 0) -> dict | None:
+    # Parked. Returning None sends this caller down the fallback chain it
+    # would have reached anyway after a refusal -- without spending the
+    # refusal. This is not a cache: nothing is answered from it, the call is
+    # simply not made.
+    if dex_cooling() > 0:
+        DEX_SKIPPED["skipped"] += 1
+        return None
     try:
         r = await client.get(DEX.format(mint), timeout=TIMEOUT)
         if r.status_code != 200:
             _note("dex", False, r.status_code)
+            _dex_park(r.status_code)
             # One retry, briefly. A 429 from a shared address clears in well
             # under a second, and returning None on the first refusal is how an
             # empty card reached somebody for a token with four live pools.

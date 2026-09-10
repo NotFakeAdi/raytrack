@@ -16,6 +16,43 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.11.102",
+        "headline": "Deployers stop going unknown just because the queue was busy",
+        "fixed": [
+            "<b>A deployment waiting in the queue could become unreadable.</b> "
+            "Finding who launched a token meant searching recent chain "
+            "history, and Ethereum only serves about thirteen minutes of it — "
+            "so anything that waited longer came back “deployer "
+            "unknown” even though the answer had been in front of us the "
+            "whole time. The creation transaction is now saved when the launch "
+            "is first seen, and reading it back works at any age.",
+            "<b>A rate-limited provider looked like a rejected deployment.</b> "
+            "A 429, a chain that cannot answer at all, and a genuinely unknown "
+            "deployer were one indistinguishable line. They are separate "
+            "states now, and the dashboard says which ones mean “we could "
+            "not look” rather than “we looked and said no”.",
+            "<b>The Deployers tab only listed wallets that had alerted</b>, so "
+            "during a quiet spell it was empty while thousands of discovered "
+            "deployers sat in the record. It lists what was discovered now, "
+            "with a filter for the ones that alerted.",
+            "<b>One DexScreener rate limit no longer causes twenty more.</b> "
+            "A refusal parks it briefly and everything falls back to the "
+            "providers that are answering.",
+        ],
+        "changed": [
+            "The deployment page said detection was “a new-pool feed "
+            "across all five chains”. Three chains see the launch itself "
+            "now; Solana and BNB genuinely cannot, and the page says which is "
+            "which rather than describing them all the same way.",
+        ],
+        "known": [
+            "The queue still receives more than it can examine, so some "
+            "deployments are recorded and never enriched. What changed is "
+            "that waiting no longer destroys the answer for the chains that "
+            "detect launches directly.",
+        ],
+    },
+    {
         "version": "2026.09.10.101",
         "headline": "Three thresholds were refusing deployments they were "
                     "never meant to judge",

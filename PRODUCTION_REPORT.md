@@ -539,6 +539,105 @@ calls per enriched candidate   4.68
 Detection is ~13 calls per pass; the rest is enrichment. No paid provider is
 used anywhere in this pipeline.
 
+### Deployer resolution, and why it expires
+
+The single largest coverage failure, and what was done about it.
+
+**The mechanism.** The EVM resolver walks a token's logs back from the chain
+head, bounded by `max_log_lookback`. On Ethereum that is 64 blocks -- 12.8
+minutes -- while the enrichment queue runs hours behind. Measured against
+live pools 2026-09-10: Solana 8/8 at ~5 minutes, Base 8/8 up to 23 minutes,
+**Ethereum 1/8**, with everything past 33 minutes returning "no logs in the
+recent range". `NO_DEPLOYER` was 33 of 50 enriched candidates. [live]
+
+**The asymmetry that fixes it.** A log RANGE expires; a transaction HASH does
+not. Measured on Base: `eth_getTransactionByHash` answered for transactions
+6.7, 60 and 360 minutes old, ~240ms each. [live] So the creation feed's own
+`deploy_tx` is now tried first and the range walk is the fallback.
+
+**Why that was not free.** The creation scan cannot tell a new token's first
+mint from an established token minting -- both are Transfer-from-zero. An
+earlier attempt at this shortcut was reverted after ground truth on Base
+showed the two routes disagreeing on half of candidates, with USDC among
+them: its stored transaction is a routine 2026 mint, and trusting it would
+have named that mint's sender as USDC's deployer at HIGH confidence. The
+discriminator is the mint count -- genuine launches showed 1-2 mints in a
+200-block window, established tokens 45-343, USDC 41 [live] -- so above
+`CREATION_MAX_MINTS` the INITIATOR is still recorded and the DEPLOYER claim
+is withheld with `NOT_A_CREATION`. [code]
+
+**Detection-time facts (A2).** `deploy_block`, `mint_to` and `mint_logs` are
+captured from the log the feed already read and persisted on the row.
+`deploy_block` was previously computed and discarded on the way to the
+table. [code]
+
+**Deadlines and urgency (A4/A5).** Each chain's resolution window is derived
+from its own log lookback at 80% for safety -- Ethereum 10.2 min, Base and
+Robinhood 53.3, BNB 80.0 -- and Solana uses an explicitly documented assumed
+window of 30 minutes, because its limit is signature depth rather than time
+and no honest wall-clock figure exists. [code] Candidates inside the window
+gain priority; candidates already past it gain none, because a slot spent on
+one buys a failure. Three slots per pass are reserved for expiring
+candidates, taken from the ranked share and never from the oldest reserve,
+so the starvation guarantee is untouched. [code]
+
+### Queue mathematics
+
+Measured live 2026-09-10 [live]:
+
+```
+arrival rate      41.2 /min        queue depth   6,977
+enrichment rate   10.0 /min        oldest wait   261.8 min
+net              +31.2 /min
+```
+
+**Is current capacity capable of preserving deployer resolution?** By
+throughput alone, no. Inside the shortest window (Ethereum, 10.2 min) 102
+candidates can be enriched against 422 arriving -- a structural loss of ~76%
+for candidates that depend on the window. What the exact-transaction route
+changes is which candidates depend on it: creation-feed rows carry a
+transaction and are age-independent, and they were 381 of 837 detections
+(~45%) in the sampled window. Pool-feed rows still depend on the log
+window. [live]
+
+### Semantic resolution states
+
+Eight states replace one `NO_DEPLOYER` code plus free text. [code] The
+distinction that matters operationally is `evaluable`: `PROVIDER_RATE_LIMITED`,
+`PROVIDER_FORBIDDEN`, `HISTORY_TOO_DEEP` and `UNSUPPORTED` mean the pipeline
+never reached a verdict, so an absent alert is a coverage gap; `NOT_A_CREATION`
+and `DEPLOYER_RESOLVED` mean it did. A provider failure is no longer rendered
+as an alert dismissal.
+
+### Dashboard data contracts
+
+* **Discovered deployers** read `deployments` LEFT JOINed to alerts, so a
+  wallet that never alerted appears with `alerts = 0`. It previously read
+  `deployment_alerts` alone, which made the tab a second view of the alert
+  list -- empty during a zero-alert period while thousands of deployers sat
+  in the record. [code]
+* **The zero-alert funnel** reports detected / resolved / unknown / enriched
+  / alerted plus the resolution and disposition breakdowns, so "deployers =
+  0" is never inferred from "alerts = 0". [code]
+* **Detection coverage** is rendered from the scanner's own capability table
+  rather than a sentence. The page previously claimed "a new-pool feed
+  across all five chains", which stopped being true when the creation scan
+  shipped. [code]
+* **No dashboard route makes a provider call.** Asserted by failing the
+  socket for any non-loopback address across every deployment route. [code]
+
+### Market provider cooldown
+
+DexScreener answered 2,712 calls with 669 refusals -- 24.7% -- and 12 of 19
+in one window. [live] Singleflight coalesced concurrent asks for the same
+token but did nothing about many different tokens, so every caller after a
+429 spent another refusal learning what the last one already knew. A refusal
+now parks the host for `DEX_COOLDOWN_SECONDS` (20) and callers go straight to
+the Jupiter/GeckoTerminal fallbacks that already existed and were already
+working (4/4 and 2/2 in the same window). Verified: one 429 followed by 25
+different tokens makes zero further calls, and the host reopens when the
+window clears. [code]
+
 ### Known limitations
 
 1. **The queue cannot drain, and rows will age out unexamined.** [live]

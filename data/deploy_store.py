@@ -68,6 +68,24 @@ RETRY_MAX = 6 * 3600
 # for a robust mechanism rather than a hopeful formula.
 OLDEST_RESERVE = 2
 
+# ---------------------------------------------------------------- urgency
+#
+# A4. Some candidates stop being resolvable; most do not. A deployment whose
+# chain will refuse the lookup in four minutes is worth claiming ahead of an
+# equally good one that will still be resolvable in an hour -- and worth
+# NOTHING extra once that window has already closed, because spending a slot
+# on it buys a failure.
+#
+# Slots reserved for candidates about to expire, taken from the ranked share
+# and never from the oldest reserve: A4 is explicit that urgency must not
+# starve old candidates, so the fairness guarantee is untouched by design
+# rather than by tuning.
+EXPIRING_RESERVE = 3
+
+# How close to the deadline counts as expiring. Generous, because a claimed
+# candidate still has to make its calls.
+EXPIRING_WITHIN = 600
+
 
 def effective_priority(row: dict, now: int | None = None) -> float:
     """Stored priority plus what waiting has earned it.
@@ -80,7 +98,38 @@ def effective_priority(row: dict, now: int | None = None) -> float:
     seen = row.get("detected_at") or now
     waited = max(0, now - int(seen))
     bonus = AGE_FULL_BONUS * min(1.0, waited / float(AGE_FULL_AFTER))
-    return base + bonus
+    return base + bonus + _urgency(row, now)
+
+
+def _urgency(row: dict, now: int) -> float:
+    """Extra weight for a candidate whose resolution window is closing.
+
+    Zero once the window has already shut: an expired candidate cannot be
+    rescued by ranking it higher, and spending a slot on one buys a failure
+    instead of a deployer. It is worth exactly nothing extra, which is what
+    stops "expiring" quietly becoming "expired and still hogging the queue".
+    """
+    by = row.get("resolve_by")
+    if not by:
+        return 0.0
+    left = int(by) - now
+    if left <= 0 or left > EXPIRING_WITHIN:
+        return 0.0
+    # Linear inside the window, capped below the aging bonus so urgency
+    # tilts the ranking without overturning it.
+    return round(AGE_FULL_BONUS * 0.8 * (1.0 - left / float(EXPIRING_WITHIN)), 2)
+
+
+def expiring(row: dict, now: int | None = None) -> bool:
+    now = int(now or _now())
+    by = row.get("resolve_by")
+    return bool(by) and 0 < (int(by) - now) <= EXPIRING_WITHIN
+
+
+def expired(row: dict, now: int | None = None) -> bool:
+    now = int(now or _now())
+    by = row.get("resolve_by")
+    return bool(by) and (int(by) - now) <= 0
 
 
 def retry_due(row: dict, now: int | None = None) -> int:
@@ -191,7 +240,14 @@ def record_deployment(event: dict, resolution: dict | None = None,
     cols = ("pool", "symbol", "name", "deployer", "deploy_tx",
             "source", "kind", "deployer_via", "quality", "factory",
             "fdv_usd", "liq_usd", "excluded", "exclude_detail",
-            "initiator", "creator", "creator_source", "deployer_role")
+            "initiator", "creator", "creator_source", "deployer_role",
+            # A2: detection-time facts. Every one of these is free from the
+            # source that found the deployment, and every one was previously
+            # discarded on the way to the table -- so a candidate whose log
+            # window had closed had nothing to fall back on.
+            "deploy_block", "mint_to", "mint_logs",
+            # A6: why the deployer is or is not known, as a state.
+            "resolution", "resolution_detail", "resolve_by")
     vals = [
         event.get("pool"), event.get("symbol"), event.get("name"),
         norm_address(chain, res.get("deployer")) if res.get("deployer") else None,
@@ -214,6 +270,9 @@ def record_deployment(event: dict, resolution: dict | None = None,
         norm_address(chain, res.get("creator")) if res.get("creator") else None,
         res.get("creator_source"),
         res.get("role"),
+        event.get("block"), event.get("mint_to"), event.get("mint_logs"),
+        res.get("resolution"), res.get("resolution_detail"),
+        event.get("resolve_by"),
     ]
     sets = ", ".join(f"{c}=COALESCE(excluded.{c}, deployments.{c})"
                      for c in cols)
@@ -320,10 +379,10 @@ def claim_for_enrichment(limit: int = 12, *, retry_after: int = 900,
     WHERE = ("WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED','FAILED') "
              "AND COALESCE(attempts,0) < ?")
 
-    def pool(order: str, n: int, extra: str = "") -> list:
+    def pool(order: str, n: int, extra: str = "", params: tuple = ()) -> list:
         return engine.query(
             f"SELECT * FROM deployments {WHERE} {extra} ORDER BY {order} "
-            f"LIMIT ?", (int(max_attempts), int(n))) or []
+            f"LIMIT ?", (int(max_attempts), *params, int(n))) or []
 
     by_priority = pool("COALESCE(priority,0) DESC, detected_at ASC", POOL)
     # Bounded by the reserve rather than by POOL: this only has to find the
@@ -337,12 +396,22 @@ def claim_for_enrichment(limit: int = 12, *, retry_after: int = 900,
     # the same second have not been starved relative to each other.
     by_age = pool("detected_at ASC, COALESCE(priority,0) DESC",
                   max(int(reserve_oldest) * 4, 8))
+    # A4: candidates whose resolution window is about to shut. Their own
+    # bounded query for the same reason each other rule has one -- ranking
+    # them inside a pool chosen by score means the ones that most need the
+    # slot may not be in the pool at all.
+    expiring_soon = pool(
+        "resolve_by ASC",
+        max(int(EXPIRING_RESERVE) * 4, 8),
+        extra="AND resolve_by IS NOT NULL AND resolve_by > ? "
+              "AND resolve_by <= ?",
+        params=(now, now + EXPIRING_WITHIN))
     creations = pool("COALESCE(priority,0) DESC, detected_at ASC",
                      max(int(reserve_creations) * 4, 8),
                      extra="AND kind='token_creation'")
 
     rows, byid = [], set()
-    for r in (*by_age, *creations, *by_priority):
+    for r in (*by_age, *expiring_soon, *creations, *by_priority):
         if r["id"] not in byid:
             byid.add(r["id"])
             rows.append(r)
@@ -370,10 +439,16 @@ def claim_for_enrichment(limit: int = 12, *, retry_after: int = 900,
     # 1. The longest waiters, whatever they score.
     take(sorted(ready, key=lambda r: r.get("detected_at") or 0),
          min(int(reserve_oldest), max(0, int(limit) - 1)))
-    # 2. Pool-less creations, which cannot earn liquidity points.
+    # 2. Candidates about to become unresolvable. AFTER the oldest reserve,
+    # never instead of it: A4 requires that urgency not starve old rows, and
+    # taking these slots from the ranked share rather than the fairness share
+    # is what makes that structural instead of hopeful.
+    take([r for r in ready if expiring(r, now)],
+         min(int(EXPIRING_RESERVE), max(0, int(limit) - len(picked))))
+    # 3. Pool-less creations, which cannot earn liquidity points.
     take([r for r in ready if r.get("kind") == "token_creation"],
          min(int(reserve_creations), max(0, int(limit) - len(picked))))
-    # 3. The rest, by age-adjusted priority.
+    # 4. The rest, by age-adjusted priority.
     take(sorted(ready, key=lambda r: -effective_priority(r, now)),
          int(limit) - len(picked))
 
@@ -492,6 +567,31 @@ def queue_health(now: int | None = None, throughput: float | None = None,
     out["stale_after_hours"] = STALE_AFTER // 3600
     out["age_bonus_max"] = AGE_FULL_BONUS
     out["reserved_oldest"] = OLDEST_RESERVE
+
+    # A5. Three different populations, and the operator needs all three:
+    # what is about to become unresolvable, what already has, and how many
+    # rows carry no deadline at all (chains where none can be derived, and
+    # every row written before the column existed).
+    q = ("SELECT COUNT(*) AS n FROM deployments "
+         "WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED','FAILED') ")
+    out["expiring_soon"] = engine.scalar(
+        q + "AND resolve_by IS NOT NULL AND resolve_by > ? AND resolve_by <= ?",
+        (now, now + EXPIRING_WITHIN)) or 0
+    out["expired_before_enrichment"] = engine.scalar(
+        q + "AND resolve_by IS NOT NULL AND resolve_by <= ?", (now,)) or 0
+    out["no_deadline"] = engine.scalar(q + "AND resolve_by IS NULL") or 0
+    out["expiring_within_seconds"] = EXPIRING_WITHIN
+    out["reserved_expiring"] = EXPIRING_RESERVE
+
+    # And the outcome side: how resolution actually went, grouped by the
+    # semantic state rather than by free text. This is what makes
+    # "PROVIDER_RATE_LIMITED 40" distinguishable from "HISTORY_TOO_DEEP 300",
+    # which read identically as NO_DEPLOYER before.
+    out["resolution"] = {
+        r["resolution"]: r["n"] for r in (engine.query(
+            "SELECT resolution, COUNT(*) AS n FROM deployments "
+            "WHERE resolution IS NOT NULL GROUP BY resolution "
+            "ORDER BY n DESC") or [])}
 
     # Honest about not knowing: a drain estimate with no measured throughput
     # is a made-up number, and §1E asks for the measured one.
@@ -724,22 +824,112 @@ def deployer_summary(chain: str, deployer: str) -> dict | None:
 
 
 @safe([])
-def top_deployers(*, since: int | None = None, limit: int = 50) -> list[dict]:
-    """§41: what are the notable wallets deploying right now.
+def top_deployers(*, since: int | None = None, limit: int = 50,
+                  only_alerted: bool = False,
+                  chain: str | None = None) -> list[dict]:
+    """DISCOVERED deployers -- §B12 -- not merely the ones that alerted.
 
-    Grouped in SQL rather than by walking alerts in Python -- the difference
-    between one query and one per deployer, which is the N+1 shape this
-    codebase has already paid for twice.
+    This read `deployment_alerts` and grouped by its deployer column, so a
+    wallet only appeared once a card had been sent about it. That made the
+    page a second view of the alert list rather than a view of what the feed
+    had actually discovered, and with zero alerts it was empty while
+    thousands of deployers sat in the record.
+
+    It reads `deployments` now and LEFT JOINs the alerts, so a deployer with
+    no alert appears with `alerts = 0` and everything else we know about it.
+    Grouped in SQL for the same reason as before: one query, not one per
+    deployer.
     """
-    where, params = ["a.score IS NOT NULL"], []
+    where, params = ["d.deployer IS NOT NULL"], []
     if since:
-        where.append("a.sent_at >= ?")
+        where.append("d.detected_at >= ?")
         params.append(int(since))
+    if chain:
+        where.append("d.chain = ?")
+        params.append(chain)
+    if only_alerted:
+        where.append("EXISTS (SELECT 1 FROM deployment_alerts x "
+                     "WHERE x.deployment_id = d.id)")
     params.append(int(limit))
-    return engine.query(
-        f"SELECT a.chain, a.deployer, COUNT(*) AS alerts, "
-        f"MAX(a.score) AS best_score, MAX(a.deployer_worth) AS worth, "
-        f"MAX(a.sent_at) AS last_seen "
-        f"FROM deployment_alerts a WHERE {' AND '.join(where)} "
-        f"GROUP BY a.chain, a.deployer ORDER BY best_score DESC LIMIT ?",
-        tuple(params))
+    rows = engine.query(
+        f"SELECT d.chain, d.deployer, "
+        f"COUNT(DISTINCT d.id) AS deployments, "
+        f"COUNT(DISTINCT a.id) AS alerts, "
+        f"MIN(d.deployed_at) AS first_deploy, "
+        f"MAX(d.deployed_at) AS latest_deploy, "
+        f"MAX(d.detected_at) AS last_seen, "
+        f"MAX(a.score) AS best_score, "
+        f"MAX(COALESCE(a.deployer_worth, d.deployer_worth)) AS worth, "
+        f"MAX(d.dormancy_days) AS dormancy_days "
+        f"FROM deployments d "
+        f"LEFT JOIN deployment_alerts a ON a.deployment_id = d.id "
+        f"WHERE {' AND '.join(where)} "
+        f"GROUP BY d.chain, d.deployer "
+        f"ORDER BY deployments DESC, last_seen DESC LIMIT ?",
+        tuple(params)) or []
+    for r in rows:
+        # A repeat deployer is the interesting shape, and it is derivable
+        # here rather than by a second query per row.
+        r["repeat"] = int(r.get("deployments") or 0) > 1
+        r["alerted"] = int(r.get("alerts") or 0) > 0
+    return rows
+
+
+@safe({})
+def funnel(*, since: int | None = None) -> dict:
+    """§B14: why a quiet period was quiet, as counts rather than an inference.
+
+    "deployers = 0" was being read off "alerts = 0", which conflates a
+    system that judged everything and found nothing worth sending with one
+    that never got far enough to judge. These are the stages between, so an
+    operator can see which of the two it is at a glance.
+    """
+    where, params = ["1=1"], []
+    if since:
+        where.append("detected_at >= ?")
+        params.append(int(since))
+    w = " AND ".join(where)
+    one = lambda sql: engine.scalar(  # noqa: E731
+        f"SELECT COUNT(*) AS n FROM deployments WHERE {w} AND {sql}",
+        tuple(params)) or 0
+
+    out = {
+        "detected": engine.scalar(
+            f"SELECT COUNT(*) AS n FROM deployments WHERE {w}",
+            tuple(params)) or 0,
+        "deployer_resolved": one("deployer IS NOT NULL"),
+        "deployer_unknown": one("deployer IS NULL"),
+        "enriched": one("COALESCE(stage,1) >= 3"),
+        "alerted": one("COALESCE(status,'RAW') = 'ALERTED'"),
+    }
+    # Why the unresolved ones are unresolved, and why the resolved ones did
+    # not alert -- two different questions with two different vocabularies.
+    out["resolution"] = {
+        r["resolution"]: r["n"] for r in (engine.query(
+            f"SELECT resolution, COUNT(*) AS n FROM deployments WHERE {w} "
+            f"AND resolution IS NOT NULL GROUP BY resolution ORDER BY n DESC",
+            tuple(params)) or [])}
+    out["disposition"] = {
+        r["disposition"]: r["n"] for r in (engine.query(
+            f"SELECT disposition, COUNT(*) AS n FROM deployments WHERE {w} "
+            f"AND disposition IS NOT NULL GROUP BY disposition ORDER BY n DESC",
+            tuple(params)) or [])}
+    out["excluded"] = {
+        r["excluded"]: r["n"] for r in (engine.query(
+            f"SELECT excluded, COUNT(*) AS n FROM deployments WHERE {w} "
+            f"AND excluded IS NOT NULL GROUP BY excluded ORDER BY n DESC",
+            tuple(params)) or [])}
+    out["by_event"] = {
+        r["kind"]: r["n"] for r in (engine.query(
+            f"SELECT kind, COUNT(*) AS n FROM deployments WHERE {w} "
+            f"AND kind IS NOT NULL GROUP BY kind ORDER BY n DESC",
+            tuple(params)) or [])}
+
+    # The distinction §B14 exists for: of the deployments with no alert, how
+    # many were never evaluable at all?
+    from intel import deploy_resolution as _rs
+    blocked = sum(n for code, n in out["resolution"].items()
+                  if not _rs.evaluable(code))
+    out["not_evaluable"] = blocked
+    out["evaluable"] = max(0, out["detected"] - blocked)
+    return out

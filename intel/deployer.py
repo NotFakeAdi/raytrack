@@ -52,6 +52,7 @@ from __future__ import annotations
 import time
 
 from audit import chains
+from intel import deploy_resolution as rs
 
 # The roles §4 says must stay distinct, and what each one means.
 #
@@ -117,7 +118,7 @@ class Resolution(dict):
 
 def _out(deployer=None, *, quality=UNKNOWN, via=None, tx=None, ts=None,
          factory=None, reason=None, calls=0, initiator=None, creator=None,
-         creator_source=None, role=None) -> Resolution:
+         creator_source=None, role=None, resolution=None) -> Resolution:
     """One resolution. `deployer` is the ECONOMIC actor; the rest is evidence.
 
     `initiator` defaults to `deployer` because on every route here the
@@ -130,27 +131,118 @@ def _out(deployer=None, *, quality=UNKNOWN, via=None, tx=None, ts=None,
                       calls=calls,
                       initiator=initiator if initiator is not None else deployer,
                       creator=creator, creator_source=creator_source,
-                      role=role)
+                      role=role,
+                      # A6: the STATE, beside the sentence. `classify` is the
+                      # fallback so a route that has not been taught the
+                      # vocabulary still lands in a bucket rather than in a
+                      # free-text field nothing can group on.
+                      resolution=(resolution or (rs.RESOLVED if deployer
+                                                 else rs.classify(reason))),
+                      resolution_detail=reason)
 
 
-async def resolve(client, chain, token: str) -> Resolution:
+async def resolve(client, chain, token: str, *, known_tx: str | None = None,
+                  mint_logs: int | None = None) -> Resolution:
     """Name the deployer of `token` on `chain`, or say why not.
+
+    A3's ordering: the EXACT transaction first, a bounded log range second.
+    That ordering is the whole fix for resolution expiry. Measured
+    2026-09-10 on Base: `eth_getTransactionByHash` answered for a
+    transaction 6.7 minutes old, one 60 minutes old and one 360 minutes old,
+    in ~240ms each -- a transaction hash does not expire. A log RANGE does:
+    the walk-back route is bounded by `max_log_lookback`, which is 64 blocks
+    on Ethereum, or 12.8 minutes, against a queue running hours behind. That
+    single asymmetry produced NO_DEPLOYER on 33 of 50 enriched candidates.
+
+    `known_tx` is what the creation feed already saw and stored. `mint_logs`
+    is how many times the contract minted in that detection window, and it
+    decides whether the transaction can be called a CREATION at all:
+    measured over 200 Base blocks, genuine new tokens minted 1-2 times while
+    established ones minted 45-343, and USDC minted 41. Without that check an
+    earlier attempt at this fix would have named whoever triggered a routine
+    USDC mint as its deployer, at HIGH confidence.
 
     Never raises: a provider that refuses is UNKNOWN with a reason, and §37
     forbids reading that as "this token has no deployer".
     """
     ch = chains.get(chain) if isinstance(chain, str) else chain
     if ch is None or not ch.can(chains.DEPLOYER):
-        return _out(reason=f"{getattr(ch, 'key', chain)} cannot name deployers")
+        return _out(reason=f"{getattr(ch, 'key', chain)} cannot name deployers",
+                    resolution=rs.UNSUPPORTED)
     try:
         if ch.family == "solana":
             return await _solana(client, ch, token)
+        if known_tx:
+            direct = await _evm_from_tx(client, ch, token, known_tx,
+                                        mint_logs)
+            # None means the node would not serve the hash. Fall through
+            # rather than give up: a stored hash we cannot read is a reason
+            # to look the long way round, not a finding about the token.
+            if direct is not None:
+                return direct
         return await _evm(client, ch, token)
     except Exception as e:                       # noqa: BLE001 - see docstring
-        return _out(reason=f"{type(e).__name__}: {str(e)[:90]}")
+        return _out(reason=f"{type(e).__name__}: {str(e)[:90]}",
+                    resolution=rs.classify(str(e)))
 
 
 # --------------------------------------------------------------------- EVM --
+
+# How many mints in the detection window still reads as a launch rather than
+# an established token going about its business. Measured on Base over 200
+# blocks: real new tokens 1-2, established ones 45-343, USDC 41. Set at 8 to
+# leave room for a launch that mints a team allocation, an LP position and an
+# airdrop separately, which is the most legitimate multi-mint shape there is.
+CREATION_MAX_MINTS = 8
+
+
+async def _evm_from_tx(client, ch, token: str, tx_hash: str,
+                       mint_logs: int | None):
+    """A3's first choice: the transaction we already saw, read by hash.
+
+    Age-independent, and one call. Returns None when the node will not serve
+    the hash, so the caller can fall back to the log walk.
+
+    What it can and cannot conclude is the careful part. The sender of the
+    transaction that minted supply is the INITIATOR of that mint -- always
+    true. That it is the token's DEPLOYER is only true when the mint we saw
+    was the token's creation, and the mint count is the only free evidence
+    for that. Above the threshold the initiator is still recorded, because it
+    is a real fact, and the deployer is left unknown with a state saying why.
+    """
+    tx = await _rpc(client, ch, "eth_getTransactionByHash", [tx_hash])
+    if not tx or not tx.get("from"):
+        return None
+    eoa = tx["from"].lower()
+    to = (tx.get("to") or None)
+    to = to.lower() if to else None
+
+    ts, calls = None, 1
+    if tx.get("blockNumber"):
+        try:
+            b = await _rpc(client, ch, "eth_getBlockByNumber",
+                           [tx["blockNumber"], False])
+            calls += 1
+            ts = int((b or {}).get("timestamp") or "0x0", 16) or None
+        except Exception:
+            pass                       # a missing time is not a bad deployer
+
+    if mint_logs is not None and int(mint_logs) > CREATION_MAX_MINTS:
+        # An established token minting. The initiator is real and kept; the
+        # deployer is not claimed. This is the case that made an earlier
+        # attempt at this shortcut unsafe -- it would have named whoever
+        # triggered a routine USDC mint as a deployer.
+        return _out(None, quality=UNKNOWN, via="creation_tx", tx=tx_hash,
+                    ts=ts, factory=to, calls=calls, initiator=eoa,
+                    role=ROLE_UNCLEAR, resolution=rs.NOT_A_CREATION,
+                    reason=f"{int(mint_logs)} mints in the detection window; "
+                           f"an established token, not a launch")
+
+    return _out(eoa, quality=HIGH, via="creation_tx", tx=tx_hash, ts=ts,
+                factory=to, calls=calls, initiator=eoa,
+                role=ROLE_DIRECT if to is None else ROLE_VIA_FACTORY,
+                resolution=rs.RESOLVED)
+
 
 async def _evm(client, ch, token: str) -> Resolution:
     """The token's oldest log, then that transaction's sender.
@@ -181,7 +273,10 @@ async def _evm(client, ch, token: str) -> Resolution:
             if "413" not in str(e) and "too large" not in str(e).lower():
                 raise
     if not logs:
-        return _out(reason="no logs in the recent range", calls=calls)
+        # The window closed. A3/A6: this is the chain declining to serve
+        # history that old, not a statement about the token.
+        return _out(reason="no logs in the recent range", calls=calls,
+                    resolution=rs.HISTORY_TOO_DEEP)
 
     oldest = min(logs, key=lambda l: (int(l.get("blockNumber") or "0x0", 16),
                                       int(l.get("logIndex") or "0x0", 16)))

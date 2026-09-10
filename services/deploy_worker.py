@@ -40,6 +40,7 @@ from audit import chains
 from data import deploy_store, engine
 from intel import deploy_disposition as disposition
 from intel import deploy_priority
+from intel import deploy_resolution as disposition_rs
 from services import deploy_feed, deploy_mints, deploy_intel, deploy_settings
 
 POLL_SECONDS = 60
@@ -164,6 +165,12 @@ async def collect(client, *, now=None) -> dict:
         known = deploy_store.deployer_of(ev["chain"], ev["token"])
         stats = deploy_intel.priority_stats(ev, known)
         pri = deploy_priority.score(stats)
+        # A5: when this chain stops being able to name a deployer for this
+        # candidate. Stamped at COLLECTION, from the chain's own log
+        # lookback, so the queue can see what is about to become
+        # unresolvable rather than discovering it afterwards.
+        ev["resolve_by"] = disposition_rs.expires_at(
+            chains.get(ev["chain"]), ev.get("detected_at"))
         if deploy_store.record_deployment(
                 ev, None, stage=1, priority=pri.score,
                 priority_why=pri.as_dict()):
@@ -251,6 +258,14 @@ async def pass_once(client, *, send=None, now: int | None = None,
               "kind": row.get("kind"), "liq_usd": row.get("liq_usd"),
               "fdv_usd": row.get("fdv_usd"),
               "deploy_tx": row.get("deploy_tx"),
+              # A2: the facts detection captured, carried back onto the event
+              # so enrichment never has to rediscover them. Without these the
+              # rebuilt event lost the block and the mint count, and the
+              # exact-transaction route could not run at all.
+              "block": row.get("deploy_block"),
+              "mint_to": row.get("mint_to"),
+              "mint_logs": row.get("mint_logs"),
+              "resolve_by": row.get("resolve_by"),
               "deployed_at": row.get("deployed_at"),
               "detected_at": row.get("detected_at"),
               "age_seconds": age,

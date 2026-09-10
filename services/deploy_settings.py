@@ -73,6 +73,15 @@ def defaults() -> dict:
     }
 
 
+def _creation(key: str) -> dict | None:
+    """What the creation scan says it can do on this chain."""
+    try:
+        from services import deploy_mints
+        return (deploy_mints.COVERAGE or {}).get(key)
+    except Exception:
+        return None
+
+
 def vocabulary() -> dict:
     """What the dashboard form and the Telegram menu are both built from."""
     return {
@@ -81,9 +90,17 @@ def vocabulary() -> dict:
         "thresholds": [{"key": k, "name": n, "default": d,
                         "min": LIMITS[k][0], "max": LIMITS[k][1]}
                        for k, (n, d) in THRESHOLDS.items()],
+        # B10: whether this chain sees the CREATION or only a pool. Read
+        # from `deploy_mints`' own coverage table rather than restated here,
+        # because the page's previous sentence -- "a new-pool feed across all
+        # five chains" -- was written before the creation scan existed and
+        # nothing made it wrong when that changed.
         "chains": [{"key": c.key, "name": c.name,
                     "can_wealth": c.can(chains.PORTFOLIO),
-                    "can_history": c.can(chains.WALLET_HISTORY)}
+                    "can_history": c.can(chains.WALLET_HISTORY),
+                    "creation_detection": _creation(c.key) is not None
+                    and _creation(c.key).get("creation") == "full",
+                    "creation_note": (_creation(c.key) or {}).get("note")}
                    for c in chains.ALL if c.can(chains.DEPLOY_FEED)],
         "dormant_options": list(dh.ALLOWED_DAYS),
     }

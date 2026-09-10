@@ -1691,6 +1691,18 @@ async def health():
     # and "on but detecting nothing" look identical from outside and are
     # completely different problems -- the enrichment budget hid 508 skipped
     # buyers for exactly that reason before it was instrumented.
+    # B7/B18: the market provider's own state, so a 429 flood is visible as a
+    # cooldown rather than only as a wall of identical Activity lines.
+    try:
+        state["market_cooldown"] = audit_market.dex_health()
+        if state["market_cooldown"]["cooling_for"] > 0:
+            missing.append(
+                f"DexScreener cooling down for "
+                f"{state['market_cooldown']['cooling_for']:.0f}s "
+                f"(fallbacks in use)")
+    except Exception as e:
+        state["market_cooldown"] = {"error": f"{type(e).__name__}"}
+
     try:
         from services import deploy_settings, deploy_worker
         from data import deploy_store

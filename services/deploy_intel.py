@@ -191,7 +191,13 @@ async def assess(client, event: dict, settings: dict, *,
         return out
 
     # --- stage 3: resolve the deployer -------------------------------------
-    res = await deployer_intel.resolve(client, ch, event["token"])
+    # A3: the exact transaction the creation feed already saw, before any
+    # range query. A tx hash does not expire; a log range does, and that
+    # asymmetry is the whole of the resolution-expiry problem.
+    res = await deployer_intel.resolve(
+        client, ch, event["token"],
+        known_tx=event.get("deploy_tx"),
+        mint_logs=event.get("mint_logs"))
     out["resolution"] = dict(res)
     out["calls"] += int(res.get("calls") or 0)
     out["stage"] = 3

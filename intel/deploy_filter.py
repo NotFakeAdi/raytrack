@@ -21,6 +21,7 @@ prolific; that verdict comes from the stored behavioural scores or not at all.
 from __future__ import annotations
 
 from intel import funding
+from intel import deploy_resolution as _rs
 
 # The codes §18 asks to store rather than delete.
 CEX = "CEX"
@@ -111,11 +112,16 @@ def free_exclusion(event: dict, resolution: dict | None = None,
 
     dep = (resolution or {}).get("deployer")
     if not dep:
-        # §37: this is "we could not tell", not "there is no deployer", and
-        # storing the distinction is what stops a later reader treating an
-        # unread row as an empty one.
+        # §37 and A6: this is "we could not tell", not "there is no
+        # deployer". The detail now leads with the semantic STATE, so a rate
+        # limit, a closed history window and a genuinely unknown deployer
+        # stop rendering as the same dismissal -- they were all
+        # `NO_DEPLOYER` plus an unparseable sentence, and the dashboard drew
+        # a provider having a bad minute as a judgement about the token.
+        r = resolution or {}
+        state = r.get("resolution") or _rs.classify(r.get("reason"))
         return (NO_DEPLOYER,
-                (resolution or {}).get("reason") or "deployer not resolved")
+                f"{state}: {r.get('reason') or _rs.label(state)}")
 
     low = dep.lower()
     if low in {a.lower() for a in NULL_ADDRESSES}:

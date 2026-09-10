@@ -70,6 +70,21 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("deployments", "ADD COLUMN funding_usd REAL_"),
     ("deployments", "ADD COLUMN dormancy_days REAL_"),
     ("deployments", "ADD COLUMN assessed_at INT_"),
+    # A2: facts the SOURCE already had, which enrichment must never have to
+    # rediscover. `deploy_block` was captured by the mint scan and thrown
+    # away on the way to the table -- so a candidate whose log window had
+    # closed had no block to fall back on either. `mint_to` and `mint_logs`
+    # are free from the log itself: the recipient of the first mint, and how
+    # many times this contract minted in the detection window, which is the
+    # only cheap signal separating a launch from an established token.
+    ("deployments", "ADD COLUMN deploy_block INT_"),
+    ("deployments", "ADD COLUMN mint_to TEXT_"),
+    ("deployments", "ADD COLUMN mint_logs INT_"),
+    # A5/A6: why the deployer is or is not known, as a state, plus when the
+    # chain stops being able to answer.
+    ("deployments", "ADD COLUMN resolution TEXT_"),
+    ("deployments", "ADD COLUMN resolution_detail TEXT_"),
+    ("deployments", "ADD COLUMN resolve_by INT_"),
     # v6: the dormancy verdict, frozen at alert time. Added rather than
     # rebuilt, so a store that already holds alert_intel rows keeps them.
     ("alert_intel", "ADD COLUMN dormancy_confidence REAL_"),

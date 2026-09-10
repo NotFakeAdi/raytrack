@@ -1490,9 +1490,30 @@ def deployments_alerts(window: str = Query("24h"), trigger: str | None = None,
     return {"window": window, "alerts": rows, "count": len(rows)}
 
 
+@router.get("/deployments/funnel")
+def deployments_funnel(window: str = Query("24h"),
+                       authorization: str | None = Header(default=None)):
+    """§B14. Why a quiet period was quiet, as counts rather than an inference.
+
+    Reads durable rows only -- no provider call is possible from this path,
+    which is §B20's rule for every dashboard endpoint.
+    """
+    _auth(authorization)
+    from intel import deploy_resolution as _rs
+    out = deploy_store.funnel(since=_deploy_since(window))
+    # The vocabulary travels WITH the counts, so the page never keeps its own
+    # copy of what each state means or which ones are coverage gaps.
+    out["states"] = {code: {"label": _rs.label(code),
+                            "evaluable": _rs.evaluable(code)}
+                     for code in _rs.MEANING}
+    out["window"] = window
+    return out
+
+
 @router.get("/deployments/rich")
 def deployments_rich(window: str = Query("24h"),
                      limit: int = Query(50, le=200),
+                     only_alerted: bool = False, chain: str | None = None,
                      authorization: str | None = Header(default=None)):
     """§41: what are the notable wallets deploying right now.
 
@@ -1503,7 +1524,8 @@ def deployments_rich(window: str = Query("24h"),
     _auth(authorization)
     return {"window": window,
             "deployers": deploy_store.top_deployers(
-                since=_deploy_since(window), limit=limit)}
+                since=_deploy_since(window), limit=limit,
+                only_alerted=only_alerted, chain=chain)}
 
 
 @router.get("/deployments/deployer/{chain}/{address}")

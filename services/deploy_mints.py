@@ -234,14 +234,25 @@ def _events(key: str, logs: list, to_block: int) -> list[dict]:
             idx = int(log.get("logIndex") or "0x0", 16)
         except (TypeError, ValueError):
             continue
+        # The mint RECIPIENT, free from the log we already have. A
+        # Transfer(from, to, value) puts `to` in the third topic, right-
+        # padded to 32 bytes. It is who received the initial supply -- the
+        # deployer, a launchpad, or the pool -- and it costs nothing, which
+        # is the whole of A2: a fact the source handed us must never have to
+        # be rediscovered by a lookup that can expire.
+        topics = log.get("topics") or []
+        to_addr = ("0x" + topics[2][-40:].lower()) if len(topics) > 2 else None
+
         hit = by_token.get(addr)
         if hit is None:
             by_token[addr] = {"block": blk, "index": idx, "count": 1,
-                              "tx": log.get("transactionHash")}
+                              "tx": log.get("transactionHash"),
+                              "to": to_addr}
         else:
             hit["count"] += 1
             if (blk, idx) < (hit["block"], hit["index"]):
-                hit.update(block=blk, index=idx, tx=log.get("transactionHash"))
+                hit.update(block=blk, index=idx, to=to_addr,
+                           tx=log.get("transactionHash"))
 
     events = []
     for addr, hit in by_token.items():
@@ -265,7 +276,15 @@ def _events(key: str, logs: list, to_block: int) -> list[dict]:
             "kind": "token_creation",
             "liq_usd": None,
             "fdv_usd": None,
+            # How many times this contract minted inside the detection
+            # window. The only cheap signal that separates a launch from an
+            # established token doing its ordinary business, and the reason
+            # `deploy_tx` cannot be trusted as a creation on its own:
+            # measured on Base over 200 blocks, genuine new tokens showed 1-2
+            # mints while established ones showed 45-343, and USDC showed 41.
+            # Stored as evidence rather than acted on as a threshold here.
             "mint_logs": hit["count"],
+            "mint_to": hit.get("to"),
             # Read by `deploy_filter.free_exclusion`. `fresh` is true because
             # this IS the block it happened in -- the scan reads a range that
             # ends at the head. `tradeable` is left FALSE rather than faked:

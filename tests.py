@@ -14334,14 +14334,21 @@ def test_the_deployment_filters_store_what_they_exclude():
     check("a stale pool is dismissed too",
           df.free_exclusion({**fresh, "fresh": False},
                             {"deployer": "0x" + "a" * 40})[0], df.STALE)
+    from intel import deploy_resolution as _rs
     check("an unresolved deployer is NO_DEPLOYER, not 'no deployer exists'",
           df.free_exclusion(fresh, {"deployer": None,
                                     "reason": "provider refused"})[0],
           df.NO_DEPLOYER)
+    # The detail now leads with the semantic STATE and keeps the sentence.
+    # Asserted as "contains" rather than equality because the prefix is the
+    # point: a rate limit, a closed history window and an unknown deployer
+    # were previously one undifferentiated NO_DEPLOYER plus free text.
+    _detail = df.free_exclusion(fresh, {"deployer": None,
+                                        "reason": "provider refused"})[1]
     check("and it carries the reason forward",
-          df.free_exclusion(fresh, {"deployer": None,
-                                    "reason": "provider refused"})[1],
-          "provider refused")
+          "provider refused" in _detail, True)
+    check("prefixed with a state something can group on",
+          _detail.split(":")[0] in _rs.MEANING, True)
     check("a launch factory is infrastructure, not a rich deployer",
           df.free_exclusion(fresh, {"deployer":
                                     "0x814643195a74e6662dcccd681d70cfb36af4ee21"})[0],
@@ -16555,6 +16562,566 @@ def test_the_funding_tracer_says_whether_it_actually_searched():
                                base, "0x" + "1" * 40))
     check("a real funder counts as searched", out["searched"], True)
     check("and is named", out["funder"], "0x" + "9" * 40)
+
+
+# --- A: deployer resolution must survive queue delay ------------------------
+
+def _wa_reset():
+    import os
+    import tempfile
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "wa.db"))
+
+
+class _WAResp:
+    def __init__(self, status=200, payload=None):
+        self.status_code = status
+        self._p = payload if payload is not None else {}
+
+    def json(self):
+        return self._p
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+
+class _WAClient:
+    """A stubbed RPC. Records what was asked so a test can assert the ROUTE."""
+
+    def __init__(self, answers=None, fail=None):
+        self.answers = answers or {}
+        self.fail = fail or {}
+        self.asked = []
+
+    async def post(self, url, json=None, timeout=None):
+        m = (json or {}).get("method")
+        self.asked.append(m)
+        if m in self.fail:
+            return _WAResp(self.fail[m])
+        if m in self.answers:
+            return _WAResp(200, {"result": self.answers[m]})
+        return _WAResp(200, {"result": None})
+
+    async def get(self, *a, **k):
+        return _WAResp(404)
+
+
+def test_detection_time_facts_are_persisted_and_never_rediscovered():
+    """A2. The source handed us these; enrichment must not have to look again.
+
+    `deploy_block` was captured by the creation scan and dropped on the way
+    to the table, so a candidate whose log window had closed had no block to
+    fall back on either. `mint_to` and `mint_logs` are free from the same log
+    and were never read at all.
+    """
+    import time
+    from data import deploy_store as dst, engine
+    _wa_reset()
+    now = int(time.time())
+
+    dep = dst.record_deployment(
+        {"chain": "base", "token": "0x" + "a" * 40, "kind": "token_creation",
+         "source": "rpc_first_mint", "detected_at": now, "deploy_tx": "0xcreate",
+         "block": 51116090, "mint_to": "0x" + "b" * 40, "mint_logs": 2,
+         "resolve_by": now + 3200},
+        {"deployer": None, "resolution": "PENDING"})
+    row = engine.one("SELECT deploy_block, mint_to, mint_logs, deploy_tx, "
+                     "resolve_by, resolution FROM deployments WHERE id=?",
+                     (dep,))
+    check("the creation block survives", row["deploy_block"], 51116090)
+    check("the mint recipient survives", row["mint_to"], "0x" + "b" * 40)
+    check("the mint count survives", row["mint_logs"], 2)
+    check("the creation transaction survives", row["deploy_tx"], "0xcreate")
+    check("and so does the resolution deadline", row["resolve_by"], now + 3200)
+
+    # A later poll that knows less must not erase any of it.
+    dst.record_deployment(
+        {"chain": "base", "token": "0x" + "a" * 40, "source": "gt_new_pools",
+         "kind": "pool_created", "detected_at": now, "liq_usd": 40_000.0}, None)
+    row = engine.one("SELECT deploy_block, mint_to, mint_logs, liq_usd "
+                     "FROM deployments WHERE id=?", (dep,))
+    check("a second feed does not blank the block", row["deploy_block"],
+          51116090)
+    check("nor the mint evidence", row["mint_logs"], 2)
+    check("while still adding what it knows", row["liq_usd"], 40_000.0)
+
+
+def test_a_stored_transaction_resolves_a_deployer_the_log_walk_cannot_reach():
+    """A3, and the fix for the largest coverage failure in the pipeline.
+
+    The EVM route walks logs back from the chain head and is bounded by
+    `max_log_lookback` -- 64 blocks on Ethereum, 12.8 minutes -- while the
+    queue runs hours behind, so NO_DEPLOYER was 33 of 50 enriched candidates.
+    Measured 2026-09-10 on Base, `eth_getTransactionByHash` answered for
+    transactions 6.7, 60 and 360 minutes old in ~240ms each: a transaction
+    hash does not expire, a log range does.
+
+    Asserted on the ROUTE, not just the answer: the point is that the exact
+    transaction is tried FIRST and the range query is never reached.
+    """
+    import asyncio
+    from audit import chains
+    from intel import deployer, deploy_resolution as rs
+
+    base = chains.get("base")
+    tx = {"from": "0xAbCdEf0123456789012345678901234567890123",
+          "to": None, "blockNumber": "0x30b1f2a"}
+    c = _WAClient({"eth_getTransactionByHash": tx,
+                   "eth_getBlockByNumber": {"timestamp": "0x68c00000"}})
+
+    out = asyncio.run(deployer.resolve(c, base, "0x" + "1" * 40,
+                                       known_tx="0xcreate", mint_logs=2))
+    check("the deployer is named", out["deployer"],
+          "0xabcdef0123456789012345678901234567890123")
+    check("from the exact transaction", out["via"], "creation_tx")
+    check("and the state says resolved", out["resolution"], rs.RESOLVED)
+    check("no log range was ever queried",
+          "eth_getLogs" in c.asked, False)
+    check("nor was the chain head", "eth_blockNumber" in c.asked, False)
+    check("a direct deploy is recorded as one", out["role"],
+          deployer.ROLE_DIRECT)
+
+    # A factory launch names the factory and keeps the human.
+    c2 = _WAClient({"eth_getTransactionByHash": {**tx, "to": "0x" + "f" * 40}})
+    out2 = asyncio.run(deployer.resolve(c2, base, "0x" + "1" * 40,
+                                        known_tx="0xcreate", mint_logs=1))
+    check("a factory user is recorded as one", out2["role"],
+          deployer.ROLE_VIA_FACTORY)
+    check("and the factory is kept", out2["factory"], "0x" + "f" * 40)
+    check("the initiator is set on every route", out2["initiator"],
+          out2["deployer"])
+
+
+def test_an_established_token_minting_is_not_called_a_launch():
+    """The trap that made an earlier attempt at A3 unsafe.
+
+    The creation scan cannot tell a new token's first mint from USDC's
+    routine mint -- both are Transfer-from-zero. Measured on Base over 200
+    blocks: genuine new tokens minted 1-2 times, established ones 45-343,
+    and USDC 41. Trusting the stored transaction blindly would have named
+    whoever triggered a routine USDC mint as its deployer, at HIGH
+    confidence, which is worse than not answering.
+
+    The initiator is still recorded, because it is a real fact about a real
+    transaction. Only the DEPLOYER claim is withheld.
+    """
+    import asyncio
+    from audit import chains
+    from intel import deployer, deploy_resolution as rs
+
+    base = chains.get("base")
+    tx = {"from": "0x" + "9" * 40, "to": "0x" + "f" * 40,
+          "blockNumber": "0x30b1f2a"}
+
+    launch = asyncio.run(deployer.resolve(
+        _WAClient({"eth_getTransactionByHash": tx}), base, "0x" + "1" * 40,
+        known_tx="0xcreate", mint_logs=2))
+    routine = asyncio.run(deployer.resolve(
+        _WAClient({"eth_getTransactionByHash": tx}), base, "0x" + "1" * 40,
+        known_tx="0xmint", mint_logs=41))
+
+    check("two mints reads as a launch", launch["deployer"], "0x" + "9" * 40)
+    check("forty-one does not", routine["deployer"], None)
+    check("and says why", routine["resolution"], rs.NOT_A_CREATION)
+    check("but the initiator is still recorded", routine["initiator"],
+          "0x" + "9" * 40)
+    check("which is a finding rather than a coverage gap",
+          rs.evaluable(routine["resolution"]), True)
+
+
+def test_a_closed_history_window_is_not_a_provider_failure():
+    """A6/B13. Four conditions that rendered as one dismissal.
+
+    `NO_DEPLOYER` plus free text meant a rate limit, a permanently
+    unsupported chain, a closed history window and a genuinely unknown
+    deployer were indistinguishable on the dashboard -- and all four looked
+    like the system had judged the deployment and refused it.
+    """
+    from intel import deploy_filter as df, deploy_resolution as rs
+    fresh = {"chain": "base", "tradeable": True, "fresh": True}
+
+    cases = {
+        "no logs in the recent range": rs.HISTORY_TOO_DEEP,
+        "history deeper than 4000 signatures; creation not reached":
+            rs.HISTORY_TOO_DEEP,
+        "HTTP 429 rate limited": rs.RATE_LIMITED,
+        "HTTP 403 forbidden": rs.FORBIDDEN,
+        "bnb has no wallet history source": rs.UNSUPPORTED,
+    }
+    seen = set()
+    for reason, want in cases.items():
+        code, detail = df.free_exclusion(fresh, {"deployer": None,
+                                                 "reason": reason})
+        state = detail.split(":")[0]
+        seen.add(state)
+        check(f"{reason[:34]!r} is {want}", state, want)
+        check("and the sentence survives beside it", reason in detail, True)
+
+    check("the four conditions land in distinct states", len(seen), 4)
+    check("none of them is evaluable — they are coverage gaps, not verdicts",
+          any(rs.evaluable(s) for s in seen), False)
+    check("while a resolved deployer IS evaluable",
+          rs.evaluable(rs.RESOLVED), True)
+
+    # A permanent condition must not be retried forever; a transient one must.
+    check("a closed window is permanent", rs.HISTORY_TOO_DEEP in rs.PERMANENT,
+          True)
+    check("a rate limit is retryable", rs.RATE_LIMITED in rs.RETRYABLE, True)
+    check("and the two do not overlap",
+          rs.PERMANENT & rs.RETRYABLE, frozenset())
+
+
+def test_urgency_lifts_expiring_candidates_without_starving_old_ones():
+    """A4. Important-and-expiring beats important-and-recoverable.
+
+    The guarantee that must survive it: `reserve_oldest` slots still go to
+    the longest waiters whatever they score, so urgency tilts the ranked
+    share and never the fairness share.
+    """
+    import time
+    from data import deploy_store as dst
+    _wa_reset()
+    now = int(time.time())
+
+    def row(pri, age, left):
+        return {"priority": pri, "detected_at": now - age,
+                "resolve_by": (now + left) if left is not None else None}
+
+    calm = row(40.0, 120, 3600)
+    urgent = row(40.0, 120, 120)
+    gone = row(40.0, 120, -300)
+    check("a candidate with an hour left gets no urgency",
+          dst.effective_priority(calm, now), dst.effective_priority(
+              row(40.0, 120, None), now))
+    check("one about to expire is lifted above it",
+          dst.effective_priority(urgent, now) >
+          dst.effective_priority(calm, now), True)
+    check("one already expired is lifted over nothing",
+          dst.effective_priority(gone, now),
+          dst.effective_priority(row(40.0, 120, None), now))
+    check("because a slot spent on it buys a failure",
+          dst._urgency(gone, now), 0.0)
+    check("urgency is capped below the aging bonus",
+          max(dst._urgency(row(0, 0, n), now) for n in (1, 60, 300, 599))
+          < dst.AGE_FULL_BONUS, True)
+
+    # The hard guarantee, driven: an old worthless row against a flood of
+    # newer expiring ones.
+    old = dst.record_deployment(
+        {"chain": "base", "token": "0x" + "0" * 40, "source": "t",
+         "kind": "pool_created", "detected_at": now - 5 * 3600,
+         "liq_usd": 9_000.0}, None, priority=1.0)
+    for i in range(1, 60):
+        dst.record_deployment(
+            {"chain": "base", "token": f"0x{i:040x}", "source": "t",
+             "kind": "pool_created", "detected_at": now - 60,
+             "liq_usd": 500_000.0, "resolve_by": now + 90}, None,
+            priority=95.0)
+    got = dst.claim_for_enrichment(limit=12, now=now)
+    ids = [r["id"] for r in got]
+    check("the expiring flood is served", len(ids), 12)
+    check("and the old low-priority row is STILL claimed", old in ids, True)
+
+
+def test_an_expired_candidate_is_not_retried_forever_and_keeps_its_evidence():
+    """A6/A7. It leaves the queue; it never leaves the table."""
+    import time
+    from data import deploy_store as dst, engine
+    _wa_reset()
+    now = int(time.time())
+    dep = dst.record_deployment(
+        {"chain": "ethereum", "token": "0x" + "e" * 40, "source": "rpc_first_mint",
+         "kind": "token_creation", "detected_at": now - 30 * 3600,
+         "deploy_tx": "0xcreate", "block": 25944981, "mint_logs": 1,
+         "resolve_by": now - 29 * 3600}, None)
+    check("it is past its resolution deadline",
+          dst.expired(engine.one("SELECT * FROM deployments WHERE id=?",
+                                 (dep,)), now), True)
+    n = dst.retire_stale(now=now)
+    check("the 24h horizon retires it", n >= 1, True)
+    row = engine.one("SELECT status, chain, token, deploy_tx, deploy_block, "
+                     "mint_logs, detected_at FROM deployments WHERE id=?",
+                     (dep,))
+    check("it leaves the queue", row["status"], dst.STALE)
+    check("but the row is still there", row["token"], "0x" + "e" * 40)
+    check("with its transaction", row["deploy_tx"], "0xcreate")
+    check("its block", row["deploy_block"], 25944981)
+    check("and its mint evidence", row["mint_logs"], 1)
+    check("and it is no longer claimable",
+          any(r["id"] == dep for r in dst.claim_for_enrichment(limit=12,
+                                                               now=now)),
+          False)
+
+
+def test_the_resolution_deadline_comes_from_the_chain_not_a_guess():
+    """A5. Derived from each chain's own log lookback, not invented."""
+    from audit import chains
+    from intel import deploy_resolution as rs
+
+    eth, base, sol = (chains.get("ethereum"), chains.get("base"),
+                      chains.get("solana"))
+    d_eth, d_base = rs.deadline_seconds(eth), rs.deadline_seconds(base)
+    check("Ethereum's window is the shortest of the EVM chains",
+          d_eth < d_base, True)
+    check("and it matches its own lookback",
+          d_eth, max(60, int(eth.max_log_lookback * eth.block_seconds
+                             * rs.DEADLINE_SAFETY)))
+    check("it is conservative rather than exact",
+          d_eth < eth.max_log_lookback * eth.block_seconds, True)
+    check("Solana uses the documented assumed window, having no block range",
+          rs.deadline_seconds(sol), rs.SOLANA_ASSUMED_WINDOW)
+    check("a chain with no lookback has no deadline rather than a made-up one",
+          rs.deadline_seconds(None), None)
+    check("expires_at needs a detection time",
+          rs.expires_at(base, None), None)
+
+
+# --- B: dashboard data integrity -------------------------------------------
+
+def test_discovered_deployers_exist_independently_of_alerts():
+    """§B12. The tab meant "wallets that produced an alert", which is a
+    second view of the alert list rather than a view of what was discovered.
+
+    With zero alerts -- the live state while this was written -- it was empty
+    while thousands of deployers sat in the record, and a wallet that had
+    deployed three times was invisible because none of them had cleared a
+    bar.
+    """
+    import os
+    import tempfile
+    import time
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "b12.db"))
+    from data import deploy_store as dst
+
+    now = int(time.time())
+    quiet, loud = "0x" + "a" * 40, "0x" + "b" * 40
+    for i, dep in enumerate((quiet, quiet, quiet, loud)):
+        did = dst.record_deployment(
+            {"chain": "base", "token": f"0x{i:040x}", "source": "rpc_first_mint",
+             "kind": "token_creation", "detected_at": now - 60,
+             "deployed_at": now - 90},
+            {"deployer": dep, "quality": "high", "resolution":
+             "DEPLOYER_RESOLVED"}, stage=3)
+        if dep == loud:
+            dst.record_alert(did, chain="base", token=f"0x{i:040x}", chat_id=1,
+                             trigger="rich_deploy", score=90.0, band="HIGH",
+                             deployer=loud, message_id=7)
+
+    rows = {r["deployer"]: r for r in dst.top_deployers(limit=20)}
+    check("a deployer that never alerted still appears", quiet in rows, True)
+    check("with its deployment count", rows[quiet]["deployments"], 3)
+    check("marked as a repeat", rows[quiet]["repeat"], True)
+    check("and honestly as un-alerted", rows[quiet]["alerted"], False)
+    check("its alert count is 0, not missing", rows[quiet]["alerts"], 0)
+    check("the one that did alert says so", rows[loud]["alerted"], True)
+
+    only = {r["deployer"] for r in dst.top_deployers(limit=20,
+                                                     only_alerted=True)}
+    check("the filter can still narrow to the alerted ones", only, {loud})
+    check("which is what the tab used to show, and only that", len(only), 1)
+
+
+def test_a_provider_failure_is_never_rendered_as_an_alert_decision():
+    """§B13/§B14. Four conditions rendered as one dismissal.
+
+    `NO_DEPLOYER` plus free text put a rate limit, a permanently unsupported
+    chain and a closed history window in the same row shape as a deployment
+    the system had judged and refused. The funnel separates them by whether
+    the pipeline could reach a verdict at all.
+    """
+    import os
+    import tempfile
+    import time
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "b13.db"))
+    from data import deploy_store as dst
+    from intel import deploy_resolution as rs
+
+    now = int(time.time())
+    seed = [("0x" + "1" * 40, rs.RESOLVED), (None, rs.RATE_LIMITED),
+            (None, rs.HISTORY_TOO_DEEP), (None, rs.UNSUPPORTED),
+            (None, rs.NOT_A_CREATION)]
+    for i, (dep, res) in enumerate(seed):
+        dst.record_deployment(
+            {"chain": "base", "token": f"0x{i:040x}", "source": "gt_new_pools",
+             "kind": "pool_created", "detected_at": now - 60},
+            {"deployer": dep, "resolution": res}, stage=3)
+
+    f = dst.funnel()
+    check("every deployment is counted as detected", f["detected"], 5)
+    check("one deployer was resolved", f["deployer_resolved"], 1)
+    check("four were not", f["deployer_unknown"], 4)
+    check("and the states are kept apart", len(f["resolution"]), 5)
+
+    # The distinction the page turns on.
+    check("a rate limit is not evaluable", rs.evaluable(rs.RATE_LIMITED),
+          False)
+    check("nor is a closed history window",
+          rs.evaluable(rs.HISTORY_TOO_DEEP), False)
+    check("nor an unsupported chain", rs.evaluable(rs.UNSUPPORTED), False)
+    check("but an established token minting IS a finding",
+          rs.evaluable(rs.NOT_A_CREATION), True)
+    check("three of the five were coverage gaps", f["not_evaluable"], 3)
+    check("and two were evaluable", f["evaluable"], 2)
+    check("so zero alerts does not mean zero deployers",
+          f["detected"] > f["alerted"], True)
+
+
+def test_the_dashboard_never_calls_a_provider(  # noqa: C901
+):
+    """§B20. A page load must read the store and nothing else.
+
+    Asserted by making the socket itself fail: anything that tried to reach a
+    provider would raise rather than quietly succeeding on a machine with a
+    network. That is the same guard `conftest.py` uses, applied to the
+    deployment routes specifically because they are the newest and the most
+    tempting to hydrate live.
+    """
+    import os
+    import socket
+    import tempfile
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "b20.db"))
+    os.environ["ADMIN_API_TOKEN"] = "b20-probe"
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from dashboard import api
+
+    app = FastAPI()
+    app.include_router(api.router)
+    client = TestClient(app)
+    head = {"Authorization": "Bearer b20-probe"}
+
+    real_connect = socket.socket.connect
+    reached = []
+
+    def refuse(self, addr, *a, **k):
+        host = addr[0] if isinstance(addr, tuple) else str(addr)
+        if host not in ("127.0.0.1", "::1", "localhost"):
+            reached.append(host)
+            raise AssertionError(f"dashboard reached out to {host}")
+        return real_connect(self, addr, *a, **k)
+
+    routes = ["/admin/api/deployments?window=24h",
+              "/admin/api/deployments/funnel?window=24h",
+              "/admin/api/deployments/alerts?window=24h",
+              "/admin/api/deployments/rich?window=24h",
+              "/admin/api/deployments/vocabulary"]
+    socket.socket.connect = refuse
+    try:
+        codes = [client.get(r, headers=head).status_code for r in routes]
+    finally:
+        socket.socket.connect = real_connect
+
+    check("every deployment route answered", set(codes), {200})
+    check("and none of them touched a provider", reached, [])
+
+    # The same routes must refuse without the token.
+    unauth = {client.get(r).status_code for r in routes}
+    check("all of them are behind auth", unauth, {401})
+
+
+def test_the_dashboard_is_told_which_chains_see_creations():
+    """§B10. The page said "a new-pool feed across all five chains".
+
+    That was true before the chain-wide creation scan shipped and nothing
+    made it false afterwards, so the dashboard described the system's
+    coverage wrongly for as long as the sentence sat there. It comes from the
+    capability table now, which is the thing that actually changes.
+    """
+    import os
+    import tempfile
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "b10.db"))
+    from services import deploy_mints, deploy_settings as st
+
+    chains = {c["key"]: c for c in st.vocabulary()["chains"]}
+    check("every deployment chain is described", len(chains), 5)
+
+    creation = {k for k, c in chains.items() if c["creation_detection"]}
+    check("the three creation chains are named",
+          creation, {"ethereum", "base", "robinhood"})
+    check("Solana is pool discovery, and stays that way",
+          chains["solana"]["creation_detection"], False)
+    check("so is BNB", chains["bnb"]["creation_detection"], False)
+
+    # And it agrees with the module that actually does the scanning, rather
+    # than being a second opinion that can drift from it.
+    for key, c in chains.items():
+        cov = (deploy_mints.COVERAGE or {}).get(key) or {}
+        check(f"{key} matches the scanner's own coverage",
+              c["creation_detection"], cov.get("creation") == "full")
+    check("a chain that cannot do it says why",
+          bool(chains["solana"]["creation_note"]), True)
+    check("and so does the other one",
+          bool(chains["bnb"]["creation_note"]), True)
+
+
+def test_one_rate_limit_stops_every_other_caller_hitting_the_same_host():
+    """§B7. Singleflight coalesces one TOKEN; the flood is many tokens.
+
+    Measured live 2026-09-10: DexScreener answered 2,712 calls with 669
+    refusals -- 24.7% -- and 12 of 19 in one window. Every refusal after the
+    first was a call we already knew would fail, because the refusal before
+    it had said so. A 429 is a statement about the HOST for the next little
+    while, not about the token that happened to ask.
+    """
+    import asyncio
+    from audit import market
+
+    class Resp:
+        def __init__(self, code):
+            self.status_code = code
+
+        def json(self):
+            return {}
+
+    class Client:
+        def __init__(self, code):
+            self.code, self.calls = code, 0
+
+        async def get(self, *a, **k):
+            self.calls += 1
+            return Resp(self.code)
+
+    async def run():
+        market._dex_cooldown_until = 0.0
+        market.DEX_SKIPPED.update(skipped=0, cooldowns=0)
+        refusing = Client(429)
+        await market._fetch_market(refusing, "TOKEN_A")
+        first = refusing.calls
+        for i in range(25):
+            await market._fetch_market(refusing, f"TOKEN_{i}")
+        return first, refusing.calls
+
+    try:
+        first, total = asyncio.run(run())
+        check("the first caller learns the host is refusing", first >= 1, True)
+        check("and 25 other tokens make no further calls at all",
+              total, first)
+        check("the skips are counted rather than silent",
+              market.DEX_SKIPPED["skipped"] >= 25, True)
+        check("and the cooldown is reported",
+              market.dex_health()["cooling_for"] > 0, True)
+
+        # It must OPEN again, or one bad minute becomes a dead provider.
+        market._dex_cooldown_until = 0.0
+        ok = None
+
+        async def after():
+            c = Client(200)
+            await market._fetch_market(c, "TOKEN_Z")
+            return c.calls
+
+        ok = asyncio.run(after())
+        check("once it clears, calls resume", ok, 1)
+        check("and nothing is left cooling", market.dex_cooling(), 0.0)
+    finally:
+        market._dex_cooldown_until = 0.0
+        market.DEX_SKIPPED.update(skipped=0, cooldowns=0)
 
 
 if __name__ == "__main__":

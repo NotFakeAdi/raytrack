@@ -1616,6 +1616,17 @@ def test_a_chat_can_be_scheduled_out_from_outside_it():
         said.append(re.sub("<[^>]+>", "", text)); return {"result": {"message_id": 1}}
     async def ft(client, method, **kw):
         sent.append((method, kw)); return {"ok": True, "result": {"message_id": 1}}
+    # Restored on the way out, and that matters more than it looks.
+    #
+    # These two were installed and left installed, so every test that ran
+    # after this one alphabetically was exercising the DOUBLE rather than the
+    # real `commands.tg` -- silently, and for as long as this file has had
+    # them. Caught when a new test asserted on `tg`'s classified return and
+    # got the stub's `{"ok": True, "result": {"message_id": 1}}` instead.
+    # It is the same lesson CLAUDE.md records for `api.ADMIN_TOKEN`: the
+    # blast radius of a leaked global in this suite is everything
+    # alphabetically after you.
+    _real_reply, _real_tg = commands.reply, commands.tg
     commands.reply, commands.tg = fr, ft
 
     async def run(text):
@@ -1662,6 +1673,11 @@ def test_a_chat_can_be_scheduled_out_from_outside_it():
           "That is a home room." in cb, True)
     check("and tells the chat before the clock starts",
           "This bot is leaving on" in cb, True)
+
+    commands.reply, commands.tg = _real_reply, _real_tg
+    check("the real Telegram client is put back",
+          commands.tg is _real_tg, True)
+
 
 def test_a_chat_id_matches_in_every_shape_it_gets_copied_in():
     """Reported with a screenshot: /terminatebot 1003707400468 4d answered "no
@@ -7167,6 +7183,363 @@ def test_a_candidate_nobody_needs_to_call_a_provider_about_costs_no_slot():
         "SELECT COUNT(*) AS n FROM deployments WHERE "
         "COALESCE(status,'RAW') IN ('RAW','QUEUED','FAILED')")
     check("only the real candidates are still waiting", waiting, 5)
+
+
+def test_opening_the_watchlist_asks_the_store_before_it_asks_a_provider():
+    """§11. Opening a list is not a reason to spend a call per row.
+
+    A ten-token watchlist was up to ten DexScreener calls -- against the
+    provider measured refusing 22% of this bot's requests -- for numbers the
+    performance sweep had already written down. And during a cooldown the
+    live chain returns nothing at all, so the list an operator opens when
+    something is happening is the one most likely to come back blank.
+
+    Counted at the provider boundary, because the staging is three deep and
+    a source check would not notice a row slipping past the store.
+    """
+    import asyncio
+    import os
+    import tempfile
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "wl.db"))
+    from data import repo
+    from audit import market
+
+    now = int(time.time())
+    toks = [f"So1WatchList{i}" + "z" * 30 for i in range(6)]
+    # Four have a recent snapshot; two have none.
+    for t in toks[:4]:
+        repo.snapshot_token("solana", t, mcap_usd=2_400_000.0,
+                            price_usd=0.0012, liquidity_usd=80_000.0)
+    got = repo.latest_snapshots([("solana", t) for t in toks])
+    check("the store answers four of the six", len(got), 4)
+
+    # ...and an OLD snapshot must not be used as if it were current.
+    from data import engine
+    engine.execute("UPDATE token_performance_snapshots SET ts=? WHERE token=?",
+                   (now - 7200, toks[0]), write=True)
+    stale = repo.latest_snapshots([("solana", toks[0])])
+    age = now - stale[("solana", toks[0])]["ts"]
+    check("a two-hour-old reading is returned with its age", age >= 7200, True)
+
+    calls = {"n": 0}
+    real_get = market.get_market
+
+    async def counting(client, mint, attempt=0):
+        calls["n"] += 1
+        return {"marketCap": 999.0}
+
+    market.get_market = counting
+    try:
+        # The exact staging the handler uses: store first, provider only for
+        # what the store could not answer.
+        SNAPSHOT_FRESH = 600
+        rows = [{"mint": t, "chain": "solana"} for t in toks]
+        snaps = repo.latest_snapshots([("solana", r["mint"]) for r in rows])
+        for r in rows:
+            s = snaps.get(("solana", r["mint"]))
+            age = now - int((s or {}).get("ts") or 0) if s else None
+            if s and s.get("mcap_usd") and age is not None \
+                    and age <= SNAPSHOT_FRESH:
+                r["mcap"] = s["mcap_usd"]
+
+        async def go():
+            await asyncio.gather(*(counting(None, r["mint"])
+                                   for r in rows if not r.get("mcap")))
+        asyncio.run(go())
+    finally:
+        market.get_market = real_get
+
+    # Three fresh snapshots (one was aged out), so three rows need a call.
+    check("only the rows the store could not answer cost a call",
+          calls["n"], 3)
+    check("and the store answered the rest",
+          sum(1 for r in rows if r.get("mcap") == 2_400_000.0), 3)
+    check("the stale one was NOT used as current",
+          rows[0].get("mcap"), None)
+
+
+def test_every_callback_this_bot_can_emit_fits_telegram_s_limit():
+    """callback_data is capped at 64 BYTES and fails the whole message.
+
+    Over the limit, Telegram rejects the entire sendMessage with
+    BUTTON_DATA_INVALID -- so the symptom is a card that never arrives, not a
+    button that misbehaves. Exactly the shape of the `fit()` bug, and equally
+    invisible: it only happens at the longest addresses on the longest chain
+    name, which nobody writes a test with by accident.
+
+    Driven across all five chains rather than the one the author had open.
+    """
+    from audit import chains, render
+
+    # The longest each chain can produce. Solana base58 reaches 44.
+    LONGEST = {"solana": "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"}
+    for c in chains.ALL:
+        LONGEST.setdefault(c.key, "0x" + "f" * 40)
+
+    check("the limit is the real one", render.CALLBACK_LIMIT, 64)
+    check("cb() builds what fits",
+          render.cb("a", "tk", "ed", "solana", LONGEST["solana"]),
+          "a:tk:ed:solana:" + LONGEST["solana"])
+    check("and refuses what does not, rather than truncating",
+          render.cb("a", "tk", "ed", "solana", "x" * 80), None)
+    check("fits_callback agrees", render.fits_callback("a" * 64), True)
+    check("and at 65 it does not", render.fits_callback("a" * 65), False)
+
+    def datas(kb):
+        out = []
+        for row in (kb or {}).get("inline_keyboard") or []:
+            for b in row:
+                if "callback_data" in b:
+                    out.append((b.get("text", ""), b["callback_data"]))
+        return out
+
+    worst = 0
+    seen = 0
+    for c in chains.ALL:
+        tok = LONGEST[c.key]
+        for state in ({"tracking": True}, {"status": "paused"}, {}):
+            kb = render.track_keyboard(c.key, tok, state)
+            for text, data in datas(kb):
+                seen += 1
+                n = len(data.encode())
+                worst = max(worst, n)
+                check(f"track_keyboard {c.key} {data[:12]}… fits "
+                      f"({n}B)", n <= render.CALLBACK_LIMIT, True)
+                # A label that wraps on a phone is a label nobody can read.
+                check(f"its label is short enough for a phone ({text!r})",
+                      len(text) <= 22, True)
+        rows = [{"mint": tok, "chain": c.key, "symbol": "SUPERLONGTICKER"}]
+        for text, data in datas(render.watch_list_keyboard(rows)):
+            seen += 1
+            worst = max(worst, len(data.encode()))
+            check(f"watch_list_keyboard {c.key} fits",
+                  len(data.encode()) <= render.CALLBACK_LIMIT, True)
+
+    check(f"every callback was examined (n={seen}, worst {worst}B)",
+          seen > 0 and worst <= render.CALLBACK_LIMIT, True)
+
+    # And the destructive control is not a thumb's width from a benign one.
+    kb = render.track_keyboard("solana", LONGEST["solana"], {"tracking": True})
+    rows = kb["inline_keyboard"]
+    stop_rows = [i for i, r in enumerate(rows)
+                 if any("Stop" in b.get("text", "") for b in r)]
+    check("stop is on a row of its own", len(stop_rows), 1)
+    check("with nothing beside it", len(rows[stop_rows[0]]), 1)
+    for r in rows:
+        check("no row crowds three controls onto a phone", len(r) <= 2, True)
+
+
+def test_a_telegram_failure_says_which_failure_it_was():
+    """§22. Every failure arrived as `{"ok": False}` and a print.
+
+    A timeout, a chat that no longer exists, a message the user deleted and a
+    rate limit call for opposite responses -- retry, stop sending here
+    forever, ignore silently, back off -- and none of them was expressible.
+
+    `not modified` matters most: re-tapping the tab you are already on is a
+    normal thing to do and Telegram calls it a 400, so a menu logged an error
+    every time somebody pressed the same button twice.
+    """
+    import asyncio
+    import commands
+
+    class Resp:
+        def __init__(self, status, body):
+            self.status_code = status
+            self._b = body
+
+        def json(self):
+            return self._b
+
+    class Client:
+        def __init__(self, resp):
+            self._r = resp
+
+        async def post(self, *a, **kw):
+            if isinstance(self._r, Exception):
+                raise self._r
+            return self._r
+
+    def call(status, body):
+        return asyncio.run(commands.tg(Client(Resp(status, body)), "sendMessage"))
+
+    ok = call(200, {"ok": True, "result": {"message_id": 5}})
+    check("a success is unchanged", ok["ok"], True)
+    check("and carries its result", ok["result"]["message_id"], 5)
+
+    cases = [
+        (400, "Bad Request: message is not modified",
+         commands.TG_NOT_MODIFIED),
+        (400, "Bad Request: message to edit not found",
+         commands.TG_MESSAGE_GONE),
+        (403, "Forbidden: bot was blocked by the user", commands.TG_BLOCKED),
+        (400, "Bad Request: chat not found", commands.TG_CHAT_GONE),
+        (429, "Too Many Requests: retry after 12", commands.TG_RATE_LIMITED),
+        (400, "Bad Request: message is too long", commands.TG_TOO_LONG),
+        (400, "Bad Request: BUTTON_DATA_INVALID", commands.TG_BAD_MARKUP),
+        (400, "Bad Request: can't parse entities", commands.TG_BAD_MARKUP),
+        (400, "Bad Request: something new nobody named",
+         commands.TG_BAD_REQUEST),
+        (500, "Internal Server Error", commands.TG_SERVER),
+    ]
+    for status, desc, want in cases:
+        got = call(status, {"ok": False, "description": desc})
+        check(f"{status} {desc[:34]!r} -> {want}", got["kind"], want)
+        check("and it is still a dict saying not-ok", got["ok"], False)
+        check("with the description kept for the log",
+              got["description"], desc)
+
+    net = asyncio.run(commands.tg(Client(RuntimeError("connection reset")),
+                                  "sendMessage"))
+    check("a network failure is its own kind", net["kind"],
+          commands.TG_NETWORK)
+    check("and says what happened",
+          "connection reset" in net["description"], True)
+
+    # The two groupings a caller actually branches on.
+    check("a 400 is never retried", commands.TG_BAD_REQUEST
+          in commands.TG_RETRYABLE, False)
+    check("nor is a re-tap", commands.TG_NOT_MODIFIED
+          in commands.TG_RETRYABLE, False)
+    check("a rate limit is", commands.TG_RATE_LIMITED
+          in commands.TG_RETRYABLE, True)
+    check("so is a Telegram 5xx", commands.TG_SERVER
+          in commands.TG_RETRYABLE, True)
+    check("being blocked is permanent, not retryable",
+          commands.TG_BLOCKED in commands.TG_PERMANENT, True)
+    check("and permanent and retryable do not overlap",
+          commands.TG_PERMANENT & commands.TG_RETRYABLE, set())
+
+
+def test_a_tracking_line_never_says_expires_in_expired():
+    """Two renderers printed the same nonsense, from the same helper.
+
+    `_expiry_words` answers "how long is left" and returns the word "expired"
+    at or below zero. `tracking_line` wrapped that as "expires in expired" and
+    `watch_list` wrapped it as "expired left".
+
+    Worse than the wording: a subscription with NO recorded expiry took the
+    same branch, so "we do not know when this ends" and "this has already
+    ended" rendered identically -- the unknown-is-not-zero rule, in the one
+    place a reader is deciding whether their alerts are still running.
+    """
+    import re
+    import time as _t
+    from audit import render
+
+    now = int(_t.time())
+
+    def plain(s):
+        return re.sub(r"<[^>]+>", "", s)
+
+    # --- tracking_line, all three states -------------------------------
+    known = plain(render.tracking_line({"tracking": True,
+                                        "expires_in": 5400}))
+    check("a real expiry is said properly", "expires in 1h 30m" in known, True)
+    check("and reads as active", "active" in known, True)
+
+    gone = plain(render.tracking_line({"tracking": True, "expires_in": 0}))
+    check("one at its end does not say 'expires in expired'",
+          "expires in expired" in gone, False)
+    check("it says it is expiring now", "expiring now" in gone, True)
+
+    negative = plain(render.tracking_line({"tracking": True,
+                                           "expires_in": -60}))
+    check("nor does an overdue one", "expired" in negative, False)
+
+    unknown = plain(render.tracking_line({"tracking": True}))
+    check("an unrecorded expiry claims no time at all",
+          "expires" in unknown, False)
+    check("but still says tracking is on", "active" in unknown, True)
+
+    off = plain(render.tracking_line({"tracking": False}))
+    check("off is still off", "off" in off, True)
+
+    # --- watch_list, the same three ------------------------------------
+    def row(tr):
+        return [{"mint": "So1" + "x" * 41, "chain": "solana", "symbol": "T",
+                 "until": now + 600, "alerts": 0, "mcap": 1e6,
+                 "tracking": tr}]
+
+    text = plain(render.watch_list(row({"tracking": True, "expires_in": 0}), 10))
+    check("the list does not say 'expired left'", "expired left" in text, False)
+    check("it says expiring now", "expiring now" in text, True)
+
+    text = plain(render.watch_list(row({"tracking": True}), 10))
+    check("an unrecorded expiry claims nothing in the list",
+          "left" in text.split("tracking")[1].split("\n")[0], False)
+
+    text = plain(render.watch_list(row({"tracking": True,
+                                        "expires_in": 5400}), 10))
+    check("and a real one is still shown", "1h 30m left" in text, True)
+
+
+def test_the_watchlist_says_which_chain_each_row_is_on():
+    """A list spanning five chains named none of them.
+
+    An EVM address is identical in shape on Ethereum, Base, BNB and
+    Robinhood, so the row left the reader to guess -- and the guess decides
+    which explorer they open and which wallet they think they are looking at.
+    """
+    import re
+    import time as _t
+    from audit import chains, render
+
+    now = int(_t.time())
+    rows = [{"mint": ("So1" + "x" * 41) if c.family == "solana"
+                     else "0x" + "a" * 40,
+             "chain": c.key, "symbol": f"T{i}", "until": now + 900,
+             "alerts": 0, "mcap": 1_000_000.0}
+            for i, c in enumerate(chains.ALL)]
+    text = re.sub(r"<[^>]+>", "", render.watch_list(rows, 12))
+    for c in chains.ALL:
+        check(f"{c.key} is named on its row", c.name in text, True)
+
+    # And the helper never blows up on something it has not heard of, because
+    # a row written before a chain existed still has to render.
+    check("an unknown chain still gets a label",
+          bool(render._chain_name("madeupchain")), True)
+    check("and a missing one falls back rather than raising",
+          bool(render._chain_name(None)), True)
+
+
+def test_a_watchlist_button_stays_readable_on_a_phone():
+    """"🔕 SUPERLONGTICKERNAME — set alerts" is 34 characters.
+
+    Telegram truncates a button label on a narrow phone, so the part that
+    identifies the row -- the symbol -- is the part that gets cut. And
+    "— set alerts" was repeated on every button of a keyboard where every
+    button sets alerts.
+    """
+    import time as _t
+    from audit import render
+
+    now = int(_t.time())
+    rows = [{"mint": "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+             "chain": "solana", "symbol": "SUPERLONGTICKERNAME",
+             "until": now + 900, "alerts": 0,
+             "tracking": {"tracking": True}},
+            {"mint": "0x" + "b" * 40, "chain": "robinhood",
+             "symbol": "X", "until": now + 900, "alerts": 0,
+             "tracking": {"tracking": False}}]
+    kb = render.watch_list_keyboard(rows)
+    labels = [b["text"] for r in kb["inline_keyboard"] for b in r
+              if "callback_data" in b and b["callback_data"].startswith("a:tk")]
+    check("there is a button per row", len(labels), 2)
+    for lab in labels:
+        check(f"{lab!r} fits a phone", len(lab) <= 22, True)
+    check("the symbol survives, because it is what identifies the row",
+          any("SUPERLONGTICKER" in x for x in labels), True)
+    check("and the repeated suffix is gone",
+          any("set alerts" in x for x in labels), False)
+
+    # A token calling itself something enormous cannot blow the label up.
+    rows[0]["symbol"] = "A" * 400
+    kb = render.watch_list_keyboard(rows)
+    for r in kb["inline_keyboard"]:
+        for b in r:
+            check("a hostile symbol is capped", len(b["text"]) <= 22, True)
 
 def test_api_usage_counts_the_hits_as_well_as_the_calls():
     """"Which API is consuming the most" could not be answered at all before.

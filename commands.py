@@ -49,13 +49,93 @@ API = "https://api.telegram.org/bot{}/{}"
 
 
 
+# What went wrong, as something a caller can branch on. §22.
+#
+# Every Telegram failure used to arrive as `{"ok": False}` and a print, so a
+# timeout, a chat that no longer exists, a message the user deleted and a rate
+# limit were the same value. They call for opposite responses -- retry, stop
+# sending to this chat forever, ignore silently, back off -- and none of them
+# was expressible.
+#
+# `NOT_MODIFIED` matters most in practice: tapping the button you are already
+# on is a normal thing to do, and Telegram calls it a 400. Treating it as a
+# failure is how a menu came to log an error every time somebody pressed the
+# same tab twice.
+TG_OK = "ok"
+TG_NOT_MODIFIED = "not_modified"      # benign: the user re-tapped the same state
+TG_MESSAGE_GONE = "message_gone"      # deleted or too old to edit
+TG_BLOCKED = "blocked"                # the user or chat has cut us off
+TG_CHAT_GONE = "chat_gone"            # chat not found / bot removed
+TG_RATE_LIMITED = "rate_limited"      # 429, with retry_after
+TG_TOO_LONG = "too_long"              # our fault: the card did not fit
+TG_BAD_MARKUP = "bad_markup"          # our fault: keyboard or HTML rejected
+TG_BAD_REQUEST = "bad_request"        # some other 400 we have not named
+TG_SERVER = "server"                  # 5xx at Telegram's end; retryable
+TG_NETWORK = "network"                # never reached Telegram; retryable
+
+# Which failures are worth trying again. A 400 is our own mistake repeated,
+# and retrying it is how one bad card becomes a hundred API calls.
+TG_RETRYABLE = frozenset({TG_RATE_LIMITED, TG_SERVER, TG_NETWORK})
+# ...and which mean stop sending to this chat rather than try harder.
+TG_PERMANENT = frozenset({TG_BLOCKED, TG_CHAT_GONE})
+
+
+def _classify(status: int | None, description: str) -> str:
+    d = (description or "").lower()
+    if status == 429:
+        return TG_RATE_LIMITED
+    if status and status >= 500:
+        return TG_SERVER
+    if "not modified" in d:
+        return TG_NOT_MODIFIED
+    if "message to edit not found" in d or "message can't be edited" in d \
+            or "message to delete not found" in d:
+        return TG_MESSAGE_GONE
+    if "blocked" in d or "user is deactivated" in d:
+        return TG_BLOCKED
+    if "chat not found" in d or "kicked" in d or "not a member" in d:
+        return TG_CHAT_GONE
+    if "too long" in d:
+        return TG_TOO_LONG
+    if "button_data_invalid" in d or "reply markup" in d \
+            or "can't parse" in d or "entities" in d:
+        return TG_BAD_MARKUP
+    return TG_BAD_REQUEST
+
+
 async def tg(client: httpx.AsyncClient, method: str, **payload):
+    """One Telegram API call, with the failure named rather than flattened.
+
+    Always returns a dict carrying `ok`. On failure it also carries `kind`
+    (one of the TG_* codes), `error_code` and `description`, so a caller can
+    tell a re-tap from a deleted chat. Callers that only check `ok` are
+    unaffected, which is why this shape rather than an exception.
+
+    Never raises: a Telegram outage must not take a webhook handler with it.
+    """
     try:
-        r = await client.post(API.format(TELEGRAM_TOKEN, method), json=payload, timeout=20)
-        return r.json()
+        r = await client.post(API.format(TELEGRAM_TOKEN, method),
+                              json=payload, timeout=20)
     except Exception as e:
-        print("[tg]", method, type(e).__name__, e)
-        return {"ok": False}
+        print(f"[tg] {method} {TG_NETWORK} {type(e).__name__}: {str(e)[:120]}")
+        return {"ok": False, "kind": TG_NETWORK,
+                "description": f"{type(e).__name__}: {str(e)[:120]}"}
+    try:
+        body = r.json()
+    except Exception:                                    # noqa: BLE001
+        body = {}
+    if body.get("ok"):
+        return body
+    kind = _classify(r.status_code, body.get("description") or "")
+    body.setdefault("ok", False)
+    body["kind"] = kind
+    body.setdefault("error_code", r.status_code)
+    # A re-tap is not an error and must not read like one in the log; it is
+    # the single most common "failure" the bot sees.
+    if kind != TG_NOT_MODIFIED:
+        print(f"[tg] {method} {kind} {r.status_code} "
+              f"{str(body.get('description'))[:120]}")
+    return body
 
 
 async def reply(client, chat_id, text, reply_to=None, markup=None):
@@ -745,12 +825,47 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
         if rows:
             shown = rows[:watch.MAX_PER_CHAT]
 
+            # §11. The STORE first, and only then a provider.
+            #
+            # Opening a list is not a reason to spend a provider call per row.
+            # The performance sweep already writes a market snapshot for every
+            # token it measures, so for anything this bot has alerted on the
+            # number is already here -- one query for the whole list, no
+            # provider call, no rate limit, and it works during a DexScreener
+            # cooldown when the live chain below would return nothing at all.
+            #
+            # Ten minutes, because a watchlist answers "roughly where is this
+            # now" rather than "what is the price this second"; anything older
+            # falls through to the live chain exactly as before. The age
+            # travels with the row so the card can say how fresh it is instead
+            # of implying it is current.
+            SNAPSHOT_FRESH = 600
+            try:
+                from data import repo as _repo
+                snaps = _repo.latest_snapshots(
+                    [(t.get("chain") or "solana", t["mint"]) for t in shown
+                     if t.get("mint")])
+            except Exception:                            # noqa: BLE001
+                snaps = {}
+            if snaps:
+                from data.models import norm_address as _norm
+                nowts = int(time.time())
+                for t in shown:
+                    ch = t.get("chain") or "solana"
+                    s = snaps.get((ch, _norm(ch, t.get("mint") or "")))
+                    age = nowts - int((s or {}).get("ts") or 0) if s else None
+                    if s and s.get("mcap_usd") and age is not None \
+                            and age <= SNAPSHOT_FRESH:
+                        t["mcap"] = s["mcap_usd"]
+                        t["mcap_age"] = age
+
             async def dex(t):
                 try:
                     t["mcap"] = (await market.get_market(client, t["mint"]) or {}).get("marketCap")
                 except Exception:
                     t["mcap"] = None
-            await asyncio.gather(*(dex(t) for t in shown))
+            # Only the rows the store could not answer.
+            await asyncio.gather(*(dex(t) for t in shown if not t.get("mcap")))
 
             if blanks := [t for t in shown if not t.get("mcap")]:
                 try:

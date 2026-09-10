@@ -16,6 +16,50 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.11.111",
+        "headline": "Six things the bot was saying that were not true",
+        "notes": [
+            "<b>A Telegram pass: bugs you could see on a phone, and one you "
+            "could not.</b> Nothing about how alerts are decided has "
+            "changed.",
+        ],
+        "fixed": [
+            "<b>«Tracking: active · expires in expired».</b> Two different "
+            "cards printed it, from the same helper. And a subscription with "
+            "no recorded end date took the same path — so «we do not know "
+            "when this stops» and «this has already stopped» read "
+            "identically, on the line you check to find out whether your "
+            "alerts are still running.",
+            "<b>The watchlist never said which chain a token was on.</b> An "
+            "address looks identical on Ethereum, Base, BNB and Robinhood, so "
+            "the row left you to guess — and the guess decides which explorer "
+            "you open.",
+            "<b>Watchlist buttons were too long to read on a phone.</b> "
+            "«🔕 SUPERLONGTICKERNAME — set alerts» is 34 characters, so the "
+            "part that gets cut is the ticker — the only part that says which "
+            "row it is. The «set alerts» was on every button of a keyboard "
+            "where every button sets alerts.",
+            "<b>Opening /watchlist spent a market lookup per token.</b> It "
+            "reads the stored reading first now and only asks a provider for "
+            "what is missing or older than ten minutes — so the list still "
+            "works while DexScreener is refusing us, which is exactly when "
+            "you are most likely to open it.",
+            "<b>Stop tracking sat a thumb's width from Pause.</b> Three "
+            "controls across a phone; the destructive one has its own row "
+            "now.",
+            "<b>Every Telegram failure looked the same internally.</b> A "
+            "timeout, a chat that no longer exists, a message you deleted and "
+            "a rate limit all arrived as «failed». They need opposite "
+            "responses, and re-tapping the tab you are already on — which "
+            "Telegram calls an error — was being logged as one every time.",
+        ],
+        "known": [
+            "<b>Long fact lines still wrap on a narrow phone.</b> The chain "
+            "and the market cap come first, so the important half is on the "
+            "first line.",
+        ],
+    },
+    {
         "version": "2026.09.11.110",
         "headline": "The dashboard got faster, and the home page got shorter",
         "notes": [

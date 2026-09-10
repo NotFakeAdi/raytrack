@@ -19,6 +19,42 @@ from . import worth as _worth
 
 CAP = 4096
 
+# Telegram's Bot API limit on callback_data, in BYTES rather than characters.
+#
+# It fails the same way `fit()` exists for: over the limit, the API rejects
+# the WHOLE sendMessage with BUTTON_DATA_INVALID, so the symptom is a card
+# that never arrives rather than a button that misbehaves. And it only
+# happens at the longest addresses -- a 44-character Solana mint under the
+# longest chain name -- so it passes every test written with a short one.
+#
+# Measured 2026-09-11 across every callback this bot can emit: the worst is
+# `a:tk:ed:robinhood:` plus a 42-byte EVM address at 60, and
+# `a:tk:ed:solana:` plus a 44-character mint at 59. Nothing is over today.
+# Four bytes of headroom is not a margin anybody should rely on by accident,
+# which is what `cb()` is for.
+CALLBACK_LIMIT = 64
+
+
+def cb(*parts) -> str | None:
+    """Callback data from its parts, or None if it will not fit.
+
+    None rather than a truncated string, and that is the whole point: a
+    truncated address in a callback is a button that acts on the WRONG token,
+    which is worse than a button that is not there. Callers drop the button
+    and say so -- `watch_list_keyboard` already does exactly that.
+
+    Every builder in this file goes through here so a prefix that grows later
+    cannot silently push a keyboard over the limit; the test drives all five
+    chains against every prefix.
+    """
+    data = ":".join(str(p) for p in parts if p not in (None, ""))
+    return data if len(data.encode()) <= CALLBACK_LIMIT else None
+
+
+def fits_callback(data: str) -> bool:
+    """Whether one already-built callback string is within the limit."""
+    return len(str(data).encode()) <= CALLBACK_LIMIT
+
 
 def fit(lines, cap: int = CAP, note: str | None = None) -> str:
     """Join lines, and drop whole lines rather than cut one in half.
@@ -1658,6 +1694,11 @@ def watch_list(rows: list[dict], cap: int = 10) -> str:
         L.append(f"<b>{esc(t.get('symbol') or '?')}</b> — {_left(left)} left")
 
         line = []
+        # The chain, first, because this list spans five of them and a row
+        # that does not say which one leaves the reader to guess from the
+        # address shape -- which does not distinguish Ethereum from Base from
+        # BNB at all.
+        line.append(_chain_name(t.get("chain")))
         if t.get("mcap"):
             line.append(f"{money(t['mcap'])} mc")
             # Only when it has actually moved. "+0.0% since watched" on a watch
@@ -1679,7 +1720,19 @@ def watch_list(rows: list[dict], cap: int = 10) -> str:
         # bot is doing work it is not.
         if (tr := t.get("tracking")) is not None:
             if tr.get("tracking"):
-                L.append(f"<i>🔔 tracking · {esc(_expiry_words(tr.get('expires_in')))} left"
+                # The same expiry bug `tracking_line` carried, in a second
+                # renderer: `_expiry_words` returns "expired" at or below
+                # zero, and this wrapped it as "expired left". A subscription
+                # with no recorded expiry took the same path, so "we do not
+                # know when this ends" and "this has ended" read identically.
+                raw = tr.get("expires_in")
+                if raw is None:
+                    when = ""
+                elif int(raw) <= 0:
+                    when = " · expiring now"
+                else:
+                    when = f" · {esc(_expiry_words(raw))} left"
+                L.append(f"<i>🔔 tracking{when}"
                          + (f" · {esc(' · '.join(tr.get('intervals') or []))}"
                             if tr.get("intervals") else "") + "</i>")
             else:
@@ -1729,12 +1782,20 @@ def watch_list_keyboard(rows: list[dict]) -> dict | None:
     for t in rows[:BUTTON_ROWS]:
         mint = t.get("mint") or ""
         chain = t.get("chain") or "solana"
-        data = f"a:tk:ed:{chain}:{mint}"
-        if not mint or len(data.encode()) > 64:
+        data = cb("a", "tk", "ed", chain, mint)
+        if not mint or not data:
             continue
         on = bool((t.get("tracking") or {}).get("tracking"))
-        kb.append([{"text": f"{'🔔' if on else '🔕'} "
-                            f"{t.get('symbol') or mint[:6]} — set alerts",
+        # The label is the SYMBOL and a bell, and nothing else.
+        #
+        # It was "🔕 SUPERLONGTICKERNAME — set alerts", 34 characters, which
+        # Telegram truncates on a narrow phone -- so the part that identifies
+        # the row is the part that gets cut. "— set alerts" was repeated on
+        # every button in a keyboard where every button sets alerts, which is
+        # a word count nobody reads twice. Capped, because a symbol is
+        # attacker-controlled text and a token can call itself anything.
+        sym = str(t.get("symbol") or mint[:6])[:18]
+        kb.append([{"text": f"{'🔔' if on else '🔕'} {sym}",
                     "callback_data": data}])
     # If the sanity bound trimmed anything, say so on the keyboard itself.
     # A row in the card with no button and no explanation is exactly the
@@ -3188,8 +3249,20 @@ def tracking_line(state: dict | None) -> str:
         if status in ("paused", "expired", "stopped"):
             return f"🔕 <b>Tracking:</b> <i>{esc(status)}</i>"
         return "🔕 <b>Tracking:</b> <i>off</i>"
-    left = _expiry_words(st.get("expires_in"))
-    return f"🔔 <b>Tracking:</b> active · <i>expires in {esc(left)}</i>"
+    # Three cases, and two of them used to print the same nonsense.
+    #
+    # `_expiry_words` answers "how long is left" and returns "expired" for
+    # anything at or below zero, which this line then wrapped as "expires in
+    # expired". Worse, a subscription with NO expiry recorded took the same
+    # path -- so "we do not know when this ends" and "this has already ended"
+    # rendered identically, and neither of them was what the line said.
+    raw = st.get("expires_in")
+    if raw is None:
+        return "🔔 <b>Tracking:</b> active"
+    if int(raw) <= 0:
+        return "🔔 <b>Tracking:</b> active · <i>expiring now</i>"
+    return (f"🔔 <b>Tracking:</b> active · "
+            f"<i>expires in {esc(_expiry_words(raw))}</i>")
 
 
 def track_offer(state: dict | None = None) -> list[str]:
@@ -3214,23 +3287,37 @@ def track_keyboard(chain: str, token: str, state: dict | None = None) -> dict:
     callback_data must stay under Telegram's 64 bytes. "a:tk:on:solana:" is
     sixteen and a Solana mint is up to 44, which fits; the chain is spelled in
     full rather than abbreviated because a one-letter code is the kind of thing
-    that means `base` in one file and `bnb` in another.
+    that means `base` in one file and `bnb` in another. Built through `cb()`
+    so a prefix that grows later drops the button rather than making Telegram
+    reject the whole card.
+
+    Two buttons a row, and STOP on its own. Three controls across a phone puts
+    "🛑 Stop" a thumb's width from "⏸ Pause", and those are not equivalent
+    mistakes -- one is recoverable in a tap and the other ends the
+    subscription. The same reason `Confirm` exists for unwatch-all.
     """
     st = state or {}
+
+    def row(*specs):
+        """A row of (text, *parts), dropping any button that will not fit."""
+        out = []
+        for text, *parts in specs:
+            data = cb(*parts)
+            if data:
+                out.append({"text": text, "callback_data": data})
+        return out
+
     if st.get("tracking"):
-        return {"inline_keyboard": [[
-            {"text": "⚙️ Edit alerts", "callback_data": f"a:tk:ed:{chain}:{token}"},
-            {"text": "⏸ Pause", "callback_data": f"a:tk:pa:{chain}:{token}"},
-            {"text": "🛑 Stop", "callback_data": f"a:tk:st:{chain}:{token}"},
-        ]]}
+        rows = [row(("⚙️ Edit alerts", "a", "tk", "ed", chain, token),
+                    ("⏸ Pause", "a", "tk", "pa", chain, token)),
+                row(("🛑 Stop tracking", "a", "tk", "st", chain, token))]
+        return {"inline_keyboard": [r for r in rows if r]}
     if (st.get("status") or "") in ("paused",):
-        return {"inline_keyboard": [[
-            {"text": "▶️ Resume", "callback_data": f"a:tk:re:{chain}:{token}"},
-            {"text": "⚙️ Edit alerts", "callback_data": f"a:tk:ed:{chain}:{token}"},
-        ]]}
-    return {"inline_keyboard": [[
-        {"text": "🔔 Track this token", "callback_data": f"a:tk:ed:{chain}:{token}"},
-    ]]}
+        return {"inline_keyboard": [row(
+            ("▶️ Resume", "a", "tk", "re", chain, token),
+            ("⚙️ Edit alerts", "a", "tk", "ed", chain, token))]}
+    return {"inline_keyboard": [row(
+        ("🔔 Track this token", "a", "tk", "ed", chain, token))]}
 
 
 def tracking_panel(state: dict, token: str, symbol=None,
@@ -3256,8 +3343,19 @@ def tracking_panel(state: dict, token: str, symbol=None,
         evs = state.get("events") or []
         L += ["", f"<b>Checks every</b> {esc(' · '.join(ivals)) if ivals else '—'}"]
         if evs:
-            shown = [names.get(e, e) for e in evs]
-            L += [f"<b>Tells you about</b> {esc(', '.join(shown))}"]
+            # Display names, and the raw key only when the service did not
+            # supply one -- `price_move, mcap_move, liquidity_drop,
+            # volume_spike, wallet_buy` was 79 characters of internal
+            # identifiers on a screen 36 wide.
+            shown = [names.get(e, e.replace("_", " ")) for e in evs]
+            # One per line past three: a comma list this long wraps into an
+            # unreadable block on a phone, and the whole point of the panel
+            # is to see at a glance what is switched on.
+            if len(shown) > 3:
+                L += ["<b>Tells you about</b>"]
+                L += [f"• {esc(x)}" for x in shown]
+            else:
+                L += [f"<b>Tells you about</b> {esc(', '.join(shown))}"]
         else:
             L += ["<b>Tells you about</b> <i>nothing selected</i>"]
 
@@ -3511,6 +3609,19 @@ def _gap_words_deploy(days) -> str:
     if d < 730:
         return f"{d / 30.0:.0f} months ago"
     return f"{d / 365.0:.1f} years ago"
+
+
+def _chain_name(chain) -> str:
+    """The chain's display name, falling back to whatever it was called.
+
+    Never raises and never returns empty: a row that omits the chain is a row
+    the reader has to guess about, and an EVM address looks identical on
+    Ethereum, Base, BNB and Robinhood.
+    """
+    try:
+        return chains.get(chain).name
+    except Exception:                                        # noqa: BLE001
+        return str(chain or "solana").title()
 
 
 def _chain_reads_wallets(chain) -> bool:

@@ -811,8 +811,47 @@ Live pass, 60 deployments observed / 12 validated: [live]
     alert_mode            actionable_only
     min_liquidity         $1,000
     max_allowed_risk      HIGH
-    require_tradeable     off (superseded by the capability-aware policy)
     block_sell_failures   off (BUYABLE_ONLY is already non-actionable)
+
+`require_tradeable` was REMOVED. It contradicted `alert_mode`: on, an
+unverified candidate came out BLOCKED; off, the same candidate came out
+INTELLIGENCE_ONLY -- two settings deciding one thing in opposite directions,
+and the card could not say which had spoken. A stored value from before the
+change is ignored rather than honoured.
+
+### One control per decision [code]
+
+| decision | controlled by |
+|---|---|
+| confirmed conditions, and this chat's floors | the risk gate (`deploy_risk.gate`) |
+| whether a verified route is required | `actionability.decide` — capability-aware, not a setting |
+| whether INTELLIGENCE_ONLY reaches Telegram | `alert_mode` |
+| whether an unverified sell blocks rather than warns | `block_sell_failures` |
+
+Final Telegram behaviour: ACTIONABLE sends; INTELLIGENCE_ONLY sends only under
+`actionable_and_intel`; BLOCKED never sends.
+
+### BUYABLE_ONLY is UNVERIFIED, not a confirmed failure [code]
+
+`token_check` establishes that the buy routed and the sell leg did not answer.
+Mapping that to `SELL_CHECK_FAILED` -- "the sell leg was refused" -- claimed a
+finding nobody made. Two separate flags now:
+
+    SELLABILITY_UNVERIFIED        what BUYABLE_ONLY actually means
+    SELL_CHECK_FAILED_CONFIRMED   a sell established as failing
+
+Nothing in this build can produce the second. It exists so the first cannot
+quietly occupy its meaning.
+
+### The card never prints an internal state [code]
+
+    VERIFIED          both legs quoted
+    UNVERIFIED        a leg did not answer -- never "not checked" alone
+    NOT VERIFIABLE    this chain has no quote path; not a fault
+    FAILED            the venue refused, or there is no usable market
+
+Suffixed with the actionability, so a reader is never left holding a bare
+state name: `TRADEABILITY: NOT VERIFIABLE — INTELLIGENCE ONLY`.
 
 ### Limitations [limit]
 

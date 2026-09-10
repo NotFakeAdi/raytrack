@@ -68,21 +68,19 @@ LIMITS = {
 #     chat that turned it off would block every alert on every chain forever.
 #     A switch whose only setting is "silence" is a trap, not a control. It
 #     comes back the day a lock registry does.
-#   require_buy_route / require_sell_route -- `require_tradeable` already
-#     means "both legs verified", and three overlapping switches invite a
-#     combination nobody tested.
+#   require_buy_route / require_sell_route / require_tradeable -- all three
+#     asked "must a route be verified", which `alert_mode` now answers on its
+#     own. `require_tradeable` in particular CONTRADICTED it: on, an
+#     unverified candidate came out BLOCKED; off, the same candidate came out
+#     INTELLIGENCE_ONLY, and the card could not say which setting had spoken.
+#     One control per decision.
 #
-# Defaults are conservative WHERE CONSERVATIVE IS NOT THE SAME AS SILENT.
-# `require_tradeable` ships OFF for exactly that reason: tradeability can only
-# ever reach VERIFIED on Solana, because no EVM chain here has a quote path,
-# so defaulting it on would permanently silence four of five chains and look
-# like a broken feed rather than a policy.
+# Defaults are conservative. `alert_mode` carries that weight now, and it is
+# capability-aware rather than a flat switch: a chain that CAN quote a route
+# must verify one before anything is actionable, and a chain that cannot is
+# labelled INTELLIGENCE_ONLY rather than being silently treated as either
+# safe or broken.
 RISK_POLICY = {
-    "require_tradeable": (
-        "Require verified tradeability", False,
-        "Only alert when a route was quoted in BOTH directions. Solana only "
-        "-- no EVM chain in this build has a quote path, so turning this on "
-        "silences Ethereum, Base, BNB and Robinhood entirely."),
     "block_sell_failures": (
         "Block refused sell legs", False,
         "Drop the alert when the sell leg was refused. This is evidence, not "

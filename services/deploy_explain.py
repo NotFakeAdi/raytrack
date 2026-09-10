@@ -255,11 +255,14 @@ def _risk_rules(s: dict) -> dict:
         value = r.get(key, default)
         entry = {"key": key, "name": name, "value": value,
                  "default": default, "why": why, "blocks": None}
-        if key == "require_tradeable" and value:
-            entry["blocks"] = ("Tradeability not verified in both directions "
-                               "— and only Solana can verify it")
-        elif key == "block_sell_failures" and value:
-            entry["blocks"] = "The sell leg was refused"
+        if key == "block_sell_failures" and value:
+            entry["blocks"] = ("A sell leg that did not answer — unverified, "
+                               "not a confirmed failure")
+        elif key == "alert_mode":
+            entry["blocks"] = (
+                None if value == "actionable_and_intel"
+                else "Everything intelligence-only, including every "
+                     "deployment on a chain with no quote path")
         elif key == "min_liquidity" and value:
             # Exact, not abbreviated. `_money` rounds -- it renders a $2,500
             # floor as "$2K" -- which is fine for a market cap and wrong for a
@@ -309,9 +312,13 @@ def _steps(s: dict) -> list[dict]:
          "text": f"It scores at least {int(float(th.get('min_score') or 0))} "
                  f"out of 100."},
         {"stage": fn.TRADEABILITY_CHECKED,
-         "text": ("A buy and a sell route are looked for. "
-                  + ("Both must verify." if r.get("require_tradeable")
-                     else "An unverified route warns rather than blocks."))},
+         "text": ("A buy and a sell route are looked for. On a chain that "
+                  "can quote one, both must verify before the alert is "
+                  "ACTIONABLE; on a chain that cannot, it is "
+                  "INTELLIGENCE_ONLY and "
+                  + ("is still sent, labelled as such."
+                     if r.get("alert_mode") == "actionable_and_intel"
+                     else "is not sent."))},
         {"stage": fn.RISK_GATE_PASSED,
          "text": (f"The token clears your risk policy: liquidity at least "
                   f"${float(r.get('min_liquidity') or 0):,.0f}, risk no worse than "

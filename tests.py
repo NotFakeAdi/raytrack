@@ -15535,17 +15535,30 @@ def test_unknown_is_never_a_pass():
               tv.is_verified_tradeable(v), False)
         check(f"{state} is not a confirmed failure either",
               tv.is_confirmed_untradeable(v), False)
-        ok, code, _why = deploy_risk.gate(
-            deploy_risk.assess(v), v, {"require_tradeable": True})
-        check(f"{state} cannot satisfy require_tradeable", ok, False)
-        check(f"and {state} says which stage refused",
-              code, "BLOCKED_TRADEABILITY_UNVERIFIED")
+        # The gate no longer owns this: `require_tradeable` contradicted
+        # `alert_mode` and was retired. Actionability is what refuses an
+        # unverified candidate now, so that is where it is asserted.
+        from intel import actionability as _act
+        from services import deploy_settings as _st
+        pol = _st.defaults()["risk"]
+        r = deploy_risk.assess(v)
+        ok, gcode, gwhy = deploy_risk.gate(r, v, pol)
+        mode, _c, _w = _act.decide(v, r, pol, chain="solana", gate_ok=ok,
+                                   gate_code=gcode, gate_why=gwhy)
+        check(f"{state} is never actionable", mode == _act.ACTIONABLE, False)
+        check(f"and {state} does not reach Telegram by default",
+              _act.will_send(mode, pol), False)
 
+    from intel import actionability as _act
+    from services import deploy_settings as _st
     good = _val(tradeability__state=tv.BUYABLE_SELLABLE_VERIFIED,
                 liquidity__usd=50_000.0)
-    ok, _code, _why = deploy_risk.gate(deploy_risk.assess(good), good,
-                                       {"require_tradeable": True})
-    check("only a verified round trip satisfies it", ok, True)
+    pol = _st.defaults()["risk"]
+    gr = deploy_risk.assess(good)
+    gok, gc, gw = deploy_risk.gate(gr, good, pol)
+    mode, _c, _w = _act.decide(good, gr, pol, chain="solana", gate_ok=gok,
+                               gate_code=gc, gate_why=gw)
+    check("only a verified round trip is actionable", mode, _act.ACTIONABLE)
 
 
 def test_a_refused_sell_warns_and_a_refused_buy_blocks():
@@ -15562,14 +15575,15 @@ def test_a_refused_sell_warns_and_a_refused_buy_blocks():
     refused_sell = _val(tradeability__state=tv.BUYABLE_ONLY,
                         liquidity__usd=50_000.0)
     r = deploy_risk.assess(refused_sell)
-    check("a refused sell is a warning", deploy_risk.SELL_CHECK_FAILED in r["warnings"], True)
+    check("a refused sell is a warning", deploy_risk.SELLABILITY_UNVERIFIED in r["warnings"], True)
     check("and NOT a blocker", r["blockers"], [])
     ok, _c, _w = deploy_risk.gate(r, refused_sell, {})
     check("so the default policy still allows the alert", ok, True)
     ok2, code2, _w = deploy_risk.gate(r, refused_sell,
                                       {"block_sell_failures": True})
     check("a chat that opts in does block it", ok2, False)
-    check("and is told which rule did it", code2, "BLOCKED_SELL_CHECK_FAILED")
+    check("and is told which rule did it", code2,
+          "BLOCKED_SELLABILITY_UNVERIFIED")
 
     refused_buy = _val(tradeability__state=tv.NO_ACTIONABLE_ROUTE,
                        liquidity__usd=50_000.0)
@@ -15674,8 +15688,15 @@ def test_the_signal_and_the_safety_are_different_numbers():
     check("and says outright it is not a trade rating",
           "not a trade rating" in card, True)
     check("tradeability is printed separately", "TRADEABILITY" in card, True)
-    check("with the failing state named",
-          tv.NO_ACTIONABLE_ROUTE in card, True)
+    # §3: the card prints a word a reader can act on, not the internal state
+    # name. The state itself is what the dashboard shows.
+    # Stripped, because the word sits inside <b> tags on the wire.
+    import re as _re
+    plain = _re.sub("<[^>]+>", "", card)
+    check("with the failure named in the reader's words",
+          "TRADEABILITY: FAILED" in plain, True)
+    check("and the internal state left to the dashboard",
+          tv.NO_ACTIONABLE_ROUTE in card, False)
     for word in ("SAFE", "LEGIT", "NOT A RUG", "GUARANTEED"):
         check(f"the card never says {word}", word in card.upper(), False)
 
@@ -15799,7 +15820,8 @@ def test_the_alert_rules_page_explains_the_security_policy():
     from services import deploy_explain, deploy_settings as st
 
     st.save(5150, enabled=True, chains=["solana"],
-            risk={"min_liquidity": 2500.0, "require_tradeable": True})
+            risk={"min_liquidity": 2500.0,
+                  "alert_mode": "actionable_and_intel"})
     r = deploy_explain.rules(5150)
 
     keys = [p["key"] for p in r["risk"]["policy"]]
@@ -15809,8 +15831,11 @@ def test_the_alert_rules_page_explains_the_security_policy():
     check("and it echoes the exact figure, not a rounded one",
           "$2,500" in (liq["blocks"] or ""), True)
 
-    trade = next(p for p in r["risk"]["policy"] if p["key"] == "require_tradeable")
-    check("a switch that is ON lists its consequence", bool(trade["blocks"]), True)
+    mode = next(p for p in r["risk"]["policy"] if p["key"] == "alert_mode")
+    check("the delivery control is explained", mode["value"],
+          "actionable_and_intel")
+    check("and with it on, nothing is withheld for being intelligence-only",
+          mode["blocks"], None)
 
     check("the steps include the security stage",
           any("route" in s["text"] for s in r["steps"]), True)
@@ -16405,6 +16430,189 @@ def test_the_card_says_what_raytrack_is_telling_you():
               False)
         check("WHY comes before TRADE / RISK",
               c.index("WHY") < c.index("TRADE / RISK"), True)
+
+
+def test_no_unverified_state_can_ever_be_actionable():
+    """SS6, exhaustively rather than by example.
+
+    Driven over EVERY tradeability state the vocabulary defines, so a state
+    added later cannot quietly acquire an actionable path -- which is the way
+    this class of bug actually arrives.
+    """
+    from intel import actionability as act
+    from intel import deploy_risk
+    from intel import token_validation as tv
+    from services import deploy_settings
+
+    states = [v for k, v in vars(tv).items()
+              if k.isupper() and isinstance(v, str)
+              and v in tv.TRADEABILITY_MEANING]
+    check("every state is covered", len(states), len(tv.TRADEABILITY_MEANING))
+
+    pol = deploy_settings.defaults()["risk"]
+    actionable = []
+    for state in states:
+        v = tv.empty("solana")
+        v["tradeability"]["state"] = state
+        v["liquidity"].update({"usd": 25_000.0, "pool": "P" * 20})
+        r = deploy_risk.assess(v, event={"chain": "solana"})
+        ok, code, why = deploy_risk.gate(r, v, pol)
+        mode, _c, _w = act.decide(v, r, pol, chain="solana", gate_ok=ok,
+                                  gate_code=code, gate_why=why)
+        if mode == act.ACTIONABLE:
+            actionable.append(state)
+    check("exactly one state can be actionable",
+          actionable, [tv.BUYABLE_SELLABLE_VERIFIED])
+    check("and it is the one that proved both legs",
+          tv.FULLY_VERIFIED, frozenset({tv.BUYABLE_SELLABLE_VERIFIED}))
+
+
+def test_buyable_only_is_never_called_a_confirmed_sell_failure():
+    """SS2. `token_check` says the sell leg did not ANSWER.
+
+    Mapping that to "the sell leg was refused" claimed a finding nobody made.
+    The two are separate flags now, and nothing in this build can produce the
+    confirmed one -- it exists so the unverified case cannot occupy its
+    meaning.
+    """
+    from intel import deploy_risk
+    from intel import token_validation as tv
+
+    v = tv.empty("solana")
+    v["tradeability"]["state"] = tv.BUYABLE_ONLY
+    v["liquidity"]["usd"] = 25_000.0
+    r = deploy_risk.assess(v, event={"chain": "solana"})
+
+    check("it warns as UNVERIFIED",
+          deploy_risk.SELLABILITY_UNVERIFIED in r["warnings"], True)
+    check("never as a confirmed failure",
+          deploy_risk.SELL_CHECK_FAILED_CONFIRMED in r["risk_flags"], False)
+    check("and the two are different names",
+          deploy_risk.SELLABILITY_UNVERIFIED
+          != deploy_risk.SELL_CHECK_FAILED_CONFIRMED, True)
+
+    words = deploy_risk.FLAG_WORDS[deploy_risk.SELLABILITY_UNVERIFIED]
+    check("the wording says it is not confirmed",
+          "not a confirmed failure" in words, True)
+    check("and does not claim a refusal", "refused" in words, False)
+
+    # The block setting is named for what it blocks.
+    ok, code, _why = deploy_risk.gate(r, v, {"block_sell_failures": True})
+    check("opting in still blocks", ok, False)
+    check("under an honest name", code, "BLOCKED_SELLABILITY_UNVERIFIED")
+
+
+def test_one_setting_per_decision():
+    """SS1. `require_tradeable` and `alert_mode` contradicted each other.
+
+    With the flag on an unverified candidate came out BLOCKED; with it off the
+    same candidate came out INTELLIGENCE_ONLY -- two settings deciding one
+    thing in opposite directions, and the card could not say which had spoken.
+    A stored value from before the change is ignored rather than honoured.
+    """
+    from intel import actionability as act
+    from intel import deploy_risk
+    from intel import token_validation as tv
+    from services import deploy_settings
+
+    check("the setting is no longer offered",
+          "require_tradeable" in deploy_settings.RISK_POLICY, False)
+
+    v = tv.empty("solana")
+    v["tradeability"]["state"] = tv.SELLABILITY_UNKNOWN
+    v["liquidity"].update({"usd": 25_000.0, "pool": "P" * 20})
+    r = deploy_risk.assess(v, event={"chain": "solana"})
+
+    # A stale stored value must not change the answer.
+    stale = dict(deploy_settings.defaults()["risk"])
+    stale["require_tradeable"] = True
+    a_ok, a_code, a_why = deploy_risk.gate(r, v, stale)
+    b_ok, _b, _w = deploy_risk.gate(r, v, deploy_settings.defaults()["risk"])
+    check("the retired flag changes nothing at the gate", a_ok, b_ok)
+
+    mode, _c, _w = act.decide(v, r, stale, chain="solana", gate_ok=a_ok,
+                              gate_code=a_code, gate_why=a_why)
+    check("and the verdict is decided by actionability alone",
+          mode, act.INTELLIGENCE_ONLY)
+
+    check("alert_mode is what controls delivery",
+          act.will_send(act.INTELLIGENCE_ONLY, {"alert_mode": "actionable_only"}),
+          False)
+    check("and turning it up is what sends them",
+          act.will_send(act.INTELLIGENCE_ONLY,
+                        {"alert_mode": "actionable_and_intel"}), True)
+    check("BLOCKED ignores the mode entirely",
+          act.will_send(act.BLOCKED, {"alert_mode": "actionable_and_intel"}),
+          False)
+
+
+def test_a_card_never_says_not_checked_without_saying_why():
+    """SS3. A card that reached a person saying "not checked" and nothing else
+    tells them less than saying nothing."""
+    from audit import render
+    from intel import actionability as act
+    from intel import deploy_risk
+    from intel import token_validation as tv
+
+    def card(chain, state, mode):
+        v = tv.empty(chain)
+        v["tradeability"]["state"] = state
+        v["liquidity"]["usd"] = 20_000.0
+        r = deploy_risk.assess(v, event={"chain": chain})
+        return render.deploy_alert({
+            "event": {"chain": chain, "token": "T" * 40, "symbol": "X",
+                      "source": "test"},
+            "resolution": {"deployer": "D" * 40, "quality": "high"},
+            "history": {}, "funding": {},
+            "score": {"value": 98.0, "band": "EXCEPTIONAL", "why": ["rich"],
+                      "missing": []},
+            "trigger": "rich_deploy", "worth": 9_000_000.0,
+            "validation_view": tv.card_view(v, r),
+            "actionability": {**act.summary(mode), "why": "because"}})
+
+    for chain, state, mode, want in (
+            ("solana", tv.BUYABLE_SELLABLE_VERIFIED, act.ACTIONABLE,
+             "TRADEABILITY: VERIFIED"),
+            ("solana", tv.NOT_CHECKED, act.INTELLIGENCE_ONLY,
+             "TRADEABILITY: UNVERIFIED — INTELLIGENCE ONLY"),
+            ("base", tv.UNSUPPORTED, act.INTELLIGENCE_ONLY,
+             "TRADEABILITY: NOT VERIFIABLE — INTELLIGENCE ONLY"),
+            ("solana", tv.NO_ACTIONABLE_ROUTE, act.BLOCKED,
+             "TRADEABILITY: FAILED — BLOCKED")):
+        c = card(chain, state, mode)
+        import re as _re
+        plain = _re.sub("<[^>]+>", "", c)
+        check(f"{state} reads as {want}", want in plain, True)
+        line = next(l for l in plain.splitlines() if "TRADEABILITY:" in l)
+        check(f"{state} never reads 'not checked' on the tradeability line",
+              "not checked" in line.lower(), False)
+        check(f"{state} shows all four lines",
+              all(w in plain for w in ("DEPLOYMENT SIGNAL", "ALERT:",
+                                       "TRADEABILITY")), True)
+
+
+def test_the_dashboard_gives_no_unverified_state_a_success_tone():
+    """SS6. Green styling on an unknown is the same lie as a passing check."""
+    import io as _io
+    src = _io.open("dashboard/web/src/pages/Deployments.tsx",
+                   encoding="utf-8").read()
+    block = src[src.index("const TRADEABLE_TONE"):src.index("const TRADEABLE_WORDS")]
+    for state in ("SELLABILITY_UNKNOWN", "BUYABILITY_UNKNOWN",
+                  "PROVIDER_UNAVAILABLE", "UNSUPPORTED", "NOT_CHECKED",
+                  "BUYABLE_ONLY"):
+        line = next((l for l in block.splitlines()
+                     if l.strip().startswith(state)), None)
+        check(f"{state} has a tone at all", line is not None, True)
+        check(f"{state} is not styled as a success",
+              bool(line) and '"ok"' in line, False)
+    verified = next(l for l in block.splitlines()
+                    if l.strip().startswith("BUYABLE_SELLABLE_VERIFIED"))
+    check("only the verified state is", '"ok"' in verified, True)
+
+    act = src[src.index("const ACT_TONE"):src.index("const ACT_WORDS")]
+    check("intelligence-only is not a success tone",
+          '"ok"' in next(l for l in act.splitlines()
+                         if l.strip().startswith("INTELLIGENCE_ONLY")), False)
 
 
 def test_the_enrichment_queue_defers_rather_than_discards():

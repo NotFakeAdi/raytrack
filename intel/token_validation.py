@@ -241,7 +241,7 @@ def stamp(v: dict, source: str) -> dict:
 
 
 def is_verified_tradeable(v: dict) -> bool:
-    """Both routes proven. The only thing that may satisfy `require_tradeable`."""
+    """Both routes proven. The only state that can be ACTIONABLE."""
     return ((v.get("tradeability") or {}).get("state")
             in FULLY_VERIFIED)
 
@@ -250,6 +250,23 @@ def is_confirmed_untradeable(v: dict) -> bool:
     """Proven absent, not merely unproven. The only tradeability hard block."""
     return ((v.get("tradeability") or {}).get("state")
             in CONFIRMED_UNTRADEABLE)
+
+
+# §3. Three words a reader can act on, mapped from ten internal states.
+# VERIFIED is reserved for the one state that proved both legs.
+CARD_WORD = {
+    BUYABLE_SELLABLE_VERIFIED: "VERIFIED",
+    BUYABLE_ONLY: "UNVERIFIED",
+    SELLABILITY_UNKNOWN: "UNVERIFIED",
+    BUYABILITY_UNKNOWN: "UNVERIFIED",
+    NO_ACTIONABLE_ROUTE: "FAILED",
+    NO_POOL: "FAILED",
+    TOO_ILLIQUID: "FAILED",
+    PROVIDER_UNAVAILABLE: "UNVERIFIED",
+    # Not a fault and not a failure: this chain has no quote path at all.
+    UNSUPPORTED: "NOT VERIFIABLE",
+    NOT_CHECKED: "UNVERIFIED",
+}
 
 
 def _route_source(chain):
@@ -285,6 +302,10 @@ def card_view(validation: dict | None, risk: dict | None) -> dict | None:
     return {
         "state": state,
         "state_meaning": TRADEABILITY_MEANING.get(state, "not checked"),
+        # §3. The word an ALERT shows. The raw state name is for the
+        # dashboard; a card that reached a person saying "not checked" and
+        # nothing else tells them less than saying nothing at all.
+        "headline": CARD_WORD.get(state, "UNKNOWN"),
         "verified": state in FULLY_VERIFIED,
         "confirmed_untradeable": state in CONFIRMED_UNTRADEABLE,
         "buy": leg(t.get("buy_route")),

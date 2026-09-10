@@ -3572,8 +3572,15 @@ def _deploy_validation_block(a: dict) -> list[str]:
             "⛔" if v.get("confirmed_untradeable") else "⚠️")
     # §8: its own heading, so the WHY block above -- which is about the
     # DEPLOYER -- can never be read as a statement about the token.
+    # §4. The four lines together, so SIGNAL cannot be read on its own.
+    # §3: the WORD, not the internal state name -- a card saying "not checked"
+    # and nothing else tells a reader less than saying nothing.
     L.append("📈 <b>TRADE / RISK</b>")
-    L.append(f"{icon} TRADEABILITY: <b>{esc(str(v.get('state') or 'UNKNOWN'))}</b>")
+    word = str(v.get("headline") or "UNKNOWN")
+    tail = ({"ACTIONABLE": "", "INTELLIGENCE_ONLY": " — INTELLIGENCE ONLY",
+             "BLOCKED": " — BLOCKED"}
+            .get(str((a.get("actionability") or {}).get("mode") or ""), ""))
+    L.append(f"{icon} TRADEABILITY: <b>{esc(word)}</b>{esc(tail)}")
     L.append(f"<i>{esc(str(v.get('state_meaning') or ''))}</i>")
     L.append(f"Buy route: {esc(str(v.get('buy')))} · "
              f"Sell route: {esc(str(v.get('sell')))}")

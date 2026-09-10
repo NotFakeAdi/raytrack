@@ -34,7 +34,17 @@ from intel import token_validation as tv
 
 # ---------------------------------------------------------------- §9 flags
 
-SELL_CHECK_FAILED = "SELL_CHECK_FAILED"
+# §2. Two different findings, and conflating them was the bug.
+#
+# SELLABILITY_UNVERIFIED  the buy routed and the sell leg did not answer.
+#                         `token_check` says exactly this and nothing more.
+# SELL_CHECK_FAILED_CONFIRMED  a sell was actually established as failing.
+#                         Nothing in this build can produce it yet -- it is
+#                         defined so the unverified case can never quietly
+#                         occupy its meaning, which is what happened when
+#                         BUYABLE_ONLY mapped to "the sell leg was refused".
+SELLABILITY_UNVERIFIED = "SELLABILITY_UNVERIFIED"
+SELL_CHECK_FAILED_CONFIRMED = "SELL_CHECK_FAILED_CONFIRMED"
 SELLABILITY_UNKNOWN = "SELLABILITY_UNKNOWN"
 BUYABILITY_UNKNOWN = "BUYABILITY_UNKNOWN"
 NO_ACTIONABLE_ROUTE = "NO_ACTIONABLE_ROUTE"
@@ -55,7 +65,9 @@ PROVIDER_CHECK_FAILED = "PROVIDER_CHECK_FAILED"
 SECURITY_NOT_MEASURED = "SECURITY_NOT_MEASURED"
 
 FLAG_WORDS = {
-    SELL_CHECK_FAILED: "the sell leg was refused",
+    SELLABILITY_UNVERIFIED: ("a buy routes; the sell leg did not answer, "
+                             "which is not a confirmed failure"),
+    SELL_CHECK_FAILED_CONFIRMED: "a sell was established as failing",
     SELLABILITY_UNKNOWN: "sellability could not be established",
     BUYABILITY_UNKNOWN: "the buy leg could not be established",
     NO_ACTIONABLE_ROUTE: "the venue reports this cannot be traded",
@@ -125,7 +137,7 @@ def assess(validation: dict | None, *, event: dict | None = None) -> dict:
         # Evidence, not proof. See token_validation's docstring for the
         # measurement that settled this: a naive version of this check called
         # four perfectly tradeable tokens honeypots.
-        warnings.append(SELL_CHECK_FAILED)
+        warnings.append(SELLABILITY_UNVERIFIED)
     elif state == tv.SELLABILITY_UNKNOWN:
         warnings.append(SELLABILITY_UNKNOWN)
     elif state == tv.BUYABILITY_UNKNOWN:
@@ -210,14 +222,26 @@ def gate(risk: dict, validation: dict, settings: dict) -> tuple[bool, str, str]:
         first = r["blockers"][0]
         return False, f"BLOCKED_{first}", FLAG_WORDS.get(first, first)
 
-    if s.get("require_tradeable") and not tv.is_verified_tradeable(v):
-        state = (v.get("tradeability") or {}).get("state")
-        return (False, "BLOCKED_TRADEABILITY_UNVERIFIED",
-                f"tradeability is {tv.TRADEABILITY_MEANING.get(state, state)}, "
-                f"and this chat requires it verified")
+    # §1. `require_tradeable` USED to live here, and it contradicted the
+    # actionability model that replaced it: with the flag on, an unverified
+    # candidate came out BLOCKED, and with it off the same candidate came out
+    # INTELLIGENCE_ONLY -- two settings deciding one thing, in opposite
+    # directions, with no way to tell from the card which had spoken.
+    #
+    # Exactly one control per decision now:
+    #     the RISK GATE (here)   confirmed conditions and this chat's floors
+    #     ACTIONABILITY          whether a verified route is required
+    #     alert_mode             whether intelligence-only reaches Telegram
+    #
+    # A stored `require_tradeable` from before this change is ignored rather
+    # than honoured, because honouring it would reintroduce the contradiction.
 
-    if s.get("block_sell_failures") and SELL_CHECK_FAILED in (r.get("warnings") or []):
-        return False, "BLOCKED_SELL_CHECK_FAILED", FLAG_WORDS[SELL_CHECK_FAILED]
+    # Named for what it actually blocks: an UNVERIFIED sell, not a confirmed
+    # failed one. A confirmed failure would be a blocker and never reach here.
+    if s.get("block_sell_failures") and SELLABILITY_UNVERIFIED in (
+            r.get("warnings") or []):
+        return (False, "BLOCKED_SELLABILITY_UNVERIFIED",
+                FLAG_WORDS[SELLABILITY_UNVERIFIED])
 
     min_liq = float(s.get("min_liquidity") or 0)
     liq = (v.get("liquidity") or {}).get("usd")

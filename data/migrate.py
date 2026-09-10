@@ -53,6 +53,23 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # a pool" is the fact that record would otherwise lose.
     ("deployments", "ADD COLUMN first_source TEXT_"),
     ("deployments", "ADD COLUMN sources JSON_"),
+    # v13: what the scorer concluded, for candidates that did NOT alert.
+    #
+    # `deploy_diag` replayed the verdict out of `deployment_alerts`, and that
+    # table has a row only for a deployment somebody was sent. So for every
+    # candidate the diagnostic exists to explain, `score` and `trigger` came
+    # back NULL and the answer was always INSUFFICIENT_EVIDENCE -- the tool
+    # built to say why nothing alerted could not see the reason. Stamped here
+    # at enrichment time instead, for every enriched row.
+    ("deployments", "ADD COLUMN disposition TEXT_"),
+    ("deployments", "ADD COLUMN disposition_why TEXT_"),
+    ("deployments", "ADD COLUMN score REAL_"),
+    ("deployments", "ADD COLUMN score_band TEXT_"),
+    ("deployments", "ADD COLUMN trigger_name TEXT_"),
+    ("deployments", "ADD COLUMN deployer_worth REAL_"),
+    ("deployments", "ADD COLUMN funding_usd REAL_"),
+    ("deployments", "ADD COLUMN dormancy_days REAL_"),
+    ("deployments", "ADD COLUMN assessed_at INT_"),
     # v6: the dormancy verdict, frozen at alert time. Added rather than
     # rebuilt, so a store that already holds alert_intel rows keeps them.
     ("alert_intel", "ADD COLUMN dormancy_confidence REAL_"),

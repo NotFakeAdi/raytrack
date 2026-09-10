@@ -1583,11 +1583,18 @@ def intel_deploy_queue(authorization: str | None = Header(default=None)):
     from services import deploy_worker
     state = deploy_worker.health()
     rate = float(state.get("throughput_per_pass") or 0)
+    # Arrivals as well as throughput: without it the estimate answers "how long
+    # if nothing else arrives", which read 311 minutes against a backlog that
+    # grew every one of those minutes.
+    arrivals = state.get("arrivals_per_pass")
+    per_min = 60.0 / max(1, deploy_worker.POLL_SECONDS)
     return {"queue": deploy_store.queue_health(
-                throughput=rate * (60.0 / max(1, deploy_worker.POLL_SECONDS))),
+                throughput=rate * per_min,
+                arrivals=(float(arrivals) * per_min
+                          if arrivals is not None else None)),
             "last_pass": {k: state.get(k) for k in
-                          ("detected", "stored", "enriched", "alerted",
-                           "queued", "failed", "send_attempts",
-                           "send_success", "send_failure",
+                          ("detected", "stored", "touched", "enriched",
+                           "alerted", "queued", "failed", "send_attempts",
+                           "send_success", "send_failure", "arrivals_per_pass",
                            "duplicate_suppressed", "dispositions",
                            "chat_rejections", "per_chat", "last_pass_ts")}}

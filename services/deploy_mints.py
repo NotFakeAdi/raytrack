@@ -204,7 +204,15 @@ async def poll(client, chain) -> dict:
         return out
 
     out["events"] = _events(key, logs or [], to_block)
-    advance(key, to_block, note=f"{len(out['events'])} creation(s)")
+    # The cursor is NOT moved here. `advance` documents itself as being called
+    # only after the range's rows are committed, and calling it from inside the
+    # read broke that promise: `collect()` writes the rows AFTERWARDS, and
+    # `record_deployment` is @safe, so a write that failed returned None while
+    # this had already stepped past the range. Those blocks would never be read
+    # again -- a permanent hole in the record, produced by exactly the kind of
+    # bad minute the cursor exists to survive. The caller advances once the
+    # rows are in.
+    out["advance_to"] = to_block
     return out
 
 

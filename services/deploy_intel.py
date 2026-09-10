@@ -261,6 +261,25 @@ async def assess(client, event: dict, settings: dict, *,
     return out
 
 
+def trigger_for(assessment: dict, settings: dict) -> str | None:
+    """Re-name the trigger for ONE chat, from an assessment already made.
+
+    §4/§6. `assess` runs once per deployment under `_widest` -- the union of
+    every listening chat's triggers -- and stamps a single `trigger` on the
+    result. That is the right way to spend the provider calls and the wrong
+    way to decide what a room gets: `_trigger_for` returns the FIRST match in
+    priority order, so a launch that is both dormant and rich is stamped
+    `dormant_deploy`, and a chat that turned dormant off but left rich on was
+    told TRIGGER_DISABLED for a card it had asked for.
+
+    Cheap: pure arithmetic over what enrichment already resolved, no provider
+    call, no re-assessment. Only the naming is per chat.
+    """
+    a = assessment or {}
+    return _trigger_for(a.get("history") or {}, a.get("funding"),
+                        a.get("worth"), settings or {})
+
+
 def qualifies(assessment: dict, settings: dict) -> tuple[bool, str | None]:
     """Does this reach the bar this chat set? Returns (yes, why-not).
 

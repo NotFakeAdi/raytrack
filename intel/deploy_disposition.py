@@ -84,6 +84,14 @@ FROM_EXCLUSION = {
 # rejections so a quiet feed and a mis-set threshold do not look alike.
 BENIGN = {AWAITING_POOL, DUPLICATE, NO_CHATS, CHAIN_DISABLED, CHAT_DISABLED}
 
+# "the caller did not compute a trigger", as distinct from "the caller computed
+# one and the answer was none". A plain `None` default could not tell those
+# apart, so `trigger or a["trigger"]` fell back to the trigger chosen under
+# `_widest` exactly when a chat had been found to match nothing -- putting the
+# §4 conflation back through the fallback and reporting TRIGGER_DISABLED for a
+# trigger the chat had never been offered.
+_UNSET = object()
+
 
 def from_exclusion(code: str | None) -> str | None:
     """A filter code as a disposition. Unmapped codes report themselves."""
@@ -121,12 +129,18 @@ def candidate(assessment: dict, *, enabled_chats: int = 0) -> tuple[str, str]:
 
 
 def for_chat(assessment: dict, settings: dict, *,
-             already_sent: bool = False) -> tuple[str, str]:
+             already_sent: bool = False, trigger=_UNSET) -> tuple[str, str]:
     """What happens for ONE chat. Never sends; safe to call in a dry run.
 
     Deliberately re-checks everything `candidate` checked plus the chat's own
     floors, because "the shared assessment said yes" is not the same statement
     as "this chat asked for it" -- which is the §4 conflation.
+
+    `trigger` overrides the one stamped on the assessment, and callers should
+    pass the chat's own (`deploy_intel.trigger_for`). The stamped one was
+    chosen under the UNION of every listening chat's triggers and returns the
+    first match in priority order, so a room that disabled the winning trigger
+    was refused a card that a trigger it did enable also matched.
     """
     a = assessment or {}
     s = settings or {}
@@ -144,16 +158,25 @@ def for_chat(assessment: dict, settings: dict, *,
     if f.awaiting_pool(ev):
         return AWAITING_POOL, "no pool yet; nothing to act on"
 
-    trigger = a.get("trigger")
-    if not trigger:
-        return NO_TRIGGER, "no configured trigger describes this deployment"
-    if trigger not in (s.get("triggers") or {}) or not (s.get("triggers") or {}).get(trigger, True):
-        return TRIGGER_DISABLED, f"the {trigger} trigger is off here"
-
+    # Score before trigger, which is the order `candidate` uses -- and the two
+    # must agree. They did not: `candidate` reported INSUFFICIENT_EVIDENCE and
+    # this reported NO_TRIGGER for the same row, so /health showed the last
+    # hundred candidates as `INSUFFICIENT_EVIDENCE 55` at one level and
+    # `NO_TRIGGER 55` at the other and neither panel could be trusted against
+    # the other. Score-first is the right way round because it names the cause:
+    # a trigger needs a `worth` or a classification, so a deployer nothing
+    # could be measured about fails both tests, and "too few axes" is the fact
+    # while "no trigger" is its consequence.
     sc = a.get("score") or {}
     if sc.get("value") is None:
         return INSUFFICIENT_EVIDENCE, (sc.get("reason")
                                        or "too few axes could be measured")
+
+    trigger = a.get("trigger") if trigger is _UNSET else trigger
+    if not trigger:
+        return NO_TRIGGER, "no trigger this chat enabled describes this deployment"
+    if trigger not in (s.get("triggers") or {}) or not (s.get("triggers") or {}).get(trigger, True):
+        return TRIGGER_DISABLED, f"the {trigger} trigger is off here"
 
     th = s.get("thresholds") or {}
     floor = float(th.get("min_score") or 0)

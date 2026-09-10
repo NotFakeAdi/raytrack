@@ -814,7 +814,18 @@ async def deployintel_worker() -> None:
 
 
 async def _send_deploy_card(chat_id, text, keyboard):
-    """Send one deployment card. Returns the message id, or None.
+    """Send one deployment card. Returns the RAW Telegram response.
+
+    It used to unwrap the id here:
+
+        return ((r or {}).get("result") or {}).get("message_id")
+
+    On a refusal `tg()` returns {"ok": false, "description": ...} rather than
+    raising, so `result` is absent and this returned None -- which `_send_one`
+    read as a delivered card with no id. Every message Telegram rejected was
+    counted as an alert. Handing back the whole response keeps the `ok` flag
+    and the description, and the description is what lands in the alert row's
+    `send_error`.
 
     Deliberately NOT routed through broadcast.py's approval gate. That gate
     exists for things the bot says to rooms unasked; this is a subscription a
@@ -823,10 +834,9 @@ async def _send_deploy_card(chat_id, text, keyboard):
     """
     from commands import tg
     async with httpx.AsyncClient(timeout=20.0) as c:
-        r = await tg(c, "sendMessage", chat_id=chat_id, text=text,
-                     parse_mode="HTML", disable_web_page_preview=True,
-                     reply_markup=keyboard)
-    return ((r or {}).get("result") or {}).get("message_id")
+        return await tg(c, "sendMessage", chat_id=chat_id, text=text,
+                        parse_mode="HTML", disable_web_page_preview=True,
+                        reply_markup=keyboard)
 
 
 async def followup_worker() -> None:

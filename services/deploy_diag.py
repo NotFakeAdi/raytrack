@@ -22,7 +22,7 @@ import time
 from data import deploy_store, engine
 from data.repo import safe
 from intel import deploy_disposition as disposition
-from services import deploy_settings
+from services import deploy_intel, deploy_settings
 
 
 def _rebuild(row: dict) -> dict:
@@ -40,10 +40,27 @@ def _rebuild(row: dict) -> dict:
     excluded = ((row.get("excluded"), row.get("exclude_detail") or "")
                 if row.get("excluded") else None)
 
-    # The alert row, when one was written, carries what the scorer concluded.
+    # The DEPLOYMENT row carries what the scorer concluded, for every enriched
+    # candidate. This used to read `deployment_alerts` instead -- a table with
+    # a row only for deployments somebody was actually sent. So for every
+    # candidate this function exists to explain, `score` and `trigger` came
+    # back NULL and the verdict was always INSUFFICIENT_EVIDENCE / NO_TRIGGER,
+    # whatever had really happened. The alert row is still read, but only for
+    # the things that are genuinely alert-time facts.
     alert = engine.one(
         "SELECT * FROM deployment_alerts WHERE deployment_id=? "
         "ORDER BY sent_at DESC LIMIT 1", (row.get("id"),)) or {}
+
+    def pick(col, alert_col=None):
+        """Prefer the stamped assessment; fall back to the alert row.
+
+        Rows enriched before the assessment columns existed have NULL there
+        and their alert row, if any, is all there is. Reporting those as
+        unknown rather than inventing a verdict is the point.
+        """
+        v = row.get(col)
+        return v if v is not None else alert.get(alert_col or col)
+
     return {
         "event": ev,
         "excluded": excluded,
@@ -51,16 +68,17 @@ def _rebuild(row: dict) -> dict:
                        "quality": row.get("quality"),
                        "role": row.get("deployer_role"),
                        "factory": row.get("factory")},
-        "score": {"value": alert.get("score"), "band": alert.get("band")},
-        "trigger": alert.get("trigger"),
-        "worth": alert.get("deployer_worth"),
-        "funding": {"usd": alert.get("funding_usd"),
+        "score": {"value": pick("score"), "band": pick("score_band", "band")},
+        "trigger": pick("trigger_name", "trigger"),
+        "worth": pick("deployer_worth"),
+        "funding": {"usd": pick("funding_usd"),
                     "funder": alert.get("funder"),
                     "gap_seconds": alert.get("funding_gap_s")},
-        "history": {"gap_days": alert.get("dormancy_days"),
+        "history": {"gap_days": pick("dormancy_days"),
                     "confidence": alert.get("dormancy_conf"),
                     "prior_deploys": alert.get("prior_deploys")},
         "_alerted": bool(alert),
+        "_assessed": row.get("assessed_at") is not None,
         "_stage": row.get("stage"),
         "_status": row.get("status"),
     }
@@ -80,17 +98,32 @@ def explain(limit: int = 100, chain: str | None = None) -> dict:
 
     out, codes = [], []
     per_chat: dict = {}
+    unassessed = 0
     for row in rows:
         a = _rebuild(row)
-        code, why = disposition.candidate(a, enabled_chats=len(chats))
+        if not a.get("_assessed"):
+            unassessed += 1
+        # The stamped verdict is the one the worker actually reached, with the
+        # live assessment in front of it. Recomputing it from the row can only
+        # be a worse copy, so it is the fallback for rows written before the
+        # assessment columns existed.
+        code = row.get("disposition")
+        why = row.get("disposition_why") or ""
+        if not code:
+            code, why = disposition.candidate(a, enabled_chats=len(chats))
         codes.append(code)
 
         chat_view = []
         for c in chats:
-            dup = bool(a.get("trigger")) and deploy_store.already_alerted(
-                row["id"], c["chat_id"], a["trigger"])
+            # The chat's OWN trigger, not the one stamped under `_widest` --
+            # the same §4 conflation the worker fixes, and a diagnostic that
+            # disagreed with the worker would be worse than none.
+            trig = deploy_intel.trigger_for(a, c["settings"])
+            dup = bool(trig) and deploy_store.already_alerted(
+                row["id"], c["chat_id"], trig)
             verdict, cwhy = disposition.for_chat(a, c["settings"],
-                                                 already_sent=dup)
+                                                 already_sent=dup,
+                                                 trigger=trig)
             chat_view.append({"chat_id": c["chat_id"], "verdict": verdict,
                               "why": cwhy})
             key = str(c["chat_id"])
@@ -129,6 +162,11 @@ def explain(limit: int = 100, chain: str | None = None) -> dict:
             "summary": {**disposition.tally(codes),
                         "examined": len(out),
                         "enabled_chats": len(chats),
+                        # Rows enriched before the assessment columns existed.
+                        # Counted rather than hidden: their verdict is a
+                        # reconstruction, and a panel that did not say so would
+                        # be presenting a guess as a measurement.
+                        "unassessed_legacy_rows": unassessed,
                         "per_chat": per_chat},
             "note": ("Replayed from stored assessments. Nothing was sent and "
                      "nothing was re-enriched. Candidates still waiting in the "

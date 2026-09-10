@@ -14223,6 +14223,14 @@ def test_prior_deployments_never_include_the_one_being_judged():
     check("the deployer summary counts them", summary["deploys"], 3)
 
 
+def engine_rows_for(dep_id, chat_id):
+    """How many alert rows exist for one (deployment, chat). Test-local."""
+    from data import engine
+    return engine.scalar(
+        "SELECT COUNT(*) AS n FROM deployment_alerts WHERE deployment_id=? "
+        "AND chat_id=?", (dep_id, chat_id))
+
+
 def test_one_sequence_produces_one_card():
     """§34. A re-poll shows the same pool again; that is not a new finding."""
     import time
@@ -14238,19 +14246,42 @@ def test_one_sequence_produces_one_card():
     check("nothing has been alerted yet",
           dst.already_alerted(dep_id, 7, "rich_deploy"), False)
     dst.record_alert(dep_id, chain="base", token="0x" + "1" * 40, chat_id=7,
-                     trigger="rich_deploy", score=91.0, band="HIGH")
+                     trigger="rich_deploy", score=91.0, band="HIGH",
+                     message_id=4242)
     check("now it has", dst.already_alerted(dep_id, 7, "rich_deploy"), True)
     check("a different chat has not been told",
           dst.already_alerted(dep_id, 8, "rich_deploy"), False)
     check("and a different finding about it is still allowed",
           dst.already_alerted(dep_id, 7, "dormant_deploy"), False)
 
+    # A card Telegram REFUSED is not a card the chat has.
+    #
+    # `record_alert` writes the row either way -- what the scorer concluded is
+    # worth keeping even when the send failed -- so an existence check reported
+    # the refusal as a delivered card and the candidate came back DUPLICATE
+    # forever after. `message_id` is the delivery proof, and its absence is the
+    # difference between "already sent" and "tried and failed".
+    dst.record_alert(dep_id, chain="base", token="0x" + "1" * 40, chat_id=9,
+                     trigger="rich_deploy", score=91.0, band="HIGH",
+                     message_id=None)
+    check("a refused send is not counted as delivered",
+          dst.already_alerted(dep_id, 9, "rich_deploy"), False)
+    check("but what the scorer knew was still kept",
+          engine_rows_for(dep_id, 9), 1)
+    # ...and when a later attempt does land, the id fills in and it is a dup.
+    dst.record_alert(dep_id, chain="base", token="0x" + "1" * 40, chat_id=9,
+                     trigger="rich_deploy", score=91.0, band="HIGH",
+                     message_id=77)
+    check("a retry that lands is then deduplicated",
+          dst.already_alerted(dep_id, 9, "rich_deploy"), True)
+
     # Writing the same alert twice must not create two rows.
     dst.record_alert(dep_id, chain="base", token="0x" + "1" * 40, chat_id=7,
                      trigger="rich_deploy", score=91.0, band="HIGH")
-    from data import engine
     check("re-recording the same alert leaves one row",
-          engine.scalar("SELECT COUNT(*) AS n FROM deployment_alerts"), 1)
+          engine_rows_for(dep_id, 7), 1)
+    check("and the refused-then-delivered chat also has exactly one",
+          engine_rows_for(dep_id, 9), 1)
 
 
 def test_deployment_settings_are_off_until_somebody_turns_them_on():
@@ -14717,8 +14748,11 @@ def test_a_later_detection_cannot_un_enrich_a_deployment():
     from data import deploy_store as store, engine
     _dep_reset()
 
+    # A token that ALREADY had a pool when it was enriched. Re-seeing it adds
+    # nothing, so nothing about it may move.
     dep = store.record_deployment(
-        {"chain": "base", "token": "0xstage", "source": "rpc_first_mint"},
+        {"chain": "base", "token": "0xstage", "source": "rpc_first_mint",
+         "pool": "0xp", "liq_usd": 50_000.0},
         {"deployer": "0xdead", "quality": "verified"}, stage=3)
     row = engine.one("SELECT * FROM deployments WHERE id=?", (dep,))
     check("enriched", row["stage"], 3)
@@ -14726,6 +14760,7 @@ def test_a_later_detection_cannot_un_enrich_a_deployment():
 
     store.record_deployment(
         {"chain": "base", "token": "0xstage", "pool": "0xp",
+         "liq_usd": 51_000.0,
          "source": "geckoterminal/new_pools"}, None, stage=1)
     row = engine.one("SELECT * FROM deployments WHERE id=?", (dep,))
     check("a later stage-1 sighting does not undo it", row["stage"], 3)
@@ -14733,6 +14768,433 @@ def test_a_later_detection_cannot_un_enrich_a_deployment():
     check("nor the deployer we had confirmed", row["quality"], "verified")
     check("status never moves backwards",
           store.mark(dep, store.RAW), False)
+
+
+def test_a_pool_arriving_brings_a_pool_less_deployment_back_to_the_queue():
+    """The one deliberate exception to forward-only status.
+
+    The mint scan finds a token before it is tradeable. It is enriched, its
+    deployer is resolved, and the disposition is AWAITING_POOL -- correct,
+    because nobody can act on a token nobody can buy. But ENRICHED rows are
+    not claimable, so when the pool arrived ten minutes later NOTHING looked
+    at the candidate again: every pool-less deployment was a permanent dead
+    end, which would make the creation feed useless for alerting.
+
+    `qualifies` promises "the row keeps its deployer and will alert if a pool
+    follows". This is what makes that sentence true.
+    """
+    import time
+    from data import deploy_store as store, engine
+    _dep_reset()
+    now = int(time.time())
+
+    dep = store.record_deployment(
+        {"chain": "base", "token": "0xnopool", "source": "rpc_first_mint",
+         "kind": "token_creation", "symbol": "NP",
+         "deployed_at": now - 3600, "detected_at": now - 3600},
+        {"deployer": "0xrich", "quality": "high"}, stage=3)
+    store.mark(dep, store.ENRICHED)
+    row = engine.one("SELECT * FROM deployments WHERE id=?", (dep,))
+    check("enriched with no pool", (row["status"], row["pool"]),
+          (store.ENRICHED, None))
+    check("and out of the queue", store.queue_health(now=now)["waiting"], 0)
+
+    store.record_deployment(
+        {"chain": "base", "token": "0xnopool", "kind": "pool_created",
+         "source": "geckoterminal/new_pools", "pool": "0xPOOL",
+         "liq_usd": 250_000.0, "deployed_at": now - 600,
+         "detected_at": now - 600}, None, stage=1)
+    row = engine.one("SELECT * FROM deployments WHERE id=?", (dep,))
+    check("the pool puts it back in the queue", row["status"], store.RAW)
+    check("and it is claimable again",
+          [r["token"] for r in store.claim_for_enrichment(limit=5, now=now)],
+          ["0xnopool"])
+
+    row = engine.one("SELECT * FROM deployments WHERE id=?", (dep,))
+    check("the deployer we paid for is still there", row["deployer"], "0xrich")
+    check("the stage does not go backwards", row["stage"], 3)
+    check("the deployment time is still the MINT time",
+          row["deployed_at"], now - 3600)
+    check("and it is one row, not two",
+          engine.scalar("SELECT COUNT(*) AS n FROM deployments"), 1)
+
+
+def test_a_re_sighting_that_adds_no_pool_does_not_reopen_anything():
+    """The exception is narrow: only the FIRST pool reopens a row."""
+    import time
+    from data import deploy_store as store, engine
+    _dep_reset()
+    now = int(time.time())
+    dep = store.record_deployment(
+        {"chain": "base", "token": "0xstill", "source": "rpc_first_mint",
+         "kind": "token_creation", "detected_at": now}, {"deployer": "0xa"},
+        stage=3)
+    store.mark(dep, store.ENRICHED)
+    store.record_deployment(
+        {"chain": "base", "token": "0xstill", "source": "rpc_first_mint",
+         "kind": "token_creation", "detected_at": now}, None, stage=1)
+    check("a pool-less re-sighting leaves it enriched",
+          engine.one("SELECT status FROM deployments WHERE id=?",
+                     (dep,))["status"], store.ENRICHED)
+
+
+def test_the_oldest_reserve_can_see_the_oldest_row_at_production_scale():
+    """The reserve was ranked out of its own candidate set.
+
+    `claim_for_enrichment` drew ONE pool -- `ORDER BY priority DESC LIMIT 240`
+    -- and then sliced it three ways. So membership of the pool was decided by
+    score before any fairness rule ran, and with 3,700 rows waiting the
+    longest-waiting row was not in the pool at all. Live, that showed as
+    `oldest_waiting_age` climbing by exactly one second per second: the row the
+    reserve existed to rescue was invisible to it.
+
+    Written at production scale on purpose. The previous starvation test used
+    21 rows, all of which fit inside the 240, so it passed throughout.
+    """
+    import time
+    from data import deploy_store as store
+    _dep_reset()
+    now = int(time.time())
+
+    # More rows than the ranked pool holds, all scoring above the starved one.
+    for i in range(400):
+        store.record_deployment(
+            {"chain": "base", "token": f"0xmass{i:04d}", "kind": "pool_created",
+             "source": "test", "detected_at": now - 600 - (i % 300)}, None,
+            stage=1, priority=40.0 + (i % 30))
+    store.record_deployment(
+        {"chain": "base", "token": "0xstarved", "kind": "pool_created",
+         "source": "test", "detected_at": now - 7000}, None,
+        stage=1, priority=0.0)
+
+    check("the backlog is bigger than the ranked pool",
+          store.queue_health(now=now)["waiting"] > 240, True)
+    eff = store.effective_priority(
+        {"priority": 0.0, "detected_at": now - 7000}, now)
+    check("and the age bonus alone cannot rescue it", eff < 40.0, True)
+
+    got = store.claim_for_enrichment(limit=12, reserve_creations=0, now=now)
+    toks = [r["token"] for r in got]
+    check("the starved row is claimed anyway", "0xstarved" in toks, True)
+    check("without the budget being handed to it",
+          len([t for t in toks if t != "0xstarved"]), 11)
+
+
+def test_rows_that_arrived_together_are_ordered_by_score_not_by_luck():
+    """A whole poll shares one `detected_at`.
+
+    So "the oldest" is a tie across a hundred rows, and without an explicit
+    tie-break the reserve took whichever the backend returned first -- arrival
+    order, which is the thing the priority ranking exists to stop mattering.
+    """
+    import time
+    from data import deploy_store as store
+    _dep_reset()
+    now = int(time.time())
+    for i in range(40):
+        store.record_deployment(
+            {"chain": "base", "token": f"0xsame{i:03d}", "kind": "pool_created",
+             "source": "test", "detected_at": now - 300}, None,
+            stage=1, priority=float(i))
+
+    got = store.claim_for_enrichment(limit=4, reserve_creations=0, now=now)
+    check("the best of the equally-old ones win",
+          sorted((r["priority"] for r in got), reverse=True),
+          [39.0, 38.0, 37.0, 36.0])
+
+
+def test_a_failed_enrichment_is_retried_rather_than_abandoned():
+    """`mark(id, FAILED)` was terminal, so the backoff never ran once.
+
+    `retry_due`, `RETRY_BASE`, `RETRY_MAX` and `max_attempts` all describe a
+    retry schedule, and the claim filter was `status IN ('RAW','QUEUED')` --
+    which a FAILED row is not. The whole apparatus was unreachable and a
+    provider blip meant a candidate was never examined again.
+    """
+    import time
+    from data import deploy_store as store, engine
+    _dep_reset()
+    now = int(time.time())
+    store.record_deployment(
+        {"chain": "base", "token": "0xflaky", "kind": "pool_created",
+         "source": "test", "symbol": "FLK", "detected_at": now - 60}, None,
+        stage=1, priority=80.0)
+
+    seen = []
+    for hour in range(4):
+        at = now + hour * 3600
+        got = [r for r in store.claim_for_enrichment(limit=5, now=at)
+               if r["token"] == "0xflaky"]
+        seen.append(bool(got))
+        if got:
+            store.mark(got[0]["id"], store.FAILED, error="ProviderTimeout")
+
+    check("it is attempted more than once", sum(seen) > 1, True)
+    check("and stops at max_attempts", sum(seen), 3)
+    row = engine.one("SELECT * FROM deployments WHERE token=?", ("0xflaky",))
+    check("the raw evidence survived every failure", row["symbol"], "FLK")
+    check("the failure is visible", row["status"], store.FAILED)
+    check("a failed row counts as waiting",
+          store.queue_health(now=now)["waiting"], 1)
+    check("and it is retired once it ages out, not left forever",
+          store.retire_stale(now=now + 30 * 3600), 1)
+
+
+def test_a_telegram_refusal_is_not_an_alert_whatever_shape_the_sender_returns():
+    """§5, through the callback production actually passes.
+
+    `_send_one` checked `isinstance(mid, dict)` for `tg()`'s {"ok": false}
+    shape. But `app._send_deploy_card` UNWRAPPED the response before returning:
+
+        return ((r or {}).get("result") or {}).get("message_id")
+
+    and on a refusal that is None -- not a dict, no exception raised -- so
+    every refused card was counted as delivered and the row marked ALERTED.
+    The earlier live check passed a mock returning the raw dict, which is the
+    one shape that did work.
+    """
+    import asyncio
+    import time
+    from data import deploy_store as store, engine
+    from services import deploy_worker as w
+    _dep_reset()
+    now = int(time.time())
+
+    a = {"event": {"chain": "base", "token": "0xacct", "symbol": "ACC",
+                   "liq_usd": 90_000.0, "kind": "pool_created",
+                   "deployed_at": now, "source": "test"},
+         "excluded": None, "score": {"value": 70.0, "band": "high"},
+         "trigger": "rich_deploy", "worth": 900_000.0,
+         "resolution": {"deployer": "0xd"}, "funding": {}, "history": {}}
+    dep = store.record_deployment(a["event"], a["resolution"], stage=3)
+
+    async def raw_ok(chat, text, kb):
+        return {"ok": True, "result": {"message_id": 5}}
+
+    async def raw_refused(chat, text, kb):
+        return {"ok": False, "description": "bot was blocked by the user"}
+
+    async def unwrapped_refused(chat, text, kb):
+        # EXACTLY what app._send_deploy_card used to return on that refusal.
+        r = {"ok": False, "description": "bot was blocked by the user"}
+        return ((r or {}).get("result") or {}).get("message_id")
+
+    async def boom(chat, text, kb):
+        raise RuntimeError("connection reset")
+
+    def send(fn, chat):
+        return asyncio.get_event_loop().run_until_complete(
+            w._send_one(fn, chat, a, dep, "rich_deploy"))
+
+    async def run():
+        return [await w._send_one(fn, chat, a, dep, "rich_deploy")
+                for fn, chat in ((raw_ok, 1), (raw_refused, 2),
+                                 (unwrapped_refused, 3), (boom, 4))]
+
+    got = asyncio.run(run())
+    check("a delivered card is a send", got[0][0], w.SEND_OK)
+    check("a raw refusal is a failure", got[1][0], w.SEND_FAILED)
+    check("an UNWRAPPED refusal is also a failure", got[2][0], w.SEND_FAILED)
+    check("and it says why", "no message id" in (got[2][1] or ""), True)
+    check("a raised exception is a failure", got[3][0], w.SEND_FAILED)
+
+    check("only the delivered one carries a message id",
+          [r["message_id"] for r in engine.query(
+              "SELECT chat_id, message_id FROM deployment_alerts "
+              "WHERE deployment_id=? ORDER BY chat_id", (dep,))],
+          [5, None, None, None])
+    check("what the scorer knew was kept for the failures too",
+          engine.scalar("SELECT COUNT(*) AS n FROM deployment_alerts "
+                        "WHERE deployment_id=?", (dep,)), 4)
+    check("and none of the failures reads as already sent",
+          [store.already_alerted(dep, c, "rich_deploy") for c in (1, 2, 3, 4)],
+          [True, False, False, False])
+
+
+def test_each_chat_is_told_which_trigger_ITS_settings_name():
+    """§4/§6. `_widest` picks what to ENRICH, never what to send.
+
+    `assess` runs once under the union of every chat's triggers and stamps a
+    single `trigger` -- the FIRST match in priority order. A launch that is
+    both dormant and rich is stamped `dormant_deploy`, so a chat with dormant
+    off and rich ON was told TRIGGER_DISABLED for a card it had asked for.
+    """
+    import os
+    import tempfile
+    from data import store as _ds
+    from intel import deploy_disposition as disp, deploy_history
+    from services import deploy_intel, deploy_settings
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "trig.db"))
+
+    def chat(**triggers):
+        t = {k: False for k in deploy_settings.TRIGGERS}
+        t.update(triggers)
+        return {"enabled": True, "chains": ["base"], "triggers": t,
+                "filters": {k: False for k in deploy_settings.FILTERS},
+                "thresholds": {"min_score": 0, "min_wealth": 100_000,
+                               "min_funding": 0, "min_dormant_days": 0}}
+
+    rich_only = chat(rich_deploy=True)
+    dormant_only = chat(dormant_deploy=True)
+
+    from services import deploy_worker
+    widest = deploy_worker._widest([{"chat_id": 1, "settings": rich_only},
+                                    {"chat_id": 2, "settings": dormant_only}])
+    a = {"event": {"chain": "base", "token": "0xt", "liq_usd": 90_000.0,
+                   "kind": "pool_created"},
+         "excluded": None, "score": {"value": 60.0}, "worth": 900_000.0,
+         "funding": None,
+         "history": {"classification": deploy_history.DORMANT, "gap_days": 90.0}}
+    a["trigger"] = deploy_intel._trigger_for(a["history"], None, a["worth"],
+                                             widest)
+    check("the shared assessment names the first match",
+          a["trigger"], "dormant_deploy")
+
+    check("the rich-only chat is given its OWN trigger",
+          deploy_intel.trigger_for(a, rich_only), "rich_deploy")
+    check("and the dormant-only chat gets its own",
+          deploy_intel.trigger_for(a, dormant_only), "dormant_deploy")
+
+    for name, s in (("rich-only", rich_only), ("dormant-only", dormant_only)):
+        verdict, _why = disp.for_chat(
+            a, s, trigger=deploy_intel.trigger_for(a, s))
+        check(f"{name} gets the card it asked for", verdict, disp.WOULD_ALERT)
+
+    check("a chat that enabled NEITHER still gets nothing",
+          disp.for_chat(a, chat(funded_deploy=True),
+                        trigger=deploy_intel.trigger_for(
+                            a, chat(funded_deploy=True)))[0],
+          disp.NO_TRIGGER)
+
+
+def test_the_zero_alert_explainer_reads_the_assessment_not_the_alert_row():
+    """The diagnostic could not see the thing it exists to explain.
+
+    `_rebuild` replayed `score` and `trigger` out of `deployment_alerts` -- a
+    table with a row only for deployments somebody was SENT. So for every
+    candidate that did not alert, both came back NULL and the verdict was
+    always INSUFFICIENT_EVIDENCE. Live, `/health` reported the last hundred as
+    `INSUFFICIENT_EVIDENCE 55, NO_DEPLOYER 45` while the worker's own in-pass
+    counters -- computed from the live assessment -- said two of them were
+    WOULD_ALERT and both chats had rejected them on score.
+    """
+    import time
+    from data import deploy_store as store
+    from services import deploy_diag, deploy_settings
+    _dep_reset()
+    now = int(time.time())
+    deploy_settings.save(4242, enabled=True, chains=["base"],
+                         thresholds={"min_score": 95, "min_wealth": 0,
+                                     "min_funding": 0})
+
+    dep = store.record_deployment(
+        {"chain": "base", "token": "0xexp", "kind": "pool_created",
+         "source": "test", "liq_usd": 90_000.0, "detected_at": now},
+        {"deployer": "0xd", "quality": "high"}, stage=3)
+    store.mark(dep, store.ENRICHED)
+
+    a = {"event": {"chain": "base", "token": "0xexp", "liq_usd": 90_000.0,
+                   "kind": "pool_created"},
+         "score": {"value": 61.0, "band": "high"}, "trigger": "rich_deploy",
+         "worth": 900_000.0, "funding": {"usd": 40_000.0},
+         "history": {"gap_days": 90.0}, "excluded": None}
+    store.record_assessment(dep, a, "WOULD_ALERT", "clears the shared bar",
+                            now=now)
+
+    out = deploy_diag.explain(limit=10)
+    row = out["rows"][0]
+    check("the score the scorer reached is readable", row["score"], 61.0)
+    check("and the trigger it named", row["trigger"], "rich_deploy")
+    check("the candidate verdict is the one actually reached",
+          row["disposition"], "WOULD_ALERT")
+    check("nothing was counted as a legacy guess",
+          out["summary"]["unassessed_legacy_rows"], 0)
+    check("and the chat's own rejection is the real reason",
+          [c["verdict"] for c in row["chats"]], ["BELOW_SCORE"])
+    check("which names the number it failed against",
+          "95" in row["chats"][0]["why"], True)
+
+
+def test_the_creation_cursor_waits_for_the_rows_to_land():
+    """`advance` promises it runs after the rows are committed. It did not.
+
+    `deploy_mints.poll` moved the cursor itself, and `collect` wrote the rows
+    afterwards -- through `record_deployment`, which is @safe and returns None
+    on a failed write. So a bad minute in the database stepped the cursor past
+    blocks whose rows never landed, and those blocks are never re-read: a
+    permanent hole, produced by exactly what the cursor exists to survive.
+    """
+    import asyncio
+    import time
+    from data import deploy_store as store
+    from services import deploy_mints as dm, deploy_worker
+    _dep_reset()
+    now = int(time.time())
+
+    events = [{"chain": "base", "token": f"0xc{i}", "kind": "token_creation",
+               "source": "rpc_first_mint", "detected_at": now,
+               "block": 100 + i} for i in range(3)]
+
+    async def poll(client, ch, **kw):
+        if getattr(ch, "key", ch) != "base":
+            return {"events": [], "calls": 0, "error": None}
+        return {"events": list(events), "calls": 1, "error": None,
+                "advance_to": 500}
+
+    async def no_pools(client, ch, **kw):
+        return {"events": [], "calls": 0, "error": None}
+
+    real = (dm.poll, deploy_worker.deploy_feed.poll, store.record_deployment)
+    dm.poll = poll
+    deploy_worker.deploy_feed.poll = no_pools
+    try:
+        # A store that refuses every write, exactly as @safe reports it.
+        store.record_deployment = lambda *a, **k: None
+        asyncio.run(deploy_worker.collect(None, now=now))
+        check("a failed write does not move the cursor",
+              (dm.cursor("base") or {}).get("cursor_num"), None)
+
+        store.record_deployment = real[2]
+        got = asyncio.run(deploy_worker.collect(None, now=now))
+        check("rows that landed do move it",
+              (dm.cursor("base") or {}).get("cursor_num"), 500)
+        check("and they are counted as new", got["stored"], 3)
+        check("re-collecting the same events adds no new rows",
+              asyncio.run(deploy_worker.collect(None, now=now))["stored"], 0)
+    finally:
+        dm.poll, deploy_worker.deploy_feed.poll = real[0], real[1]
+        store.record_deployment = real[2]
+
+
+def test_a_growing_queue_is_not_given_a_drain_time():
+    """§3. `waiting / throughput` answers "how long if nothing else arrives".
+
+    Production read 311 minutes while the backlog grew every one of those
+    minutes: 37 candidates a minute arriving against 12 enriched.
+    """
+    import time
+    from data import deploy_store as store
+    _dep_reset()
+    now = int(time.time())
+    for i in range(60):
+        store.record_deployment(
+            {"chain": "base", "token": f"0xg{i}", "kind": "pool_created",
+             "source": "test", "detected_at": now - 60}, None, stage=1,
+            priority=10.0)
+
+    growing = store.queue_health(now=now, throughput=12.0, arrivals=37.0)
+    check("no drain time is offered", growing["estimated_drain_minutes"], None)
+    check("the growth rate is named", growing["growing_per_min"], 25.0)
+    check("and the stale horizon is given as the real cap",
+          "24h stale horizon" in (growing["drain_note"] or ""), True)
+
+    draining = store.queue_health(now=now, throughput=12.0, arrivals=2.0)
+    check("a genuinely draining queue gets an estimate from the NET rate",
+          draining["estimated_drain_minutes"], 6.0)
+
+    blind = store.queue_health(now=now, throughput=12.0)
+    check("with no arrival measurement it says what it assumed",
+          "assumes nothing else arrives" in (blind["drain_note"] or ""), True)
 
 
 def test_the_enrichment_queue_defers_rather_than_discards():

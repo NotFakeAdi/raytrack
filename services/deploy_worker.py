@@ -23,7 +23,7 @@ import asyncio
 import time
 
 from audit import chains
-from data import deploy_store
+from data import deploy_store, engine
 from intel import deploy_disposition as disposition
 from intel import deploy_priority
 from services import deploy_feed, deploy_mints, deploy_intel, deploy_settings
@@ -35,6 +35,7 @@ POLL_SECONDS = 60
 # empty pass does not read as a stalled queue.
 RECENT_PASSES = 10
 RECENT: list = []
+ARRIVED: list = []
 
 # What the worker did last pass, for /health. A feed nobody can see the state
 # of is a feed that fails silently -- which is exactly how the enrichment
@@ -85,10 +86,11 @@ async def collect(client, *, now=None) -> dict:
     budget can buy the best candidates rather than the first to arrive.
     """
     now = int(now or time.time())
-    out = {"detected": 0, "stored": 0, "calls": 0, "errors": {},
+    out = {"detected": 0, "stored": 0, "touched": 0, "calls": 0, "errors": {},
            "by_source": {}, "chains": 0}
 
     events: list[dict] = []
+    pending_cursor: dict = {}
     for key in COLLECT_CHAINS:
         ch = chains.get(key)
         if not ch:
@@ -104,6 +106,10 @@ async def collect(client, *, now=None) -> dict:
                 out["errors"][f"{key}:mints"] = res["error"]
             got = res.get("events") or []
             events.extend(got)
+            # Held until the rows are written, below. A cursor that steps past
+            # a range whose rows never landed loses those blocks for good.
+            if res.get("advance_to") is not None:
+                pending_cursor[key] = res["advance_to"]
             for e in got:
                 src = e.get("source") or "unknown"
                 out["by_source"][src] = out["by_source"].get(src, 0) + 1
@@ -122,6 +128,13 @@ async def collect(client, *, now=None) -> dict:
 
     out["detected"] = len(events)
 
+    # `stored` used to count every upsert that returned an id -- which is all
+    # of them -- so it was always exactly equal to `detected` and said nothing.
+    # The row count either side of the loop is what "new candidates" means, and
+    # it is also the arrival rate the drain estimate needs.
+    before = engine.scalar("SELECT COUNT(*) AS n FROM deployments") or 0
+    unwritten: set = set()
+
     for ev in events:
         # The mint feed knows the transaction that created the supply, so the
         # sender is one call away rather than three -- but even that is not
@@ -133,7 +146,19 @@ async def collect(client, *, now=None) -> dict:
         if deploy_store.record_deployment(
                 ev, None, stage=1, priority=pri.score,
                 priority_why=pri.as_dict()):
-            out["stored"] += 1
+            out["touched"] += 1
+        else:
+            # @safe swallowed a write. Do not step the cursor past a range
+            # whose rows are not in the store.
+            unwritten.add(ev.get("chain"))
+    after = engine.scalar("SELECT COUNT(*) AS n FROM deployments") or 0
+    out["stored"] = max(0, int(after) - int(before))
+
+    for key, block in pending_cursor.items():
+        if key in unwritten:
+            out["errors"][f"{key}:cursor"] = "held; a row failed to store"
+            continue
+        deploy_mints.advance(key, block, note=f"{out['touched']} stored")
     return out
 
 
@@ -155,11 +180,11 @@ async def pass_once(client, *, send=None, now: int | None = None,
            "send_attempts": 0, "send_success": 0, "send_failure": 0,
            "send_skipped": 0, "send_failure_reasons": [],
            "duplicate_suppressed": 0, "stale_retired": 0,
-           "enrich_seconds": 0.0}
+           "touched": 0, "enrich_seconds": 0.0}
 
     # --- Stage A: always-on -------------------------------------------
     got = await collect(client, now=now)
-    for k in ("detected", "stored", "calls"):
+    for k in ("detected", "stored", "touched", "calls"):
         out[k] += got.get(k) or 0
     out["errors"].update(got.get("errors") or {})
     out["by_source"] = got.get("by_source") or {}
@@ -240,19 +265,31 @@ async def pass_once(client, *, send=None, now: int | None = None,
         # What happened to the CANDIDATE, before anybody's settings. Recorded
         # for every enriched row, so `enriched: 12, alerted: 0` is a sentence
         # rather than a mystery (§3).
-        code, _why = disposition.candidate(a, enabled_chats=len(chats))
+        code, why = disposition.candidate(a, enabled_chats=len(chats))
         out["dispositions"][code] = out["dispositions"].get(code, 0) + 1
+        # ...and persisted on the row, not only counted in this pass's totals.
+        # The counters die with the process; the diagnostic reads the store.
+        deploy_store.record_assessment(dep_id, a, code, why, now=now)
 
         sent_any = False
         for c in chats:
             # Per chat, independently. `widest` decided what to ENRICH; it
             # must not decide what to send, which is the §4 conflation --
             # two chats can legitimately disagree about the same candidate.
-            trigger = a.get("trigger")
+            #
+            # Including which trigger this is. `a["trigger"]` was named under
+            # the union of every chat's triggers and is the first match in
+            # priority order, so a launch that is both dormant and rich was
+            # stamped `dormant_deploy` and a chat with dormant off but rich on
+            # got TRIGGER_DISABLED for a card it had asked for. Re-named here
+            # from what enrichment already resolved -- arithmetic, not a
+            # second assessment.
+            trigger = deploy_intel.trigger_for(a, c["settings"])
             dup = bool(trigger) and deploy_store.already_alerted(
                 dep_id, c["chat_id"], trigger)
             verdict, why = disposition.for_chat(a, c["settings"],
-                                                already_sent=dup)
+                                                already_sent=dup,
+                                                trigger=trigger)
             key = f"chat:{c['chat_id']}"
             out["per_chat"].setdefault(key, {})
             out["per_chat"][key][verdict] = \
@@ -290,9 +327,17 @@ async def pass_once(client, *, send=None, now: int | None = None,
     RECENT.append(out["enriched"])
     del RECENT[:-RECENT_PASSES]
     rate = (sum(RECENT) / len(RECENT)) if RECENT else 0.0
+    # ARRIVALS is measured the same way, over the same window. Without it the
+    # drain estimate answers "how long if nothing else arrives" -- which read
+    # 311 minutes in production while the backlog grew every one of them.
+    ARRIVED.append(out["stored"])
+    del ARRIVED[:-RECENT_PASSES]
+    arate = (sum(ARRIVED) / len(ARRIVED)) if ARRIVED else 0.0
+    per_min = 60.0 / max(1, POLL_SECONDS)
     out["throughput_per_pass"] = round(rate, 2)
+    out["arrivals_per_pass"] = round(arate, 2)
     out["queue"] = deploy_store.queue_health(
-        now=now, throughput=rate * (60.0 / max(1, POLL_SECONDS)))
+        now=now, throughput=rate * per_min, arrivals=arate * per_min)
     out["stale_retired"] = out["queue"].get("STALE", 0)
 
     STATE.update(out)
@@ -364,6 +409,25 @@ async def _send_one(send, chat_id, a: dict, dep_id: int,
                 else:
                     mid = ((mid.get("result") or {}).get("message_id")
                            if mid.get("result") else mid.get("message_id"))
+            if mid is None:
+                # A callback that returned nothing did not deliver anything.
+                #
+                # The dict branch above only fires for a callback that hands
+                # back the RAW Telegram response. The one production actually
+                # passes -- `app._send_deploy_card` -- unwraps it first:
+                #
+                #     return ((r or {}).get("result") or {}).get("message_id")
+                #
+                # and on a refusal `r` is {"ok": false, "description": ...},
+                # so `result` is absent and it returns None. `isinstance(None,
+                # dict)` is False, no exception was raised, and every refused
+                # card was therefore counted as delivered: `send_success += 1`,
+                # `alerted += 1`, and the row marked ALERTED. That is the exact
+                # §5 accounting bug the dict check was written to close, still
+                # open through the only callback that matters. Telegram does
+                # not deliver a message without giving it an id, so no id is a
+                # failure whichever shape the callback returns.
+                result, err = SEND_FAILED, (err or "no message id returned")
         except Exception as e:                               # noqa: BLE001
             result, err = SEND_FAILED, f"{type(e).__name__}: {str(e)[:100]}"
             print("[deployintel send]", err)

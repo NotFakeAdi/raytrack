@@ -147,8 +147,8 @@ def record_deployment(event: dict, resolution: dict | None = None,
     src = event.get("source")
 
     prior = engine.one(
-        "SELECT id, stage, status, deployed_at, sources, excluded "
-        "FROM deployments WHERE chain=? AND token=?", (chain, token))
+        "SELECT id, stage, status, deployed_at, sources, excluded, pool, "
+        "liq_usd FROM deployments WHERE chain=? AND token=?", (chain, token))
 
     # --- the three merge rules -------------------------------------------
     incoming_ts = event.get("deployed_at") or res.get("deployed_at")
@@ -161,6 +161,28 @@ def record_deployment(event: dict, resolution: dict | None = None,
         (prior or {}).get("stage"), (prior or {}).get("excluded"))
     if prior and STATUS_RANK.get(old_status, 0) > STATUS_RANK.get(want, 0):
         want = old_status
+
+    # The ONE deliberate exception to forward-only status: a pool arriving for
+    # a token that did not have one.
+    #
+    # The mint scan finds a token before it is tradeable. It is enriched, its
+    # deployer is resolved, and the disposition is AWAITING_POOL -- correct,
+    # because nobody can act on a token nobody can buy. The row is then marked
+    # ENRICHED, and ENRICHED rows are not claimable, so when the pool feed
+    # brought the pool ten minutes later NOTHING looked at the candidate
+    # again. `qualifies` says "the row keeps its deployer and will alert if a
+    # pool follows"; it could not. Every AWAITING_POOL candidate was a
+    # permanent dead end, which is the whole §1 case for watching creations.
+    #
+    # Keyed on the data rather than on the disposition string: an enriched row
+    # with no pool IS the awaiting-pool case, and `data/` should not have to
+    # know how `intel/` spells its verdicts.
+    requeue = bool(
+        prior and old_status in (ENRICHED, FILTERED)
+        and not (prior.get("pool") or prior.get("liq_usd"))
+        and (event.get("pool") or event.get("liq_usd")))
+    if requeue:
+        want = RAW
 
     seen = engine.decode((prior or {}).get("sources")) or []
     if src and src not in seen:
@@ -201,6 +223,11 @@ def record_deployment(event: dict, resolution: dict | None = None,
              "status=excluded.status, sources=excluded.sources")
     if priority is not None:
         sets += ", priority=excluded.priority, priority_why=excluded.priority_why"
+    if requeue:
+        # A fresh question, not a retry of a failure -- so the attempt count
+        # that got it enriched the first time must not count against the
+        # `max_attempts` budget for the second look.
+        sets += ", attempts=0, last_attempt=NULL, last_error=NULL"
 
     engine.execute(
         f"INSERT INTO deployments(chain,token,{','.join(cols)},deployed_at,"
@@ -229,7 +256,7 @@ def retire_stale(now: int | None = None, limit: int = 500) -> int:
     cutoff = now - STALE_AFTER
     rows = engine.query(
         "SELECT id FROM deployments "
-        "WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED') "
+        "WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED','FAILED') "
         "AND COALESCE(detected_at, 0) < ? LIMIT ?", (cutoff, int(limit))) or []
     n = 0
     for r in rows:
@@ -264,7 +291,7 @@ def claim_for_enrichment(limit: int = 12, *, retry_after: int = 900,
     Ordering is computed in Python rather than SQL because the age bonus is a
     function of `now`, and an expression over `detected_at` in the ORDER BY
     would have to be repeated in three queries and kept in step with the
-    constants. The candidate set is bounded by `POOL` below, so this sorts
+    constants. Each rule draws its own bounded candidate set, so this sorts
     hundreds of rows, not the table.
     """
     now = int(now or _now())
@@ -272,15 +299,53 @@ def claim_for_enrichment(limit: int = 12, *, retry_after: int = 900,
     # a long backlog does not make every pass sort through it.
     retire_stale(now=now)
 
-    # How many rows to consider. Enough that the ranking is meaningful and
-    # bounded so the sort cannot grow with the backlog.
+    # How many rows to consider for the ranked rule. Enough that the ranking is
+    # meaningful and bounded so the sort cannot grow with the backlog.
     POOL = max(200, int(limit) * 20)
-    rows = engine.query(
-        "SELECT * FROM deployments "
-        "WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED') "
-        "AND COALESCE(attempts,0) < ? "
-        "ORDER BY COALESCE(priority,0) DESC, detected_at ASC LIMIT ?",
-        (int(max_attempts), POOL)) or []
+
+    # THREE queries, one per rule, rather than one ranked pool sliced three
+    # ways. The pool was `ORDER BY priority DESC LIMIT 240`, which decided
+    # MEMBERSHIP by score before either fairness rule was applied -- so with
+    # 3,700 rows waiting, the longest-waiting row was not in the pool at all
+    # and `reserve_oldest` could only pick the oldest of the top 240 by score.
+    # In production that showed as `oldest_waiting_age` climbing by exactly
+    # one second per second: the row the reserve existed to rescue was
+    # invisible to it. Each rule now selects its own candidates and `take`
+    # de-duplicates where they overlap.
+    #
+    # FAILED is in the filter because a row whose provider call blew up is
+    # meant to come back: `retry_due` spaces the attempts and `max_attempts`
+    # bounds them. Without it here, `mark(id, FAILED)` was terminal and the
+    # whole backoff apparatus below could never fire once.
+    WHERE = ("WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED','FAILED') "
+             "AND COALESCE(attempts,0) < ?")
+
+    def pool(order: str, n: int, extra: str = "") -> list:
+        return engine.query(
+            f"SELECT * FROM deployments {WHERE} {extra} ORDER BY {order} "
+            f"LIMIT ?", (int(max_attempts), int(n))) or []
+
+    by_priority = pool("COALESCE(priority,0) DESC, detected_at ASC", POOL)
+    # Bounded by the reserve rather than by POOL: this only has to find the
+    # handful of longest waiters, and asking for 240 of them sorts for nothing.
+    #
+    # Priority is the tie-break, and it matters more than it looks: a pass
+    # stores a whole poll's events with the SAME `detected_at`, so without it
+    # the reserve picked whichever row the backend happened to return first --
+    # in practice the earliest inserted, which is arrival order, which is the
+    # thing the priority ranking exists to stop mattering. Rows that arrived in
+    # the same second have not been starved relative to each other.
+    by_age = pool("detected_at ASC, COALESCE(priority,0) DESC",
+                  max(int(reserve_oldest) * 4, 8))
+    creations = pool("COALESCE(priority,0) DESC, detected_at ASC",
+                     max(int(reserve_creations) * 4, 8),
+                     extra="AND kind='token_creation'")
+
+    rows, byid = [], set()
+    for r in (*by_age, *creations, *by_priority):
+        if r["id"] not in byid:
+            byid.add(r["id"])
+            rows.append(r)
 
     # Backoff is applied here rather than in SQL so the spacing can grow with
     # the attempt count -- a fixed `retry_after` hammered a failing provider
@@ -320,6 +385,35 @@ def claim_for_enrichment(limit: int = 12, *, retry_after: int = 900,
 
 
 @safe(False)
+def record_assessment(deployment_id: int, assessment: dict, code: str,
+                      why: str = "", now: int | None = None) -> bool:
+    """Stamp what the scorer concluded on the deployment itself.
+
+    Written for EVERY enriched candidate, alerted or not. `deployment_alerts`
+    only ever holds rows for deployments somebody was sent, so replaying a
+    verdict from that table gave NULL for every candidate the diagnostic
+    exists to explain -- which is why `/health` reported the last hundred as
+    `INSUFFICIENT_EVIDENCE 55, NO_DEPLOYER 45` while the worker's own in-pass
+    counters, computed from the live assessment, said two of them were
+    WOULD_ALERT and both chats had rejected them on score.
+
+    Holds only what was known at assessment time; the same rule as
+    `record_alert`. Nothing here can name a later fact.
+    """
+    a = assessment or {}
+    sc = a.get("score") or {}
+    return engine.execute(
+        "UPDATE deployments SET disposition=?, disposition_why=?, score=?, "
+        "score_band=?, trigger_name=?, deployer_worth=?, funding_usd=?, "
+        "dormancy_days=?, assessed_at=? WHERE id=?",
+        (code, (why or "")[:300], sc.get("value"), sc.get("band"),
+         a.get("trigger"), a.get("worth"),
+         (a.get("funding") or {}).get("usd"),
+         (a.get("history") or {}).get("gap_days"),
+         int(now or _now()), deployment_id), write=True)
+
+
+@safe(False)
 def mark(deployment_id: int, status: str, *, error: str | None = None) -> bool:
     """Move one row to a terminal-ish state, forward only."""
     row = engine.one("SELECT status, stage, excluded FROM deployments WHERE id=?",
@@ -335,12 +429,19 @@ def mark(deployment_id: int, status: str, *, error: str | None = None) -> bool:
 
 
 @safe({})
-def queue_health(now: int | None = None, throughput: float | None = None) -> dict:
+def queue_health(now: int | None = None, throughput: float | None = None,
+                 arrivals: float | None = None) -> dict:
     """What the queue is holding, and how long it would take to drain.
 
     §1E. `throughput` is the measured recent enrichment rate, passed in by the
     worker -- the drain estimate is useless if it divides by a constant that
     has nothing to do with what the pass actually managed.
+
+    `arrivals` is the measured rate of NEW candidates. Without it, dividing the
+    backlog by the throughput answers "how long if nothing else ever arrives",
+    which in production was reported as 311 minutes while the queue grew for
+    every one of those minutes. A queue taking 37 rows a minute and draining 12
+    does not have a drain time, and saying so is the §3 requirement.
     """
     now = int(now or _now())
     rows = engine.query(
@@ -349,11 +450,14 @@ def queue_health(now: int | None = None, throughput: float | None = None) -> dic
     out = {r["status"]: r["n"] for r in rows}
     for k in (RAW, QUEUED, ENRICHED, ALERTED, FILTERED, FAILED, STALE):
         out.setdefault(k, 0)
-    out["waiting"] = out[RAW] + out[QUEUED]
+    # FAILED is waiting too: it is claimable again once its backoff expires,
+    # so leaving it out understated the backlog by every row a provider had
+    # dropped.
+    out["waiting"] = out[RAW] + out[QUEUED] + out[FAILED]
 
     oldest = engine.scalar(
         "SELECT MIN(detected_at) AS n FROM deployments "
-        "WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED')")
+        "WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED','FAILED')")
     out["oldest_waiting_ts"] = oldest
     out["oldest_waiting_age"] = (now - int(oldest)) if oldest else None
     out["stale_after_hours"] = STALE_AFTER // 3600
@@ -362,13 +466,30 @@ def queue_health(now: int | None = None, throughput: float | None = None) -> dic
 
     # Honest about not knowing: a drain estimate with no measured throughput
     # is a made-up number, and §1E asks for the measured one.
-    if throughput and throughput > 0:
-        out["throughput_per_min"] = round(throughput, 2)
-        out["estimated_drain_minutes"] = round(out["waiting"] / throughput, 1)
-    else:
+    out["arrivals_per_min"] = round(arrivals, 2) if arrivals is not None else None
+    if not throughput or throughput <= 0:
         out["throughput_per_min"] = None
         out["estimated_drain_minutes"] = None
         out["drain_note"] = "no throughput measured yet"
+    else:
+        out["throughput_per_min"] = round(throughput, 2)
+        net = throughput - float(arrivals or 0.0)
+        if arrivals is None:
+            out["estimated_drain_minutes"] = round(out["waiting"] / throughput, 1)
+            out["drain_note"] = ("assumes nothing else arrives; no arrival rate "
+                                 "measured")
+        elif net <= 0:
+            out["estimated_drain_minutes"] = None
+            out["growing_per_min"] = round(-net, 2)
+            out["drain_note"] = (
+                f"never at this rate: {arrivals:.1f} arriving a minute against "
+                f"{throughput:.1f} enriched. The backlog is capped only by the "
+                f"{STALE_AFTER // 3600}h stale horizon, so candidates over that "
+                f"age are retired unexamined.")
+        else:
+            out["estimated_drain_minutes"] = round(out["waiting"] / net, 1)
+            out["drain_note"] = (f"net {net:.1f}/min after {arrivals:.1f}/min "
+                                 f"arriving")
 
     out["by_source"] = {r["first_source"] or "unknown": r["n"] for r in
                         (engine.query("SELECT first_source, COUNT(*) AS n "
@@ -480,10 +601,18 @@ def already_alerted(deployment_id: int, chat_id, trigger: str) -> bool:
     because a funding story and a dormancy story about the same launch are
     two findings -- but the SAME finding arriving twice, which is what a
     re-poll produces, is not.
+
+    `message_id IS NOT NULL` is the delivery test, not the row's existence.
+    `record_alert` writes the row either way -- what the scorer concluded is
+    worth keeping even when Telegram refused it -- so counting rows made a
+    refused card indistinguishable from a delivered one, and the candidate was
+    then reported as DUPLICATE forever. A chat that never received the card
+    has not already got it.
     """
     return bool(engine.one(
         "SELECT 1 AS n FROM deployment_alerts WHERE deployment_id=? AND "
-        "chat_id=? AND trigger=?", (deployment_id, chat_id, trigger)))
+        "chat_id=? AND trigger=? AND message_id IS NOT NULL",
+        (deployment_id, chat_id, trigger)))
 
 
 @safe([])

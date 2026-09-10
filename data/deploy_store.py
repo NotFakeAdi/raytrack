@@ -161,7 +161,8 @@ def record_deployment(event: dict, resolution: dict | None = None,
 
 @safe(0)
 def claim_for_enrichment(limit: int = 12, *, retry_after: int = 900,
-                         max_attempts: int = 3) -> list[dict]:
+                         max_attempts: int = 3,
+                         reserve_creations: int = 3) -> list[dict]:
     """The enrichment queue: highest priority first, never the same row twice.
 
     §23 and §24. Before this, a deployment that missed the per-pass budget was
@@ -175,13 +176,37 @@ def claim_for_enrichment(limit: int = 12, *, retry_after: int = 900,
     than a silence.
     """
     now = _now()
-    rows = engine.query(
-        "SELECT * FROM deployments "
-        "WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED') "
-        "AND COALESCE(attempts,0) < ? "
-        "AND (last_attempt IS NULL OR last_attempt < ?) "
-        "ORDER BY COALESCE(priority,0) DESC, detected_at DESC LIMIT ?",
-        (int(max_attempts), now - int(retry_after), int(limit))) or []
+    window = now - int(retry_after)
+    base = ("FROM deployments WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED') "
+            "AND COALESCE(attempts,0) < ? "
+            "AND (last_attempt IS NULL OR last_attempt < ?) ")
+    order = "ORDER BY COALESCE(priority,0) DESC, detected_at DESC LIMIT ?"
+
+    # A slice reserved for pool-less creations, the same way `audit/watch.py`
+    # reserves lookups for big buys and for the same reason: without it the
+    # reserved kind never wins.
+    #
+    # A token detected before it has a pool has no liquidity to score on, so on
+    # a cold store it ranks below every pool event and the creation feed --
+    # which exists precisely to find launches early -- contributes nothing but
+    # unexamined rows. It cannot alert either way; what the call buys is the
+    # DEPLOYER, which is what makes tomorrow's first-ever and dormancy verdicts
+    # true rather than merely observed.
+    reserve = min(int(reserve_creations), max(0, int(limit) - 1))
+    rows: list = []
+    if reserve:
+        rows = engine.query(
+            f"SELECT * {base}AND kind='token_creation' {order}",
+            (int(max_attempts), window, reserve)) or []
+
+    seen = {r["id"] for r in rows}
+    rest = engine.query(f"SELECT * {base}{order}",
+                        (int(max_attempts), window, int(limit))) or []
+    for r in rest:
+        if len(rows) >= int(limit):
+            break
+        if r["id"] not in seen:
+            rows.append(r)
     for r in rows:
         engine.execute(
             "UPDATE deployments SET status=?, attempts=COALESCE(attempts,0)+1, "

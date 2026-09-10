@@ -271,6 +271,12 @@ def qualifies(assessment: dict, settings: dict) -> tuple[bool, str | None]:
     """
     if assessment.get("excluded"):
         return False, f"excluded: {assessment['excluded'][0]}"
+    # Enriched, but not actionable yet. The creation scan finds tokens before
+    # they have a pool; that is worth knowing and worth recording, and it is
+    # not worth a card, because nobody can act on a token nobody can buy.
+    # The row keeps its deployer and will alert if a pool follows.
+    if deploy_filter.awaiting_pool(assessment.get("event") or {}):
+        return False, "detected before it has a pool; nothing to act on yet"
     trigger = assessment.get("trigger")
     if not trigger:
         return False, "no configured trigger matched"

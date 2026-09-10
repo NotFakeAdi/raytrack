@@ -14957,6 +14957,138 @@ def test_a_failed_enrichment_leaves_the_raw_deployment_intact():
     check("nothing was alerted from a failed assessment", out["alerted"], 0)
 
 
+def test_a_queued_candidate_keeps_the_flags_the_feed_derived():
+    """A bug the queue introduced, caught by running a live pass.
+
+    `tradeable` and `fresh` are DERIVED by the feed from fields that never
+    reach the table. Once enrichment read from the queue instead of from the
+    live event, rebuilding the event from the row lost them -- so every
+    claimed candidate looked untradeable and a $3.1M pool was dismissed for
+    having no liquidity.
+    """
+    import asyncio
+    import time
+    from data import deploy_store as store, engine
+    from services import deploy_intel, deploy_settings as st, deploy_worker
+    _dep_reset()
+    now = int(time.time())
+    st.save(55, enabled=True, chains=["base"],
+            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0})
+
+    store.record_deployment(
+        {"chain": "base", "token": "0xdeep", "symbol": "DEEP",
+         "source": "geckoterminal/new_pools", "kind": "pool_created",
+         "liq_usd": 3_132_251.0, "deployed_at": now - 120,
+         "detected_at": now - 120}, None, stage=1, priority=50.0)
+
+    saw = {}
+
+    async def assess(client, ev, settings, **kw):
+        saw.update(ev)
+        return {"event": ev, "resolution": None, "excluded": None,
+                "score": {"value": None}, "trigger": None, "calls": 0,
+                "stage": 3}
+
+    async def nothing(client, ch, **kw):
+        return {"chain": getattr(ch, "key", ch), "events": [], "calls": 0,
+                "error": None}
+
+    real = (deploy_worker.deploy_feed.poll, deploy_worker.deploy_mints.poll,
+            deploy_intel.assess)
+    deploy_worker.deploy_feed.poll = nothing
+    deploy_worker.deploy_mints.poll = nothing
+    deploy_intel.assess = assess
+    try:
+        asyncio.run(deploy_worker.pass_once(None, now=now))
+    finally:
+        (deploy_worker.deploy_feed.poll, deploy_worker.deploy_mints.poll,
+         deploy_intel.assess) = real
+
+    check("the queued candidate reached enrichment", saw.get("token"), "0xdeep")
+    check("and a $3.1M pool is tradeable", saw.get("tradeable"), True)
+    check("its age was recomputed from the row", saw.get("age_seconds"), 120)
+    check("and it is not stale for having waited", saw.get("fresh"), True)
+
+    # ...while a genuinely empty pool still is not tradeable.
+    _dep_reset()
+    store.record_deployment(
+        {"chain": "base", "token": "0xdust", "source": "geckoterminal/new_pools",
+         "kind": "pool_created", "liq_usd": 3.0, "deployed_at": now - 60,
+         "detected_at": now - 60}, None, stage=1, priority=10.0)
+    saw.clear()
+    deploy_worker.deploy_feed.poll = nothing
+    deploy_worker.deploy_mints.poll = nothing
+    deploy_intel.assess = assess
+    try:
+        asyncio.run(deploy_worker.pass_once(None, now=now))
+    finally:
+        (deploy_worker.deploy_feed.poll, deploy_worker.deploy_mints.poll,
+         deploy_intel.assess) = real
+    check("a $3 pool is still untradeable", saw.get("tradeable"), False)
+
+
+def test_a_pool_less_creation_is_enriched_but_never_alerted():
+    """§41 Case A, and the two ways it failed on the way to working.
+
+    First: `free_exclusion` dismissed anything without liquidity BEFORE
+    resolving a deployer -- so the creation scan, whose entire purpose is
+    finding tokens before they have a pool, produced rows nobody ever looked
+    at. Second: with that fixed, pool events out-scored creations on a cold
+    store and took every budget slot anyway.
+
+    Both halves matter, and so does the third thing: it must not ALERT. A card
+    about a token nobody can buy is noise.
+    """
+    import time
+    from data import deploy_store as store, engine
+    from intel import deploy_filter as f
+    from services import deploy_intel
+    _dep_reset()
+    now = int(time.time())
+
+    creation = {"chain": "base", "token": "0xnew", "kind": "token_creation",
+                "liq_usd": None, "fresh": True, "tradeable": False}
+    pool = {"chain": "base", "token": "0xpool", "kind": "pool_created",
+            "liq_usd": None, "fresh": True, "tradeable": False}
+
+    check("a pool-less creation is not dismissed before we know who made it",
+          f.free_exclusion(creation, {"deployer": "0xd"}, {}), None)
+    check("but a pool event with no liquidity still is",
+          (f.free_exclusion(pool, {"deployer": "0xd"}, {}) or (None,))[0],
+          f.NOT_TRADEABLE)
+    check("and the creation is recognisable as awaiting a pool",
+          f.awaiting_pool(creation), True)
+
+    ok, why = deploy_intel.qualifies(
+        {"event": creation, "trigger": "rich_deploy",
+         "score": {"value": 99.0}, "excluded": None},
+        {"thresholds": {"min_score": 1}})
+    check("a perfect score cannot alert without a pool", ok, False)
+    check("and the reason says why", "pool" in (why or ""), True)
+
+    # The reserve: creations must win some slots even when they score lowest.
+    for i in range(20):
+        store.record_deployment(
+            {"chain": "base", "token": f"0xp{i}", "kind": "pool_created",
+             "source": "geckoterminal/new_pools", "liq_usd": 500_000.0,
+             "detected_at": now}, None, stage=1, priority=90.0)
+    for i in range(5):
+        store.record_deployment(
+            {"chain": "base", "token": f"0xc{i}", "kind": "token_creation",
+             "source": "rpc_first_mint", "detected_at": now},
+            None, stage=1, priority=2.0)
+
+    claimed = store.claim_for_enrichment(limit=12, reserve_creations=3)
+    kinds = [r["kind"] for r in claimed]
+    check("the budget is spent in full", len(claimed), 12)
+    check("and creations are not starved by deeper pools",
+          kinds.count("token_creation"), 3)
+    check("while pools still get the rest",
+          kinds.count("pool_created"), 9)
+    check("nothing is claimed twice",
+          len({r["id"] for r in claimed}), 12)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

@@ -31,6 +31,11 @@ ARBITRAGE = "ARBITRAGE"
 NO_DEPLOYER = "NO_DEPLOYER"
 NOT_TRADEABLE = "NOT_TRADEABLE"
 STALE = "STALE"
+# Detected before it has a pool. NOT a dismissal: it is the expected state
+# of a token the creation scan found early, and it is the whole reason that
+# scan exists. It blocks the ALERT (nobody can buy it yet) and not the
+# enrichment (who deployed it is exactly what we want to know).
+AWAITING_POOL = "AWAITING_POOL"
 
 # Which settings toggle governs which code, so §22's checkboxes map to
 # behaviour in one place rather than at each call site.
@@ -91,10 +96,17 @@ def free_exclusion(event: dict, resolution: dict | None = None,
     """
     s = settings or {}
 
-    if not event.get("tradeable"):
+    # A token the CREATION scan found has no pool yet by definition, and
+    # dismissing it here for that reason threw away the only rows that feed
+    # could contribute -- they were stored and then never examined, so the
+    # scan detected launches nobody ever looked at. It is allowed through to
+    # deployer resolution; `awaiting_pool` below stops it alerting.
+    awaiting = (event.get("kind") == "token_creation"
+                and not event.get("liq_usd"))
+    if not event.get("tradeable") and not awaiting:
         return (NOT_TRADEABLE,
                 "no meaningful liquidity yet — nothing could be bought")
-    if not event.get("fresh"):
+    if not event.get("fresh") and not awaiting:
         return (STALE, "the feed showed this one late; not a live event")
 
     dep = (resolution or {}).get("deployer")
@@ -147,3 +159,15 @@ def scored_exclusion(scores: dict | None,
             return (code, f"stored {key} score {float(value):.0f}"
                           + (f" ({conf} confidence)" if conf else ""))
     return None
+
+
+def awaiting_pool(event: dict) -> bool:
+    """True when this is a creation we found before anyone could buy it.
+
+    Its own function rather than a flag on the exclusion, because the two
+    answers genuinely differ: it is worth ENRICHING (we want the deployer)
+    and not worth ALERTING (there is nothing to act on yet). One boolean
+    serving both is how it ended up filtered out of both.
+    """
+    return bool(event.get("kind") == "token_creation"
+                and not event.get("liq_usd"))

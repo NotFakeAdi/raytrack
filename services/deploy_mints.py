@@ -258,6 +258,13 @@ def _events(key: str, logs: list, to_block: int) -> list[dict]:
             "liq_usd": None,
             "fdv_usd": None,
             "mint_logs": hit["count"],
+            # Read by `deploy_filter.free_exclusion`. `fresh` is true because
+            # this IS the block it happened in -- the scan reads a range that
+            # ends at the head. `tradeable` is left FALSE rather than faked:
+            # there is no pool, and the awaiting-pool carve-out is what lets
+            # the row through to enrichment without pretending otherwise.
+            "fresh": True,
+            "tradeable": False,
         })
     # Oldest block first, so the earliest creation in the window is recorded
     # first and a budget that runs out cuts the newest rather than the oldest.

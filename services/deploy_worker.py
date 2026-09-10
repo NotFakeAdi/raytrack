@@ -58,6 +58,12 @@ COLLECT_CHAINS = ("solana", "ethereum", "base", "bnb", "robinhood")
 # merely observed.
 IDLE_ENRICH_PER_POLL = 3
 
+# How long a queued candidate stays worth enriching. Longer than the
+# feed's own FRESH_SECONDS because a row that waited three passes for the
+# budget has not become uninteresting -- it has become slower to reach,
+# which is what the queue exists to make survivable.
+STALE_AFTER = 2 * 3600
+
 
 async def collect(client, *, now=None) -> dict:
     """Stage A: what was deployed. Runs whether or not anybody is listening.
@@ -164,6 +170,14 @@ async def pass_once(client, *, send=None, now: int | None = None,
     out["queued"] = len(claimed)
 
     for row in claimed:
+        # `tradeable` and `fresh` are DERIVED, not stored -- the feed computed
+        # them at poll time from fields that never reach the table. Rebuilding
+        # the event from the row without them made every claimed candidate
+        # look untradeable, so a $3.1M pool was dismissed as having no
+        # liquidity. Recomputed here from the same thresholds the feed uses,
+        # rather than adding two columns that would then have to be kept true.
+        ts = row.get("deployed_at") or row.get("detected_at")
+        age = (now - int(ts)) if ts else None
         ev = {"chain": row["chain"], "token": row["token"],
               "pool": row.get("pool"), "symbol": row.get("symbol"),
               "name": row.get("name"), "source": row.get("source"),
@@ -171,7 +185,14 @@ async def pass_once(client, *, send=None, now: int | None = None,
               "fdv_usd": row.get("fdv_usd"),
               "deploy_tx": row.get("deploy_tx"),
               "deployed_at": row.get("deployed_at"),
-              "detected_at": row.get("detected_at")}
+              "detected_at": row.get("detected_at"),
+              "age_seconds": age,
+              "tradeable": (row.get("liq_usd") or 0) >= deploy_feed.MIN_LIQ_USD,
+              # A queued row is by definition not brand new -- it waited for
+              # the budget. Freshness is judged against the ALERT window in
+              # `deploy_intel`, so what matters here is only that a row which
+              # waited is not thrown away for having waited.
+              "fresh": age is None or age <= STALE_AFTER}
         try:
             a = await deploy_intel.assess(client, ev, widest, now=now,
                                           helius=helius)

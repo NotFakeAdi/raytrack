@@ -726,3 +726,14 @@ table.compare tr.group td { padding-top: 12px; }
 .legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px;
           font-size: 11px; color: var(--dim); }
 .legend > span { display: inline-flex; align-items: center; gap: 6px; }
+
+
+/* §25. Ranking tabs, grouped by the question they answer. The label sits
+   above its row so the grouping survives wrapping on a narrow window --
+   inline it read as one long tab strip again the moment it wrapped. */
+.rank-group { display: flex; flex-direction: column; gap: 4px; }
+.rank-group > label {
+  font-size: 10px; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--muted); cursor: help;
+}
+.filters.wrap { flex-wrap: wrap; gap: 14px; align-items: flex-start; }

@@ -16001,6 +16001,166 @@ def test_health_reports_token_validation_as_its_own_pipeline():
           "not a verdict" in row["why"], True)
 
 
+def test_qualified_no_longer_hides_wallets_nothing_is_known_about():
+    """§21. "QUALIFIED: 40" was counting INSUFFICIENT DATA wallets.
+
+    `qualified` meant "survived the exclusion filters" and was read as "these
+    are good", so a wallet with three trades sat in the same number as one
+    with a two-year record. The count a reader acts on has to separate them.
+    """
+    from services import wallet_discovery as wd
+
+    rows = [
+        {"wallet": "a", "label": "ELITE"},
+        {"wallet": "b", "label": "STRONG"},
+        {"wallet": "c", "label": "PROMISING"},
+        {"wallet": "d", "label": wd.INSUFFICIENT},
+        {"wallet": "e", "label": wd.INSUFFICIENT},
+        {"wallet": "f", "label": "EXCLUDED", "excluded": "bot"},
+    ]
+
+    def keep(r):
+        return not r.get("excluded")
+
+    analysed = len(rows)
+    excluded = sum(1 for r in rows if r.get("excluded"))
+    qualified = sum(1 for r in rows if keep(r))
+    usable = sum(1 for r in rows if keep(r) and r["label"] != wd.INSUFFICIENT)
+    thin = sum(1 for r in rows if keep(r) and r["label"] == wd.INSUFFICIENT)
+
+    check("analysed counts everything", analysed, 6)
+    check("excluded counts the rejected", excluded, 1)
+    check("the old count folded the thin ones in", qualified, 5)
+    check("usable does not", usable, 3)
+    check("and names how many were thin", thin, 2)
+    check("the two add back up to the old number", usable + thin, qualified)
+
+    check("the label has one name, where it is produced",
+          wd.INSUFFICIENT, "INSUFFICIENT DATA")
+    from intel import alpha
+    check("and it is the same object the scorer returns",
+          alpha.INSUFFICIENT, wd.INSUFFICIENT)
+
+
+def test_the_discovery_page_never_shows_a_confident_zero_for_an_old_run():
+    """A run recorded before the split has neither count.
+
+    Rendering 0 there would say "no usable wallets" about a run that never
+    measured it -- missing is not zero (§29), and this is the commonest way
+    that rule gets broken: a nullable column read through `?? 0`.
+    """
+    import io as _io
+    src = _io.open("dashboard/web/src/pages/Discovery.tsx",
+                   encoding="utf-8").read()
+    check("the split counts are nullable in the type",
+          "usable: number | null;" in src, True)
+    check("and the page branches on null rather than defaulting",
+          "run.usable != null" in src, True)
+    check("falling back to the old count, labelled as old",
+          "predates the usable / needs-evidence split" in src, True)
+
+
+def test_the_dashboard_browser_cannot_trigger_a_provider_call():
+    """§23. An auto-refreshing page must not spend credits.
+
+    Every GET route reads the store and is synchronous; the only async routes
+    are POST/PATCH/DELETE, which are deliberate operator actions. Asserted
+    structurally, because the way this breaks is somebody adding one `async
+    def` to a GET that a page already polls every fifteen seconds.
+    """
+    import re
+    import io as _io
+    src = _io.open("dashboard/api.py", encoding="utf-8").read()
+
+    offenders = []
+    for m in re.finditer(r'@router\.(get|post|patch|delete|put)\("([^"]+)"',
+                         src):
+        verb, path = m.group(1), m.group(2)
+        tail = src[m.end():m.end() + 400]
+        nxt = re.search(r'\n(async def|def) ', tail)
+        if verb == "get" and nxt and nxt.group(1) == "async def":
+            offenders.append(path)
+    check("no GET route is async", offenders, [])
+
+
+def test_search_finds_a_deployment_nobody_alerted_on():
+    """§31. A contract that was detected but never alerted had no row in
+    `tokens` or `alerts`, so pasting its address found nothing -- and nothing
+    is indistinguishable from never-seen, which is the one question the
+    deployment record exists to answer.
+    """
+    import os
+    import tempfile
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "search.db"))
+    from data import deploy_store as store
+    from services import query_service as qs
+
+    token = "So" + "7" * 30
+    store.record_deployment(
+        {"chain": "solana", "token": token, "symbol": "NEEDLE",
+         "kind": "pool_created", "source": "test", "detected_at": 1},
+        {"deployer": "D" * 43}, stage=3)
+
+    by_symbol = qs.search("NEEDLE")
+    check("a symbol finds it",
+          [r["kind"] for r in by_symbol["results"]], ["deployment"])
+    check("labelled as a deployment",
+          by_symbol["results"][0]["label"], "$NEEDLE")
+
+    by_addr = qs.search(token)
+    check("so does the contract address",
+          [r["kind"] for r in by_addr["results"]], ["deployment"])
+
+    by_deployer = qs.search("D" * 43)
+    check("and the deployer address",
+          any(r["kind"] == "deployment" for r in by_deployer["results"]), True)
+
+    # §31 asks for grouping, done server-side so the labels cannot drift.
+    check("results come grouped", [g["kind"] for g in by_symbol["groups"]],
+          ["deployment"])
+    check("with a human label", by_symbol["groups"][0]["label"], "Deployments")
+
+
+def test_every_ranking_belongs_to_a_group_and_none_can_go_missing():
+    """§25. Eleven flat tabs, grouped by the question each one answers.
+
+    Grouped in Python rather than in the page, because a ranking added to
+    RANKINGS without a group would silently vanish from a hardcoded
+    TypeScript list -- an invisible feature is worse than an ungrouped one,
+    so an unfiled ranking surfaces under OTHER instead.
+    """
+    from services import wallet_perf as wp
+
+    groups = wp.ranking_groups()
+    check("the four headings exist",
+          [g["group"] for g in groups],
+          ["QUALITY", "ENTRY", "BEHAVIOUR", "DISCOVERY"])
+    for g in groups:
+        check(f"{g['group']} says what it answers", g["why"].endswith("?"), True)
+
+    filed = {r["kind"] for g in groups for r in g["rankings"]}
+    check("every ranking is filed", filed, set(wp.RANKINGS))
+    check("and none is filed twice",
+          len([r for g in groups for r in g["rankings"]]), len(wp.RANKINGS))
+    check("the index carries the group on each row",
+          all(r.get("group") for r in wp.rankings_available()), True)
+
+    # An unfiled ranking must SURFACE, not disappear.
+    real = dict(wp.RANKINGS)
+    try:
+        wp.RANKINGS["invented"] = {"title": "Invented", "note": "", "min": 0,
+                                   "unit": ""}
+        check("an ungrouped ranking is reported as OTHER",
+              wp._group_of("invented"), "OTHER")
+        check("and appears in the groups rather than vanishing",
+              any(g["group"] == "OTHER" for g in wp.ranking_groups()), True)
+    finally:
+        wp.RANKINGS.clear()
+        wp.RANKINGS.update(real)
+    check("the table is restored", "invented" in wp.RANKINGS, False)
+
+
 def test_the_enrichment_queue_defers_rather_than_discards():
     """§23 and §24.
 

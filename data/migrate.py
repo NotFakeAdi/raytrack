@@ -84,6 +84,14 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # new menu keeps the conservative defaults rather than a NULL that reads
     # as "allow everything".
     ("deployintel_settings", "ADD COLUMN risk JSON_"),
+    # v17: §21. "QUALIFIED: 40" counted every wallet that was not EXCLUDED --
+    # including the ones labelled INSUFFICIENT DATA, which are wallets nothing
+    # could be established about. A low-sample wallet then sat in the same
+    # number as a proven one, which is the opposite of what the count is read
+    # for. `usable` and `needs_evidence` split it; `qualified` is kept so old
+    # rows still mean what they meant when they were written.
+    ("discovery_runs", "ADD COLUMN usable INT_"),
+    ("discovery_runs", "ADD COLUMN needs_evidence INT_"),
     # A2: facts the SOURCE already had, which enrichment must never have to
     # rediscover. `deploy_block` was captured by the mint scan and thrown
     # away on the way to the table -- so a candidate whose log window had

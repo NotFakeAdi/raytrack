@@ -149,6 +149,10 @@ export default function Rankings() {
   const p = new URLSearchParams({ limit: "40", window: win,
                                   include_bots: bots ? "1" : "0" });
   if (chain) p.set("chain", chain);
+  const groups = useLive<{
+    groups: { group: string; why: string;
+              rankings: { kind: string; title: string }[] }[];
+  }>("/intel/rankings", { interval: 600 });
   const live = useLive<{ rows: Row[]; meta: Meta }>(
     `/intel/rankings/${kind}?${p}`,
     { interval: 120, isEmpty: (d) => !(d as { rows: unknown[] }).rows?.length },
@@ -212,13 +216,35 @@ export default function Rankings() {
     <>
       <div className="page-head">
         <h1>Rankings</h1>
-        <span className="sub">eleven ways of asking who is worth looking at</span>
+        <span className="sub">
+          four questions, and the rankings that answer each
+        </span>
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
       </div>
 
+      {/* §25. Eleven flat tabs asked the reader to already know which of
+          them answered their question. The groups come from the backend so a
+          ranking added there cannot go missing here — an unfiled one shows
+          up under OTHER rather than silently disappearing. */}
       <div className="filters wrap">
-        <Tabs value={kind} onChange={setKind} options={KINDS as [string, string][]} />
+        {groups.data?.groups?.length ? (
+          groups.data.groups.map((g) => (
+            <div key={g.group} className="rank-group">
+              <label title={g.why}>{g.group}</label>
+              <Tabs
+                value={kind}
+                onChange={setKind}
+                options={g.rankings.map(
+                  (r) => [r.kind, r.title] as [string, string],
+                )}
+              />
+            </div>
+          ))
+        ) : (
+          <Tabs value={kind} onChange={setKind}
+                options={KINDS as [string, string][]} />
+        )}
       </div>
 
       <div className="filters">

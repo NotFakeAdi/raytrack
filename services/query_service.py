@@ -1384,13 +1384,56 @@ def search(q: str, limit: int = 12) -> dict:
     except Exception:
         pass
 
+    # §31: deployments were not searchable at all. A contract that was
+    # detected but never alerted on has no row in `tokens` or `alerts`, so
+    # pasting its address found nothing -- and "nothing" is indistinguishable
+    # from "never seen", which is the one thing the deployment record exists
+    # to be able to answer.
+    try:
+        for r in engine.query(
+                "SELECT id, chain, token, symbol, deployer, status, "
+                "tradeability, risk_level FROM deployments "
+                "WHERE token=? OR deployer=? LIMIT 6", (key, key)) or []:
+            add("deployment", r["chain"], r["token"],
+                f"${r['symbol']}" if r.get("symbol") else r["token"][:14] + "…",
+                f"deployment · {str(r.get('status') or 'seen').lower()}"
+                + (f" · {str(r['tradeability']).lower()}"
+                   if r.get("tradeability") else ""))
+        if len(text) >= 2 and not looks_evm:
+            for r in engine.query(
+                    "SELECT id, chain, token, symbol, status FROM deployments "
+                    "WHERE symbol IS NOT NULL AND LOWER(symbol) LIKE ? "
+                    "ORDER BY detected_at DESC LIMIT 6",
+                    (low + "%",)) or []:
+                add("deployment", r["chain"], r["token"], f"${r['symbol']}",
+                    f"deployment · {str(r.get('status') or 'seen').lower()}")
+    except Exception:                                        # noqa: BLE001
+        pass
+
     seen, uniq = set(), []
     for r in out:
         k = (r["kind"], r["chain"], str(r["id"]))
         if k not in seen:
             seen.add(k)
             uniq.append(r)
-    return {"ok": True, "query": text, "results": uniq[:limit]}
+    uniq = uniq[:limit]
+
+    # §31 asks for results GROUPED by type. Grouped here rather than in the
+    # page, so the ordering and the labels cannot drift from what the search
+    # actually returns.
+    order = ["token", "deployment", "wallet", "alert", "scan", "user"]
+    groups: dict = {}
+    for r in uniq:
+        groups.setdefault(r["kind"], []).append(r)
+    return {"ok": True, "query": text, "results": uniq,
+            "groups": [{"kind": k, "label": _KIND_LABELS.get(k, k),
+                        "results": groups[k]}
+                       for k in order if k in groups]}
+
+
+_KIND_LABELS = {"token": "Tokens", "deployment": "Deployments",
+                "wallet": "Wallets", "alert": "Alerts", "scan": "Scans",
+                "user": "Users"}
 
 
 # ------------------------------------------------------------- api usage ----

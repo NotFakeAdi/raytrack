@@ -56,6 +56,12 @@ interface Run {
   analysed: number;
   excluded: number;
   qualified: number;
+  /** §21. `qualified` counts every wallet that was not EXCLUDED, INSUFFICIENT
+   *  DATA ones included — so it was being read as "these are good" while
+   *  meaning "we did not reject these". These two say which. Nullable
+   *  because runs recorded before the split have neither. */
+  usable: number | null;
+  needs_evidence: number | null;
   high_confidence: number;
   duration_ms: number | null;
   error: string | null;
@@ -304,10 +310,28 @@ export default function Discovery() {
             </div>
           </div>
 
+          {/* §21. A low-sample wallet must never sit in the same number as a
+              proven one. `Usable` is what a reader thought `Qualified` meant;
+              `Needs more evidence` is the rest of it, named rather than
+              folded in. Older runs have neither, and fall back rather than
+              rendering a confident zero. */}
           <div className="stats" style={{ marginBottom: 12 }}>
-            <Stat label="Wallets analysed" value={num(run.analysed)} big />
-            <Stat label="Qualified" value={num(run.qualified)} />
-            <Stat label="Excluded" value={num(run.excluded)} />
+            <Stat label="Analysed" value={num(run.analysed)} big
+                  hint="every wallet this run looked at" />
+            {run.usable != null ? (
+              <>
+                <Stat label="Usable" value={num(run.usable)}
+                      hint="judged, kept, and with enough history to mean something" />
+                <Stat label="Needs more evidence"
+                      value={num(run.needs_evidence ?? 0)}
+                      hint="not rejected — there is simply too little record to judge them yet" />
+              </>
+            ) : (
+              <Stat label="Qualified" value={num(run.qualified)}
+                    hint="run predates the usable / needs-evidence split, so this is the old combined count" />
+            )}
+            <Stat label="Excluded" value={num(run.excluded)}
+                  hint="a filter rejected these — bots, pools, exchanges, infrastructure" />
             <Stat
               label="High confidence"
               value={num(run.high_confidence)}
@@ -360,15 +384,17 @@ export default function Discovery() {
           )}
 
           <Panel
-            title={scope === "qualified" ? "Qualified wallets" : "Excluded wallets"}
-            note={`${total} match${total === 1 ? "" : "es"} — the export would contain exactly these`}
+            title={scope === "qualified" ? "Kept wallets" : "Excluded wallets"}
+            note={scope === "qualified"
+              ? `${total} kept — a label of INSUFFICIENT DATA here means the wallet was not rejected, only that too little record exists to judge it`
+              : `${total} excluded — a filter rejected these`}
             actions={
               <>
                 <button
                   className={scope === "qualified" ? "active" : "ghost"}
                   onClick={() => setScope("qualified")}
                 >
-                  Qualified
+                  Kept
                 </button>
                 <button
                   className={scope === "excluded" ? "active" : "ghost"}
@@ -460,7 +486,9 @@ export default function Discovery() {
             <Chain chain={r.chain} />,
             `${ago(r.started_at)} ago`,
             num(r.analysed),
-            num(r.qualified),
+            r.usable != null
+              ? <span key="u">{num(r.usable)}<i className="muted"> +{num(r.needs_evidence ?? 0)} thin</i></span>
+              : num(r.qualified),
             num(r.excluded),
             r.status === "done" ? (
               <span className="ok">done</span>

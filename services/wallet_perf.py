@@ -602,10 +602,54 @@ def _meta(spec: dict, kind: str, window: str, exclude_bots: bool) -> dict:
     }
 
 
+# §25. Which question each ranking answers, so eleven flat tabs become four
+# groups a reader can navigate. Grouped HERE rather than in the page: a
+# ranking added to RANKINGS without a group shows up under "Other" instead of
+# silently vanishing from a hardcoded TypeScript list.
+RANKING_GROUPS = {
+    "QUALITY": ("How good is this wallet?",
+                ("consistent", "profit_takers", "smart_money")),
+    "ENTRY": ("How early does it get in?", ("early", "x2", "x5", "x10")),
+    "BEHAVIOUR": ("How does it trade?", ("dca", "dormant", "fresh")),
+    "DISCOVERY": ("What is it worth to us?", ("discovery",)),
+}
+
+
 @safe([])
 def rankings_available() -> list:
-    return [{"kind": k, **{n: v[n] for n in ("title", "note", "min", "unit")}}
+    return [{"kind": k, **{n: v[n] for n in ("title", "note", "min", "unit")},
+             "group": _group_of(k)}
             for k, v in RANKINGS.items()]
+
+
+def _group_of(kind: str) -> str:
+    for name, (_why, kinds) in RANKING_GROUPS.items():
+        if kind in kinds:
+            return name
+    return "OTHER"
+
+
+@safe([])
+def ranking_groups() -> list:
+    """The groups, in reading order, each with the rankings it holds.
+
+    A ranking with no group is reported under OTHER rather than dropped --
+    an unlisted ranking is a thing somebody has to notice, and a page that
+    silently omits it is how a feature ships invisible.
+    """
+    out = []
+    for name, (why, kinds) in RANKING_GROUPS.items():
+        rows = [{"kind": k, "title": RANKINGS[k]["title"]}
+                for k in kinds if k in RANKINGS]
+        if rows:
+            out.append({"group": name, "why": why, "rankings": rows})
+    ungrouped = [k for k in RANKINGS if _group_of(k) == "OTHER"]
+    if ungrouped:
+        out.append({"group": "OTHER",
+                    "why": "not yet filed under a heading",
+                    "rankings": [{"kind": k, "title": RANKINGS[k]["title"]}
+                                 for k in ungrouped]})
+    return out
 
 
 # -------------------------------------------------------------- comparison --

@@ -1049,6 +1049,10 @@ def intel_rankings_index(authorization: str | None = Header(default=None)):
     """Which rankings exist, and the floor each enforces."""
     _auth(authorization)
     return {"rows": wallet_perf.rankings_available(),
+            # §25: grouped by the question each ranking answers, so eleven
+            # flat tabs stop asking the reader to already know which one
+            # they want.
+            "groups": wallet_perf.ranking_groups(),
             "windows": list(wallet_perf.WINDOWS)}
 
 
@@ -1336,7 +1340,16 @@ def discovery_vocabulary(authorization: str | None = Header(default=None)):
         "exclusions": [{"code": k, "label": v}
                        for k, v in wallet_discovery.EXCLUSION_LABELS.items()],
         "labels": ["ELITE", "STRONG", "PROMISING", "WATCH",
-                   "INSUFFICIENT DATA", "EXCLUDED"],
+                   wallet_discovery.INSUFFICIENT, "EXCLUDED"],
+        # §21: what each count MEANS, so the page does not carry a
+        # second copy of the distinction it is rendering.
+        "count_meanings": {
+            "analysed": "every wallet the run looked at",
+            "usable": "kept, and with enough record to judge",
+            "needs_evidence": "kept, but too little record to judge yet",
+            "excluded": "rejected by a filter",
+            "high_confidence": "ELITE or STRONG",
+        },
         "sorts": ["rank", "alpha", "discovery", "trust", "early", "sample",
                   "bot"],
         "caps": {"max_holders": wallet_discovery.MAX_HOLDERS,

@@ -53,6 +53,7 @@ from data import engine, registry
 from data.models import norm_address
 from data.repo import safe
 from intel import alpha as _alpha
+from intel.alpha import INSUFFICIENT
 from intel import early as _early
 from intel import funding as _funding
 
@@ -355,10 +356,12 @@ def finish_run(run_id: int, *, counts: dict, stages=None, provider_calls=0,
     """Freeze the summary. Counts are STORED, not derived later (SS36)."""
     return engine.execute(
         "UPDATE discovery_runs SET finished_at=?, status=?, analysed=?, "
-        "excluded=?, qualified=?, high_confidence=?, stages=?, "
+        "excluded=?, qualified=?, usable=?, needs_evidence=?, "
+        "high_confidence=?, stages=?, "
         "provider_calls=?, duration_ms=?, error=? WHERE id=?",
         (_now(), status, counts.get("analysed", 0), counts.get("excluded", 0),
-         counts.get("qualified", 0), counts.get("high_confidence", 0),
+         counts.get("qualified", 0), counts.get("usable", 0),
+         counts.get("needs_evidence", 0), counts.get("high_confidence", 0),
          engine.encode(stages or {}), provider_calls, duration_ms,
          (error or None), run_id), write=True)
 
@@ -532,14 +535,33 @@ def analyse(chain: str, token: str, holders: list, *, run_id: int,
         if not r.get("excluded"):
             rank += 1
             r["rank"] = rank
+    # §21. "Not excluded" is not the same as "usable".
+    #
+    # `qualified` counted every wallet that survived the exclusion filters,
+    # INSUFFICIENT DATA ones included -- so a wallet nothing could be
+    # established about was counted beside a proven one, and the headline
+    # number meant "we looked at these and did not reject them" while being
+    # read as "these are good". The three below say which is which, and a
+    # low-sample wallet can never again be mistaken for a proven one by
+    # reading a count.
+    def keep(r):
+        return not r.get("excluded")
+
+    def thin(r):
+        return r.get("label") == INSUFFICIENT
+
     counts = {
         "analysed": len(rows),
         "excluded": sum(1 for r in rows if r.get("excluded")),
-        "qualified": sum(1 for r in rows if not r.get("excluded")),
-        "high_confidence": sum(1 for r in rows if not r.get("excluded")
+        # Kept, because it is a stored column and old rows mean what they
+        # meant when they were written. It is no longer the headline.
+        "qualified": sum(1 for r in rows if keep(r)),
+        "usable": sum(1 for r in rows if keep(r) and not thin(r)),
+        "needs_evidence": sum(1 for r in rows if keep(r) and thin(r)),
+        "high_confidence": sum(1 for r in rows if keep(r)
                                and (r.get("label") in ("ELITE", "STRONG"))),
     }
-    stages["stage5_ranked"] = counts["qualified"]
+    stages["stage5_ranked"] = counts["usable"]
 
     _persist(run_id, chain, rows)
     finish_run(run_id, counts=counts, stages=stages,

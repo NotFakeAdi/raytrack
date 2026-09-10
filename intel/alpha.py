@@ -83,7 +83,14 @@ class Alpha:
     excluded: bool = False
     exclusion_reason: str | None = None
 
-    def as_dict(self) -> dict:
+    # The label for a wallet nothing could be established about. Named here,
+# where it is produced, because §21 turns on counting these APART from
+# the wallets that were judged and kept -- and a string literal repeated
+# in three modules is three places for that distinction to rot.
+INSUFFICIENT = "INSUFFICIENT DATA"
+
+
+def as_dict(self) -> dict:
         return {"score": None if self.score is None else round(self.score, 1),
                 "band": self.band, "confidence": self.confidence,
                 "parts": self.parts, "missing": self.missing,
@@ -233,7 +240,7 @@ def score(stats: dict) -> Alpha:
         missing.append("profit capture (needs realised exits)")
 
     if not parts:
-        return Alpha(None, "INSUFFICIENT DATA", "none", {}, missing,
+        return Alpha(None, INSUFFICIENT, "none", {}, missing,
                      [], cautions or ["nothing measurable about this wallet"])
 
     total_w = sum(WEIGHTS[k] for k in parts)
@@ -290,9 +297,9 @@ def label(alpha: Alpha, trust_score=None) -> str:
     if alpha.excluded:
         return "EXCLUDED"
     if alpha.score is None:
-        return "INSUFFICIENT DATA"
+        return INSUFFICIENT
     if alpha.confidence in ("none", "low"):
-        return "INSUFFICIENT DATA" if alpha.score < 55 else "WATCH"
+        return INSUFFICIENT if alpha.score < 55 else "WATCH"
     if trust_score is not None and float(trust_score) < 40:
         return "WATCH"
     return {"ELITE": "ELITE", "STRONG": "STRONG", "PROMISING": "PROMISING",

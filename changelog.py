@@ -16,6 +16,59 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.11.107",
+        "headline": "Cards now say what to do, not only what was found",
+        "notes": [
+            "<b>A card like this used to go out as normal:</b> «SIGNAL 98 "
+            "EXCEPTIONAL / TRADEABLE: not checked / RISK: not checked». Every "
+            "line was true. Together they told you nothing about whether to "
+            "act — and the card looked exactly like one where everything HAD "
+            "been checked.",
+        ],
+        "added": [
+            "<b>Every deployment card now carries an ALERT line.</b> "
+            "ACTIONABLE — a route was verified and the risk policy passed. "
+            "INTELLIGENCE ONLY — worth recording, not something to act on. "
+            "BLOCKED — a confirmed condition refused it. You are never left "
+            "working out what the score meant.",
+            "<b>A verified route is now required before a card is called "
+            "actionable</b>, on any chain that can actually check one. A buy "
+            "that routes with a sell leg that does not is no longer sent by "
+            "default — it is recorded as unverified, which is deliberately "
+            "not the same claim as «this is a honeypot».",
+            "<b>The card explains the deployer and the token separately.</b> "
+            "WHY is about the wallet. TRADE / RISK is about the token. They "
+            "were running together, so the trade evidence read as the reason "
+            "the deployer was interesting.",
+        ],
+        "changed": [
+            "<b>Solana is the only chain that can produce an actionable "
+            "alert.</b> It is the only one where a buy and a sell can be "
+            "quoted. Ethereum, Base, BNB and Robinhood are recorded as "
+            "intelligence-only and <b>send nothing by default</b> — there is "
+            "no way to check a route there, and dressing that up as a trade "
+            "is what this release exists to stop. One setting turns those "
+            "back on, labelled honestly, and the Alerts page says so.",
+            "<b>The alert history no longer looks like it is repeating "
+            "itself.</b> «FLY first-ever deploy» twice was one launch sent to "
+            "two rooms, and nothing on the page said so. One row now, with "
+            "how many rooms got it — and a send that was refused is counted "
+            "as a room, never as a delivery.",
+            "The route is described as what it actually is — a Jupiter route "
+            "— rather than named after any particular app.",
+        ],
+        "known": [
+            "<b>Only Solana can be verified.</b> Everything else is "
+            "intelligence-only until a provider exists that can quote those "
+            "chains.",
+            "<b>LP lock status still cannot be established anywhere.</b> "
+            "Reported as unknown, which is not the same word as unlocked.",
+            "<b>A quote proves a route exists, not that a sale will go "
+            "through.</b> Nothing here simulates a real trade, and no card "
+            "will ever call a token safe.",
+        ],
+    },
+    {
         "version": "2026.09.11.106",
         "headline": "A high score on a deployer is not a verdict on the token",
         "notes": [

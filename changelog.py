@@ -16,6 +16,78 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.10.100",
+        "headline": "Three things the last note said were fixed, and were not",
+        "notes": [
+            "<b>This one is a correction.</b> The last update claimed the "
+            "backlog could no longer starve anything, that the clearance "
+            "estimate was measured rather than assumed, and that a refused "
+            "Telegram send was no longer counted as a delivered alert. A "
+            "verification pass against the live bot found all three still "
+            "broken. They are fixed now.",
+        ],
+        "fixed": [
+            "<b>Messages Telegram refused were counted as alerts.</b> The "
+            "refusal check recognised only one of the two shapes a send can "
+            "return — and not the one this bot uses. A card blocked by a room "
+            "still raised the delivered count and marked the launch "
+            "announced. Delivery is now proved by the message id Telegram "
+            "returns, and a card nobody received is no longer reported as a "
+            "duplicate ever after.",
+            "<b>The oldest waiting launches were never examined.</b> Slots "
+            "were held for the longest waiters, but the shortlist they were "
+            "drawn from had already been cut by score — so with thousands "
+            "queued, the oldest was not on it. Measured live: the age of the "
+            "oldest waiting launch rose by one second per second for "
+            "twenty-five minutes.",
+            "<b>A token found before it had a pool was never revisited.</b> "
+            "Seeing a token first is the whole point of watching launches "
+            "rather than pools; but once set aside as untradeable, nothing "
+            "brought it back when liquidity arrived. About a third of "
+            "everything examined sat in that state.",
+            "<b>The view explaining why nothing alerted could not see the "
+            "reason.</b> It read from the record of sent alerts, which by "
+            "definition holds nothing for a launch that was not sent — so it "
+            "answered \"not enough was known\" for everything. It now reads "
+            "the verdict recorded at the time, and immediately showed a "
+            "launch that had qualified and been turned down on a score "
+            "floor.",
+            "<b>A room could be refused a card for a trigger it had switched "
+            "off</b>, when one it had switched ON also matched. One "
+            "assessment is shared between rooms to keep costs down, and its "
+            "label was being applied to everybody.",
+            "<b>A launch whose analysis failed was never retried.</b> The "
+            "retry schedule existed and could not run: a failed candidate was "
+            "excluded from the queue it was waiting in.",
+        ],
+        "changed": [
+            "<b>The backlog no longer claims a clearance time it cannot "
+            "meet.</b> It divided the queue by the rate of work and reported "
+            "five and a half hours — assuming nothing else ever arrived, "
+            "while forty launches arrived a minute against ten examined. It "
+            "now measures arrivals and says plainly that at this rate the "
+            "backlog does not clear.",
+            "Detected and genuinely new are now separate counts. The stored "
+            "counter had been counting every row it touched, so it always "
+            "equalled the number detected: about 164 seen a minute, 39 new.",
+        ],
+        "known": [
+            "<b>BNB cannot produce a deployment alert.</b> Not a setting — "
+            "there is no free way to trace who funded a wallet there, leaving "
+            "two measurable things about a deployer where three are needed to "
+            "score. It still identifies and records who deployed. Solana is "
+            "unaffected and does alert.",
+            "<b>Analysis cannot keep up with detection.</b> Forty launches "
+            "arrive a minute, ten can be examined. Everything is kept either "
+            "way, but one nobody reaches within a day leaves the queue "
+            "unexamined, and about one in five ages past being worth a card "
+            "while it waits.",
+            "<b>About half of all launches have no identifiable deployer.</b> "
+            "The single biggest reason you are not seeing cards. No bar was "
+            "lowered to compensate.",
+        ],
+    },
+    {
         "version": "2026.09.10.99",
         "headline": "Nothing alerted, and now it says why",
         "added": [
@@ -2799,7 +2871,22 @@ def card(entry: dict) -> str:
         if items:
             L += ["", f"<b>{title}</b>"] + [f"• {i}" for i in items]
     L += ["", "<i>/help for everything it does.</i>"]
-    return "\n".join(L)[:4096]
+    out = "\n".join(L)
+    if len(out) <= 4096:
+        return out
+    # Cut at a bullet boundary and SAY so. This used to be a bare [:4096],
+    # which sliced an entry mid-word and dropped the rest without a trace --
+    # a release note quietly losing its last item is the same failure the
+    # docstring at the top of this file describes happening twice already,
+    # and the only clue was that the card ended in the middle of a sentence.
+    keep, total = [], 0
+    tail = "\n\n<i>…trimmed to fit one message. /help for everything.</i>"
+    for line in L:
+        if total + len(line) + 1 > 4096 - len(tail):
+            break
+        keep.append(line)
+        total += len(line) + 1
+    return "\n".join(keep) + tail
 
 
 def since(last_version: str | None) -> list[dict]:

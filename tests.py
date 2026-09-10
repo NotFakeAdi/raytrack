@@ -15496,6 +15496,384 @@ def test_stale_retired_counts_this_pass_not_every_pass():
           second["stale_total"], 3)
 
 
+def _val(**over):
+    """A validation result with everything unknown, then whatever the test sets."""
+    from intel import token_validation as tv
+    v = tv.empty("solana")
+    for path, value in over.items():
+        section, _, key = path.partition("__")
+        if key:
+            v[section][key] = value
+        else:
+            v[section] = value
+    return v
+
+
+def test_unknown_is_never_a_pass():
+    """The invariant the whole security pass turns on (§3, §4).
+
+    A check that silently passes when it did not run tells you a token is fine
+    at exactly the moment it cannot tell -- which is worse than having no check
+    at all, because it is trusted.
+    """
+    from intel import deploy_risk, token_validation as tv
+
+    for state in (tv.SELLABILITY_UNKNOWN, tv.BUYABILITY_UNKNOWN,
+                  tv.PROVIDER_UNAVAILABLE, tv.UNSUPPORTED, tv.NOT_CHECKED):
+        v = _val(tradeability__state=state, liquidity__usd=50_000.0)
+        check(f"{state} does not read as tradeable",
+              tv.is_verified_tradeable(v), False)
+        check(f"{state} is not a confirmed failure either",
+              tv.is_confirmed_untradeable(v), False)
+        ok, code, _why = deploy_risk.gate(
+            deploy_risk.assess(v), v, {"require_tradeable": True})
+        check(f"{state} cannot satisfy require_tradeable", ok, False)
+        check(f"and {state} says which stage refused",
+              code, "BLOCKED_TRADEABILITY_UNVERIFIED")
+
+    good = _val(tradeability__state=tv.BUYABLE_SELLABLE_VERIFIED,
+                liquidity__usd=50_000.0)
+    ok, _code, _why = deploy_risk.gate(deploy_risk.assess(good), good,
+                                       {"require_tradeable": True})
+    check("only a verified round trip satisfies it", ok, True)
+
+
+def test_a_refused_sell_warns_and_a_refused_buy_blocks():
+    """§10. Hard blocks are for CONFIRMED conditions only.
+
+    The venue saying TOKEN_NOT_TRADABLE is confirmable. A sell leg that did
+    not route is not: a pool minutes old may simply not have its reverse leg
+    indexed, and one call cannot tell that from a sell restriction. Measured
+    live -- a version of this check that quoted a dust amount instead of the
+    round trip called four perfectly tradeable tokens honeypots.
+    """
+    from intel import deploy_risk, token_validation as tv
+
+    refused_sell = _val(tradeability__state=tv.BUYABLE_ONLY,
+                        liquidity__usd=50_000.0)
+    r = deploy_risk.assess(refused_sell)
+    check("a refused sell is a warning", deploy_risk.SELL_CHECK_FAILED in r["warnings"], True)
+    check("and NOT a blocker", r["blockers"], [])
+    ok, _c, _w = deploy_risk.gate(r, refused_sell, {})
+    check("so the default policy still allows the alert", ok, True)
+    ok2, code2, _w = deploy_risk.gate(r, refused_sell,
+                                      {"block_sell_failures": True})
+    check("a chat that opts in does block it", ok2, False)
+    check("and is told which rule did it", code2, "BLOCKED_SELL_CHECK_FAILED")
+
+    refused_buy = _val(tradeability__state=tv.NO_ACTIONABLE_ROUTE,
+                       liquidity__usd=50_000.0)
+    r2 = deploy_risk.assess(refused_buy)
+    check("the venue refusing outright IS a blocker",
+          deploy_risk.NO_ACTIONABLE_ROUTE in r2["blockers"], True)
+    check("risk is critical", r2["risk_level"], deploy_risk.CRITICAL)
+    ok3, code3, _w = deploy_risk.gate(r2, refused_buy, {})
+    check("and it is blocked with no setting needed", ok3, False)
+    check("named for the condition, not for 'risk'",
+          code3, "BLOCKED_NO_ACTIONABLE_ROUTE")
+
+
+def test_lp_unknown_is_not_lp_unlocked():
+    """§7. The two must never render as the same thing."""
+    from intel import deploy_risk, token_validation as tv
+
+    check("nothing in this build can establish a lock",
+          tv.LP_ESTABLISHABLE, False)
+    v = _val(liquidity__usd=50_000.0)
+    check("so LP defaults to UNKNOWN", v["security"]["lp_status"], tv.LP_UNKNOWN)
+
+    r = deploy_risk.assess(v)
+    check("unknown LP is an UNKNOWN, not a warning",
+          deploy_risk.LP_UNKNOWN in r["unknown_checks"], True)
+    check("and is not reported as unlocked",
+          deploy_risk.LP_UNLOCKED in r["risk_flags"], False)
+
+    unlocked = _val(liquidity__usd=50_000.0)
+    unlocked["security"]["lp_status"] = tv.LP_UNLOCKED
+    r2 = deploy_risk.assess(unlocked)
+    check("an actually-unlocked LP IS a warning",
+          deploy_risk.LP_UNLOCKED in r2["warnings"], True)
+    check("the two produce different flags",
+          set(r["unknown_checks"]) != set(r2["warnings"]), True)
+
+
+def test_an_erc20_without_a_mint_authority_is_not_given_a_clean_bill():
+    """NOT_APPLICABLE and REVOKED are different facts.
+
+    An ERC-20 has no authority field to revoke, so printing "revoked" over one
+    claims a reassurance nobody checked -- the same failure `authorityModel`
+    already exists in audit/evm to prevent.
+    """
+    from intel import deploy_risk, token_validation as tv
+
+    erc = _val(liquidity__usd=50_000.0)
+    erc["security"].update({"authority_model": "erc20",
+                            "mint_authority": tv.AUTH_NOT_APPLICABLE,
+                            "freeze_authority": tv.AUTH_NOT_APPLICABLE})
+    r = deploy_risk.assess(erc)
+    check("not-applicable raises no warning",
+          deploy_risk.MINT_AUTHORITY_ACTIVE in r["warnings"], False)
+    check("and is not counted as an unknown either",
+          deploy_risk.MINT_AUTHORITY_ACTIVE in r["unknown_checks"], False)
+
+    unread = _val(liquidity__usd=50_000.0)
+    check("an UNREAD authority is an unknown",
+          deploy_risk.MINT_AUTHORITY_ACTIVE
+          in deploy_risk.assess(unread)["unknown_checks"], True)
+
+    active = _val(liquidity__usd=50_000.0)
+    active["security"]["mint_authority"] = tv.AUTH_ACTIVE
+    check("and an ACTIVE one is a warning",
+          deploy_risk.MINT_AUTHORITY_ACTIVE
+          in deploy_risk.assess(active)["warnings"], True)
+
+    check("a parsed empty field means revoked",
+          tv.authority_state(None), tv.AUTH_REVOKED)
+    check("but an unread one does not",
+          tv.authority_state(None, readable=False), tv.AUTH_UNKNOWN)
+
+
+def test_the_signal_and_the_safety_are_different_numbers():
+    """§11. A 98/100 deployer can launch a token nobody can sell.
+
+    The card must show both and must not let either stand for the other.
+    """
+    from intel import deploy_risk, token_validation as tv
+
+    v = _val(tradeability__state=tv.NO_ACTIONABLE_ROUTE, liquidity__usd=60.0)
+    r = deploy_risk.assess(v)
+    view = tv.card_view(v, r)
+    check("tradeability is reported on its own", view["state"],
+          tv.NO_ACTIONABLE_ROUTE)
+    check("and is flagged as a confirmed failure",
+          view["confirmed_untradeable"], True)
+    check("risk is critical", view["risk_level"], deploy_risk.CRITICAL)
+
+    from audit import render
+    a = {"event": {"chain": "solana", "token": "So" + "1" * 30, "symbol": "X",
+                   "liq_usd": 60.0, "source": "test"},
+         "resolution": {"deployer": "D" * 40, "quality": "high"},
+         "history": {}, "funding": {},
+         "score": {"value": 98.0, "band": "EXCEPTIONAL", "why": ["rich"],
+                   "missing": []},
+         "trigger": "rich_deploy", "worth": 6_400_000.0,
+         "validation_view": view}
+    card = render.deploy_alert(a)
+    check("the card still shows the 98", "98/100" in card, True)
+    check("but calls it a DEPLOYMENT SIGNAL", "DEPLOYMENT SIGNAL" in card, True)
+    check("and says outright it is not a trade rating",
+          "not a trade rating" in card, True)
+    check("tradeability is printed separately", "TRADEABILITY" in card, True)
+    check("with the failing state named",
+          tv.NO_ACTIONABLE_ROUTE in card, True)
+    for word in ("SAFE", "LEGIT", "NOT A RUG", "GUARANTEED"):
+        check(f"the card never says {word}", word in card.upper(), False)
+
+
+def test_the_card_lists_what_was_not_checked():
+    """§12. An absent check and a passed check must not look the same."""
+    from intel import deploy_risk, token_validation as tv
+    from audit import render
+
+    v = _val(tradeability__state=tv.UNSUPPORTED, liquidity__usd=20_000.0)
+    tv.record(v, "liquidity", tv.PASS, "$20,000 in the pool")
+    missing = tv.unchecked(v)
+    check("the unread checks are listed by name",
+          "LP lock status" in missing and "mint authority" in missing, True)
+    check("and a check that DID conclude is not",
+          "liquidity" in missing, False)
+
+    view = tv.card_view(v, deploy_risk.assess(v))
+    a = {"event": {"chain": "base", "token": "0x" + "b" * 40, "symbol": "Y",
+                   "source": "test"},
+         "resolution": {}, "history": {}, "funding": {},
+         "score": {"value": 80.0, "band": "high", "why": [], "missing": []},
+         "trigger": "rich_deploy", "worth": 1.0, "validation_view": view}
+    card = render.deploy_alert(a)
+    check("the card prints the not-checked block",
+          "WHAT WAS NOT CHECKED" in card, True)
+    check("and says LP status is unknown rather than unlocked",
+          "unknown" in card and "UNLOCKED" not in card.upper(), True)
+
+
+def test_a_blocked_alert_keeps_its_intelligence():
+    """§16 and the closing line of the brief.
+
+    The record and the actionable alert are separate products. Gating the
+    second must not discard the first -- the deployment, the deployer, the
+    score and the validation all survive a block, because tomorrow's
+    first-ever verdict is built from exactly that record.
+    """
+    import asyncio
+    import time
+    from data import deploy_store as store, engine
+    from services import deploy_intel, deploy_settings as st, deploy_worker
+    _dep_reset()
+    now = int(time.time())
+    st.save(77, enabled=True, chains=["base"],
+            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0},
+            risk={"min_liquidity": 1_000_000.0})      # nothing will clear this
+
+    store.record_deployment(
+        {"chain": "base", "token": "0xblocked", "symbol": "BLK",
+         "kind": "pool_created", "source": "test", "liq_usd": 25_000.0,
+         "pool": "0xpool", "deployed_at": now - 60, "detected_at": now - 60},
+        None, stage=1, priority=99.0)
+
+    async def nothing(client, ch, **kw):
+        return {"chain": getattr(ch, "key", ch), "events": [], "calls": 0,
+                "error": None}
+
+    async def assess(client, ev, settings, **kw):
+        return _fake_assessment(token=ev["token"])
+
+    sent = []
+
+    async def send(chat_id, text, kb):
+        sent.append(chat_id)
+        return {"ok": True, "result": {"message_id": 1}}
+
+    real = (deploy_worker.deploy_feed.poll, deploy_worker.deploy_mints.poll,
+            deploy_intel.assess)
+    deploy_worker.deploy_feed.poll = nothing
+    deploy_worker.deploy_mints.poll = nothing
+    deploy_intel.assess = assess
+    try:
+        out = asyncio.run(deploy_worker.pass_once(None, send=send, now=now))
+    finally:
+        (deploy_worker.deploy_feed.poll, deploy_worker.deploy_mints.poll,
+         deploy_intel.assess) = real
+
+    check("nothing was sent", sent, [])
+    check("and it is counted as a risk block", out["risk_blocked"], 1)
+    check("not as an alert", out["alerted"], 0)
+    check("the rejection names the rule",
+          "BLOCKED_BELOW_MIN_LIQUIDITY" in out["chat_rejections"], True)
+
+    row = engine.one("SELECT * FROM deployments WHERE token=?", ("0xblocked",))
+    check("the deployment is still stored", bool(row), True)
+    check("with its deployer", bool(row["deployer"]), True)
+    check("its score", row["score"], 88.0)
+    check("its validation", bool(engine.decode(row["validation"])), True)
+    check("and its risk level", bool(row["risk_level"]), True)
+    check("the funnel says how far it got",
+          row["funnel_stage"] in ("SIGNAL_PASSED", "SECURITY_CHECKED"), True)
+
+
+def test_the_funnel_says_where_a_deployment_stopped():
+    """§13. "No alert" is not an answer; "stopped at X" is."""
+    from intel import deploy_funnel as fn
+
+    check("the stages are ordered", fn.rank(fn.DETECTED) < fn.rank(fn.SENT), True)
+    check("a later stage wins", fn.furthest(fn.DETECTED, fn.SENT), fn.SENT)
+    check("and an earlier one cannot rewind it",
+          fn.furthest(fn.SENT, fn.DETECTED), fn.SENT)
+
+    # §19: a provider failure is NOT a dismissal, and the wording is where
+    # that promise is actually kept.
+    line = fn.describe(fn.DEPLOYER_RESOLVED, fn.NOT_EVALUATED,
+                       "Solana RPC rate limited")
+    check("an unevaluated candidate says so", line.startswith("NOT EVALUATED"), True)
+    check("and never says dismissed", "dismiss" in line.lower(), False)
+    check("a blocked one is named as blocked",
+          fn.describe(fn.RISK_GATE_PASSED, fn.BLOCKED, "no sell route")
+          .startswith("BLOCKED"), True)
+
+
+def test_the_alert_rules_page_explains_the_security_policy():
+    """§15. Generated from the settings the gate reads, never hardcoded."""
+    import os
+    import tempfile
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "rules.db"))
+    from services import deploy_explain, deploy_settings as st
+
+    st.save(5150, enabled=True, chains=["solana"],
+            risk={"min_liquidity": 2500.0, "require_tradeable": True})
+    r = deploy_explain.rules(5150)
+
+    keys = [p["key"] for p in r["risk"]["policy"]]
+    check("every risk setting is explained", set(keys), set(st.RISK_POLICY))
+    liq = next(p for p in r["risk"]["policy"] if p["key"] == "min_liquidity")
+    check("the live value is shown, not the default", liq["value"], 2500.0)
+    check("and it echoes the exact figure, not a rounded one",
+          "$2,500" in (liq["blocks"] or ""), True)
+
+    trade = next(p for p in r["risk"]["policy"] if p["key"] == "require_tradeable")
+    check("a switch that is ON lists its consequence", bool(trade["blocks"]), True)
+
+    check("the steps include the security stage",
+          any("route" in s["text"] for s in r["steps"]), True)
+    check("the minimum signal is the chat's own",
+          any("75" in s["text"] for s in r["steps"]), True)
+    check("LP is called out as never establishable",
+          "not the same as unlocked" in r["risk"]["lp_note"], True)
+    check("and the page promises never to say safe",
+          "safe" in r["risk"]["never_says"], True)
+
+
+def test_provider_failure_is_a_coverage_gap_not_a_verdict():
+    """§29. A rate limit must never read as a decision about the token."""
+    from intel import deploy_risk, token_validation as tv
+
+    v = tv.empty("solana", tv.PROVIDER_UNAVAILABLE)
+    r = deploy_risk.assess(v)
+    check("it is not a blocker", r["blockers"], [])
+    check("it is recorded as an unknown",
+          deploy_risk.PROVIDER_CHECK_FAILED in r["unknown_checks"], True)
+    check("risk is UNKNOWN, not LOW", r["risk_level"], deploy_risk.UNKNOWN_LEVEL)
+    check("and never LOW, which would read as a clean result",
+          r["risk_level"] == deploy_risk.LOW, False)
+
+    ok, _c, _w = deploy_risk.gate(r, v, {})
+    check("the default policy still lets it through as a warning", ok, True)
+    ok2, code2, _w = deploy_risk.gate(r, v, {"allow_unknown_security": False})
+    check("a chat can require completed checks", ok2, False)
+    check("and is told that is why", code2, "BLOCKED_SECURITY_UNKNOWN")
+
+
+def test_a_missing_pool_address_is_not_a_missing_market():
+    """Missing is not zero (§29).
+
+    A feed can report $25,000 of liquidity without handing over the pair
+    address. Reading that as "no pool exists" hard-blocked a token that trades
+    -- caught by the existing send tests going silent.
+    """
+    import asyncio
+    from intel import token_validation as tv
+    from services import token_check
+
+    ev = {"chain": "base", "token": "0x" + "c" * 40, "liq_usd": 25_000.0}
+    v = asyncio.run(token_check.validate(None, ev))
+    check("liquidity alone establishes a market",
+          v["tradeability"]["state"] != tv.NO_POOL, True)
+    check("and on a chain with no quote path it says UNSUPPORTED",
+          v["tradeability"]["state"], tv.UNSUPPORTED)
+
+    bare = asyncio.run(token_check.validate(None, {"chain": "base", "token": "0xz"}))
+    check("with neither pool nor liquidity it IS no market",
+          bare["tradeability"]["state"], tv.NO_POOL)
+
+
+def test_audit_still_imports_nothing_from_intel():
+    """The layering rule, re-asserted because this pass broke it once.
+
+    The validation block on the card reached straight into `intel/` for its
+    vocabulary. `audit/` importing the newer packages is what would make "the
+    bot still works without them" false, so the card reads a flat dict that
+    `services/` prepares instead.
+    """
+    import io as _io
+    src = _io.open("audit/render.py", encoding="utf-8").read()
+    code = "\n".join(l for l in src.splitlines()
+                     if not l.lstrip().startswith("#"))
+    for pkg in ("intel", "data", "ai", "dashboard"):
+        check(f"audit/render.py does not import {pkg}",
+              f"from {pkg} import" in code or f"import {pkg}" in code, False)
+    check("the card reads the prepared view instead",
+          "validation_view" in code, True)
+
+
 def test_the_enrichment_queue_defers_rather_than_discards():
     """§23 and §24.
 

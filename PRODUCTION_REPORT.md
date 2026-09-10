@@ -413,7 +413,7 @@ COLLECT  (always on, cheap, ~13 provider calls/pass)
              |
         deployments table, priority scored from local data only
              |
-ENRICH   (bounded, prioritised, resumable -- MAX_ENRICH_PER_POLL = 12)
+ENRICH   (bounded, prioritised, resumable -- MAX_ENRICH_PER_POLL = 36) [code]
     claim -> resolve deployer -> history -> wealth -> funding -> signal
              |
     candidate disposition, then ONE disposition per (candidate, chat)
@@ -685,6 +685,70 @@ window clears. [code]
    currently emit it, and the toggle refuses rather than storing a preference
    nothing reads.
 ---
+
+---
+
+## 11c. Token validation, tradeability and risk
+
+Added after deployment alerts scored 98/100 on tokens that could not be sold.
+The premise of the change: **a deployment signal and a trade rating are
+different numbers**, and the system had only the first.
+
+Three results now, stored separately and rendered separately: [code]
+
+| | answers | lives in |
+|---|---|---|
+| DEPLOYMENT SIGNAL | how interesting the deployer is | `intel/deploy_score` |
+| TRADEABILITY | whether a route exists both ways | `intel/token_validation` |
+| RISK | what is obviously wrong with the token | `intel/deploy_risk` |
+
+### What can actually be established [code]
+
+| Check | Solana | EVM | Source |
+|---|---|---|---|
+| buy route | ✅ quote | ❌ no quote path | Jupiter `lite-api` |
+| sell route (round trip) | ✅ quote | ❌ no quote path | Jupiter `lite-api` |
+| liquidity / venue | ✅ | ✅ | existing market blob |
+| mint / freeze authority | ✅ | n/a (ERC-20) | Helius mint account |
+| contract verified / proxy | n/a | ✅ | Blockscout `/addresses` |
+| holder concentration | ✅ | ✅ | `audit/quote` (pool share excluded) |
+| **LP lock / burn** | ❌ | ❌ | **no provider — reported UNKNOWN** |
+| tax / blacklist / transfer hooks | ❌ | ❌ | not measurable in this build |
+
+No provider was added. The quote endpoint is the same host `audit/market.py`
+already calls for Jupiter market data.
+
+### The round trip, and the measurement that shaped it [live]
+
+Sellability is quoted by buying 0.05 SOL of the token and selling back exactly
+what that buy would produce. An earlier draft quoted a fixed dust amount:
+
+    fixed dust sell   6 of 6 tokens "No routes found"   -- 100% false positive
+    round-trip sell   4 of 6 route fine, 97.2-99.7% back
+
+The dust version would have hard-blocked four tokens that trade perfectly.
+
+### Blockers vs warnings [code]
+
+Hard blocks are for CONFIRMED conditions only, and the list is three long:
+`NO_ACTIONABLE_ROUTE` (the venue itself refuses), `NO_POOL`, and
+`VERY_LOW_LIQUIDITY`. Everything else warns, including a refused sell leg --
+a pool minutes old may not have its reverse leg indexed, and one call cannot
+tell that from a sell restriction. `block_sell_failures` makes it a block for
+a chat that wants it.
+
+### Limitations this introduces [limit]
+
+1. **Tradeability can only reach VERIFIED on Solana.** No EVM chain in this
+   build has a quote path. Ethereum, Base, BNB and Robinhood report
+   UNSUPPORTED, which never satisfies `require_tradeable`.
+2. **LP lock status is never establishable.** Reported UNKNOWN on every chain.
+   The UI must not render that as unlocked.
+3. **A quote proves a route, not a transfer.** Nothing here simulates a
+   transaction, so a token with a transfer hook that fails only on execution
+   would still quote.
+4. **The two original bad alerts are annotated, not blocked**, under the
+   default policy. They carry TRADEABILITY: BUYABLE_ONLY and RISK: MEDIUM.
 
 ## 12. Known limitations
 

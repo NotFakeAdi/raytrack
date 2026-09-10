@@ -70,6 +70,20 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("deployments", "ADD COLUMN funding_usd REAL_"),
     ("deployments", "ADD COLUMN dormancy_days REAL_"),
     ("deployments", "ADD COLUMN assessed_at INT_"),
+    # v16: the token validation and risk result, stored beside the assessment
+    # rather than folded into it. A deployment whose alert is BLOCKED still
+    # keeps all of this -- the intelligence record and the actionable alert
+    # are separate products, and only the second one is gated.
+    ("deployments", "ADD COLUMN validation JSON_"),
+    ("deployments", "ADD COLUMN risk_level TEXT_"),
+    ("deployments", "ADD COLUMN risk_flags JSON_"),
+    ("deployments", "ADD COLUMN tradeability TEXT_"),
+    ("deployments", "ADD COLUMN funnel_stage TEXT_"),
+    ("deployments", "ADD COLUMN funnel_detail TEXT_"),
+    # The per-chat risk policy. Its own column so a chat that never opens the
+    # new menu keeps the conservative defaults rather than a NULL that reads
+    # as "allow everything".
+    ("deployintel_settings", "ADD COLUMN risk JSON_"),
     # A2: facts the SOURCE already had, which enrichment must never have to
     # rediscover. `deploy_block` was captured by the mint scan and thrown
     # away on the way to the table -- so a candidate whose log window had

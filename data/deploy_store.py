@@ -539,6 +539,57 @@ def record_assessment(deployment_id: int, assessment: dict, code: str,
 
 
 @safe(False)
+def record_validation(deployment_id: int, validation: dict | None,
+                      risk: dict | None) -> bool:
+    """Store the token validation and risk result on the deployment.
+
+    Written whether or not the alert goes out. §16: a blocked alert keeps its
+    intelligence -- the record and the card are separate products, and gating
+    the second must never quietly discard the first.
+    """
+    v, r = validation or {}, risk or {}
+    return engine.execute(
+        "UPDATE deployments SET validation=?, risk_level=?, risk_flags=?, "
+        "tradeability=? WHERE id=?",
+        (engine.encode(v), r.get("risk_level"),
+         engine.encode(r.get("risk_flags") or []),
+         (v.get("tradeability") or {}).get("state"), deployment_id), write=True)
+
+
+@safe(False)
+def record_funnel(deployment_id: int, stage: str, detail: str = "") -> bool:
+    """How far this deployment got. Forward-only, like `status`.
+
+    Two chats evaluate the same row and one may get further; the row keeps the
+    best, because the question is how far the deployment CAN get.
+    """
+    from intel import deploy_funnel
+    row = engine.one("SELECT funnel_stage FROM deployments WHERE id=?",
+                     (deployment_id,))
+    if not row:
+        return False
+    best = deploy_funnel.furthest(row.get("funnel_stage"), stage)
+    if best != stage and row.get("funnel_stage"):
+        return False
+    return engine.execute(
+        "UPDATE deployments SET funnel_stage=?, funnel_detail=? WHERE id=?",
+        (best, (detail or "")[:300], deployment_id), write=True)
+
+
+@safe({})
+def funnel_counts(since: int | None = None) -> dict:
+    """How many deployments reached each stage. For /health and the dashboard."""
+    where, params = "", []
+    if since:
+        where, params = "WHERE COALESCE(detected_at,0) >= ?", [int(since)]
+    rows = engine.query(
+        f"SELECT COALESCE(funnel_stage,'DETECTED') AS stage, COUNT(*) AS n "
+        f"FROM deployments {where} GROUP BY COALESCE(funnel_stage,'DETECTED')",
+        tuple(params)) or []
+    return {r["stage"]: r["n"] for r in rows}
+
+
+@safe(False)
 def mark(deployment_id: int, status: str, *, error: str | None = None) -> bool:
     """Move one row to a terminal-ish state, forward only."""
     row = engine.one("SELECT status, stage, excluded FROM deployments WHERE id=?",

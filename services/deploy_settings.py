@@ -59,6 +59,51 @@ LIMITS = {
 }
 
 
+# §14. The risk policy, kept SMALL on purpose.
+#
+# The brief says not to expose every possible switch, and two of the obvious
+# ones are deliberately absent:
+#
+#   allow_unknown_lp -- nothing in this build can establish an LP lock, so a
+#     chat that turned it off would block every alert on every chain forever.
+#     A switch whose only setting is "silence" is a trap, not a control. It
+#     comes back the day a lock registry does.
+#   require_buy_route / require_sell_route -- `require_tradeable` already
+#     means "both legs verified", and three overlapping switches invite a
+#     combination nobody tested.
+#
+# Defaults are conservative WHERE CONSERVATIVE IS NOT THE SAME AS SILENT.
+# `require_tradeable` ships OFF for exactly that reason: tradeability can only
+# ever reach VERIFIED on Solana, because no EVM chain here has a quote path,
+# so defaulting it on would permanently silence four of five chains and look
+# like a broken feed rather than a policy.
+RISK_POLICY = {
+    "require_tradeable": (
+        "Require verified tradeability", False,
+        "Only alert when a route was quoted in BOTH directions. Solana only "
+        "-- no EVM chain in this build has a quote path, so turning this on "
+        "silences Ethereum, Base, BNB and Robinhood entirely."),
+    "block_sell_failures": (
+        "Block refused sell legs", False,
+        "Drop the alert when the sell leg was refused. This is evidence, not "
+        "proof: a pool minutes old may simply not have its reverse leg "
+        "indexed yet."),
+    "min_liquidity": (
+        "Minimum liquidity", 1_000.0,
+        "Below this the pool is nominal and a quote through it means little."),
+    "max_allowed_risk": (
+        "Highest risk allowed", "HIGH",
+        "LOW, MEDIUM, HIGH or CRITICAL. Blockers are refused regardless."),
+    "allow_unknown_security": (
+        "Allow unmeasured security", True,
+        "Off means a chain that cannot answer a security question never "
+        "alerts. Most chains cannot answer most of them."),
+}
+
+RISK_LIMITS = {"min_liquidity": (0.0, 1e9)}
+RISK_LEVELS = ("LOW", "MEDIUM", "HIGH", "CRITICAL")
+
+
 def default_chains() -> list[str]:
     return [c.key for c in chains.ALL if c.can(chains.DEPLOY_FEED)]
 
@@ -70,6 +115,7 @@ def defaults() -> dict:
         "triggers": {k: True for k in TRIGGERS},
         "filters": {k: True for k in FILTERS},
         "thresholds": {k: v for k, (_, v) in THRESHOLDS.items()},
+        "risk": {k: v for k, (_, v, _w) in RISK_POLICY.items()},
     }
 
 
@@ -128,6 +174,7 @@ def get(chat_id) -> dict:
     for key, decoded in (("chains", engine.decode(row.get("chains"))),
                          ("triggers", engine.decode(row.get("triggers"))),
                          ("filters", engine.decode(row.get("filters"))),
+                         ("risk", engine.decode(row.get("risk"))),
                          ("thresholds", engine.decode(row.get("thresholds")))):
         if isinstance(decoded, dict):
             out[key].update(decoded)
@@ -164,16 +211,39 @@ def save(chat_id, *, updated_by=None, **fields) -> bool:
             # the old number in place while the form showed the new one.
             cur["thresholds"][k] = max(lo, min(hi, fv))
 
+    upd = fields.get("risk")
+    if isinstance(upd, dict):
+        for k, v in upd.items():
+            if k not in RISK_POLICY:
+                continue
+            if k == "max_allowed_risk":
+                lv = str(v).upper()
+                if lv in RISK_LEVELS:
+                    cur["risk"][k] = lv
+                continue
+            if k in RISK_LIMITS:
+                try:
+                    fv = float(v)
+                except (TypeError, ValueError):
+                    continue
+                lo, hi = RISK_LIMITS[k]
+                cur["risk"][k] = max(lo, min(hi, fv))
+                continue
+            cur["risk"][k] = bool(v)
+
     engine.execute(
         "INSERT INTO deployintel_settings(chat_id,enabled,chains,triggers,"
-        "filters,thresholds,updated_at,updated_by) VALUES(?,?,?,?,?,?,?,?) "
+        "filters,thresholds,risk,updated_at,updated_by) "
+        "VALUES(?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT (chat_id) DO UPDATE SET enabled=excluded.enabled, "
         "chains=excluded.chains, triggers=excluded.triggers, "
         "filters=excluded.filters, thresholds=excluded.thresholds, "
+        "risk=excluded.risk, "
         "updated_at=excluded.updated_at, updated_by=excluded.updated_by",
         (int(chat_id), bool(cur["enabled"]), engine.encode(cur["chains"]),
          engine.encode(cur["triggers"]), engine.encode(cur["filters"]),
-         engine.encode(cur["thresholds"]), int(time.time()),
+         engine.encode(cur["thresholds"]), engine.encode(cur["risk"]),
+         int(time.time()),
          int(updated_by) if updated_by else None), write=True)
     return True
 
@@ -197,7 +267,7 @@ def toggle(chat_id, group: str, key: str, *, updated_by=None) -> dict:
 def enabled_chats() -> list[dict]:
     """Every chat the worker has to consider. One query per poll, not per chat."""
     rows = engine.query(
-        "SELECT chat_id, chains, triggers, filters, thresholds "
+        "SELECT chat_id, chains, triggers, filters, thresholds, risk "
         "FROM deployintel_settings WHERE enabled=?", (True,))
     out = []
     for r in rows:

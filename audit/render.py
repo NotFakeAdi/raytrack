@@ -3535,6 +3535,93 @@ def _deployer_caveat(res: dict) -> str:
     return res.get("reason") or "deployer could not be fully verified"
 
 
+
+def _deploy_validation_block(a: dict) -> list[str]:
+    """TRADEABILITY, TOKEN, LP and WHAT WAS NOT CHECKED. §12.
+
+    Reads `a["validation_view"]` -- a flat dict of strings prepared by
+    `intel/token_validation.card_view` -- and imports nothing to do it.
+    `audit/` importing `intel/` is the one layering rule this package has, and
+    an earlier draft of this function broke it; the test that enforces the
+    direction is what caught it.
+
+    Compact on purpose: the deep detail belongs in the dashboard. Every line
+    is something that was actually established, and a check that did NOT run
+    says so in the last block rather than being quietly omitted -- a reader
+    who cannot tell an absent check from a passed one has been told nothing.
+
+    §17: nothing here says SAFE, LEGIT or NOT A RUG. The words are
+    verified / refused / unknown, because that is what the evidence supports.
+    """
+    v = a.get("validation_view")
+    if not v:
+        return []
+    L: list[str] = []
+
+    icon = ("✅" if v.get("verified") else
+            "⛔" if v.get("confirmed_untradeable") else "⚠️")
+    L.append(f"{icon} <b>TRADEABILITY: {esc(str(v.get('state') or 'UNKNOWN'))}</b>")
+    L.append(f"<i>{esc(str(v.get('state_meaning') or ''))}</i>")
+    L.append(f"Buy route: {esc(str(v.get('buy')))} · "
+             f"Sell route: {esc(str(v.get('sell')))}")
+    if v.get("round_trip_pct") is not None:
+        L.append(f"Round trip: {float(v['round_trip_pct']):.1f}% of the buy")
+    bits = []
+    if v.get("venue"):
+        bits.append(f"Venue: {esc(str(v['venue']))}")
+    if v.get("liquidity_usd") is not None:
+        bits.append(f"Liquidity: {money(v['liquidity_usd'])}")
+    if bits:
+        L.append(" · ".join(bits))
+    L.append("")
+
+    # NOT_APPLICABLE prints as a sentence rather than a tick: an ERC-20 having
+    # no mint authority is not a clean bill of health, and rendering it like
+    # one is the overpromise this file exists to avoid.
+    model = v.get("authority_model")
+    if model == "spl":
+        L.append("🔐 <b>TOKEN</b>")
+        L.append(f"Mint authority: {esc(v.get('mint_authority') or 'unknown')}")
+        L.append(f"Freeze authority: {esc(v.get('freeze_authority') or 'unknown')}")
+        L.append("")
+    elif model == "erc20":
+        L.append("🔐 <b>TOKEN</b>")
+        ver = v.get("verified_source")
+        L.append("Source: " + ("published" if ver is True else
+                               "not published" if ver is False else "unknown"))
+        if v.get("proxy") is not None:
+            L.append("Proxy: " + ("yes — it can be swapped out under whoever "
+                                  "holds it" if v["proxy"] else "no"))
+        L.append("<i>an ERC-20 has no mint or freeze authority to revoke</i>")
+        L.append("")
+
+    # §7. "unknown" and "unlocked" are different sentences, and keeping them
+    # apart is the entire reason this block is printed at all.
+    L.append("💧 <b>LP</b>")
+    L.append(f"Status: {esc(str(v.get('lp_status', 'UNKNOWN')).lower())}"
+             + (" — no lock registry is available to this build"
+                if v.get("lp_unknown") else ""))
+    L.append("")
+
+    if v.get("top10_pct") is not None:
+        line = f"👥 Top 10 wallets: {float(v['top10_pct']):.1f}%"
+        if v.get("pooled_pct") is not None:
+            line += f" · pooled {float(v['pooled_pct']):.1f}% (excluded)"
+        L.append(line)
+        L.append("")
+
+    if v.get("warnings"):
+        L.append(f"⚠️ <b>RISK: {esc(str(v.get('risk_level') or ''))}</b>")
+        L += [f"• {esc(w)}" for w in v["warnings"]]
+        L.append("")
+
+    if v.get("not_checked"):
+        L.append("❓ <b>WHAT WAS NOT CHECKED</b>")
+        L += [f"• {esc(w)}" for w in v["not_checked"]]
+        L.append("")
+    return L
+
+
 def deploy_alert(a: dict) -> str:
     """The card for one deployment intelligence event.
 
@@ -3650,11 +3737,20 @@ def deploy_alert(a: dict) -> str:
         L.append(f"\U0001f4b8 <i>Funding: {esc(fund['reason'])}</i>")
         L.append("")
 
-    # --- the signal --------------------------------------------------------
+    # --- the signal ------------------------------------------------------
+    #
+    # §11: named DEPLOYMENT SIGNAL, not SIGNAL. It measures how interesting
+    # the WALLET is, and it was being read as "good trade" -- a 98/100 sat
+    # over a token with no sell route and the card gave a reader no way to
+    # tell those two things apart. The block after it is the other two
+    # questions, printed separately because they are separate answers.
     if sc.get("value") is not None:
-        L.append(f"\U0001f3af <b>SIGNAL: {sc['value']:.0f}/100</b> · "
+        L.append(f"🎯 <b>DEPLOYMENT SIGNAL: {sc['value']:.0f}/100</b> · "
                  f"{esc(sc.get('band') or '')}")
+        L.append("<i>how interesting the deployer is — not a trade rating</i>")
         L.append("")
+
+    L += _deploy_validation_block(a)
 
     # --- why (§39: 3-5 lines, no paragraphs) -------------------------------
     why = (sc.get("why") or [])[:5]

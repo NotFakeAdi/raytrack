@@ -184,7 +184,91 @@ def rules(chat_id) -> dict:
                  dd.INSUFFICIENT_EVIDENCE, dd.DUPLICATE):
         out["will_not_alert"].append(dd.PLAIN.get(code, code))
 
+    # §15: the security half of the answer, generated from the same policy the
+    # gate actually reads. Written here rather than as page copy because the
+    # page copy drifted twice already -- it described a new-pool feed for a
+    # month after the creation scan shipped.
+    out["risk"] = _risk_rules(s)
+    out["will_not_alert"] += [r["blocks"] for r in out["risk"]["policy"]
+                              if r.get("blocks")]
+    out["steps"] = _steps(s)
     return out
+
+
+def _risk_rules(s: dict) -> dict:
+    """The tradeability and risk policy, as sentences. §14/§15."""
+    from intel import token_validation as tv
+    r = s.get("risk") or {}
+    policy = []
+    for key, (name, default, why) in st.RISK_POLICY.items():
+        value = r.get(key, default)
+        entry = {"key": key, "name": name, "value": value,
+                 "default": default, "why": why, "blocks": None}
+        if key == "require_tradeable" and value:
+            entry["blocks"] = ("Tradeability not verified in both directions "
+                               "— and only Solana can verify it")
+        elif key == "block_sell_failures" and value:
+            entry["blocks"] = "The sell leg was refused"
+        elif key == "min_liquidity" and value:
+            # Exact, not abbreviated. `_money` rounds -- it renders a $2,500
+            # floor as "$2K" -- which is fine for a market cap and wrong for a
+            # number somebody typed and expects to see echoed back.
+            entry["blocks"] = f"Liquidity under ${float(value):,.0f}"
+        elif key == "allow_unknown_security" and not value:
+            entry["blocks"] = "Any security check that could not be completed"
+        elif key == "max_allowed_risk":
+            entry["blocks"] = f"Risk assessed above {value}"
+        policy.append(entry)
+
+    return {
+        "policy": policy,
+        # Stated plainly because it is the single most surprising thing about
+        # this whole feature: four of five chains can never reach VERIFIED.
+        "coverage": [
+            {"chain": "solana",
+             "tradeability": "buy and sell routes can both be quoted"},
+            {"chain": "ethereum", "tradeability": "no quote path in this build"},
+            {"chain": "base", "tradeability": "no quote path in this build"},
+            {"chain": "bnb", "tradeability": "no quote path in this build"},
+            {"chain": "robinhood", "tradeability": "no quote path in this build"},
+        ],
+        "lp_note": ("LP lock status cannot be established by this build at "
+                    "all, on any chain. It is reported as UNKNOWN, which is "
+                    "not the same as unlocked."),
+        "never_says": ["safe", "legit", "not a rug", "guaranteed sellable"],
+    }
+
+
+def _steps(s: dict) -> list[dict]:
+    """"When will I get an alert?" as ordered steps, from the live settings."""
+    from intel import deploy_funnel as fn
+    th = s.get("thresholds") or {}
+    r = s.get("risk") or {}
+    chosen = ", ".join(s.get("chains") or []) or "no chains"
+    return [
+        {"stage": fn.DETECTED,
+         "text": "A supported deployment or pool event is detected."},
+        {"stage": fn.DEPLOYER_RESOLVED,
+         "text": "RayTrack establishes who deployed it."},
+        {"stage": fn.INTELLIGENCE_READY,
+         "text": "Enough is known about that wallet to score it."},
+        {"stage": fn.TRIGGER_MATCHED,
+         "text": "One of your enabled triggers describes the deployment."},
+        {"stage": fn.SIGNAL_PASSED,
+         "text": f"It scores at least {int(float(th.get('min_score') or 0))} "
+                 f"out of 100."},
+        {"stage": fn.TRADEABILITY_CHECKED,
+         "text": ("A buy and a sell route are looked for. "
+                  + ("Both must verify." if r.get("require_tradeable")
+                     else "An unverified route warns rather than blocks."))},
+        {"stage": fn.RISK_GATE_PASSED,
+         "text": (f"The token clears your risk policy: liquidity at least "
+                  f"${float(r.get('min_liquidity') or 0):,.0f}, risk no worse than "
+                  f"{r.get('max_allowed_risk') or 'HIGH'}.")},
+        {"stage": fn.SENT,
+         "text": f"Your chain filter allows it ({chosen}) and the same card "
+                 f"has not already been sent."},
+    ]
 
 
 def _sentence(key: str, name: str, s: dict, conditions: list) -> str:

@@ -1735,6 +1735,24 @@ async def health():
         # is touched, and it was not readable at all.
         from services import deploy_diag
         di["alert_diagnosis"] = deploy_diag.summary(limit=100)
+        # §13/§27: how far deployments get, and what the token validation
+        # actually managed. Both read from stored rows rather than from this
+        # process's counters, so a restart does not zero them.
+        di["funnel"] = deploy_store.funnel_counts()
+        di["token_validation"] = {
+            "validated_last_pass": di.get("validated"),
+            "risk_blocked_last_pass": di.get("risk_blocked"),
+            "tradeability_last_pass": di.get("tradeability"),
+            "risk_levels_last_pass": di.get("risk_levels"),
+            # Said here because it is the most surprising fact about the
+            # feature and the one most likely to be read as a fault: four of
+            # five chains have no quote path, so tradeability can only ever
+            # reach VERIFIED on Solana.
+            "route_checks": {"solana": "buy and sell quotes",
+                             "ethereum": "unsupported", "base": "unsupported",
+                             "bnb": "unsupported", "robinhood": "unsupported"},
+            "lp_lock": "not establishable by this build on any chain",
+        }
         state["deployintel"] = di
         # Collection no longer depends on anybody listening, so staleness is
         # checked whether or not a chat has alerts on. It used to be gated on

@@ -40,8 +40,11 @@ from audit import chains
 from data import deploy_store, engine
 from intel import deploy_disposition as disposition
 from intel import deploy_priority
+from intel import deploy_funnel as funnel
 from intel import deploy_resolution as disposition_rs
-from services import deploy_feed, deploy_mints, deploy_intel, deploy_settings
+from intel import deploy_risk, token_validation
+from services import (deploy_feed, deploy_mints, deploy_intel,
+                      deploy_settings, token_check)
 
 POLL_SECONDS = 60
 
@@ -211,6 +214,9 @@ async def pass_once(client, *, send=None, now: int | None = None,
            "send_attempts": 0, "send_success": 0, "send_failure": 0,
            "send_skipped": 0, "send_failure_reasons": [],
            "duplicate_suppressed": 0, "stale_retired": 0,
+           # §2/§9: what the token validation and the risk gate did.
+           "validated": 0, "risk_blocked": 0,
+           "tradeability": {}, "risk_levels": {},
            "touched": 0, "enrich_seconds": 0.0}
 
     # --- Stage A: always-on -------------------------------------------
@@ -339,6 +345,20 @@ async def pass_once(client, *, send=None, now: int | None = None,
         # The counters die with the process; the diagnostic reads the store.
         deploy_store.record_assessment(dep_id, a, code, why, now=now)
 
+        # §13: how far this deployment got, before any chat's policy applies.
+        deploy_store.record_funnel(
+            dep_id,
+            funnel.INTELLIGENCE_READY
+            if (a.get("score") or {}).get("value") is not None
+            else funnel.DEPLOYER_RESOLVED, why)
+
+        # The token validation is computed ONCE per deployment, and only for a
+        # candidate at least one chat would otherwise alert on. It costs two
+        # provider calls, and a token nobody was going to be told about is not
+        # worth spending them on -- which is also why it sits here rather than
+        # in `assess`, where it would run 36 times a minute instead of twice.
+        validation = risk = None
+
         sent_any = False
         for c in chats:
             # Per chat, independently. `widest` decided what to ENRICH; it
@@ -369,6 +389,55 @@ async def pass_once(client, *, send=None, now: int | None = None,
                     out["duplicate_suppressed"] += 1
                 continue
 
+            # --- §2/§3: can this token actually be traded? ----------------
+            #
+            # Everything above judged the DEPLOYER. Nothing has yet asked
+            # whether the thing it launched can be bought and sold, and those
+            # are separate questions -- which is exactly how a 98/100 came to
+            # be printed over a token with no exit.
+            if validation is None:
+                try:
+                    validation = await token_check.validate(
+                        client, ev, resolution=a.get("resolution"),
+                        helius=helius)
+                except Exception as e:                       # noqa: BLE001
+                    # A check that fell over is UNKNOWN, never a pass. The
+                    # gate then treats it as unproven rather than as clearance,
+                    # which is the one invariant this whole pass turns on.
+                    validation = token_validation.empty(
+                        ev.get("chain"), token_validation.PROVIDER_UNAVAILABLE)
+                    validation["tradeability"]["quote_error"] = (
+                        f"{type(e).__name__}: {str(e)[:80]}")
+                risk = deploy_risk.assess(validation, event=ev)
+                state = validation["tradeability"]["state"]
+                out["validated"] += 1
+                out["tradeability"][state] = out["tradeability"].get(state, 0) + 1
+                out["risk_levels"][risk["risk_level"]] =                     out["risk_levels"].get(risk["risk_level"], 0) + 1
+                deploy_store.record_validation(dep_id, validation, risk)
+                deploy_store.record_funnel(dep_id, funnel.SECURITY_CHECKED,
+                                           risk["risk_level"])
+            a["validation"], a["risk"] = validation, risk
+            # Flattened here, in services/, because `audit/` imports
+            # nothing from `intel/` and the card must not be the place
+            # that breaks the one layering rule this package has.
+            a["validation_view"] = token_validation.card_view(
+                validation, risk)
+
+            allowed, code, rwhy = deploy_risk.gate(
+                risk, validation, c["settings"].get("risk") or {})
+            if not allowed:
+                # BLOCKED, not dismissed. The deployment, the deployer, the
+                # score and this validation are all already in the store --
+                # §16 is explicit that gating the alert must not discard the
+                # intelligence, because they are two different products.
+                out["per_chat"][key].pop(verdict, None)
+                out["per_chat"][key][code] = out["per_chat"][key].get(code, 0) + 1
+                out["chat_rejections"][code] =                     out["chat_rejections"].get(code, 0) + 1
+                out["risk_blocked"] += 1
+                deploy_store.record_funnel(dep_id, funnel.SIGNAL_PASSED, rwhy)
+                continue
+            deploy_store.record_funnel(dep_id, funnel.RISK_GATE_PASSED, rwhy)
+
             out["send_attempts"] += 1
             result, err = await _send_one(send, c["chat_id"], a, dep_id,
                                           trigger)
@@ -376,6 +445,7 @@ async def pass_once(client, *, send=None, now: int | None = None,
                 out["send_success"] += 1
                 out["alerted"] += 1
                 sent_any = True
+                deploy_store.record_funnel(dep_id, funnel.SENT, "delivered")
             elif result == SEND_FAILED:
                 # NOT counted as an alert. This is the whole point of §5: a
                 # Telegram failure used to increment `alerted` exactly as a

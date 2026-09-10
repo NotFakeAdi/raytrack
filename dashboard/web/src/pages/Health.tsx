@@ -4,8 +4,17 @@ import {
   Badge, Body, Chain, Dot, Freshly, Missing, Panel, Stat, Table, num,
 } from "../lib/ui";
 
+interface Pipeline {
+  name: string;
+  status: "HEALTHY" | "DEGRADED" | "BLOCKED" | "UNSUPPORTED";
+  why: string;
+  detail?: unknown;
+}
 interface H {
   ok: boolean;
+  /** §19. What is wrong, in order, before any counters. */
+  pipelines?: Pipeline[];
+  overall?: string;
   store: { backend: string; connected: boolean; schema_version?: number;
            tables?: number };
   db_latency_ms: number | null; db_error: string | null;
@@ -32,6 +41,60 @@ export default function Health() {
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
       </div>
+
+      {/* §19. The counters below answer "what are the numbers". This
+          answers "is anything wrong", which is why the page gets opened.
+          Every verdict is derived from a counter already on this response,
+          so the two cannot disagree. */}
+      {live.data?.pipelines && (
+        <Panel
+          title={`System status — ${live.data.overall ?? "unknown"}`}
+          note="Each part of the pipeline, and one sentence saying why."
+        >
+          <Table
+            head={["", "Part", "State", "Why"]}
+            rows={live.data.pipelines.map((p) => [
+              <Dot
+                key="d"
+                tone={
+                  p.status === "HEALTHY"
+                    ? "ok"
+                    : p.status === "DEGRADED"
+                      ? "warn"
+                      : p.status === "UNSUPPORTED"
+                        ? "off"
+                        : "bad"
+                }
+              />,
+              <b key="n">{p.name}</b>,
+              <Badge
+                key="s"
+                tone={
+                  p.status === "HEALTHY"
+                    ? "ok"
+                    : p.status === "DEGRADED"
+                      ? "warn"
+                      : p.status === "UNSUPPORTED"
+                        ? "muted"
+                        : "bad"
+                }
+                title={
+                  p.status === "UNSUPPORTED"
+                    ? "Not a fault — this cannot be supported here."
+                    : undefined
+                }
+              >
+                {p.status}
+              </Badge>,
+              <span key="w" title={
+                p.detail ? JSON.stringify(p.detail).slice(0, 400) : undefined
+              }>
+                {p.why}
+              </span>,
+            ])}
+          />
+        </Panel>
+      )}
 
       <Body live={live}>
         {(d) => (

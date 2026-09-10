@@ -718,3 +718,11 @@ table.compare tr.group td { padding-top: 12px; }
 .split { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
 .split h4 { margin: 6px 0 6px; font-size: 10.5px; letter-spacing: .7px;
             text-transform: uppercase; color: var(--muted); }
+
+/* --- glossary + legends (§21, §26) -------------------------------------- */
+.term { border-bottom: 1px dotted var(--muted); cursor: help; text-decoration: none; }
+.explain { font-size: 11.5px; color: var(--dim); margin: 4px 0 10px; line-height: 1.6; }
+.explain i { color: var(--muted); }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px;
+          font-size: 11px; color: var(--dim); }
+.legend > span { display: inline-flex; align-items: center; gap: 6px; }

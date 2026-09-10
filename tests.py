@@ -17825,6 +17825,197 @@ def test_an_unchecked_funding_trace_is_reported_once():
           len(out["missing"]), len(set(out["missing"])))
 
 
+def test_the_health_panel_survives_every_shape_health_reports():
+    """Found by opening the page, not by a test.
+
+    `explorer_health()` returns a dict once calls have been made and a plain
+    STRING before then. The status panel assumed the dict, so on a fresh
+    store the whole thing rendered as one row reading
+    "AttributeError: 'str' object has no attribute 'items'".
+
+    /health assembles from a dozen subsystems and any one of them can return
+    a string, None or an error dict. One bad shape must degrade ONE row.
+    """
+    from services import coverage
+
+    shapes = {
+        "a fresh store, explorers as a string":
+            {"explorers": "no explorer calls yet",
+             "store": {"connected": True, "backend": "sqlite"}},
+        "explorers as a dict":
+            {"explorers": {"base": "43 refused of 211"},
+             "store": {"connected": True}},
+        "nothing at all": {},
+        "api reporting its own error":
+            {"api": {"error": "boom"}, "store": {"connected": False}},
+        "deployintel missing entirely":
+            {"store": {"connected": True}, "market": "ok"},
+    }
+    for label, state in shapes.items():
+        rows = coverage.pipelines(state)
+        check(f"{label}: still returns rows", len(rows) > 0, True)
+        check(f"{label}: none of them is a stack trace",
+              [r for r in rows if "Error" in str(r.get("why"))], [])
+        check(f"{label}: every row has a status and a sentence",
+              all(r.get("status") and r.get("why") for r in rows), True)
+
+    rows = {r["name"]: r for r in
+            coverage.pipelines({"store": {"connected": False}})}
+    check("a disconnected store is blocked",
+          rows["Database"]["status"], coverage.BLOCKED)
+
+
+def test_unsupported_is_never_presented_as_a_fault():
+    """§21. "Never make unsupported look like broken."
+
+    BNB has no explorer. Its blank dormancy column is a limit, not an
+    outage, and an operator who cannot tell those apart chases the wrong
+    thing every time.
+    """
+    from audit import chains
+    from services import coverage
+
+    m = coverage.chains_matrix()
+    rows = {r["chain"]: r for r in m["chains"]}
+    check("every supported chain is described", len(rows), 5)
+
+    check("Solana deployment detection is pool-only",
+          rows["solana"]["signals"]["Deployment detection"],
+          coverage.POOL_ONLY)
+    check("so is BNB", rows["bnb"]["signals"]["Deployment detection"],
+          coverage.POOL_ONLY)
+    check("Ethereum sees creations",
+          rows["ethereum"]["signals"]["Deployment detection"], coverage.FULL)
+    check("BNB wallet history is unsupported, not failing",
+          rows["bnb"]["signals"]["Wallet history"], coverage.UNSUPPORTED)
+    check("but its market data is fine",
+          rows["bnb"]["signals"]["Market data"], coverage.FULL)
+    check("and it can still name a deployer",
+          rows["bnb"]["signals"]["Deployer resolution"], coverage.FULL)
+
+    legend = m["legend"][coverage.UNSUPPORTED].lower()
+    check("the legend says it is not a fault", "not a fault" in legend, True)
+    check("and not something waiting to be fixed",
+          "waiting to be fixed" in legend, True)
+
+    for c in chains.ALL:
+        got = rows[c.key]["signals"]["Wallet history"]
+        check(f"{c.key} history matches the capability table",
+              got == coverage.FULL, c.can(chains.WALLET_HISTORY))
+
+
+def test_repeated_provider_failures_collapse_into_one_line():
+    """§18. A rate-limited hour rendered as forty identical rows.
+
+    Nothing is lost: the count, the first and the latest are all kept, and
+    the individual calls are still in `api_usage`.
+    """
+    import os
+    import tempfile
+    import time
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "dig.db"))
+    from data import engine, usage
+
+    now = int(time.time())
+    for i in range(37):
+        engine.execute(
+            "INSERT INTO api_usage(source,category,ok,cache_hit,rate_limited,"
+            "status,latency_ms,ts) VALUES(?,?,?,?,?,?,?,?)",
+            ("dexscreener", "market", 0, 0, 1, "429", 12, now - i * 30),
+            write=True)
+    for i in range(3):
+        engine.execute(
+            "INSERT INTO api_usage(source,category,ok,cache_hit,rate_limited,"
+            "status,latency_ms,ts) VALUES(?,?,?,?,?,?,?,?)",
+            ("blockscout", "addresses", 0, 0, 0, "500", 300, now - i * 60),
+            write=True)
+
+    digest = usage.failure_digest()
+    check("forty rows become two lines", len(digest), 2)
+    by = {d["source"]: d for d in digest}
+    check("the count is kept", by["dexscreener"]["count"], 37)
+    check("and it is named as a rate limit",
+          "rate limited" in by["dexscreener"]["headline"], True)
+    check("a plain failure is named differently",
+          "failing" in by["blockscout"]["headline"], True)
+    check("the first is kept", by["dexscreener"]["first_ts"] <= now, True)
+    check("and the latest",
+          by["dexscreener"]["last_ts"] >= by["dexscreener"]["first_ts"], True)
+
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "empty.db"))
+    engine.execute("DROP TABLE IF EXISTS api_usage", write=True)
+    check("a missing table returns nothing rather than raising",
+          usage.failure_digest(), [])
+
+
+def test_api_usage_says_where_the_calls_went():
+    """§20. "DexScreener 8,132" says a cost exists and nothing more."""
+    import os
+    import tempfile
+    import time
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "cat.db"))
+    from data import engine, usage
+
+    now = int(time.time())
+    for src, cat, n in (("rpc", "eth_getLogs", 300),
+                        ("rpc", "eth_getTransactionByHash", 80),
+                        ("dexscreener", "market", 240)):
+        for i in range(n):
+            engine.execute(
+                "INSERT INTO api_usage(source,category,ok,cache_hit,"
+                "rate_limited,status,latency_ms,ts) VALUES(?,?,?,?,?,?,?,?)",
+                (src, cat, 1, 0, 0, "200", 100, now - i), write=True)
+
+    rows = {(r["source"], r["category"]): r for r in usage.by_category()}
+    check("the biggest operation is identified",
+          rows[("rpc", "eth_getLogs")]["calls"], 300)
+    check("and separated from the others on the same provider",
+          rows[("rpc", "eth_getTransactionByHash")]["calls"], 80)
+    check("a known operation says what it is for",
+          bool(rows[("rpc", "eth_getTransactionByHash")]["purpose"]), True)
+    check("naming deployer resolution",
+          "deployer" in rows[("rpc", "eth_getTransactionByHash")]["purpose"],
+          True)
+
+    engine.execute(
+        "INSERT INTO api_usage(source,category,ok,cache_hit,rate_limited,"
+        "status,latency_ms,ts) VALUES(?,?,?,?,?,?,?,?)",
+        ("gmgn", "something_new", 1, 0, 0, "200", 10, now), write=True)
+    fresh = {(r["source"], r["category"]): r for r in usage.by_category()}
+    check("an unmapped operation claims no purpose",
+          fresh[("gmgn", "something_new")]["purpose"], None)
+
+
+def test_the_glossary_explains_the_terms_the_pages_use():
+    """§26. The words are precise; nothing ever said so on the page."""
+    import io as _io
+    import re
+    src = _io.open("dashboard/web/src/lib/glossary.tsx",
+                   encoding="utf-8").read()
+    terms = set(re.findall(r'^  "?([A-Z][A-Za-z /()]+)"?: \{', src, re.M))
+
+    for needed in ("Wallet Quality", "Discovery Value", "Trust",
+                   "Early Entry", "Bot Risk", "Dormancy Confidence",
+                   "Pool Discovery", "Token Creation", "Tracking",
+                   "Watching", "Candidate", "Watcher"):
+        check(f"{needed} is explained", needed in terms, True)
+
+    # Scores say what a HIGH value means -- "Trust 72" is meaningless until
+    # you know whether 72 is good, and good at what.
+    for scored in ("Wallet Quality", "Alpha Quality", "Trust", "Bot Risk"):
+        # A single-word key is a valid JS identifier and is written
+        # unquoted, so the lookup has to accept both spellings.
+        m = re.search(rf'^  "?{re.escape(scored)}"?: \{{', src, re.M)
+        check(f"{scored} is in the glossary", bool(m), True)
+        check(f"{scored} says what a high value means",
+              "high:" in src[m.start():m.start() + 460], True)
+
+    check("and Trust is careful about what it is NOT",
+          "not about the wallet being trustworthy" in src, True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

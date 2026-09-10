@@ -20,7 +20,18 @@ interface TableRow {
   state: string;
 }
 
+interface ChainRow {
+  chain: string;
+  name: string;
+  signals: Record<string, string>;
+  why: string | null;
+}
 interface Payload {
+  by_chain?: {
+    chains: ChainRow[];
+    signals: string[];
+    legend: Record<string, string>;
+  };
   tables: TableRow[];
   limits: string[];
   generated_at: number;
@@ -33,11 +44,66 @@ export default function Coverage() {
   return (
     <>
       <div className="page-head">
-        <h1>Data coverage</h1>
-        <span className="sub">what the store holds, and what each gap costs</span>
+        <h1>What RayTrack can and cannot see</h1>
+        <span className="sub">
+          per chain, and what each gap in the store costs
+        </span>
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
       </div>
+
+      {/* §21. UNSUPPORTED is not BROKEN, and the legend says so in as many
+          words — this is the page where that distinction has to be made,
+          because every blank column elsewhere traces back to a row here. */}
+      {live.data?.by_chain && (
+        <Panel
+          title="Per chain"
+          note="What each chain can answer. Read from the capability table the code itself consults, not restated here."
+        >
+          <Table
+            dense
+            head={["Chain", ...live.data.by_chain.signals]}
+            rows={live.data.by_chain.chains.map((c) => [
+              <span key="c" title={c.why ?? undefined}>
+                <b>{c.name}</b>
+              </span>,
+              ...live.data!.by_chain!.signals.map((sig) => {
+                const v = c.signals[sig];
+                return (
+                  <Badge
+                    key={sig}
+                    tone={
+                      v === "FULL" ? "ok" : v === "POOL ONLY" ? "warn" : "muted"
+                    }
+                    title={live.data!.by_chain!.legend[v]}
+                  >
+                    {v}
+                  </Badge>
+                );
+              }),
+            ])}
+          />
+          <div className="legend">
+            {Object.entries(live.data.by_chain.legend).map(([k, v]) => (
+              <span key={k}>
+                <Badge
+                  tone={k === "FULL" ? "ok" : k === "POOL ONLY" ? "warn" : "muted"}
+                >
+                  {k}
+                </Badge>{" "}
+                {v}
+              </span>
+            ))}
+          </div>
+          {live.data.by_chain.chains
+            .filter((c) => c.why)
+            .map((c) => (
+              <p key={c.chain} className="note">
+                <b>{c.name}</b>: {c.why}
+              </p>
+            ))}
+        </Panel>
+      )}
 
       <Body live={live}>
         {(d) => (

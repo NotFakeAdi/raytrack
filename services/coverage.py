@@ -263,3 +263,200 @@ def system() -> dict:
     return {"tables": rows, "limits": limits, "generated_at": int(time.time()),
             "note": ("Measured from row counts, not from configuration. A table "
                      "at zero has no writer or has never been reached.")}
+
+
+# ---------------------------------------------- what each chain can see --
+#
+# §21. "Never make unsupported look like broken." The distinction matters
+# more here than anywhere: a blank dormancy column on BNB is not a fault to
+# investigate, it is a chain with no explorer, and an operator who cannot
+# tell those apart will chase the wrong thing every time.
+#
+# Read from the capability table and the creation scanner's own coverage
+# rather than restated, because a second description of what a chain can do
+# is the thing that goes stale.
+
+FULL = "FULL"
+POOL_ONLY = "POOL ONLY"
+UNSUPPORTED = "UNSUPPORTED"
+
+
+def chains_matrix() -> dict:
+    """Per chain, per signal: what we can actually answer."""
+    from audit import chains as ch
+
+    try:
+        from services.deploy_mints import COVERAGE as MINT_COVERAGE
+    except Exception:
+        MINT_COVERAGE = {}
+
+    rows = []
+    for c in ch.ALL:
+        creation = (MINT_COVERAGE.get(c.key) or {})
+        can_create = creation.get("creation") == "full"
+        rows.append({
+            "chain": c.key,
+            "name": c.name,
+            "signals": {
+                "Market data": FULL if c.can(ch.PRICES) else UNSUPPORTED,
+                "Buy detection": FULL if c.can(ch.BUYS) else UNSUPPORTED,
+                "Wallet history": FULL if c.can(ch.WALLET_HISTORY)
+                                  else UNSUPPORTED,
+                "Dormancy": FULL if c.can(ch.WALLET_HISTORY) else UNSUPPORTED,
+                "Fresh wallets": FULL if c.can(ch.WALLET_AGE) else UNSUPPORTED,
+                "Whale (portfolio)": FULL if c.can(ch.PORTFOLIO)
+                                     else UNSUPPORTED,
+                "Holder lists": FULL if c.can(ch.HOLDERS) else UNSUPPORTED,
+                "Deployment detection": (FULL if can_create else POOL_ONLY
+                                         if c.can(ch.DEPLOY_FEED)
+                                         else UNSUPPORTED),
+                "Deployer resolution": FULL if c.can(ch.DEPLOYER)
+                                       else UNSUPPORTED,
+            },
+            # The sentence that stops UNSUPPORTED reading as a bug.
+            "why": creation.get("note") or (
+                None if c.can(ch.WALLET_HISTORY) else
+                "no block explorer serves this chain, so nothing about a "
+                "wallet's history can be read here"),
+        })
+    return {
+        "chains": rows,
+        "legend": {
+            FULL: "We can answer this on this chain.",
+            POOL_ONLY: "Seen only once a pool exists — the launch itself is "
+                       "not visible here.",
+            UNSUPPORTED: "No free source can answer this on this chain. Not a "
+                         "fault, and not something waiting to be fixed.",
+        },
+        "signals": ["Market data", "Buy detection", "Wallet history",
+                    "Dormancy", "Fresh wallets", "Whale (portfolio)",
+                    "Holder lists", "Deployment detection",
+                    "Deployer resolution"],
+    }
+
+
+# ----------------------------------------------- is the system healthy? --
+#
+# §19. /health reports thirty keys of provider counters, which answers "what
+# are the numbers" and not "is anything wrong". This is the second question,
+# and it is the one an operator opens the page for.
+#
+# Every verdict is derived from a counter that already exists. Nothing here
+# collects anything, and nothing here is a threshold somebody has to keep
+# in step with reality -- a pipeline is DEGRADED when its own reported
+# failures say so.
+
+HEALTHY, DEGRADED, BLOCKED, UNSUPPORTED_P = ("HEALTHY", "DEGRADED",
+                                             "BLOCKED", "UNSUPPORTED")
+
+
+def _rate(ok, bad) -> float:
+    total = (ok or 0) + (bad or 0)
+    return (bad or 0) / total if total else 0.0
+
+
+def pipelines(state: dict) -> list[dict]:
+    # NOTE: every block below must tolerate a shape it did not expect. This
+    # reads /health, which assembles from a dozen subsystems, and any one of
+    # them returning a string, None or an error dict must degrade ONE row
+    # rather than replacing the whole panel with a stack trace.
+    """One row per thing that can be broken, with a sentence saying why.
+
+    `state` is the `state` block /health already assembles, so this is a
+    reading of it rather than a second source of truth.
+    """
+    api = state.get("api") or {}
+    out = []
+
+    def add(name, status, why, detail=None):
+        out.append({"name": name, "status": status, "why": why,
+                    "detail": detail})
+
+    # --- the store ---------------------------------------------------------
+    store = state.get("store") or {}
+    if store.get("connected"):
+        add("Database", HEALTHY,
+            f"{store.get('backend')}, {store.get('tables')} tables, schema "
+            f"v{store.get('schema_version')}")
+    else:
+        add("Database", BLOCKED, "the store is not connected")
+
+    # --- market data -------------------------------------------------------
+    dex = api.get("dexscreener") or {}
+    cool = (state.get("market_cooldown") or {})
+    rl = _rate(dex.get("calls", 0) - dex.get("failures", 0),
+               dex.get("failures", 0))
+    if cool.get("cooling_for"):
+        add("Market data", DEGRADED,
+            f"DexScreener is cooling down for "
+            f"{cool['cooling_for']:.0f}s; fallbacks are answering",
+            state.get("market"))
+    elif rl > 0.5:
+        add("Market data", DEGRADED,
+            f"{rl * 100:.0f}% of DexScreener calls are failing; fallbacks "
+            f"are answering", state.get("market"))
+    else:
+        add("Market data", HEALTHY, state.get("market") or "answering")
+
+    # --- explorers / wallet history ---------------------------------------
+    # `explorer_health` returns a DICT once calls have been made and a plain
+    # STRING before then ("no explorer calls yet"). Assuming the dict turned
+    # the whole panel into one AttributeError row -- caught by opening the
+    # page rather than by any test, because a fresh store is the one state
+    # the fixtures never had.
+    exp = state.get("explorers")
+    if isinstance(exp, dict) and exp:
+        bad = [k for k, v in exp.items() if "refused" in str(v)]
+        if bad:
+            add("Wallet history", DEGRADED,
+                f"{', '.join(bad)} refusing some calls", exp)
+        else:
+            add("Wallet history", HEALTHY, "explorers answering", exp)
+    elif isinstance(exp, str) and exp:
+        add("Wallet history", HEALTHY, exp)
+    else:
+        add("Wallet history", UNSUPPORTED_P, "no explorer configured")
+
+    # --- deployment intelligence ------------------------------------------
+    di = state.get("deployintel") or {}
+    q = di.get("queue") or {}
+    if not di.get("last_pass_ts"):
+        add("Deployment collection", DEGRADED, "no pass has completed yet")
+    elif di.get("errors"):
+        add("Deployment collection", DEGRADED,
+            f"{len(di['errors'])} feed(s) reporting an error", di["errors"])
+    else:
+        add("Deployment collection", HEALTHY,
+            f"{di.get('detected', 0)} detected last pass")
+
+    res = q.get("resolution") or {}
+    solved = res.get("DEPLOYER_RESOLVED", 0)
+    total = sum(res.values()) or 0
+    if not total:
+        add("Deployer resolution", DEGRADED, "nothing resolved yet")
+    elif solved / total < 0.5:
+        add("Deployer resolution", DEGRADED,
+            f"only {solved}/{total} deployments could be attributed", res)
+    else:
+        add("Deployer resolution", HEALTHY,
+            f"{solved}/{total} deployments attributed")
+
+    growth = q.get("growing_per_min")
+    if growth is not None and growth > 0:
+        add("Enrichment queue", DEGRADED,
+            f"{q.get('waiting', 0):,} waiting and growing by "
+            f"{growth:.0f}/min — candidates over 24h old are retired "
+            f"unexamined", q.get("drain_note"))
+    elif q.get("waiting") is not None:
+        add("Enrichment queue", HEALTHY,
+            f"{q.get('waiting', 0):,} waiting, keeping up")
+
+    # --- telegram ----------------------------------------------------------
+    fails = di.get("send_failure") or 0
+    if fails:
+        add("Telegram", DEGRADED, f"{fails} send(s) refused last pass",
+            di.get("send_failure_reasons"))
+    else:
+        add("Telegram", HEALTHY, "no refused sends last pass")
+
+    return out

@@ -992,3 +992,52 @@ def funnel(*, since: int | None = None) -> dict:
     out["not_evaluable"] = blocked
     out["evaluable"] = max(0, out["detected"] - blocked)
     return out
+
+
+@safe({})
+def deployer_summary_stats(*, since: int | None = None) -> dict:
+    """§7's header: how many deployers, and how many of each kind.
+
+    One grouped query rather than counting the rows the page happens to be
+    showing -- a summary computed from a paginated list describes the page,
+    not the window.
+    """
+    where, params = ["deployer IS NOT NULL"], []
+    if since:
+        where.append("detected_at >= ?")
+        params.append(int(since))
+    w = " AND ".join(where)
+    row = engine.one(
+        f"SELECT COUNT(DISTINCT chain || deployer) AS unique_deployers, "
+        f"COUNT(*) AS deployments FROM deployments WHERE {w}",
+        tuple(params)) or {}
+
+    def distinct(extra: str, extra_params: tuple = ()) -> int:
+        return engine.scalar(
+            f"SELECT COUNT(*) AS n FROM (SELECT chain, deployer FROM "
+            f"deployments WHERE {w} AND {extra} GROUP BY chain, deployer) x",
+            (*params, *extra_params)) or 0
+
+    repeat = engine.scalar(
+        f"SELECT COUNT(*) AS n FROM (SELECT chain, deployer FROM deployments "
+        f"WHERE {w} GROUP BY chain, deployer HAVING COUNT(*) > 1) x",
+        tuple(params)) or 0
+    alerted = engine.scalar(
+        f"SELECT COUNT(*) AS n FROM (SELECT a.chain, a.deployer FROM "
+        f"deployment_alerts a GROUP BY a.chain, a.deployer) x", ()) or 0
+
+    return {
+        "unique_deployers": int(row.get("unique_deployers") or 0),
+        "deployments": int(row.get("deployments") or 0),
+        "repeat": int(repeat),
+        "alerted": int(alerted),
+        "rich": distinct("deployer_worth IS NOT NULL AND deployer_worth > 0"),
+        "dormant": distinct("dormancy_days IS NOT NULL AND dormancy_days > 0"),
+        # Deployments whose wallet could not be identified: counted apart,
+        # because "unresolved" is a property of the DEPLOYMENT and the rest
+        # of this table counts wallets.
+        "unresolved_deployments": engine.scalar(
+            "SELECT COUNT(*) AS n FROM deployments WHERE deployer IS NULL"
+            + (" AND detected_at >= ?" if since else ""),
+            (int(since),) if since else ()) or 0,
+    }

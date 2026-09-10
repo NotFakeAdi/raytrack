@@ -16,6 +16,37 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.11.105",
+        "headline": "The dashboard explains itself",
+        "added": [
+            "<b>Coverage now answers “what can RayTrack actually see?”</b> "
+            "A grid of every chain against every signal, marked FULL, POOL "
+            "ONLY or UNSUPPORTED — with a legend saying outright that "
+            "unsupported is a limit, not a fault waiting to be fixed.",
+            "<b>Health leads with what is wrong.</b> Each part of the "
+            "pipeline gets a state and one sentence saying why, above the "
+            "counters rather than buried in them.",
+            "<b>API usage says where the calls went</b>, per operation, so "
+            "there is something to act on rather than one total per provider.",
+            "<b>A glossary</b> behind the terms that cannot be guessed — "
+            "Trust, Discovery Value, Early Entry, Bot Risk and the rest — "
+            "each saying what a high value means.",
+        ],
+        "changed": [
+            "Repeated provider failures are collapsed into one line with a "
+            "count and a first/latest, so a rate-limited hour no longer "
+            "buries everything else under forty identical rows.",
+            "The deployment tables now show what was SEEN, what could be "
+            "ESTABLISHED and what the alert pipeline decided as three "
+            "separate columns, in plain language, with the internal code in "
+            "the tooltip.",
+        ],
+        "fixed": [
+            "The new health panel crashed on a fresh store and rendered as "
+            "a single stack trace. Found by opening the page.",
+        ],
+    },
+    {
         "version": "2026.09.11.104",
         "headline": "A spammer pausing for ten minutes was not a dormant whale",
         "fixed": [

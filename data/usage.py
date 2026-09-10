@@ -197,3 +197,116 @@ def prune(days: int = RAW_RETENTION_DAYS) -> int:
     if n:
         engine.execute("DELETE FROM api_usage WHERE ts<?", (cutoff,), write=True)
     return int(n)
+
+
+def failure_digest(hours: int = 24, limit: int = 12) -> list[dict]:
+    """Repeated provider failures, collapsed into one line each (§18).
+
+    The activity feed printed one row per refusal, so a rate-limited hour
+    read as forty identical lines and buried everything an operator actually
+    needed to see. Nothing is lost: the count, the first and the latest are
+    all here, and the raw rows are still in `api_usage`.
+
+    Grouped in SQL, so a busy day costs one query rather than a scan the
+    page has to fold up itself.
+    """
+    try:
+        flush_pending()
+    except Exception:
+        pass
+    cutoff = int(time.time()) - hours * 3600
+    # Never raises into a page. `api_usage` is the one table with a retention
+    # policy and the one a fresh store may not have yet, and a diagnostics
+    # panel is the last thing that should take a dashboard down.
+    try:
+        rows = engine.query(
+            "SELECT source, category, "
+            "SUM(CASE WHEN rate_limited=1 THEN 1 ELSE 0 END) AS limited, "
+            "COUNT(*) AS n, MIN(ts) AS first_ts, MAX(ts) AS last_ts, "
+            "MAX(status) AS status "
+            "FROM api_usage WHERE ts>=? AND ok=0 "
+            "GROUP BY source, category ORDER BY n DESC LIMIT ?",
+            (cutoff, int(limit))) or []
+    except Exception:
+        return []
+    out: list[dict] = []
+    for r in rows:
+        n = int(r["n"] or 0)
+        limited = int(r["limited"] or 0)
+        out.append({
+            "source": r["source"], "category": r["category"],
+            "count": n, "rate_limited": limited,
+            "first_ts": r["first_ts"], "last_ts": r["last_ts"],
+            "status": r.get("status"),
+            # The sentence the feed shows instead of forty stack traces.
+            "headline": (f"{r['source']} rate limited" if limited >= n / 2
+                         else f"{r['source']} failing"),
+            "detail": (f"{n} refusal(s) on {r['category']}"
+                       + (f", HTTP {r['status']}" if r.get("status") else "")),
+        })
+    return out
+
+
+# What each recorded category is FOR, where that is knowable. §20 asks for
+# the feature responsible; what `api_usage` actually stores is the technical
+# operation -- an RPC method, an endpoint path -- because that is what the
+# call sites had to hand. These are the ones whose purpose is unambiguous.
+#
+# Deliberately partial. Attributing every call to a feature means threading a
+# label through every call site, and a guessed attribution on a cost page is
+# worse than an honest "operation" column: it would send somebody optimising
+# the wrong thing.
+CATEGORY_PURPOSE = {
+    "eth_getLogs": "chain-wide deployment scan, and the Base/ETH buy sweep",
+    "eth_getTransactionByHash": "deployer resolution",
+    "eth_getBlockByNumber": "deployment timestamps",
+    "eth_blockNumber": "sweep and scan cursors",
+    "eth_call": "token metadata",
+    "getSignaturesForAddress": "wallet history and deployer resolution",
+    "getTransaction": "deployer resolution",
+    "searchAssets": "wallet portfolio valuation",
+    "getAccountInfo": "token and mint metadata",
+    "market": "market snapshots for cards and the watchboard",
+    "alert_performance": "alert follow-up pricing",
+    "tracking": "tracking subscription checks",
+    "addresses": "explorer wallet reads",
+    "transactions": "explorer wallet history",
+}
+
+
+def by_category(hours: int = 24, limit: int = 40) -> list[dict]:
+    """Where a provider's calls actually went (§20).
+
+    The page showed one number per provider -- "DexScreener 8,132" -- which
+    says a cost exists and nothing about what to do about it.
+    """
+    try:
+        flush_pending()
+    except Exception:
+        pass
+    cutoff = int(time.time()) - hours * 3600
+    try:
+        rows = engine.query(
+            "SELECT source, category, COUNT(*) AS calls, "
+            "SUM(cache_hit) AS hits, "
+            "SUM(CASE WHEN ok=0 THEN 1 ELSE 0 END) AS failures, "
+            "SUM(rate_limited) AS limited, "
+            "AVG(COALESCE(latency_ms,0)) AS avg_ms "
+            "FROM api_usage WHERE ts>=? GROUP BY source, category "
+            "ORDER BY calls DESC LIMIT ?", (cutoff, int(limit))) or []
+    except Exception:
+        return []
+    out = []
+    for r in rows:
+        calls = int(r["calls"] or 0)
+        hits = int(r["hits"] or 0)
+        out.append({
+            "source": r["source"], "category": r["category"],
+            "calls": calls, "cache_hits": hits, "live": max(0, calls - hits),
+            "failures": int(r["failures"] or 0),
+            "rate_limited": int(r["limited"] or 0),
+            "avg_ms": round(float(r["avg_ms"] or 0), 1),
+            # None where we cannot say, rather than a guess.
+            "purpose": CATEGORY_PURPOSE.get(r["category"]),
+        })
+    return out

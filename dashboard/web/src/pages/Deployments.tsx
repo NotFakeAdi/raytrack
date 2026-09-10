@@ -60,6 +60,13 @@ interface Deployment {
   exclude_detail: string | null;
   source: string;
   stage: number;
+  /** §5. What was actually SEEN, what we could establish, and what the
+   *  alert pipeline made of it — three separate questions. */
+  kind: string | null;
+  resolution: string | null;
+  creation_state: string | null;
+  disposition: string | null;
+  status: string | null;
 }
 interface Alert {
   id: number;
@@ -177,6 +184,10 @@ export default function Deployments() {
   const [feed, setFeed] = useState<Deployment[]>([]);
   const [deployers, setDeployers] = useState<TopDeployer[]>([]);
   const [funnel, setFunnel] = useState<Funnel | null>(null);
+  const [deployerStats, setDeployerStats] = useState<Record<
+    string,
+    number
+  > | null>(null);
   const [rules, setRules] = useState<Rules | null>(null);
   const [showRules, setShowRules] = useState(true);
   /** B12: a discovered deployer need not have alerted to be worth seeing. */
@@ -206,10 +217,12 @@ export default function Deployments() {
         const q = new URLSearchParams({ window: window_ });
         if (onlyAlerted) q.set("only_alerted", "true");
         if (chain) q.set("chain", chain);
-        const r = await api.get<{ deployers: TopDeployer[] }>(
-          `/deployments/rich?${q}`,
-        );
+        const r = await api.get<{
+          deployers: TopDeployer[];
+          summary: Record<string, number>;
+        }>(`/deployments/rich?${q}`);
         setDeployers(r.deployers ?? []);
+        setDeployerStats(r.summary ?? null);
       } else {
         const q = new URLSearchParams({ window: window_, limit: "200" });
         if (chain) q.set("chain", chain);
@@ -534,10 +547,14 @@ export default function Deployments() {
             head={[
               "Detected",
               "Token",
+              "Event",
               "MC",
               "Liq",
               "Deployer",
-              tab === "unresolved" ? "What we could not establish" : "Confidence",
+              tab === "unresolved"
+                ? "What we could not establish"
+                : "Resolution",
+              "Alert",
             ]}
             rows={feed.map((d) => [
               ago(d.detected_at),
@@ -545,6 +562,21 @@ export default function Deployments() {
                 <Chain chain={d.chain} /> ${d.symbol ?? "?"}{" "}
                 <Copy value={d.token} />
               </span>,
+              // §5. A mint, a pool and a confirmed creation are three
+              // different events and were all called "deployments".
+              <Badge
+                key="e"
+                tone={
+                  d.kind === "token_creation"
+                    ? "ok"
+                    : d.kind === "pool_created"
+                      ? "info"
+                      : "muted"
+                }
+                title={rules?.vocabulary?.events?.[d.kind ?? ""] ?? undefined}
+              >
+                {(d.kind ?? "unknown").replace(/_/g, " ").toUpperCase()}
+              </Badge>,
               usd(d.fdv_usd),
               usd(d.liq_usd),
               d.deployer ? (
@@ -553,56 +585,57 @@ export default function Deployments() {
                 </span>
               ) : (
                 <i key="d" className="muted">
-                  not resolved
+                  not identified
                 </i>
               ),
-              tab === "unresolved" ? (
-                // B13. `exclude_detail` now leads with a semantic state --
-                // PROVIDER_RATE_LIMITED, HISTORY_TOO_DEEP, UNSUPPORTED -- and
-                // the raw sentence follows it. Splitting them here is what
-                // stops a 429 rendering as though we judged the deployment
-                // and refused it: the badge says which KIND of thing
-                // happened, and a coverage gap is coloured differently from
-                // a decision.
-                (() => {
-                  const raw = d.exclude_detail || "";
-                  const i = raw.indexOf(":");
-                  const state = i > 0 ? raw.slice(0, i) : null;
-                  const rest = i > 0 ? raw.slice(i + 1).trim() : raw;
-                  const known = state && funnel?.states?.[state];
+              // The plain sentence first, the code in the tooltip (§1).
+              (() => {
+                const raw = d.exclude_detail || "";
+                const i = raw.indexOf(":");
+                const state =
+                  d.resolution ?? (i > 0 ? raw.slice(0, i) : null);
+                const v = state ? rules?.vocabulary?.resolution?.[state] : null;
+                if (!state)
                   return (
-                    <span key="x">
-                      <Badge
-                        tone={
-                          known
-                            ? known.evaluable
-                              ? "warn"
-                              : "bad"
-                            : "warn"
-                        }
-                        title={known ? known.label : undefined}
-                      >
-                        {state || d.excluded}
-                      </Badge>{" "}
-                      <i className="muted">{rest}</i>
-                      {known && !known.evaluable && (
-                        <i className="muted">
-                          {" "}
-                          — not an alert decision; the pipeline could not read
-                          enough to reach one
-                        </i>
-                      )}
-                    </span>
+                    <i key="r" className="muted">
+                      pending
+                    </i>
                   );
-                })()
-              ) : (
-                <span key="q">
-                  {d.quality ?? "—"}
-                  {d.deployer_via ? (
-                    <i className="muted"> via {d.deployer_via}</i>
-                  ) : null}
-                </span>
-              ),
+                return (
+                  <span key="r" title={state}>
+                    <Badge tone={v?.evaluable ? "ok" : "warn"}>
+                      {v?.plain ?? state}
+                    </Badge>
+                    {v && !v.evaluable && (
+                      <i className="muted"> {v.outlook}</i>
+                    )}
+                  </span>
+                );
+              })(),
+              // §29: never render a provider failure as an alert decision.
+              (() => {
+                const dis = d.disposition;
+                if (d.status === "ALERTED")
+                  return (
+                    <Badge key="a" tone="ok">
+                      Sent
+                    </Badge>
+                  );
+                if (!dis)
+                  return (
+                    <i key="a" className="muted">
+                      not evaluated
+                    </i>
+                  );
+                const v = rules?.vocabulary?.disposition?.[dis];
+                return (
+                  <span key="a" title={dis}>
+                    <Badge tone={dis === "WOULD_ALERT" ? "ok" : "muted"}>
+                      {v?.plain ?? dis}
+                    </Badge>
+                  </span>
+                );
+              })(),
             ])}
           />
         </Panel>
@@ -613,6 +646,26 @@ export default function Deployments() {
           title="Discovered deployers"
           note="Every wallet the feed has seen deploy, whether or not it ever produced an alert. A wallet appearing repeatedly is the thing worth looking at."
         >
+          {/* §7. The header an operator reads before the table: how many
+              wallets, how many came back, how many we could not identify.
+              Counted over the window rather than over the visible rows. */}
+          {deployerStats && (
+            <div className="stat-row">
+              <Stat
+                label="Unique deployers"
+                value={num(deployerStats.unique_deployers)}
+              />
+              <Stat label="Repeat" value={num(deployerStats.repeat)} />
+              <Stat label="Rich" value={num(deployerStats.rich)} />
+              <Stat label="Dormant" value={num(deployerStats.dormant)} />
+              <Stat label="Alerted" value={num(deployerStats.alerted)} />
+              <Stat
+                label="Unidentified deployments"
+                value={num(deployerStats.unresolved_deployments)}
+                hint="deployments whose wallet we could not establish — not wallets"
+              />
+            </div>
+          )}
           <div className="filters">
             <label className="check">
               <input

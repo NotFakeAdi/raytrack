@@ -189,7 +189,16 @@ def activity(limit: int = Query(40, ge=1, le=150),
              since: int | None = None,
              authorization: str | None = Header(default=None)):
     _auth(authorization)
-    return query_service.live_activity(limit=limit, since=since)
+    out = query_service.live_activity(limit=limit, since=since)
+    # §18. Repeated provider refusals collapsed into one line each, so a
+    # rate-limited hour does not bury everything an operator needs to see
+    # under forty identical rows.
+    try:
+        from data import usage as _usage
+        out["provider_failures"] = _usage.failure_digest(hours=24)
+    except Exception:
+        out["provider_failures"] = []
+    return out
 
 
 @router.get("/search")
@@ -303,6 +312,10 @@ def api_usage(hours: int = Query(24, ge=1, le=720),
     from data import usage as datausage
     return {"ok": True, "summary": datausage.summary(hours=hours),
             "busiest": datausage.busiest(hours=hours),
+            # §20. "DexScreener 8,132" says a cost exists and nothing about
+            # what to do. This says where the calls went.
+            "by_category": datausage.by_category(hours=hours),
+            "failures": datausage.failure_digest(hours=hours),
             "cache": datacache.stats(),
             "series": query_service.usage_series(hours=hours).get("series", [])}
 
@@ -341,8 +354,32 @@ def health(authorization: str | None = Header(default=None)):
         providers = {"error": f"{type(e).__name__}: {str(e)[:80]}"}
 
     counts = watch_service.counts()
+
+    # §19. The numbers above answer "what are the counters"; this answers
+    # "is anything wrong", which is the question the page is opened for.
+    # Derived from the same counters, so it cannot disagree with them.
+    try:
+        from services import deploy_worker
+        pipeline_state = {
+            "store": datastore.health(), "market": market.health(),
+            "explorers": evm.explorer_health(),
+            "market_cooldown": market.dex_health(),
+            "deployintel": deploy_worker.health(),
+            "api": providers,
+        }
+        pipelines = coverage.pipelines(pipeline_state)
+    except Exception as e:
+        pipelines = [{"name": "Health check", "status": "DEGRADED",
+                      "why": f"{type(e).__name__}: {str(e)[:80]}"}]
+
     return {
         "ok": True,
+        "pipelines": pipelines,
+        "overall": ("BLOCKED" if any(p["status"] == "BLOCKED"
+                                     for p in pipelines)
+                    else "DEGRADED" if any(p["status"] == "DEGRADED"
+                                           for p in pipelines)
+                    else "HEALTHY"),
         "store": datastore.health(),
         "db_latency_ms": db_ms,
         "db_error": db_error,
@@ -1253,9 +1290,16 @@ def intel_dormant_export(fmt: str = Query("txt"),
 
 @router.get("/intel/coverage")
 def intel_coverage(authorization: str | None = Header(default=None)):
-    """System-wide: which tables are filled, by what, and what each gap costs."""
+    """System-wide: which tables are filled, by what, and what each gap costs.
+
+    §21 adds the half that was missing: what each CHAIN can answer. A blank
+    dormancy column on BNB is a chain with no explorer, not a fault, and an
+    operator who cannot tell those apart chases the wrong thing.
+    """
     _auth(authorization)
-    return coverage.system()
+    out = coverage.system()
+    out["by_chain"] = coverage.chains_matrix()
+    return out
 
 
 @router.get("/intel/wallets/{chain}/{address}/coverage")
@@ -1586,6 +1630,11 @@ def deployments_rich(window: str = Query("24h"),
     """
     _auth(authorization)
     return {"window": window,
+            # §7. Counted over the WINDOW, not over the rows this page
+            # happens to show -- a summary derived from a paginated list
+            # describes the page rather than the period.
+            "summary": deploy_store.deployer_summary_stats(
+                since=_deploy_since(window)),
             "deployers": deploy_store.top_deployers(
                 since=_deploy_since(window), limit=limit,
                 only_alerted=only_alerted, chain=chain)}

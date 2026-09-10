@@ -1,12 +1,24 @@
 import { StackedBars } from "../lib/charts";
 import { useLive } from "../lib/refresh";
-import { Body, Freshly, Panel, Stat, Table, num, usd } from "../lib/ui";
+import { Badge, Body, Freshly, Panel, Stat, Table, ago, num, usd } from "../lib/ui";
 
 interface ProviderUsage {
   calls: number; cache_hits: number; live: number; failures: number;
   rate_limited: number; avg_ms: number | null; est_cost: number | null;
 }
+interface CategoryUsage {
+  source: string; category: string; calls: number; cache_hits: number;
+  live: number; failures: number; rate_limited: number; avg_ms: number;
+  /** null where the recorded category does not say what it was for. */
+  purpose: string | null;
+}
+interface FailureRow {
+  source: string; count: number; rate_limited: number;
+  first_ts: number; last_ts: number; headline: string; detail: string;
+}
 interface Resp {
+  by_category?: CategoryUsage[];
+  failures?: FailureRow[];
   summary: { hours: number; sources: Record<string, ProviderUsage> };
   busiest: { source: string; category: string; chain: string | null;
              calls: number; hits: number }[];
@@ -30,6 +42,74 @@ export default function ApiUsage() {
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
       </div>
+
+      {/* §20. What is costing me, and what is rate-limiting me. The
+          per-provider total answers neither. `purpose` is only filled where
+          the recorded category unambiguously says what the call was for --
+          a guessed attribution on a cost page sends somebody optimising the
+          wrong thing. */}
+      {live.data?.failures && live.data.failures.length > 0 && (
+        <Panel
+          title="What is being refused"
+          note="Repeated refusals grouped by provider. These are the calls to remove first."
+        >
+          <Table
+            dense
+            head={["Provider", "What", "Count", "First", "Latest"]}
+            rows={live.data.failures.map((f) => [
+              <b key="s">{f.source}</b>,
+              <span key="h">
+                <Badge tone={f.rate_limited >= f.count / 2 ? "warn" : "bad"}>
+                  {f.rate_limited >= f.count / 2 ? "RATE LIMITED" : "FAILING"}
+                </Badge>{" "}
+                {f.detail}
+              </span>,
+              <b key="n">{num(f.count)}</b>,
+              ago(f.first_ts),
+              ago(f.last_ts),
+            ])}
+          />
+        </Panel>
+      )}
+
+      {live.data?.by_category && live.data.by_category.length > 0 && (
+        <Panel
+          title="Where the calls go"
+          note="Per provider and operation. Cache hits cost nothing; live calls are the ones that count."
+        >
+          <Table
+            dense
+            head={["Provider", "Operation", "What it is for", "Calls",
+                   "Live", "Cached", "Failed", "Avg"]}
+            rows={live.data.by_category.map((c) => [
+              c.source,
+              <code key="c">{c.category}</code>,
+              c.purpose ?? (
+                <i key="p" className="muted">
+                  not recorded
+                </i>
+              ),
+              num(c.calls),
+              <b key="l">{num(c.live)}</b>,
+              c.cache_hits ? num(c.cache_hits) : <i className="muted">—</i>,
+              c.failures ? (
+                <b key="f" className="bad">
+                  {num(c.failures)}
+                </b>
+              ) : (
+                "0"
+              ),
+              c.avg_ms ? `${num(c.avg_ms)}ms` : <i className="muted">—</i>,
+            ])}
+          />
+          <p className="note">
+            "What it is for" is filled only where the recorded operation says
+            so unambiguously. RayTrack records the technical call, not the
+            feature that made it, and a guessed attribution here would send
+            you optimising the wrong thing.
+          </p>
+        </Panel>
+      )}
 
       <Body live={live}>
         {(d) => {

@@ -16,6 +16,47 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.11.108",
+        "headline": "Two settings were answering the same question differently",
+        "notes": [
+            "<b>Small corrections to the alert safety work, no new "
+            "features.</b> Everything here is about the cards saying exactly "
+            "what was established and nothing more.",
+        ],
+        "fixed": [
+            "<b>Two settings were deciding the same thing in opposite "
+            "directions.</b> One said a route had to be verified before an "
+            "alert; the other decided what a card gets called. With the first "
+            "on, an unverified launch was dropped; with it off, the same "
+            "launch was kept as intelligence — and nothing on the card told "
+            "you which had happened. The overlapping one is gone.",
+            "<b>«The sell leg was refused» was claiming more than was "
+            "known.</b> What actually happens is that the buy routes and the "
+            "sell leg does not ANSWER. Those are different findings, and the "
+            "stronger one was being reported. It now says sellability is "
+            "UNVERIFIED, and a genuinely confirmed sell failure is a separate "
+            "thing this build cannot yet produce at all.",
+            "<b>Cards no longer print internal words like «not checked».</b> "
+            "A card that says only that tells you less than saying nothing. "
+            "Every card now reads VERIFIED, UNVERIFIED, NOT VERIFIABLE or "
+            "FAILED — and says what that means for the alert in the same "
+            "line.",
+            "<b>«NOT VERIFIABLE» is now its own answer.</b> A chain where no "
+            "route can be quoted has not failed a check — there was no check "
+            "to fail. Calling that a failure blamed the token for a gap in "
+            "what we can see.",
+        ],
+        "known": [
+            "<b>Only Solana can be verified.</b> Ethereum, Base, BNB and "
+            "Robinhood are recorded as intelligence-only and send nothing "
+            "unless you turn that on.",
+            "<b>LP lock status still cannot be established anywhere.</b> "
+            "Reported as unknown, which is not the same word as unlocked.",
+            "<b>A quote proves a route exists, not that a sale will go "
+            "through.</b> No card will ever call a token safe.",
+        ],
+    },
+    {
         "version": "2026.09.11.107",
         "headline": "Cards now say what to do, not only what was found",
         "notes": [

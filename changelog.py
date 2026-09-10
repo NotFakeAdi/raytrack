@@ -16,6 +16,44 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.10.99",
+        "headline": "Nothing alerted, and now it says why",
+        "added": [
+            "<b>Every deployment now ends with a reason.</b> A pass that "
+            "examined twelve and sent nothing used to look identical whether "
+            "the scores were just under the line, the deployers were known "
+            "bots, or your chat had the wrong chain ticked. Each candidate "
+            "now records what happened to it — and separately, what "
+            "happened for each room, because two rooms can rightly disagree "
+            "about the same launch.",
+            "A <b>diagnostic view</b> that replays the last hundred examined "
+            "deployments against your current settings and tells you exactly "
+            "why each one did or did not qualify. It sends nothing and costs "
+            "nothing to run.",
+            "<b>The backlog can no longer starve anything.</b> A candidate "
+            "gains priority the longer it waits, a couple of slots each pass "
+            "are held for the longest waiters whatever they score, and "
+            "anything nobody could get to within a day leaves the queue "
+            "— while staying in the database forever, because the record "
+            "of who deployed what is the point.",
+            "The health page now reports the queue depth, the oldest waiting "
+            "candidate, and <b>how long the backlog would actually take to "
+            "clear</b> at the rate recent passes have managed — measured, "
+            "not assumed.",
+        ],
+        "fixed": [
+            "<b>A failed Telegram send was counted as a delivered alert.</b> "
+            "The error was caught, logged and then ignored, and the alert "
+            "counter went up anyway — so the one number telling you the "
+            "feature worked was the one number that could not tell you it had "
+            "not. Sends and successes are now counted separately, and "
+            "Telegram refusing a message (which it does without raising an "
+            "error) is counted as the failure it is.",
+            "The reason a deployment failed to qualify was computed and then "
+            "discarded one line later.",
+        ],
+    },
+    {
         "version": "2026.09.10.98",
         "headline": "The new deployment feed was finding launches and then ignoring them",
         "added": [],

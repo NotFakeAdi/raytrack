@@ -14740,6 +14740,12 @@ def test_the_enrichment_queue_defers_rather_than_discards():
 
     A candidate that missed the per-pass budget used to be stored and never
     looked at again -- the budget did not defer the work, it threw it away.
+
+    Rewritten when starvation protection landed: `reserve_oldest` deliberately
+    gives slots to the longest waiters regardless of score, so the claim order
+    is no longer pure priority. Both properties are asserted separately below,
+    because a test that pinned the exact order would have to be edited every
+    time a fairness rule is added -- and would then stop testing either one.
     """
     import time
     from data import deploy_store as store
@@ -14751,10 +14757,13 @@ def test_the_enrichment_queue_defers_rather_than_discards():
             {"chain": "base", "token": f"0xq{i}", "source": "test",
              "detected_at": now - i}, None, stage=1, priority=pri)
 
-    first = store.claim_for_enrichment(limit=2)
+    # With the oldest-reserve off, ordering is pure priority.
+    first = store.claim_for_enrichment(limit=2, reserve_oldest=0,
+                                       reserve_creations=0, now=now)
     check("the best two are claimed first",
           [r["token"] for r in first], ["0xq1", "0xq2"])
-    again = store.claim_for_enrichment(limit=5)
+    again = store.claim_for_enrichment(limit=5, reserve_oldest=0,
+                                       reserve_creations=0, now=now)
     check("a claimed row is not handed out again immediately",
           [r["token"] for r in again], ["0xq0"])
     check("and the ones not claimed are still waiting",
@@ -14765,7 +14774,137 @@ def test_the_enrichment_queue_defers_rather_than_discards():
     check("the enriched one left the queue", h.get("ENRICHED"), 1)
     check("nothing was lost",
           sum(v for k, v in h.items()
-              if k in ("RAW", "QUEUED", "ENRICHED", "FILTERED", "FAILED")), 3)
+              if k in ("RAW", "QUEUED", "ENRICHED", "FILTERED", "FAILED",
+                       "STALE")), 3)
+
+
+def test_waiting_earns_priority_but_never_outranks_a_better_candidate():
+    """§1A. The bonus has to be enough to rescue a starved row and not enough
+    to promote a worthless one over a rich deployer."""
+    import time
+    from data import deploy_store as store
+
+    now = int(time.time())
+    fresh_good = {"priority": 90.0, "detected_at": now}
+    old_poor = {"priority": 3.0, "detected_at": now - 5 * 3600}
+    fresh_poor = {"priority": 3.0, "detected_at": now - 30}
+
+    check("a row that has not waited gets no bonus",
+          store.effective_priority(fresh_good, now), 90.0)
+    check("waiting lifts a poor row",
+          store.effective_priority(old_poor, now)
+          > store.effective_priority(fresh_poor, now), True)
+    check("but never past a genuinely better one",
+          store.effective_priority(old_poor, now)
+          < store.effective_priority(fresh_good, now), True)
+    check("and the bonus is bounded",
+          store.effective_priority({"priority": 0.0, "detected_at": 0}, now)
+          <= store.AGE_FULL_BONUS, True)
+
+
+def test_a_starved_candidate_eventually_gets_a_slot():
+    """§1B. The hard guarantee, not the soft one.
+
+    Twenty fresh candidates at priority 90 against one five-hour-old row at
+    priority 3. The age bonus alone cannot rescue it -- correctly, since 3+25
+    is still under 90 -- so the oldest-reserve is what has to.
+    """
+    import time
+    from data import deploy_store as store
+    _dep_reset()
+    now = int(time.time())
+
+    for i in range(20):
+        store.record_deployment(
+            {"chain": "base", "token": f"0xn{i}", "kind": "pool_created",
+             "source": "test", "detected_at": now - 30}, None,
+            stage=1, priority=90.0)
+    store.record_deployment(
+        {"chain": "base", "token": "0xstarved", "kind": "pool_created",
+         "source": "test", "detected_at": now - 5 * 3600}, None,
+        stage=1, priority=3.0)
+
+    got = store.claim_for_enrichment(limit=6, reserve_creations=0, now=now)
+    toks = [r["token"] for r in got]
+    check("the starved row is claimed", "0xstarved" in toks, True)
+    check("without the budget being handed to it",
+          len([t for t in toks if t != "0xstarved"]), 5)
+    check("and the aging alone would NOT have rescued it",
+          store.effective_priority(
+              {"priority": 3.0, "detected_at": now - 5 * 3600}, now) < 90.0,
+          True)
+
+
+def test_a_candidate_nobody_could_afford_goes_stale_but_is_never_deleted():
+    """§1C. The queue cannot grow forever; the record cannot shrink."""
+    import time
+    from data import deploy_store as store, engine
+    _dep_reset()
+    now = int(time.time())
+
+    store.record_deployment(
+        {"chain": "base", "token": "0xancient", "source": "test",
+         "symbol": "OLD", "detected_at": now - 30 * 3600}, None,
+        stage=1, priority=50.0)
+    store.record_deployment(
+        {"chain": "base", "token": "0xrecent", "source": "test",
+         "detected_at": now - 60}, None, stage=1, priority=50.0)
+
+    check("one row aged out", store.retire_stale(now=now), 1)
+    row = engine.one("SELECT * FROM deployments WHERE token=?", ("0xancient",))
+    check("it is marked STALE", row["status"], store.STALE)
+    check("and says why", "not enriched within" in (row["last_error"] or ""), True)
+    check("the raw evidence is STILL THERE", row["symbol"], "OLD")
+    check("it is out of the queue",
+          store.queue_health(now=now)["waiting"], 1)
+    check("and cannot be claimed again",
+          [r["token"] for r in store.claim_for_enrichment(limit=5, now=now)],
+          ["0xrecent"])
+
+
+def test_a_failing_candidate_backs_off_instead_of_hammering():
+    """§1D. Retry spacing grows with the attempt count."""
+    import time
+    from data import deploy_store as store
+
+    now = int(time.time())
+    first = {"attempts": 1, "last_attempt": now}
+    third = {"attempts": 3, "last_attempt": now}
+    check("a first failure waits the base interval",
+          store.retry_due(first, now) - now, store.RETRY_BASE)
+    check("a third waits longer",
+          store.retry_due(third, now) - now > store.RETRY_BASE, True)
+    check("but never past the ceiling",
+          store.retry_due({"attempts": 20, "last_attempt": now}, now) - now,
+          store.RETRY_MAX)
+    check("a row never attempted is due immediately",
+          store.retry_due({"attempts": 0, "last_attempt": None}, now), 0)
+
+
+def test_the_drain_estimate_uses_measured_throughput_not_a_constant():
+    """§1E. An estimate that divides by the configured budget describes the
+    config, not the system."""
+    import time
+    from data import deploy_store as store
+    _dep_reset()
+    now = int(time.time())
+    for i in range(30):
+        store.record_deployment(
+            {"chain": "base", "token": f"0xd{i}", "source": "test",
+             "detected_at": now - 60}, None, stage=1, priority=10.0)
+
+    blind = store.queue_health(now=now)
+    check("with no measurement it refuses to estimate",
+          blind["estimated_drain_minutes"], None)
+    check("and says so", "no throughput" in (blind.get("drain_note") or ""), True)
+
+    measured = store.queue_health(now=now, throughput=10.0)
+    check("with one, it divides by the real rate",
+          measured["estimated_drain_minutes"], 3.0)
+    check("and reports the rate it used",
+          measured["throughput_per_min"], 10.0)
+    check("the oldest wait is reported in seconds",
+          measured["oldest_waiting_age"] >= 60, True)
 
 
 def test_a_rich_dormant_deployer_outranks_a_deep_anonymous_pool():
@@ -15087,6 +15226,330 @@ def test_a_pool_less_creation_is_enriched_but_never_alerted():
           kinds.count("pool_created"), 9)
     check("nothing is claimed twice",
           len({r["id"] for r in claimed}), 12)
+
+
+def _fake_assessment(chain="base", token="0xt", score=88.0, trigger="rich_deploy",
+                     worth=8_400_000.0, funding=74_200.0, gap_days=400.0,
+                     excluded=None, kind="pool_created", liq=25_000.0):
+    return {"event": {"chain": chain, "token": token, "kind": kind,
+                      "liq_usd": liq, "symbol": "T", "source": "test",
+                      "fresh": True, "tradeable": bool(liq)},
+            "resolution": {"deployer": "0x" + "d" * 40, "quality": "high"},
+            "excluded": excluded,
+            "score": {"value": score, "band": "high", "why": ["x"]},
+            "trigger": trigger, "worth": worth,
+            "funding": {"usd": funding, "funder": "0x" + "f" * 40,
+                        "gap_seconds": 240},
+            "history": {"gap_days": gap_days, "confidence": 90.0,
+                        "prior_deploys": 7},
+            "calls": 4, "stage": 5}
+
+
+def _settings(**over):
+    from services import deploy_settings
+    s = deploy_settings.defaults()
+    s["enabled"] = True
+    s["chains"] = over.pop("chains", ["base"])
+    s["thresholds"] = {**(s.get("thresholds") or {}),
+                       **over.pop("thresholds", {})}
+    s.update(over)
+    return s
+
+
+def test_a_zero_alert_pass_can_say_why():
+    """§3 and §10, the whole reason for this pass.
+
+    The worker did `ok, _why = qualifies(...); if not ok: continue` -- so a
+    pass that enriched twelve and sent nothing looked identical whether every
+    score was just under the floor, every deployer was a known bot, or the
+    chat had the wrong chain ticked. Thresholds could not be tuned because the
+    rejections were not legible.
+    """
+    from intel import deploy_disposition as d
+
+    cases = [
+        (_fake_assessment(excluded=("BOT", "stored bot score 91")),
+         d.EXCLUDED_BOT),
+        (_fake_assessment(excluded=("CEX", "a known exchange")), d.EXCLUDED_CEX),
+        (_fake_assessment(excluded=("INFRASTRUCTURE", "a factory")),
+         d.EXCLUDED_INFRA),
+        (_fake_assessment(kind="token_creation", liq=None), d.AWAITING_POOL),
+        (_fake_assessment(score=None), d.INSUFFICIENT_EVIDENCE),
+        (_fake_assessment(trigger=None), d.NO_TRIGGER),
+        (_fake_assessment(), d.WOULD_ALERT),
+    ]
+    for a, want in cases:
+        got, why = d.candidate(a, enabled_chats=1)
+        check(f"a candidate is dispositioned {want}", got, want)
+        check("with a readable reason", bool(why), True)
+
+    check("with nobody listening it says so, not 'rejected'",
+          d.candidate(_fake_assessment(), enabled_chats=0)[0], d.NO_CHATS)
+
+    # And the counts separate "fine, not for you" from "actually rejected".
+    t = d.tally([d.AWAITING_POOL, d.DUPLICATE, d.EXCLUDED_BOT, d.BELOW_SCORE,
+                 d.WOULD_ALERT])
+    check("benign outcomes are counted apart", t["benign"], 2)
+    check("from real rejections", t["rejected"], 2)
+    check("and from what would have gone out", t["actionable"], 1)
+
+
+def test_each_chat_decides_for_itself():
+    """§4. `widest` is the enrichment scope; it must not be the verdict.
+
+    Four chats, one assessment, four different answers -- which is the point:
+    the expensive work is shared and the decision is not.
+    """
+    from intel import deploy_disposition as d
+
+    a = _fake_assessment(chain="base", score=60.0, worth=8_400_000.0)
+
+    check("a chat that wants it would alert",
+          d.for_chat(a, _settings(thresholds={"min_score": 10}))[0],
+          d.WOULD_ALERT)
+    check("a chat with a higher floor says so",
+          d.for_chat(a, _settings(thresholds={"min_score": 90}))[0],
+          d.BELOW_SCORE)
+    check("a chat not watching this chain says THAT",
+          d.for_chat(a, _settings(chains=["solana"]))[0], d.CHAIN_DISABLED)
+    check("a chat with the trigger off says that instead",
+          d.for_chat(a, _settings(thresholds={"min_score": 10},
+                                  triggers={"rich_deploy": False}))[0],
+          d.TRIGGER_DISABLED)
+    check("a disabled chat is not a rejection of the candidate",
+          d.for_chat(a, _settings(enabled=False))[0], d.CHAT_DISABLED)
+    check("an already-sent card is a duplicate, not a new rejection",
+          d.for_chat(a, _settings(thresholds={"min_score": 10}),
+                     already_sent=True)[0], d.DUPLICATE)
+
+    # The three "we needed it and did not have it" cases stay apart from
+    # BELOW_SCORE: one is a coverage problem, the other a threshold question.
+    check("an unread wallet worth is MISSING_WEALTH, not a low score",
+          d.for_chat(_fake_assessment(worth=None),
+                     _settings(thresholds={"min_score": 10,
+                                           "min_wealth": 1_000_000}))[0],
+          d.MISSING_WEALTH)
+    check("untraceable funding is MISSING_FUNDING",
+          d.for_chat(_fake_assessment(funding=None),
+                     _settings(thresholds={"min_score": 10,
+                                           "min_funding": 10_000}))[0],
+          d.MISSING_FUNDING)
+    check("no prior deployment is MISSING_HISTORY",
+          d.for_chat(_fake_assessment(gap_days=None),
+                     _settings(thresholds={"min_score": 10,
+                                           "min_dormant_days": 180}))[0],
+          d.MISSING_HISTORY)
+
+
+def test_a_telegram_failure_is_never_counted_as_an_alert():
+    """§5, and a bug that made the alert count meaningless.
+
+    `_send_one` caught the exception, logged it and returned None; the caller
+    then incremented `alerted` regardless. Worse, `tg()` RETURNS
+    {"ok": false} on a refusal rather than raising, so the exception handler
+    never saw the common failure at all.
+    """
+    import asyncio
+    import time
+    from data import deploy_store as store, engine
+    from services import deploy_intel, deploy_settings as st, deploy_worker
+    _dep_reset()
+    now = int(time.time())
+    st.save(11, enabled=True, chains=["base"],
+            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0})
+
+    store.record_deployment(
+        {"chain": "base", "token": "0xsend", "symbol": "SEND",
+         "kind": "pool_created", "source": "test", "liq_usd": 25_000.0,
+         "deployed_at": now - 60, "detected_at": now - 60},
+        None, stage=1, priority=99.0)
+
+    async def nothing(client, ch, **kw):
+        return {"chain": getattr(ch, "key", ch), "events": [], "calls": 0,
+                "error": None}
+
+    async def assess(client, ev, settings, **kw):
+        return _fake_assessment(token=ev["token"])
+
+    async def run(send):
+        real = (deploy_worker.deploy_feed.poll, deploy_worker.deploy_mints.poll,
+                deploy_intel.assess)
+        deploy_worker.deploy_feed.poll = nothing
+        deploy_worker.deploy_mints.poll = nothing
+        deploy_intel.assess = assess
+        try:
+            return await deploy_worker.pass_once(None, send=send, now=now)
+        finally:
+            (deploy_worker.deploy_feed.poll, deploy_worker.deploy_mints.poll,
+             deploy_intel.assess) = real
+
+    # 1. A raised exception.
+    async def boom(chat_id, text, kb):
+        raise RuntimeError("telegram down")
+    out = asyncio.run(run(boom))
+    check("the send was attempted", out["send_attempts"], 1)
+    check("it failed", out["send_failure"], 1)
+    check("and was NOT counted as an alert", out["alerted"], 0)
+    check("the reason is kept",
+          any("telegram down" in r for r in out["send_failure_reasons"]), True)
+    check("the row is not marked ALERTED",
+          engine.one("SELECT status FROM deployments WHERE token=?",
+                     ("0xsend",))["status"] != store.ALERTED, True)
+
+    # 2. The commoner failure: a refusal that does not raise.
+    _dep_reset()
+    st.save(11, enabled=True, chains=["base"],
+            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0})
+    store.record_deployment(
+        {"chain": "base", "token": "0xsend", "symbol": "SEND",
+         "kind": "pool_created", "source": "test", "liq_usd": 25_000.0,
+         "deployed_at": now - 60, "detected_at": now - 60},
+        None, stage=1, priority=99.0)
+
+    async def refused(chat_id, text, kb):
+        return {"ok": False, "description": "chat not found"}
+    out = asyncio.run(run(refused))
+    check("a refusal that does not raise is still a failure",
+          out["send_failure"], 1)
+    check("and still not an alert", out["alerted"], 0)
+    check("with Telegram's own words",
+          any("chat not found" in r for r in out["send_failure_reasons"]), True)
+
+    # 3. A real send.
+    _dep_reset()
+    st.save(11, enabled=True, chains=["base"],
+            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0})
+    store.record_deployment(
+        {"chain": "base", "token": "0xsend", "symbol": "SEND",
+         "kind": "pool_created", "source": "test", "liq_usd": 25_000.0,
+         "deployed_at": now - 60, "detected_at": now - 60},
+        None, stage=1, priority=99.0)
+
+    async def ok(chat_id, text, kb):
+        return {"ok": True, "result": {"message_id": 4242}}
+    out = asyncio.run(run(ok))
+    check("a real send counts once", out["send_success"], 1)
+    check("and as an alert", out["alerted"], 1)
+    check("with no failures", out["send_failure"], 0)
+    check("the message id is stored",
+          engine.one("SELECT message_id FROM deployment_alerts "
+                     "WHERE token=?", ("0xsend",))["message_id"], 4242)
+
+
+def test_the_same_deployment_from_two_sources_is_one_alert():
+    """§6. Sources accumulate on one record; a re-poll is not a second card."""
+    import asyncio
+    import time
+    from data import deploy_store as store, engine
+    from services import deploy_intel, deploy_settings as st, deploy_worker
+    _dep_reset()
+    now = int(time.time())
+    st.save(22, enabled=True, chains=["base"],
+            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0})
+
+    sent = []
+
+    async def nothing(client, ch, **kw):
+        return {"chain": getattr(ch, "key", ch), "events": [], "calls": 0,
+                "error": None}
+
+    async def assess(client, ev, settings, **kw):
+        return _fake_assessment(token=ev["token"])
+
+    async def send(chat_id, text, kb):
+        sent.append(chat_id)
+        return {"ok": True, "result": {"message_id": len(sent)}}
+
+    def put(source, **kw):
+        store.record_deployment(
+            {"chain": "base", "token": "0xdup", "symbol": "DUP",
+             "kind": kw.pop("kind", "pool_created"), "source": source,
+             "liq_usd": 25_000.0, "deployed_at": now - 60,
+             "detected_at": now - 60, **kw}, None, stage=1, priority=99.0)
+
+    async def run():
+        real = (deploy_worker.deploy_feed.poll, deploy_worker.deploy_mints.poll,
+                deploy_intel.assess)
+        deploy_worker.deploy_feed.poll = nothing
+        deploy_worker.deploy_mints.poll = nothing
+        deploy_intel.assess = assess
+        try:
+            return await deploy_worker.pass_once(None, send=send, now=now)
+        finally:
+            (deploy_worker.deploy_feed.poll, deploy_worker.deploy_mints.poll,
+             deploy_intel.assess) = real
+
+    put("rpc_first_mint", kind="token_creation")
+    put("geckoterminal/new_pools")
+    check("two sources, one row",
+          engine.scalar("SELECT COUNT(*) AS n FROM deployments "
+                        "WHERE token=?", ("0xdup",)), 1)
+
+    first = asyncio.run(run())
+    check("it alerts once", first["alerted"], 1)
+
+    # Re-detected and re-queued: the same finding, not a new one.
+    engine.execute("UPDATE deployments SET status='QUEUED', attempts=0 "
+                   "WHERE token=?", ("0xdup",), write=True)
+    second = asyncio.run(run())
+    check("a re-poll does not send a second card", second["alerted"], 0)
+    check("it is counted as suppressed, not as a rejection",
+          second["duplicate_suppressed"], 1)
+    check("only one message ever went out", len(sent), 1)
+    check("and only one alert row exists",
+          engine.scalar("SELECT COUNT(*) AS n FROM deployment_alerts "
+                        "WHERE token=?", ("0xdup",)), 1)
+
+    # A DIFFERENT token by the same deployer is a different deployment.
+    store.record_deployment(
+        {"chain": "base", "token": "0xother", "symbol": "OTHER",
+         "kind": "pool_created", "source": "test", "liq_usd": 25_000.0,
+         "deployed_at": now - 60, "detected_at": now - 60},
+        {"deployer": "0x" + "d" * 40, "quality": "high"}, stage=1,
+        priority=99.0)
+    check("same deployer, different token, different deployment",
+          engine.scalar("SELECT COUNT(*) AS n FROM deployments"), 2)
+
+
+def test_a_collection_failure_does_not_advance_the_cursor():
+    """§11. A refusing RPC must not look like a chain with no deployments."""
+    import asyncio
+    from data import engine
+    from services import deploy_mints as dm
+    _dep_reset()
+
+    dm.advance("base", 1000, note="seed")
+    before = dm.cursor("base")["cursor_num"]
+
+    class Dead:
+        async def post(self, *a, **kw):
+            raise RuntimeError("rpc refused")
+
+    res = asyncio.run(dm.poll(Dead(), "base"))
+    check("the poll reports an error", bool(res["error"]), True)
+    check("and no events, which is not the same as none existing",
+          res["events"], [])
+    check("the cursor did NOT move",
+          dm.cursor("base")["cursor_num"], before)
+
+    # A chain with no creation feed says so rather than returning empty.
+    for key in ("bnb", "solana"):
+        r = asyncio.run(dm.poll(Dead(), key))
+        check(f"{key} explains itself", bool(r["error"]), True)
+        check(f"and {key} spends nothing", r["calls"], 0)
+
+
+def test_solana_and_bnb_stay_honestly_pool_based():
+    """§17 and the invariant. These two must never claim creation detection."""
+    from services import deploy_mints as dm
+
+    for key in ("solana", "bnb"):
+        check(f"{key} reports no creation feed",
+              dm.COVERAGE[key]["creation"], "none")
+        check(f"{key} is not polled for creations", dm.supported(key), False)
+        check(f"{key} says why", bool(dm.COVERAGE[key]["note"]), True)
+    for key in ("ethereum", "base", "robinhood"):
+        check(f"{key} does have one", dm.COVERAGE[key]["creation"], "full")
 
 
 if __name__ == "__main__":

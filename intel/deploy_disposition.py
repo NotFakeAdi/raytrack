@@ -1,0 +1,212 @@
+"""Why a deployment did not become a card. One answer per candidate, per chat.
+
+The gap this closes is the one that made "0 alerts" unreadable. The worker did:
+
+    ok, _why = deploy_intel.qualifies(a, c["settings"])
+    if not ok:
+        continue
+
+`qualifies` computes a precise reason and the caller threw it away, so a pass
+that enriched twelve candidates and sent nothing looked identical whether the
+scores were all just under the floor, every deployer was a known bot, or the
+chat had the wrong chain selected. §10 is explicit that thresholds must not be
+tuned until the rejections are legible, and they could not be.
+
+## Two levels, because there are two questions
+
+**Candidate disposition** — what happened to the deployment itself, regardless
+of who was listening. `EXCLUDED_*`, `AWAITING_POOL`, `INSUFFICIENT_EVIDENCE`,
+`NO_TRIGGER` are properties of the launch.
+
+**Per-chat disposition** — what happened for one subscriber. `BELOW_SCORE`,
+`CHAIN_DISABLED`, `TRIGGER_DISABLED`, `DUPLICATE`, `SEND_FAILED` depend on
+whose floor is being measured against, and two chats can legitimately reach
+opposite answers about the same candidate.
+
+Collapsing them is how "widest settings" became the alert decision: the
+enrichment scope is deliberately permissive so one assessment serves every
+chat, and §4 warns that it must not also be the verdict.
+
+## The codes reuse `intel/deploy_filter`
+
+`EXCLUDED_BOT` is `deploy_filter.BOT` with a prefix, not a second concept.
+`from_exclusion` does that mapping in one place so a new filter code cannot
+quietly become an unlabelled disposition.
+"""
+from __future__ import annotations
+
+from intel import deploy_filter as f
+
+# ---- what happened to the CANDIDATE -------------------------------------
+ALERTED = "ALERTED"
+NO_TRIGGER = "NO_TRIGGER"
+AWAITING_POOL = "AWAITING_POOL"
+INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
+NO_DEPLOYER = "NO_DEPLOYER"
+EXCLUDED_BOT = "EXCLUDED_BOT"
+EXCLUDED_MM = "EXCLUDED_MM"
+EXCLUDED_ARB = "EXCLUDED_ARB"
+EXCLUDED_CEX = "EXCLUDED_CEX"
+EXCLUDED_INFRA = "EXCLUDED_INFRA"
+NOT_TRADEABLE = "NOT_TRADEABLE"
+STALE_EVENT = "STALE_EVENT"
+ENRICH_FAILED = "ENRICH_FAILED"
+NO_CHATS = "NO_CHATS"
+
+# ---- what happened for ONE CHAT ------------------------------------------
+WOULD_ALERT = "WOULD_ALERT"
+BELOW_SCORE = "BELOW_SCORE"
+CHAIN_DISABLED = "CHAIN_DISABLED"
+TRIGGER_DISABLED = "TRIGGER_DISABLED"
+MISSING_WEALTH = "MISSING_WEALTH"
+MISSING_FUNDING = "MISSING_FUNDING"
+MISSING_HISTORY = "MISSING_HISTORY"
+DUPLICATE = "DUPLICATE"
+CHAT_DISABLED = "CHAT_DISABLED"
+SEND_FAILED = "SEND_FAILED"
+
+# Every filter code, mapped to the disposition that reports it. One table, so
+# a code added to `deploy_filter` without a mapping shows up as itself rather
+# than being silently folded into a catch-all.
+FROM_EXCLUSION = {
+    f.BOT: EXCLUDED_BOT,
+    f.MM: EXCLUDED_MM,
+    f.ARBITRAGE: EXCLUDED_ARB,
+    f.CEX: EXCLUDED_CEX,
+    f.INFRASTRUCTURE: EXCLUDED_INFRA,
+    f.NO_DEPLOYER: NO_DEPLOYER,
+    f.NOT_TRADEABLE: NOT_TRADEABLE,
+    f.STALE: STALE_EVENT,
+    f.AWAITING_POOL: AWAITING_POOL,
+}
+
+# The ones that mean "this is fine, just not for you". Counted apart from real
+# rejections so a quiet feed and a mis-set threshold do not look alike.
+BENIGN = {AWAITING_POOL, DUPLICATE, NO_CHATS, CHAIN_DISABLED, CHAT_DISABLED}
+
+
+def from_exclusion(code: str | None) -> str | None:
+    """A filter code as a disposition. Unmapped codes report themselves."""
+    if not code:
+        return None
+    return FROM_EXCLUSION.get(code, code)
+
+
+def candidate(assessment: dict, *, enabled_chats: int = 0) -> tuple[str, str]:
+    """What happened to this deployment, before anyone's settings.
+
+    Returns (code, human reason). Ordered so the most specific answer wins:
+    an excluded bot is reported as a bot, not as "no trigger matched", even
+    though both are true.
+    """
+    a = assessment or {}
+    excluded = a.get("excluded")
+    if excluded:
+        code = from_exclusion(excluded[0]) or excluded[0]
+        return code, (excluded[1] if len(excluded) > 1 else code)
+
+    if f.awaiting_pool(a.get("event") or {}):
+        return AWAITING_POOL, ("found before it has a pool; nothing to act on "
+                               "yet, and the deployer is on record")
+
+    sc = a.get("score") or {}
+    if sc.get("value") is None:
+        return INSUFFICIENT_EVIDENCE, (sc.get("reason")
+                                       or "too few axes could be measured")
+    if not a.get("trigger"):
+        return NO_TRIGGER, "no configured trigger describes this deployment"
+    if not enabled_chats:
+        return NO_CHATS, "enriched for the record; nobody has alerts enabled"
+    return WOULD_ALERT, "clears the shared bar; per-chat settings decide"
+
+
+def for_chat(assessment: dict, settings: dict, *,
+             already_sent: bool = False) -> tuple[str, str]:
+    """What happens for ONE chat. Never sends; safe to call in a dry run.
+
+    Deliberately re-checks everything `candidate` checked plus the chat's own
+    floors, because "the shared assessment said yes" is not the same statement
+    as "this chat asked for it" -- which is the §4 conflation.
+    """
+    a = assessment or {}
+    s = settings or {}
+    ev = a.get("event") or {}
+
+    if not s.get("enabled", True):
+        return CHAT_DISABLED, "this chat has deployment alerts off"
+    if ev.get("chain") not in (s.get("chains") or []):
+        return CHAIN_DISABLED, f"{ev.get('chain')} is not selected here"
+
+    excluded = a.get("excluded")
+    if excluded:
+        code = from_exclusion(excluded[0]) or excluded[0]
+        return code, (excluded[1] if len(excluded) > 1 else code)
+    if f.awaiting_pool(ev):
+        return AWAITING_POOL, "no pool yet; nothing to act on"
+
+    trigger = a.get("trigger")
+    if not trigger:
+        return NO_TRIGGER, "no configured trigger describes this deployment"
+    if trigger not in (s.get("triggers") or {}) or not (s.get("triggers") or {}).get(trigger, True):
+        return TRIGGER_DISABLED, f"the {trigger} trigger is off here"
+
+    sc = a.get("score") or {}
+    if sc.get("value") is None:
+        return INSUFFICIENT_EVIDENCE, (sc.get("reason")
+                                       or "too few axes could be measured")
+
+    th = s.get("thresholds") or {}
+    floor = float(th.get("min_score") or 0)
+    if float(sc["value"]) < floor:
+        return BELOW_SCORE, f"score {float(sc['value']):.0f} is under {floor:.0f}"
+
+    # The three "we needed this and did not have it" cases, kept apart from
+    # BELOW_SCORE. A candidate rejected for an unread wallet worth is a
+    # coverage problem; one rejected for a low score is a threshold question,
+    # and §10 turns on being able to tell them apart before tuning anything.
+    worth = a.get("worth")
+    need_worth = float(th.get("min_wealth") or 0)
+    if need_worth:
+        if worth is None:
+            return MISSING_WEALTH, "the deployer's worth was never read"
+        if float(worth) < need_worth:
+            return MISSING_WEALTH, (f"worth ${float(worth):,.0f} is under "
+                                    f"${need_worth:,.0f}")
+    need_funding = float(th.get("min_funding") or 0)
+    if need_funding:
+        fund = (a.get("funding") or {}).get("usd")
+        if fund is None:
+            return MISSING_FUNDING, "no funding could be traced"
+        if float(fund) < need_funding:
+            return MISSING_FUNDING, (f"funding ${float(fund):,.0f} is under "
+                                     f"${need_funding:,.0f}")
+    need_dormant = float(th.get("min_dormant_days") or 0)
+    if need_dormant:
+        gap = (a.get("history") or {}).get("gap_days")
+        if gap is None:
+            return MISSING_HISTORY, "no prior deployment to measure a gap from"
+        if float(gap) < need_dormant:
+            return MISSING_HISTORY, (f"{float(gap):.0f}d since its last deploy, "
+                                     f"under {need_dormant:.0f}d")
+
+    if already_sent:
+        return DUPLICATE, "this chat already has this card"
+    return WOULD_ALERT, "clears every bar this chat set"
+
+
+def tally(rows) -> dict:
+    """Count dispositions, benign ones separated.
+
+    A pass where everything was DUPLICATE or AWAITING_POOL is working; one
+    where everything was BELOW_SCORE is a threshold question. A single total
+    cannot say which, which is why `actionable` exists.
+    """
+    counts: dict = {}
+    for code in rows or []:
+        counts[code] = counts.get(code, 0) + 1
+    return {"by_disposition": counts,
+            "benign": sum(n for c, n in counts.items() if c in BENIGN),
+            "rejected": sum(n for c, n in counts.items()
+                            if c not in BENIGN and c != WOULD_ALERT
+                            and c != ALERTED),
+            "actionable": counts.get(WOULD_ALERT, 0) + counts.get(ALERTED, 0)}

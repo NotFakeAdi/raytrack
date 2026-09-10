@@ -24,10 +24,17 @@ import time
 
 from audit import chains
 from data import deploy_store
+from intel import deploy_disposition as disposition
 from intel import deploy_priority
 from services import deploy_feed, deploy_mints, deploy_intel, deploy_settings
 
 POLL_SECONDS = 60
+
+# How many recent passes the throughput average is taken over. Short
+# enough to react to a provider slowing down, long enough that one
+# empty pass does not read as a stalled queue.
+RECENT_PASSES = 10
+RECENT: list = []
 
 # What the worker did last pass, for /health. A feed nobody can see the state
 # of is a feed that fails silently -- which is exactly how the enrichment
@@ -141,7 +148,14 @@ async def pass_once(client, *, send=None, now: int | None = None,
     now = int(now or time.time())
     out = {"detected": 0, "stored": 0, "enriched": 0, "alerted": 0,
            "excluded": {}, "errors": {}, "calls": 0, "chats": 0,
-           "queued": 0, "failed": 0, "by_source": {}}
+           "queued": 0, "failed": 0, "by_source": {},
+           # §3/§4: why nothing was sent, at both levels.
+           "dispositions": {}, "per_chat": {}, "chat_rejections": {},
+           # §5: attempts and outcomes kept apart from each other.
+           "send_attempts": 0, "send_success": 0, "send_failure": 0,
+           "send_skipped": 0, "send_failure_reasons": [],
+           "duplicate_suppressed": 0, "stale_retired": 0,
+           "enrich_seconds": 0.0}
 
     # --- Stage A: always-on -------------------------------------------
     got = await collect(client, now=now)
@@ -193,15 +207,19 @@ async def pass_once(client, *, send=None, now: int | None = None,
               # `deploy_intel`, so what matters here is only that a row which
               # waited is not thrown away for having waited.
               "fresh": age is None or age <= STALE_AFTER}
+        started = time.monotonic()
         try:
             a = await deploy_intel.assess(client, ev, widest, now=now,
                                           helius=helius)
+            out["enrich_seconds"] += time.monotonic() - started
         except Exception as e:                       # noqa: BLE001
             # §36: a provider failing is not "no deployment". The row keeps
             # its raw facts and its attempt count, and comes back later.
             deploy_store.mark(row["id"], deploy_store.FAILED,
                               error=f"{type(e).__name__}: {str(e)[:120]}")
             out["failed"] += 1
+            out["dispositions"][disposition.ENRICH_FAILED] = \
+                out["dispositions"].get(disposition.ENRICH_FAILED, 0) + 1
             continue
 
         out["calls"] += a.get("calls") or 0
@@ -219,23 +237,63 @@ async def pass_once(client, *, send=None, now: int | None = None,
             continue
         deploy_store.mark(dep_id, deploy_store.ENRICHED)
 
+        # What happened to the CANDIDATE, before anybody's settings. Recorded
+        # for every enriched row, so `enriched: 12, alerted: 0` is a sentence
+        # rather than a mystery (§3).
+        code, _why = disposition.candidate(a, enabled_chats=len(chats))
+        out["dispositions"][code] = out["dispositions"].get(code, 0) + 1
+
         sent_any = False
         for c in chats:
-            ok, _why = deploy_intel.qualifies(a, c["settings"])
-            if not ok:
+            # Per chat, independently. `widest` decided what to ENRICH; it
+            # must not decide what to send, which is the §4 conflation --
+            # two chats can legitimately disagree about the same candidate.
+            trigger = a.get("trigger")
+            dup = bool(trigger) and deploy_store.already_alerted(
+                dep_id, c["chat_id"], trigger)
+            verdict, why = disposition.for_chat(a, c["settings"],
+                                                already_sent=dup)
+            key = f"chat:{c['chat_id']}"
+            out["per_chat"].setdefault(key, {})
+            out["per_chat"][key][verdict] = \
+                out["per_chat"][key].get(verdict, 0) + 1
+            if verdict != disposition.WOULD_ALERT:
+                out["chat_rejections"][verdict] = \
+                    out["chat_rejections"].get(verdict, 0) + 1
+                if verdict == disposition.DUPLICATE:
+                    out["duplicate_suppressed"] += 1
                 continue
-            if ev["chain"] not in c["settings"]["chains"]:
-                continue
-            trigger = a["trigger"]
-            # §34: the same finding arriving twice is not two findings.
-            if deploy_store.already_alerted(dep_id, c["chat_id"], trigger):
-                continue
-            if send:
-                await _send_one(send, c["chat_id"], a, dep_id, trigger)
-            out["alerted"] += 1
-            sent_any = True
+
+            out["send_attempts"] += 1
+            result, err = await _send_one(send, c["chat_id"], a, dep_id,
+                                          trigger)
+            if result == SEND_OK:
+                out["send_success"] += 1
+                out["alerted"] += 1
+                sent_any = True
+            elif result == SEND_FAILED:
+                # NOT counted as an alert. This is the whole point of §5: a
+                # Telegram failure used to increment `alerted` exactly as a
+                # delivered card did.
+                out["send_failure"] += 1
+                out["send_failure_reasons"].append(err)
+                out["chat_rejections"][disposition.SEND_FAILED] = \
+                    out["chat_rejections"].get(disposition.SEND_FAILED, 0) + 1
+            else:
+                out["send_skipped"] += 1
         if sent_any:
             deploy_store.mark(dep_id, deploy_store.ALERTED)
+
+    # Recent throughput, measured. A drain estimate that divides the backlog
+    # by a hardcoded budget describes the config, not the system -- §1E asks
+    # for the rate the passes actually achieved.
+    RECENT.append(out["enriched"])
+    del RECENT[:-RECENT_PASSES]
+    rate = (sum(RECENT) / len(RECENT)) if RECENT else 0.0
+    out["throughput_per_pass"] = round(rate, 2)
+    out["queue"] = deploy_store.queue_health(
+        now=now, throughput=rate * (60.0 / max(1, POLL_SECONDS)))
+    out["stale_retired"] = out["queue"].get("STALE", 0)
 
     STATE.update(out)
     STATE["last_pass_ts"] = now
@@ -263,20 +321,53 @@ def _widest(chats: list[dict]) -> dict:
     return base
 
 
-async def _send_one(send, chat_id, a: dict, dep_id: int, trigger: str) -> None:
-    """Render, send, and freeze what the scorer knew (§33)."""
+# What a send attempt actually did. Returned rather than swallowed, because
+# the previous version caught the Telegram exception, logged it, and returned
+# None -- and the caller then did `out["alerted"] += 1` regardless. A failed
+# send was indistinguishable from a delivered card in every number we had.
+SEND_OK = "sent"
+SEND_FAILED = "failed"
+SEND_SKIPPED = "skipped"
+
+
+async def _send_one(send, chat_id, a: dict, dep_id: int,
+                    trigger: str) -> tuple[str, str | None]:
+    """Render, send, and freeze what the scorer knew (§33).
+
+    Returns (result, error). The alert row is written EITHER WAY -- what we
+    concluded is worth keeping even when Telegram refused it -- but the row
+    carries `message_id=None` on a failure, which is how a later pass can tell
+    a delivered card from a recorded one.
+    """
     from audit import render
     ev, res = a.get("event") or {}, a.get("resolution") or {}
     fund, sc = a.get("funding") or {}, a.get("score") or {}
     hist = a.get("history") or {}
     text = render.deploy_alert(a)
     kb = render.deploy_keyboard(a)
-    mid = None
-    try:
-        mid = await send(chat_id, text, kb)
-    except Exception as e:                                   # noqa: BLE001
-        # A send that fails must not lose the record of what we concluded.
-        print("[deployintel send]", type(e).__name__, str(e)[:100])
+
+    mid, result, err = None, SEND_OK, None
+    if send is None:
+        result = SEND_SKIPPED
+    else:
+        try:
+            mid = await send(chat_id, text, kb)
+            # `tg()` RETURNS {"ok": false, ...} on a refusal rather than
+            # raising, so an exception handler alone never sees a rejected
+            # message. The same bug cost the follow-up worker a week of
+            # silently dropped updates; checked here for the same reason.
+            if isinstance(mid, dict):
+                if mid.get("ok") is False:
+                    result, err = SEND_FAILED, str(
+                        mid.get("description") or "telegram refused")
+                    mid = None
+                else:
+                    mid = ((mid.get("result") or {}).get("message_id")
+                           if mid.get("result") else mid.get("message_id"))
+        except Exception as e:                               # noqa: BLE001
+            result, err = SEND_FAILED, f"{type(e).__name__}: {str(e)[:100]}"
+            print("[deployintel send]", err)
+
     deploy_store.record_alert(
         dep_id, chain=ev.get("chain"), token=ev.get("token"), chat_id=chat_id,
         trigger=trigger, score=sc.get("value"), band=sc.get("band"),
@@ -291,8 +382,10 @@ async def _send_one(send, chat_id, a: dict, dep_id: int, trigger: str) -> None:
                   "classification": hist.get("classification"),
                   "deployer_quality": res.get("quality"),
                   "deployer_via": res.get("via"),
-                  "source": ev.get("source")},
+                  "source": ev.get("source"),
+                  "send_result": result, "send_error": err},
         quality=res.get("quality"), message_id=mid)
+    return result, err
 
 
 async def worker(client_factory, send) -> None:
@@ -300,9 +393,12 @@ async def worker(client_factory, send) -> None:
     await asyncio.sleep(20)              # let the store migrate first
     while True:
         try:
-            if deploy_settings.enabled_chats():
-                async with client_factory() as client:
-                    await pass_once(client, send=send)
+            # No `if enabled_chats()` here. Collection is always-on (§2), and
+            # this loop is currently unused -- app.py has its own -- which is
+            # exactly why the gate is worth removing rather than leaving as a
+            # trap for whoever wires this one up next.
+            async with client_factory() as client:
+                await pass_once(client, send=send)
         except Exception as e:                               # noqa: BLE001
             print("[deployintel worker]", type(e).__name__, str(e)[:120])
         await asyncio.sleep(POLL_SECONDS)

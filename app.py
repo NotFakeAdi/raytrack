@@ -1673,11 +1673,28 @@ async def health():
         # Two of five have no creation feed at all, and a health block that
         # did not say so would let "no deployments on BNB" read as a quiet
         # chain rather than as an absent capability.
+        # Explicit wording: three chains detect token CREATION, two only see
+        # a pool appear. §9 asks that nobody be able to mistake one for the
+        # other by reading this panel.
         di["creation_coverage"] = deploy_mints.health()
+        di["detection_model"] = {
+            "ethereum": "token creation (chain-wide log scan)",
+            "base": "token creation (chain-wide log scan)",
+            "robinhood": "token creation (chain-wide log scan)",
+            "solana": "POOL DISCOVERY ONLY - no verified native creation feed",
+            "bnb": "POOL DISCOVERY ONLY - no verified native creation feed",
+        }
         # The queue, which is the difference between deferring work and
         # discarding it. `waiting` climbing without `ENRICHED` moving is the
         # shape of a budget that is too small, and it is invisible otherwise.
-        di["queue"] = deploy_store.queue_health()
+        # The queue already comes back on the pass result with a measured
+        # throughput; recomputed here only when no pass has run yet.
+        di.setdefault("queue", deploy_store.queue_health())
+        # Why nothing alerted, over the last hundred enriched candidates.
+        # §10: this is the thing that has to be readable BEFORE any threshold
+        # is touched, and it was not readable at all.
+        from services import deploy_diag
+        di["alert_diagnosis"] = deploy_diag.summary(limit=100)
         state["deployintel"] = di
         # Collection no longer depends on anybody listening, so staleness is
         # checked whether or not a chat has alerts on. It used to be gated on

@@ -1556,3 +1556,38 @@ _DEPLOY_WINDOWS = {"1h": 3600, "6h": 21600, "24h": 86400, "7d": 604800,
 def _deploy_since(window: str) -> int | None:
     secs = _DEPLOY_WINDOWS.get((window or "24h").lower(), 86400)
     return None if secs is None else int(time.time()) - secs
+
+
+@router.get("/intel/deployments/diagnose")
+def intel_deploy_diagnose(limit: int = Query(100, le=200),
+                          chain: str | None = None,
+                          authorization: str | None = Header(default=None)):
+    """Why did these deployments not alert? §8.
+
+    Replays stored assessments against every enabled chat's CURRENT settings
+    and reports a disposition per candidate and per chat. It sends nothing and
+    re-enriches nothing, so it is free to call and cannot deliver a card by
+    accident -- which is what makes it usable for answering "why zero alerts"
+    without changing any threshold first (§10).
+    """
+    _auth(authorization)
+    from services import deploy_diag
+    return deploy_diag.explain(limit=limit, chain=chain)
+
+
+@router.get("/intel/deployments/queue")
+def intel_deploy_queue(authorization: str | None = Header(default=None)):
+    """The enrichment backlog: depth, oldest wait, and measured drain time."""
+    _auth(authorization)
+    from data import deploy_store
+    from services import deploy_worker
+    state = deploy_worker.health()
+    rate = float(state.get("throughput_per_pass") or 0)
+    return {"queue": deploy_store.queue_health(
+                throughput=rate * (60.0 / max(1, deploy_worker.POLL_SECONDS))),
+            "last_pass": {k: state.get(k) for k in
+                          ("detected", "stored", "enriched", "alerted",
+                           "queued", "failed", "send_attempts",
+                           "send_success", "send_failure",
+                           "duplicate_suppressed", "dispositions",
+                           "chat_rejections", "per_chat", "last_pass_ts")}}

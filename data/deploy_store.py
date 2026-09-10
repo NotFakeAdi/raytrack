@@ -32,10 +32,66 @@ _now = engine.now
 # never backwards -- `_advance` enforces that, because the bug it prevents is
 # silent: a second feed re-detecting an already-enriched token would otherwise
 # reset it to RAW and it would be enriched again, or worse, alerted again.
-RAW, QUEUED, ENRICHED, ALERTED, FILTERED, FAILED = (
-    "RAW", "QUEUED", "ENRICHED", "ALERTED", "FILTERED", "FAILED")
-STATUS_RANK = {RAW: 0, QUEUED: 1, FAILED: 1, ENRICHED: 2, FILTERED: 2,
-               ALERTED: 3}
+RAW, QUEUED, ENRICHED, ALERTED, FILTERED, FAILED, STALE = (
+    "RAW", "QUEUED", "ENRICHED", "ALERTED", "FILTERED", "FAILED", "STALE")
+STATUS_RANK = {RAW: 0, QUEUED: 1, FAILED: 1, STALE: 1, ENRICHED: 2,
+               FILTERED: 2, ALERTED: 3}
+
+# ---------------------------------------------------------------- fairness
+
+# A queued candidate gains priority as it waits, so a stream of newer arrivals
+# cannot hold it under forever. Measured live before this existed: collection
+# ~200/pass against a budget of 12, backlog 2,250 and climbing -- so anything
+# below the top twelve scores was never going to be reached.
+#
+# Capped, and deliberately below the weight of a known rich deployer, because
+# §1A says age must not completely override meaningful priority. An hour of
+# waiting is worth about as much as a decent liquidity reading; it is never
+# worth as much as "this wallet is worth $8M".
+AGE_FULL_BONUS = 25.0
+AGE_FULL_AFTER = 6 * 3600
+
+# Stop enriching a candidate this long after it was detected. It stays in the
+# table -- §1C is explicit that raw evidence is never deleted -- but it leaves
+# the queue, which is what stops `waiting` growing without bound. A deployment
+# nobody could afford to examine within a day is still a permanent record of
+# "this wallet deployed on this date", which is what the history is for.
+STALE_AFTER = 24 * 3600
+
+# Retry spacing for a candidate whose enrichment failed. Exponential on the
+# attempt count so a provider having a bad hour is not hammered.
+RETRY_BASE = 900
+RETRY_MAX = 6 * 3600
+
+# Slots reserved for the OLDEST waiting candidates regardless of score. The
+# aging bonus alone is a soft guarantee; this is the hard one, and §1B asks
+# for a robust mechanism rather than a hopeful formula.
+OLDEST_RESERVE = 2
+
+
+def effective_priority(row: dict, now: int | None = None) -> float:
+    """Stored priority plus what waiting has earned it.
+
+    Pure arithmetic on a row, so the ordering can be tested without a database
+    and so the same number can be shown in diagnostics.
+    """
+    now = int(now or _now())
+    base = float(row.get("priority") or 0.0)
+    seen = row.get("detected_at") or now
+    waited = max(0, now - int(seen))
+    bonus = AGE_FULL_BONUS * min(1.0, waited / float(AGE_FULL_AFTER))
+    return base + bonus
+
+
+def retry_due(row: dict, now: int | None = None) -> int:
+    """When this row may be attempted again. Exponential, bounded."""
+    now = int(now or _now())
+    attempts = int(row.get("attempts") or 0)
+    last = int(row.get("last_attempt") or 0)
+    if not attempts or not last:
+        return 0
+    wait = min(RETRY_MAX, RETRY_BASE * (2 ** (attempts - 1)))
+    return last + wait
 
 
 def _status_of(stage: int | None, excluded=None) -> str:
@@ -160,58 +216,107 @@ def record_deployment(event: dict, resolution: dict | None = None,
 
 
 @safe(0)
+def retire_stale(now: int | None = None, limit: int = 500) -> int:
+    """Move candidates nobody could afford to examine out of the QUEUE.
+
+    Not out of the table. §1C: raw deployment evidence is never deleted, and a
+    STALE row is still "this wallet deployed this token on this date" -- which
+    is the input to every later first-ever and dormancy verdict. What it stops
+    is `waiting` growing without limit, which it was: 2,250 and climbing when
+    this was written, against a budget that can spend 12 a minute.
+    """
+    now = int(now or _now())
+    cutoff = now - STALE_AFTER
+    rows = engine.query(
+        "SELECT id FROM deployments "
+        "WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED') "
+        "AND COALESCE(detected_at, 0) < ? LIMIT ?", (cutoff, int(limit))) or []
+    n = 0
+    for r in rows:
+        if engine.execute(
+                "UPDATE deployments SET status=?, last_error=? WHERE id=?",
+                (STALE, f"not enriched within {STALE_AFTER // 3600}h", r["id"]),
+                write=True):
+            n += 1
+    return n
+
+
+@safe(0)
 def claim_for_enrichment(limit: int = 12, *, retry_after: int = 900,
                          max_attempts: int = 3,
-                         reserve_creations: int = 3) -> list[dict]:
-    """The enrichment queue: highest priority first, never the same row twice.
+                         reserve_creations: int = 3,
+                         reserve_oldest: int = OLDEST_RESERVE,
+                         now: int | None = None) -> list[dict]:
+    """The enrichment queue, ordered so nothing waits forever.
 
-    §23 and §24. Before this, a deployment that missed the per-pass budget was
-    stored and never looked at again -- the budget did not defer the work, it
-    discarded it. Now the row stays QUEUED and comes back next pass, ranked
-    against everything else waiting.
+    Three mechanisms, in order of how hard a guarantee each gives (§1B):
 
-    `retry_after` keeps a failing row from being retried every minute, and
-    `max_attempts` stops it being retried forever; a row past both is left
-    FAILED with its last error, which is a state somebody can look at rather
-    than a silence.
+    1. **Age bonus.** `effective_priority` adds up to `AGE_FULL_BONUS` as a
+       row waits. Soft: it lifts a mediocre candidate above a fresh mediocre
+       one, and correctly never above a known rich deployer.
+    2. **Oldest reserve.** `reserve_oldest` slots go to the longest-waiting
+       rows whatever they score. Hard: a candidate at the bottom of the
+       ranking still gets a turn, which the bonus alone cannot promise while
+       arrivals outrun the budget 16 to 1.
+    3. **Creation reserve.** Unchanged -- a pool-less token has no liquidity
+       to rank on and would otherwise never win a slot.
+
+    Ordering is computed in Python rather than SQL because the age bonus is a
+    function of `now`, and an expression over `detected_at` in the ORDER BY
+    would have to be repeated in three queries and kept in step with the
+    constants. The candidate set is bounded by `POOL` below, so this sorts
+    hundreds of rows, not the table.
     """
-    now = _now()
-    window = now - int(retry_after)
-    base = ("FROM deployments WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED') "
-            "AND COALESCE(attempts,0) < ? "
-            "AND (last_attempt IS NULL OR last_attempt < ?) ")
-    order = "ORDER BY COALESCE(priority,0) DESC, detected_at DESC LIMIT ?"
+    now = int(now or _now())
+    # Anything past the stale horizon leaves the queue before it is ranked, so
+    # a long backlog does not make every pass sort through it.
+    retire_stale(now=now)
 
-    # A slice reserved for pool-less creations, the same way `audit/watch.py`
-    # reserves lookups for big buys and for the same reason: without it the
-    # reserved kind never wins.
-    #
-    # A token detected before it has a pool has no liquidity to score on, so on
-    # a cold store it ranks below every pool event and the creation feed --
-    # which exists precisely to find launches early -- contributes nothing but
-    # unexamined rows. It cannot alert either way; what the call buys is the
-    # DEPLOYER, which is what makes tomorrow's first-ever and dormancy verdicts
-    # true rather than merely observed.
-    reserve = min(int(reserve_creations), max(0, int(limit) - 1))
-    rows: list = []
-    if reserve:
-        rows = engine.query(
-            f"SELECT * {base}AND kind='token_creation' {order}",
-            (int(max_attempts), window, reserve)) or []
+    # How many rows to consider. Enough that the ranking is meaningful and
+    # bounded so the sort cannot grow with the backlog.
+    POOL = max(200, int(limit) * 20)
+    rows = engine.query(
+        "SELECT * FROM deployments "
+        "WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED') "
+        "AND COALESCE(attempts,0) < ? "
+        "ORDER BY COALESCE(priority,0) DESC, detected_at ASC LIMIT ?",
+        (int(max_attempts), POOL)) or []
 
-    seen = {r["id"] for r in rows}
-    rest = engine.query(f"SELECT * {base}{order}",
-                        (int(max_attempts), window, int(limit))) or []
-    for r in rest:
-        if len(rows) >= int(limit):
-            break
-        if r["id"] not in seen:
-            rows.append(r)
-    for r in rows:
+    # Backoff is applied here rather than in SQL so the spacing can grow with
+    # the attempt count -- a fixed `retry_after` hammered a failing provider
+    # at the same rate on the third attempt as on the first.
+    ready = [r for r in rows if retry_due(r, now) <= now]
+    if not ready:
+        return []
+
+    picked: list = []
+    seen: set = set()
+
+    def take(candidates, n):
+        for r in candidates:
+            if len(picked) >= int(limit) or n <= 0:
+                return
+            if r["id"] in seen:
+                continue
+            seen.add(r["id"])
+            picked.append(r)
+            n -= 1
+
+    # 1. The longest waiters, whatever they score.
+    take(sorted(ready, key=lambda r: r.get("detected_at") or 0),
+         min(int(reserve_oldest), max(0, int(limit) - 1)))
+    # 2. Pool-less creations, which cannot earn liquidity points.
+    take([r for r in ready if r.get("kind") == "token_creation"],
+         min(int(reserve_creations), max(0, int(limit) - len(picked))))
+    # 3. The rest, by age-adjusted priority.
+    take(sorted(ready, key=lambda r: -effective_priority(r, now)),
+         int(limit) - len(picked))
+
+    for r in picked:
         engine.execute(
             "UPDATE deployments SET status=?, attempts=COALESCE(attempts,0)+1, "
             "last_attempt=? WHERE id=?", (QUEUED, now, r["id"]), write=True)
-    return rows
+    return picked
 
 
 @safe(False)
@@ -230,22 +335,56 @@ def mark(deployment_id: int, status: str, *, error: str | None = None) -> bool:
 
 
 @safe({})
-def queue_health() -> dict:
-    """What the queue is holding, for /health and the dashboard."""
+def queue_health(now: int | None = None, throughput: float | None = None) -> dict:
+    """What the queue is holding, and how long it would take to drain.
+
+    §1E. `throughput` is the measured recent enrichment rate, passed in by the
+    worker -- the drain estimate is useless if it divides by a constant that
+    has nothing to do with what the pass actually managed.
+    """
+    now = int(now or _now())
     rows = engine.query(
         "SELECT COALESCE(status,'RAW') AS status, COUNT(*) AS n "
         "FROM deployments GROUP BY COALESCE(status,'RAW')") or []
     out = {r["status"]: r["n"] for r in rows}
-    out["waiting"] = (out.get(RAW, 0) + out.get(QUEUED, 0))
+    for k in (RAW, QUEUED, ENRICHED, ALERTED, FILTERED, FAILED, STALE):
+        out.setdefault(k, 0)
+    out["waiting"] = out[RAW] + out[QUEUED]
+
     oldest = engine.scalar(
         "SELECT MIN(detected_at) AS n FROM deployments "
         "WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED')")
     out["oldest_waiting_ts"] = oldest
+    out["oldest_waiting_age"] = (now - int(oldest)) if oldest else None
+    out["stale_after_hours"] = STALE_AFTER // 3600
+    out["age_bonus_max"] = AGE_FULL_BONUS
+    out["reserved_oldest"] = OLDEST_RESERVE
+
+    # Honest about not knowing: a drain estimate with no measured throughput
+    # is a made-up number, and §1E asks for the measured one.
+    if throughput and throughput > 0:
+        out["throughput_per_min"] = round(throughput, 2)
+        out["estimated_drain_minutes"] = round(out["waiting"] / throughput, 1)
+    else:
+        out["throughput_per_min"] = None
+        out["estimated_drain_minutes"] = None
+        out["drain_note"] = "no throughput measured yet"
+
     out["by_source"] = {r["first_source"] or "unknown": r["n"] for r in
                         (engine.query("SELECT first_source, COUNT(*) AS n "
                                       "FROM deployments GROUP BY first_source")
                          or [])}
     return out
+
+
+@safe([])
+def enriched_recent(limit: int = 100) -> list[dict]:
+    """The last N candidates that reached enrichment, for the diagnostic view."""
+    return engine.query(
+        "SELECT * FROM deployments "
+        "WHERE COALESCE(status,'RAW') IN ('ENRICHED','ALERTED','FILTERED') "
+        "ORDER BY COALESCE(last_attempt, detected_at) DESC LIMIT ?",
+        (int(limit),)) or []
 
 
 @safe(None)

@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 
 # --------------------------------------------------------------- reference --

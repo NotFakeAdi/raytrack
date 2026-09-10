@@ -21,12 +21,14 @@ reported as pending -- never fabricated, and never rendered as absent.
 """
 from __future__ import annotations
 
+import os
 import time
 
 from audit import chains
 from data import deploy_store
 from data.models import norm_address
 from data.repo import safe
+from intel import deploy_resolution
 from intel import (deploy_filter, deploy_funding, deploy_history, deploy_score,
                    deployer as deployer_intel)
 from services import deploy_settings
@@ -34,7 +36,66 @@ from services import deploy_settings
 # Enrichment ceiling per poll, across all chains. The detector is cheap and
 # unbounded; this is the line the expensive half may not cross, so a chain
 # going vertical costs the same as a quiet one.
-MAX_ENRICH_PER_POLL = 12
+# Raised from 12, and ONLY because the tier gate below made each candidate
+# cheaper. Measured live at 4.68 provider calls per enriched candidate, 12
+# was already ~56 calls a pass; raising the count without cutting the cost
+# would have bought queue throughput with provider load, which §B says not to
+# do. With most candidates stopping at Tier 2 the average falls well under
+# two, so this spends about the same and serves three times as many.
+MAX_ENRICH_PER_POLL = 36
+
+# ------------------------------------------------------------- the tiers --
+#
+# §B1. What `assess` does is not one cost, it is four, and they were all
+# being paid for every candidate that got a slot:
+#
+#   TIER 1  resolve the deployer        1-5 calls, and the point of the pass
+#   TIER 2  stored reputation           0 calls, a local read
+#   TIER 3  wallet worth + funding      1-3 calls, the expensive half
+#   TIER 4  score and decide            0 calls
+#
+# Tier 3 is a live portfolio read and a funding trace, and it was running for
+# a $40 pool with the same enthusiasm as for an eight-figure wallet. Measured
+# live: 4.68 provider calls per enriched candidate against a budget that
+# could therefore only afford ten a minute, while 41 a minute arrived.
+#
+# So Tier 3 is now earned rather than automatic. Nothing is discarded by this
+# -- a candidate that does not earn it is still stored, still resolved, still
+# scored on what is known, and `deploy_score` already refuses to invent a
+# number from too few axes. It simply stops buying an eight-figure answer
+# about a wallet that launched a pool with sixty dollars in it.
+#
+# The floor is deliberately well above `deploy_feed.MIN_LIQ_USD` (1,000),
+# which only decides whether a token is tradeable at all.
+TIER3_MIN_LIQ_USD = float(os.getenv("DEPLOY_TIER3_MIN_LIQ", "15000"))
+
+
+def earns_deep_enrichment(event: dict, res: dict, *, known_deployer: bool,
+                          creation_state: str | None = None) -> tuple[bool, str]:
+    """Is this candidate worth a portfolio read and a funding trace? (§B3)
+
+    Returns (yes, why). Every input is free -- a field on the event, or
+    something already read from the local store -- so deciding costs nothing
+    and the decision itself is what saves the calls.
+    """
+    from intel import deploy_resolution as _rs
+    if creation_state == _rs.CREATION_CONFIRMED:
+        return True, "a confirmed token creation"
+    if known_deployer:
+        # We have an opinion about this wallet already, which is exactly the
+        # case where more detail pays: §B3's rich / dormant / repeat deployer.
+        return True, "a deployer already on record"
+    liq = event.get("liq_usd")
+    if liq is not None and float(liq) >= TIER3_MIN_LIQ_USD:
+        return True, f"a pool with ${float(liq):,.0f} in it"
+    if event.get("kind") in (_rs.FIRST_MINT, _rs.CREATION):
+        # A creation candidate with no pool yet cannot be judged on
+        # liquidity, and it is the one shape the whole creation feed exists
+        # to catch. Cheap to keep: it has no funding trace to run either.
+        return True, "a creation candidate with no pool to rank on"
+    return False, (f"a pool with "
+                   f"{'no liquidity reading' if liq is None else f'${float(liq):,.0f}'}"
+                   f" and an unknown deployer")
 
 # A wallet's worth, deployment history and funding do not change between two
 # polls a minute apart. Cached by the durable cache's own tiers so a deployer
@@ -167,6 +228,30 @@ def _remember_worth(chain: str, wallet: str, usd: float) -> None:
                        worth_kind="priced")
 
 
+async def _confirm_creation(client, ch, event) -> tuple[str | None, int]:
+    """Did the transaction we saw actually create this token? (§A1)
+
+    The cheapest trustworthy test in the current provider set. Two others
+    were measured and ruled out: `eth_getCode` at a historical block, because
+    free RPCs ignore the block and answer with current code, and a receipt's
+    `contractAddress`, which is null for every factory deploy.
+
+    A chain with no explorer cannot answer, and says so rather than guessing.
+    """
+    tx = event.get("first_mint_tx") or event.get("deploy_tx")
+    if not tx or not ch or not getattr(ch, "scan", None):
+        return deploy_resolution.CREATION_UNKNOWN, 0
+    try:
+        r = await client.get(f"{ch.scan}/addresses/{event['token']}",
+                             timeout=12)
+        if r.status_code != 200:
+            return deploy_resolution.CREATION_UNKNOWN, 1
+        got = (r.json() or {}).get("creation_transaction_hash")
+        return deploy_resolution.confirm_creation(got, tx), 1
+    except Exception:                                        # noqa: BLE001
+        return deploy_resolution.CREATION_UNKNOWN, 1
+
+
 async def assess(client, event: dict, settings: dict, *,
                  now: int | None = None, helius=None) -> dict:
     """Stages 2-5 for one detected deployment.
@@ -194,10 +279,40 @@ async def assess(client, event: dict, settings: dict, *,
     # A3: the exact transaction the creation feed already saw, before any
     # range query. A tx hash does not expire; a log range does, and that
     # asymmetry is the whole of the resolution-expiry problem.
+    # --- A1: establish CREATION before naming a deployer from a mint ------
+    #
+    # One call, and only for a candidate that survived the free filters. It
+    # compares the explorer's own `creation_transaction_hash` with the mint
+    # we saw: equal means that mint WAS the creation, different means the
+    # token already existed, null means the explorer cannot say (which is
+    # every factory-deployed contract, and those are the launches worth
+    # finding). Measured 2026-09-11: on Ethereum this refuted 14 of 14 mint
+    # events, and on Base 7 of 14 with the rest unresolvable.
+    known_tx = event.get("deploy_tx")
+    creation = None
+    if event.get("kind") in (deploy_resolution.FIRST_MINT,
+                             deploy_resolution.CREATION):
+        creation, spent = await _confirm_creation(client, ch, event)
+        out["calls"] += spent
+        out["creation_state"] = creation
+        if creation == deploy_resolution.CREATION_REFUTED:
+            # An established token minting. Recorded, never enriched further,
+            # and explicitly NOT a deployment -- this is the USDC case.
+            out["excluded"] = (deploy_filter.ESTABLISHED_TOKEN,
+                               "the explorer names a different creation "
+                               "transaction; this was a later mint")
+            out["resolution"] = {"creation_state": creation}
+            return out
+        if creation == deploy_resolution.CREATION_CONFIRMED:
+            known_tx = event.get("first_mint_tx") or known_tx
+
     res = await deployer_intel.resolve(
         client, ch, event["token"],
-        known_tx=event.get("deploy_tx"),
+        known_tx=known_tx,
         mint_logs=event.get("mint_logs"))
+    res["creation_state"] = creation
+    if creation == deploy_resolution.CREATION_CONFIRMED:
+        res["creation_tx"] = known_tx
     out["resolution"] = dict(res)
     out["calls"] += int(res.get("calls") or 0)
     out["stage"] = 3
@@ -225,7 +340,28 @@ async def assess(client, event: dict, settings: dict, *,
         coverage_from=deploy_store.coverage_from(chain))
     out["history"] = history
 
-    worth = _worth(chain, deployer)
+    # --- TIER 3 gate -------------------------------------------------------
+    stored_worth = _worth(chain, deployer)
+    deep, why_deep = earns_deep_enrichment(
+        event, res, known_deployer=stored_worth is not None or bool(prior),
+        creation_state=out.get("creation_state"))
+    out["tier"] = 3 if deep else 2
+    out["tier_reason"] = why_deep
+    if not deep:
+        # Scored on what is already known. `deploy_score` needs three axes
+        # and will decline rather than invent one, so this reads as
+        # INSUFFICIENT_EVIDENCE -- which is true, and costs nothing.
+        out["worth"] = stored_worth
+        out["score"] = deploy_score.score(
+            worth_usd=stored_worth, history=history, funding=None,
+            token={"liq_usd": event.get("liq_usd"),
+                   "fdv_usd": event.get("fdv_usd")},
+            automation=None)
+        out["trigger"] = _trigger_for(history, None, stored_worth, settings)
+        out["stage"] = 5
+        return out
+
+    worth = stored_worth
     if worth is None:
         # Never profiled. Price it live -- see `_live_worth` for why this is
         # not optional. Solana needs the Helius client rather than the httpx

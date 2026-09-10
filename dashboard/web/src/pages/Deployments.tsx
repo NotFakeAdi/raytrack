@@ -93,6 +93,8 @@ interface TopDeployer {
   best_score: number | null;
   worth: number | null;
   dormancy_days: number | null;
+  resolution: string | null;
+  creation_state: string | null;
   last_seen: number;
 }
 /** B14: the stages between "seen" and "sent". */
@@ -108,6 +110,7 @@ interface Funnel {
   disposition: Record<string, number>;
   excluded: Record<string, number>;
   by_event: Record<string, number>;
+  by_creation_state: Record<string, number>;
   states: Record<string, { label: string; evaluable: boolean }>;
 }
 
@@ -493,6 +496,7 @@ export default function Deployments() {
               "Alerts",
               "Best signal",
               "Wealth",
+              "Resolution",
             ]}
             rows={deployers.map((d) => [
               <span key="d">
@@ -531,6 +535,24 @@ export default function Deployments() {
               ) : (
                 usd(d.worth)
               ),
+              <span key="r">
+                {d.resolution ? (
+                  <Badge
+                    tone={
+                      d.resolution === "DEPLOYER_RESOLVED" ? "ok" : "warn"
+                    }
+                  >
+                    {d.resolution}
+                  </Badge>
+                ) : (
+                  <i className="muted">pending</i>
+                )}
+                {d.creation_state === "CREATION_CONFIRMED" && (
+                  <Badge tone="ok" title="the creation transaction is established">
+                    CREATION
+                  </Badge>
+                )}
+              </span>,
             ])}
           />
         </Panel>
@@ -565,6 +587,58 @@ export default function Deployments() {
               their absence from the alert list is a coverage gap rather than a
               decision. {num(funnel.evaluable)} were evaluable.
             </p>
+          )}
+          {/* §C5. Three different events. Calling a routine mint a
+              deployment is what put USDC in the record, so the page names
+              what was actually seen rather than totalling them as one. */}
+          <h4>What kind of event these were</h4>
+          <Table
+            dense
+            empty="Nothing detected in this window."
+            head={["Event", "Count", "What it means"]}
+            rows={Object.entries(funnel.by_event ?? {}).map(([k, n]) => [
+              <Badge
+                key="e"
+                tone={
+                  k === "token_creation"
+                    ? "ok"
+                    : k === "pool_created"
+                      ? "info"
+                      : "muted"
+                }
+              >
+                {k.toUpperCase()}
+              </Badge>,
+              num(n),
+              k === "token_creation"
+                ? "established as the transaction that created the token"
+                : k === "pool_created"
+                  ? "a pool appeared; says nothing about when the token was made"
+                  : "a zero-address mint — evidence, not yet a verdict",
+            ])}
+          />
+          {Object.keys(funnel.by_creation_state ?? {}).length > 0 && (
+            <Table
+              dense
+              head={["Creation evidence", "Count"]}
+              rows={Object.entries(funnel.by_creation_state ?? {}).map(
+                ([k, n]) => [
+                  <Badge
+                    key="c"
+                    tone={
+                      k === "CREATION_CONFIRMED"
+                        ? "ok"
+                        : k === "CREATION_REFUTED"
+                          ? "bad"
+                          : "muted"
+                    }
+                  >
+                    {k}
+                  </Badge>,
+                  num(n),
+                ],
+              )}
+            />
           )}
           <h4>Why a deployer is unknown</h4>
           <Table

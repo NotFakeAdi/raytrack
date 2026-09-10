@@ -16,6 +16,37 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.11.103",
+        "headline": "USDC was in the deployment record, and it should not have been",
+        "fixed": [
+            "<b>Established tokens were being recorded as new deployments.</b> "
+            "The chain-wide scan watches for tokens minting, which is what a "
+            "token does when it is created — and also what an ordinary token "
+            "does every day. Checked against the explorer, essentially none "
+            "of what that scan was finding were actual launches. A mint is "
+            "now stored as an observation and only becomes a deployment when "
+            "something independent confirms it.",
+            "<b>A token that mints twice cannot be new both times.</b> That "
+            "costs nothing to notice and it now rejects the bulk of the "
+            "feed before anything is spent on it.",
+        ],
+        "changed": [
+            "<b>Expensive wallet research is earned rather than automatic.</b> "
+            "Pricing a wallet and tracing its funding used to happen for "
+            "every candidate, including pools with a few dollars in them. It "
+            "now happens for confirmed launches, wallets already on record, "
+            "and pools big enough to matter — so the same provider budget "
+            "examines about three times as many candidates.",
+            "The deployment page separates what was SEEN from what was "
+            "ESTABLISHED: a mint, a pool and a confirmed creation are three "
+            "different things and no longer share one label.",
+        ],
+        "known": [
+            "The queue still receives more than it can examine. This pass "
+            "attacks the cost per candidate rather than the arrival rate.",
+        ],
+    },
+    {
         "version": "2026.09.11.102",
         "headline": "Deployers stop going unknown just because the queue was busy",
         "fixed": [

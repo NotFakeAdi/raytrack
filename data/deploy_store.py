@@ -159,6 +159,14 @@ def _status_of(stage: int | None, excluded=None) -> str:
     return RAW
 
 
+# Columns where the FIRST value seen is the true one and a later arrival must
+# not overwrite it. §A2: `first_mint_tx` records the first mint we ever saw,
+# and a second mint rewriting it would make the evidence field track the
+# newest mint -- which is exactly the thing it exists to be distinguished
+# from.
+_KEEP_EARLIEST = ("first_mint_tx", "first_mint_block", "first_mint_at")
+
+
 @safe(None)
 def record_deployment(event: dict, resolution: dict | None = None,
                       *, excluded: tuple[str, str] | None = None,
@@ -197,7 +205,8 @@ def record_deployment(event: dict, resolution: dict | None = None,
 
     prior = engine.one(
         "SELECT id, stage, status, deployed_at, sources, excluded, pool, "
-        "liq_usd FROM deployments WHERE chain=? AND token=?", (chain, token))
+        "liq_usd, mint_windows, first_mint_tx, kind, creation_state "
+        "FROM deployments WHERE chain=? AND token=?", (chain, token))
 
     # --- the three merge rules -------------------------------------------
     incoming_ts = event.get("deployed_at") or res.get("deployed_at")
@@ -237,6 +246,23 @@ def record_deployment(event: dict, resolution: dict | None = None,
     if src and src not in seen:
         seen.append(src)
 
+    # §A2/§A3. A mint event for a token we have ALREADY seen mint is proof
+    # the earlier one was not a creation: launching happens once, minting
+    # does not. Counted here because it is free -- a column, not a call --
+    # and it is the only discriminator that works on chains with no explorer.
+    from intel import deploy_resolution as _rs
+    is_mint = event.get("kind") == _rs.FIRST_MINT
+    mint_windows = (prior or {}).get("mint_windows") or 0
+    if is_mint:
+        # Same window re-delivering the same event must not inflate this, so
+        # it counts a window only when the TRANSACTION differs from the one
+        # already on record.
+        seen_tx = (prior or {}).get("first_mint_tx")
+        if not prior or (seen_tx and seen_tx != event.get("deploy_tx")):
+            mint_windows = int(mint_windows) + 1
+        elif not seen_tx:
+            mint_windows = max(1, int(mint_windows))
+
     cols = ("pool", "symbol", "name", "deployer", "deploy_tx",
             "source", "kind", "deployer_via", "quality", "factory",
             "fdv_usd", "liq_usd", "excluded", "exclude_detail",
@@ -247,11 +273,18 @@ def record_deployment(event: dict, resolution: dict | None = None,
             # window had closed had nothing to fall back on.
             "deploy_block", "mint_to", "mint_logs",
             # A6: why the deployer is or is not known, as a state.
-            "resolution", "resolution_detail", "resolve_by")
+            "resolution", "resolution_detail", "resolve_by",
+            "first_mint_tx", "first_mint_block", "first_mint_at",
+            "creation_state", "creation_tx")
     vals = [
         event.get("pool"), event.get("symbol"), event.get("name"),
         norm_address(chain, res.get("deployer")) if res.get("deployer") else None,
-        res.get("tx") or event.get("deploy_tx"),
+        # §A2: a MINT does not get to claim `deploy_tx`. That column means
+        # "the transaction that created this token", and an unconfirmed mint
+        # is not that -- it goes to `first_mint_tx` and is promoted here only
+        # once creation is established. A resolver that DID establish it
+        # passes `res["tx"]`.
+        res.get("tx") or (None if is_mint else event.get("deploy_tx")),
         src, event.get("kind"),
         res.get("via"),
         # NULL rather than "unknown" when nothing was resolved, so COALESCE
@@ -273,13 +306,27 @@ def record_deployment(event: dict, resolution: dict | None = None,
         event.get("block"), event.get("mint_to"), event.get("mint_logs"),
         res.get("resolution"), res.get("resolution_detail"),
         event.get("resolve_by"),
+        # §A2: the mint stays as evidence in its OWN fields. It must never
+        # overwrite `deploy_tx`/`creator`/`deployer`, which are claims about
+        # creation, unless creation was actually established.
+        event.get("deploy_tx") if is_mint else None,
+        event.get("block") if is_mint else None,
+        event.get("deployed_at") if is_mint else None,
+        res.get("creation_state"), res.get("creation_tx"),
     ]
+    # The usual rule -- a new value wins, a stored value survives a NULL.
     sets = ", ".join(f"{c}=COALESCE(excluded.{c}, deployments.{c})"
-                     for c in cols)
+                     for c in cols if c not in _KEEP_EARLIEST)
+    # ...with the argument order REVERSED for the first-mint evidence, so the
+    # stored value wins and the earliest sighting is what stays.
+    sets += ", " + ", ".join(
+        f"{c}=COALESCE(deployments.{c}, excluded.{c})" for c in _KEEP_EARLIEST)
     # These four are decided above and assigned outright: COALESCE would
     # defeat the merge rules, which is exactly how the bugs above happened.
     sets += (", deployed_at=excluded.deployed_at, stage=excluded.stage, "
              "status=excluded.status, sources=excluded.sources")
+    if is_mint:
+        sets += ", mint_windows=excluded.mint_windows"
     if priority is not None:
         sets += ", priority=excluded.priority, priority_why=excluded.priority_why"
     if requeue:
@@ -290,11 +337,13 @@ def record_deployment(event: dict, resolution: dict | None = None,
 
     engine.execute(
         f"INSERT INTO deployments(chain,token,{','.join(cols)},deployed_at,"
-        f"stage,status,sources,first_source,priority,priority_why,detected_at) "
-        f"VALUES(?,?,{','.join('?' * len(cols))},?,?,?,?,?,?,?,?) "
+        f"stage,status,sources,first_source,priority,priority_why,"
+        f"mint_windows,detected_at) "
+        f"VALUES(?,?,{','.join('?' * len(cols))},?,?,?,?,?,?,?,?,?) "
         f"ON CONFLICT (chain,token) DO UPDATE SET {sets}",
         (chain, token, *vals, deployed_at, stage, want,
          engine.encode(seen), src, priority, engine.encode(priority_why),
+         mint_windows or None,
          event.get("detected_at") or _now()), write=True)
     row = engine.one("SELECT id FROM deployments WHERE chain=? AND token=?",
                      (chain, token))
@@ -408,7 +457,7 @@ def claim_for_enrichment(limit: int = 12, *, retry_after: int = 900,
         params=(now, now + EXPIRING_WITHIN))
     creations = pool("COALESCE(priority,0) DESC, detected_at ASC",
                      max(int(reserve_creations) * 4, 8),
-                     extra="AND kind='token_creation'")
+                     extra="AND kind IN ('token_creation','first_mint_observed')")
 
     rows, byid = [], set()
     for r in (*by_age, *expiring_soon, *creations, *by_priority):
@@ -446,7 +495,8 @@ def claim_for_enrichment(limit: int = 12, *, retry_after: int = 900,
     take([r for r in ready if expiring(r, now)],
          min(int(EXPIRING_RESERVE), max(0, int(limit) - len(picked))))
     # 3. Pool-less creations, which cannot earn liquidity points.
-    take([r for r in ready if r.get("kind") == "token_creation"],
+    take([r for r in ready
+          if r.get("kind") in ("token_creation", "first_mint_observed")],
          min(int(reserve_creations), max(0, int(limit) - len(picked))))
     # 4. The rest, by age-adjusted priority.
     take(sorted(ready, key=lambda r: -effective_priority(r, now)),
@@ -860,7 +910,9 @@ def top_deployers(*, since: int | None = None, limit: int = 50,
         f"MAX(d.detected_at) AS last_seen, "
         f"MAX(a.score) AS best_score, "
         f"MAX(COALESCE(a.deployer_worth, d.deployer_worth)) AS worth, "
-        f"MAX(d.dormancy_days) AS dormancy_days "
+        f"MAX(d.dormancy_days) AS dormancy_days, "
+        f"MAX(d.resolution) AS resolution, "
+        f"MAX(d.creation_state) AS creation_state "
         f"FROM deployments d "
         f"LEFT JOIN deployment_alerts a ON a.deployment_id = d.id "
         f"WHERE {' AND '.join(where)} "
@@ -919,6 +971,13 @@ def funnel(*, since: int | None = None) -> dict:
             f"SELECT excluded, COUNT(*) AS n FROM deployments WHERE {w} "
             f"AND excluded IS NOT NULL GROUP BY excluded ORDER BY n DESC",
             tuple(params)) or [])}
+    # §C5. Three different events, and calling them all "deployments" is
+    # what let a routine mint into the deployment record.
+    out["by_creation_state"] = {
+        r["creation_state"]: r["n"] for r in (engine.query(
+            f"SELECT creation_state, COUNT(*) AS n FROM deployments WHERE {w} "
+            f"AND creation_state IS NOT NULL GROUP BY creation_state "
+            f"ORDER BY n DESC", tuple(params)) or [])}
     out["by_event"] = {
         r["kind"]: r["n"] for r in (engine.query(
             f"SELECT kind, COUNT(*) AS n FROM deployments WHERE {w} "

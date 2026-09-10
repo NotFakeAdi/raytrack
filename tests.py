@@ -15733,13 +15733,22 @@ def test_creation_detection_does_not_need_a_pool():
     by_token = {e["token"]: e for e in events}
 
     check("one event per contract, not one per log", len(events), 2)
-    check("the earliest log is the creation",
+    check("the earliest log is the one kept",
           by_token["0xaaa"]["deploy_tx"], "0xfirst")
     check("and its block is the earliest one", by_token["0xaaa"]["block"], 10)
     check("no pool is required or claimed", by_token["0xaaa"]["pool"], None)
     check("the source says what kind of claim this is",
           by_token["0xaaa"]["source"], "rpc_first_mint")
-    check("and so does the kind", by_token["0xaaa"]["kind"], "token_creation")
+    # The label this test used to assert was `token_creation`, and it was
+    # wrong: measured 2026-09-11 against the explorer's own
+    # creation_transaction_hash, ethereum refuted 14 of 14 of these events
+    # and base 7 of 14, with ZERO confirmed. A zero-address mint is an
+    # observation; a creation is a verdict that something else has to reach.
+    from intel import deploy_resolution as _rsk
+    check("a mint is labelled as an observation, not a creation",
+          by_token["0xaaa"]["kind"], _rsk.FIRST_MINT)
+    check("and specifically NOT as a token creation",
+          by_token["0xaaa"]["kind"] == _rsk.CREATION, False)
     check("no timestamp is invented from a block number",
           by_token["0xaaa"]["deployed_at"], None)
     check("oldest first, so a budget cuts the newest",
@@ -17122,6 +17131,289 @@ def test_one_rate_limit_stops_every_other_caller_hitting_the_same_host():
     finally:
         market._dex_cooldown_until = 0.0
         market.DEX_SKIPPED.update(skipped=0, cooldowns=0)
+
+
+# --- A: an established token minting is not a deployment --------------------
+
+def _a3_reset():
+    import os
+    import tempfile
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "a3.db"))
+
+
+def test_usdc_minting_never_becomes_a_deployment():
+    """§A3, named example. USDC on Base was in the deployment record.
+
+    The chain-wide scan watches Transfer(from = 0x0), which is what a token
+    emits when it is created AND what an established token emits every time
+    it mints. Measured 2026-09-11 against the explorer's own
+    `creation_transaction_hash`, on the events the scan was emitting at that
+    moment: ethereum refuted 14 of 14, base refuted 7 of 14 and could not
+    resolve the rest, and NEITHER chain produced a single confirmed creation.
+    So the common case is the false one.
+
+    Two independent guards, and the first is free.
+    """
+    import time
+    from data import deploy_store as dst, engine
+    from intel import deploy_filter as df, deploy_resolution as rs
+    _a3_reset()
+    now = int(time.time())
+    usdc = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+
+    # It mints in one window, then again in the next, and again.
+    for w, tx in enumerate(("0xmint1", "0xmint2", "0xmint3"), 1):
+        dst.record_deployment(
+            {"chain": "base", "token": usdc, "kind": rs.FIRST_MINT,
+             "source": "rpc_first_mint", "detected_at": now, "deploy_tx": tx,
+             "block": 51_000_000 + w, "mint_logs": 12}, None)
+
+    row = engine.one("SELECT mint_windows, kind, deploy_tx, first_mint_tx, "
+                     "creation_state FROM deployments WHERE token=?", (usdc,))
+    check("repeat minting is counted", row["mint_windows"], 3)
+    check("the row is an observation, not a creation", row["kind"],
+          rs.FIRST_MINT)
+    check("no creation transaction is claimed", row["deploy_tx"], None)
+    check("the first mint is kept as evidence", row["first_mint_tx"], "0xmint1")
+
+    # Guard 1, free: a token seen minting in an earlier window is established.
+    ev = {"chain": "base", "kind": rs.FIRST_MINT, "tradeable": True,
+          "fresh": True, "mint_windows": row["mint_windows"]}
+    code, why = df.free_exclusion(ev, {"deployer": "0x" + "1" * 40})
+    check("and it is rejected before anything is spent on it",
+          code, df.ESTABLISHED_TOKEN)
+    check("with a reason naming the evidence", "3 separate scan" in why, True)
+
+    # Guard 2, one call: the explorer names a different creation transaction.
+    check("an explorer naming another transaction refutes creation",
+          rs.confirm_creation("0x8aa214f98bcf2984add809d10232135ccc", "0xmint1"),
+          rs.CREATION_REFUTED)
+
+
+def test_a_genuine_new_token_is_still_recognised():
+    """The other half of §A3: the guards must not reject real launches.
+
+    A launch mints once, in one window, and the explorer either names that
+    transaction or -- for a factory deploy, which is most of Base -- has no
+    creation transaction at all. Neither of those may refuse it.
+    """
+    import time
+    from data import deploy_store as dst, engine
+    from intel import deploy_filter as df, deploy_resolution as rs
+    _a3_reset()
+    now = int(time.time())
+    tok = "0x" + "e" * 40
+
+    dst.record_deployment(
+        {"chain": "base", "token": tok, "kind": rs.FIRST_MINT,
+         "source": "rpc_first_mint", "detected_at": now,
+         "deploy_tx": "0xcreate", "block": 51_000_000, "mint_logs": 1}, None)
+    row = engine.one("SELECT mint_windows FROM deployments WHERE token=?",
+                     (tok,))
+    check("one sighting is one window", row["mint_windows"], 1)
+
+    ev = {"chain": "base", "kind": rs.FIRST_MINT, "tradeable": True,
+          "fresh": True, "mint_windows": 1, "liq_usd": 40_000.0}
+    check("a first sighting is not rejected",
+          df.free_exclusion(ev, {"deployer": "0x" + "1" * 40}), None)
+
+    check("an explorer naming OUR transaction confirms it",
+          rs.confirm_creation("0xCREATE", "0xcreate"), rs.CREATION_CONFIRMED)
+    # A factory deploy has no creation transaction on the explorer. That is
+    # the commonest shape for a real launch on Base, so it must not refute.
+    check("a factory deploy is unknown rather than refuted",
+          rs.confirm_creation(None, "0xcreate"), rs.CREATION_UNKNOWN)
+    check("and unknown is not the same as refuted",
+          rs.CREATION_UNKNOWN == rs.CREATION_REFUTED, False)
+
+    # Once confirmed, the transaction is promoted from evidence to a claim.
+    dst.record_deployment(
+        {"chain": "base", "token": tok, "kind": rs.CREATION,
+         "source": "rpc_first_mint", "detected_at": now},
+        {"deployer": "0x" + "d" * 40, "tx": "0xcreate", "quality": "high",
+         "creation_state": rs.CREATION_CONFIRMED, "creation_tx": "0xcreate"})
+    row = engine.one("SELECT deploy_tx, creation_state, first_mint_tx, "
+                     "deployer FROM deployments WHERE token=?", (tok,))
+    check("the creation transaction is promoted", row["deploy_tx"], "0xcreate")
+    check("the state says why", row["creation_state"], rs.CREATION_CONFIRMED)
+    check("and the first-mint evidence is still there",
+          row["first_mint_tx"], "0xcreate")
+    check("a deployer may now be named", row["deployer"], "0x" + "d" * 40)
+
+
+def test_a_bridge_or_wrapper_minting_is_not_a_launch():
+    """§A3's other named shapes: wrappers and rebasing tokens.
+
+    WETH mints whenever anybody wraps ETH; a rebasing token mints on every
+    rebase. Both produce zero-address transfers forever, which is precisely
+    the signal the scan watches, so both are the same failure as USDC with a
+    different name.
+    """
+    import time
+    from data import deploy_store as dst
+    from intel import deploy_filter as df, deploy_resolution as rs
+    _a3_reset()
+    now = int(time.time())
+
+    for name, token, windows in (("WETH", "0x4200000000000000000000000000000000000006", 9),
+                                 ("rebasing", "0x" + "7" * 40, 40)):
+        for w in range(windows):
+            dst.record_deployment(
+                {"chain": "base", "token": token, "kind": rs.FIRST_MINT,
+                 "source": "rpc_first_mint", "detected_at": now,
+                 "deploy_tx": f"0x{name}{w}", "block": 51_000_000 + w}, None)
+        ev = {"chain": "base", "kind": rs.FIRST_MINT, "tradeable": True,
+              "fresh": True, "mint_windows": windows}
+        code, _ = df.free_exclusion(ev, {"deployer": "0x" + "1" * 40})
+        check(f"{name} is rejected as established", code, df.ESTABLISHED_TOKEN)
+
+    # And none of them is deleted -- §A2/§1C.
+    from data import engine
+    check("both are still on record",
+          engine.scalar("SELECT COUNT(*) AS n FROM deployments"), 2)
+
+
+def test_first_observed_is_not_first_ever(  # noqa: C901
+):
+    """§A4. Three states, and the middle one is the honest common case.
+
+    "The first mint we observed" and "the first deployment this wallet ever
+    made" are different claims, and only the second belongs in a card. The
+    deployment history every first-ever and dormancy verdict reads is built
+    from these rows, so a routine mint entering it as a deployment corrupts
+    every later verdict about that wallet.
+    """
+    import time
+    from intel import deploy_history as dh, deploy_resolution as rs
+    now = int(time.time())
+
+    # The classification layer already distinguishes these two.
+    blind = dh.classify([], now)
+    seen = dh.classify([], now, coverage_from=now - 200 * 86400)
+    check("with no coverage it is only OBSERVED",
+          blind["classification"], dh.FIRST_OBSERVED)
+    check("and never claims first-ever", "FIRST-EVER" in blind["headline"],
+          False)
+    check("with coverage it may be VERIFIED",
+          seen["classification"], dh.FIRST_VERIFIED)
+
+    # And the creation layer adds the evidence question underneath it.
+    check("a confirmed creation is a different thing from a seen mint",
+          rs.CREATION_CONFIRMED != rs.CREATION_UNKNOWN, True)
+    check("every creation state has a plain-language meaning",
+          set(rs.CREATION_MEANING) ==
+          {rs.CREATION_CONFIRMED, rs.CREATION_REFUTED, rs.CREATION_UNKNOWN},
+          True)
+    check("and refuted says the token already existed",
+          "already existed" in rs.CREATION_MEANING[rs.CREATION_REFUTED], True)
+
+
+def test_the_cheap_rejection_runs_before_anything_expensive():
+    """§B2. The order is the saving, not the rule itself.
+
+    Rejecting an established token AFTER resolving its deployer costs the
+    same as not rejecting it. `free_exclusion` needs no query and no provider
+    call, and it is what makes a feed of mostly-established tokens
+    affordable.
+    """
+    from intel import deploy_filter as df, deploy_resolution as rs
+
+    calls = []
+
+    class Tripwire(dict):
+        def get(self, k, *a):
+            if k in ("deployer", "reason"):
+                calls.append(k)
+            return super().get(k, *a)
+
+    ev = {"chain": "base", "kind": rs.FIRST_MINT, "tradeable": True,
+          "fresh": True, "mint_windows": 6}
+    code, _ = df.free_exclusion(ev, Tripwire(deployer="0x" + "1" * 40))
+    check("an established token is rejected", code, df.ESTABLISHED_TOKEN)
+    check("without even looking at the resolution", calls, [])
+
+    # A first sighting DOES reach the resolution checks.
+    calls.clear()
+    df.free_exclusion({**ev, "mint_windows": 1, "liq_usd": 5000.0},
+                      Tripwire(deployer="0x" + "1" * 40))
+    check("a genuine candidate still consults it", bool(calls), True)
+
+
+def test_expensive_wallet_intelligence_is_earned_not_automatic():
+    """§B1/§B3. Four costs were being paid as one.
+
+    `assess` resolved a deployer (1-5 calls), then priced its portfolio and
+    traced its funding (1-3 more) for EVERY candidate that got a slot --
+    including a pool with sixty dollars in it. Measured live at 4.68 provider
+    calls per enriched candidate, which is why only ten a minute were
+    affordable against forty-one arriving.
+
+    Nothing is discarded by the gate: a candidate that does not earn Tier 3
+    is still stored, resolved and scored on what is known, and `deploy_score`
+    declines to invent a number from too few axes.
+    """
+    from intel import deploy_resolution as rs
+    from services.deploy_intel import (TIER3_MIN_LIQ_USD,
+                                       earns_deep_enrichment as earns)
+
+    def ok(ev, known=False, cs=None):
+        return earns(ev, {}, known_deployer=known, creation_state=cs)[0]
+
+    check("a tiny random pool does not earn it",
+          ok({"kind": rs.POOL, "liq_usd": 400.0}), False)
+    check("nor does a middling one from a wallet we know nothing about",
+          ok({"kind": rs.POOL, "liq_usd": TIER3_MIN_LIQ_USD - 1}), False)
+    check("a deep pool does", ok({"kind": rs.POOL,
+                                  "liq_usd": TIER3_MIN_LIQ_USD}), True)
+    check("so does any pool from a deployer already on record",
+          ok({"kind": rs.POOL, "liq_usd": 1.0}, known=True), True)
+    check("and a confirmed creation always does",
+          ok({"kind": rs.CREATION, "liq_usd": None},
+             cs=rs.CREATION_CONFIRMED), True)
+    check("as does a creation candidate with no pool to rank on",
+          ok({"kind": rs.FIRST_MINT, "liq_usd": None}), True)
+    check("a pool with no liquidity reading is not assumed to be big",
+          ok({"kind": rs.POOL, "liq_usd": None}), False)
+
+    # The gate must explain itself -- a silent skip is indistinguishable
+    # from a bug when somebody asks why a wallet was never profiled.
+    _, why = earns({"kind": rs.POOL, "liq_usd": 400.0}, {},
+                   known_deployer=False)
+    check("and it says why it declined", "400" in why, True)
+    check("the floor is well above mere tradeability",
+          TIER3_MIN_LIQ_USD > 1_000, True)
+
+
+def test_the_tier_gate_costs_nothing_to_evaluate():
+    """The saving only exists if DECIDING is free.
+
+    Every input is a field already on the event or something read from the
+    local store before the gate runs, so no query and no provider call can
+    happen inside it. Asserted by making both impossible.
+    """
+    import socket
+    from intel import deploy_resolution as rs
+    from services import deploy_intel
+
+    real_connect = socket.socket.connect
+
+    def refuse(self, addr, *a, **k):
+        raise AssertionError("the tier gate reached the network")
+
+    socket.socket.connect = refuse
+    try:
+        for ev in ({"kind": rs.POOL, "liq_usd": 400.0},
+                   {"kind": rs.POOL, "liq_usd": 90_000.0},
+                   {"kind": rs.FIRST_MINT, "liq_usd": None}):
+            deploy_intel.earns_deep_enrichment(ev, {}, known_deployer=False)
+    finally:
+        socket.socket.connect = real_connect
+    check("deciding the tier makes no network call", True, True)
+
+    # And the budget only rose because the cost per candidate fell.
+    check("the budget is higher than the twelve that was affordable before",
+          deploy_intel.MAX_ENRICH_PER_POLL > 12, True)
 
 
 if __name__ == "__main__":

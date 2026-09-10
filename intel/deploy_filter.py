@@ -37,6 +37,10 @@ STALE = "STALE"
 # scan exists. It blocks the ALERT (nobody can buy it yet) and not the
 # enrichment (who deployed it is exactly what we want to know).
 AWAITING_POOL = "AWAITING_POOL"
+# An established token minting again. Not a launch, and cheap to establish:
+# a token we have seen mint in an earlier window cannot be being created now.
+# §A3, and the whole reason USDC was in the deployment record.
+ESTABLISHED_TOKEN = "ESTABLISHED_TOKEN"
 
 # Which settings toggle governs which code, so §22's checkboxes map to
 # behaviour in one place rather than at each call site.
@@ -102,7 +106,19 @@ def free_exclusion(event: dict, resolution: dict | None = None,
     # could contribute -- they were stored and then never examined, so the
     # scan detected launches nobody ever looked at. It is allowed through to
     # deployer resolution; `awaiting_pool` below stops it alerting.
-    awaiting = (event.get("kind") == "token_creation"
+    # §A3/§B2. The free rejection, and the largest one: a contract that has
+    # minted in a PREVIOUS scan window is not being created now. Launching
+    # happens once; minting is routine. Measured 2026-09-11, essentially
+    # every event the chain-wide mint scan produces is an established token
+    # (ethereum 14/14, base 7/14 with the rest unresolvable, zero confirmed
+    # creations), so this rejects most of the feed for the cost of reading a
+    # column -- before anything expensive is spent on it.
+    if int(event.get("mint_windows") or 0) > 1:
+        return (ESTABLISHED_TOKEN,
+                f"minted in {int(event['mint_windows'])} separate scan "
+                f"windows; an established token, not a launch")
+
+    awaiting = (event.get("kind") in _rs.CREATION_CANDIDATES
                 and not event.get("liq_usd"))
     if not event.get("tradeable") and not awaiting:
         return (NOT_TRADEABLE,
@@ -175,5 +191,5 @@ def awaiting_pool(event: dict) -> bool:
     and not worth ALERTING (there is nothing to act on yet). One boolean
     serving both is how it ended up filtered out of both.
     """
-    return bool(event.get("kind") == "token_creation"
+    return bool(event.get("kind") in _rs.CREATION_CANDIDATES
                 and not event.get("liq_usd"))

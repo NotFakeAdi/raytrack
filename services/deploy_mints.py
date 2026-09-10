@@ -56,6 +56,7 @@ import time
 
 from audit import chains
 from data import engine
+from intel import deploy_resolution as _rs
 from data.repo import safe
 
 # keccak256("Transfer(address,address,uint256)") and a zero 32-byte topic.
@@ -273,7 +274,15 @@ def _events(key: str, logs: list, to_block: int) -> list[dict]:
             "block": hit["block"],
             "detected_at": _now(),
             "source": SOURCE,
-            "kind": "token_creation",
+            # NOT `token_creation`. Measured 2026-09-11 against the
+            # explorer's own creation_transaction_hash, on the events this
+            # scan was emitting: ethereum 14/14 were NOT creations, base 7/14
+            # were not and 7 unresolvable, confirmed creations ZERO. A
+            # chain-wide mint scan sees established tokens minting far more
+            # often than it sees a launch, because minting is routine and
+            # launching happens once. This is the observation; the verdict
+            # comes later, from something independent.
+            "kind": _rs.FIRST_MINT,
             "liq_usd": None,
             "fdv_usd": None,
             # How many times this contract minted inside the detection

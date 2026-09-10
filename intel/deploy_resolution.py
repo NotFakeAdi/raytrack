@@ -166,3 +166,69 @@ def expires_at(chain, detected_at: int | None) -> int | None:
     if not win or not detected_at:
         return None
     return int(detected_at) + win
+
+
+# ---------------------------------------------------------- event kinds --
+#
+# What the feed actually SAW, which is not the same as what happened. §A.
+#
+# The address-less EVM scan watches Transfer(from = 0x0) and every row it
+# produced was stamped `token_creation`. Measured 2026-09-11 against the
+# explorer's own `creation_transaction_hash`, on the events that scan was
+# emitting at that moment:
+#
+#     ethereum   14 of 14 were NOT creations
+#     base        7 of 14 were NOT creations, 7 unresolvable
+#     confirmed creations, either chain: ZERO
+#
+# Because minting is something established tokens do constantly and launching
+# is something a token does once, a chain-wide mint scan sees overwhelmingly
+# the former. USDC on Base was in the record as a token creation.
+#
+# So the mint is stored as what it is -- an observation -- and only becomes a
+# creation when something independent says so.
+FIRST_MINT = "first_mint_observed"   # a zero-address mint. Evidence, not a verdict.
+CREATION = "token_creation"          # established: this transaction made the token
+POOL = "pool_created"                # a pool appeared; says nothing about creation
+MULTI = "multi_source"               # both feeds have seen it
+
+# Kinds that MIGHT still turn out to be a launch, and so are worth the one
+# call it takes to find out. `pool_created` is not here: a pool appearing is
+# a real tradeable event in its own right and never needs confirming.
+CREATION_CANDIDATES = frozenset({FIRST_MINT, CREATION})
+
+
+# ---------------------------------------------- creation evidence (§A4) --
+#
+# "First observed mint" is not "first-ever deployment", and the difference is
+# what stops a routine mint by an established token entering the deployment
+# history that every first-ever and dormancy verdict is built from.
+CREATION_CONFIRMED = "CREATION_CONFIRMED"    # the explorer names OUR transaction
+CREATION_REFUTED = "CREATION_REFUTED"        # it names a different one
+CREATION_UNKNOWN = "CREATION_UNKNOWN"        # nothing could say either way
+
+CREATION_MEANING = {
+    CREATION_CONFIRMED: "this transaction created the token",
+    CREATION_REFUTED: "the token already existed; this was a later mint",
+    CREATION_UNKNOWN: "no source could establish when this token was created",
+}
+
+
+def confirm_creation(explorer_tx: str | None, our_tx: str | None) -> str:
+    """Compare what the explorer says created a contract with what we saw.
+
+    The one decisive, one-call test available in the current provider set.
+    `eth_getCode` at a historical block was ruled out by measurement -- free
+    RPCs ignore the block and answer with current code -- and a receipt's
+    `contractAddress` is null for every factory deploy, which is most of Base.
+
+    A null explorer answer is UNKNOWN rather than refuted: Blockscout has no
+    `creation_transaction_hash` for factory-created contracts, and those are
+    exactly the launches worth finding.
+    """
+    if not our_tx:
+        return CREATION_UNKNOWN
+    if not explorer_tx:
+        return CREATION_UNKNOWN
+    return (CREATION_CONFIRMED if str(explorer_tx).lower() == str(our_tx).lower()
+            else CREATION_REFUTED)

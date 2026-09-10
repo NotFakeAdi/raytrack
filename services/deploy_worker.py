@@ -205,6 +205,9 @@ async def pass_once(client, *, send=None, now: int | None = None,
            # §3/§4: why nothing was sent, at both levels.
            "dispositions": {}, "per_chat": {}, "chat_rejections": {},
            # §5: attempts and outcomes kept apart from each other.
+           # §B5: what each tier actually processed, so the economics are
+           # visible rather than inferred from the total.
+           "tier2": 0, "tier3": 0, "cheap_rejected": 0,
            "send_attempts": 0, "send_success": 0, "send_failure": 0,
            "send_skipped": 0, "send_failure_reasons": [],
            "duplicate_suppressed": 0, "stale_retired": 0,
@@ -265,6 +268,11 @@ async def pass_once(client, *, send=None, now: int | None = None,
               "block": row.get("deploy_block"),
               "mint_to": row.get("mint_to"),
               "mint_logs": row.get("mint_logs"),
+              # §A3: the free rejection reads this. Without it on the rebuilt
+              # event, every established token would be enriched again.
+              "mint_windows": row.get("mint_windows"),
+              "first_mint_tx": row.get("first_mint_tx"),
+              "creation_state": row.get("creation_state"),
               "resolve_by": row.get("resolve_by"),
               "deployed_at": row.get("deployed_at"),
               "detected_at": row.get("detected_at"),
@@ -296,6 +304,13 @@ async def pass_once(client, *, send=None, now: int | None = None,
         code = (a.get("excluded") or (None,))[0]
         if code:
             out["excluded"][code] = out["excluded"].get(code, 0) + 1
+            if code in ("ESTABLISHED_TOKEN", "NOT_TRADEABLE", "STALE"):
+                out["cheap_rejected"] += 1
+        tier = a.get("tier")
+        if tier == 3:
+            out["tier3"] += 1
+        elif tier == 2:
+            out["tier2"] += 1
 
         dep_id = deploy_store.record_deployment(
             ev, a.get("resolution"), excluded=a.get("excluded"),

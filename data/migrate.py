@@ -85,6 +85,18 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("deployments", "ADD COLUMN resolution TEXT_"),
     ("deployments", "ADD COLUMN resolution_detail TEXT_"),
     ("deployments", "ADD COLUMN resolve_by INT_"),
+    # §A2/§A3. How many DISTINCT scan windows this contract has minted in.
+    # The free discriminator: launching is something a token does once,
+    # minting is something an established token does forever, so a second
+    # sighting is proof the first was not a creation -- and it costs a
+    # counter rather than a provider call.
+    ("deployments", "ADD COLUMN mint_windows INT_"),
+    ("deployments", "ADD COLUMN first_mint_tx TEXT_"),
+    ("deployments", "ADD COLUMN first_mint_block INT_"),
+    ("deployments", "ADD COLUMN first_mint_at INT_"),
+    # §A4: what we can actually say about creation, as a state.
+    ("deployments", "ADD COLUMN creation_state TEXT_"),
+    ("deployments", "ADD COLUMN creation_tx TEXT_"),
     # v6: the dormancy verdict, frozen at alert time. Added rather than
     # rebuilt, so a store that already holds alert_intel rows keeps them.
     ("alert_intel", "ADD COLUMN dormancy_confidence REAL_"),

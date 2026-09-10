@@ -16,6 +16,55 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.10.97",
+        "headline": "It watches for deployments now, not just for new pools",
+        "added": [
+            "<b>Raytrack sees a token the moment it is created</b>, before it "
+            "has a pool at all. It reads the chain itself for the log a token "
+            "emits when it first mints, rather than waiting for somebody to "
+            "add liquidity. On a live pass: 217 deployments across five "
+            "chains, <b>122 of them with no pool yet</b> \u2014 every one of "
+            "which the old feed could not have seen.",
+            "This works on <b>Ethereum, Base and Robinhood</b>. It does not "
+            "work on BNB (no free node will answer the query) or Solana (its "
+            "token program emits over a hundred transactions a second). Those "
+            "two keep the pool feed and the health page says so by name, "
+            "rather than looking quiet.",
+            "<b>A rich, dormant deployer now beats a big pool</b> for the "
+            "bot's attention. Candidates are ranked on who is deploying \u2014 "
+            "wealth, how long since they last deployed, how their previous "
+            "launches went, money that arrived minutes before \u2014 with "
+            "liquidity capped at a sixth of the score. A whale waking up to "
+            "launch something small scores 100; an unknown wallet on a $2M "
+            "pool scores 25.",
+            "<b>Nothing is thrown away for being busy any more.</b> A "
+            "deployment that misses the enrichment budget waits in a queue and "
+            "is re-ranked next pass instead of being dropped. A provider "
+            "failing marks it to retry rather than losing it.",
+            "<b>The deployer is four things, and they are kept apart</b> \u2014 "
+            "who sent the transaction, who the explorer says created the "
+            "contract, the factory between them, and which one we are calling "
+            "the actor. On factory launches the first two are different "
+            "addresses; both are now shown instead of one being discarded.",
+        ],
+        "fixed": [
+            "<b>With deployment alerts switched off everywhere, Raytrack was "
+            "recording no deployments at all.</b> The collector was gated on "
+            "somebody listening \u2014 in two places \u2014 so the permanent "
+            "record grew a hole for every hour nobody had it on, and that "
+            "record is what every later \u201cfirst-ever\u201d and "
+            "\u201cdormant deployer\u201d verdict is built from. It cannot be "
+            "rebuilt after the fact. Collection is always on now; only the "
+            "alert is yours to switch.",
+            "A pool created ten minutes after a token could overwrite the "
+            "deployment time with the POOL's time, so a launch was dated by "
+            "when somebody added liquidity to it.",
+            "A second sighting of an already-examined token reset it to "
+            "unexamined \u2014 paying to analyse it twice and letting it alert "
+            "twice.",
+        ],
+    },
+    {
         "version": "2026.09.10.96",
         "headline": "Deployment intel explains itself",
         "added": [

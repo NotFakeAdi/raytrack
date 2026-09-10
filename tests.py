@@ -14339,10 +14339,15 @@ def test_the_deployment_filters_store_what_they_exclude():
 def test_the_deployment_worker_stores_everything_and_enriches_a_few():
     """§3 and §49, asserted as a SHAPE rather than a number.
 
-    Measured live 2026-09-10: 111 deployments detected in one pass across
-    five chains, of which 12 were enriched. The point is that stored scales
+    Measured live 2026-09-10: 217 deployments detected in one pass across five
+    chains, of which a handful were enriched. The point is that stored scales
     with the feed and enriched does not -- a constant would pass the day the
     cap is removed and everything is enriched.
+
+    Rewritten when collection was split from alerting: the worker now polls
+    every chain in `COLLECT_CHAINS` rather than only the ones a listening chat
+    asked for, so the fake feed is reached once per chain and the assertions
+    are about proportion rather than an exact count.
     """
     import asyncio
     import time
@@ -14354,8 +14359,8 @@ def test_the_deployment_worker_stores_everything_and_enriches_a_few():
 
     made = []
 
-    def fake_events(n):
-        return [{"chain": "base", "token": f"0x{i:040x}", "symbol": f"T{i}",
+    def fake_events(chain, n):
+        return [{"chain": chain, "token": f"0x{i:040x}", "symbol": f"T{i}",
                  "name": f"T{i} / ETH", "deployed_at": now - 60,
                  "detected_at": now, "age_seconds": 60, "liq_usd": 5000.0 + i,
                  "fdv_usd": 50_000.0, "source": "test", "kind": "pool_created",
@@ -14363,8 +14368,16 @@ def test_the_deployment_worker_stores_everything_and_enriches_a_few():
 
     async def run(n):
         async def poll(client, ch, **kw):
-            return {"chain": "base", "events": fake_events(n), "calls": 1,
+            key = getattr(ch, "key", ch)
+            return {"chain": key, "events": fake_events(key, n), "calls": 1,
                     "pages": 1, "error": None}
+
+        async def no_mints(client, ch, **kw):
+            # The creation scan is a live RPC call and this is an offline
+            # test. Silenced explicitly rather than left to fail into an
+            # error string, so the test is about the worker, not the network.
+            return {"chain": getattr(ch, "key", ch), "events": [], "calls": 0,
+                    "error": None}
 
         async def assess(client, ev, settings, **kw):
             made.append(ev["token"])
@@ -14374,35 +14387,42 @@ def test_the_deployment_worker_stores_everything_and_enriches_a_few():
                     "score": {"value": None}, "trigger": None, "worth": None,
                     "calls": 3, "stage": 5}
 
-        real_poll, real_assess = deploy_worker.deploy_feed.poll, deploy_intel.assess
+        real_poll = deploy_worker.deploy_feed.poll
+        real_mints = deploy_worker.deploy_mints.poll
+        real_assess = deploy_intel.assess
         deploy_worker.deploy_feed.poll = poll
+        deploy_worker.deploy_mints.poll = no_mints
         deploy_intel.assess = assess
         try:
             return await deploy_worker.pass_once(None, now=now)
         finally:
             deploy_worker.deploy_feed.poll = real_poll
+            deploy_worker.deploy_mints.poll = real_mints
             deploy_intel.assess = real_assess
 
     small = asyncio.run(run(10))
     made.clear()
     big = asyncio.run(run(90))
 
-    check("every detected deployment is stored, however many arrive",
-          big["stored"], 90 - 10)          # the first ten are already on record
-    check("but enrichment stays at its cap",
-          big["enriched"], deploy_intel.MAX_ENRICH_PER_POLL)
-    check("which is fewer than were stored",
+    from data import engine
+    check("a bigger feed puts more on record",
+          big["stored"] > small["stored"], True)
+    check("enrichment stays at its cap however big the feed",
+          big["enriched"] <= deploy_intel.MAX_ENRICH_PER_POLL, True)
+    check("which is far fewer than were stored",
           big["enriched"] < big["stored"], True)
-    check("a small feed is enriched entirely, being under the cap",
-          small["enriched"], 10)
     check("a feed nine times larger is not nine times the enrichment",
-          big["enriched"] < small["enriched"] * 3, True)
+          big["enriched"] <= small["enriched"], True)
 
     # The record must hold the ones nobody could afford to judge -- §6's
     # first-ever check is only as good as the launches nobody alerted on.
-    from data import engine
     check("the un-enriched deployments are on record too",
           engine.scalar("SELECT COUNT(*) AS n FROM deployments") >= 90, True)
+    # ...and they are QUEUED rather than dropped, which is the whole of §24.
+    check("and are waiting rather than discarded",
+          engine.scalar("SELECT COUNT(*) AS n FROM deployments "
+                        "WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED')") > 0,
+          True)
 
 
 def test_the_enrichment_budget_buys_the_best_candidates():
@@ -14568,6 +14588,373 @@ def test_the_deployments_help_page_fits_and_says_what_it_cannot_do():
     check("and the page itself does not link to itself",
           "h|deploy" in okeys, False)
     check("but does offer a way back", "h|home" in okeys, True)
+
+
+# ===========================================================================
+# DEPLOYMENT INTELLIGENCE, CORRECTED
+#
+# §41's cases, one test each, plus the three defects the pass was written to
+# fix. Every one asserts an OUTCOME rather than an arrangement -- a test that
+# reads the source passes the moment somebody restores the old behaviour
+# behind a different name.
+# ===========================================================================
+
+
+def test_a_deployment_is_collected_when_nobody_has_alerts_on():
+    """§41 Case H, and the defect it exposes.
+
+    `pass_once` returned immediately when no chat had /deployintel enabled,
+    and `app.py` did not even call it -- so the permanent record grew a hole
+    for every hour nobody was listening. That record is what every later
+    first-ever and dormancy verdict is built from and cannot be rebuilt
+    afterwards.
+    """
+    import asyncio
+    import inspect
+    import time
+    from data import engine
+    from services import deploy_intel, deploy_settings as st, deploy_worker
+    _dep_reset()
+    now = int(time.time())
+
+    check("nobody is listening", st.enabled_chats(), [])
+
+    async def poll(client, ch, **kw):
+        key = getattr(ch, "key", ch)
+        if key != "base":
+            return {"chain": key, "events": [], "calls": 0, "error": None}
+        return {"chain": "base", "calls": 1, "error": None, "events": [
+            {"chain": "base", "token": "0x" + "a" * 40, "symbol": "QUIET",
+             "deployed_at": now - 60, "detected_at": now, "liq_usd": 4000.0,
+             "source": "test", "kind": "pool_created"}]}
+
+    async def no_mints(client, ch, **kw):
+        return {"chain": getattr(ch, "key", ch), "events": [], "calls": 0,
+                "error": None}
+
+    real_poll = deploy_worker.deploy_feed.poll
+    real_mints = deploy_worker.deploy_mints.poll
+    deploy_worker.deploy_feed.poll = poll
+    deploy_worker.deploy_mints.poll = no_mints
+    try:
+        out = asyncio.run(deploy_worker.pass_once(None, now=now))
+    finally:
+        deploy_worker.deploy_feed.poll = real_poll
+        deploy_worker.deploy_mints.poll = real_mints
+
+    check("it was collected anyway", out["stored"] >= 1, True)
+    check("and nothing was sent", out["alerted"], 0)
+    check("the raw event is on record",
+          engine.scalar("SELECT COUNT(*) AS n FROM deployments "
+                        "WHERE token=?", ("0x" + "a" * 40,)), 1)
+
+    # And the app-level gate that made the worker unreachable is gone.
+    #
+    # Named directly. A first draft of this looked the function up by
+    # searching docstrings, found nothing, silently fell back to an unrelated
+    # worker and passed -- a test that asserts something true about the wrong
+    # function is worse than no test.
+    import app
+    src = inspect.getsource(app.deployintel_worker)
+    # COMMENTS STRIPPED. The first version of this searched raw source
+    # and matched the comment explaining that the gate had been removed --
+    # so it failed on correct code. And the version before THAT looked the
+    # function up by docstring, found nothing, fell back to an unrelated
+    # worker and passed. Both are the same mistake: asserting on text
+    # rather than on the thing the text describes.
+    code = "\n".join(ln for ln in src.splitlines()
+                     if not ln.strip().startswith("#"))
+    check("the deploy loop still calls the worker", "pass_once" in code, True)
+    check("but no longer skips the pass when nobody is listening",
+          "if chats:" in code, False)
+
+
+def test_a_pool_created_later_does_not_become_the_deployment_time():
+    """§41 Case B, and a merge bug that made it fail.
+
+    `deployed_at` was COALESCEd, which keeps whichever feed wrote a value
+    FIRST. The creation scan sees a token before it has a pool and stores no
+    timestamp; the pool feed then arrives with the POOL's creation time, and
+    COALESCE stamped that on the row as the deployment time. It now takes the
+    earliest of the two.
+    """
+    import time
+    from data import deploy_store as store, engine
+    _dep_reset()
+    now = int(time.time())
+    deployed, pooled = now - 600, now
+
+    first = store.record_deployment(
+        {"chain": "base", "token": "0xcase_b", "source": "rpc_first_mint",
+         "kind": "token_creation", "detected_at": deployed},
+        {"deployer": "0xdead", "quality": "high", "deployed_at": deployed})
+    second = store.record_deployment(
+        {"chain": "base", "token": "0xcase_b", "pool": "0xpool",
+         "symbol": "CUBE", "source": "geckoterminal/new_pools",
+         "deployed_at": pooled, "liq_usd": 31_000.0, "detected_at": pooled},
+        None, stage=1)
+
+    row = engine.one("SELECT * FROM deployments WHERE id=?", (first,))
+    check("both feeds land on one row", first, second)
+    check("the deployment time is the DEPLOYMENT, not the pool",
+          row["deployed_at"], deployed)
+    check("and the pool's details were still merged in", row["pool"], "0xpool")
+    check("along with its symbol", row["symbol"], "CUBE")
+    check("the first feed to see it is remembered",
+          row["first_source"], "rpc_first_mint")
+    check("and both feeds are on the record",
+          sorted(engine.decode(row["sources"])),
+          ["geckoterminal/new_pools", "rpc_first_mint"])
+
+
+def test_a_later_detection_cannot_un_enrich_a_deployment():
+    """`stage` is never NULL, so COALESCE always took the incoming value.
+
+    A second feed re-detecting an already-enriched token at stage 1 reset it
+    to 1 -- putting it back in the enrichment queue to be paid for twice, and
+    making it eligible to alert again.
+    """
+    from data import deploy_store as store, engine
+    _dep_reset()
+
+    dep = store.record_deployment(
+        {"chain": "base", "token": "0xstage", "source": "rpc_first_mint"},
+        {"deployer": "0xdead", "quality": "verified"}, stage=3)
+    row = engine.one("SELECT * FROM deployments WHERE id=?", (dep,))
+    check("enriched", row["stage"], 3)
+    check("and marked so", row["status"], store.ENRICHED)
+
+    store.record_deployment(
+        {"chain": "base", "token": "0xstage", "pool": "0xp",
+         "source": "geckoterminal/new_pools"}, None, stage=1)
+    row = engine.one("SELECT * FROM deployments WHERE id=?", (dep,))
+    check("a later stage-1 sighting does not undo it", row["stage"], 3)
+    check("nor the status", row["status"], store.ENRICHED)
+    check("nor the deployer we had confirmed", row["quality"], "verified")
+    check("status never moves backwards",
+          store.mark(dep, store.RAW), False)
+
+
+def test_the_enrichment_queue_defers_rather_than_discards():
+    """§23 and §24.
+
+    A candidate that missed the per-pass budget used to be stored and never
+    looked at again -- the budget did not defer the work, it threw it away.
+    """
+    import time
+    from data import deploy_store as store
+    _dep_reset()
+    now = int(time.time())
+
+    for i, pri in enumerate((10.0, 90.0, 55.0)):
+        store.record_deployment(
+            {"chain": "base", "token": f"0xq{i}", "source": "test",
+             "detected_at": now - i}, None, stage=1, priority=pri)
+
+    first = store.claim_for_enrichment(limit=2)
+    check("the best two are claimed first",
+          [r["token"] for r in first], ["0xq1", "0xq2"])
+    again = store.claim_for_enrichment(limit=5)
+    check("a claimed row is not handed out again immediately",
+          [r["token"] for r in again], ["0xq0"])
+    check("and the ones not claimed are still waiting",
+          store.queue_health()["waiting"] >= 1, True)
+
+    store.mark(first[0]["id"], store.ENRICHED)
+    h = store.queue_health()
+    check("the enriched one left the queue", h.get("ENRICHED"), 1)
+    check("nothing was lost",
+          sum(v for k, v in h.items()
+              if k in ("RAW", "QUEUED", "ENRICHED", "FILTERED", "FAILED")), 3)
+
+
+def test_a_rich_dormant_deployer_outranks_a_deep_anonymous_pool():
+    """§22, the defect named in the brief.
+
+    The worker sorted candidates by `-(liq_usd or 0)`. Measured on a live
+    pass: 111 detections, budget 12 -- so the deepest pools bought the entire
+    budget and a dormant whale's $1.1k launch was never examined.
+    """
+    from intel import deploy_priority as dp
+
+    rich_small = dp.score({
+        "deployer_worth": 8_400_000, "prior_deploys": 7,
+        "days_since_last_deploy": 400, "best_prior_roi": 240,
+        "funding_gap_seconds": 240, "funding_usd": 74_200,
+        "liq_usd": 1_100, "age_seconds": 120})
+    anon_deep = dp.score({"liq_usd": 2_000_000, "age_seconds": 120})
+
+    check("the rich dormant deployer wins",
+          rich_small.score > anon_deep.score, True)
+    check("by a wide margin, not a tiebreak",
+          rich_small.score - anon_deep.score > 40, True)
+    check("and says why", any("8.4M" in w for w in rich_small.why), True)
+    check("the deep pool reports what it could not read",
+          "deployer worth" in anon_deep.unknown, True)
+
+    # Liquidity alone is capped: it cannot buy the budget on its own.
+    huge = dp.score({"liq_usd": 500_000_000, "age_seconds": 60})
+    check("liquidity is capped however deep the pool",
+          huge.score <= dp.WEIGHTS["liquidity"] + dp.WEIGHTS["freshness"], True)
+
+    # A token with NO pool must not rank below a $50 one for being early.
+    nopool = dp.score({"deployer_worth": 8_400_000, "liq_usd": None,
+                       "age_seconds": 60})
+    tiny = dp.score({"liq_usd": 50.0, "age_seconds": 60})
+    check("a pool-less launch by a rich wallet still outranks a $50 pool",
+          nopool.score > tiny.score, True)
+    check("and its missing liquidity is reported, not scored as zero",
+          any("no pool" in u for u in nopool.unknown), True)
+
+
+def test_creation_detection_does_not_need_a_pool():
+    """§1, the headline. Asserted on the SHAPE of a mint log set.
+
+    Offline: the live probe that justified this is in the module docstring
+    (Base 83 tokens/200 blocks, Ethereum 79/30, Robinhood 12/200). What is
+    tested here is that the log grouping produces one event per contract at
+    its EARLIEST log, which is what makes `deployed_at` survive Case B.
+    """
+    from services import deploy_mints as dm
+
+    logs = [
+        # One token, minted three times; the earliest is block 10.
+        {"address": "0xAAA", "blockNumber": "0x14", "logIndex": "0x1",
+         "transactionHash": "0xlate"},
+        {"address": "0xAAA", "blockNumber": "0xa", "logIndex": "0x2",
+         "transactionHash": "0xfirst"},
+        {"address": "0xAAA", "blockNumber": "0xa", "logIndex": "0x5",
+         "transactionHash": "0xmid"},
+        # A second token.
+        {"address": "0xBBB", "blockNumber": "0xb", "logIndex": "0x0",
+         "transactionHash": "0xbee"},
+    ]
+    events = dm._events("base", logs, 20)
+    by_token = {e["token"]: e for e in events}
+
+    check("one event per contract, not one per log", len(events), 2)
+    check("the earliest log is the creation",
+          by_token["0xaaa"]["deploy_tx"], "0xfirst")
+    check("and its block is the earliest one", by_token["0xaaa"]["block"], 10)
+    check("no pool is required or claimed", by_token["0xaaa"]["pool"], None)
+    check("the source says what kind of claim this is",
+          by_token["0xaaa"]["source"], "rpc_first_mint")
+    check("and so does the kind", by_token["0xaaa"]["kind"], "token_creation")
+    check("no timestamp is invented from a block number",
+          by_token["0xaaa"]["deployed_at"], None)
+    check("oldest first, so a budget cuts the newest",
+          [e["block"] for e in events], [10, 11])
+
+    # A contract that mints hundreds of times is a wrapper, not a launch.
+    spam = [{"address": "0xCCC", "blockNumber": hex(i), "logIndex": "0x0",
+             "transactionHash": f"0x{i}"} for i in range(200)]
+    check("a rebasing contract is not a deployment", dm._events("base", spam, 1), [])
+
+
+def test_every_chain_reports_what_it_can_actually_detect():
+    """§37. Measured, not assumed, and the same answer everywhere it is read."""
+    from services import deploy_mints as dm
+
+    full = {k for k, v in dm.COVERAGE.items() if v["creation"] == "full"}
+    none = {k for k, v in dm.COVERAGE.items() if v["creation"] == "none"}
+    check("three chains have real creation detection",
+          full, {"ethereum", "base", "robinhood"})
+    check("and two honestly do not", none, {"bnb", "solana"})
+    for key in none:
+        check(f"{key} says why rather than looking broken",
+              bool(dm.COVERAGE[key]["note"]), True)
+        check(f"and {key} is not polled for creations",
+              dm.supported(key), False)
+    for key in full:
+        check(f"{key} is polled", dm.supported(key), True)
+
+
+def test_the_deployer_roles_are_not_collapsed_into_one_address():
+    """§4. On a factory launch the initiator and the creator are DIFFERENT
+    addresses and both answers are correct to different questions.
+
+    The disagreement used to be flattened into a `reason` string and the
+    explorer's answer discarded -- so the one case where the roles genuinely
+    differ was also the case where one of them was thrown away.
+    """
+    from data import deploy_store as store, engine
+    from intel import deployer as d
+    _dep_reset()
+
+    res = d._out("0xeoa", quality=d.PARTIAL, factory="0xfactory",
+                 initiator="0xeoa", creator="0xexplorer",
+                 creator_source="blockscout", role=d.ROLE_VIA_FACTORY)
+    check("the economic actor is the initiator", res["deployer"], "0xeoa")
+    check("the explorer's answer is kept too", res["creator"], "0xexplorer")
+    check("with its source named", res["creator_source"], "blockscout")
+    check("and the factory between them", res["factory"], "0xfactory")
+    check("the role says which shape this was", res["role"], d.ROLE_VIA_FACTORY)
+    check("disagreement is PARTIAL, never silently resolved",
+          res["quality"], d.PARTIAL)
+
+    dep = store.record_deployment(
+        {"chain": "base", "token": "0xrole", "source": "test"}, res, stage=3)
+    row = engine.one("SELECT * FROM deployments WHERE id=?", (dep,))
+    for field, want in (("deployer", "0xeoa"), ("initiator", "0xeoa"),
+                        ("creator", "0xexplorer"), ("factory", "0xfactory"),
+                        ("deployer_role", d.ROLE_VIA_FACTORY)):
+        check(f"{field} survives the round trip", row[field], want)
+
+    # A direct deploy has no factory and the two roles agree.
+    direct = d._out("0xsolo", quality=d.VERIFIED, initiator="0xsolo",
+                    creator="0xsolo", role=d.ROLE_DIRECT)
+    check("a direct deploy names one address in both roles",
+          direct["initiator"], direct["creator"])
+    check("and is verified when the sources agree",
+          direct["quality"], d.VERIFIED)
+
+
+def test_a_failed_enrichment_leaves_the_raw_deployment_intact():
+    """§36 and §24. A provider having a bad minute is not "no deployment"."""
+    import asyncio
+    import time
+    from data import deploy_store as store, engine
+    from services import deploy_intel, deploy_settings as st, deploy_worker
+    _dep_reset()
+    now = int(time.time())
+    st.save(77, enabled=True, chains=["base"],
+            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0})
+
+    async def poll(client, ch, **kw):
+        key = getattr(ch, "key", ch)
+        if key != "base":
+            return {"chain": key, "events": [], "calls": 0, "error": None}
+        return {"chain": "base", "calls": 1, "error": None, "events": [
+            {"chain": "base", "token": "0xboom", "symbol": "BOOM",
+             "deployed_at": now - 60, "detected_at": now, "liq_usd": 9000.0,
+             "source": "test", "kind": "pool_created"}]}
+
+    async def no_mints(client, ch, **kw):
+        return {"chain": getattr(ch, "key", ch), "events": [], "calls": 0,
+                "error": None}
+
+    async def boom(client, ev, settings, **kw):
+        raise RuntimeError("provider on fire")
+
+    real = (deploy_worker.deploy_feed.poll, deploy_worker.deploy_mints.poll,
+            deploy_intel.assess)
+    deploy_worker.deploy_feed.poll = poll
+    deploy_worker.deploy_mints.poll = no_mints
+    deploy_intel.assess = boom
+    try:
+        out = asyncio.run(deploy_worker.pass_once(None, now=now))
+    finally:
+        (deploy_worker.deploy_feed.poll, deploy_worker.deploy_mints.poll,
+         deploy_intel.assess) = real
+
+    row = engine.one("SELECT * FROM deployments WHERE token=?", ("0xboom",))
+    check("the raw deployment survived", bool(row), True)
+    check("with its facts", row["symbol"], "BOOM")
+    check("the failure was counted", out["failed"] >= 1, True)
+    check("and named on the row", "RuntimeError" in (row["last_error"] or ""), True)
+    check("it is not left claiming to be enriched",
+          row["status"], store.FAILED)
+    check("nothing was alerted from a failed assessment", out["alerted"], 0)
 
 
 if __name__ == "__main__":

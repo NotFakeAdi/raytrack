@@ -1,0 +1,281 @@
+"""Stage A, the half that does not need a pool: chain-wide token creation.
+
+§1 is the whole reason this file exists. `services/deploy_feed.py` watches
+GeckoTerminal for new POOLS, which is a real signal and is not the same thing
+as a deployment: a token can be created with no pool at all, or get one hours
+later, and in both cases the pool feed either misses it or dates it wrong.
+
+This module watches the chain itself.
+
+## What it detects
+
+An ERC-20 comes into existence when it first mints — a `Transfer` event whose
+`from` is the zero address. That log is emitted by the token contract, in the
+transaction that created the supply, whether or not a pool ever follows. So a
+single **address-less** `eth_getLogs` over a block range, filtered to
+`topic0 = Transfer` and `topic1 = 0x0`, is chain-wide token-creation detection
+in one call per range.
+
+It is not *contract*-creation detection — a contract that never mints is
+invisible, and so is one that mints to nobody. That is the honest limit and it
+is stored: rows carry `source = "rpc_first_mint"` so the record says what kind
+of claim it is, next to the pool feed's `source = "gt_new_pools"`.
+
+## Which chains, measured 2026-09-10
+
+Address-less `eth_getLogs` is a privileged query and most free RPCs refuse it.
+Measured against every supported chain before this was written:
+
+    base        mainnet.base.org         200 blocks -> 1,359 logs / 83 tokens, 504ms
+    robinhood   rpc.mainnet.chain...     200 blocks ->   365 logs / 12 tokens, 650ms
+    ethereum    eth.drpc.org              30 blocks ->   223 logs / 79 tokens, 342ms
+    ethereum    publicnode              REFUSED -- "specify an address"
+    bnb         4 public RPCs tried     ALL REFUSED -- "limit exceeded" / rate limit
+    solana      n/a -- see below
+
+So three of five chains get real deployment detection and two do not. BNB has
+no free RPC that will answer an address-less log query. Solana has no contract
+creation model at all, and the route that would stand in for one -- paging the
+SPL token program's signatures -- returned 100 signatures spanning **zero
+seconds**, i.e. more than 100 per second, which cannot be paged on any budget.
+
+Those two chains keep the pool feed and say so. §37 asks for the per-chain
+truth rather than a uniform claim, and `COVERAGE` below is that claim in a
+form the dashboard and the tests both read.
+
+## Cost
+
+One `eth_getLogs` per chain per pass, plus one `eth_blockNumber`. The range is
+bounded by `MAX_BLOCKS` so a long outage re-reads a bounded window rather than
+asking for a day of logs and being refused — and the cursor means a restart
+resumes instead of rescanning (§39).
+"""
+from __future__ import annotations
+
+import time
+
+from audit import chains
+from data import engine
+from data.repo import safe
+
+# keccak256("Transfer(address,address,uint256)") and a zero 32-byte topic.
+TRANSFER_TOPIC = ("0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55"
+                  "a4df523b3ef")
+ZERO_TOPIC = "0x" + "00" * 32
+
+SOURCE = "rpc_first_mint"
+
+# Per-chain RPC for this query specifically.
+#
+# NOT `chain.rpc`: the RPC the rest of the bot uses for Ethereum
+# (publicnode) refuses address-less log queries outright, and swapping the
+# shared endpoint to satisfy this one caller would change every other call
+# the bot makes. One override, named, with the measurement that justifies it.
+LOG_RPC = {
+    "ethereum": "https://eth.drpc.org",
+}
+
+# What each chain can actually do, measured rather than assumed. Read by the
+# dashboard, the /health block and the tests, so there is one answer.
+COVERAGE = {
+    "ethereum": {"creation": "full", "via": "address-less eth_getLogs",
+                 "note": "public RPC refuses this; a named endpoint answers"},
+    "base": {"creation": "full", "via": "address-less eth_getLogs",
+             "note": None},
+    "robinhood": {"creation": "full", "via": "address-less eth_getLogs",
+                  "note": None},
+    "bnb": {"creation": "none", "via": None,
+            "note": "no free RPC answers an address-less log query; pools only"},
+    "solana": {"creation": "none", "via": None,
+               "note": "the token program emits >100 signatures a second, "
+                       "which cannot be paged on any budget; pools only"},
+}
+
+# How many blocks one pass will ask for. Sized from the measurements above so
+# the answer stays inside what each RPC will serve in one response.
+MAX_BLOCKS = {"ethereum": 40, "base": 240, "robinhood": 240}
+DEFAULT_MAX_BLOCKS = 40
+
+# Never start further back than this on a cold cursor. A first run should
+# cover the recent past, not attempt the chain's history.
+COLD_START_BLOCKS = 30
+
+# A token that mints to many addresses in its first block is a distribution,
+# not a launch, and a token minted thousands of times is a rebasing or
+# wrapper contract. Neither is the "somebody just launched something" event
+# this feed is for. Cheap, computed from logs already in hand.
+MAX_MINTS_PER_TOKEN = 40
+
+
+def _now() -> int:
+    return int(time.time())
+
+
+def supported(chain) -> bool:
+    key = getattr(chain, "key", chain)
+    return COVERAGE.get(key, {}).get("creation") == "full"
+
+
+@safe(None)
+def cursor(chain: str) -> dict | None:
+    return engine.one("SELECT * FROM deploy_cursors WHERE chain=? AND source=?",
+                      (chain, SOURCE))
+
+
+@safe(False)
+def advance(chain: str, block: int, note: str | None = None) -> bool:
+    """Move the cursor. Called only AFTER the range's rows are committed.
+
+    A crash between the read and the write re-reads the range, and re-reading
+    is free of consequence because `record_deployment` is an upsert keyed on
+    (chain, token). Advancing first would lose whatever was in flight.
+    """
+    return engine.execute(
+        "INSERT INTO deploy_cursors(chain,source,cursor_num,cursor_ts,"
+        "updated_at,note) VALUES(?,?,?,?,?,?) "
+        "ON CONFLICT (chain,source) DO UPDATE SET cursor_num=excluded.cursor_num, "
+        "cursor_ts=excluded.cursor_ts, updated_at=excluded.updated_at, "
+        "note=excluded.note",
+        (chain, SOURCE, int(block), _now(), _now(), note), write=True)
+
+
+async def _rpc(client, url: str, method: str, params: list):
+    r = await client.post(url, json={"jsonrpc": "2.0", "id": 1,
+                                     "method": method, "params": params},
+                          timeout=25)
+    j = r.json()
+    if isinstance(j, dict) and j.get("error"):
+        raise RuntimeError(str(j["error"])[:140])
+    return (j or {}).get("result")
+
+
+async def poll(client, chain) -> dict:
+    """One chain-wide scan for tokens that came into existence.
+
+    Returns the same event shape `deploy_feed` produces, so the worker can
+    treat both feeds identically and the store can merge them onto one row.
+    Never raises: a refusing RPC is an error string and an empty event list,
+    which §36 requires to mean "we do not know", never "nothing was deployed".
+    """
+    ch = chains.get(chain) if isinstance(chain, str) else chain
+    key = getattr(ch, "key", str(chain))
+    out = {"chain": key, "events": [], "calls": 0, "error": None,
+           "from_block": None, "to_block": None, "source": SOURCE}
+    if ch is None or not supported(ch):
+        out["error"] = (COVERAGE.get(key, {}).get("note")
+                        or f"{key} has no creation feed")
+        return out
+
+    url = LOG_RPC.get(key) or (ch.rpc[0] if isinstance(ch.rpc, (list, tuple))
+                               else ch.rpc)
+    if not url:
+        out["error"] = f"{key} has no RPC configured"
+        return out
+
+    try:
+        head = int(await _rpc(client, url, "eth_blockNumber", []), 16)
+        out["calls"] += 1
+    except Exception as e:
+        out["error"] = f"head: {type(e).__name__}: {str(e)[:90]}"
+        return out
+
+    width = MAX_BLOCKS.get(key, DEFAULT_MAX_BLOCKS)
+    cur = cursor(key) or {}
+    start = cur.get("cursor_num")
+    if not start or start > head:
+        start = head - COLD_START_BLOCKS
+    # Bounded catch-up: after an outage this walks forward a window per pass
+    # rather than asking for the whole gap and being refused.
+    from_block = max(0, int(start) + 1)
+    to_block = min(head, from_block + width - 1)
+    if to_block < from_block:
+        return out                          # nothing new since last pass
+    out["from_block"], out["to_block"] = from_block, to_block
+
+    try:
+        logs = await _rpc(client, url, "eth_getLogs", [{
+            "fromBlock": hex(from_block), "toBlock": hex(to_block),
+            "topics": [TRANSFER_TOPIC, ZERO_TOPIC]}])
+        out["calls"] += 1
+    except Exception as e:
+        # The cursor is NOT advanced. The range is retried next pass, which is
+        # what stops a bad minute becoming a permanent hole in the record.
+        out["error"] = f"getLogs: {type(e).__name__}: {str(e)[:90]}"
+        return out
+
+    out["events"] = _events(key, logs or [], to_block)
+    advance(key, to_block, note=f"{len(out['events'])} creation(s)")
+    return out
+
+
+def _events(key: str, logs: list, to_block: int) -> list[dict]:
+    """Group mint logs into one event per token, oldest log first.
+
+    A token mints many times; the FIRST mint is the creation and the rest are
+    the same event repeated. Keeping the earliest log per contract is what
+    makes `deployed_at` the deployment time rather than the time of whichever
+    mint happened to be in this window (§41 Case B).
+    """
+    by_token: dict[str, dict] = {}
+    for log in logs:
+        addr = (log.get("address") or "").lower()
+        if not addr:
+            continue
+        try:
+            blk = int(log.get("blockNumber") or "0x0", 16)
+            idx = int(log.get("logIndex") or "0x0", 16)
+        except (TypeError, ValueError):
+            continue
+        hit = by_token.get(addr)
+        if hit is None:
+            by_token[addr] = {"block": blk, "index": idx, "count": 1,
+                              "tx": log.get("transactionHash")}
+        else:
+            hit["count"] += 1
+            if (blk, idx) < (hit["block"], hit["index"]):
+                hit.update(block=blk, index=idx, tx=log.get("transactionHash"))
+
+    events = []
+    for addr, hit in by_token.items():
+        if hit["count"] > MAX_MINTS_PER_TOKEN:
+            continue                # a rebasing/wrapper contract, not a launch
+        events.append({
+            "chain": key,
+            "token": addr,
+            "pool": None,
+            "symbol": None,
+            "name": None,
+            "deploy_tx": hit["tx"],
+            # Deliberately absent: a block number is not a timestamp, and
+            # guessing one from the head block would put a wrong time on a
+            # permanent record. `deploy_intel` fills it from the block when it
+            # enriches, and until then the row honestly has none.
+            "deployed_at": None,
+            "block": hit["block"],
+            "detected_at": _now(),
+            "source": SOURCE,
+            "kind": "token_creation",
+            "liq_usd": None,
+            "fdv_usd": None,
+            "mint_logs": hit["count"],
+        })
+    # Oldest block first, so the earliest creation in the window is recorded
+    # first and a budget that runs out cuts the newest rather than the oldest.
+    events.sort(key=lambda e: e["block"])
+    return events
+
+
+@safe({})
+def health() -> dict:
+    """Where each chain's scan has reached, and what it cannot do."""
+    rows = {r["chain"]: r for r in
+            (engine.query("SELECT * FROM deploy_cursors WHERE source=?",
+                          (SOURCE,)) or [])}
+    out = {}
+    for key, cov in COVERAGE.items():
+        cur = rows.get(key) or {}
+        out[key] = {**cov,
+                    "cursor_block": cur.get("cursor_num"),
+                    "updated_at": cur.get("updated_at"),
+                    "note_last": cur.get("note")}
+    return out

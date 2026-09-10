@@ -24,7 +24,8 @@ import time
 
 from audit import chains
 from data import deploy_store
-from services import deploy_feed, deploy_intel, deploy_settings
+from intel import deploy_priority
+from services import deploy_feed, deploy_mints, deploy_intel, deploy_settings
 
 POLL_SECONDS = 60
 
@@ -36,93 +37,168 @@ STATE: dict = {"last_pass_ts": None, "detected": 0, "stored": 0,
                "calls": 0, "chats": 0}
 
 
+# Which chains the COLLECTOR watches, independent of anyone's settings.
+#
+# §7 and §8: collection is always-on and cheap; alerting is user-controlled.
+# Before this, `pass_once` returned immediately when no chat had /deployintel
+# enabled, and only polled chains an enabled chat had asked for -- so the
+# permanent deployment record had a hole for every hour nobody was listening,
+# and §41 Case H ("deployment occurs while /deployintel is OFF -- raw
+# deployment may still be collected") could not pass by construction.
+#
+# The record is what every later first-ever and dormancy verdict is built
+# from, and it cannot be assembled retroactively. So the collector runs on its
+# own list and the chats decide only who hears about it.
+COLLECT_CHAINS = ("solana", "ethereum", "base", "bnb", "robinhood")
+
+
+# What the collector will still enrich when NOBODY is listening. Small,
+# because nothing will be sent -- but not zero, because a deployer resolved
+# today is what makes tomorrow's first-ever verdict true rather than
+# merely observed.
+IDLE_ENRICH_PER_POLL = 3
+
+
+async def collect(client, *, now=None) -> dict:
+    """Stage A: what was deployed. Runs whether or not anybody is listening.
+
+    Two feeds, merged onto one row per (chain, token) by
+    `deploy_store.record_deployment`:
+
+        rpc_first_mint   chain-wide token creation, needs no pool (§1)
+        gt_new_pools     new pools, which catch what the mint scan cannot
+
+    Each row is scored for priority from local data only, so the enrichment
+    budget can buy the best candidates rather than the first to arrive.
+    """
+    now = int(now or time.time())
+    out = {"detected": 0, "stored": 0, "calls": 0, "errors": {},
+           "by_source": {}, "chains": 0}
+
+    events: list[dict] = []
+    for key in COLLECT_CHAINS:
+        ch = chains.get(key)
+        if not ch:
+            continue
+        out["chains"] += 1
+
+        # The creation scan first: it sees a launch before a pool exists, so
+        # when both feeds have the token this is the one that set its time.
+        if deploy_mints.supported(ch):
+            res = await deploy_mints.poll(client, ch)
+            out["calls"] += res.get("calls") or 0
+            if res.get("error"):
+                out["errors"][f"{key}:mints"] = res["error"]
+            got = res.get("events") or []
+            events.extend(got)
+            for e in got:
+                src = e.get("source") or "unknown"
+                out["by_source"][src] = out["by_source"].get(src, 0) + 1
+
+        if ch.can(chains.DEPLOY_FEED):
+            await asyncio.sleep(deploy_feed.PAGE_PAUSE)
+            res = await deploy_feed.poll(client, ch)
+            out["calls"] += res.get("calls") or 0
+            if res.get("error"):
+                out["errors"][f"{key}:pools"] = res["error"]
+            got = res.get("events") or []
+            events.extend(got)
+            for e in got:
+                src = e.get("source") or "unknown"
+                out["by_source"][src] = out["by_source"].get(src, 0) + 1
+
+    out["detected"] = len(events)
+
+    for ev in events:
+        # The mint feed knows the transaction that created the supply, so the
+        # sender is one call away rather than three -- but even that is not
+        # spent here. Priority is scored from what is already local, and the
+        # deployer it looks up is whichever earlier pass resolved.
+        known = deploy_store.deployer_of(ev["chain"], ev["token"])
+        stats = deploy_intel.priority_stats(ev, known)
+        pri = deploy_priority.score(stats)
+        if deploy_store.record_deployment(
+                ev, None, stage=1, priority=pri.score,
+                priority_why=pri.as_dict()):
+            out["stored"] += 1
+    return out
+
+
 async def pass_once(client, *, send=None, now: int | None = None,
                     helius=None) -> dict:
-    """One poll of every chain any chat is watching.
+    """One full cycle: collect, then enrich the best of what is waiting.
 
-    `send` is an async callable (chat_id, text, keyboard) so the loop can be
-    driven by a test without a Telegram token. Returns what it did.
+    The two halves are deliberately independent. Collection runs on every
+    pass; enrichment spends a bounded budget on the highest-priority rows in
+    the queue, whether they arrived this minute or three passes ago (§23).
     """
     now = int(now or time.time())
     out = {"detected": 0, "stored": 0, "enriched": 0, "alerted": 0,
-           "excluded": {}, "errors": {}, "calls": 0, "chats": 0}
+           "excluded": {}, "errors": {}, "calls": 0, "chats": 0,
+           "queued": 0, "failed": 0, "by_source": {}}
+
+    # --- Stage A: always-on -------------------------------------------
+    got = await collect(client, now=now)
+    for k in ("detected", "stored", "calls"):
+        out[k] += got.get(k) or 0
+    out["errors"].update(got.get("errors") or {})
+    out["by_source"] = got.get("by_source") or {}
 
     chats = deploy_settings.enabled_chats()
     out["chats"] = len(chats)
-    if not chats:
-        return out                       # nobody is listening; spend nothing
 
-    # The union of what anyone wants, so a chain is polled once however many
-    # chats asked for it.
-    wanted: set[str] = set()
-    for c in chats:
-        wanted.update(c["settings"]["chains"])
-
-    events: list[dict] = []
-    for key in sorted(wanted):
-        ch = chains.get(key)
-        if not ch or not ch.can(chains.DEPLOY_FEED):
-            continue
-        if events:
-            await asyncio.sleep(deploy_feed.PAGE_PAUSE)
-        res = await deploy_feed.poll(client, ch)
-        out["calls"] += res.get("calls") or 0
-        if res.get("error"):
-            out["errors"][key] = res["error"]
-        events.extend(res.get("events") or [])
-    out["detected"] = len(events)
-
-    # Drop what is already on record, per chain, in one query each.
-    fresh: list[dict] = []
-    by_chain: dict[str, list[dict]] = {}
-    for e in events:
-        by_chain.setdefault(e["chain"], []).append(e)
-    for rows in by_chain.values():
-        fresh.extend(deploy_feed.unseen(rows))
-
+    # --- Stage B: bounded, prioritised, resumable ----------------------
     # The widest settings any listening chat has, used for the ONE assessment
     # per deployment. Filters are unioned permissively -- a filter is applied
     # per chat afterwards, and excluding here on the strictest chat's behalf
     # would hide a deployment from a chat that wanted it.
-    widest = _widest(chats)
-
-    # The budget buys the BEST candidates, not the first ones to arrive.
     #
-    # Measured on a live pass: 111 deployments detected, 12 enrichable. In
-    # feed order that is an arbitrary 11% sample, and the arbitrariness is the
-    # problem -- a $200k launch and a $1.1k one are equally likely to get the
-    # call. Deepest pool first is the cheapest available proxy for "worth
-    # looking at", and it costs nothing because liquidity is already on the
-    # row from the detection call.
-    fresh.sort(key=lambda e: -(e.get("liq_usd") or 0.0))
+    # With nobody listening it is still worth enriching a little: the record
+    # is the product, and a deployer resolved today is what makes tomorrow's
+    # first-ever verdict true. Bounded far lower, because nothing will be sent.
+    widest = _widest(chats) if chats else deploy_settings.defaults()
+    budget = (deploy_intel.MAX_ENRICH_PER_POLL if chats
+              else IDLE_ENRICH_PER_POLL)
 
-    enriched = 0
-    for ev in fresh:
-        if enriched >= deploy_intel.MAX_ENRICH_PER_POLL:
-            # Stored, not judged. §6 wants the record even when the budget
-            # for judging it is gone -- a deployment we never enriched is
-            # still "this wallet deployed on this date", which is what every
-            # later first-ever and dormancy verdict is built from.
-            deploy_store.record_deployment(ev, None, stage=1)
-            out["stored"] += 1
+    claimed = deploy_store.claim_for_enrichment(limit=budget)
+    out["queued"] = len(claimed)
+
+    for row in claimed:
+        ev = {"chain": row["chain"], "token": row["token"],
+              "pool": row.get("pool"), "symbol": row.get("symbol"),
+              "name": row.get("name"), "source": row.get("source"),
+              "kind": row.get("kind"), "liq_usd": row.get("liq_usd"),
+              "fdv_usd": row.get("fdv_usd"),
+              "deploy_tx": row.get("deploy_tx"),
+              "deployed_at": row.get("deployed_at"),
+              "detected_at": row.get("detected_at")}
+        try:
+            a = await deploy_intel.assess(client, ev, widest, now=now,
+                                          helius=helius)
+        except Exception as e:                       # noqa: BLE001
+            # §36: a provider failing is not "no deployment". The row keeps
+            # its raw facts and its attempt count, and comes back later.
+            deploy_store.mark(row["id"], deploy_store.FAILED,
+                              error=f"{type(e).__name__}: {str(e)[:120]}")
+            out["failed"] += 1
             continue
 
-        a = await deploy_intel.assess(client, ev, widest, now=now,
-                                      helius=helius)
         out["calls"] += a.get("calls") or 0
         if a.get("stage", 1) >= 3:
-            enriched += 1
+            out["enriched"] += 1
         code = (a.get("excluded") or (None,))[0]
         if code:
             out["excluded"][code] = out["excluded"].get(code, 0) + 1
 
         dep_id = deploy_store.record_deployment(
             ev, a.get("resolution"), excluded=a.get("excluded"),
-            stage=a.get("stage", 1))
-        out["stored"] += 1
-        if not dep_id or a.get("excluded"):
+            stage=a.get("stage", 1)) or row["id"]
+        if a.get("excluded"):
+            deploy_store.mark(dep_id, deploy_store.FILTERED, error=code)
             continue
+        deploy_store.mark(dep_id, deploy_store.ENRICHED)
 
+        sent_any = False
         for c in chats:
             ok, _why = deploy_intel.qualifies(a, c["settings"])
             if not ok:
@@ -136,8 +212,10 @@ async def pass_once(client, *, send=None, now: int | None = None,
             if send:
                 await _send_one(send, c["chat_id"], a, dep_id, trigger)
             out["alerted"] += 1
+            sent_any = True
+        if sent_any:
+            deploy_store.mark(dep_id, deploy_store.ALERTED)
 
-    out["enriched"] = enriched
     STATE.update(out)
     STATE["last_pass_ts"] = now
     return out

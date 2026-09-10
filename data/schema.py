@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 
 # --------------------------------------------------------------- reference --
@@ -1118,6 +1118,24 @@ CREATE TABLE IF NOT EXISTS deployments (
 # separate from `alerts`: this holds what the scorer knew THEN, and must never
 # acquire a column that could name a future fact. The outcome of a deployment
 # belongs beside the token's performance, not here.
+# Where the chain-wide log scan got to, per chain.
+#
+# The mint feed reads a block RANGE, so it needs to remember where it stopped
+# or a restart either re-reads a day of blocks or skips whatever landed while
+# the process was down. §39 asks for restart recovery and this is the whole of
+# it: one row per chain, advanced only after the rows from that range are
+# committed, so a crash mid-range re-reads rather than loses.
+TABLES["deploy_cursors"] = """
+CREATE TABLE IF NOT EXISTS deploy_cursors (
+  chain       TEXT_ NOT NULL,
+  source      TEXT_ NOT NULL,
+  cursor_num  INT_,
+  cursor_ts   INT_,
+  updated_at  INT_ NOT NULL,
+  note        TEXT_,
+  PRIMARY KEY (chain, source)
+)"""
+
 TABLES["deployment_alerts"] = """
 CREATE TABLE IF NOT EXISTS deployment_alerts (
   id             PK_,
@@ -1236,6 +1254,11 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_deploy_token ON deployments(chain, token)",
     # The dashboard's recent list, and the 1h/6h/24h/7d/30d filters.
     "CREATE INDEX IF NOT EXISTS ix_deploy_detected ON deployments(detected_at)",
+    # The enrichment queue is read on every pass as "highest priority, not
+    # yet enriched, not attempted too recently". Without this it is a scan
+    # of every deployment ever recorded, which grows without limit.
+    "CREATE INDEX IF NOT EXISTS ix_deploy_queue ON deployments(status, priority)",
+    "CREATE INDEX IF NOT EXISTS ix_deploy_attempt ON deployments(status, last_attempt)",
     "CREATE INDEX IF NOT EXISTS ix_deployalert_sent ON deployment_alerts(sent_at)",
     "CREATE INDEX IF NOT EXISTS ix_deployalert_deployer ON deployment_alerts(chain, deployer)",
 

@@ -436,6 +436,118 @@ Two suites, deliberately:
     python tests.py      3,399 checks — one per bug that actually shipped
     pytest               13 golden tests — conclusions that must not drift
 
+## A new pool is not a deployment (added 2026-09-10)
+
+The distinction the whole deployment feature rests on, and the one it was
+originally built without.
+
+`services/deploy_feed.py` watches GeckoTerminal for new POOLS. That is a real
+signal and it is not deployment detection: a token can exist with no pool, or
+get one hours later, and in both cases the pool feed either misses it or dates
+it wrong. `services/deploy_mints.py` is the other half -- an address-less
+`eth_getLogs` for `Transfer` from the zero address, which is the log a token
+emits when it first mints, whether or not a pool ever follows.
+
+### What each chain can actually do, measured 2026-09-10
+
+| chain | creation detection | how |
+|---|---|---|
+| ethereum | **yes** | address-less `eth_getLogs` via `eth.drpc.org` -- 79 tokens / 30 blocks, 342ms |
+| base | **yes** | same, `mainnet.base.org` -- 83 tokens / 200 blocks, 504ms |
+| robinhood | **yes** | same, its own RPC -- 12 tokens / 200 blocks, 650ms |
+| bnb | **no** | four public RPCs tried, all refuse an address-less log query |
+| solana | **no** | the SPL token program emits >100 signatures per SECOND; paging it is not viable on any budget |
+
+Ethereum needs a NAMED endpoint: `publicnode`, which the rest of the bot uses,
+refuses address-less queries outright. `deploy_mints.LOG_RPC` overrides that
+one call rather than moving the shared endpoint, which would change every
+other call the bot makes.
+
+Those two `no` rows are not bugs to work around. They are in
+`deploy_mints.COVERAGE`, read by `/health` and the tests, so "no deployments on
+BNB" reads as an absent capability rather than a quiet chain.
+
+## Collection is not alerting (added 2026-09-10)
+
+The single worst defect found in the deployment pass, and it was in two places:
+
+```python
+chats = deploy_settings.enabled_chats()
+if chats:                      # app.py, and again inside pass_once
+    ...
+```
+
+With `/deployintel` off in every room, **nothing was collected at all** -- and
+the permanent deployment record is what every later first-ever and dormancy
+verdict is built from. It cannot be reconstructed afterwards. §41 Case H asks
+for the raw event either way, and it could not pass by construction.
+
+Now `deploy_worker.collect` runs on its own `COLLECT_CHAINS` list on every
+pass, regardless of who is listening, and only the SEND is gated per chat.
+Measured after the change: 217 deployments across five chains in 13 provider
+calls with zero chats enabled, 122 of them with no pool at all.
+
+## The three merge rules
+
+Two feeds see one launch, and `record_deployment` upserts on (chain, token).
+Each rule below was a bug before it was a rule:
+
+* **`deployed_at` takes the EARLIEST.** COALESCE keeps whichever feed wrote a
+  value first. The creation scan stores no timestamp until it enriches; the
+  pool feed then arrives with the POOL's creation time, and COALESCE stamped
+  that on the row as the deployment time. §41 Case B is exactly this.
+* **`stage` and `status` only move forward.** `stage` is never NULL, so a
+  later stage-1 sighting of an already-enriched token reset it to 1 -- paying
+  to enrich it twice and making it eligible to alert again.
+* **`source` accumulates.** `first_source` records which feed saw it first
+  (the interesting fact: "we knew before it had a pool"); `sources` holds
+  every feed that has seen it.
+
+## Priority is not liquidity
+
+The worker sorted candidates by `-(liq_usd or 0)`. On a measured pass -- 111
+detections, budget 12 -- the deepest pools bought the entire budget, so a
+dormant whale's $1.1k launch was never examined. §22 forbids this by name.
+
+`intel/deploy_priority.py` scores from what is already local: known wealth,
+dormancy against our own deployment history, prior launch outcomes, funding
+that landed shortly before, and liquidity **capped at 15 of 100**. Measured:
+a rich dormant deployer on a $1.1k pool scores 100; an unknown wallet on a $2M
+pool scores 25.
+
+An absent input scores zero rather than an average, because a priority score
+is a spending decision and a generous prior would spread the budget uniformly
+again. What protects the unknown wallet is not a prior -- it is
+`claim_for_enrichment` coming back for it next pass, because nothing is
+discarded any more.
+
+## The deployment queue
+
+`RAW -> QUEUED -> ENRICHED | FILTERED | FAILED -> ALERTED`, forward only. A
+candidate that misses the budget stays QUEUED and is re-ranked next pass; a
+provider failure marks FAILED with the error and retries with backoff, bounded
+by `max_attempts`. Before this the budget did not defer work, it discarded it.
+
+## The deployer is four roles, not one
+
+On a factory chain the EOA that sent the transaction and the address the
+explorer calls the creator are **different addresses**, and both are correct to
+different questions. The disagreement used to be flattened into a `reason`
+string with the explorer's answer discarded -- so the one case where the roles
+genuinely differ was also the case where one was thrown away.
+
+Stored separately now: `initiator` (the EOA, and what the card names),
+`creator` (the explorer's answer) with `creator_source`, `factory` (the
+contract the EOA called), and `deployer_role`. Live on Base, three tokens:
+all three `factory_user`, one with `initiator != creator` and quality
+correctly `partial`.
+
+On Solana the fee payer of the creation transaction IS the human, because the
+user signs the create instruction even for launchpad tokens -- which is why the
+EVM factory problem has no Solana equivalent. The mint authority is a real and
+different role and is deliberately NOT read: it costs a `getAccountInfo` per
+deployment, so it stays UNKNOWN rather than being assumed equal to the payer.
+
 ## Still open
 
 - **`db.events` is pruned after 7 days**, so `db.position` degrades further with

@@ -53,6 +53,28 @@ import time
 
 from audit import chains
 
+# The roles §4 says must stay distinct, and what each one means.
+#
+# Collapsing them into a single "deployer" is what §4 forbids, and the reason
+# is a real disagreement rather than a taxonomy: on a factory chain the EOA
+# that sent the transaction and the address the explorer calls the contract's
+# creator are DIFFERENT ADDRESSES, and both answers are correct to different
+# questions. Storing one silently means the card names whichever the code
+# happened to prefer.
+#
+#   INITIATOR       the EOA whose transaction brought the token into being.
+#                   The human who pressed go, and what the card names.
+#   CREATOR         whoever the chain records as having created the contract.
+#                   On a factory launch this is the factory's own deployer.
+#   FACTORY         the contract the initiator called, if any. `to == null`
+#                   means they deployed it themselves.
+#   ECONOMIC        which of the above we are treating as the actor. Always
+#                   the initiator today; named so the choice is visible
+#                   rather than implied by which field the card reads.
+ROLE_DIRECT = "direct_creator"      # the EOA deployed it with no factory
+ROLE_VIA_FACTORY = "factory_user"   # the EOA called a factory that deployed it
+ROLE_UNCLEAR = "initiator_only"     # we know who sent it and nothing more
+
 # The four quality states §38 asks for. Ordered worst to best so a caller can
 # compare them without a lookup table.
 UNKNOWN = "unknown"
@@ -94,10 +116,21 @@ class Resolution(dict):
 
 
 def _out(deployer=None, *, quality=UNKNOWN, via=None, tx=None, ts=None,
-         factory=None, reason=None, calls=0) -> Resolution:
+         factory=None, reason=None, calls=0, initiator=None, creator=None,
+         creator_source=None, role=None) -> Resolution:
+    """One resolution. `deployer` is the ECONOMIC actor; the rest is evidence.
+
+    `initiator` defaults to `deployer` because on every route here the
+    economic actor IS the initiator -- but they are separate fields so that a
+    future route which finds a different economic actor does not have to
+    overload one of them to say so.
+    """
     return Resolution(deployer=deployer, quality=quality, via=via, tx=tx,
                       deployed_at=ts, factory=factory, reason=reason,
-                      calls=calls)
+                      calls=calls,
+                      initiator=initiator if initiator is not None else deployer,
+                      creator=creator, creator_source=creator_source,
+                      role=role)
 
 
 async def resolve(client, chain, token: str) -> Resolution:
@@ -181,10 +214,12 @@ async def _evm(client, ch, token: str) -> Resolution:
             pass                                  # a missing time is not a bad deployer
 
     quality, note = HIGH, None
+    creator = None
     second = await _blockscout(client, ch, token)
     if second:
         calls += 1
-        if second.lower() == eoa:
+        creator = second.lower()
+        if creator == eoa:
             quality = VERIFIED
         else:
             # Both are true and they answer different questions: Blockscout
@@ -192,11 +227,23 @@ async def _evm(client, ch, token: str) -> Resolution:
             # the factory's own deployer, while the RPC route names the EOA
             # that called it. Reporting the disagreement is honest; picking a
             # winner silently is not.
+            #
+            # §4: the disagreement is now KEPT rather than reduced to a note.
+            # It used to be flattened into a `reason` string and the explorer's
+            # answer was discarded, so the one case where the two roles are
+            # genuinely different addresses was also the case where we threw
+            # one of them away.
             quality = PARTIAL
-            note = f"explorer names {second.lower()[:10]}…, chain names sender"
+            note = f"explorer names {creator[:10]}…, chain names sender"
+
+    role = (ROLE_VIA_FACTORY if factory else
+            ROLE_DIRECT if creator and creator == eoa else
+            ROLE_UNCLEAR)
 
     return _out(eoa, quality=quality, via="rpc_first_log", tx=tx_hash, ts=ts,
-                factory=factory, reason=note, calls=calls)
+                factory=factory, reason=note, calls=calls,
+                initiator=eoa, creator=creator,
+                creator_source="blockscout" if creator else None, role=role)
 
 
 async def _blockscout(client, ch, token: str) -> str | None:
@@ -278,9 +325,28 @@ async def _solana(client, ch, mint: str) -> Resolution:
 
     programs = sorted({str(i.get("programId") or i.get("program") or "")
                        for i in (msg.get("instructions") or [])} - {""})
-    return _out(signers[0], quality=HIGH, via="oldest_signature", tx=sig,
+
+    # SS5: the roles, from the transaction already in hand.
+    #
+    # The FEE PAYER is `accountKeys[0]` by protocol, not merely the first
+    # signer -- and on Solana it is the human, because the user signs the
+    # create instruction even for launchpad tokens. That is why the EVM
+    # factory problem has no Solana equivalent and why `creator` and
+    # `initiator` are the same address here rather than being guessed apart.
+    #
+    # The MINT AUTHORITY is deliberately NOT read. It is a real and different
+    # role -- on a bonding-curve launch it is the curve, not the human --
+    # but it costs a `getAccountInfo` per deployment and SS34 asks for cheap
+    # collection. It stays UNKNOWN rather than being assumed equal to the
+    # payer, which is what SS33 means by never fabricating certainty.
+    payer = (keys[0].get("pubkey") if keys and isinstance(keys[0], dict)
+             else signers[0])
+    return _out(payer, quality=HIGH, via="oldest_signature", tx=sig,
                 ts=oldest.get("blockTime") or (tx or {}).get("blockTime"),
-                factory=programs[0] if programs else None, calls=calls)
+                factory=programs[0] if programs else None, calls=calls,
+                initiator=payer, creator=payer,
+                creator_source="fee_payer_of_creation_tx",
+                role=ROLE_VIA_FACTORY if programs else ROLE_DIRECT)
 
 
 async def _sol_rpc(client, url: str, method: str, params: list):

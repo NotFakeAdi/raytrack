@@ -29,6 +29,30 @@ from . import engine, schema
 # "already applied" is indistinguishable from "already applied" across two
 # backends that word the error differently.
 COLUMN_MIGRATIONS: list[tuple[str, str]] = [
+    # v12: the deployment queue and the attribution split.
+    #
+    # STATUS is the lifecycle SS24 asks for. Nullable with no DEFAULT on
+    # purpose: an existing row has no status and must not be silently
+    # relabelled RAW by a migration -- `_status_of` derives it from `stage`
+    # for rows written before this column existed.
+    ("deployments", "ADD COLUMN status TEXT_"),
+    ("deployments", "ADD COLUMN priority REAL_"),
+    ("deployments", "ADD COLUMN priority_why JSON_"),
+    ("deployments", "ADD COLUMN attempts INT_"),
+    ("deployments", "ADD COLUMN last_attempt INT_"),
+    ("deployments", "ADD COLUMN last_error TEXT_"),
+    # SS4: the roles a single "deployer" was collapsing. `deployer` stays as
+    # the ECONOMIC actor -- the one the card names -- and these record what it
+    # was derived from, so a factory launch can say both things at once.
+    ("deployments", "ADD COLUMN initiator TEXT_"),
+    ("deployments", "ADD COLUMN creator TEXT_"),
+    ("deployments", "ADD COLUMN creator_source TEXT_"),
+    ("deployments", "ADD COLUMN deployer_role TEXT_"),
+    # Which feed saw it first, kept even when a second feed later updates the
+    # row -- SS38 wants one canonical record, and "we found this before it had
+    # a pool" is the fact that record would otherwise lose.
+    ("deployments", "ADD COLUMN first_source TEXT_"),
+    ("deployments", "ADD COLUMN sources JSON_"),
     # v6: the dormancy verdict, frozen at alert time. Added rather than
     # rebuilt, so a store that already holds alert_intel rows keeps them.
     ("alert_intel", "ADD COLUMN dormancy_confidence REAL_"),

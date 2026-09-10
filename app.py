@@ -781,24 +781,33 @@ async def deployintel_worker() -> None:
     await asyncio.sleep(25)                  # let the store migrate first
     while True:
         try:
+            # NOT gated on anyone having alerts enabled.
+            #
+            # This used to be `if chats:` -- so with /deployintel off in every
+            # room the whole pass was skipped, and the permanent deployment
+            # record grew a hole for exactly as long as nobody was listening.
+            # That record is what every later first-ever and dormancy verdict
+            # is built from and it cannot be reconstructed afterwards, which
+            # is why SS7 separates collection from alerting and SS41 Case H
+            # asks for the raw event either way. `pass_once` does its own
+            # gating: it always collects, and only sends where a chat asked.
             chats = deploy_settings.enabled_chats()
-            if chats:
-                wants_solana = any("solana" in c["settings"]["chains"]
-                                   for c in chats)
-                hh = None
-                async with httpx.AsyncClient(
-                        timeout=httpx.Timeout(25.0, connect=8.0),
-                        transport=httpx.AsyncHTTPTransport(retries=1),
-                        headers={"accept": "application/json"}) as hc:
-                    try:
-                        if wants_solana and os.getenv("HELIUS_API_KEY"):
-                            hh = Helius(os.getenv("HELIUS_API_KEY", ""))
-                            await hh.__aenter__()
-                        await deploy_worker.pass_once(
-                            hc, send=_send_deploy_card, helius=hh)
-                    finally:
-                        if hh:
-                            await hh.__aexit__(None, None, None)
+            wants_solana = any("solana" in c["settings"]["chains"]
+                               for c in chats)
+            hh = None
+            async with httpx.AsyncClient(
+                    timeout=httpx.Timeout(25.0, connect=8.0),
+                    transport=httpx.AsyncHTTPTransport(retries=1),
+                    headers={"accept": "application/json"}) as hc:
+                try:
+                    if wants_solana and os.getenv("HELIUS_API_KEY"):
+                        hh = Helius(os.getenv("HELIUS_API_KEY", ""))
+                        await hh.__aenter__()
+                    await deploy_worker.pass_once(
+                        hc, send=_send_deploy_card, helius=hh)
+                finally:
+                    if hh:
+                        await hh.__aexit__(None, None, None)
         except Exception as e:
             print("[deployintel]", type(e).__name__, str(e)[:140])
         await asyncio.sleep(deploy_worker.POLL_SECONDS)
@@ -1656,10 +1665,25 @@ async def health():
     # buyers for exactly that reason before it was instrumented.
     try:
         from services import deploy_settings, deploy_worker
+        from data import deploy_store
+        from services import deploy_mints
         di = deploy_worker.health()
         di["enabled_chats"] = len(deploy_settings.enabled_chats())
+        # What each chain can ACTUALLY detect, measured rather than assumed.
+        # Two of five have no creation feed at all, and a health block that
+        # did not say so would let "no deployments on BNB" read as a quiet
+        # chain rather than as an absent capability.
+        di["creation_coverage"] = deploy_mints.health()
+        # The queue, which is the difference between deferring work and
+        # discarding it. `waiting` climbing without `ENRICHED` moving is the
+        # shape of a budget that is too small, and it is invisible otherwise.
+        di["queue"] = deploy_store.queue_health()
         state["deployintel"] = di
-        if di["enabled_chats"] and di.get("last_pass_ts"):
+        # Collection no longer depends on anybody listening, so staleness is
+        # checked whether or not a chat has alerts on. It used to be gated on
+        # `enabled_chats`, which meant the one configuration where the feed is
+        # most likely to be quietly broken was the one nobody was watching.
+        if di.get("last_pass_ts"):
             behind = int(time.time()) - int(di["last_pass_ts"])
             if behind > 5 * deploy_worker.POLL_SECONDS:
                 missing.append(

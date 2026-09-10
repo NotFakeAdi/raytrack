@@ -25,6 +25,7 @@ import time
 
 from audit import chains
 from data import deploy_store
+from data.models import norm_address
 from data.repo import safe
 from intel import (deploy_filter, deploy_funding, deploy_history, deploy_score,
                    deployer as deployer_intel)
@@ -282,3 +283,74 @@ def qualifies(assessment: dict, settings: dict) -> tuple[bool, str | None]:
     if float(sc["value"]) < floor:
         return False, f"score {sc['value']:.0f} below the {floor:.0f} floor"
     return True, None
+
+
+# ---------------------------------------------------------------- priority --
+
+@safe({})
+def priority_stats(event: dict, deployer: str | None = None) -> dict:
+    """What we already know about this candidate, for free (§22).
+
+    Local reads only -- `wallets`, `deployments`, `funding_edges`. Nothing
+    here calls a provider, which is what lets the worker rank three hundred
+    candidates before deciding which twelve to spend calls on.
+
+    `deployer` is optional: the mint feed knows the creating transaction and
+    can name the sender cheaply, while the pool feed usually cannot. An
+    unknown deployer produces a thinner score, not a wrong one -- the fields
+    it could not read come back absent and `intel.deploy_priority` reports
+    them rather than scoring them as zero.
+    """
+    from data import deploy_store, engine
+    chain = event.get("chain")
+    out = {
+        "liq_usd": event.get("liq_usd"),
+        "age_seconds": None,
+        "deployer_known": False,
+        "deployer_worth": None,
+        "prior_deploys": None,
+        "days_since_last_deploy": None,
+        "best_prior_roi": None,
+        "funding_gap_seconds": None,
+        "funding_usd": None,
+    }
+    ts = event.get("deployed_at") or event.get("detected_at")
+    if ts:
+        out["age_seconds"] = max(0, int(time.time()) - int(ts))
+    if not deployer or not chain:
+        return out
+
+    addr = norm_address(chain, deployer)
+    w = engine.one("SELECT worth_usd, discovery_value, observed_capital "
+                   "FROM wallets WHERE chain=? AND address=?",
+                   (chain, addr)) or {}
+    if w:
+        out["deployer_known"] = True
+        out["deployer_worth"] = w.get("worth_usd") or w.get("observed_capital")
+
+    prior = deploy_store.prior_deployments(chain, addr, before=ts, limit=50)
+    out["prior_deploys"] = len(prior)
+    if prior:
+        last = prior[0].get("deployed_at")
+        if last and ts:
+            out["days_since_last_deploy"] = round((int(ts) - int(last)) / 86400.0, 1)
+        # What their previous launches did, from alerts already measured.
+        # A LEFT JOIN over at most fifty tokens, not a per-row read.
+        toks = [r["token"] for r in prior if r.get("token")][:50]
+        if toks:
+            marks = ",".join("?" for _ in toks)
+            best = engine.scalar(
+                f"SELECT MAX(peak_roi_pct) AS n FROM alerts "
+                f"WHERE chain=? AND token IN ({marks})", (chain, *toks))
+            out["best_prior_roi"] = best
+
+    edge = engine.one(
+        "SELECT usd, ts FROM funding_edges WHERE chain=? AND dst=? "
+        "AND COALESCE(is_exchange,0)=0 ORDER BY ts DESC LIMIT 1",
+        (chain, addr)) or {}
+    if edge.get("ts") and ts:
+        gap = int(ts) - int(edge["ts"])
+        if gap >= 0:
+            out["funding_gap_seconds"] = gap
+            out["funding_usd"] = edge.get("usd")
+    return out

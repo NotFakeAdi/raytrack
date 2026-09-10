@@ -69,6 +69,51 @@ MAX_ENRICH_PER_POLL = 36
 # which only decides whether a token is tradeable at all.
 TIER3_MIN_LIQ_USD = float(os.getenv("DEPLOY_TIER3_MIN_LIQ", "15000"))
 
+# ---------------------------------------------------- is the money real? --
+#
+# A portfolio total prices every holding at whatever the index says, which is
+# not the same as what could be sold.
+#
+# Live 2026-09-11, a card announced a "$6.4M deployer" behind a token nobody
+# could trade. The wallet was read directly afterwards: ONE priced position,
+# 100% of the portfolio, $1,243,804 of a token whose entire pool reserve was
+# $39,822. The number was arithmetically correct and completely unrealisable,
+# and it is exactly the shape a spammer produces -- print a token, hold the
+# supply, let an index quote a market cap against a pool with nothing in it.
+#
+# So concentration is the guard, and majors are exempt because a wallet
+# holding only SOL is holding something it can actually sell.
+CONCENTRATION_MAX = 0.90
+LIQUID_MAJORS = {"SOL", "WSOL", "USDC", "USDT", "ETH", "WETH", "WBTC",
+                 "BNB", "WBNB", "DAI", "USDS"}
+
+
+def wealth_reading(portfolio: dict) -> tuple[float | None, str | None]:
+    """(usable worth, caveat). None means we will not call this wealth.
+
+    Refuses rather than discounts. A wallet whose worth is one illiquid bag
+    has an unknown net worth, not a smaller one -- guessing a haircut would
+    be inventing a number, and "unknown" is a state the cards already print
+    honestly.
+    """
+    if not (portfolio or {}).get("usdKnown"):
+        return None, None
+    total = float(portfolio.get("usdTotal") or 0)
+    if total <= 0:
+        return None, None
+    positions = portfolio.get("positions") or []
+    illiquid = [p for p in positions
+                if str(p.get("symbol") or "").upper() not in LIQUID_MAJORS]
+    if not illiquid:
+        return total, None
+    top = max(illiquid, key=lambda p: float(p.get("usd") or 0))
+    share = float(top.get("usd") or 0) / total
+    if share >= CONCENTRATION_MAX:
+        return None, (f"{share * 100:.0f}% of it is one position "
+                      f"({top.get('symbol')}), which is a bag rather than a "
+                      f"balance")
+    return total, None
+
 
 def earns_deep_enrichment(event: dict, res: dict, *, known_deployer: bool,
                           creation_state: str | None = None) -> tuple[bool, str]:
@@ -207,9 +252,13 @@ async def _live_worth(client, ch, wallet: str) -> tuple[float | None, int]:
         # usdKnown false, and a floor is not a total -- reading one as wealth
         # is what printed "at least $1.0k" over a wallet holding $9,275. An
         # unknown worth stays None here and prints as unknown on the card.
-        if not (p or {}).get("usdKnown"):
-            return None, 1
-        return (p or {}).get("usdTotal"), 1
+        # A total is only wealth if it could be realised. See
+        # `wealth_reading` for the $6.4M card that could not be.
+        usable, caveat = wealth_reading(p or {})
+        if caveat:
+            print(f"[deploy worth] {wallet[:10]} ${float((p or {}).get('usdTotal') or 0):,.0f} "
+                  f"not counted: {caveat}")
+        return usable, 1
     except Exception:                                        # noqa: BLE001
         return None, 1
 

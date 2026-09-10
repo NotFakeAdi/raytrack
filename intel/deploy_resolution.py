@@ -232,3 +232,45 @@ def confirm_creation(explorer_tx: str | None, our_tx: str | None) -> str:
         return CREATION_UNKNOWN
     return (CREATION_CONFIRMED if str(explorer_tx).lower() == str(our_tx).lower()
             else CREATION_REFUTED)
+
+
+# ------------------------------------------------- plain language (§6A) --
+#
+# The dashboard rendered "NO_DEPLOYER / HTTPStatusError 429 ..." where an
+# operator needed "we could not identify the wallet, because the provider
+# rate-limited us". The code remains the grouping key and goes in a tooltip.
+PLAIN = {
+    RESOLVED: "Deployer identified",
+    HISTORY_TOO_DEEP: "The chain no longer serves history that far back",
+    RATE_LIMITED: "The provider rate-limited us",
+    FORBIDDEN: "The provider refused access",
+    PROVIDER_ERROR: "The provider failed",
+    NO_CREATION_FOUND: "No creation event could be found",
+    UNSUPPORTED: "This chain cannot answer that",
+    NOT_A_CREATION: "An existing token minting, not a new launch",
+    PENDING: "Not looked at yet",
+    UNKNOWN: "Could not identify the wallet",
+}
+
+# What the operator should take from it. `evaluable` already says whether the
+# pipeline reached a verdict; this says whether waiting will help.
+OUTLOOK = {
+    RESOLVED: "done",
+    HISTORY_TOO_DEEP: "permanent for this deployment",
+    RATE_LIMITED: "temporary — it will be retried",
+    FORBIDDEN: "permanent unless access changes",
+    PROVIDER_ERROR: "temporary — it will be retried",
+    NO_CREATION_FOUND: "permanent for this deployment",
+    UNSUPPORTED: "permanent on this chain",
+    NOT_A_CREATION: "settled — this is not a launch",
+    PENDING: "queued",
+    UNKNOWN: "unknown",
+}
+
+
+def plain(code: str | None) -> str:
+    return PLAIN.get(code or PENDING, "Could not identify the wallet")
+
+
+def outlook(code: str | None) -> str:
+    return OUTLOOK.get(code or PENDING, "unknown")

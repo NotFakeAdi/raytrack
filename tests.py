@@ -17416,6 +17416,415 @@ def test_the_tier_gate_costs_nothing_to_evaluate():
           deploy_intel.MAX_ENRICH_PER_POLL > 12, True)
 
 
+def _ux_reset():
+    import os
+    import tempfile
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "ux.db"))
+
+
+def test_the_alert_explanation_is_derived_from_the_real_trigger_logic():
+    """§4B. "Do not write generic documentation."
+
+    An explanation somebody typed would describe whatever the rules were on
+    the day it was written and go quietly wrong afterwards. Every threshold
+    sentence is generated from the SAME mapping the disposition layer decides
+    with, so this drives both and asserts they agree -- in both directions,
+    because a rule mentioned that does not apply is as wrong as one omitted.
+    """
+    _ux_reset()
+    from intel import deploy_disposition as dd
+    from services import deploy_explain as ex, deploy_settings as st
+
+    st.save(1, enabled=True, chains=["base"],
+            thresholds={"min_wealth": 50_000, "min_funding": 50_000,
+                        "dormant_days": 180, "min_score": 75})
+    rules = {t["key"]: t for t in ex.rules(1)["triggers"]}
+    check("every trigger is described", set(rules), set(st.TRIGGERS))
+
+    for key, t in rules.items():
+        if t.get("pending"):
+            # A rule nothing can emit describes no conditions on purpose:
+            # listing thresholds for it implies it merely has not matched
+            # yet. It is asserted separately in the pending test.
+            check(f"{key}: a rule that cannot fire lists no conditions",
+                  t["conditions"], [])
+            continue
+        said = " ".join(t["conditions"])
+        check(f"{key}: wealth mentioned iff it gates",
+              "worth at least" in said, key in dd.WEALTH_TRIGGERS)
+        check(f"{key}: funding mentioned iff it gates",
+              "funding into it" in said, key in dd.FUNDING_TRIGGERS)
+        check(f"{key}: dormancy mentioned iff it gates",
+              "quiet for at least" in said, key in dd.DORMANCY_TRIGGERS)
+        check(f"{key}: the score always applies",
+              "scores at least" in said, True)
+        # The half that was wrong when every threshold gated everything.
+        if key not in dd.FUNDING_TRIGGERS:
+            check(f"{key}: says funding does not apply",
+                  any("funding" in n.lower() for n in t["not_applicable"]),
+                  True)
+
+
+def test_changing_a_setting_changes_the_explanation():
+    """§31/§32. The page must not describe yesterday's configuration."""
+    _ux_reset()
+    from services import deploy_explain as ex, deploy_settings as st
+
+    def dormant(cid):
+        return next(t for t in ex.rules(cid)["triggers"]
+                    if t["key"] == "dormant_deploy")
+
+    st.save(2, enabled=True, chains=["base"],
+            thresholds={"min_wealth": 50_000, "dormant_days": 180,
+                        "min_score": 75})
+    before = dormant(2)["sentence"]
+    check("the live numbers are in the sentence",
+          "$50K" in before and "180 days" in before
+          and "75 out of 100" in before, True)
+
+    st.save(2, chains=["solana"],
+            thresholds={"min_wealth": 1_000_000, "dormant_days": 365,
+                        "min_score": 90})
+    after = dormant(2)["sentence"]
+    check("changing them changes the sentence", before == after, False)
+    check("the new wealth is quoted", "$1.0M" in after, True)
+    check("the new gap is quoted", "365 days" in after, True)
+    check("the new score is quoted", "90 out of 100" in after, True)
+    check("and the chain followed too",
+          "Solana" in after and "Base" not in after, True)
+
+    st.save(2, triggers={"dormant_deploy": False})
+    check("a disabled trigger says so", dormant(2)["enabled"], False)
+    check("and is listed under what will not alert",
+          any("Dormant deploy" in w for w in ex.rules(2)["will_not_alert"]),
+          True)
+
+    st.save(2, enabled=False)
+    check("switching the whole feature off leads with that",
+          "OFF" in ex.rules(2)["headline"], True)
+
+
+def test_a_trigger_that_cannot_fire_is_explained_rather_than_described():
+    """A rule nobody can trigger must not read like one that works."""
+    _ux_reset()
+    from services import deploy_explain as ex, deploy_settings as st
+    st.save(3, enabled=True)
+    t = {x["key"]: x for x in ex.rules(3)["triggers"]}["funded_buy"]
+    check("it is flagged as pending", bool(t.get("pending")), True)
+    check("and says what is missing", "feed" in t["pending"], True)
+    check("and appears under what will not alert",
+          any("early buy" in w.lower()
+              for w in ex.rules(3)["will_not_alert"]), True)
+
+
+def test_every_internal_code_has_a_sentence_a_person_can_read():
+    """§1/§24/§26. The dashboard led with codes and explained none of them.
+
+    Asserted over the code lists themselves rather than a fixed set, so a
+    state added later without a sentence fails here instead of surfacing on
+    the page as a bare identifier.
+    """
+    from intel import deploy_disposition as dd
+    from intel import deploy_filter as df
+    from intel import deploy_resolution as rs
+
+    codes = {v for k, v in vars(dd).items()
+             if k.isupper() and isinstance(v, str) and k != "PLAIN"}
+    check("every disposition code has plain language",
+          sorted(c for c in codes if c not in dd.PLAIN), [])
+    check("every resolution state has plain language",
+          sorted(c for c in rs.MEANING if c not in rs.PLAIN), [])
+    check("and an outlook saying whether waiting helps",
+          sorted(c for c in rs.MEANING if c not in rs.OUTLOOK), [])
+
+    filter_codes = (df.CEX, df.BOT, df.MM, df.ARBITRAGE, df.INFRASTRUCTURE,
+                    df.NO_DEPLOYER, df.NOT_TRADEABLE, df.STALE,
+                    df.ESTABLISHED_TOKEN, df.AWAITING_POOL)
+    check("every filter code maps to something readable",
+          [c for c in filter_codes
+           if c not in dd.FROM_EXCLUSION and c not in dd.PLAIN], [])
+    check("no plain text is just the code again",
+          [c for c, t in dd.PLAIN.items() if t.strip() == c], [])
+    check("a rate limit reads as English, not a status code",
+          rs.plain(rs.RATE_LIMITED), "The provider rate-limited us")
+
+
+def test_unresolved_is_not_dismissed_and_the_page_says_which():
+    """§6/§29. Two different things wearing one word.
+
+    "Dismissed" asserts the system judged a deployment and refused it. For
+    most of these rows it could not read them at all, and telling those apart
+    is the whole reason an operator opens the tab.
+    """
+    import io as _io
+    page = _io.open("dashboard/web/src/pages/Deployments.tsx",
+                    encoding="utf-8").read()
+    # The LABEL, not any mention of the word -- the comment explaining why
+    # it was renamed says "Dismissed" on purpose and must not fail this.
+    check("no tab is labelled Dismissed",
+          'label: "Dismissed"' in page, False)
+    check("nor is the tab key still dismissed",
+          'key: "dismissed"' in page, False)
+    check("it is called Unresolved", 'label: "Unresolved"' in page, True)
+    check("and the page explains most were never judged",
+          "never judged" in page, True)
+
+    from intel import deploy_resolution as rs
+    check("a rate limit is not a verdict",
+          rs.evaluable(rs.RATE_LIMITED), False)
+    check("a closed window is not a verdict",
+          rs.evaluable(rs.HISTORY_TOO_DEEP), False)
+    check("but an established token is a real finding",
+          rs.evaluable(rs.NOT_A_CREATION), True)
+
+
+def test_the_rules_endpoint_reads_only_the_store():
+    """§30. Explaining the rules must not call a provider."""
+    import os
+    import socket
+    _ux_reset()
+    os.environ["ADMIN_API_TOKEN"] = "ux-probe"
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from dashboard import api
+
+    app = FastAPI()
+    app.include_router(api.router)
+    client = TestClient(app)
+
+    real = socket.socket.connect
+    reached = []
+
+    def refuse(self, addr, *a, **k):
+        host = addr[0] if isinstance(addr, tuple) else str(addr)
+        if host not in ("127.0.0.1", "::1", "localhost"):
+            reached.append(host)
+            raise AssertionError(host)
+        return real(self, addr, *a, **k)
+
+    socket.socket.connect = refuse
+    try:
+        r = client.get("/admin/api/deployments/rules",
+                       headers={"Authorization": "Bearer ux-probe"})
+    finally:
+        socket.socket.connect = real
+
+    check("the rules endpoint answers", r.status_code, 200)
+    check("without reaching a provider", reached, [])
+    body = r.json()
+    check("it carries the triggers",
+          len(body.get("triggers") or []) >= 4, True)
+    check("and the vocabulary the page renders with",
+          bool((body.get("vocabulary") or {}).get("resolution")), True)
+    check("it is behind auth",
+          client.get("/admin/api/deployments/rules").status_code, 401)
+
+
+def test_all_five_chains_appear_wherever_chains_are_listed():
+    """§34.1. A hardcoded React list is how a chain goes missing."""
+    _ux_reset()
+    from audit import chains
+    from services import deploy_explain as ex, deploy_settings as st
+
+    expected = {c.key for c in chains.ALL if c.can(chains.DEPLOY_FEED)}
+    check("five chains carry the deployment feed", len(expected), 5)
+    check("the vocabulary lists them all",
+          {c["key"] for c in st.vocabulary()["chains"]}, expected)
+    check("and so does the rules explanation",
+          {c["key"] for c in ex.rules(1)["chains"]}, expected)
+    check("the two wealth-blind chains are flagged",
+          {c["key"] for c in ex.rules(1)["chains"] if c["limitation"]},
+          {"bnb", "robinhood"})
+
+
+def test_the_navigation_lost_no_page():
+    """§2 regrouped the sidebar. A reorganisation that drops a page is a
+    regression wearing a tidy hat, so this compares the nav against the
+    router rather than against a list somebody maintains."""
+    import io as _io
+    import re
+    app = _io.open("dashboard/web/src/App.tsx", encoding="utf-8").read()
+    main = _io.open("dashboard/web/src/main.tsx", encoding="utf-8").read()
+    nav = set(re.findall(r'\["([a-z]*)",', app))
+    routes = set(re.findall(r'path: "([a-z]+)"', main))
+    # `watches` is reached from the watchboard rather than the sidebar, and
+    # was already unlisted before the regrouping.
+    check("every navigable route is in the sidebar",
+          sorted(routes - nav - {"watches"}), [])
+    check("and the sidebar points at nothing that does not exist",
+          sorted(nav - routes - {""}), [])
+    check("deployment intel is reachable", "deployments" in nav, True)
+
+
+def test_a_token_spammer_pausing_for_ten_minutes_is_not_a_dormant_deployer():
+    """Reported live: "RICH DORMANT DEPLOY / Last deploy: 0 days ago".
+
+    The wallet was minting a token every couple of minutes -- GMGN showed a
+    launch every 15 minutes or so, 1-3 holders each, $26 of liquidity against
+    a quoted $1.3M cap -- and had paused for ten minutes. Ten against a
+    two-minute median is 5x, which cleared RATIO_STRONG exactly as eighteen
+    months against six would have, so the card read DORMANT DEPLOYER at
+    88/100 confidence with a gap of 0 days.
+
+    The module's own docstring says a threshold cannot tell a wallet that
+    STOPPED from one that is SLOW. The converse was never guarded: a ratio
+    cannot tell a real return from a spammer's coffee break.
+    """
+    import time
+    from intel import deploy_history as dh
+    now = int(time.time())
+
+    def spammer(pause_minutes, every=2, n=12):
+        t, out = now - pause_minutes * 60, []
+        for _ in range(n):
+            out.append({"deployed_at": t})
+            t -= every * 60
+        return dh.classify(out, now)
+
+    bad = spammer(10)
+    check("a ten-minute pause is not dormancy",
+          bad["classification"], dh.REPEAT)
+    check("and the confidence is not 88", bad["confidence"], 0.0)
+    check("the reason says why it was refused",
+          "too recent" in bad["why"][0], True)
+    # The old card printed "0 days ago", which is unreadable. Minutes now.
+    check("and it speaks in minutes rather than 0d",
+          "10m" in bad["why"][0], True)
+
+    for pause, label in ((60, "an hour"), (6 * 60, "six hours"),
+                         (3 * 1440, "three days")):
+        check(f"nor is {label}", spammer(pause)["classification"], dh.REPEAT)
+
+    # The floor must not break the case the ratio exists for.
+    weekly = dh.classify([{"deployed_at": now - int(d * 86400)}
+                          for d in (120, 127, 134, 141, 148, 155, 162, 169)],
+                         now)
+    check("a weekly deployer gone four months is still dormant",
+          weekly["classification"], dh.DORMANT)
+    check("with real confidence", weekly["confidence"] >= 90, True)
+    check("and a ten-day pause on a two-minute cadence still counts",
+          spammer(10 * 1440)["classification"], dh.DORMANT)
+
+
+def test_a_portfolio_that_is_one_illiquid_bag_is_not_wealth():
+    """The other half of the same bad card: "$6.4M deployer".
+
+    Read directly afterwards, that wallet held ONE priced position, 100% of
+    its portfolio: $1,243,804 of a token whose entire pool reserve was
+    $39,822. The total was arithmetically correct and completely
+    unrealisable -- print a token, hold the supply, let an index quote a cap
+    against a pool with nothing in it.
+
+    It refuses rather than discounting. A haircut would be inventing a
+    number; "unknown" is a state the cards already print honestly.
+    """
+    from services.deploy_intel import (CONCENTRATION_MAX,
+                                       wealth_reading as read)
+
+    spoof = {"usdKnown": True, "usdTotal": 1_243_804.0,
+             "positions": [{"symbol": "GOAT", "usd": 1_243_804.0}]}
+    usd, why = read(spoof)
+    check("a wallet holding one illiquid token is not counted as rich",
+          usd, None)
+    check("and it says what it saw", "one position" in (why or ""), True)
+    check("naming the position", "GOAT" in (why or ""), True)
+
+    # Majors are exempt: a wallet holding only SOL can actually sell it.
+    whale = {"usdKnown": True, "usdTotal": 6_000_000.0,
+             "positions": [{"symbol": "SOL", "usd": 5_800_000.0},
+                           {"symbol": "JUP", "usd": 200_000.0}]}
+    check("a wallet holding SOL is still rich", read(whale)[0], 6_000_000.0)
+    check("with no caveat", read(whale)[1], None)
+
+    spread = {"usdKnown": True, "usdTotal": 900_000.0,
+              "positions": [{"symbol": "A", "usd": 400_000.0},
+                            {"symbol": "B", "usd": 300_000.0},
+                            {"symbol": "C", "usd": 200_000.0}]}
+    check("a diversified wallet is unaffected", read(spread)[0], 900_000.0)
+
+    # Just under the line still counts; the guard is for the extreme case.
+    edge = {"usdKnown": True, "usdTotal": 1_000_000.0,
+            "positions": [{"symbol": "X", "usd": 850_000.0},
+                          {"symbol": "SOL", "usd": 150_000.0}]}
+    check("85% in one position is under the bar",
+          read(edge)[0] is not None, CONCENTRATION_MAX > 0.85)
+
+    check("an unreadable portfolio stays unknown, not zero",
+          read({"usdKnown": False}), (None, None))
+
+
+def test_the_card_carries_the_full_deployer_address():
+    """Reported live: "can't copy the deployer ca directly".
+
+    The contract was printed in full and the deployer only as `B4dG1P…N81f`.
+    The copy button is a Bot API 7.11 feature that older and third-party
+    clients ignore silently, so the shortened form was all some readers
+    could reach. A tap-to-copy code block works everywhere.
+    """
+    import re
+    import time
+    from audit import render
+    from intel import deploy_history as dh, deploy_score as ds
+
+    now = int(time.time())
+    dep = "B4dG1P9naXUBpNJMdg5NMQcB4U796gSQ2fG8hiSiN81f"
+    fnd = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+    tok = "9mCtRsjp9FBZHs7rF7ouJZnHrwnWWusQexSKAbtHTmtU"
+    hist = dh.classify([], now, coverage_from=now - 200 * 86400)
+    funding = {"funder": fnd, "usd": 90_000.0, "gap_seconds": 200,
+               "is_exchange": False, "searched": True}
+    a = {"event": {"chain": "solana", "token": tok, "symbol": "T",
+                   "age_seconds": 60, "liq_usd": 134_000.0,
+                   "fdv_usd": 141_000.0, "source": "test"},
+         "resolution": {"deployer": dep, "quality": "high"},
+         "history": hist, "funding": funding, "worth": 6_400_000.0,
+         "score": ds.score(worth_usd=6.4e6, history=hist, funding=funding,
+                           token={"liq_usd": 134_000.0,
+                                  "fdv_usd": 141_000.0}),
+         "trigger": "funded_deploy"}
+
+    card = render.deploy_alert(a)
+    text = re.sub(r"<[^>]+>", "", card)
+    check("the contract is in full", tok in text, True)
+    check("the deployer is too", dep in text, True)
+    check("and the funder", fnd in text, True)
+    check("while the readable short form is still there",
+          "B4dG1P" in text, True)
+    check("the card still fits", len(card) <= render.CAP, True)
+
+    # An exchange funder is not a counterparty worth printing in full.
+    a["funding"] = {**funding, "is_exchange": True}
+    check("an exchange funder is not spelled out",
+          fnd in re.sub(r"<[^>]+>", "", render.deploy_alert(a)), False)
+
+    # And the buttons still carry the raw values.
+    kb = render.deploy_keyboard(a)
+    copies = [b["copy_text"]["text"] for row in kb["inline_keyboard"]
+              for b in row if "copy_text" in b]
+    check("the copy buttons carry full addresses", dep in copies, True)
+
+
+def test_an_unchecked_funding_trace_is_reported_once():
+    """The live card read "Not checked: funding trace, funding trace, ...".
+
+    Two branches appended the same label: the searched-flag guard, and the
+    ordinary "no funding supplied" path it fell into afterwards.
+    """
+    import time
+    from intel import deploy_history as dh, deploy_score as ds
+    now = int(time.time())
+    hist = dh.classify([], now)
+    out = ds.score(worth_usd=5e6, history=hist,
+                   funding={"funder": None, "usd": None, "searched": False,
+                            "reason": "wallet history too deep"},
+                   token={"liq_usd": 40_000.0, "fdv_usd": 200_000.0})
+    check("funding trace is listed once",
+          out["missing"].count("funding trace"), 1)
+    check("and nothing else is duplicated",
+          len(out["missing"]), len(set(out["missing"])))
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

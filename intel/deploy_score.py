@@ -152,7 +152,9 @@ def score(*, worth_usd=None, history=None, funding=None, track_record=None,
     # anywhere else without the key is treated as searched, because every
     # pre-existing caller passed one only when it had a real answer.
     if funding and not funding.get("searched", True):
-        missing.append("funding trace")
+        # Set to None so the block below reports it once. Appending here AND
+        # falling into the `else: missing.append(...)` below printed
+        # "Not checked: funding trace, funding trace" on a live card.
         funding = None
     if funding:
         usd = funding.get("usd")

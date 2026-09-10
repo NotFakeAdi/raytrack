@@ -17,6 +17,15 @@ import { RefreshProvider } from "./lib/refresh";
 import SearchBox from "./components/SearchBox";
 import StatusBar from "./components/StatusBar";
 
+// §2. Grouped by the question a page answers rather than by which service
+// wrote it. Two changes carry most of the benefit: "Market" split into
+// TOKENS (the things) and left Alerts beside the deployment alerts it is
+// constantly confused with, and Users moved out of Analytics, where it sat
+// next to Performance and Behaviour and looked like a metric.
+//
+// Nothing is removed. Every page that existed is still reachable, at the
+// same route, because a reorganisation that loses a page is a regression
+// wearing a tidy hat.
 const GROUPS: { title: string; pages: [string, string, string][] }[] = [
   {
     title: "Command",
@@ -31,6 +40,15 @@ const GROUPS: { title: string; pages: [string, string, string][] }[] = [
     pages: [["deployments", "Deployment intel", "◆"]],
   },
   {
+    title: "Tokens",
+    pages: [
+      ["live", "Watchboard", "◆"],
+      ["tokens", "Tokens", "◇"],
+      ["alerts", "Wallet alerts", "!"],
+      ["scans", "Scans", "⌕"],
+    ],
+  },
+  {
     title: "Wallets",
     pages: [
       ["discovery", "Discovery", "◎"],
@@ -43,20 +61,10 @@ const GROUPS: { title: string; pages: [string, string, string][] }[] = [
     ],
   },
   {
-    title: "Market",
-    pages: [
-      ["live", "Watchlist", "◆"],
-      ["alerts", "Alerts", "!"],
-      ["tokens", "Tokens", "◇"],
-      ["scans", "Scans", "⌕"],
-    ],
-  },
-  {
     title: "Analytics",
     pages: [
       ["performance", "Performance", "▲"],
       ["intelligence", "Behaviour", "❉"],
-      ["users", "Users", "◍"],
     ],
   },
   {
@@ -64,8 +72,9 @@ const GROUPS: { title: string; pages: [string, string, string][] }[] = [
     pages: [
       ["health", "Health", "♥"],
       ["api", "API usage", "⇄"],
-      ["database", "Database", "▤"],
       ["coverage", "Coverage", "▩"],
+      ["database", "Database", "▤"],
+      ["users", "Users", "◍"],
     ],
   },
 ];

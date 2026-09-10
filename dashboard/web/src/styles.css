@@ -699,3 +699,22 @@ table.compare tr.group td { padding-top: 12px; }
   font-size: 11px; color: var(--warn, #f5a524); margin-top: 5px;
   border-top: 1px solid var(--line-soft); padding-top: 5px;
 }
+
+/* --- the alert rulebook (§31) ------------------------------------------- */
+/* One rule per card rather than a table: each is a sentence to read, and a
+   table row makes a sentence look like a value. */
+.rulebook { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); margin-bottom: 12px; }
+.rule { border: 1px solid var(--line); border-left-width: 2px; border-radius: 3px;
+        padding: 9px 11px; background: var(--bg-1); }
+.rule.on { border-left-color: var(--accent); }
+.rule.off { border-left-color: var(--line); opacity: .62; }
+.rule h4 { margin: 0 0 5px; font-size: 11px; letter-spacing: .6px; text-transform: uppercase; }
+.rule p { margin: 0 0 4px; font-size: 12px; line-height: 1.5; color: var(--dim); }
+.rule p.small { font-size: 10.5px; }
+.reasons { margin: 0; padding-left: 16px; font-size: 11.5px; color: var(--dim); line-height: 1.7; }
+.reasons li { margin: 0; }
+/* Two panes side by side, collapsing on a narrow window rather than clipping
+   — §28's clipped-table complaint applies here first. */
+.split { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+.split h4 { margin: 6px 0 6px; font-size: 10.5px; letter-spacing: .7px;
+            text-transform: uppercase; color: var(--muted); }

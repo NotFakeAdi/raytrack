@@ -51,6 +51,10 @@ EXCLUDED_INFRA = "EXCLUDED_INFRA"
 NOT_TRADEABLE = "NOT_TRADEABLE"
 STALE_EVENT = "STALE_EVENT"
 ENRICH_FAILED = "ENRICH_FAILED"
+# An existing token minting again. A filter code that had no disposition
+# mapping, so it fell through as itself and the funnel showed a raw code
+# where every neighbouring row had a sentence.
+ESTABLISHED_TOKEN = "ESTABLISHED_TOKEN"
 NO_CHATS = "NO_CHATS"
 
 # ---- what happened for ONE CHAT ------------------------------------------
@@ -85,6 +89,7 @@ FROM_EXCLUSION = {
     f.ARBITRAGE: EXCLUDED_ARB,
     f.CEX: EXCLUDED_CEX,
     f.INFRASTRUCTURE: EXCLUDED_INFRA,
+    f.ESTABLISHED_TOKEN: ESTABLISHED_TOKEN,
     f.NO_DEPLOYER: NO_DEPLOYER,
     f.NOT_TRADEABLE: NOT_TRADEABLE,
     f.STALE: STALE_EVENT,
@@ -274,3 +279,45 @@ def tally(rows) -> dict:
                             if c not in BENIGN and c != WOULD_ALERT
                             and c != ALERTED),
             "actionable": counts.get(WOULD_ALERT, 0) + counts.get(ALERTED, 0)}
+
+# ---------------------------------------------------- plain language (§1) --
+#
+# The dashboard led with codes like WOULD_ALERT and NOT_TRADEABLE, which are
+# accurate and mean nothing to somebody trying to work out why a quiet hour
+# was quiet. The code stays -- it is the grouping key, and it belongs in a
+# tooltip -- and this is what a person reads first.
+#
+# One table rather than a mapping in each page, because two pages describing
+# the same state differently is how "dismissed" came to mean four things.
+PLAIN = {
+    WOULD_ALERT: "Matches your alert rules",
+    BELOW_SCORE: "Scored below your minimum",
+    CHAIN_DISABLED: "This chain is not selected for this chat",
+    TRIGGER_DISABLED: "This kind of alert is switched off here",
+    MISSING_WEALTH: "The wallet's worth could not be established",
+    MISSING_FUNDING: "No qualifying funding was found",
+    MISSING_HISTORY: "Not enough deployment history to judge the gap",
+    DUPLICATE: "Already sent to this chat",
+    CHAT_DISABLED: "Deployment alerts are off for this chat",
+    SEND_FAILED: "Telegram would not accept the message",
+    NO_TRIGGER: "Nothing about it matches a rule you have on",
+    INSUFFICIENT_EVIDENCE: "Not enough could be read to judge it",
+    AWAITING_POOL: "No pool yet — nothing to act on",
+    NO_DEPLOYER: "The wallet behind it could not be identified",
+    ENRICH_FAILED: "A provider failed while looking into it",
+    EXCLUDED_BOT: "Looks automated",
+    EXCLUDED_MM: "Looks like a market maker",
+    EXCLUDED_ARB: "Looks like arbitrage",
+    EXCLUDED_CEX: "An exchange address",
+    EXCLUDED_INFRA: "Infrastructure, not a person",
+    NOT_TRADEABLE: "No meaningful liquidity yet",
+    STALE_EVENT: "Seen too late to be actionable",
+    ESTABLISHED_TOKEN: "An existing token minting, not a new launch",
+    ALERTED: "Sent",
+    NO_CHATS: "Nobody has deployment alerts on",
+}
+
+
+def plain(code: str | None) -> str:
+    """What an operator reads. The code itself goes in the tooltip."""
+    return PLAIN.get(code or "", code or "Unknown")

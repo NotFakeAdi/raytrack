@@ -1,0 +1,212 @@
+""""Why didn't I get an alert?" — answered from the code that decides it.
+
+§4B and §31. The requirement that shapes this whole file is one line of the
+brief: *do not write generic documentation, derive the explanation from the
+real trigger functions and settings*. So nothing here restates a rule. Every
+sentence is built from three things that already exist and already decide:
+
+    deploy_settings.get(chat)          this chat's live configuration
+    deploy_intel._trigger_for          which trigger a deployment matches
+    deploy_disposition.*_TRIGGERS      which threshold gates which trigger
+
+That last one is the reason this file can exist at all. Until recently every
+threshold applied to every trigger, and a dormant deploy could be refused for
+having no traceable funder -- so any honest description of "when do I get an
+alert" would have had to be wrong or say something absurd. The mapping tables
+made the real rule expressible, and this reads them rather than copying them.
+
+The consequence worth stating: if somebody adds a trigger and forgets to give
+it a threshold row, the explanation says "no thresholds apply to this
+trigger" -- which is TRUE of the new code, visibly odd, and therefore gets
+noticed. A hand-written explanation would have kept describing the old set.
+"""
+from __future__ import annotations
+
+from audit import chains
+from intel import deploy_disposition as dd
+from intel import deploy_history as dh
+from services import deploy_settings as st
+
+# What each trigger is looking for, in words. The CONDITIONS are derived; only
+# this one-line premise is written down, because "what does dormant mean" is a
+# product decision rather than something inferable from a comparison operator.
+PREMISE = {
+    "first_deploy": "a wallet launches something for the first time we can "
+                    "establish",
+    "rich_deploy": "a wallet with real money behind it launches something",
+    "dormant_deploy": "a wallet that used to launch things, went quiet, and "
+                      "has come back",
+    "funded_deploy": "a wealthy wallet funds a fresh wallet, and that wallet "
+                     "launches something shortly after",
+    "funded_buy": "a wealthy wallet funds a fresh wallet, and that wallet "
+                  "buys into a token early",
+}
+
+# Thresholds, in the words an operator uses for them.
+THRESHOLD_WORDS = {
+    "min_wealth": "the wallet is worth at least {money}",
+    "min_funding": "the funding into it is at least {money}",
+    "dormant_days": "it has been quiet for at least {days} days",
+    "min_score": "the deployment scores at least {plain} out of 100",
+}
+
+# Which threshold each trigger actually consults, read from the tables the
+# disposition layer uses to decide. Not a copy -- the same objects.
+GATED_BY = {
+    "min_wealth": dd.WEALTH_TRIGGERS,
+    "min_funding": dd.FUNDING_TRIGGERS,
+    "dormant_days": dd.DORMANCY_TRIGGERS,
+}
+
+
+def _money(v) -> str:
+    v = float(v or 0)
+    if v >= 1e6:
+        return f"${v / 1e6:.1f}M"
+    if v >= 1e3:
+        return f"${v / 1e3:,.0f}K"
+    return f"${v:,.0f}"
+
+
+def _applies(threshold: str, trigger: str) -> bool:
+    """Does this threshold gate this trigger? Asks the real mapping."""
+    gate = GATED_BY.get(threshold)
+    if gate is None:
+        return True                      # min_score applies to everything
+    return trigger in gate
+
+
+def rules(chat_id) -> dict:
+    """The live alert rules for one chat, in plain English.
+
+    Everything is derived. Change a threshold and the sentence changes;
+    turn a trigger off and it moves to the "will not alert" list; add a
+    chain and it appears.
+    """
+    s = st.get(chat_id)
+    th = s["thresholds"]
+    enabled_chains = [c for c in chains.ALL if c.key in s["chains"]]
+
+    out = {
+        "enabled": bool(s["enabled"]),
+        "chat_id": chat_id,
+        "headline": ("Deployment alerts are ON for this chat."
+                     if s["enabled"] else
+                     "Deployment alerts are OFF. Nothing will be sent until "
+                     "you turn them on."),
+        "chains": [{"key": c.key, "name": c.name,
+                    "selected": c.key in s["chains"],
+                    # Said per chain, because it changes what can ever fire
+                    # there and it is the commonest surprise.
+                    "limitation": (None if c.can(chains.PORTFOLIO) else
+                                   "wallet wealth cannot be read on this "
+                                   "chain, so any rule that needs it can "
+                                   "never fire here")}
+                   for c in chains.ALL if c.can(chains.DEPLOY_FEED)],
+        "thresholds": [],
+        "triggers": [],
+        "filters": [],
+        "will_not_alert": [],
+    }
+
+    for key, (name, _default) in st.THRESHOLDS.items():
+        value = th.get(key)
+        gate = GATED_BY.get(key)
+        out["thresholds"].append({
+            "key": key, "name": name, "value": value,
+            "display": (f"{int(value)} days" if key == "dormant_days"
+                        else f"{int(value)}" if key == "min_score"
+                        else _money(value)),
+            # §4B: say outright which triggers a threshold does NOT touch.
+            # This is the half that was wrong before the mapping existed.
+            # Display NAMES, not keys. §1: an internal identifier is never
+            # the first thing a person reads, and "dormant_deploy" was
+            # sitting in a column headed "Applies to".
+            "applies_to": [st.TRIGGERS[t] for t in
+                           (sorted(gate) if gate is not None
+                            else sorted(st.TRIGGERS))
+                           if t in st.TRIGGERS],
+            "applies_to_all": gate is None,
+        })
+
+    for key, name in st.TRIGGERS.items():
+        on = bool(s["triggers"].get(key))
+        conditions = []
+        not_applicable = []
+        for tk, (tname, _d) in st.THRESHOLDS.items():
+            words = THRESHOLD_WORDS.get(tk)
+            if not words:
+                continue
+            if _applies(tk, key):
+                v = th.get(tk)
+                conditions.append(words.format(
+                    money=_money(v), days=int(v or 0), plain=int(v or 0)))
+            else:
+                not_applicable.append(tname)
+
+        entry = {
+            "key": key, "name": name, "enabled": on,
+            "premise": PREMISE.get(key, name),
+            "conditions": conditions,
+            "not_applicable": not_applicable,
+            "chains": [c.name for c in enabled_chains],
+            "sentence": _sentence(key, name, s, conditions),
+        }
+        # A trigger nothing can emit says so rather than describing a rule
+        # that never runs.
+        pending = _pending_reason(key)
+        if pending:
+            entry["pending"] = pending
+            # Nothing about thresholds is useful for a rule that cannot run,
+            # and printing them implies it merely has not matched yet.
+            entry["not_applicable"] = []
+            entry["conditions"] = []
+        out["triggers"].append(entry)
+        if not on:
+            out["will_not_alert"].append(
+                f"{name}: turned off for this chat")
+        elif pending:
+            out["will_not_alert"].append(f"{name}: {pending}")
+
+    for key, name in st.FILTERS.items():
+        on = bool(s["filters"].get(key))
+        out["filters"].append({"key": key, "name": name, "enabled": on})
+        if on:
+            # The stored name already reads correctly ("Exclude CEX"), and
+            # `.capitalize()` on the remainder turned that into "Cex".
+            out["will_not_alert"].append(
+                f"{name} — removed before anything is sent")
+
+    # The other reasons an alert does not arrive, which are not settings at
+    # all. Named from the disposition vocabulary so they cannot drift from
+    # what the pipeline actually reports.
+    for code in (dd.BELOW_SCORE, dd.AWAITING_POOL, dd.CHAIN_DISABLED,
+                 dd.INSUFFICIENT_EVIDENCE, dd.DUPLICATE):
+        out["will_not_alert"].append(dd.PLAIN.get(code, code))
+
+    return out
+
+
+def _sentence(key: str, name: str, s: dict, conditions: list) -> str:
+    """One sentence a person can read, assembled from the live settings."""
+    premise = PREMISE.get(key, name.lower())
+    chain_names = [c.name for c in chains.ALL if c.key in s["chains"]]
+    where = (", ".join(chain_names[:-1]) + " or " + chain_names[-1]
+             if len(chain_names) > 1 else
+             (chain_names[0] if chain_names else "no chain you have selected"))
+    if not conditions:
+        return (f"An alert fires when {premise} on {where}, and it passes "
+                f"your filters.")
+    joined = ", ".join(conditions[:-1])
+    joined = f"{joined} and {conditions[-1]}" if joined else conditions[0]
+    return (f"An alert fires when {premise} on {where}, provided {joined}, "
+            f"and the wallet is not removed by your filters.")
+
+
+def _pending_reason(key: str) -> str | None:
+    """Triggers that cannot fire because nothing feeds them yet."""
+    try:
+        import deployintel_menu as menu
+        return menu.PENDING_TRIGGERS.get(key)
+    except Exception:
+        return None

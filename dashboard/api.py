@@ -1455,7 +1455,16 @@ async def deployments_save(chat_id: int, request: Request,
     deploy_settings.save(chat_id, **{
         k: v for k, v in (body or {}).items()
         if k in ("enabled", "chains", "triggers", "filters", "thresholds")})
-    return deploy_settings.get(chat_id)
+    # §32: the editor writes the SAME record Telegram writes, so the rules
+    # explanation comes back reflecting the change immediately rather than
+    # the page keeping its own idea of what was saved.
+    from services import deploy_explain
+    out = deploy_settings.get(chat_id)
+    out["rules"] = deploy_explain.rules(chat_id)
+    row = deploy_settings._row(chat_id) or {}
+    out["updated_at"] = row.get("updated_at")
+    out["updated_by"] = row.get("updated_by")
+    return out
 
 
 @router.get("/deployments")
@@ -1488,6 +1497,60 @@ def deployments_alerts(window: str = Query("24h"), trigger: str | None = None,
     rows = deploy_store.recent_alerts(since=since, trigger=trigger,
                                       limit=limit)
     return {"window": window, "alerts": rows, "count": len(rows)}
+
+
+@router.get("/deployments/rules")
+def deployments_rules(chat_id: int | None = None,
+                      authorization: str | None = Header(default=None)):
+    """§31. "What exactly causes RayTrack to send me a deployment alert?"
+
+    Derived from `deploy_settings` and the same trigger/threshold mapping the
+    disposition layer decides with, so the answer cannot describe a rule the
+    code does not follow. Change a threshold and the sentence changes.
+
+    With no chat_id it explains the first chat that has alerts on, falling
+    back to the defaults -- so the page says something useful before anybody
+    has configured anything.
+    """
+    _auth(authorization)
+    from services import deploy_explain
+    if chat_id is None:
+        live = deploy_settings.enabled_chats()
+        chat_id = live[0]["chat_id"] if live else 0
+    out = deploy_explain.rules(chat_id)
+    out["vocabulary"] = _deploy_vocabulary()
+    return out
+
+
+def _deploy_vocabulary() -> dict:
+    """Every internal code with the sentence a person reads (§1, §24, §26).
+
+    Served WITH the data rather than kept in TypeScript, for the reason every
+    other vocabulary here is: a code renamed in Python would otherwise keep
+    rendering its old label until somebody noticed.
+    """
+    from intel import deploy_disposition as _dd
+    from intel import deploy_resolution as _rs
+    return {
+        "disposition": {k: {"plain": v,
+                            "evaluable": k not in (
+                                _dd.NO_DEPLOYER, _dd.ENRICH_FAILED)}
+                        for k, v in _dd.PLAIN.items()},
+        "resolution": {k: {"plain": _rs.plain(k),
+                           "outlook": _rs.outlook(k),
+                           "evaluable": _rs.evaluable(k)}
+                       for k in _rs.MEANING},
+        "events": {
+            _rs.CREATION: "Confirmed creation — established as the "
+                          "transaction that made the token",
+            _rs.FIRST_MINT: "First mint observed — evidence, not yet a "
+                            "verdict",
+            _rs.POOL: "Pool discovery — a pool appeared; says nothing about "
+                      "when the token was made",
+            _rs.MULTI: "Seen by more than one feed",
+        },
+        "creation": {k: v for k, v in _rs.CREATION_MEANING.items()},
+    }
 
 
 @router.get("/deployments/funnel")

@@ -3677,6 +3677,22 @@ def deploy_alert(a: dict) -> str:
     L.append("CA:")
     L.append(f"<code>{esc(ev.get('token'))}</code>")
 
+    # And the DEPLOYER in full, for the same reason the contract is: the
+    # copy button is a Telegram 7.11 feature that older or third-party
+    # clients silently ignore, and reported live -- "can't copy the deployer
+    # ca directly". A tap-to-copy code block works everywhere, and the
+    # shortened form above stays because that is what makes the card
+    # readable.
+    if dep:
+        L.append("")
+        L.append("DEPLOYER:")
+        L.append(f"<code>{esc(dep)}</code>")
+    fnd = fund.get("funder")
+    if fnd and not fund.get("is_exchange"):
+        L.append("")
+        L.append("FUNDER:")
+        L.append(f"<code>{esc(fnd)}</code>")
+
     # Where the claim came from, in one line. The feed sees new POOLS rather
     # than every contract creation, and a reader should be able to tell those
     # apart instead of assuming full coverage.

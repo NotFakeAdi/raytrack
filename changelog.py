@@ -16,6 +16,37 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.11.104",
+        "headline": "A spammer pausing for ten minutes was not a dormant whale",
+        "fixed": [
+            "<b>“RICH DORMANT DEPLOY — last deploy: 0 days ago”.</b> "
+            "Dormancy is judged against a wallet’s own rhythm, which is "
+            "right, but nothing stopped that rhythm being measured in "
+            "minutes. A wallet minting a token every couple of minutes that "
+            "paused for ten came out 5x its usual gap, and was announced as "
+            "a dormant deployer at 88/100. A wallet that deployed within the "
+            "last few days is no longer dormant at any ratio.",
+            "<b>The “$6.4M deployer” could not have sold $6.4M.</b> "
+            "Reading that wallet directly: one position, 100% of the "
+            "portfolio, $1.24M of a token whose entire pool held $39.8k. "
+            "Printing a token and holding the supply makes any index quote a "
+            "market cap. A portfolio that is one illiquid bag is now "
+            "reported as unknown rather than as wealth — and a wallet "
+            "holding SOL is unaffected.",
+            "<b>The deployer address is now on the card in full</b>, the way "
+            "the contract already was. The copy button only works on newer "
+            "Telegram clients; a tap-to-copy block works everywhere.",
+            "A card listed “funding trace” twice in what it had not "
+            "checked.",
+        ],
+        "known": [
+            "These were rugs with real-looking numbers. The two guards above "
+            "remove the specific shape that produced them; a token with "
+            "genuine liquidity and a genuinely dormant deployer still "
+            "alerts, which is the point.",
+        ],
+    },
+    {
         "version": "2026.09.11.103",
         "headline": "USDC was in the deployment record, and it should not have been",
         "fixed": [

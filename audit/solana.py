@@ -312,7 +312,11 @@ class SolanaAdapter:
             usd = (info.get("price_info") or {}).get("total_price")
             if not isinstance(usd, (int, float)) or usd <= 0:
                 continue
-            positions.append({"symbol": info.get("symbol") or it["id"][:4], "usd": float(usd)})
+            # `mint` so a caller can tell WHAT the money is in. A portfolio
+            # total is only as meaningful as the liquidity behind its
+            # positions, and without the mint nothing downstream can check.
+            positions.append({"symbol": info.get("symbol") or it["id"][:4],
+                              "usd": float(usd), "mint": it["id"]})
 
         sol_usd = ((res or {}).get("nativeBalance") or {}).get("total_price")
         if isinstance(sol_usd, (int, float)) and sol_usd > 0:

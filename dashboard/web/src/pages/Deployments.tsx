@@ -116,12 +116,54 @@ interface Funnel {
 
 const WINDOWS = ["1h", "6h", "24h", "7d", "30d", "all"];
 
-type Tab = "alerts" | "feed" | "dismissed" | "deployers";
+/** §31. Everything below is DERIVED server-side from the live settings and
+ *  the same trigger/threshold mapping the pipeline decides with, so the page
+ *  cannot describe a rule the code does not follow. */
+interface Rules {
+  enabled: boolean;
+  headline: string;
+  chains: {
+    key: string;
+    name: string;
+    selected: boolean;
+    limitation: string | null;
+  }[];
+  thresholds: {
+    key: string;
+    name: string;
+    display: string;
+    applies_to: string[];
+    applies_to_all: boolean;
+  }[];
+  triggers: {
+    key: string;
+    name: string;
+    enabled: boolean;
+    sentence: string;
+    not_applicable: string[];
+    pending?: string;
+  }[];
+  filters: { key: string; name: string; enabled: boolean }[];
+  will_not_alert: string[];
+  vocabulary: {
+    disposition: Record<string, { plain: string }>;
+    resolution: Record<
+      string,
+      { plain: string; outlook: string; evaluable: boolean }
+    >;
+    events: Record<string, string>;
+  };
+}
+
+type Tab = "alerts" | "feed" | "unresolved" | "deployers";
 
 const TABS: { key: Tab; label: string }[] = [
   { key: "alerts", label: "Alerts" },
-  { key: "feed", label: "Everything detected" },
-  { key: "dismissed", label: "Dismissed" },
+  { key: "feed", label: "Detected" },
+  // §6. "Dismissed" said the system had judged these and refused them. Most
+  // of them it could not read at all, which is a different thing entirely
+  // and the one an operator most needs to tell apart.
+  { key: "unresolved", label: "Unresolved" },
   { key: "deployers", label: "Deployers" },
 ];
 
@@ -135,6 +177,8 @@ export default function Deployments() {
   const [feed, setFeed] = useState<Deployment[]>([]);
   const [deployers, setDeployers] = useState<TopDeployer[]>([]);
   const [funnel, setFunnel] = useState<Funnel | null>(null);
+  const [rules, setRules] = useState<Rules | null>(null);
+  const [showRules, setShowRules] = useState(true);
   /** B12: a discovered deployer need not have alerted to be worth seeing. */
   const [onlyAlerted, setOnlyAlerted] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -169,7 +213,7 @@ export default function Deployments() {
       } else {
         const q = new URLSearchParams({ window: window_, limit: "200" });
         if (chain) q.set("chain", chain);
-        q.set("excluded", tab === "dismissed" ? "true" : "false");
+        q.set("excluded", tab === "unresolved" ? "true" : "false");
         const r = await api.get<{ deployments: Deployment[] }>(
           `/deployments?${q}`,
         );
@@ -187,6 +231,13 @@ export default function Deployments() {
   // The funnel is window-scoped and cheap, and it is the first thing an
   // operator needs when the alert list is empty — so it loads alongside
   // whichever tab is open rather than being a tab of its own.
+  useEffect(() => {
+    api
+      .get<Rules>("/deployments/rules")
+      .then(setRules)
+      .catch(() => setRules(null));
+  }, []);
+
   useEffect(() => {
     api
       .get<Funnel>(`/deployments/funnel?window=${window_}`)
@@ -309,6 +360,98 @@ export default function Deployments() {
         ))}
       </div>
 
+      {/* §31/§4A. The first thing on the page, because it is the first
+          question: "what exactly causes RayTrack to send me one of these?"
+          Every sentence is generated from the live settings and the real
+          trigger/threshold mapping — change a threshold and the wording
+          changes with it. */}
+      {tab === "alerts" && rules && (
+        <Panel
+          title="When will I get an alert?"
+          note={rules.headline}
+          actions={
+            <button className="ghost" onClick={() => setShowRules(!showRules)}>
+              {showRules ? "Hide rules" : "Show rules"}
+            </button>
+          }
+        >
+          {showRules && (
+            <>
+              <div className="rulebook">
+                {rules.triggers.map((t) => (
+                  <div
+                    key={t.key}
+                    className={`rule ${t.enabled && !t.pending ? "on" : "off"}`}
+                  >
+                    <h4>
+                      {t.enabled && !t.pending ? "✅" : t.pending ? "⏳" : "⬜"}{" "}
+                      {t.name}
+                    </h4>
+                    {t.pending ? (
+                      <p className="muted">
+                        Not built yet — {t.pending}. It cannot fire, so it is
+                        shown here rather than hidden.
+                      </p>
+                    ) : t.enabled ? (
+                      <p>{t.sentence}</p>
+                    ) : (
+                      <p className="muted">
+                        Switched off for this chat, so nothing of this kind
+                        will be sent.
+                      </p>
+                    )}
+                    {t.enabled && t.not_applicable.length > 0 && (
+                      <p className="muted small">
+                        Does not apply to this trigger:{" "}
+                        {t.not_applicable.join(", ")}.
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              <div className="split">
+                <div>
+                  <h4>Your thresholds</h4>
+                  <Table
+                    dense
+                    head={["Setting", "Value", "Applies to"]}
+                    rows={rules.thresholds.map((t) => [
+                      t.name,
+                      <b key="v">{t.display}</b>,
+                      t.applies_to_all ? (
+                        <i key="a" className="muted">
+                          every trigger
+                        </i>
+                      ) : (
+                        t.applies_to.join(", ")
+                      ),
+                    ])}
+                  />
+                </div>
+                <div>
+                  <h4>What will not alert</h4>
+                  <ul className="reasons">
+                    {rules.will_not_alert.map((w, i) => (
+                      <li key={i}>{w}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+
+              {rules.chains.some((c) => c.selected && c.limitation) && (
+                <p className="note">
+                  {rules.chains
+                    .filter((c) => c.selected && c.limitation)
+                    .map((c) => `${c.name}: ${c.limitation}`)
+                    .join(" · ")}
+                </p>
+              )}
+            </>
+          )}
+        </Panel>
+      )}
+
       {tab === "alerts" && (
         <Panel
           title="Deployment alerts"
@@ -372,13 +515,13 @@ export default function Deployments() {
         </Panel>
       )}
 
-      {(tab === "feed" || tab === "dismissed") && (
+      {(tab === "feed" || tab === "unresolved") && (
         <Panel
-          title={tab === "feed" ? "Everything detected" : "Dismissed"}
+          title={tab === "feed" ? "Everything detected" : "Unresolved"}
           note={
             tab === "feed"
               ? "Every new deployment the chain-wide feed saw, alerted or not — this is the record first-ever and dormancy verdicts are built from."
-              : "Deployments filtered out before any alert. Stored rather than deleted, so “why did nothing fire on this launch” is answerable."
+              : "Deployments RayTrack could not fully read, or that were filtered before any alert was considered. Most of these were never judged — they were unreadable. Nothing is deleted."
           }
         >
           <Table
@@ -386,7 +529,7 @@ export default function Deployments() {
             empty={
               tab === "feed"
                 ? "Nothing detected in this window."
-                : "Nothing was dismissed in this window."
+                : "Everything in this window was readable."
             }
             head={[
               "Detected",
@@ -394,7 +537,7 @@ export default function Deployments() {
               "MC",
               "Liq",
               "Deployer",
-              tab === "dismissed" ? "Dismissed because" : "Confidence",
+              tab === "unresolved" ? "What we could not establish" : "Confidence",
             ]}
             rows={feed.map((d) => [
               ago(d.detected_at),
@@ -413,7 +556,7 @@ export default function Deployments() {
                   not resolved
                 </i>
               ),
-              tab === "dismissed" ? (
+              tab === "unresolved" ? (
                 // B13. `exclude_detail` now leads with a semantic state --
                 // PROVIDER_RATE_LIMITED, HISTORY_TOO_DEEP, UNSUPPORTED -- and
                 // the raw sentence follows it. Splitting them here is what

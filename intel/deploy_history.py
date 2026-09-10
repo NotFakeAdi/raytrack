@@ -55,10 +55,39 @@ ALLOWED_DAYS = (30, 90, 180, 365)
 RATIO_STRONG = 3.0
 RATIO_MILD = 1.8
 
+# ...and the floor the ratio may not go under, whatever it says.
+#
+# The docstring above is right that a threshold cannot tell a wallet that
+# STOPPED from one that is SLOW. The converse is just as true and was not
+# guarded: a RATIO cannot tell a meaningful return from a spammer pausing for
+# coffee. Both are needed.
+#
+# Live 2026-09-11, a card went out reading "DORMANT DEPLOYER / Last deploy: 0
+# days ago / Dormancy confidence: 88/100". The wallet was minting a token
+# every couple of minutes -- 1-3 holders each, $26 of liquidity -- and had
+# paused for ten. Ten minutes against a two-minute median is 5x, which
+# cleared RATIO_STRONG exactly as eighteen months against six would have.
+#
+# So a wallet that deployed within the last few days is not dormant, however
+# unusual the pause is for it. Well below the 180-day default, because the
+# ratio path exists to catch a weekly deployer gone four months -- that is
+# still caught. It only stops the ratio speaking in minutes.
+MIN_DORMANT_GAP_DAYS = 7.0
+
 # Our feed cannot see further back than it has been running, so a "first
 # deploy" claim needs the wallet to have been reachable for at least this
 # long before we are willing to call it verified rather than observed.
 VERIFY_COVERAGE_DAYS = 90
+
+
+def _gap_words(seconds: float) -> str:
+    """Minutes and hours, because "0d" was what made the bad card unreadable."""
+    s = max(0, int(seconds))
+    if s < 5400:
+        return f"{max(1, s // 60)}m"
+    if s < 172800:
+        return f"{s // 3600}h"
+    return f"{s // 86400}d"
 
 
 def classify(prior: list[dict], now: int | None = None, *,
@@ -116,6 +145,13 @@ def classify(prior: list[dict], now: int | None = None, *,
     # would miss the weekly deployer that vanished for four months, which is
     # the most interesting shape there is.
     dormant = over_threshold or bool(ratio and ratio >= RATIO_STRONG)
+
+    # The absolute floor. A gap measured in minutes is not dormancy at any
+    # ratio -- see MIN_DORMANT_GAP_DAYS for the card this shipped on.
+    if dormant and gap_days < MIN_DORMANT_GAP_DAYS:
+        dormant = False
+        why = [f"deployed {_gap_words(gap)} ago — too recent to be dormant, "
+               f"however unusual that is for this wallet"]
 
     # ...but the wallet's OWN rhythm outranks the absolute threshold whenever
     # there is enough history to know the rhythm. Caught by driving the four

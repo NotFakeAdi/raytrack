@@ -16,6 +16,25 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.10.96",
+        "headline": "Deployment intel explains itself",
+        "added": [
+            "<b>/help has a Deployments page.</b> What sets off an alert, what "
+            "gets filtered out, what the numbers on the card mean, and what it "
+            "cannot do — including that two chains can show you a launch and "
+            "nothing about the wallet behind it.",
+            "<b>Every switch in /deployintel now says what it does</b>, on the "
+            "screen you change it from rather than a help page away.",
+        ],
+        "changed": [
+            "<b>Rich-funded early buy is marked ⏳ instead of ticked.</b> It "
+            "was listed as an ordinary checkbox, but nothing feeds it yet, so "
+            "turning it on did nothing. It now says so and refuses the tap — "
+            "a switch that quietly does nothing is worse than one that admits "
+            "it is not built.",
+        ],
+    },
+    {
         "version": "2026.09.10.95",
         "headline": "Raytrack now watches all five chains for new deployments",
         "added": [

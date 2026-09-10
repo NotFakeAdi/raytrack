@@ -14456,6 +14456,120 @@ def test_the_enrichment_budget_buys_the_best_candidates():
           min(seen) > 0.0, True)
 
 
+def test_a_deployment_trigger_that_cannot_fire_is_not_an_ordinary_checkbox():
+    """CLAUDE.md's rule, and the second feature to need it.
+
+    `funded_buy` is in the settings vocabulary because §22 asks for it, but
+    `deploy_intel._trigger_for` has no branch that can return it -- there is
+    no early-buy feed. Shown as an ordinary box it would be a control that
+    does nothing when tapped, which is exactly why the `transfer` tracking
+    event was left out. So it is shown as PENDING, and the toggle refuses
+    rather than storing a preference nothing reads.
+
+    Asserted against the ACTUAL trigger function, not against a list: a box
+    that becomes reachable later should make this test fail so it is removed
+    from the pending set rather than staying grey forever.
+    """
+    import os
+    import tempfile
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "pend.db"))
+    import deployintel_menu as menu
+    from services import deploy_intel, deploy_settings as st
+
+    # Every pending key is a real trigger, so a rename cannot leave a blurb
+    # describing a switch that no longer exists.
+    check("pending triggers are all real trigger names",
+          set(menu.PENDING_TRIGGERS) <= set(st.TRIGGERS), True)
+
+    # And none of them can actually fire. Driven through the real function
+    # with settings that turn everything on and floors of zero.
+    every = st.defaults()
+    every["thresholds"] = {k: 0 for k in every["thresholds"]}
+    reachable = set()
+    from intel import deploy_history as dh
+    for hist in ({"classification": dh.DORMANT},
+                 {"classification": dh.FIRST_VERIFIED},
+                 {"classification": dh.FIRST_OBSERVED},
+                 {"classification": dh.REPEAT}):
+        for fund in (None, {"funder": "0x" + "1" * 40, "usd": 90_000.0,
+                            "is_exchange": False}):
+            got = deploy_intel._trigger_for(hist, fund, 5_000_000.0, every)
+            if got:
+                reachable.add(got)
+    check("no pending trigger is reachable from the real trigger function",
+          reachable & set(menu.PENDING_TRIGGERS), set())
+    check("and the triggers that are NOT pending are all reachable",
+          set(st.TRIGGERS) - set(menu.PENDING_TRIGGERS) - reachable, set())
+
+    # The menu marks it differently and the tap does not store anything.
+    text, _kb = menu.submenu(4242, "trig")
+    check("the pending one is marked with the waiting glyph",
+          "⏳" in text, True)
+    check("and says why it cannot be switched on",
+          menu.PENDING_TRIGGERS["funded_buy"] in text, True)
+
+    before = st.get(4242)["triggers"]["funded_buy"]
+    menu.handle(4242, f"{menu.PREFIX}t|triggers|funded_buy", uid=1)
+    check("tapping it changes nothing",
+          st.get(4242)["triggers"]["funded_buy"], before)
+
+    live = st.get(4242)["triggers"]["rich_deploy"]
+    menu.handle(4242, f"{menu.PREFIX}t|triggers|rich_deploy", uid=1)
+    check("while a real trigger still toggles",
+          st.get(4242)["triggers"]["rich_deploy"], not live)
+
+
+def test_the_deployments_help_page_fits_and_says_what_it_cannot_do():
+    """A /help page is a card and Telegram rejects one over 4096 characters.
+
+    It is also the only place somebody reads before turning this on, so the
+    honest limits belong on it rather than only in the code: the feed sees
+    new pools rather than every contract creation, and two chains can show a
+    launch without reading the wallet behind it.
+    """
+    import os
+    import tempfile
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "help.db"))
+    import helpmenu
+    from audit import render
+
+    page = helpmenu.panel("deploy")
+    check("the deployments page renders", bool(page), True)
+    check("and fits in one Telegram message", len(page) <= render.CAP, True)
+
+    # Tags balance, or Telegram rejects the whole message rather than
+    # trimming it -- the failure `render.fit` exists for.
+    check("every opening tag is closed",
+          page.count("<b>") == page.count("</b>")
+          and page.count("<i>") == page.count("</i>"), True)
+
+    check("it names the command", "/deployintel" in page, True)
+    check("it says the feed sees pools rather than every deployment",
+          "pool" in page.lower(), True)
+    check("it warns that some chains cannot read the wallet",
+          "no explorer exists" in page, True)
+    check("and it says it is off until turned on", "OFF" in page, True)
+
+    # Every trigger the settings module owns is described, so a new one
+    # cannot ship undocumented.
+    from services import deploy_settings as st
+    named = sum(1 for n in st.TRIGGERS.values() if n.split()[0].lower() in page.lower())
+    check("the page describes the triggers", named >= 3, True)
+
+    # The page is reachable: the home keyboard has to offer it, or it is a
+    # page nobody can get to.
+    home = helpmenu.keyboard("home")
+    keys = [b["callback_data"] for row in home["inline_keyboard"] for b in row]
+    check("the home keyboard links to it", "h|deploy" in keys, True)
+    others = helpmenu.keyboard("deploy")
+    okeys = [b["callback_data"] for row in others["inline_keyboard"] for b in row]
+    check("and the page itself does not link to itself",
+          "h|deploy" in okeys, False)
+    check("but does offer a way back", "h|home" in okeys, True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

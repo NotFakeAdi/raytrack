@@ -159,6 +159,90 @@ def panel(which: str, *, is_admin: bool = False) -> str:
             "<i>Every watch ends by itself. Nothing here runs forever.</i>",
         ])
 
+    if which == "deploy":
+        # Built from the vocabulary rather than typed out, so a trigger or
+        # filter renamed in services/deploy_settings.py cannot leave this page
+        # describing a set the menu no longer has. The same reason the
+        # dashboard fetches /deployments/vocabulary instead of keeping a list.
+        from services import deploy_settings as _ds
+        from audit import chains as _ch
+        blind = [c.name for c in _ch.ALL
+                 if c.can(_ch.DEPLOY_FEED) and not c.can(_ch.PORTFOLIO)]
+        d = _ds.defaults()["thresholds"]
+        return "\n".join([
+            "<b>DEPLOYMENTS</b> — who just launched something",
+            "",
+            "The other three jobs start from a token or a wallet you already "
+            "know about. This one starts from the whole chain: every new "
+            "launch on all five, the wallet behind it, and whether that wallet "
+            "is worth your attention.",
+            "",
+            "<i>It is OFF until you turn it on, and it only ever messages the "
+            "chat that did.</i>",
+            "",
+            "<b>/deployintel</b> — turn it on, and set what you want",
+            "<i>Also </i><b>/deploy</b><i> or </i><b>/deployments</b><i>.</i>",
+            "",
+            "<b>What sets off an alert</b>",
+            "<b>Rich deploy</b> — a wallet worth more than your floor "
+            "launched something.",
+            "<b>First-ever deploy</b> — it has never launched anything "
+            "before. Said two ways: <i>verified</i> when our records go back "
+            "far enough to mean it, and <i>first we have seen</i> when they "
+            "do not. Those are different claims and the card keeps them apart.",
+            "<b>Dormant deploy</b> — it used to launch things, went quiet, "
+            "and just came back. Measured against <i>its own</i> rhythm, not "
+            "the calendar: a wallet that has always launched twice a year "
+            "doing it again is not news, and a wallet that launched weekly "
+            "then vanished for a year is.",
+            "<b>Rich-funded deploy</b> — a wealthy wallet sent money to a "
+            "fresh one, and that one launched something shortly after. One "
+            "alert for the whole sequence, not three.",
+            "",
+            "<b>What it throws away</b>",
+            "Exchanges, bridges, launch factories, bots, market makers and "
+            "arbitrage. Money arriving from Binance is not a rich wallet "
+            "backing you — it is a withdrawal, and the card says so rather "
+            "than counting it as a relationship.",
+            "<i>Filtered wallets are stored, never deleted. The dashboard "
+            "shows what was dismissed and why.</i>",
+            "",
+            "<b>The numbers on the card</b>",
+            "<b>SIGNAL</b> — 0-100, built from wealth, how unusual the launch "
+            "is, the funding behind it, past launches and the token itself. "
+            "It needs at least three of those; with fewer it says so instead "
+            "of showing a number built from one thing.",
+            "<b>Dormancy confidence</b> — how much the wallet's own history "
+            "backs up calling it dormant. One previous launch is a low number "
+            "however long the gap.",
+            "<b>Not checked</b> — what could not be read. Blank is not zero, "
+            "and the card would rather admit a gap than fill it in.",
+            "",
+            "<b>Your floors</b> <i>(all changeable in </i><b>/deployintel</b><i>)</i>",
+            f"Wealth <b>${int(d['min_wealth']):,}</b> · "
+            f"Funding <b>${int(d['min_funding']):,}</b> · "
+            f"Dormant after <b>{int(d['dormant_days'])}d</b> · "
+            f"Signal at least <b>{int(d['min_score'])}</b>",
+            "",
+            "<b>Buttons on the card</b>",
+            "Every address is a tap-to-copy button — the contract, the "
+            "deployer, the funder — and each copies the <i>whole</i> address, "
+            "not the shortened one printed above it.",
+            "",
+            "<b>Worth knowing</b>",
+            "It spots a launch when the token gets a tradeable pool, so "
+            "something deployed and never listed will not appear.",
+            (f"<i>{', '.join(blind)}: the launch is visible but the wallet "
+             "behind it cannot be read at all — no explorer exists for those "
+             "chains. Those cards show a deployer and nothing about it, and "
+             "no wealth-based alert can fire there.</i>") if blind else "",
+            "",
+            "<i>The card is deliberately short. The dashboard's "
+            "<b>Deployment intel</b> page has the rest: everything detected, "
+            "everything dismissed, repeat deployers, and TXT/CSV/JSON "
+            "downloads.</i>",
+        ])
+
     if which == "track":
         lines = [
             "<b>TRACKING</b> — it watches, and tells you",
@@ -263,13 +347,15 @@ def panel(which: str, *, is_admin: bool = False) -> str:
     return "\n".join([
         "<b>Phooka Wallets</b>",
         "",
-        "Three jobs, one bot.",
+        "Four jobs, one bot.",
         "",
         "<b>📡 Tracking</b> — runs on its own. Watches 84 wallets and messages the chats "
         "that asked to hear about them.",
         "<b>🔍 Auditing</b> — runs when you ask. Digs into any token's holders, or any one wallet.",
         "<b>👀 Watching</b> — point it at one token. It tells you when a whale, a dormant "
         "wallet or a fresh one buys in.",
+        "<b>🚀 Deployments</b> — watches every chain for new launches and tells you when a "
+        "rich, dormant or freshly funded wallet is the one behind it. Off until you turn it on.",
         "",
         "<i>Pick one for its commands.</i>",
         "",
@@ -278,10 +364,15 @@ def panel(which: str, *, is_admin: bool = False) -> str:
 
 
 def keyboard(which: str) -> dict:
-    PAGES = (("audit", "🔍 Auditing"), ("watch", "👀 Watching"), ("track", "📡 Tracking"))
+    PAGES = (("audit", "🔍 Auditing"), ("watch", "👀 Watching"),
+             ("track", "📡 Tracking"), ("deploy", "🚀 Deployments"))
     if which == "home":
-        return {"inline_keyboard": [[{"text": n, "callback_data": f"h|{k}"}
-                                     for k, n in PAGES]]}
+        # Two rows rather than one. Four buttons on a single row squeeze each
+        # label until Telegram truncates it on a phone, which is where this is
+        # read -- "🔍 Audit…" beside "👀 Watch…" is a menu you have to guess at.
+        return {"inline_keyboard": [
+            [{"text": n, "callback_data": f"h|{k}"} for k, n in PAGES[:2]],
+            [{"text": n, "callback_data": f"h|{k}"} for k, n in PAGES[2:]]]}
     # The two pages you are not on, plus the way back. A button to the page you
     # are already reading does nothing, and Telegram shows no feedback for a
     # no-op tap, so it reads as a missed press.

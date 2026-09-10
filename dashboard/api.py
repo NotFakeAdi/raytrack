@@ -186,9 +186,38 @@ def users(days: int = Query(30, ge=1, le=365), limit: int = Query(100, le=500),
 def watches(scope: str = Query("active"), chain: str | None = None,
             authorization: str | None = Header(default=None)):
     _auth(authorization)
-    if scope == "active":
-        return watch_service.listing()
-    return watch_service.history(chain=chain)
+    if scope != "active":
+        return watch_service.history(chain=chain)
+    out = watch_service.listing()
+
+    # §10 wants the watchboard to read like a trading screen -- current cap,
+    # liquidity, price -- and §23 forbids the browser causing a provider call
+    # to get them. Both hold, because these are readings a sweep already took
+    # and stored. One query for the whole board, and every row carries the
+    # AGE of its reading: a stored price shown without one is a stale number
+    # wearing a current label.
+    from data import repo as _repo
+    from data.models import norm_address
+    rows = out.get("watches") or []
+    snaps = _repo.latest_snapshots([(w["chain"], w["mint"]) for w in rows])
+    for w in rows:
+        # `norm_address`, not a lower() here. EVM addresses are folded and
+        # Solana's are not -- base58 is case-sensitive and folding it
+        # corrupts every mint -- and a second copy of that rule is a second
+        # chance to get it backwards on one chain only.
+        s = snaps.get((w["chain"], norm_address(w["chain"], w["mint"])))
+        # A token nobody has snapshotted stays absent rather than acquiring a
+        # row of zeros, which is what the page needs in order to say NOT
+        # MEASURED instead of drawing a chart of nothing.
+        w["market"] = ({"ts": s["ts"], "price_usd": s["price_usd"],
+                        "mcap_usd": s["mcap_usd"],
+                        "liquidity_usd": s["liquidity_usd"],
+                        "volume24h": s["volume24h"]} if s else None)
+        at = w.get("mcap_at_watch")
+        now_mc = (s or {}).get("mcap_usd")
+        w["mcap_change_pct"] = (round((now_mc - at) / at * 100.0, 1)
+                                if at and now_mc and at > 0 else None)
+    return out
 
 
 @router.get("/alerts")

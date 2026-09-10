@@ -290,15 +290,15 @@ async def _confirm_creation(client, ch, event) -> tuple[str | None, int]:
     tx = event.get("first_mint_tx") or event.get("deploy_tx")
     if not tx or not ch or not getattr(ch, "scan", None):
         return deploy_resolution.CREATION_UNKNOWN, 0
-    try:
-        r = await client.get(f"{ch.scan}/addresses/{event['token']}",
-                             timeout=12)
-        if r.status_code != 200:
-            return deploy_resolution.CREATION_UNKNOWN, 1
-        got = (r.json() or {}).get("creation_transaction_hash")
-        return deploy_resolution.confirm_creation(got, tx), 1
-    except Exception:                                        # noqa: BLE001
+    # `deployer_intel.contract_row` rather than a GET here, and that is the
+    # whole of the change: `deployer.resolve` reads `creator_address_hash`
+    # off this exact URL moments later, so every EVM creation candidate was
+    # fetching one body twice to read one field from each half of it.
+    row = await deployer_intel.contract_row(client, ch, event["token"])
+    if row is None:
         return deploy_resolution.CREATION_UNKNOWN, 1
+    got = row.get("creation_transaction_hash")
+    return deploy_resolution.confirm_creation(got, tx), 1
 
 
 async def assess(client, event: dict, settings: dict, *,

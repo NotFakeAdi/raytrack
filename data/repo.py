@@ -589,6 +589,45 @@ def _update_extremes(alert_id: int, price: float, pct: float | None) -> None:
          new_peak, new_dd, alert_id), write=True)
 
 
+@safe({})
+def latest_snapshots(pairs: list) -> dict:
+    """The most recent stored market reading per (chain, token). One query.
+
+    `pairs` is [(chain, token), ...]. Returns {(chain, token): row}, and a
+    token nobody has ever snapshotted is simply absent -- the caller renders
+    that as NOT MEASURED rather than as a price of zero.
+
+    This exists so the watchboard can show market data WITHOUT the browser
+    causing a provider call. §22: the dashboard consumes snapshots, it does
+    not recreate intelligence. Every row here was written by a sweep that was
+    going to run anyway, so opening the page costs nothing.
+
+    `ts` travels with every row, because a stored price is only useful beside
+    its age -- a figure from two hours ago presented as current is the
+    "unknown wearing a number" this codebase keeps finding.
+    """
+    keys = [(c, norm_address(c, t)) for c, t in (pairs or []) if c and t]
+    if not keys:
+        return {}
+    out: dict = {}
+    for i in range(0, len(keys), 200):
+        chunk = keys[i:i + 200]
+        marks = ",".join("(?,?)" for _ in chunk)
+        flat: list = []
+        for c, t in chunk:
+            flat += [c, t]
+        # Newest last, so the dict ends up holding the latest per token
+        # without a window function -- which SQLite's older builds and the
+        # Postgres translation would have to agree about.
+        for r in engine.query(
+                f"SELECT chain, token, ts, price_usd, mcap_usd, "
+                f"liquidity_usd, volume24h FROM token_performance_snapshots "
+                f"WHERE (chain, token) IN ({marks}) ORDER BY ts ASC",
+                tuple(flat)) or []:
+            out[(r["chain"], r["token"])] = r
+    return out
+
+
 @safe()
 def snapshot_token(chain, token, *, price_usd=None, mcap_usd=None,
                    liquidity_usd=None, volume24h=None, source=None) -> None:

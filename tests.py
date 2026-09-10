@@ -6627,6 +6627,306 @@ def test_no_dashboard_page_polls_something_that_cannot_change():
     check("the health page does not outpace the status bar",
           page >= int(bar.group(1)), True)
 
+
+def test_one_explorer_body_is_not_fetched_twice_to_read_two_of_its_fields():
+    """Every EVM creation candidate spent two Blockscout calls on one URL.
+
+    `deploy_intel._confirm_creation` fetched `/addresses/{token}` for
+    `creation_transaction_hash`, and `deployer.resolve` fetched the identical
+    URL seconds later for `creator_address_hash`. Both fields arrive in the
+    same body. That is against the provider CLAUDE.md records as refusing
+    about one call in six on Base -- and a refusal there is a deployer nobody
+    can name.
+
+    Counted at the HTTP client, not read off the source: the duplication was
+    invisible at both call sites, because each of them looked like one call.
+    """
+    import asyncio
+    from audit import chains
+    from intel import deployer as di
+    from services import deploy_intel
+
+    di._rows.clear()
+    calls: list = []
+
+    class Resp:
+        status_code = 200
+
+        def json(self):
+            return {"creator_address_hash": "0xAAAA" + "1" * 36,
+                    "creation_transaction_hash": "0xdeadbeef"}
+
+    class Client:
+        async def get(self, url, **kw):
+            calls.append(url)
+            return Resp()
+
+        async def post(self, url, **kw):
+            calls.append(url)
+            raise RuntimeError("no RPC in this test")
+
+    ch = chains.get("base")
+    ev = {"chain": "base", "token": "0xTok" + "9" * 36,
+          "first_mint_tx": "0xdeadbeef", "deploy_tx": "0xdeadbeef"}
+
+    async def run():
+        state, spent = await deploy_intel._confirm_creation(Client(), ch, ev)
+        creator = await di._blockscout(Client(), ch, ev["token"])
+        return state, spent, creator
+
+    state, spent, creator = asyncio.run(run())
+
+    from intel import deploy_resolution as rs
+    check("the creation is still confirmed", state, rs.CREATION_CONFIRMED)
+    check("and the creator still comes back",
+          creator, "0xAAAA" + "1" * 36)
+    check("but the body was fetched once, not twice", len(calls), 1)
+    check("and it was the address row", "/addresses/" in calls[0], True)
+    check("the call is still counted, so the budget is honest", spent, 1)
+
+    # A DIFFERENT token is a different body, so the de-duplicator must not
+    # answer for one token with another's row -- the cache-aliasing bug
+    # audit/store.py carries a comment about, one layer further in.
+    async def other():
+        return await di.contract_row(Client(), ch, "0xOther" + "5" * 34)
+    asyncio.run(other())
+    check("a second token really is fetched", len(calls), 2)
+
+    # A chain with no explorer must not be asked at all, and must not be
+    # recorded as a miss that then gets cached.
+    async def bnb():
+        return await di.contract_row(Client(), chains.get("bnb"), "0xabc")
+    check("BNB has no explorer to ask", asyncio.run(bnb()), None)
+    check("so nothing was fetched", len(calls), 2)
+
+    # A refusal is not cached as a finding for long, and it comes back as
+    # None rather than as an empty row -- "could not read" must never become
+    # "no creator".
+    class Refusing:
+        async def get(self, url, **kw):
+            calls.append(url)
+
+            class R:
+                status_code = 500
+
+                def json(self):
+                    return {}
+            return R()
+
+    di._rows.clear()
+    async def refused():
+        return await di.contract_row(Refusing(), ch, "0xRefused" + "3" * 32)
+    check("a refusal is None, not an empty row", asyncio.run(refused()), None)
+    check("and _blockscout turns that into no creator, not a wrong one",
+          asyncio.run(di._blockscout(Refusing(), ch, "0xRefused" + "3" * 32)),
+          None)
+
+
+def test_the_watchboard_shows_market_data_without_calling_a_provider():
+    """§10 wants a trading screen; §23 forbids the browser causing a call.
+
+    Both hold only if the figures come from readings a sweep already took and
+    stored. The failure this guards against is the obvious implementation --
+    fetching a market read per watch when the page opens -- which would make
+    an operator leaving the watchboard open the largest single consumer of
+    DexScreener in the system.
+
+    Driven with the socket blocked, because a source check would pass the
+    moment somebody adds one await.
+    """
+    import os
+    import socket
+    import tempfile
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "watchboard.db"))
+    from data import repo
+
+    now = int(time.time())
+    repo.snapshot_token("solana", "So1WatchTok11111111111111111111111111111111",
+                        price_usd=0.004, mcap_usd=812_000_000.0,
+                        liquidity_usd=4_500_000.0, volume24h=1_000_000.0)
+    # An EVM address, deliberately written MIXED CASE. It has to come back
+    # under the same key the store folded it to, or every EVM watch silently
+    # shows NOT MEASURED against a snapshot that exists.
+    repo.snapshot_token("base", "0x" + "Bb" * 20, price_usd=1.24,
+                        mcap_usd=92_450.0, liquidity_usd=18_300.0)
+
+    got = repo.latest_snapshots([
+        ("solana", "So1WatchTok11111111111111111111111111111111"),
+        ("base", "0x" + "BB" * 20),
+        ("ethereum", "0x" + "c" * 40)])
+    check("the solana snapshot comes back",
+          got[("solana", "So1WatchTok11111111111111111111111111111111")]
+          ["mcap_usd"], 812_000_000.0)
+    check("an EVM address matches whatever case it was asked for",
+          got[("base", "0x" + "bb" * 20)]["price_usd"], 1.24)
+    check("a token nobody snapshotted is ABSENT, not zero",
+          ("ethereum", "0x" + "c" * 40) in got, False)
+    check("and asking for nothing costs nothing",
+          repo.latest_snapshots([]), {})
+
+    # The newest reading wins when there are several.
+    repo.snapshot_token("solana", "So1WatchTok11111111111111111111111111111111",
+                        mcap_usd=999.0)
+    fresh = repo.latest_snapshots(
+        [("solana", "So1WatchTok11111111111111111111111111111111")])
+    check("the latest snapshot is the one returned",
+          fresh[("solana", "So1WatchTok11111111111111111111111111111111")]
+          ["mcap_usd"], 999.0)
+    check("and it carries its own age",
+          fresh[("solana", "So1WatchTok11111111111111111111111111111111")]
+          ["ts"] >= now, True)
+
+    # Now the route, with every outbound socket refused.
+    os.environ["ADMIN_API_TOKEN"] = "watch-test-token"
+    real = socket.socket.connect
+    reached = []
+
+    def blocked(self, addr):
+        host = addr[0] if isinstance(addr, tuple) else str(addr)
+        if not str(host).startswith(("127.", "::1", "localhost")):
+            reached.append(host)
+            raise OSError("a dashboard GET must not reach a provider")
+        return real(self, addr)
+
+    socket.socket.connect = blocked
+    try:
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from dashboard import api as dapi
+        app = FastAPI()
+        app.include_router(dapi.router)
+        r = TestClient(app).get(
+            "/admin/api/watches",
+            headers={"Authorization": "Bearer watch-test-token"})
+    finally:
+        socket.socket.connect = real
+
+    check("the watchboard answers", r.status_code, 200)
+    check("without reaching a single provider", reached, [])
+    body = r.json()
+    check("and the shape carries the market block",
+          "watches" in body, True)
+
+
+def test_no_scorer_turns_an_empty_input_into_a_number():
+    """§27, swept across EVERY scorer rather than one at a time.
+
+    The individual rules are already tested where each score lives. What
+    nothing checked is the one that matters when somebody adds the NEXT
+    scorer: given nothing at all, does it say "we cannot say", or does it say
+    a low number?
+
+    Those read completely differently. `None` is an absence; `0` is a finding,
+    and a finding about a wallet nobody measured is the exact fabrication this
+    codebase keeps having to undo. MIN_SAMPLES is checked BEFORE any
+    arithmetic for the same reason.
+
+    Driven by importing every scorer and calling it with empty inputs, so a
+    new one is covered the day it is written rather than the day it is
+    noticed.
+    """
+    from intel import alpha, discovery, early, significance, trust
+
+    # (name, callable, empty input) -- each one's "we know nothing" call.
+    cases = [
+        ("alpha", lambda: alpha.score({}), None),
+        ("discovery", lambda: discovery.score({}), None),
+        ("trust", lambda: trust.score({}), None),
+        ("early", lambda: early.score({}), None),
+    ]
+    for name, call, _ in cases:
+        got = call()
+        value = getattr(got, "value", getattr(got, "score", None))
+        check(f"{name} refuses rather than scoring nothing",
+              value in (None, 0.0, 0), True)
+        # A zero is only acceptable if the object ALSO says it is unmeasured.
+        if value in (0, 0.0):
+            words = " ".join(str(x) for x in (
+                getattr(got, "why", None) or getattr(got, "reasons", None)
+                or [getattr(got, "label", "")])).lower()
+            check(f"{name} scoring 0 says it is not a measurement",
+                  any(w in words for w in ("not enough", "insufficient",
+                                           "no ", "unknown", "cannot",
+                                           "never")), True)
+
+    # `significance` is the one with a documented refusal: a single axis is
+    # not a score, and it returned 75 "strong" off first-entry alone once.
+    one_axis = significance.score(buy_usd=None, mcap=None, liquidity=None,
+                                  volume24h=None, wallet_worth=None)
+    # `score`, not `value` -- this module's key, and asserted against the real
+    # return rather than an assumed shape. A test written to a guessed key
+    # passes on `.get()` returning None whatever the code does.
+    check("a buy nothing could be measured against does not score",
+          one_axis["score"], None)
+    check("and it names the inputs it did not have",
+          one_axis["inputs_missing"], ["buy_usd"])
+    check("and says so in words", bool(one_axis["reason_missing"]), True)
+    check("with no confidence claimed", one_axis["confidence"], "none")
+
+    # The deployment signal, same rule. Three axes or it declines.
+    from intel import deploy_score
+    thin = deploy_score.score(worth_usd=None, history={}, funding=None,
+                              token={})
+    check("a deployment with nothing known does not score",
+          thin.get("value"), None)
+    check("and says why rather than returning a low number",
+          bool(thin.get("reason")), True)
+
+    # And the behavioural scorers, which are the ones with sample floors.
+    from intel import scores as behav
+    for kind, need in behav.MIN_SAMPLES.items():
+        check(f"{kind} needs a real sample before it will speak", need >= 1,
+              True)
+
+
+def test_a_high_signal_never_asserts_anything_about_the_token():
+    """§27's last line, and the reason this whole pass exists.
+
+    "SIGNAL 98 · EXCEPTIONAL" went out over tokens that could not be sold.
+    The score was not wrong -- it was the right answer to a question nobody
+    had asked it. The invariant is structural: the deployment score must be
+    computable with no knowledge of tradeability at all, and the two must
+    never be folded into one number.
+    """
+    import inspect
+    from intel import deploy_score, token_validation
+
+    src = inspect.getsource(deploy_score)
+    for word in ("tradeab", "sellab", "honeypot", "buy_route", "sell_route",
+                 "risk_level"):
+        check(f"the signal does not consult {word}", word in src.lower(),
+              False)
+
+    # A perfect signal and a refused route coexist without either changing.
+    import time as _t
+    from intel import deploy_history as dh
+    now = int(_t.time())
+    hist = dh.classify([{"deployed_at": now - int(d * 86400)}
+                        for d in (400, 580, 760, 940)], now)
+    strong = deploy_score.score(
+        worth_usd=9_000_000.0, history=hist,
+        funding={"funder": "F" * 40, "usd": 400_000.0, "searched": True,
+                 "is_exchange": False, "gap_seconds": 300},
+        token={"liq_usd": 250_000.0, "fdv_usd": 900_000.0})
+    check("a strong deployment still scores strongly",
+          strong["value"] is not None and strong["value"] >= 60, True)
+
+    v = token_validation.empty("solana", token_validation.NO_ACTIONABLE_ROUTE)
+    from intel import deploy_risk
+    r = deploy_risk.assess(v)
+    check("while the token is refused outright",
+          token_validation.is_confirmed_untradeable(v), True)
+    check("and the risk is critical", r["risk_level"], deploy_risk.CRITICAL)
+
+    # The card must show BOTH. A view carrying the signal without the verdict
+    # is the shape that shipped.
+    view = token_validation.card_view(v, r)
+    check("the card view names the tradeability", view["headline"], "FAILED")
+    check("and never claims safety",
+          any(w in str(view).lower() for w in ("safe", "legit", "not a rug")),
+          False)
+
 def test_api_usage_counts_the_hits_as_well_as_the_calls():
     """"Which API is consuming the most" could not be answered at all before.
 

@@ -374,12 +374,27 @@ button.danger:hover { background: rgba(242,84,91,.1); border-color: var(--bad); 
   flex-direction: column; gap: 8px; }
 .wcard:hover { border-color: var(--faint); }
 .wcard.ending { border-color: rgba(245,165,36,.42); }
-.wcard-top { display: flex; align-items: center; gap: 8px; }
-.wcard-sym { font-size: 15px; font-weight: 700; letter-spacing: -.2px; }
-.wcard-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-.wcard-cell { background: var(--bg-1); border-radius: 5px; padding: 5px 7px; }
+.wcard-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+/* The symbol is the one thing here with no length limit -- a token can be
+   called anything -- so it is the one allowed to shrink. Without min-width:0
+   a flex child refuses to go below its content width, and a long symbol
+   pushed the countdown off the right-hand edge of the card. */
+.wcard-sym { font-size: 15px; font-weight: 700; letter-spacing: -.2px;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+/* Two rows of three rather than one row of three: §10 asks for the figures a
+   trader reads, and six of them across a card is unreadable. */
+.wcard-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px; }
+/* minmax(0,1fr) above and min-width:0 here are the actual clipping fix. A
+   grid item defaults to min-width:auto, so "$12,345,678" in a third-width
+   cell does not wrap or ellipsize -- it makes the COLUMN wider, and the card
+   overflows its own border. Reported as the watchboard clipping. */
+.wcard-cell { background: var(--bg-1); border-radius: 5px; padding: 5px 7px;
+  min-width: 0; overflow: hidden; }
 .wcard-cell b { display: block; font-size: 14px; font-weight: 650;
-  font-variant-numeric: tabular-nums; }
+  font-variant-numeric: tabular-nums; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
 .wcard-cell span { font-size: 9px; color: var(--muted); text-transform: uppercase;
   letter-spacing: .8px; }
 .wcard-foot { display: flex; align-items: center; gap: 8px; margin-top: auto;

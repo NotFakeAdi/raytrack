@@ -341,17 +341,57 @@ async def _evm(client, ch, token: str) -> Resolution:
                 creator_source="blockscout" if creator else None, role=role)
 
 
-async def _blockscout(client, ch, token: str) -> str | None:
-    """Corroboration only. Absent on BNB and Robinhood, null on most of Base."""
-    if not ch.scan:
+# The explorer's row for one contract, fetched at most once per token per
+# minute however many things ask for it.
+#
+# Two callers wanted two fields out of ONE response and each fetched it:
+# `resolve` below reads `creator_address_hash`, and
+# `deploy_intel._confirm_creation` reads `creation_transaction_hash` off the
+# identical URL, seconds earlier in the same `assess` call. So every EVM
+# creation candidate spent two Blockscout calls to read two fields of the same
+# body -- against the provider that refuses about one call in six on Base, and
+# whose refusals are the ones that cost a deployer attribution.
+#
+# In-process and deliberately short. This is a de-duplicator for one pass, not
+# a cache: a token's creator never changes, but a row that could not be read a
+# minute ago is worth asking about again, and holding a null for longer would
+# turn one bad minute into a permanent unknown.
+_ROW_TTL = 60.0
+_ROW_MAX = 2_000
+_rows: dict[tuple, tuple] = {}
+
+
+async def contract_row(client, ch, token: str) -> dict | None:
+    """`/addresses/{token}` from the explorer, or None. Never raises.
+
+    None means "could not read", not "no such contract" -- callers must not
+    turn it into a finding. Both fields anybody wants are in the one body.
+    """
+    if not getattr(ch, "scan", None) or not token:
         return None
+    key = (ch.key, str(token).lower())
+    hit = _rows.get(key)
+    if hit and (time.time() - hit[0]) < _ROW_TTL:
+        return hit[1]
+    row = None
     try:
         r = await client.get(f"{ch.scan}/addresses/{token}", timeout=12)
-        if r.status_code != 200:
-            return None
-        return (r.json() or {}).get("creator_address_hash")
-    except Exception:
-        return None
+        if r.status_code == 200:
+            body = r.json()
+            row = body if isinstance(body, dict) else None
+    except Exception:                                        # noqa: BLE001
+        row = None
+    if len(_rows) >= _ROW_MAX:
+        for k in list(_rows)[: _ROW_MAX // 10]:
+            _rows.pop(k, None)
+    _rows[key] = (time.time(), row)
+    return row
+
+
+async def _blockscout(client, ch, token: str) -> str | None:
+    """Corroboration only. Absent on BNB and Robinhood, null on most of Base."""
+    return (await contract_row(client, ch, token) or {}).get(
+        "creator_address_hash")
 
 
 async def _rpc(client, ch, method: str, params: list):

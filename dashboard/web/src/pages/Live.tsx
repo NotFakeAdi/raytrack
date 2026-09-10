@@ -12,10 +12,12 @@ import {
   Body,
   Chain,
   Countdown,
+  DataState,
   Freshly,
   Missing,
   Panel,
   Stat,
+  ago,
   num,
   short,
   usd,
@@ -26,6 +28,12 @@ interface W {
   pool: string | null; until: number; seconds_left: number; started: number | null;
   alerts: number; mcap_at_watch: number | null; rooms: number | null;
   chats: number[] | null; missing_signals: string[];
+  /** The last STORED reading, with its age. Null when nothing ever read it —
+   *  which is a different fact from a price of zero. No provider is called to
+   *  fill this in; the browser must never be able to cause one (§23). */
+  market: { ts: number; price_usd: number | null; mcap_usd: number | null;
+            liquidity_usd: number | null; volume24h: number | null } | null;
+  mcap_change_pct: number | null;
 }
 
 export default function Live() {
@@ -86,7 +94,38 @@ export default function Live() {
                   </div>
                   <div className="addr mono small muted">{short(w.mint, 10, 8)}</div>
 
+                  {/* §10. What a trader looks at, from STORED readings.
+                      Every figure is dated, because a stored price without
+                      its age is a stale number wearing a current label. */}
                   <div className="wcard-grid">
+                    <div className="wcard-cell">
+                      <b className="small">
+                        {w.market?.mcap_usd != null
+                          ? usd(w.market.mcap_usd)
+                          : <DataState state="not_measured" />}
+                      </b>
+                      <span>mc now</span>
+                    </div>
+                    <div className="wcard-cell">
+                      <b className="small">{usd(w.mcap_at_watch)}</b>
+                      <span>mc at watch</span>
+                    </div>
+                    <div className="wcard-cell">
+                      <b className={`small ${(w.mcap_change_pct ?? 0) >= 0 ? "ok" : "bad"}`}>
+                        {w.mcap_change_pct == null
+                          ? <DataState state="not_measured" />
+                          : `${w.mcap_change_pct > 0 ? "+" : ""}${w.mcap_change_pct}%`}
+                      </b>
+                      <span>change</span>
+                    </div>
+                    <div className="wcard-cell">
+                      <b className="small">
+                        {w.market?.liquidity_usd != null
+                          ? usd(w.market.liquidity_usd)
+                          : <DataState state="not_measured" />}
+                      </b>
+                      <span>liquidity</span>
+                    </div>
                     <div className="wcard-cell">
                       <b>{num(w.alerts)}</b>
                       <span>alerts</span>
@@ -95,11 +134,12 @@ export default function Live() {
                       <b>{num(w.rooms)}</b>
                       <span>rooms</span>
                     </div>
-                    <div className="wcard-cell">
-                      <b className="small">{usd(w.mcap_at_watch)}</b>
-                      <span>mc at watch</span>
-                    </div>
                   </div>
+                  {w.market && (
+                    <span className="small muted" title="The last stored reading. Opening this page does not fetch a new one.">
+                      market read {ago(w.market.ts)}
+                    </span>
+                  )}
 
                   <Missing signals={w.missing_signals} />
 

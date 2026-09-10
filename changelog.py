@@ -16,7 +16,7 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
-        "version": "2026.09.11.109",
+        "version": "2026.09.11.110",
         "headline": "The dashboard got faster, and the home page got shorter",
         "notes": [
             "<b>A finalisation pass: nothing new, several things cheaper and "
@@ -42,6 +42,13 @@ RELEASES = [
             "had already decided on</b>, while the column beside it said «an "
             "existing token minting». Two columns contradicting each other "
             "about one row. Each answers its own question now.",
+            "<b>One explorer page was being fetched twice per launch.</b> "
+            "Two checks wanted two fields out of the same response and each "
+            "asked for it separately — against the provider that already "
+            "refuses about one call in six, where a refusal costs a deployer "
+            "nobody can then name.",
+            "<b>Long values overflowed the watch cards.</b> A nine-figure "
+            "market cap or a long ticker pushed the countdown off the edge.",
             "<b>«Cache hits: 0» was not a measurement.</b> It appeared "
             "against every provider across eighteen thousand calls because "
             "nothing was counting them. The caches that do save calls now "
@@ -49,6 +56,11 @@ RELEASES = [
             "showing a zero.",
         ],
         "added": [
+            "<b>The watchboard shows what a trader looks at.</b> Market cap "
+            "now, market cap when the watch started, the change between them, "
+            "and liquidity — from readings already stored, so opening the "
+            "page still costs nothing. Each card says how old its reading is, "
+            "and a token nobody has read says so rather than showing zero.",
             "<b>The command centre is one request instead of ten.</b> It was "
             "six polling loops on six clocks — about 790 requests an hour "
             "from a single open tab, showing six moments as one picture.",

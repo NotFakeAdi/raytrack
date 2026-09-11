@@ -128,6 +128,16 @@ POSITION_EVENTS: dict[str, dict] = {
 }
 EVENTS: dict[str, dict] = {**WALLET_EVENTS, **TOKEN_EVENTS, **POSITION_EVENTS}
 
+# The market events measured as a PERCENTAGE against the starting baseline,
+# and therefore the ones that need an announced level remembered -- otherwise
+# a token that moved past the threshold once is past it on every check
+# afterwards and says so every time. See `crossed_after`.
+#
+# `volume_spike` is deliberately not here: it is a multiple rather than a
+# percentage, so "one threshold further" means a different arithmetic and it
+# is handled beside its own test.
+_LEVELLED = frozenset({"price_move", "mcap_move", "liquidity_move"})
+
 # Thresholds, and the defaults a form starts at. A threshold with no default
 # would let a saved subscription mean "notify on any movement at all", which is
 # the noise this change exists to remove.
@@ -652,6 +662,9 @@ def _market_events(sub: dict, market: dict | None) -> list[dict]:
     if not market or not base:
         return []
     th = sub.get("thresholds") or {}
+    # What has already been said about each kind, so the same move is not
+    # announced twice. See `crossed_after` for the card this shipped on.
+    said = base.get("said") or {}
     out = []
 
     for event, field, key in (("price_move", "priceUsd", "price_pct"),
@@ -665,17 +678,30 @@ def _market_events(sub: dict, market: dict | None) -> list[dict]:
             continue
         pct = 100.0 * (float(now_v) - float(was)) / float(was)
         limit = float(th.get(key) or THRESHOLDS[key]["default"])
-        if abs(pct) >= limit:
-            out.append({"event": event, "pct": pct, "was": was, "now": now_v})
+        if abs(pct) < limit:
+            continue
+        # Already told them about this move? Then it takes another whole
+        # threshold of movement to be worth saying again -- and in the SAME
+        # direction, because a token that fell 50% and recovered to -20% has
+        # not moved another 25% down, it has come back.
+        before = said.get(event)
+        if before is not None and abs(pct - float(before)) < limit:
+            continue
+        out.append({"event": event, "pct": pct, "was": was, "now": now_v,
+                    "said_before": before})
 
     if "volume_spike" in wanted:
         was, now_v = base.get("volume24h"), market.get("volume24h")
         mult = float(th.get("volume_x") or THRESHOLDS["volume_x"]["default"])
         if was and now_v is not None and float(was) > 0:
             ratio = float(now_v) / float(was)
-            if ratio >= mult:
+            before = said.get("volume_spike")
+            # A spike is a multiple rather than a percentage, so "another
+            # threshold further" is another multiple, not another N points.
+            if ratio >= mult and (before is None
+                                  or ratio >= float(before) * mult):
                 out.append({"event": "volume_spike", "ratio": ratio,
-                            "was": was, "now": now_v})
+                            "was": was, "now": now_v, "said_before": before})
     return out
 
 
@@ -737,19 +763,65 @@ def evaluate(sub: dict, market: dict | None = None) -> dict:
 
 
 def crossed_after(sub: dict, events: list) -> dict | None:
-    """The baseline updated with whoever just crossed the position line.
+    """The baseline updated with everything we just told somebody about.
 
     Returned rather than written so the caller decides when to persist it --
-    a crossing recorded before the message is accepted would be a crossing
+    something recorded before the message is accepted would be something
     nobody was ever told about.
+
+    ## The bug this exists for now
+
+    Reported live with a screenshot: "$world — tracking update · Price move
+    -52.7% since tracking started", arriving over and over for a token the
+    user had already tried to stop following.
+
+    It only ever remembered POSITION crossings. A market move was compared
+    against the starting baseline on every check and the baseline never
+    moved -- so a token 52.7% below where tracking began was 52.7% below it
+    on the next check too, and the one after that. With a 25% threshold and
+    a 15-minute cadence that is the same sentence every fifteen minutes for
+    the life of the subscription: about 120 more messages on the one in the
+    screenshot. The threshold decided whether to ever speak, and then nothing
+    decided whether to speak AGAIN.
+
+    ## Why the levels rather than re-baselining
+
+    Re-anchoring to the current price after each send would be the one-line
+    fix and it would break what the baseline is for. `_market_events` says
+    it: "six 4% steps are not a 20% move". Re-baselining makes every
+    announcement the new zero, so a token sliding steadily would report each
+    slide as a fresh move from flat.
+
+    So the ANNOUNCED LEVEL is remembered instead, per event kind. The move is
+    still measured from the original baseline -- unchanged -- and a second
+    message needs a further move of at least one whole threshold beyond
+    whatever was last said. A token that falls 25%, then 52%, then 80% is
+    three messages; one that falls 52% and sits there is one.
     """
+    base = dict(sub.get("baseline") or {})
+    changed = False
+
     fired = [e["wallet"] for e in (events or [])
              if e.get("event") == "position_cross" and e.get("wallet")]
-    if not fired:
-        return None
-    base = dict(sub.get("baseline") or {})
-    base["crossed"] = sorted(set(base.get("crossed") or []) | set(fired))[:100]
-    return base
+    if fired:
+        base["crossed"] = sorted(
+            set(base.get("crossed") or []) | set(fired))[:100]
+        changed = True
+
+    said = dict(base.get("said") or {})
+    for e in events or []:
+        kind = e.get("event")
+        if kind in _LEVELLED and e.get("pct") is not None:
+            said[kind] = float(e["pct"])
+            changed = True
+        elif kind == "volume_spike" and e.get("ratio") is not None:
+            said[kind] = float(e["ratio"])
+            changed = True
+    if said != (base.get("said") or {}):
+        base["said"] = said
+        changed = True
+
+    return base if changed else None
 
 
 def baseline_from(market: dict | None) -> dict | None:

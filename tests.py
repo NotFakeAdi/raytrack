@@ -7900,6 +7900,198 @@ def test_a_refusing_rpc_is_asked_once_not_once_per_candidate():
 
     di._rpc_parked.clear()
 
+
+def test_a_token_that_stays_down_is_reported_once_not_every_check():
+    """Reported with a screenshot: "$world — tracking update · Price move
+    -52.7% since tracking started", arriving repeatedly for a token the user
+    was trying to stop following.
+
+    `_market_events` compared the current price against the STARTING baseline
+    and `crossed_after` only ever remembered position crossings -- so the
+    baseline never moved. A token 52.7% below where tracking began was 52.7%
+    below it on the next check too, and the one after. With a 25% threshold
+    and a 15-minute cadence that is the same sentence every fifteen minutes
+    for the life of the subscription: about 120 more messages on the one in
+    the screenshot.
+
+    The threshold decided whether to ever speak. Nothing decided whether to
+    speak AGAIN.
+
+    Driven over the reported token's actual shape, through `evaluate` and
+    `crossed_after` exactly as `app.run_tracking` calls them.
+    """
+    import os
+    import tempfile
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "spam.db"))
+    from data import engine, tracking as dt
+    from services import tracking_service as ts
+
+    CHAT = -1002
+    TOK = "JAXDPeV7FkZ9niKckjLEoX7WixGf5SJR3TprmDcswr1d"
+    ts.enable(CHAT, "solana", TOK, symbol="world", duration="3d",
+              intervals=["15m"], events=["price_move"],
+              thresholds={"price_pct": 25.0})
+    row = dt.get(CHAT, "solana", TOK)
+    ts.set_baseline(row["id"], ts.baseline_from(
+        {"priceUsd": 1.0, "marketCap": 40_000.0, "liquidityUsd": 20_000.0}))
+
+    def check_at(price):
+        """One worker pass, returning whether it would have sent."""
+        sub = dt.get(CHAT, "solana", TOK)
+        evs = (ts.evaluate(sub, {"priceUsd": price, "marketCap": 18_500.0,
+                                 "liquidityUsd": 10_100.0}).get("events")
+               or [])
+        if evs:
+            # Persisted only after a successful send, as the worker does.
+            base = ts.crossed_after(sub, evs)
+            if base:
+                ts.set_baseline(sub["id"], base)
+        return bool(evs)
+
+    # The reported path: a big drop, then it sits there.
+    sent = [check_at(p) for p in
+            (0.473, 0.470, 0.468, 0.475, 0.460, 0.451, 0.480)]
+    check("the first time past the threshold is announced", sent[0], True)
+    check("and then it stops repeating itself", any(sent[1:]), False)
+    check(f"one message over seven checks, not seven "
+          f"(sent {sum(sent)})", sum(sent), 1)
+
+    # A token that keeps falling is still worth another word -- the point is
+    # not to go quiet, it is not to repeat. -88% is 35 points beyond the
+    # -52.7% already announced, so it speaks.
+    check("a further full threshold down speaks again", check_at(0.12), True)
+    check("but sitting at the new level is quiet again", check_at(0.118), False)
+
+    # ...and the honest limit of measuring against a FIXED baseline, asserted
+    # rather than left to be discovered. Percentages against the start
+    # compress as a token approaches -100%: from -88%, a fall to -98% is a
+    # further 10 POINTS however dramatic it looks, so it does not clear
+    # another 25-point threshold and nothing more is said. That is the
+    # trade for "six 4% steps are not a 20% move", and it errs towards
+    # silence about a token already reported as down 88%.
+    check("a fall from -88% to -98% is ten points, not another threshold",
+          check_at(0.02), False)
+
+    # Recovery is measured the same way, and the ABSOLUTE threshold applies
+    # first: a token back to within 25% of where it started is not a move at
+    # all any more, whatever it did in between.
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "spam2.db"))
+    ts.enable(CHAT, "solana", TOK, symbol="world", duration="3d",
+              intervals=["15m"], events=["price_move"],
+              thresholds={"price_pct": 25.0})
+    row = dt.get(CHAT, "solana", TOK)
+    ts.set_baseline(row["id"], ts.baseline_from({"priceUsd": 1.0}))
+    check("the drop is announced", check_at(0.50), True)
+    check("a recovery that has not moved a threshold is quiet",
+          check_at(0.60), False)
+    check("and one back inside the threshold is not a move at all",
+          check_at(0.80), False)
+    # A recovery that goes the other way past the threshold IS a move, and a
+    # different one -- the sign flipped and it is 75 points from what was said.
+    check("but a rise past the threshold the other way speaks",
+          check_at(1.30), True)
+
+    # The baseline itself must NOT be re-anchored. `_market_events` says why:
+    # "six 4% steps are not a 20% move", and re-anchoring makes every
+    # announcement the new zero.
+    sub = dt.get(CHAT, "solana", TOK)
+    check("the original baseline is intact",
+          (sub.get("baseline") or {}).get("priceUsd"), 1.0)
+    check("and what was said is remembered beside it",
+          bool((sub.get("baseline") or {}).get("said")), True)
+
+    # A subscription that never fired keeps a clean baseline rather than
+    # acquiring an empty `said` block on every quiet check.
+    check("crossed_after returns nothing when nothing fired",
+          ts.crossed_after(sub, []), None)
+
+
+def test_the_tracking_update_carries_the_button_that_stops_it():
+    """The card said "Open the token to change or stop it" and had no buttons.
+
+    So stopping an update you did not want meant going and finding the token
+    first -- reported as "need something to cut it manually". The instruction
+    was there; the means was not.
+    """
+    import asyncio
+    import os
+    import re
+    import tempfile
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "btn.db"))
+    from data import engine, tracking as dt
+    from services import tracking_service as ts
+    import app as appmod
+
+    CHAT = -1003
+    TOK = "JAXDPeV7FkZ9niKckjLEoX7WixGf5SJR3TprmDcswr1d"
+    ts.enable(CHAT, "solana", TOK, symbol="world", duration="3d",
+              intervals=["15m"], events=["price_move"],
+              thresholds={"price_pct": 25.0})
+    row = dt.get(CHAT, "solana", TOK)
+    ts.set_baseline(row["id"], ts.baseline_from({"priceUsd": 1.0}))
+    engine.execute("UPDATE tracking SET next_check_ts=? WHERE id=?",
+                   (int(time.time()) - 5, row["id"]), write=True)
+
+    sent = []
+
+    async def fake_send(**kw):
+        sent.append(kw)
+        return {"ok": True, "result": {"message_id": 1}}
+
+    async def fake_market(client, token):
+        return {"priceUsd": 0.473, "marketCap": 18_500.0,
+                "liquidityUsd": 10_100.0}
+
+    out = asyncio.run(appmod.run_tracking(None, fake_market, fake_send))
+    check("the pass sent one update", out["sent"], 1)
+    msg = sent[0]
+    kb = (msg.get("reply_markup") or {}).get("inline_keyboard") or []
+    datas = [b.get("callback_data") for r in kb for b in r]
+    check("the update carries buttons at all", bool(kb), True)
+    check("including one that stops it",
+          any(str(d).startswith("a:tk:st:") for d in datas), True)
+    check("and one that opens the settings",
+          any(str(d).startswith("a:tk:ed:") for d in datas), True)
+    check("every callback still fits Telegram's limit",
+          all(len(str(d).encode()) <= 64 for d in datas), True)
+    check("and it acts on the right token",
+          all(TOK in str(d) for d in datas), True)
+
+    plain = re.sub(r"<[^>]+>", "", msg["text"])
+    check("the card no longer tells you to go and find the token",
+          "Open the token" in plain, False)
+    check("but still says when it runs out", "expires in" in plain, True)
+    check("and never says 'expires in expired'",
+          "expires in expired" in plain, False)
+
+    # Pressing that Stop button must actually stop it -- the whole point.
+    import commands
+
+    class Resp:
+        status_code = 200
+
+        def json(self):
+            return {"ok": True, "result": {"message_id": 1}}
+
+    class Client:
+        async def post(self, url, **kw):
+            return Resp()
+
+        async def get(self, url, **kw):
+            return Resp()
+
+    stop_data = next(d for d in datas if str(d).startswith("a:tk:st:"))
+    asyncio.run(commands.handle_callback(Client(), {
+        "id": "cb", "data": stop_data, "from": {"id": 42},
+        "message": {"chat": {"id": CHAT, "type": "supergroup"},
+                    "message_id": 5}}))
+    check("the subscription is stopped",
+          dt.get(CHAT, "solana", TOK)["status"], ts.STOPPED)
+    check("and the worker will not pick it up again",
+          [s for s in ts.due(limit=50) if s["chat_id"] == CHAT], [])
+
 def test_api_usage_counts_the_hits_as_well_as_the_calls():
     """"Which API is consuming the most" could not be answered at all before.
 

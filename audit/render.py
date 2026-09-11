@@ -3552,12 +3552,21 @@ def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
         if parts:
             L += ["", f"<i>{esc(' · '.join(parts))}</i>"]
 
+    # The expiry, and nothing about how to change it -- the card carries the
+    # buttons now. It used to end "Open the token to change or stop it",
+    # which was an instruction to go and find the token because there was no
+    # other way; reported as "need something to cut it manually". Leaving the
+    # sentence beside a Stop button would be telling somebody to walk when
+    # they are already holding the handle.
+    #
+    # The same three states `tracking_line` distinguishes, for the same
+    # reason: "expires in expired" was this function's helper too.
     left = sub.get("expires_at")
     if left:
+        secs = int(left) - int(time.time())
         L += ["", RULE,
-              f"<i>Tracking expires in "
-              f"{esc(_expiry_words(int(left) - int(time.time())))}. "
-              f"Open the token to change or stop it.</i>"]
+              f"<i>Tracking expires in {esc(_expiry_words(secs))}.</i>"
+              if secs > 0 else "<i>Tracking is expiring now.</i>"]
     return fit(L)
 
 

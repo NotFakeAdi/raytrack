@@ -16,6 +16,34 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.11.114",
+        "headline": "The same tracking update, every fifteen minutes",
+        "notes": [
+            "<b>Reported with a screenshot, and it was two bugs.</b>",
+        ],
+        "fixed": [
+            "<b>A token that moved once told you about it forever.</b> The "
+            "move is measured against where tracking started, and nothing "
+            "remembered that it had already been mentioned — so a token 52.7% "
+            "below its starting price was still 52.7% below it on the next "
+            "check, and the one after. At a fifteen-minute cadence that is "
+            "the same sentence every fifteen minutes until tracking runs out. "
+            "You now hear about a move once, and again only if it moves "
+            "another full threshold.",
+            "<b>The update card told you to go and find the token.</b> It "
+            "ended «Open the token to change or stop it» and carried no "
+            "buttons at all. Stop, Pause and Edit alerts are on the card now.",
+            "<b>«Tracking expires in expired»</b> — the same wording bug that "
+            "was fixed on the other cards, still on this one.",
+        ],
+        "known": [
+            "<b>Below about -85%, further falls are not reported.</b> A move "
+            "is a percentage of the starting price, so once a token is down "
+            "88% there is not another 25% of it left to fall. It errs towards "
+            "silence about something already reported as down 88%.",
+        ],
+    },
+    {
         "version": "2026.09.11.113",
         "headline": "Asking a provider that just said no",
         "notes": [

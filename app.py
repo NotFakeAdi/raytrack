@@ -696,7 +696,19 @@ async def run_tracking(client, market_for, send, limit: int = 25) -> dict:
         text = audit_render.tracking_update(sub, events, market)
         ok = False
         try:
-            sent = await send(chat_id=sub["chat_id"], text=text)
+            # WITH the controls, which it did not have.
+            #
+            # The card ended "Open the token to change or stop it" and carried
+            # no buttons, so stopping an update you did not want meant going
+            # and finding the token first. Reported as "need something to cut
+            # it manually" -- the instruction was there and the means was not.
+            # `track_keyboard` is the same one the token panel uses, so Stop
+            # here is the identical action rather than a second path to it.
+            sent = await send(
+                chat_id=sub["chat_id"], text=text,
+                reply_markup=audit_render.track_keyboard(
+                    sub["chain"], sub["token"],
+                    {"tracking": True, "status": sub.get("status")}))
             ok = bool((sent or {}).get("ok"))
         except Exception as e:
             print("[tracking send]", type(e).__name__, str(e)[:90])

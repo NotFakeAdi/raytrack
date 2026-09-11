@@ -16,6 +16,37 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.11.113",
+        "headline": "Asking a provider that just said no",
+        "notes": [
+            "<b>One fix, for the largest single failure in the deployment "
+            "pipeline.</b>",
+        ],
+        "fixed": [
+            "<b>A third of all attempts to identify a deployer were being "
+            "rate-limited</b> — 7,233 of 22,442. Every one after the first in "
+            "a given window was a request we already knew would be refused, "
+            "because the refusal before it had just said so. Each one also "
+            "used up an enrichment slot, and then the same token came back "
+            "later to use another.",
+            "<b>The bot now waits out a refusal instead of leaning harder.</b> "
+            "A provider saying no is about the provider for the next few "
+            "seconds, not about the token that happened to ask — which is "
+            "exactly how market data has worked here for a while. The token "
+            "is untouched: it comes back with the same answer it would have "
+            "got, having cost nothing, and the freed slots go to chains that "
+            "are answering.",
+            "<b>Held per provider, not globally.</b> Solana being busy says "
+            "nothing about Ethereum, and a shared pause would quietly stop a "
+            "chain that was working fine.",
+        ],
+        "known": [
+            "<b>This does not make more deployments resolvable.</b> It stops "
+            "spending the budget discovering the same refusal repeatedly. A "
+            "token whose history has aged out is still out of reach.",
+        ],
+    },
+    {
         "version": "2026.09.11.112",
         "headline": "Ten calls to price ten tokens became one",
         "notes": [

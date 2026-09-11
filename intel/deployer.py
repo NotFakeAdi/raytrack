@@ -49,6 +49,7 @@ render as "nobody deployed it".
 """
 from __future__ import annotations
 
+import os
 import time
 
 from audit import chains
@@ -395,15 +396,24 @@ async def _blockscout(client, ch, token: str) -> str | None:
 
 
 async def _rpc(client, ch, method: str, params: list):
+    # Same host cooldown the Solana path uses -- see `_rpc_park`. An EVM RPC
+    # refuses for the same reason and the flood has the same shape.
+    _rpc_check(ch.rpc)
     r = await client.post(ch.rpc, json={"jsonrpc": "2.0", "id": 1,
                                         "method": method, "params": params},
                           timeout=20)
     if r.status_code == 413:
         raise RuntimeError("413 payload too large")
+    if r.status_code == 429:
+        _rpc_park(ch.rpc)
+        raise RuntimeError(f"{method}: 429 too many requests")
     r.raise_for_status()
     data = r.json()
     if data.get("error"):
-        raise RuntimeError(f"{method}: {str(data['error'])[:110]}")
+        text = str(data["error"])[:110]
+        if "429" in text or "rate limit" in text.lower()                 or "too many requests" in text.lower():
+            _rpc_park(ch.rpc)
+        raise RuntimeError(f"{method}: {text}")
     return data.get("result")
 
 
@@ -485,11 +495,89 @@ async def _solana(client, ch, mint: str) -> Resolution:
 
 
 async def _sol_rpc(client, url: str, method: str, params: list):
-    r = await client.post(url, json={"jsonrpc": "2.0", "id": 1,
-                                     "method": method, "params": params},
-                          timeout=20)
+    _rpc_check(url)
+    try:
+        r = await client.post(url, json={"jsonrpc": "2.0", "id": 1,
+                                         "method": method, "params": params},
+                              timeout=20)
+    except Exception:
+        raise
+    if r.status_code == 429:
+        _rpc_park(url)
+        raise RuntimeError(f"{method}: 429 too many requests")
     r.raise_for_status()
     data = r.json()
     if data.get("error"):
-        raise RuntimeError(f"{method}: {str(data['error'])[:110]}")
+        # A node can answer 200 and refuse in the body. Solana's public RPC
+        # does exactly this for its per-second limit, so the status code alone
+        # misses most of them.
+        text = str(data["error"])[:110]
+        if "429" in text or "rate limit" in text.lower() \
+                or "too many requests" in text.lower():
+            _rpc_park(url)
+        raise RuntimeError(f"{method}: {text}")
     return data.get("result")
+
+
+# ------------------------------------------------------- host cooldown ----
+#
+# A 429 is a statement about the HOST for the next little while, not about
+# the token that happened to ask -- and that sentence is lifted from
+# `audit/market.py`, which learned it against DexScreener. The same shape
+# was here and unguarded.
+#
+# Measured live 2026-09-11 against production: of 22,442 resolution attempts,
+# 7,233 came back PROVIDER_RATE_LIMITED. Every one after the first in a given
+# window was a call we already knew would fail, because the refusal before it
+# had said so. Worse than the wasted call: each one consumes an enrichment
+# slot AND the candidate returns through `retry_due` to consume another, so a
+# refusing minute spends the whole budget learning the same fact repeatedly.
+#
+# Parking the host instead means the slot goes to a candidate on a chain that
+# CAN answer, and the RPC gets a moment to recover rather than being leaned
+# on harder. The candidate is untouched -- it comes back with the same
+# RATE_LIMITED state it would have got, having cost nothing.
+#
+# Per host, not global: Solana's public RPC refusing says nothing about
+# Ethereum's. Deliberately short, for the same reason the DexScreener
+# cooldown is -- a per-IP ceiling clears fast, and a long park would starve
+# a chain the host would happily have served.
+RPC_COOLDOWN_SECONDS = float(os.getenv("DEPLOY_RPC_COOLDOWN", "15"))
+_rpc_parked: dict[str, float] = {}
+RPC_SKIPPED = {"skipped": 0, "cooldowns": 0}
+
+
+def _rpc_park(url: str) -> None:
+    host = (url or "").split("/")[2] if "//" in (url or "") else str(url)
+    if rpc_cooling(url) <= 0:
+        RPC_SKIPPED["cooldowns"] += 1
+    _rpc_parked[host] = time.time() + RPC_COOLDOWN_SECONDS
+
+
+def rpc_cooling(url: str) -> float:
+    """Seconds left on this host's cooldown, 0 when it is open."""
+    host = (url or "").split("/")[2] if "//" in (url or "") else str(url)
+    return max(0.0, _rpc_parked.get(host, 0.0) - time.time())
+
+
+def _rpc_check(url: str) -> None:
+    """Refuse locally rather than spend a refusal.
+
+    Raises the same shape a real 429 would, so `rs.classify` reaches
+    RATE_LIMITED and the candidate is retried exactly as before -- the only
+    difference is that nobody was asked.
+    """
+    if rpc_cooling(url) > 0:
+        RPC_SKIPPED["skipped"] += 1
+        raise RuntimeError(
+            f"429 rate limited; host cooling for "
+            f"{rpc_cooling(url):.0f}s")
+
+
+def rpc_health() -> dict:
+    return {"cooldown_seconds": RPC_COOLDOWN_SECONDS,
+            "calls_skipped": RPC_SKIPPED["skipped"],
+            "cooldowns_entered": RPC_SKIPPED["cooldowns"],
+            "cooling": {h: round(max(0.0, t - time.time()), 1)
+                        for h, t in _rpc_parked.items()
+                        if t > time.time()}}

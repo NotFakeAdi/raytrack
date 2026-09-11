@@ -7761,6 +7761,145 @@ def test_a_watchlist_row_the_store_can_answer_costs_no_provider_call():
     check(f"thirteen calls became {sum(calls.values())} for this list",
           sum(calls.values()) <= 6, True)
 
+
+def test_a_refusing_rpc_is_asked_once_not_once_per_candidate():
+    """7,233 of 22,442 resolution attempts came back rate limited.
+
+    Measured live 2026-09-11. Every one after the first in a given window was
+    a call we already knew would fail, because the refusal before it had said
+    so -- and each one cost an enrichment SLOT, then the candidate returned
+    through `retry_due` to cost another. A refusing minute spent the whole
+    budget learning the same fact repeatedly.
+
+    `audit/market.py` already carries this lesson for DexScreener: "a 429 is a
+    statement about the HOST for the next little while, not about the token
+    that happened to ask." The deployer path had the identical shape and no
+    guard.
+
+    The candidate must be unaffected: it comes back with the same RATE_LIMITED
+    state it would have had, having cost nothing.
+    """
+    import asyncio
+    from intel import deploy_resolution as rs
+    from intel import deployer as di
+
+    di._rpc_parked.clear()
+    di.RPC_SKIPPED["skipped"] = 0
+    di.RPC_SKIPPED["cooldowns"] = 0
+
+    calls = {"n": 0}
+
+    class Refusing:
+        """A host at its per-second limit, refusing everything."""
+
+        async def post(self, url, **kw):
+            calls["n"] += 1
+
+            class R:
+                status_code = 429
+
+                def json(self):
+                    return {}
+
+                def raise_for_status(self):
+                    raise RuntimeError("429")
+            return R()
+
+        async def get(self, url, **kw):
+            calls["n"] += 1
+
+            class R:
+                status_code = 429
+
+                def json(self):
+                    return {}
+            return R()
+
+    from audit import chains
+    sol = chains.get("solana")
+
+    # Twenty candidates arrive in one pass, as they do.
+    outs = [asyncio.run(di.resolve(Refusing(), sol, f"So1Tok{i:02d}" + "z" * 34))
+            for i in range(20)]
+
+    check("the host was asked ONCE, not twenty times", calls["n"], 1)
+    check("and nineteen calls were skipped", di.RPC_SKIPPED["skipped"], 19)
+    check("the cooldown was entered once", di.RPC_SKIPPED["cooldowns"], 1)
+
+    # Every candidate still gets the right answer -- this is the half that
+    # matters. Skipping the call must not change the verdict.
+    for i, o in enumerate(outs):
+        check(f"candidate {i} is RATE_LIMITED, not unresolvable",
+              o["resolution"], rs.RATE_LIMITED)
+        check(f"candidate {i} names no deployer", o["deployer"], None)
+    check("and none of them was called a finding about the token",
+          all("no deployer" not in str(o.get("reason") or "").lower()
+              for o in outs), True)
+
+    # RATE_LIMITED must be RETRYABLE -- the row comes back rather than being
+    # retired. `evaluable` is a different question ("could the pipeline reach
+    # a verdict on this"), and the answer to that is correctly False: a
+    # candidate with no deployer cannot be judged. Asserting the wrong one of
+    # the two would have read as a passing test about the wrong property.
+    check("a rate limit is retryable", rs.RATE_LIMITED in rs.RETRYABLE, True)
+    check("and not permanent", rs.RATE_LIMITED in rs.PERMANENT, False)
+    check("while a closed history window IS permanent",
+          rs.HISTORY_TOO_DEEP in rs.PERMANENT, True)
+    check("no state is both", rs.RETRYABLE & rs.PERMANENT, frozenset())
+
+    # A DIFFERENT host is unaffected. Solana's public RPC refusing says
+    # nothing about Ethereum's, and a global cooldown would silence a chain
+    # that was answering perfectly.
+    eth = chains.get("ethereum")
+    # `sol.rpc` is None -- Solana's Chain row carries no RPC and `_solana`
+    # falls back to `SOL_RPC`. Asking the cooldown about None would have
+    # looked up the wrong host and passed for the wrong reason.
+    check("solana resolves through the module default", sol.rpc, None)
+    check("Solana's cooldown does not park Ethereum",
+          di.rpc_cooling(eth.rpc) > 0, False)
+    check("while Solana is still parked",
+          di.rpc_cooling(di.SOL_RPC) > 0, True)
+
+    # ...and it lifts.
+    host = di.SOL_RPC.split("/")[2]
+    di._rpc_parked[host] = time.time() - 1
+    check("the park expires rather than sticking",
+          di.rpc_cooling(di.SOL_RPC), 0.0)
+
+    # A 200 response that refuses in the BODY parks too. Solana's public RPC
+    # reports its per-second limit that way, so a status check alone misses
+    # most of them.
+    di._rpc_parked.clear()
+    body_calls = {"n": 0}
+
+    class BodyRefusing:
+        async def post(self, url, **kw):
+            body_calls["n"] += 1
+
+            class R:
+                status_code = 200
+
+                def json(self):
+                    return {"error": {"code": 429,
+                                      "message": "Too many requests"}}
+
+                def raise_for_status(self):
+                    pass
+            return R()
+
+    for i in range(5):
+        asyncio.run(di.resolve(BodyRefusing(), sol, f"So1Body{i}" + "z" * 35))
+    check("a 200-with-a-429-body parks the host as well",
+          body_calls["n"], 1)
+
+    # The health surface says so, because a cooldown nobody can see reads as
+    # a pipeline that has quietly stopped.
+    h = di.rpc_health()
+    check("health reports what was skipped", h["calls_skipped"] > 0, True)
+    check("and which hosts are cooling", bool(h["cooling"]), True)
+
+    di._rpc_parked.clear()
+
 def test_api_usage_counts_the_hits_as_well_as_the_calls():
     """"Which API is consuming the most" could not be answered at all before.
 

@@ -1703,6 +1703,20 @@ async def health():
     except Exception as e:
         state["market_cooldown"] = {"error": f"{type(e).__name__}"}
 
+    # The same thing for the RPC hosts deployer resolution uses. Measured
+    # 2026-09-11: 7,233 of 22,442 resolution attempts came back rate limited,
+    # and every one after the first in a window was a call we already knew
+    # would fail. `calls_skipped` is what the cooldown saved.
+    try:
+        from intel import deployer as _deployer
+        state["rpc_cooldown"] = _deployer.rpc_health()
+        if state["rpc_cooldown"].get("cooling"):
+            for host, left in state["rpc_cooldown"]["cooling"].items():
+                missing.append(f"{host} cooling down for {left:.0f}s "
+                               f"(deployer resolution deferred, not failed)")
+    except Exception as e:
+        state["rpc_cooldown"] = {"error": f"{type(e).__name__}"}
+
     try:
         from services import deploy_settings, deploy_worker
         from data import deploy_store

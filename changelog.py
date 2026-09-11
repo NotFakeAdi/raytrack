@@ -16,6 +16,38 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.11.119",
+        "headline": "Five launchpads, not eighteen",
+        "notes": [
+            "<b>A cleanup pass: the launchpad list was too long and half of "
+            "it was decorative.</b>",
+        ],
+        "fixed": [
+            "<b>The launch platform list is now the five that matter</b> — "
+            "Pump.fun, Bonk.fun / LaunchLab, Bags.fm, Boop.fun and Meteora "
+            "DBC — plus Jupiter Studio, which is kept only because it "
+            "genuinely issues tokens.",
+            "<b>Printr, Moonit, Dexlab, Moonshot, Stonk.fun, tren.ch, "
+            "Heaven, Believe, Daos.fun, Virtuals and Token Mill are gone "
+            "from the selector</b>, from the status command and from "
+            "filtering. No dead checkboxes left behind.",
+            "<b>Jupiter routing is no longer a launch platform at all.</b> A "
+            "token trading through Jupiter says nothing about who made it. "
+            "The refusal is now a rule rather than a list entry, so deleting "
+            "the entry could not quietly re-enable it.",
+            "<b>Bonk.fun and LaunchLab are one entry, not two.</b> They "
+            "share the same issuance program, so the chain cannot tell them "
+            "apart — and two entries would have been two names for one piece "
+            "of evidence, which is a filter that matches the wrong thing.",
+        ],
+        "known": [
+            "<b>Old records keep the name they were saved with.</b> A launch "
+            "recorded as Printr still reads «Printr» — it was true when it "
+            "was written. Those platforms simply cannot be chosen or "
+            "attributed to any more.",
+        ],
+    },
+    {
         "version": "2026.09.11.118",
         "headline": "Eight launchpads identified from the chain, not two",
         "notes": [

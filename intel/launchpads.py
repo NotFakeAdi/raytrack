@@ -28,13 +28,15 @@ token program would look like a perfect identifier for all of them.
 
     launchpad            program                                        seen
     Pump.fun             6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P    5/5
-    Raydium LaunchLab    LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj    3/3
+    Bonk.fun / LaunchLab LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj    3/3
     Boop.fun             boop8hVGQGqehUK2iVEMEnMrL5RbjywRzHKBmBE7ry4    6/6
     Bags.fm              FEE2tBhCKAt7shrod19QttSVREUYPiyMzoku1mL1gqVK   5/5
-    Printr V2            T8HsGYv7sMk3kTnyaRqZrbRPuntYzdh12evXBkprint    4/4
     Meteora DBC          dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN    3/3
-    Moonit               MoonCVVNZFSYkqNXP6bxHLPL6QQJiMagDL3qcqUQTrG    2/2
-    Dexlab               EeHfbcv8g1qE4wdWF3gWNrzYia3jYJngR44Fuijd5CiJ   1/1
+
+Printr (4/4), Moonit (2/2) and Dexlab (1/1) were confirmed the same way
+and have since been RETIRED from the product as too niche. Their
+programs are kept in `RETIRED` so historical rows still render, and they
+attribute nothing new.
 
 Every one of those is in this file because it was observed. Nothing is
 looked up from memory -- an address written from memory attributes
@@ -62,8 +64,17 @@ old.
 
 **Stonk.fun and tren.ch are not listed by GeckoTerminal at all** among its 33
 Solana venues, and nothing in the current provider set names them. They stay
-in the registry with no program and report UNVERIFIED, which is the true
-statement: not "they are inactive", but "this build cannot tell".
+retired rather than carried as permanently-UNVERIFIED rows: a selector entry
+that can never be satisfied is a dead checkbox, which is what the cleanup
+pass was for.
+
+## Supported, and merely known
+
+Two sets, and the split is the point. `PROTOCOLS` is what can be selected,
+filtered on, attributed to and shown anywhere. `RETIRED` exists so a stored
+row saying `protocol='printr'` keeps rendering "Printr" -- that row was true
+when it was written, and narrowing the present must not rewrite the past. A
+retired protocol can be READ everywhere and CHOSEN nowhere.
 """
 from __future__ import annotations
 
@@ -153,23 +164,27 @@ def _p(key, display_name, *, chain="solana", protocol_type=LAUNCHPAD,
         source=source, notes=notes)
 
 
-# The registry. §5 and §10: adding a launchpad is adding a ROW -- a name,
-# whatever program IDs were confirmed, the labels providers use for it and the
-# venues it trades on. No detector branch, no code change.
+# The SUPPORTED set: what can be selected, filtered on, attributed to, and
+# shown anywhere in the product. Deliberately short.
+#
+# §5 and §10 still hold -- adding one is adding a ROW: a name, whatever
+# programs were confirmed, the labels providers use and the venues it trades
+# on. No detector branch. What changed is the bar for being in the list at
+# all: real evidence in the data this build already has, rather than a name
+# that is popular.
 #
 # `detection` is the starting position only. `/deployerstatus` reports what
-# the detector has actually recorded, and §4's distinction lives there: a
-# protocol with a KNOWN program that saw nothing this window is NOT_DETECTED,
-# while one whose program was never confirmed is UNVERIFIED. Those are
-# statements about two different things and must not share a word.
+# the detector actually recorded, and that is where the NOT_DETECTED /
+# UNVERIFIED distinction lives: a protocol with a KNOWN program that saw
+# nothing this window is NOT_DETECTED (a fact about the platform), while one
+# whose program was never confirmed is UNVERIFIED (a fact about us).
 PROTOCOLS: dict[str, Protocol] = {p["key"]: p for p in (
 
-    # ---- chain-verified: our own program evidence -----------------------
     _p("pump_fun", "Pump.fun",
        programs=("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",),
        aliases=("pump.fun", "pumpfun", "pump-fun", "pump"),
        venues=("pump-fun", "pumpswap"),
-       detection=NOT_DETECTED, attribution=VERIFIED, samples=5,
+       detection=NOT_DETECTED, attribution=CONF_VERIFIED, samples=5,
        source="creation program, corroborated by Jupiter",
        notes="Program in 5 of 5 creation transactions read, agreeing with "
              "Jupiter on every one."),
@@ -179,143 +194,105 @@ PROTOCOLS: dict[str, Protocol] = {p["key"]: p for p in (
        aliases=("bonk.fun", "bonkfun", "letsbonk", "lets-bonk", "launchlab",
                 "raydium-launchlab", "raydium launchlab"),
        venues=("raydium-launchlab", "launchlab"),
-       detection=NOT_DETECTED, attribution=VERIFIED, samples=3,
+       detection=NOT_DETECTED, attribution=CONF_VERIFIED, samples=3,
        source="creation program",
-       notes="Bonk.fun issues through Raydium LaunchLab, so they share one "
-             "program and one entry -- splitting them would be two names for "
-             "one piece of evidence."),
-
-    _p("boop_fun", "Boop.fun",
-       programs=("boop8hVGQGqehUK2iVEMEnMrL5RbjywRzHKBmBE7ry4",),
-       aliases=("boop.fun", "boopfun", "boop"), venues=("boop-fun", "boop"),
-       detection=NOT_DETECTED, attribution=VERIFIED, samples=6,
-       source="creation program",
-       notes="Program in 6 of 6 launches read."),
+       notes="ONE entry on purpose. Bonk.fun issues through Raydium "
+             "LaunchLab and they share the program, so the chain cannot "
+             "distinguish them -- and two entries would be two names for one "
+             "piece of evidence, which is a filter that silently matches the "
+             "other one. A provider that names the front end is kept as "
+             "`front_end` beside the attribution, never as a second origin."),
 
     _p("bags", "Bags.fm",
        programs=("FEE2tBhCKAt7shrod19QttSVREUYPiyMzoku1mL1gqVK",),
        aliases=("bags", "bags.fm", "bags-fm"), venues=("bags-fm", "bags"),
-       detection=NOT_DETECTED, attribution=VERIFIED, samples=5,
+       detection=NOT_DETECTED, attribution=CONF_VERIFIED, samples=5,
        source="creation program",
        notes="Program in 5 of 5 launches read and in no other venue's. It is "
-             "a FEE program rather than the issuance program itself, which "
-             "is why the note says so: it identifies a Bags launch reliably "
-             "in this sample without being the instruction that mints."),
+             "a fee program rather than the issuance instruction, which is "
+             "why this note says so: it identified a Bags launch reliably "
+             "across the sample without being the call that mints."),
 
-    _p("printr", "Printr",
-       programs=("T8HsGYv7sMk3kTnyaRqZrbRPuntYzdh12evXBkprint",
-                 "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95"),
-       aliases=("printr", "printr.fun", "printr-v2"),
-       venues=("printr-v2", "printr"),
-       detection=NOT_DETECTED, attribution=VERIFIED, samples=4,
+    _p("boop_fun", "Boop.fun",
+       programs=("boop8hVGQGqehUK2iVEMEnMrL5RbjywRzHKBmBE7ry4",),
+       aliases=("boop.fun", "boopfun", "boop"), venues=("boop-fun", "boop"),
+       detection=NOT_DETECTED, attribution=CONF_VERIFIED, samples=6,
        source="creation program",
-       notes="Program in 4 of 4 launches read."),
+       notes="Program in 6 of 6 launches read. The largest sample here."),
 
     _p("meteora_dbc", "Meteora DBC",
        programs=("dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN",),
        aliases=("met-dbc", "meteora-dbc", "meteora dbc", "meteora"),
        venues=("meteora-dbc", "meteora-damm-v2"),
-       detection=NOT_DETECTED, attribution=VERIFIED, samples=3,
+       detection=NOT_DETECTED, attribution=CONF_VERIFIED, samples=3,
        source="creation program, corroborated by Jupiter",
-       notes="Shared infrastructure: Moonshot and Jupiter Studio launches "
-             "resolve here on the chain evidence, because that is what they "
-             "actually issue through."),
-
-    _p("moonit", "Moonit",
-       programs=("MoonCVVNZFSYkqNXP6bxHLPL6QQJiMagDL3qcqUQTrG",),
-       aliases=("moonit",), venues=("moonit",),
-       detection=NOT_DETECTED, attribution=VERIFIED, samples=2,
-       source="creation program",
-       notes="Two launches only. Thinner than the rest and said so."),
-
-    _p("dexlab", "Dexlab",
-       programs=("EeHfbcv8g1qE4wdWF3gWNrzYia3jYJngR44Fuijd5CiJ",),
-       aliases=("dexlab",), venues=("dexlab",),
-       detection=NOT_DETECTED, attribution=VERIFIED, samples=1,
-       source="creation program",
-       notes="ONE launch. §6 warns against declaring a protocol verified "
-             "from a single coincidence, so treat this as provisional -- it "
-             "is exclusive in the sample and the sample is one."),
-
-    # ---- named by a provider; no program of our own ---------------------
-    #
-    # These are attributable, just not from the chain. A provider that read
-    # the chain naming the launchpad is real evidence -- it is simply weaker
-    # than running their program, and the confidence says which.
-    _p("moonshot", "Moonshot",
-       aliases=("moonshot",), venues=("moonshot",),
-       detection=UNVERIFIED, attribution=PROVIDER, samples=7,
-       source="provider metadata only",
-       notes="Seven launches read from this venue and NOT ONE exclusive "
-             "program: Moonshot issues through Meteora DBC. So the chain "
-             "says meteora_dbc and only a provider label can say the front "
-             "end was Moonshot. A negative result, kept."),
+       notes="Shared issuance infrastructure. Measured: Moonshot launches "
+             "and Jupiter Studio launches both resolve HERE on the chain "
+             "evidence, because that is what they actually issue through."),
 
     _p("jupiter_studio", "Jupiter Studio",
-       aliases=("jupiter studio", "jup studio", "studio"),
+       aliases=("jupiter studio", "jup studio", "jupiter-studio", "studio"),
        venues=(),
        detection=UNVERIFIED, attribution=PROVIDER, samples=0,
        source="provider metadata only",
-       notes="§3's split. Jupiter Studio ISSUES, unlike Jupiter's router -- "
-             "but it issues through Meteora DBC, so the creation transaction "
-             "names DBC and the Studio name can only come from metadata."),
-
-    _p("stonk_fun", "Stonk.fun",
-       aliases=("stonk.fun", "stonkfun", "stonk"), venues=("stonk",),
-       detection=UNVERIFIED, attribution=PROVIDER, samples=0,
-       source="provider metadata only",
-       notes="Not among the 33 Solana venues GeckoTerminal lists, and no "
-             "provider in this build names it. UNVERIFIED means this build "
-             "cannot tell -- not that the platform is inactive."),
-
-    _p("tren_ch", "tren.ch",
-       aliases=("tren.ch", "trench", "trenches"), venues=("trench",),
-       detection=UNVERIFIED, attribution=PROVIDER, samples=0,
-       source="provider metadata only",
-       notes="As Stonk.fun: not listed by any provider here."),
-
-    _p("heaven", "Heaven",
-       aliases=("heaven",), venues=("heaven",),
-       detection=UNVERIFIED, attribution=PROVIDER, samples=0,
-       source="provider metadata only",
-       notes="Listed by GeckoTerminal; no pool returned during discovery, so "
-             "no creation transaction could be read."),
-
-    _p("believe", "Believe",
-       aliases=("believe", "believe.app"), venues=("believe",),
-       detection=UNVERIFIED, attribution=PROVIDER, samples=0,
-       source="provider metadata only"),
-
-    _p("daos_fun", "Daos.fun",
-       aliases=("daos.fun", "daosfun"), venues=("daos-fun",),
-       detection=UNVERIFIED, attribution=PROVIDER, samples=0,
-       source="provider metadata only",
-       notes="Listed by GeckoTerminal; its tokens were too busy to walk back "
-             "to a creation transaction during discovery."),
-
-    _p("virtuals", "Virtuals",
-       aliases=("virtuals", "virtuals-solana"), venues=("virtuals-solana",),
-       detection=UNVERIFIED, attribution=PROVIDER, samples=0,
-       source="provider metadata only"),
-
-    _p("token_mill", "Token Mill",
-       aliases=("token mill", "token-mill", "tokenmill"),
-       venues=("token-mill",),
-       detection=UNVERIFIED, attribution=PROVIDER, samples=0,
-       source="provider metadata only"),
-
-    # ---- on the list, and deliberately NOT an origin ---------------------
-    _p("jupiter", "Jupiter (routing)",
-       protocol_type=AGGREGATOR,
-       aliases=("jupiter", "jup", "jup.ag"), venues=("jupiter",),
-       detection=UNSUPPORTED, attribution=NONE,
-       source="routing metadata",
-       notes="§3's other half. Routing is not issuance: a Jupiter route says "
-             "a token can be traded, never that Jupiter made it. Its data is "
-             "used heavily as EVIDENCE about other protocols, which is a "
-             "different role from being one. Jupiter Studio is a separate "
-             "entry because it genuinely issues."),
+       notes="Kept because it ISSUES, which routing does not -- that is the "
+             "whole of §3's split. But it issues through Meteora DBC, so the "
+             "creation transaction names DBC and the Studio name can only "
+             "ever come from a provider label. Never inferred from a token "
+             "trading through Jupiter."),
 )}
+
+# Known for DISPLAY, and nothing else.
+#
+# A historical row saying `protocol='printr'` has to keep rendering "Printr"
+# rather than a raw key or a blank -- the record is what it was when it was
+# written, and rewriting the past to match a narrower present is the one
+# thing a registry must not do. So these resolve for `display()` and are
+# absent from everything else: not selectable, not filterable, not
+# attributable, not shown in `/deployerstatus`, and `attribute()` will not
+# produce one for a NEW launch.
+#
+# Removed from the product 2026-09-11 as too thin, too niche, or -- in
+# Jupiter routing's case -- not an origin at all.
+RETIRED: dict[str, Protocol] = {p["key"]: p for p in (
+    _p("printr", "Printr",
+       programs=("T8HsGYv7sMk3kTnyaRqZrbRPuntYzdh12evXBkprint",
+                 "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95"),
+       detection=UNSUPPORTED, attribution=NONE, samples=4,
+       notes="Retired from the supported set; historical rows keep it."),
+    _p("moonit", "Moonit",
+       programs=("MoonCVVNZFSYkqNXP6bxHLPL6QQJiMagDL3qcqUQTrG",),
+       detection=UNSUPPORTED, attribution=NONE, samples=2),
+    _p("dexlab", "Dexlab",
+       programs=("EeHfbcv8g1qE4wdWF3gWNrzYia3jYJngR44Fuijd5CiJ",),
+       detection=UNSUPPORTED, attribution=NONE, samples=1),
+    _p("moonshot", "Moonshot", detection=UNSUPPORTED, attribution=NONE,
+       samples=7,
+       notes="Seven launches read and no program of its own -- it issues "
+             "through Meteora DBC, so its launches are still DETECTED and "
+             "are attributed to Meteora DBC by the chain. Removing the entry "
+             "loses no coverage; it removes a second name for one origin."),
+    _p("stonk_fun", "Stonk.fun", detection=UNSUPPORTED, attribution=NONE),
+    _p("tren_ch", "tren.ch", detection=UNSUPPORTED, attribution=NONE),
+    _p("heaven", "Heaven", detection=UNSUPPORTED, attribution=NONE),
+    _p("believe", "Believe", detection=UNSUPPORTED, attribution=NONE),
+    _p("daos_fun", "Daos.fun", detection=UNSUPPORTED, attribution=NONE),
+    _p("virtuals", "Virtuals", detection=UNSUPPORTED, attribution=NONE),
+    _p("token_mill", "Token Mill", detection=UNSUPPORTED, attribution=NONE),
+    _p("jupiter", "Jupiter (routing)", protocol_type=AGGREGATOR,
+       detection=UNSUPPORTED, attribution=NONE,
+       notes="Never an origin. Removed from protocol detection entirely -- "
+             "see REFUSED_NAMES, which stops a provider label reaching an "
+             "attribution rather than relying on a registry entry to be "
+             "typed correctly."),
+)}
+
+# Provider labels that must NEVER become an attribution, whatever else is
+# true. A Jupiter route says a token can be traded, never that Jupiter made
+# it -- and the guard lives here rather than in a registry entry so that
+# deleting the entry cannot accidentally re-enable it.
+REFUSED_NAMES = frozenset({"jupiter", "jup", "jup.ag", "jupiter routing",
+                           "raydium", "orca", "meteora", "pumpswap"})
 
 ALL = list(PROTOCOLS.values())
 UNKNOWN = "unknown"
@@ -329,17 +306,32 @@ UNKNOWN = "unknown"
 # and pretending otherwise would be a filter that silently matched the wrong
 # thing. The entry is displayed as "Bonk.fun / LaunchLab" for that reason.
 KEY_ALIASES = {
+    # Only where two names are genuinely ONE entry with one piece of
+    # evidence. Nothing here may map a RETIRED name onto a supported one --
+    # that would resurrect a removed protocol through the back door and make
+    # a filter match something the operator did not choose.
     "launchlab": "bonk_fun",
     "letsbonk": "bonk_fun",
     "raydium_launchlab": "bonk_fun",
     "bags_fm": "bags",
-    "printr_v2": "printr",
+    "printr_v2": "printr",          # retired -> retired, display only
 }
 
 
-def get(key: str | None) -> Protocol | None:
+def get(key: str | None, *, include_retired: bool = True) -> Protocol | None:
+    """One protocol. Retired entries resolve by default, for DISPLAY.
+
+    A historical row must keep rendering the name it was written with --
+    "Printr", not a bare key and not a blank. `include_retired=False` is what
+    every selection, filter and status path uses, so a retired protocol can
+    be READ everywhere and CHOSEN nowhere.
+    """
     k = str(key or "").lower()
-    return PROTOCOLS.get(k) or PROTOCOLS.get(KEY_ALIASES.get(k, ""))
+    k = KEY_ALIASES.get(k, k)
+    got = PROTOCOLS.get(k)
+    if got or not include_retired:
+        return got
+    return RETIRED.get(k)
 
 
 def keys() -> list[str]:
@@ -414,8 +406,13 @@ def attribute(*, programs=None, provider_name=None, venue=None) -> dict:
     named = None
     if provider_name:
         low = str(provider_name).strip().lower()
+        # A router or an AMM naming itself is not an origin. Checked before
+        # the alias scan so no registry entry has to be relied upon to be
+        # absent -- deleting an entry must not be able to re-enable this.
+        if low in REFUSED_NAMES:
+            low = ""
         for p in ALL:
-            if low in p["aliases"]:
+            if low and low in p["aliases"]:
                 named = p["key"]
                 break
     if named:
@@ -446,8 +443,10 @@ def attribute(*, programs=None, provider_name=None, venue=None) -> dict:
                             "method": BY_VENUE, "evidence": str(venue)})
                 break
 
-    # An aggregator is never an origin, however it was reached.
-    p = get(out["protocol"])
+    # An aggregator is never an origin, however it was reached. REFUSED_NAMES
+    # above is the mechanism; this is the backstop for an entry that somehow
+    # acquires the wrong type, and it reads the SUPPORTED set only.
+    p = get(out["protocol"], include_retired=False)
     if p and p["protocol_type"] == AGGREGATOR:
         return {"protocol": UNKNOWN, "confidence": NONE, "method": None,
                 "evidence": f"{p['display_name']} routes rather than creates",

@@ -8335,16 +8335,23 @@ def test_a_launch_platform_is_never_attributed_from_a_name():
 
     # §1: an aggregator routes and creates nothing, so it can never be an
     # origin however it was reached.
+    # Jupiter routing is refused BEFORE the alias scan, by REFUSED_NAMES,
+    # rather than by a registry entry being typed as an aggregator. The
+    # entry has since been retired entirely, and the guard has to survive
+    # that -- a rule that depends on a row existing stops working the day
+    # somebody deletes the row.
     jup = lp.attribute(provider_name="jupiter")
     check("Jupiter is never attributed as the creator",
           jup["protocol"], lp.UNKNOWN)
-    check("and the card can say why",
-          "routes rather than creates" in str(jup["evidence"]), True)
-    check("it is typed as an aggregator, not a launchpad",
-          lp.get("jupiter")["protocol_type"], lp.AGGREGATOR)
-    check("and is not offered as a selectable origin filter",
-          [p for p in lp.selectable()
-           if p["key"] == "jupiter"][0]["selectable"], False)
+    check("and it is not offered as a selectable origin",
+          [p for p in lp.selectable() if p["key"] == "jupiter"], [])
+    check("nor is it in the supported set at all",
+          lp.get("jupiter", include_retired=False), None)
+    check("but a historical row still renders its name",
+          lp.display("jupiter"), "Jupiter (routing)")
+    for router in ("jup", "raydium", "orca", "pumpswap"):
+        check(f"{router} is refused as an origin too",
+              lp.attribute(provider_name=router)["protocol"], lp.UNKNOWN)
 
     # All ten the brief names are present, so a missing one is visible.
     for key in ("pump_fun", "bonk_fun", "bags", "jupiter", "launchlab",
@@ -8377,11 +8384,21 @@ def test_a_launch_platform_is_never_attributed_from_a_name():
             # reader has to be able to weigh a 1 against a 6.
             check(f"{p['key']} records its sample size",
                   p["samples"] >= 1, True)
+    # Five of the six supported protocols carry a chain-verified program.
+    # Jupiter Studio is the sixth and deliberately has none -- it issues
+    # through Meteora DBC, so only a provider label can name it.
     verified = [p for p in lp.ALL if p["programs"]]
-    check(f"the discovery pass confirmed several launchpads "
-          f"({len(verified)})", len(verified) >= 8, True)
-    progs = [x for p in verified for x in p["programs"]]
-    check("and no program is claimed by two protocols",
+    check(f"the supported set is chain-verified ({len(verified)} of "
+          f"{len(lp.ALL)})", len(verified), 5)
+    check("and the one without a program is the provider-only one",
+          [p["key"] for p in lp.ALL if not p["programs"]],
+          ["jupiter_studio"])
+    # No program may be claimed by two protocols, across the supported set
+    # AND the retired one -- a retired entry sharing a program with a live
+    # one would make historical rows ambiguous.
+    everything = list(lp.ALL) + list(lp.RETIRED.values())
+    progs = [x for p in everything for x in p["programs"]]
+    check("no program is claimed twice anywhere",
           len(progs), len(set(progs)))
 
 
@@ -8517,12 +8534,14 @@ def test_deployerstatus_separates_catching_from_enriching():
     # three. A protocol whose program we KNOW and which saw nothing is a fact
     # about the PLATFORM; one whose program was never confirmed is a fact
     # about US. They must not share a word.
-    for known in ("bags", "printr", "boop_fun"):
+    for known in ("bags", "boop_fun", "bonk_fun"):
         check(f"{known}: program known, nothing seen -> NOT_DETECTED",
               by_key[known]["state"], lp.NOT_DETECTED)
         check(f"and {known} says the program was actually checked",
               "checked" in by_key[known]["why"], True)
-    for unknown in ("moonshot", "stonk_fun", "tren_ch"):
+    # Jupiter Studio is the only supported protocol with no program: it
+    # issues through Meteora DBC, so nothing on the chain can name it.
+    for unknown in ("jupiter_studio",):
         check(f"{unknown}: no program confirmed -> UNVERIFIED",
               by_key[unknown]["state"], lp.UNVERIFIED)
         check(f"and {unknown} says that is OUR gap, not the platform's",
@@ -8530,8 +8549,15 @@ def test_deployerstatus_separates_catching_from_enriching():
               in by_key[unknown]["why"], True)
     check("the two states are genuinely different words",
           lp.NOT_DETECTED == lp.UNVERIFIED, False)
-    check("an aggregator is never live", by_key["jupiter"]["state"],
-          lp.UNSUPPORTED)
+    # §: removed protocols must not appear in the status output at all.
+    for gone in ("printr", "moonit", "dexlab", "tren_ch", "heaven",
+                 "believe", "daos_fun", "token_mill", "jupiter",
+                 "moonshot", "stonk_fun"):
+        check(f"{gone} is not reported by /deployerstatus", gone in by_key,
+              False)
+    check("only the focused set is shown", sorted(by_key),
+          sorted(p["key"] for p in lp.ALL))
+    check("which is six protocols", len(by_key), 6)
 
     # The card a phone shows.
     card = re.sub(r"<[^>]+>", "", render.deployer_status(snap, "home"))
@@ -8563,6 +8589,168 @@ def test_deployerstatus_separates_catching_from_enriching():
           empty["detection_lag"], None)
     card = re.sub(r"<[^>]+>", "", render.deployer_status(empty, "home"))
     check("and the card says never rather than 0s", "never" in card, True)
+
+
+def test_a_retired_launchpad_is_unselectable_but_history_still_reads():
+    """The cleanup's hardest requirement, and the one easiest to get wrong.
+
+    Nine launch platforms were removed from the product for being too thin,
+    too niche, or -- Jupiter routing -- not an origin at all. But a stored row
+    saying `protocol='printr'` was TRUE when it was written, and rewriting the
+    past to match a narrower present is the one thing a registry must not do.
+
+    So "supported" and "known" are two different sets: a retired protocol can
+    be READ everywhere and CHOSEN nowhere.
+    """
+    from intel import launchpads as lp
+
+    REMOVED = ("printr", "moonit", "dexlab", "tren_ch", "heaven", "believe",
+               "daos_fun", "token_mill", "jupiter", "moonshot", "stonk_fun",
+               "virtuals")
+    KEPT = ("pump_fun", "bonk_fun", "bags", "boop_fun", "meteora_dbc",
+            "jupiter_studio")
+
+    check("the supported set is exactly the focused one",
+          sorted(p["key"] for p in lp.ALL), sorted(KEPT))
+    check("which is six", len(lp.ALL), 6)
+
+    for gone in REMOVED:
+        # 1. cannot be selected
+        check(f"{gone} is not selectable",
+              [p for p in lp.selectable() if p["key"] == gone], [])
+        check(f"{gone} is not in the supported set",
+              lp.get(gone, include_retired=False), None)
+        # 2. cannot be attributed to a NEW launch
+        got = lp.attribute(provider_name=gone.replace("_", "."))
+        check(f"{gone} is never attributed from a provider label",
+              got["protocol"] == gone, False)
+        # 7. but history still reads
+        check(f"{gone} still renders for a historical row",
+              lp.display(gone) not in ("", None, gone), True)
+
+    # The programs of retired protocols must not attribute either -- a token
+    # launched on Printr today gets UNKNOWN, not a retired key.
+    for prog in ("T8HsGYv7sMk3kTnyaRqZrbRPuntYzdh12evXBkprint",
+                 "MoonCVVNZFSYkqNXP6bxHLPL6QQJiMagDL3qcqUQTrG",
+                 "EeHfbcv8g1qE4wdWF3gWNrzYia3jYJngR44Fuijd5CiJ"):
+        check(f"a retired program attributes nothing new ({prog[:8]}…)",
+              lp.attribute(programs=[prog])["protocol"], lp.UNKNOWN)
+
+    # 4. no stale alias resolves a removed name onto a SUPPORTED one -- that
+    # would resurrect a protocol through the back door and make a filter
+    # match something nobody chose.
+    for name, target in lp.KEY_ALIASES.items():
+        src_retired = name in lp.RETIRED or target in lp.RETIRED
+        dst_supported = target in lp.PROTOCOLS
+        check(f"alias {name}->{target} does not revive a retired protocol",
+              src_retired and dst_supported, False)
+
+    # ...and no retired protocol's ALIAS may collide with a supported one's,
+    # which would attribute a retired platform's launches to a live entry.
+    supported_aliases = {a for p in lp.ALL for a in p["aliases"]}
+    for p in lp.RETIRED.values():
+        clash = supported_aliases & set(p["aliases"])
+        check(f"{p['key']} shares no alias with a supported protocol",
+              clash, set())
+
+    # 5. Jupiter routing never becomes attribution, by the mechanism rather
+    # than by a registry row -- the row is gone and the guard must survive it.
+    check("the refusal list is what stops it",
+          "jupiter" in lp.REFUSED_NAMES, True)
+    for router in ("jupiter", "jup", "jup.ag", "raydium", "orca", "meteora",
+                   "pumpswap"):
+        check(f"{router} routing is not an origin",
+              lp.attribute(provider_name=router)["protocol"], lp.UNKNOWN)
+    # A venue named after a supported protocol is still allowed to give the
+    # weak venue hint -- refusing the NAME is about provider labels.
+    check("but a pump-fun venue still hints weakly",
+          lp.attribute(venue="pump-fun")["protocol"], "pump_fun")
+
+    # 6. Bonk.fun and LaunchLab are ONE origin, not two. They share a program,
+    # so two entries would be two names for one piece of evidence.
+    check("launchlab resolves to the same entry",
+          lp.get("launchlab")["key"], "bonk_fun")
+    check("and there is no separate launchlab protocol",
+          "launchlab" in lp.PROTOCOLS, False)
+    check("the entry names both so nobody goes looking",
+          "LaunchLab" in lp.get("bonk_fun")["display_name"], True)
+    for label in ("letsbonk", "bonk.fun", "raydium-launchlab"):
+        check(f"{label} attributes to the one entry",
+              lp.attribute(provider_name=label)["protocol"], "bonk_fun")
+
+    # Jupiter Studio is kept ONLY because it issues. It has no program, so it
+    # can never be claimed from the chain.
+    check("Jupiter Studio is a launchpad, not a router",
+          lp.get("jupiter_studio")["protocol_type"], lp.LAUNCHPAD)
+    check("with no program of its own", lp.get("jupiter_studio")["programs"],
+          ())
+    check("so it is only ever provider-attributed",
+          lp.attribute(provider_name="jupiter studio")["confidence"],
+          lp.PROVIDER)
+
+
+def test_only_the_focused_set_can_be_selected_or_shown():
+    """§: no stale entries, no dead checkboxes, one registry everywhere.
+
+    Telegram, the dashboard, the settings store and `/deployerstatus` must
+    all offer the same six -- a second list anywhere is a checkbox that does
+    nothing, which is what the whole cleanup is about.
+    """
+    import os
+    import re
+    import tempfile
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "focus.db"))
+    from intel import launchpads as lp
+    from services import deploy_settings as st
+
+    CHAT = 4242
+    REMOVED = ("printr", "moonit", "dexlab", "tren_ch", "heaven", "believe",
+               "daos_fun", "token_mill", "jupiter", "moonshot", "stonk_fun")
+
+    # 1 and 10: select all / deselect all cover the supported set and nothing
+    # else.
+    everything = [p["key"] for p in lp.ALL
+                  if p["protocol_type"] != lp.AGGREGATOR]
+    st.save(CHAT, protocols=everything)
+    stored = st.get(CHAT)["protocols"]
+    check("select all stores the whole supported set",
+          sorted(stored), sorted(everything))
+    for gone in REMOVED:
+        check(f"select all does not include {gone}", gone in stored, False)
+
+    st.save(CHAT, protocols=[])
+    check("deselect all clears it", st.get(CHAT)["protocols"], [])
+
+    # 1: a removed protocol cannot be selected even if somebody sends its key.
+    st.save(CHAT, protocols=["pump_fun", "printr", "jupiter", "moonshot"])
+    check("removed keys are dropped on the way in",
+          st.get(CHAT)["protocols"], ["pump_fun"])
+
+    # 8: /deployerstatus shows only the supported set.
+    from services import deploy_status
+    snap = deploy_status.snapshot(window=3600)
+    shown = {p["key"] for p in snap["protocols"]}
+    check("the status command shows the supported set",
+          shown, {p["key"] for p in lp.ALL})
+    for gone in REMOVED:
+        check(f"and never {gone}", gone in shown, False)
+
+    # 2: and neither does the Telegram card.
+    from audit import render
+    card = re.sub(r"<[^>]+>", "", render.deployer_status(snap, "launchpads"))
+    for gone in ("Printr", "Moonit", "Dexlab", "tren.ch", "Heaven",
+                 "Believe", "Daos.fun", "Token Mill", "Jupiter (routing)"):
+        check(f"{gone} is not on the Telegram card", gone in card, False)
+    for kept in ("Pump.fun", "Bags.fm", "Boop.fun", "Meteora DBC"):
+        check(f"{kept} is", kept in card, True)
+
+    # 3: the dashboard reads the SAME registry rather than a second list.
+    import io as _io
+    vocab_src = _io.open("dashboard/api.py", encoding="utf-8").read()
+    check("the dashboard has no hardcoded protocol list",
+          any(w in vocab_src for w in ('"printr"', '"moonit"', '"dexlab"')),
+          False)
 
 def test_api_usage_counts_the_hits_as_well_as_the_calls():
     """"Which API is consuming the most" could not be answered at all before.

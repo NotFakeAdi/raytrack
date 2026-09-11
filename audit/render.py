@@ -4204,11 +4204,14 @@ def deployer_status(snap: dict, page: str = "home",
     L += ["", RULE, "<b>QUEUE</b>"]
     L.append(f"{_count(q.get('waiting'))} waiting · oldest "
              f"{esc(_lag_words(q.get('oldest_wait')))}")
-    net = q.get("net_per_min")
-    if net is not None:
-        L.append(f"<i>{q.get('arrivals_per_min')}/min in · "
-                 f"{q.get('enriched_per_min')}/min out · "
-                 f"{'+' if net > 0 else ''}{net}/min</i>")
+    # The two rates, named for what they are. This printed a signed net --
+    # "-13.1/min" -- which read as the queue shrinking when it meant arrivals
+    # outrunning enrichment, and was not the depth change either: candidates
+    # also leave by being filtered or retired, so the measured depth held flat
+    # while this said -13. The depth above is the number to watch.
+    arr, enr = q.get("arrivals_per_min"), q.get("enriched_per_min")
+    if arr is not None and enr is not None:
+        L.append(f"<i>{arr}/min arriving · {enr}/min enriched</i>")
 
     la = s.get("last_alert")
     if la:
@@ -4251,9 +4254,14 @@ def deployer_status_keyboard(page: str = "home", snap: dict | None = None,
         if cur:
             rows.append(cur)
             cur = []
-        if not all(alerts.values()):
-            rows.append([{"text": "🔔 Unmute all",
-                          "callback_data": cb("a", "ds", "m", "all")}])
+        # Always there, so the keyboard keeps its height. Telegram holds the
+        # newest message by its bottom edge: a row that came and went moved
+        # every button one row, and a second tap on the same spot toggled the
+        # launchpad next to the one just muted. Seen on a real client.
+        muted = sum(1 for v in alerts.values() if not v)
+        rows.append([{"text": (f"🔔 Unmute all ({muted})" if muted
+                               else "🔔 Nothing muted"),
+                      "callback_data": cb("a", "ds", "m", "all")}])
     # §B's labels: Chains, Launchpads, Recent, Health, Refresh.
     tabs = (("home", "🏠 Overview"), ("chains", "⛓ Chains"),
             ("launchpads", "🚀 Launchpads"), ("health", "🩺 Health"),

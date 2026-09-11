@@ -44,6 +44,7 @@ calls a minute (hit while measuring, at page 7). The cadence here spends 8 of
 those, leaving the market reads the rest of the bot already makes.
 """
 from __future__ import annotations
+from audit.redact import redact
 
 import asyncio
 import datetime as dt
@@ -122,7 +123,7 @@ async def poll(client, chain, *, pages: int | None = None) -> dict:
                                  params={"page": page}, timeout=20)
             out["calls"] += 1
         except Exception as e:                       # noqa: BLE001
-            out["error"] = f"{type(e).__name__}: {str(e)[:80]}"
+            out["error"] = f"{type(e).__name__}: {redact(e)[:80]}"
             break
         if r.status_code == 429:
             # Not an error worth shouting about -- it means the shared free

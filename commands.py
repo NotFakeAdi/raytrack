@@ -3,6 +3,7 @@
 Read-only commands work for anyone in an allowed chat. Mutating commands
 (/add, /remove, /tier, /set) require an admin user id.
 """
+from audit.redact import redact
 import asyncio
 import time
 import difflib, html, re, time
@@ -119,7 +120,7 @@ async def tg(client: httpx.AsyncClient, method: str, **payload):
         r = await client.post(API.format(TELEGRAM_TOKEN, method),
                               json=payload, timeout=20)
     except Exception as e:
-        print(f"[tg] {method} {TG_NETWORK} {type(e).__name__}: {str(e)[:120]}")
+        print(f"[tg] {method} {TG_NETWORK} {type(e).__name__}: {redact(e)[:120]}")
         return {"ok": False, "kind": TG_NETWORK,
                 "description": f"{type(e).__name__}: {str(e)[:120]}"}
     try:
@@ -1875,7 +1876,14 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             # it, because one room losing interest is not the same as everybody
             # losing interest.
             dropped_here = trackprefs.unfollow(chat_id, target, sorted(store.all()))
-            still_wanted = any(trackprefs.follows(c, target) for c in CHAT_IDS)
+            # Every chat that could hear this wallet: the same audience the
+            # alert pipeline sends to (alerts.py) -- the rooms named in the
+            # environment AND every room that unlocked itself with a code.
+            # Asking CHAT_IDS alone let one room drop a wallet from the shared
+            # registry while an unlocked room was still following it.
+            audience = set(CHAT_IDS) | {int(c["id"]) for c in access.chats()
+                                        if str(c["id"]).lstrip("-").isdigit()}
+            still_wanted = any(trackprefs.follows(c, target) for c in audience)
             if still_wanted:
                 # Said as what happened, not as a fixed sentence. This printed
                 # "no longer followed here" even when the unfollow had done

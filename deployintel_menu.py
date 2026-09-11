@@ -173,6 +173,21 @@ def panel(chat_id) -> tuple[str, dict]:
         L.append(html.escape(", ".join(launchpads.display(k)
                                        for k in picked_p)))
         L.append("<i>only launches established to come from these</i>")
+
+    # What actually gets SENT, which nothing above said. The default is
+    # verified-route launches only, and only Solana can be quoted -- so a chat
+    # with every chain ticked heard nothing from the other four and the panel
+    # read as though it would. Seen on a real client in the RC audit. The
+    # mode itself is set from the dashboard.
+    mode = (s.get("risk") or {}).get("alert_mode") or "actionable_only"
+    L.append("")
+    L.append("<b>Sends</b>")
+    if mode == "actionable_only":
+        L.append("Only launches with a verified buy-and-sell route — Solana "
+                 "today. Other chains are recorded, not sent.")
+    else:
+        L.append("Verified-route launches, plus intelligence-only ones where "
+                 "no route can be quoted.")
     return "\n".join(L), keyboard(chat_id, s)
 
 

@@ -657,6 +657,11 @@ forbids editing tests to make them pass, and each is a real signal):
 | `test_discord.py` | ImportError | `audit.menu` does not exist → Discord surface untested |
 | `test_parse.py`, `test_e2e.py` | pass with env | hardcoded `../.helius_key`; fine when `HELIUS_API_KEY` is set |
 
+> **Status 2026-09-11:** `test_discord.py` and `test_cards.py` pass;
+> `test_commands.py` has 17 stale failures; `test_policy.py` and
+> `test_parse.py` are manual live scripts. See PRODUCTION_REPORT.md
+> §12.6 and §13d. The table above is the Phase 1 record.
+
 Recommended Phase 2 opener: fix `test_policy.py`'s double (restores real
 cluster coverage) and decide whether `dcord/` is supported or removed. Both
 are cheap and both are currently hiding whether something is broken.

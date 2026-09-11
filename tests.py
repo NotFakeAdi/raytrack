@@ -2019,15 +2019,23 @@ def test_the_status_card_mutes_a_launchpad_in_place():
     datas = [b["callback_data"] for r in kb["inline_keyboard"] for b in r]
     labels = [b["text"] for r in kb["inline_keyboard"] for b in r]
     check("one mute button per launchpad, plus no-platform",
-          sum(d.startswith("a:ds:m:") for d in datas),
+          sum(d.startswith("a:ds:m:") and d != "a:ds:m:all" for d in datas),
           len(snap["protocols"]) + 1)
     check("every callback fits", all(len(d.encode()) <= 64 for d in datas),
           True)
     check("two a row", all(len(r) <= 2 for r in kb["inline_keyboard"]), True)
     check("labels fit a phone", all(len(x) <= 22 for x in labels), True)
     check("refresh is still the last button", datas[-1], "a:ds:launchpads")
-    check("nothing offers to unmute when nothing is muted",
-          "a:ds:m:all" in datas, False)
+    # Seen on a real client: a row that appeared on the first mute moved
+    # every button, and the second tap hit the next launchpad. The unmute row
+    # is always there, so the grid keeps its shape whatever is muted.
+    check("the unmute row is always there, so the grid never moves",
+          "a:ds:m:all" in datas, True)
+    muted_kb = render.deployer_status_keyboard(
+        "launchpads", snap=snap, alerts={**alerts, "boop_fun": False})
+    check("and muting one keeps every button where it was",
+          [[b["callback_data"] for b in r] for r in muted_kb["inline_keyboard"]],
+          [[b["callback_data"] for b in r] for r in kb["inline_keyboard"]])
     home = render.deployer_status_keyboard("home", snap=snap, alerts=alerts)
     check("the mute buttons are only on the Launchpads page",
           any(b["callback_data"].startswith("a:ds:m:")
@@ -2074,6 +2082,92 @@ def test_the_status_card_mutes_a_launchpad_in_place():
     plain = re.sub(r"<[^>]+>", "", render.deployer_status(snap, "launchpads"))
     check("without a chat's state, the card is unchanged in kind",
           "muted" in plain, False)
+
+
+def test_provider_keys_never_reach_stored_or_served_error_text():
+    """RC audit. An httpx status error carries the whole request URL.
+
+    Helius keeps its key in the query string, Telegram keeps the bot token in
+    the path, and an RPC configured from the environment (Alchemy, Infura)
+    usually keeps its key in the path. The deploy pipeline stored
+    `str(e)[:90]` into the database and into the error block the PUBLIC
+    /health serves -- so the first failure against a keyed URL would have
+    published most of the key. Measured on the formats, not assumed: 90
+    characters of a status error reach 12 characters into a Helius key.
+    """
+    import asyncio
+    import io as _io
+    import re
+    import httpx
+    from audit import chains
+    from audit.redact import redact
+    from services import deploy_feed
+
+    key = "abcd1234-5678-90ef-ghij-klmnopqrstuv"
+    samples = [
+        f"Client error '403 Forbidden' for url "
+        f"'https://mainnet.helius-rpc.com/?api-key={key}'",
+        f"Server error '503' for url 'https://eth-mainnet.g.alchemy.com/v2/{key}'",
+        f"https://api.telegram.org/bot123456789:{key}/sendMessage",
+        f"https://user:{key}@rpc.example.com/path",
+        f"chain_id=1&apikey={key}&module=account",
+    ]
+    for s_ in samples:
+        check(f"no key survives in {redact(s_)[:48]!r}", key in redact(s_),
+              False)
+    check("the host survives, which is what debugging needs",
+          "mainnet.helius-rpc.com" in redact(samples[0]), True)
+    check("an exception is accepted as well as a string",
+          key in redact(RuntimeError(samples[1])), False)
+    check("text with no secret is left alone",
+          redact("ReadTimeout: The read operation timed out"),
+          "ReadTimeout: The read operation timed out")
+
+    # At a real sink: the pool feed's error is served by the public /health.
+    class Boom:
+        async def get(self, url, **kw):
+            req = httpx.Request("GET", f"https://api.geckoterminal.com/x?api-key={key}")
+            raise httpx.HTTPStatusError(
+                f"Client error '403 Forbidden' for url '{req.url}'",
+                request=req, response=httpx.Response(403, request=req))
+
+    out = asyncio.run(deploy_feed.poll(Boom(), chains.get("solana"), pages=1))
+    check("the feed still reports the failure", bool(out["error"]), True)
+    check("and says what it was", "403" in (out["error"] or ""), True)
+    check("without the key", key in (out["error"] or ""), False)
+
+    # Every place these modules turn an exception into stored, served or
+    # printed text goes through redact -- checked on the source, because the
+    # next sink will be written by somebody copying the line next to it.
+    for path in ("intel/deployer.py", "intel/deploy_funding.py",
+                 "services/deploy_worker.py", "services/deploy_mints.py",
+                 "services/deploy_feed.py", "audit/evm.py"):
+        src = _io.open(path, encoding="utf-8").read()
+        check(f"{path} keeps no raw exception text",
+              re.findall(r"\bstr\(e\)\[:\d+\]", src), [])
+
+
+def test_the_deployintel_panel_says_what_it_actually_sends():
+    """RC audit, on a real client. The panel listed five chains and said it
+    tells you when a notable wallet launches -- while the default alert mode
+    sends only launches with a verified buy-and-sell route, and only Solana
+    can be quoted. Four of the five chains could never send, and nothing on
+    the panel said so."""
+    import os
+    import tempfile
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "sends.db"))
+    import deployintel_menu as m
+    from services import deploy_settings as st
+
+    text, _kb = m.panel(8181)
+    check("the panel names what it sends", "<b>Sends</b>" in text, True)
+    check("and by default says only verified routes, Solana today",
+          "Solana today" in text and "not sent" in text, True)
+    st.save(8181, risk={"alert_mode": "actionable_and_intel"})
+    text, _kb = m.panel(8181)
+    check("and says so when intelligence-only launches are sent too",
+          "intelligence-only" in text and "Solana today" not in text, True)
 
 
 def test_privacy_mode_is_re_read_while_running():
@@ -2594,10 +2688,17 @@ def test_joining_a_watch_that_already_exists():
         "pool": "p", "pools": ["p"], "symbol": "PURR", "mcapAtWatch": 1_000_000,
         "chats": {"-999": {"until": now + 9999}}, "alerted": {}, "lookups": []}}}
 
+    # No network. The join path's mark lookup is incidental here, and a real
+    # client sent it to three price indexes on every run (RC audit, caught by
+    # a socket guard). A refused request is exactly what an offline run
+    # produces, and every assertion below holds on it.
+    class _Offline:
+        async def get(self, *a, **kw):
+            raise ConnectionError("offline in tests")
+        post = get
+
     async def join():
-        import httpx
-        async with httpx.AsyncClient() as c:
-            return await watch.add(c, "M", -900, 7, 3600)
+        return await watch.add(_Offline(), "M", -900, 7, 3600)
 
     added, why, entry = _a.run(join())
     check("a second chat can join a watch that exists", why, "ok")
@@ -4128,28 +4229,42 @@ def test_a_stuck_scan_can_be_cancelled_and_restarted():
         return {"ok": True}
 
     async def scenario(ca):
-        sent.clear()
-        edits.clear()
-        ac._active.clear()
-        ac._inflight.clear()
+        # The first scan is wedged on purpose: an await that never returns,
+        # which is what an explorer that will not answer looks like from
+        # here. It used to run the real scan, which sent a Helius and a
+        # DexScreener request on every run (RC audit, caught by a socket
+        # guard). Restored before returning, so nothing leaks.
+        real_inner = ac._run_inner
 
-        async def wedged():
-            await ac.run(None, 1, ca, reply, tg)
+        async def _never(*a, **kw):
+            await asyncio.Event().wait()
 
-        task = asyncio.create_task(wedged())
-        await asyncio.sleep(0.05)
-        ac._inflight[1] = {"mid": 111, "mint": ca, "at": int(_t.time())}
+        ac._run_inner = _never
+        try:
+            sent.clear()
+            edits.clear()
+            ac._active.clear()
+            ac._inflight.clear()
 
-        await ac.run(None, 1, ca, reply, tg)     # the second attempt
-        busy, kb = sent[-1]
-        data = kb["inline_keyboard"][0][0]["callback_data"]
-        owned = await ac.handle_callback(None, data, 1, 999, tg)
-        await asyncio.sleep(0.05)
-        done = task.cancelled() or task.done()
-        for t in asyncio.all_tasks():
-            if t is not asyncio.current_task():
-                t.cancel()
-        return busy, kb, owned, done, list(edits)
+            async def wedged():
+                await ac.run(None, 1, ca, reply, tg)
+
+            task = asyncio.create_task(wedged())
+            await asyncio.sleep(0.05)
+            ac._inflight[1] = {"mid": 111, "mint": ca, "at": int(_t.time())}
+
+            await ac.run(None, 1, ca, reply, tg)     # the second attempt
+            busy, kb = sent[-1]
+            data = kb["inline_keyboard"][0][0]["callback_data"]
+            owned = await ac.handle_callback(None, data, 1, 999, tg)
+            await asyncio.sleep(0.05)
+            done = task.cancelled() or task.done()
+            for t in asyncio.all_tasks():
+                if t is not asyncio.current_task():
+                    t.cancel()
+            return busy, kb, owned, done, list(edits)
+        finally:
+            ac._run_inner = real_inner
 
     # A Solana mint and an EVM contract, because "one at a time" is per chat
     # and has nothing to do with which chain is in the way.

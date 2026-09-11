@@ -29,6 +29,7 @@ axis is permanently absent there and the card must say so rather than print
 an empty section that reads as "nobody funded it".
 """
 from __future__ import annotations
+from audit.redact import redact
 
 import time
 
@@ -89,7 +90,7 @@ async def trace(client, chain, wallet: str, *, hops: int = DEFAULT_HOPS,
         else:
             first = await _evm_funder(client, ch, wallet, before_ts, out)
     except Exception as e:                                    # noqa: BLE001
-        out["reason"] = f"{type(e).__name__}: {str(e)[:80]}"
+        out["reason"] = f"{type(e).__name__}: {redact(e)[:80]}"
         return out
 
     if not first:

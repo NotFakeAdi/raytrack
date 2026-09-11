@@ -16,6 +16,44 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.11.122",
+        "headline": "Fixes from a full release check",
+        "notes": [
+            "<b>A release-candidate audit:</b> every test suite, the live bot "
+            "in Telegram, the dashboard page by page, and the launch pipeline "
+            "on live chains. These are the things it found.",
+        ],
+        "fixed": [
+            "<b>/remove could drop a wallet another chat still follows.</b> It "
+            "only asked the two home groups whether anyone else wanted it. It "
+            "now asks every chat that could hear the wallet.",
+            "<b>Provider keys could leak into error messages.</b> An error from "
+            "a provider address carrying a key was stored, and shown on the "
+            "public status page, with part of the key in it. Keys and paths "
+            "are now stripped from every stored or shown error.",
+            "<b>Muting a launchpad no longer moves the buttons under your "
+            "finger.</b> The «Unmute all» row is always there now, so a second "
+            "tap lands where you meant it to.",
+            "<b>The /deployerstatus queue line said «-13/min»</b>, which reads "
+            "as shrinking when it meant the opposite. It now names the two "
+            "rates instead.",
+            "<b>/deployintel now says what it actually sends</b>: by default "
+            "only launches with a verified buy-and-sell route, which today "
+            "means Solana.",
+            "<b>Retired launchpads such as Moonshot</b> are no longer listed "
+            "as unrecognised.",
+            "<b>A mistyped dashboard address</b> shows «No page here» instead "
+            "of a raw error screen.",
+        ],
+        "known": [
+            "<b>A deployer lookup that hits a provider limit is not retried.</b> "
+            "The launch is kept, but its wallet stays unidentified. Retrying "
+            "needs queue budget the pipeline does not have yet.",
+            "<b>Launches on Ethereum, Base, BNB and Robinhood do not send by "
+            "default</b> — no trade route can be verified there.",
+        ],
+    },
+    {
         "version": "2026.09.11.121",
         "headline": "Mute launchpads, find every command, shorter /help",
         "added": [

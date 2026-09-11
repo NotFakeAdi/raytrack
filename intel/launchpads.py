@@ -371,6 +371,11 @@ for _proto in PROTOCOLS.values():
         if _n and _n not in _ALIAS_INDEX:
             _ALIAS_INDEX[_n] = _proto["key"]
 _REFUSED_NORM = frozenset(_norm(x) for x in REFUSED_NAMES)
+# Retired platforms are KNOWN -- deliberately not supported, not unheard of.
+# Reporting "moonshot" as unrecognised invited somebody to add it back.
+_RETIRED_NORM = frozenset(
+    _norm(x) for _p_ in RETIRED.values()
+    for x in (_p_["key"], _p_["display_name"], *_p_["aliases"]))
 
 
 # Names that resolve to another entry, because the two share one piece of
@@ -560,7 +565,8 @@ def recognises(label) -> bool:
     declined, which is not a gap in the table.
     """
     n = _norm(label)
-    return bool(n) and (n in _ALIAS_INDEX or n in _REFUSED_NORM)
+    return bool(n) and (n in _ALIAS_INDEX or n in _REFUSED_NORM
+                        or n in _RETIRED_NORM)
 
 
 def is_launchpad(key: str | None) -> bool:

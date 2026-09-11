@@ -35,6 +35,23 @@ import "./styles.css";
 // Real paths, not hashes: the server returns index.html for anything under
 // /admin that is not a file, so a deep link and a refresh both work. The
 // catch-all in app.py is what makes that true -- see admin_spa there.
+// Anything under /admin that is not a page. Without this an old or mistyped
+// link fell through to React Router's developer screen -- "Unexpected
+// Application Error! 404 Not Found" -- with no way back. Seen in the RC audit.
+function NotFound() {
+  return (
+    <div className="page">
+      <header className="page-head">
+        <h1>No page here</h1>
+        <p className="sub">
+          Nothing lives at this address.{" "}
+          <a href="/admin/">Back to the command centre</a>
+        </p>
+      </header>
+    </div>
+  );
+}
+
 const router = createBrowserRouter([
   {
     path: "/admin",
@@ -68,6 +85,7 @@ const router = createBrowserRouter([
       { path: "api", element: <ApiUsage /> },
       { path: "health", element: <Health /> },
       { path: "database", element: <Database /> },
+      { path: "*", element: <NotFound /> },
     ],
   },
 ]);

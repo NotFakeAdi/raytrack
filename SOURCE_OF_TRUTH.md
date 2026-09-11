@@ -4,6 +4,11 @@ Mapped from the code on 2026-09-08, not from memory. The question this answers
 is the one that matters after a Railway restart: **which of these numbers is
 still true, and which one just reset?**
 
+> **Checked 2026-09-11 (RC audit):** production runs the `data/` store on
+> SQLite (`/health` reports `store.backend: sqlite`, schema 20); Postgres is
+> not exercised in production. The rest of this map was not re-audited line
+> by line in that audit.
+
 There are two databases and that is deliberate — `db.py` (legacy SQLite) and
 `data/` (Postgres when `DATABASE_URL` is set, SQLite otherwise). They are not
 merged because the legacy `alerts` table and the durable `alerts` table mean

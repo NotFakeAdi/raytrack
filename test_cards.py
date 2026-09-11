@@ -89,7 +89,9 @@ async def main():
     check("red on loss", "🟥" in down, down)
     check("rug labelled", "rugged" in down, down)
     dead = alerts.followup_card(f, {**TOK, "price_usd": 0}, SOLPX)
-    check("handles missing price", "unavailable" in dead, dead)
+    # The wording was deliberately changed to name what failed -- the lookup,
+    # not the token -- so the word to look for is the new one.
+    check("handles missing price", "Could not get a price" in dead, dead)
 
     db.close_followup(f["id"])
     check("closes cleanly", db.pending_followups() == 0)

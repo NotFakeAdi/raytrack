@@ -32,6 +32,7 @@ detection share fits inside with room for the market reads the rest of the
 bot makes.
 """
 from __future__ import annotations
+from audit.redact import redact
 
 import asyncio
 import time
@@ -355,7 +356,7 @@ async def pass_once(client, *, send=None, now: int | None = None,
             # §36: a provider failing is not "no deployment". The row keeps
             # its raw facts and its attempt count, and comes back later.
             deploy_store.mark(row["id"], deploy_store.FAILED,
-                              error=f"{type(e).__name__}: {str(e)[:120]}")
+                              error=f"{type(e).__name__}: {redact(e)[:120]}")
             out["failed"] += 1
             out["dispositions"][disposition.ENRICH_FAILED] = \
                 out["dispositions"].get(disposition.ENRICH_FAILED, 0) + 1
@@ -465,7 +466,7 @@ async def pass_once(client, *, send=None, now: int | None = None,
                     validation = token_validation.empty(
                         ev.get("chain"), token_validation.PROVIDER_UNAVAILABLE)
                     validation["tradeability"]["quote_error"] = (
-                        f"{type(e).__name__}: {str(e)[:80]}")
+                        f"{type(e).__name__}: {redact(e)[:80]}")
                 risk = deploy_risk.assess(validation, event=ev)
                 state = validation["tradeability"]["state"]
                 out["validated"] += 1
@@ -663,7 +664,7 @@ async def _send_one(send, chat_id, a: dict, dep_id: int,
                 # failure whichever shape the callback returns.
                 result, err = SEND_FAILED, (err or "no message id returned")
         except Exception as e:                               # noqa: BLE001
-            result, err = SEND_FAILED, f"{type(e).__name__}: {str(e)[:100]}"
+            result, err = SEND_FAILED, f"{type(e).__name__}: {redact(e)[:100]}"
             print("[deployintel send]", err)
 
     deploy_store.record_alert(

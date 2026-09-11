@@ -16,7 +16,7 @@ import html
 def post() -> str:
     """What is new, for everyone. Kept short enough to be read in a group.
 
-    Rewritten for the multi-chain release. Written in the second person and
+    Rewritten for the launch-alerts release. Written in the second person and
     around what somebody can go and do, not around what changed in the code --
     "Ethereum and Base now work" is the news; the chain registry underneath it
     is not, however much of the work it was.
@@ -28,56 +28,49 @@ def post() -> str:
     return "\n".join([
         "📣 <b>What's new in Phooka</b>", "",
 
-        "<b>⛓ Ethereum and Base, not just Solana</b>",
-        "Paste any contract from the three and everything works the same way: "
-        "<code>/scan</code>, <code>/price</code>, <code>/holders</code>, "
-        "<code>/walletcheck</code> and <code>/watch</code>. You do not say "
-        "which chain — the bot works it out from the token itself.", "",
+        "<b>🚀 Launch alerts — /deployintel</b>",
+        "Phooka now watches new token launches on Solana, Ethereum, Base, BNB "
+        "and Robinhood, and flags the ones where the wallet behind the launch "
+        "is worth a look: a rich deployer, a first-ever launch, a deployer "
+        "back after a long quiet spell, or a fresh wallet funded by a rich "
+        "one. It is off until you turn it on in your chat, and you pick the "
+        "chains, the triggers and the floors.", "",
 
-        "<b>🚨 Alerts on all three</b>",
-        "The same three buyers worth waking up for — a whale, a wallet that "
-        "went quiet for weeks and came back, a brand-new one — now on "
-        "Ethereum and Base too. Buys there are checked once a minute rather "
-        "than the instant they land, so an alert arrives within about a "
-        "minute.", "",
+        "<b>🎯 Which launchpad</b>",
+        "Solana launches are tagged with where they came from: Pump.fun, "
+        "Bonk.fun, Stonk.fun, Bags.fm, Boop.fun, Meteora DBC or Jupiter "
+        "Studio. Pick the ones you want in /deployintel, or mute one from "
+        "/deployerstatus. Muting one never silences the rest.", "",
 
-        "<b>🔍 What a scan tells you there</b>",
-        "Who holds it, how much, how long each wallet had been asleep before "
-        "it bought, what it is worth, and <b>what the token cost when they "
-        "walked in</b> — <i>“Entry $23M mc, −62% since”</i> tells you whether "
-        "the wallet you are looking at is up or deeply under water.", "",
+        "<b>📡 /deployerstatus</b>",
+        "Is the launch feed live right now? What each chain has seen in the "
+        "last hour, which launchpads are active and when the last alert went "
+        "out, in one message you can refresh.", "",
 
-        "<b>🛑 A scan you can stop</b>",
-        "If one is already running you now get a button to cancel it and "
-        "start yours, instead of being told to wait. A scan stuck on a slow "
-        "explorer no longer holds the room up.", "",
+        "<b>✅ Checked before it is sent</b>",
+        "Before a launch alert goes out, the bot checks whether the token can "
+        "actually be bought and sold, and flags the risks it can see. A strong "
+        "signal is never called safe, and anything it could not check says "
+        "<i>not checked</i> rather than guessing.", "",
 
-        "<b>🎯 Things it will no longer say</b>",
-        "An Ethereum token used to be told its <i>mint and freeze authority "
-        "were revoked</i> — a Solana idea that does not exist there, so it was "
-        "a reassurance nobody had earned. It now reports what can actually be "
-        "checked on that chain: whether the contract's code is published, and "
-        "whether it can be swapped out underneath you.",
-        "A card also used to say a wallet <i>added to</i> a position when it "
-        "had never checked whether the wallet held any, and <i>holds at least "
-        "$0</i>, and <i>holds nothing but this token</i> about wallets holding "
-        "plenty. All gone.", "",
+        "<b>❓ Easier to find your way</b>",
+        "/help is short again, and every command now shows up when you type "
+        "<b>/</b>, including /deployintel and /deployerstatus.", "",
 
         "<b>📋 Straight about the gaps</b>",
-        "A scan on Ethereum or Base runs <b>fewer checks</b> than on Solana: "
-        "no sniper, no bundle, no insider trace. All three are measured in "
-        "Solana's own clock and there is no equivalent — so the card says they "
-        "did not run rather than showing a green tick.",
-        "<b>BNB is not supported</b> and is not a setting away: nothing free "
-        "will say what a BNB wallet has done, so two of the three signals "
-        "would be missing. It was tried and left out.",
-        "The wallets the bot follows on its own are still <b>Solana only</b>.",
-        "",
-        "<i>Everything is in</i> <code>/help</code><i>. The tracked wallets "
-        "are still being tested — do your own research before buying "
-        "anything.</i>",
-    ])
+        "By default a launch is only sent when a real buy-and-sell route can "
+        "be verified, and today that is possible on Solana only. Launches on "
+        "the other chains are still recorded and counted, but not sent as "
+        "trade ideas.",
+        "Launchpads can only be identified on Solana. Stonk.fun and Jupiter "
+        "Studio are named from Jupiter's label, so when it has none they show "
+        "as the platform they run on. A route that exists now is not a "
+        "promise that an order will fill.", "",
 
+        "<i>Everything is in</i> <code>/help</code><i>. /scan, /price, "
+        "/walletcheck and /watch work as before. The tracked wallets are still "
+        "being tested — do your own research before buying anything.</i>",
+    ])
 
 def preview_note(n: int) -> str:
     who = "one chat" if n == 1 else f"{n} chats"

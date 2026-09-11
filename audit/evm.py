@@ -29,6 +29,7 @@ place. What is NOT here is any way to tell from an address which chain it is on
 -- that question has no answer, and pretending otherwise is what `family_of`
 exists to prevent.
 """
+from audit.redact import redact
 import os
 import asyncio
 import re
@@ -532,7 +533,7 @@ class EvmChain:
             d = int(raw, 16)
             return d if 0 <= d <= 36 else None
         except Exception as e:
-            print(f"[{self.chain.key} decimals]", token[:10], type(e).__name__, str(e)[:80])
+            print(f"[{self.chain.key} decimals]", token[:10], type(e).__name__, redact(e)[:80])
             return None
 
     async def tx_sender(self, tx_hash: str) -> str | None:
@@ -648,7 +649,7 @@ class EvmChain:
             row = await self._scan("/stats")
             return float((row or {}).get("coin_price") or 0) or None
         except Exception as e:
-            print(f"[{self.chain.key} coin price]", type(e).__name__, str(e)[:90])
+            print(f"[{self.chain.key} coin price]", type(e).__name__, redact(e)[:90])
             return None
 
     async def enrich(self, owner: str) -> dict:
@@ -672,7 +673,7 @@ class EvmChain:
                                        [owner, "latest"]), 16)
             exact = True
         except Exception as e:
-            print("[base nonce]", owner[:10], type(e).__name__, str(e)[:80])
+            print("[base nonce]", owner[:10], type(e).__name__, redact(e)[:80])
 
         rows = []
         try:
@@ -680,7 +681,7 @@ class EvmChain:
                                     filter="from")
             rows = (page or {}).get("items") or []
         except Exception as e:
-            print(f"[{self.chain.key} enrich]", owner[:10], type(e).__name__, str(e)[:90])
+            print(f"[{self.chain.key} enrich]", owner[:10], type(e).__name__, redact(e)[:90])
             return {"address": owner, "chain": self.chain.key,
                     "txCount": count, "txCountExact": exact,
                     "recentTs": [], "historyUnknown": True,
@@ -738,7 +739,7 @@ class EvmChain:
         try:
             row = await self._scan(f"/addresses/{owner}")
         except Exception as e:
-            print(f"[{self.chain.key} portfolio]", owner[:10], type(e).__name__, str(e)[:90])
+            print(f"[{self.chain.key} portfolio]", owner[:10], type(e).__name__, redact(e)[:90])
             return {"usdKnown": False, "priceError": type(e).__name__}
 
         wei = int((row or {}).get("coin_balance") or 0)
@@ -861,7 +862,7 @@ class EvmChain:
             body = r.json()
         except Exception as e:
             print(f"[{self.chain.key} pro entry]", holder[:10],
-                  type(e).__name__, str(e)[:60])
+                  type(e).__name__, redact(e)[:60])
             return None
 
         rows = body.get("result")
@@ -1019,7 +1020,7 @@ class EvmChain:
                 except Exception as e:
                     failed = e
                     print(f"[{self.chain.key} holders]", ca[:10],
-                          f"attempt {attempt}", type(e).__name__, str(e)[:70])
+                          f"attempt {attempt}", type(e).__name__, redact(e)[:70])
                     if answered or time.time() - started > deadline:
                         break
                     if attempt < HOLDER_TRIES:
@@ -1114,7 +1115,7 @@ class EvmChain:
                                         timeout=HOLDER_TIMEOUT, **params)
             except Exception as e:
                 print(f"[{self.chain.key} transfers]", wallet[:10],
-                      type(e).__name__, str(e)[:70])
+                      type(e).__name__, redact(e)[:70])
                 break
             items = (page or {}).get("items") or []
             out += items
@@ -1168,7 +1169,7 @@ class EvmChain:
             print(f"[{self.chain.key} worth] {owner[:10]} priced read past "
                   f"{budget:.0f}s — falling back to the native floor")
         except Exception as e:
-            print(f"[{self.chain.key} worth]", owner[:10], type(e).__name__, str(e)[:90])
+            print(f"[{self.chain.key} worth]", owner[:10], type(e).__name__, redact(e)[:90])
         return await self.portfolio(owner)
 
     async def portfolio_priced(self, owner: str) -> dict:
@@ -1202,7 +1203,7 @@ class EvmChain:
         try:
             body = await self._scan(f"/addresses/{owner}/token-balances")
         except Exception as e:
-            print(f"[{self.chain.key} priced]", owner[:10], type(e).__name__, str(e)[:90])
+            print(f"[{self.chain.key} priced]", owner[:10], type(e).__name__, redact(e)[:90])
             return {"usdKnown": False, "priceError": type(e).__name__}
 
         rows = body if isinstance(body, list) else ((body or {}).get("items") or [])

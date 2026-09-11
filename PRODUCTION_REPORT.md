@@ -1,6 +1,9 @@
 # RayTrack / Phooka — Production Report
 
 Final state after Phases 1–5. Written 2026-09-08 against `2026.09.08.71`.
+**Updated 2026-09-11** for the release-candidate audit (`2026.09.11.122`):
+§13d records what it verified, fixed and left open. Earlier sections keep
+the figures of the date they name.
 
 Every capability claim below was probed live rather than read off the code.
 `validate_chains.py` reproduces the probes; the numbers in §2 and §10 came from
@@ -8,7 +11,8 @@ running it while writing this.
 
 **Nothing in Phases 1–5 changed what a Dormant, Freshie or Whale alert means.**
 The judge, its thresholds, its deduplication and its cards are the code that
-existed before Phase 1, and 178 tests / 2035 checks pass against them.
+existed before Phase 1, and 178 tests / 2035 checks passed against them
+then (512 tests / 5,659 checks on 2026-09-11, §13d).
 
 ---
 
@@ -981,12 +985,14 @@ filter.
    card via `chain.missing_signals()`.
 5. **`intel/` is not wired into the Telegram cards** beyond the enrichment
    tail. `/walletcheck` still uses the original path.
-6. **Auxiliary test suites are stale**: `test_commands.py` (17 failures,
-   pre-existing, `/id` and other removed fixtures), `test_cards.py` (1, pins
-   wording deliberately improved), `test_policy.py` (2, stale `fake_send`
-   double masking cluster coverage), `test_discord.py` (ImportError,
-   `audit.menu` does not exist). None regressed during Phases 1–5; all four
-   verified identical before and after.
+6. **Auxiliary test suites, as of 2026-09-11** [test]: `test_discord.py`
+   passes, with no network access (it made 15 Helius requests a run until the
+   RC audit stubbed its address check). `test_cards.py` passes (its stale
+   "unavailable" expectation now names the card's deliberate wording).
+   `test_commands.py` still has **17 stale failures**: `/id`, `/tier`, `/mute`,
+   `/unmute` and the admin-only `/add` model, all removed or redesigned before
+   2026-09-04. `test_policy.py` and `test_parse.py` are manual live scripts that
+   need a real Helius key and were not run.
 7. ~~**The dashboard builds but has not been run against a live bot.**~~
    Superseded 2026-09-11 [live]: the real app was served locally over a store
    seeded by live Solana passes through `pass_once`, and Deployment
@@ -1128,6 +1134,88 @@ with provider load) or a cheaper candidate.
 `/watchlist` reads the durable snapshot first and calls a provider only for
 rows it cannot answer or that are over ten minutes old. Previously up to one
 DexScreener call per row on every open.
+
+## 13d. Release-candidate audit, 2026-09-11 [live] [test] [code]
+
+Against `2026.09.11.121` (baseline zip identical to `HEAD`), fixes shipped as
+`.122`.
+
+### Tests [test]
+
+| Suite | Result | Network attempts |
+|---|---|---|
+| `tests.py` | 512 tests, 5,659 checks, ALL PASS | 0 |
+| `pytest` | 12 passed, 1 skipped (`--live` only) | 0 |
+| `test_discord.py` | all checks pass | 0 |
+| `test_cards.py` | 22/22 | 0 |
+| `test_commands.py` | 27 pass, **17 stale** (see §12.6) | 0 |
+| `test_policy.py`, `test_parse.py` | manual live scripts, not run | — |
+| dashboard `tsc` + `vite build` | clean; build reproduces the committed bundle | — |
+
+Network attempts were counted with a socket and DNS guard loaded into every
+interpreter. Before this audit three normal tests reached providers and
+passed on the swallowed failure: `test_a_stuck_scan_can_be_cancelled_and_restarted`
+(Helius, DexScreener), `test_joining_a_watch_that_already_exists` (DexScreener,
+GeckoTerminal, Jupiter) and the Discord pasted-mint check (15 Helius requests a
+run). All three are hermetic now, with unchanged assertions.
+
+### Fixed
+
+- **Provider keys could reach stored and served error text.** Status errors
+  carry the request URL; `str(e)[:90]` of one against a keyed Helius or
+  env-configured RPC URL reached into the key, and deploy-pipeline errors are
+  served by the public `/health`. `audit/redact.py` now strips URLs to their
+  host and removes `key=`/token values at every such sink [test].
+- **`/remove` asked only `TELEGRAM_CHAT_IDS`** whether anyone still followed a
+  wallet, so one room could drop a wallet from the shared registry while an
+  unlocked room still followed it. It now asks the alert audience [code].
+- **Launchpad mute grid moved under the finger** (seen on a real client): the
+  conditional «Unmute all» row shifted every button. The row is permanent [test].
+- **`/deployerstatus` queue line printed a signed net** («-13.1/min») that read
+  as shrinking and was not the depth change. It names the two rates [code].
+- **`/deployintel` did not say what it sends.** Default `actionable_only` sends
+  verified-route launches only (Solana); the panel now says so [test].
+- **Retired launchpad labels** (e.g. `moonshot`) were reported as unrecognised.
+- **Unknown dashboard routes** showed React Router's raw error screen; a
+  catch-all now shows «No page here» [live].
+- **The public `/announce` note** was the multi-chain release text; rewritten.
+
+### Live verification [live]
+
+- Telegram, bot DM, real client at phone width: `/deployerstatus` (production
+  data), launchpad mute and unmute, `/deployintel` panel and Launchpads
+  submenu, `/help`, the «/» autocomplete (24 commands; 34 in the owner DM),
+  `/watch` + `/unwatch`, `/watchlist`, token alert settings (opened, cancelled),
+  `/dormantlist`, `/walletcheck` (EVM chain picker, Ethereum card), `/scan`
+  progress. Every tap edited in place; no duplicate messages.
+- Dashboard: every page and five detail pages on a local instance over a
+  seeded store; auth disabled in that process only. Production's dashboard was
+  not opened (it needs the admin token).
+- Production queue, nine samples over 8.2 min on `.121`: depth flat at
+  2,307–2,326, oldest ~2h25m, 43–47 arrivals vs 32 enrichments a minute,
+  `expired_before_enrichment` +23. Stable, not shrinking.
+
+### Measured [test]
+
+All 77 dashboard GET routes at 1x and 10x data: query counts constant except
+`/intel/tokens/{c}/{t}/export` (9 → 29, grows with wallets). Response size grows
+with data on `/tokens/{c}/{t}` (its wallet list has no LIMIT), `/intel/export`
+and `/intel/dormant/export` (exports, by design). `/command` costs 48 queries
+per request, constant. Not changed.
+
+### Open
+
+1. **Rate-limited deployer lookups are finalised, not retried.**
+   `deploy_resolution.RETRYABLE` is defined and used nowhere; such rows are
+   FILTERED as NO_DEPLOYER («could not be identified»). 14,243 production rows.
+2. **EVM launches never send under the default alert mode**, and the mode is
+   dashboard-only.
+3. **The queue does not drain**: arrivals exceed enrichment; depth is held flat
+   by filtering and expiry, not by throughput.
+4. **Postgres: NOT LIVE VERIFIED.** No Postgres environment exists here and
+   production runs SQLite.
+5. **`transactions` rows are never written** (`repo.record_transaction` has no
+   caller), so bot/arbitrage/automation scores stay `None` in production.
 
 ---
 

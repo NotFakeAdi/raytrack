@@ -48,6 +48,7 @@ means we could not tell -- and §37 exists because "could not tell" must never
 render as "nobody deployed it".
 """
 from __future__ import annotations
+from audit.redact import redact
 
 import os
 import time
@@ -183,7 +184,7 @@ async def resolve(client, chain, token: str, *, known_tx: str | None = None,
                 return direct
         return await _evm(client, ch, token)
     except Exception as e:                       # noqa: BLE001 - see docstring
-        return _out(reason=f"{type(e).__name__}: {str(e)[:90]}",
+        return _out(reason=f"{type(e).__name__}: {redact(e)[:90]}",
                     resolution=rs.classify(str(e)))
 
 

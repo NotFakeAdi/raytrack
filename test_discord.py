@@ -326,12 +326,27 @@ async def router_flow():
     ok("and resuming undoes it", not alertprefs.is_paused(111))
 
     # Pasting a mint offers a watch instead of starting a two-minute scan.
-    before = len(ch.sent)
-    await router.handle(None, message("DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"))
-    ok("a pasted mint gets a watch offer", len(ch.sent) > before)
-    if len(ch.sent) > before:
-        v = ch.sent[-1].get("view")
-        ok("the offer has duration buttons", v is not None and len(v.children) >= 3)
+    #
+    # Which kind of address it is comes from one Helius call. Answered here, so
+    # the suite spends no credit and does not depend on Helius being up -- the
+    # router's offer is what is under test. It made fifteen Helius requests a
+    # run before this (RC audit, caught by a socket guard).
+    import audit.watch as _watch
+    _real_identify = _watch.identify
+
+    async def _is_mint(addr):
+        return "mint"
+
+    _watch.identify = _is_mint
+    try:
+        before = len(ch.sent)
+        await router.handle(None, message("DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"))
+        ok("a pasted mint gets a watch offer", len(ch.sent) > before)
+        if len(ch.sent) > before:
+            v = ch.sent[-1].get("view")
+            ok("the offer has duration buttons", v is not None and len(v.children) >= 3)
+    finally:
+        _watch.identify = _real_identify
 
 asyncio.run(router_flow())
 

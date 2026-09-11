@@ -51,6 +51,7 @@ asking for a day of logs and being refused — and the cursor means a restart
 resumes instead of rescanning (§39).
 """
 from __future__ import annotations
+from audit.redact import redact
 
 import time
 
@@ -177,7 +178,7 @@ async def poll(client, chain) -> dict:
         head = int(await _rpc(client, url, "eth_blockNumber", []), 16)
         out["calls"] += 1
     except Exception as e:
-        out["error"] = f"head: {type(e).__name__}: {str(e)[:90]}"
+        out["error"] = f"head: {type(e).__name__}: {redact(e)[:90]}"
         return out
 
     width = MAX_BLOCKS.get(key, DEFAULT_MAX_BLOCKS)
@@ -201,7 +202,7 @@ async def poll(client, chain) -> dict:
     except Exception as e:
         # The cursor is NOT advanced. The range is retried next pass, which is
         # what stops a bad minute becoming a permanent hole in the record.
-        out["error"] = f"getLogs: {type(e).__name__}: {str(e)[:90]}"
+        out["error"] = f"getLogs: {type(e).__name__}: {redact(e)[:90]}"
         return out
 
     out["events"] = _events(key, logs or [], to_block)

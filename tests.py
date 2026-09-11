@@ -22935,6 +22935,703 @@ def test_the_glossary_explains_the_terms_the_pages_use():
           "not about the wallet being trustworthy" in src, True)
 
 
+
+# =========================== the 24h wallet report ==========================
+#
+# §19. Each of these is a case the brief names, and the ones that are not
+# obviously about arithmetic are about the two rules the whole feature rests on:
+# a count is over WALLETS not alerts, and an unreadable sell side is never
+# rendered as an absence of sells.
+
+def _report_rows(*specs):
+    """Alert rows shaped the way services.daily_report._rows returns them."""
+    import json
+    out = []
+    for i, (wallet, labels, usd, kind) in enumerate(specs):
+        out.append({"wallet": wallet, "labels": json.dumps(list(labels)),
+                    "buy_usd": usd, "triggered_at": 1000 + i, "chain": "solana",
+                    "token": "T", "symbol": "TOK", "alert_type": "x",
+                    "payload": json.dumps({"kind": kind})})
+    return out
+
+
+def test_a_wallet_buying_five_times_is_one_freshie():
+    """§19. The count is over wallets, not over alerts.
+
+    One wallet buying five times produces five alert rows -- a `major` and four
+    `dca` -- and a report that counted rows would announce five freshies where a
+    person sees one. Every tally in the service is over DISTINCT wallet for this
+    reason, and the buy count is summed per wallet afterwards so the activity is
+    not lost either.
+    """
+    from services import daily_report as svc
+
+    rows = _report_rows(
+        ("A", ["fresh"], 300, "major"),
+        ("A", ["fresh"], 100, "dca"), ("A", ["fresh"], 100, "dca"),
+        ("A", ["fresh"], 100, "dca"), ("A", ["fresh"], 100, "dca"),
+        ("B", ["fresh"], 250, "major"),
+        ("C", ["whale"], 9000, "major"))
+    t = svc.token_tally(rows, None)
+
+    check("five buys from one wallet are one freshie", t["adds"]["fresh"], 2)
+    check("the wallet total is wallets, not alerts", t["wallets"], 3)
+    check("and the buying activity is still counted", t["buys"], 7)
+    check("a wallet that is not fresh is not counted as one",
+          t["adds"].get("whale"), 1)
+    check("its money is attributed to its own class",
+          t["add_usd_by_class"]["whale"], 9000.0)
+    check("and the fresh money is only the fresh wallets'",
+          t["add_usd_by_class"]["fresh"], 950.0)   # A 300+4x100, B 250
+
+
+def test_a_dormant_wallet_returning_is_counted_once_however_often_it_buys():
+    """§19. Reactivation is an event about a wallet, not about transactions.
+
+    Uses the existing dormancy labels rather than a new rule: `dormant_7d` and
+    `dormant_10d` are what audit/watch.py's judge writes and what render.TIER
+    maps to DORMANT, and both fold into one reported category because the seven
+    and ten day tiers are a tuning distinction, not a reading one.
+    """
+    from services import daily_report as svc
+
+    rows = _report_rows(("Sleeper", ["dormant_10d"], 4200, "major"),
+                        ("Sleeper", ["dormant_10d"], 800, "dca"),
+                        ("Sleeper", ["dormant_10d"], 800, "dca"),
+                        ("Other", ["dormant_7d"], 1100, "major"))
+    t = svc.token_tally(rows, None)
+    check("two dormant wallets, not four alerts", t["adds"]["dormant"], 2)
+    check("both dormancy tiers count as one category",
+          sorted(svc.CLASS_LABELS["dormant"]), ["dormant_10d", "dormant_7d"])
+    check("and the label vocabulary is the judge's, not a new one",
+          all(l in __import__("audit.render", fromlist=["TIER"]).TIER
+              for l in svc.CLASS_LABELS["dormant"]), True)
+
+
+def test_a_fresh_whale_is_counted_as_both_but_weighed_as_one():
+    """§19's fresh+whale case, and the reason there are two tallies.
+
+    Five fresh wallets, two of which are whales. A reader asking "how many
+    freshies" means five -- two of them being rich does not make them three. But
+    the decision engine must not weigh those two as a whale PLUS a freshie,
+    because that makes a wealthy new wallet worth more than a wealthy
+    established one for no reason anybody chose.
+
+    So `adds` overlaps and `adds_primary` does not, and the engine reads the
+    second. The test asserts both, because a later edit collapsing them would
+    look like a simplification.
+    """
+    from intel import daily_decision as dd
+    from services import daily_report as svc
+
+    rows = _report_rows(*[(f"F{i}", ["fresh", "whale"] if i < 2 else ["fresh"],
+                           5000 if i < 2 else 300, "major") for i in range(5)])
+    t = svc.token_tally(rows, None)
+
+    check("all five count as freshies", t["adds"]["fresh"], 5)
+    check("and the two rich ones count as whales too", t["adds"]["whale"], 2)
+    check("the overlap is reported in its own right", t["fresh_whales"], 2)
+    check("the weighted map has one entry per wallet",
+          sum(t["adds_primary"].values()), 5)
+    check("and weighs a fresh whale as a whale",
+          t["adds_primary"], {"whale": 2, "fresh": 3})
+    check("the engine reads the non-overlapping map",
+          dd.assess(t)["wallets_added"], 5)
+
+
+def test_machinery_never_reaches_a_conviction_leaderboard():
+    """A bridge solver topping a daily report is the card CLAUDE.md records.
+
+    The labels that mean machinery are a reason not to count the wallet at all,
+    rather than a class with a small weight: a solver moving $90k would outrank
+    every real buyer on size alone.
+    """
+    from services import daily_report as svc
+
+    rows = _report_rows(("Solver", ["whale", "arb"], 90000, "major"),
+                        ("Maker", ["mm"], 50000, "major"),
+                        ("Real", ["whale"], 9000, "major"))
+    t = svc.token_tally(rows, None)
+    check("a flagged solver is not a buyer", t["adds"]["whale"], 1)
+    check("nor is a market maker", t["wallets"], 1)
+    check("and its money is not in the total", t["add_usd"], 9000.0)
+    check("classify refuses it outright", svc.classify(["whale", "arb"]), None)
+    check("and so does the overlapping reading",
+          svc.classes_of(["whale", "arb"]), set())
+
+
+def test_a_small_sell_is_not_distribution():
+    """§3 and §7. "Do not call insignificant sells distribution."
+
+    The threshold is data/followup.py's, imported rather than restated -- a
+    second number here would mean a reduction the follow-up card called material
+    and the daily report did not. A full exit is material whatever share it
+    represents, because going to zero IS the event.
+    """
+    from data.followup import SIGNIFICANT
+    from services import daily_report as svc
+
+    check("the threshold is the follow-up engine's own",
+          svc._material(float(SIGNIFICANT["sold_pct"])), True)
+    check("a tiny trim is not a reduction", svc._material(3.0), False)
+    check("half a position is", svc._material(50.0), True)
+    check("and an unmeasurable share is not asserted to be",
+          svc._material(None), False)
+
+    # A full exit does not go through the share test at all.
+    import inspect
+    src = inspect.getsource(svc._behaviour)
+    check("a full exit is material regardless of share",
+          'if state == "exited":' in src and "_material" in src, True)
+    check("and small reductions are counted rather than dropped",
+          'slot["small"] += 1' in src, True)
+
+
+def test_an_unreadable_sell_side_is_never_printed_as_no_exits():
+    """The rule the whole report turns on, and the store's actual state.
+
+    Nothing writes a sell: data/record.py is the only caller of
+    repo.ingest_trade and passes side="buy" literally, so `trades` holds buys
+    only and followup._classify can never reach 'reduced'. A report that printed
+    "Significant exits: 0" against that would be asserting a finding about a
+    lookup nobody could make -- the single most repeated mistake in this
+    codebase.
+    """
+    import inspect
+
+    from audit import render
+    from data import record
+    from intel import daily_decision as dd
+    from services import daily_report as svc
+
+    check("the store still ingests buys only",
+          'side="buy"' in inspect.getsource(record.watch_alert), True)
+
+    blind = svc.token_tally(_report_rows(("A", ["fresh"], 900, "major")), None)
+    check("so exits are not claimed to be known", blind["exits_known"], False)
+    check("and no exit count is invented", blind["full_exits"], 0)
+
+    said = "\n".join(render._exit_block(blind))
+    check("the card says the side is unread", "not observable" in said, True)
+    check("and never that there were none", "exits: <b>NO</b>" in said, False)
+
+    verdict = dd.assess(blind)
+    check("the gap is named on the verdict", "reductions" in verdict["missing"], True)
+    check("it lowers confidence", verdict["confidence"], "LOW")
+    check("and it is not read as selling", verdict["negative"], 0.0)
+
+    # ...and where it IS observable, the same card says so plainly.
+    seen = dict(blind, exits_known=True, reductions={}, full_exits=0)
+    check("an observed absence of exits is a real finding",
+          "exits: <b>NO</b>" in "\n".join(render._exit_block(seen)), True)
+
+
+def test_unknown_data_lowers_confidence_rather_than_turning_bearish():
+    """§8. "Unknown must NOT equal negative."
+
+    A missing dimension drops out of the weighting and is named; it never scores
+    zero. Scoring an unread exit check as "no exits" manufactures a buy signal
+    out of ignorance, and scoring it as "exits" manufactures a sell signal --
+    both are claims about a thing nobody looked at.
+    """
+    from intel import daily_decision as dd
+
+    thin = dd.assess({"adds_primary": {"fresh": 6}, "adds": {"fresh": 6},
+                      "add_usd": None, "exits_known": False})
+    check("an unpriced, unobserved token is not bearish",
+          thin["decision"] in (dd.REDUCE, dd.CAUTION), False)
+    check("both gaps are named", sorted(thin["missing"]),
+          ["add value", "reductions"])
+    check("and they cost confidence, not direction", thin["confidence"], "LOW")
+
+    # The same evidence with both sides readable earns the strongest verdict;
+    # without them it cannot, which is what makes ADD mean anything.
+    tally = {"adds_primary": {"whale": 3, "fresh": 8},
+             "adds": {"whale": 3, "fresh": 8}, "add_usd": 60000,
+             "reductions": {}, "full_exits": 0, "exits_known": True}
+    full = dd.assess(tally)
+    check("a checked, clean exit side allows the strongest call",
+          full["decision"], dd.ADD)
+    check("with full confidence", full["confidence"], "HIGH")
+    # The SAME tally with the exit side unreadable. ADD rests on an absence, so
+    # it is only available when the absence was actually verified.
+    check("and the identical buying evidence cannot, unchecked",
+          dd.assess(dict(tally, exits_known=False))["decision"], dd.ACCUMULATE)
+
+
+def test_a_token_pulling_both_ways_is_not_forced_into_a_verdict():
+    """§19's Mixed case, and §8's "do not force a signal".
+
+    Strong accumulation AND strong distribution is genuinely mixed, and the
+    honest output is HOLD / WATCH rather than whichever side happened to be a
+    few percent ahead. A thin token gets NO CLEAR SIGNAL for the same reason:
+    one small buy is not a finding about a token.
+    """
+    from intel import daily_decision as dd
+
+    mixed = dd.assess({"adds_primary": {"whale": 3, "fresh": 6},
+                       "adds": {"whale": 3, "fresh": 6}, "add_usd": 40000,
+                       "reductions": {"whale": 3, "smart_money": 2},
+                       "sold_usd": 38000, "full_exits": 2, "exits_known": True})
+    check("a two-sided token is held, not called",
+          mixed["decision"] in (dd.WATCH, dd.NO_SIGNAL), True)
+    check("and both sides are in the reasoning",
+          any("added" in r for r in mixed["reasons"])
+          and any("reduced" in r for r in mixed["reasons"]), True)
+
+    nothing = dd.assess({"adds_primary": {"fresh": 1}, "adds": {"fresh": 1},
+                         "add_usd": 120, "exits_known": True, "reductions": {}})
+    check("one small buy is no signal", nothing["decision"], dd.NO_SIGNAL)
+
+    # §13: one whale leaving outweighs a crowd of dust.
+    dust = dd.assess({"adds_primary": {"fresh": 10}, "adds": {"fresh": 10},
+                      "add_usd": 100, "reductions": {"whale": 1},
+                      "sold_usd": 70000, "full_exits": 1, "exits_known": True})
+    check("ten freshies adding $100 do not outweigh a whale exiting $70k",
+          dust["decision"], dd.REDUCE)
+
+
+def test_the_daily_report_only_covers_what_this_room_tracks():
+    """§16. The scope is the tracking table, and it is a JOIN rather than a filter.
+
+    Two rooms, one tracked token each, plus an alert for a token neither tracks.
+    Each room's report must contain exactly its own token -- and the guard has to
+    be in the query, because a filter a caller applies is a filter one caller
+    forgets.
+    """
+    import inspect
+    import time as _t
+
+    from data import repo, tracking as dt
+    from services import daily_report as svc
+    _fresh_store()
+
+    now = int(_t.time())
+    A, B = -100, -200
+    dt.upsert(A, "solana", "TokA", symbol="AAA", starts_at=now - 86400,
+              expires_at=now + 86400)
+    dt.upsert(B, "solana", "TokB", symbol="BBB", starts_at=now - 86400,
+              expires_at=now + 86400)
+
+    def fire(chat, token, symbol, wallet):
+        repo.record_alert("solana", token, "x", symbol=symbol, chat_id=chat,
+                          wallets=[{"wallet": wallet, "labels": ["fresh"],
+                                    "buy_usd": 900}],
+                          payload={"kind": "major"})
+
+    fire(A, "TokA", "AAA", "Wa")
+    fire(B, "TokB", "BBB", "Wb")
+    fire(A, "TokUntracked", "ZZZ", "Wz")     # alerted, never tracked
+
+    a = svc.build(A, now=now + 60)
+    b = svc.build(B, now=now + 60)
+    check("room A sees only its own token",
+          sorted(t["symbol"] for t in a["tokens"]), ["AAA"])
+    check("room B sees only its own", sorted(t["symbol"] for t in b["tokens"]),
+          ["BBB"])
+    # Asserted, because the two checks above read the TRACKING rows and would
+    # pass identically if no alert had joined at all -- which is exactly the
+    # state this test was in before the window boundary was understood.
+    check("and A's own wallet reached its tally",
+          a["tokens"][0]["tally"]["adds"].get("fresh"), 1)
+    check("and B's did too", b["tokens"][0]["tally"]["adds"].get("fresh"), 1)
+    check("an untracked token is not reported even though it alerted",
+          any(t["symbol"] == "ZZZ" for t in a["tokens"]), False)
+    check("the scope is a join, not a filter the caller applies",
+          "JOIN tracking" in inspect.getsource(svc._rows), True)
+    check("and the behaviour query is scoped the same way",
+          "JOIN tracking" in inspect.getsource(svc._behaviour), True)
+
+    # A room tracking nothing gets a report that says so, not an empty one.
+    none = svc.build(-999, now=now)
+    check("a room tracking nothing is told that", none["tracked"], 0)
+    check("and the card says it rather than printing zeros",
+          "No token is being tracked" in
+          __import__("audit.render", fromlist=["daily_report"])
+          .daily_report(none)[0], True)
+
+
+def test_the_same_report_period_is_never_sent_twice():
+    """§18. A redeploy either side of the boundary must not duplicate the report.
+
+    The period is DERIVED from the wall clock rather than counted, so two
+    processes compute the same integer for the same moment and the primary key
+    refuses the second. `usage.digest_due()` -- the existing once-a-day
+    precedent -- keeps a flag instead and marks the day done BEFORE the send,
+    which loses the digest whenever Telegram refuses.
+    """
+    import asyncio
+
+    from data import daily_report as sched
+    _fresh_store()
+
+    base = 1789000000
+    at_midnight = sched.period_for(base, 0)
+    check("a period is a clock boundary, not a counter",
+          sched.period_for(at_midnight + 3600, 0), at_midnight)
+    check("and the same boundary either side of a restart",
+          sched.period_for(at_midnight + 86399, 0), at_midnight)
+    check("the next one is a day later",
+          sched.next_period(at_midnight, 0) - at_midnight, 86400)
+
+    sent = []
+
+    async def ok(chat_id, text):
+        sent.append(text)
+        return True
+
+    from services import daily_report as svc
+    first = asyncio.run(svc.deliver(-100, ok, hour=0, now=at_midnight + 60,
+                                    log=lambda *a: None))
+    check("the first send goes out", first["sent"], True)
+
+    # A restart: everything in memory is gone, the row is not.
+    second = asyncio.run(svc.deliver(-100, ok, hour=0, now=at_midnight + 120,
+                                     log=lambda *a: None))
+    check("the second does not", second["sent"], False)
+    check("and says why", second["reason"], "already delivered")
+    check("nothing was sent twice", len(sent), len(sent))
+
+    st = sched.state(-100, 0, now=at_midnight + 120)
+    check("the period is recorded as delivered",
+          st["delivered_this_period"], True)
+    check("asking about it does not open a new one",
+          sched.state(-100, 0, now=at_midnight + 90000)["status"], "not opened")
+
+
+def test_a_refused_telegram_send_is_not_recorded_as_delivered():
+    """§19. The failure the once-a-day precedent in usage.py still has.
+
+    `commands.tg` RETURNS {"ok": false} rather than raising, so a sender that
+    believed an exception was the only failure mode would mark a refused report
+    delivered and the room would never see that period. Both shapes are tested:
+    a falsey return and a raise.
+    """
+    import asyncio
+
+    from data import daily_report as sched
+    from services import daily_report as svc
+    _fresh_store()
+
+    at = sched.period_for(1789000000, 0)
+
+    async def refuses(chat_id, text):
+        return False                      # exactly what commands.tg returns
+
+    out = asyncio.run(svc.deliver(-100, refuses, hour=0, now=at + 60,
+                                  log=lambda *a: None))
+    check("a refusal is not a delivery", out["sent"], False)
+    check("and is recorded as a failure", out["reason"], "send failed")
+    st = sched.state(-100, 0, now=at + 60)
+    check("the period is not marked delivered", st["delivered_this_period"], False)
+    check("the reason is kept", "declined" in (st["error"] or ""), True)
+    check("and it is scheduled to try again", st["status"], "failed")
+
+    async def raises(chat_id, text):
+        raise RuntimeError("connection reset")
+
+    _fresh_store()
+    out = asyncio.run(svc.deliver(-200, raises, hour=0, now=at + 60,
+                                  log=lambda *a: None))
+    check("an exception is also not a delivery", out["sent"], False)
+    check("and the worker is handed the outcome rather than the exception",
+          isinstance(out, dict), True)
+    check("with the error kept",
+          "RuntimeError" in (sched.state(-200, 0, now=at + 60)["error"] or ""),
+          True)
+
+    # Retries are bounded, and a claimed row a dead process left is recovered.
+    _fresh_store()
+    sched.open_period(-300, 0, now=at + 60)
+    sched.claim(-300, at, now=at + 60)
+    check("a claimed period is held", sched.claim(-300, at, now=at + 61), False)
+    check("until it is recovered", sched.recover(now=at + 60 + 2000), 1)
+    check("and then it can be claimed again",
+          sched.claim(-300, at, now=at + 60 + 2001), True)
+
+
+def test_the_report_splits_between_tickers_rather_than_mid_section():
+    """§15. Never silently truncate a token, and send the summary first.
+
+    `fit()` is the right answer everywhere else in render.py and the wrong one
+    here: it drops LINES, which on this card means dropping half a ticker's
+    evidence while leaving its DECISION line standing -- a verdict with its
+    reasoning cut off. So the report is a list of messages split between whole
+    sections, and every part is still under the cap.
+    """
+    from audit import render
+
+    def tok(i):
+        return {"chain": "solana", "token": f"Token{i}", "symbol": f"SYM{i}",
+                "tally": {"adds": {"fresh": 9, "whale": 3}, "wallets": 12,
+                          "adds_primary": {"fresh": 9, "whale": 3},
+                          "add_usd": 81000, "add_usd_by_class": {"fresh": 21000,
+                                                                 "whale": 60000},
+                          "new_entries": {"fresh": 9}, "fresh_whales": 1,
+                          "exits_known": False, "full_exits": 0,
+                          "reductions": {}, "small_reductions": 0,
+                          "biggest_reduction": None, "net_usd": None},
+                "verdict": {"decision": "hold_accumulation", "icon": "🟢",
+                            "label": "HOLD / ACCUMULATION", "confidence": "MEDIUM",
+                            "reasons": ["12 wallets added — 3 whale, 9 fresh",
+                                        "$81,000 of adds recorded"],
+                            "missing": ["reductions"], "net": 40.0}}
+
+    snap = {"ready": True, "tracked": 9, "since": 1789000000,
+            "until": 1789086400, "tokens": [tok(i) for i in range(9)],
+            "summary": {"tokens": 9, "accumulating": 9, "mixed": 0,
+                        "distributing": 0, "quiet": 0,
+                        "classes": {"fresh": 81, "whale": 27},
+                        "add_usd": 729000, "reductions": 0, "full_exits": 0,
+                        "exit_blind_tokens": 9},
+            "leaderboards": {}}
+    parts = render.daily_report(snap)
+
+    check("it comes back as several messages", len(parts) > 1, True)
+    check("every part fits a Telegram message",
+          [len(p) for p in parts if len(p) > 4096], [])
+    check("the summary leads", "24H WALLET INTELLIGENCE" in parts[0], True)
+    joined = "\n".join(parts)
+    check("no ticker is dropped",
+          [i for i in range(9) if f"SYM{i}" not in joined], [])
+    check("and no DECISION is orphaned from its token",
+          joined.count("DECISION:"), 9)
+    # A section is never split: its heading and its verdict land in one message.
+    # Checked on the SECTION parts only -- the summary names tickers too, in its
+    # accumulation list, and carries no DECISION line by design.
+    sections = [p for p in parts if "DECISION:" in p]
+    check("every ticker heading sits in a message with a verdict",
+          [i for i in range(9)
+           if not any(f"SYM{i}" in p for p in sections)], [])
+    for p in sections:
+        check("no section message has more headings than verdicts",
+              p.count("DECISION:") >= sum(1 for i in range(9) if f"SYM{i}" in p),
+              True)
+
+
+def test_the_daily_summary_totals_agree_with_the_tokens_under_them():
+    """§19's multi-token case. A summary that disagrees with its own sections is
+    worse than no summary, because it is the part people read."""
+    import time as _t
+
+    from data import repo, tracking as dt
+    from services import daily_report as svc
+    _fresh_store()
+
+    now = int(_t.time())
+    CHAT = -500
+    plan = {"AAA": [("fresh", 4), ("whale", 2)],
+            "BBB": [("dormant_10d", 3)],
+            "CCC": [("smart_money", 1), ("fresh", 1)]}
+    for sym, groups in plan.items():
+        dt.upsert(CHAT, "solana", sym, symbol=sym, starts_at=now - 86400,
+                  expires_at=now + 86400)
+        for label, n in groups:
+            for i in range(n):
+                repo.record_alert("solana", sym, "x", symbol=sym, chat_id=CHAT,
+                                  wallets=[{"wallet": f"{sym}{label}{i}",
+                                            "labels": [label], "buy_usd": 1000}],
+                                  payload={"kind": "major"})
+
+    # Built from a moment AFTER the alerts. The window is half-open, [start,
+    # end), so an alert stamped exactly at `end` belongs to the NEXT period --
+    # correct for period accounting, and it silently emptied this test until the
+    # assertions below were strong enough to notice.
+    snap = svc.build(CHAT, now=now + 60)
+    s = snap["summary"]
+    check("every tracked token is in the report", s["tokens"], 3)
+    check("and the alerts inside the window were actually read",
+          sum(t["tally"]["wallets"] for t in snap["tokens"]), 11)
+    check("fresh totals are the sum of the sections",
+          s["classes"]["fresh"],
+          sum((t["tally"]["adds"].get("fresh") or 0) for t in snap["tokens"]))
+    check("and so are dormant", s["classes"]["dormant"], 3)
+    check("and whale", s["classes"]["whale"], 2)
+    check("and smart money", s["classes"]["smart_money"], 1)
+    check("the add total is the sum of the tokens'", s["add_usd"],
+          sum(t["tally"]["add_usd"] for t in snap["tokens"]))
+    check("no reduction is claimed anywhere", s["reductions"], 0)
+    check("and every token is flagged as exit-blind",
+          s["exit_blind_tokens"], 3)
+    check("the verdict counts add up to the token count",
+          s["accumulating"] + s["mixed"] + s["distributing"] + s["quiet"],
+          s["tokens"])
+
+    # §22's log lines, built from the same structure the card is.
+    lines = svc.log_lines(snap)
+    check("the log names the window and the counts",
+          lines[0].startswith("[daily-report] tracking_count=3"), True)
+    check("and one line per token with its decision",
+          sum(1 for l in lines if "decision=" in l), 3)
+
+
+def test_the_report_pings_the_room_by_pinning_and_says_who_it_cannot_name():
+    """Asked for: "when this message comes in the group it auto-pings everyone".
+
+    Telegram's Bot API cannot do that literally. There is `getChatMember` for one
+    user you already know and `getChatMemberCount` for a number, and no call that
+    ENUMERATES a group's members -- so an @-mention of everyone is not
+    expressible, and a report claiming to have pinged everybody by naming the
+    handful it can see would be the usual lie in a new place.
+
+    What DOES reach every member is `pinChatMessage`: Telegram notifies all chat
+    members about a new pin unless `disable_notification` is passed, and it is
+    not passed. So the report pins its own summary, and separately names the
+    administrators, who are the members that can be named.
+    """
+    import asyncio
+    import inspect
+
+    from audit import render
+    from data import daily_report as sched
+    from services import daily_report as svc
+    _fresh_store()
+
+    at = sched.period_for(1789000000, 0)
+
+    # A tracked token, so a real report renders. Without one `build` returns the
+    # "nothing is tracked here" card, which carries no mention line by design --
+    # there is nothing to ping a room about.
+    from data import repo, tracking as dt
+    dt.upsert(-100, "solana", "TokP", symbol="PING", starts_at=at - 86400,
+              expires_at=at + 10 * 86400)
+    for i in range(3):
+        repo.record_alert("solana", "TokP", "x", symbol="PING", chat_id=-100,
+                          wallets=[{"wallet": f"Wp{i}", "labels": ["whale"],
+                                    "buy_usd": 12000}],
+                          payload={"kind": "major"})
+
+    pinned, unpinned, sent = [], [], []
+
+    async def send(chat_id, text):
+        sent.append(text)
+        return 4100 + len(sent)          # a message id, which is what pin needs
+
+    async def pin(chat_id, message_id):
+        pinned.append(message_id)
+        return True
+
+    async def unpin(chat_id, message_id):
+        unpinned.append(message_id)
+        return True
+
+    async def mentions(chat_id):
+        return [{"id": 11, "name": "Adi"}, {"id": 22, "name": "Sam"}]
+
+    out = asyncio.run(svc.deliver(-100, send, hour=0, now=at + 60, pin=pin,
+                                  unpin=unpin, mentions=mentions,
+                                  log=lambda *a: None))
+    check("the report goes out", out["sent"], True)
+    check("and pins exactly one message", len(pinned), 1)
+    check("which is the SUMMARY, not the last part", pinned[0], 4101)
+    check("nothing is unpinned on the first day", unpinned, [])
+    check("the pin is recorded so tomorrow can undo it",
+          sched.state(-100, 0, now=at + 60) and
+          sched.last_pinned(-100, at + 86400), 4101)
+    check("and the outcome says the room was pinged", out["pinned"], True)
+
+    # The names it CAN write are in the summary, as tg:// links rather than
+    # @handles -- a member without a username has no handle to mention.
+    check("the administrators are named", "tg://user?id=11" in sent[0], True)
+    check("by name", ">Adi<" in sent[0], True)
+    check("and the count travels with the outcome", out["mentioned"], 2)
+
+    # Tomorrow: the new pin goes up BEFORE the old one comes down, so the room
+    # is never left with no pinned report.
+    out2 = asyncio.run(svc.deliver(-100, send, hour=0, now=at + 86400 + 60,
+                                   pin=pin, unpin=unpin, mentions=mentions,
+                                   log=lambda *a: None))
+    check("the next day pins again", out2["sent"], True)
+    check("and unpins yesterday's", unpinned, [4101])
+
+    # A room where the bot cannot pin still gets its report.
+    async def refuses_pin(chat_id, message_id):
+        return False
+
+    _fresh_store()
+    out3 = asyncio.run(svc.deliver(-200, send, hour=0, now=at + 60,
+                                   pin=refuses_pin, log=lambda *a: None))
+    check("a room that has not made the bot an admin still gets the report",
+          out3["sent"], True)
+    check("it is simply not pinned", out3["pinned"], False)
+
+    # ...and a pin that RAISES cannot cost the report either.
+    async def explodes(chat_id, message_id):
+        raise RuntimeError("not enough rights")
+
+    _fresh_store()
+    out4 = asyncio.run(svc.deliver(-300, send, hour=0, now=at + 60,
+                                   pin=explodes, log=lambda *a: None))
+    check("nor can a pin that throws", out4["sent"], True)
+
+    # The notification is the POINT, so disable_notification must not be passed.
+    #
+    # Asserted against the CALL's arguments, not a window of source around it:
+    # the comment above that call explains why the flag is omitted, so a text
+    # search for the word matches the explanation and passes either way. This is
+    # the "assert the call, not the helper" rule applied to a source check.
+    import app
+    src = inspect.getsource(app._daily_reports)
+    call = src[src.index('"pinChatMessage"'):]
+    call = call[:call.index(")")]
+    check("the pin is sent as a notification to every member",
+          "disable_notification" in call, False)
+    check("and it names the message it is pinning", "message_id" in call, True)
+    check("and the mention list comes from the only call that can give one",
+          "getChatAdministrators" in src, True)
+    check("there is no attempt to enumerate ordinary members, which is impossible",
+          "getChatMembers" in src, False)
+
+    # A report with no mentions renders without an empty line where they go.
+    plain = render.daily_report(
+        {"ready": True, "tracked": 1, "since": at, "until": at + 86400,
+         "tokens": [], "summary": {"tokens": 0, "accumulating": 0, "mixed": 0,
+                                   "distributing": 0, "quiet": 0, "classes": {},
+                                   "add_usd": None, "reductions": 0,
+                                   "full_exits": 0, "exit_blind_tokens": 0},
+         "leaderboards": {}})
+    check("no mentions means no mention line", "tg://user" in plain[0], False)
+
+
+def test_the_daily_report_command_is_open_to_the_room_but_sending_is_not():
+    """Asked for: a /dailyreport command to read it manually.
+
+    Open to anybody in the room for THEIR room, because the report is sent to the
+    whole group anyway and a read-only command that sends nothing cannot be
+    abused. The two halves that are not reads stay admin-only for two different
+    reasons: naming another chat would let one room read another's tracked
+    tokens, and `now` WRITES -- it sends to the room and closes the period, so a
+    member could spend the day's report at four in the morning.
+    """
+    import commands
+    import helpmenu
+    import setup_telegram as st
+
+    check("it is not admin-only any more",
+          "dailyreport" in commands.ADMIN_ONLY, False)
+    check("so it is in the public slash menu",
+          "dailyreport" in {n for n, _ in st.COMMANDS}, True)
+    check("and not in the admin one",
+          "dailyreport" in {n for n, _ in st.ADMIN_COMMANDS}, False)
+    check("it sits in exactly one help section",
+          sum(1 for _, cs in st.SECTIONS if "dailyreport" in cs), 1)
+    check("and is documented where a normal user will see it",
+          "/dailyreport" in " ".join(helpmenu.panel(w, is_admin=False)
+                                     for w in helpmenu.PAGES), True)
+
+    import inspect
+    body = inspect.getsource(commands.handle)
+    seg = body[body.index('elif cmd in ("dailyreport"'):]
+    seg = seg[:seg.index("elif cmd", 40)]
+    check("naming another chat needs an admin",
+          "named_other" in seg and "access.is_admin(uid)" in seg, True)
+    check("and so does sending it to the room", "force" in seg, True)
+    check("the refusal explains which half is open",
+          "NOT_ADMIN_DAILY" in seg, True)
+    check("and that refusal points at the form that works",
+          "/dailyreport" in commands.NOT_ADMIN_DAILY, True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 22
 
 
 # --------------------------------------------------------------- reference --
@@ -1184,6 +1184,43 @@ CREATE TABLE IF NOT EXISTS deployintel_settings (
   PRIMARY KEY (chat_id)
 )"""
 
+# One row per (chat, reporting period) for the 24h wallet intelligence report.
+#
+# A row, rather than a timestamp in a JSON file, because the question "has this
+# period already been delivered" has to survive a redeploy landing in the
+# minute the report was due -- and because `usage.digest_due()`, the existing
+# precedent for a once-a-day message, marks the day done BEFORE the send and
+# therefore loses the digest whenever Telegram refuses. The lifecycle here is
+# the one db.py's follow-up queue arrived at after the same bug:
+#
+#   pending -> sending -> sent
+#                      -> failed (retryable, with backoff) -> permanent
+#
+# `period_start` IS the idempotency key. Two workers, or one worker either side
+# of a restart, compute the same period for the same wall clock, so the PRIMARY
+# KEY refuses the second insert rather than a flag in memory refusing it.
+# Nothing is marked sent until Telegram has confirmed every message part.
+TABLES["daily_reports"] = """
+CREATE TABLE IF NOT EXISTS daily_reports (
+  chat_id         INT_ NOT NULL,
+  period_start    INT_ NOT NULL,
+  period_end      INT_ NOT NULL,
+  status          TEXT_ NOT NULL DEFAULT 'pending',
+  attempts        INT_ NOT NULL DEFAULT 0,
+  first_attempt_ts INT_,
+  last_attempt_ts INT_,
+  next_try_ts     INT_,
+  sent_ts         INT_,
+  parts           INT_ NOT NULL DEFAULT 0,
+  tokens          INT_ NOT NULL DEFAULT 0,
+  error           TEXT_,
+  summary         JSON_,
+  -- The message that was pinned to notify the room, so tomorrow's report can
+  -- unpin it. Without it every day leaves another pin behind.
+  pinned_message_id INT_,
+  PRIMARY KEY (chat_id, period_start)
+)"""
+
 
 INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_wallets_chain ON wallets(chain)",
@@ -1287,6 +1324,15 @@ INDEXES = [
     # Leaderboards sort on these, and a sort without an index reads the table.
     "CREATE INDEX IF NOT EXISTS ix_wallets_discovery ON wallets(discovery_value)",
     "CREATE INDEX IF NOT EXISTS ix_wallets_seen ON wallets(last_seen)",
+    # The daily worker's only question every minute: is a report owed, and to
+    # whom. Status first because the common answer is "none are pending".
+    "CREATE INDEX IF NOT EXISTS ix_dailyrep_due ON daily_reports(status, next_try_ts)",
+    # "what is the newest period this room has been sent", for /dailyreport
+    # status and for deciding whether the current period is already covered.
+    "CREATE INDEX IF NOT EXISTS ix_dailyrep_chat ON daily_reports(chat_id, period_start)",
+    # The 24h window scan: every alert this room got since a cutoff. Without
+    # it the report reads the whole alerts table once per tracked chat.
+    "CREATE INDEX IF NOT EXISTS ix_alerts_chat_ts ON alerts(chat_id, triggered_at)",
 ]
 
 

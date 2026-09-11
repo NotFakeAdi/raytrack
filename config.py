@@ -158,6 +158,40 @@ CLUSTER_ESCALATE_AT = _i("CLUSTER_ESCALATE_AT", 4)
 # 0 disables follow-ups entirely.
 FOLLOWUP_MIN = _i("FOLLOWUP_MIN", 60)
 
+# --- the 24h wallet intelligence report -------------------------------------
+#
+# Off by default, and that is the same decision tracking made: a bot that starts
+# sending a daily report to every room that ever unlocked it, because somebody
+# deployed, is a bot people mute. A room opts in by being listed here.
+#
+# DAILY_REPORT_CHATS is deliberately its own list rather than reusing CHAT_IDS.
+# The home rooms get the changelog and the usage digest; which rooms want a
+# wallet report is a different question, and the one room this was built for is
+# the wallet testing group rather than wherever the bot happens to live.
+# Empty with the feature enabled means "every chat that has active tracking",
+# which is the honest default for a report whose whole scope is what a room
+# tracks -- a room tracking nothing gets nothing either way.
+DAILY_REPORT = os.getenv("DAILY_REPORT", "false").lower() == "true"
+DAILY_REPORT_CHATS = _ids(os.getenv("DAILY_REPORT_CHATS", ""))
+# The UTC hour the period boundary falls on. The report covers the 24 hours
+# ending at this boundary, so 0 means "yesterday, midnight to midnight".
+DAILY_REPORT_HOUR = max(0, min(23, _i("DAILY_REPORT_HOUR", 0)))
+
+# How the room is told. Both on, because the report is useless unread.
+#
+# PIN is the one that actually reaches everybody. Telegram's Bot API has no call
+# that lists a group's members -- `getChatMember` answers about one user you
+# already know and `getChatMemberCount` returns a number -- so there is no way
+# to @-mention everyone, and `pinChatMessage` notifying all chat members is the
+# only mechanism that does. It needs the bot to be an admin with
+# can_pin_messages; where it is not, the report still goes out unpinned.
+#
+# MENTION names the administrators, who are the members that CAN be named. It is
+# a separate switch because the two fail differently: a room may want the ping
+# without a row of names at the top of every report.
+DAILY_REPORT_PIN = os.getenv("DAILY_REPORT_PIN", "true").lower() == "true"
+DAILY_REPORT_MENTION = os.getenv("DAILY_REPORT_MENTION", "true").lower() == "true"
+
 DB_PATH = os.getenv("DB_PATH", str(DATA_DIR / "raytrack.db"))
 
 # Runtime-tunable knobs, changeable from Telegram with /set.

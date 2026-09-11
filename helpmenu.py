@@ -135,6 +135,8 @@ def _watch() -> list[str]:
         "Unwatch all",
         "<b>/dormantlist</b> — the dormant wallets that bought, longest "
         "asleep first",
+        "<b>/dailyreport</b> — the last 24h across every token this room "
+        "tracks: who came in, which kind of wallet, and what it adds up to",
         "",
         "<b>Who sets off an alert</b>",
         "<b>Dormant</b> — silent a week or more, then bought",

@@ -34,6 +34,7 @@ COMMANDS = [
     ("unwatch",        "stop watching: /unwatch <ca>"),
     ("watchlist",      "tokens on watch here"),
     ("dormantlist",    "dormant wallets that bought a watched token"),
+    ("dailyreport",    "the last 24h across the tokens this room tracks"),
 
     # New launches.
     ("deployintel",    "launch alerts: on/off, chains, launchpads"),
@@ -80,7 +81,8 @@ ADMIN_COMMANDS = [
 # placing it fails rather than leaving it out of the help.
 SECTIONS = (
     ("Ask it something", ("price", "scan", "walletcheck", "holders")),
-    ("Watch a token", ("watch", "unwatch", "watchlist", "dormantlist")),
+    ("Watch a token", ("watch", "unwatch", "watchlist", "dormantlist",
+                       "dailyreport")),
     ("New launches", ("deployintel", "deployerstatus")),
     ("Tracked wallets", ("trackedwallets", "status", "list", "top", "wallet",
                          "settings", "set", "add", "remove", "flag",

@@ -186,6 +186,11 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("wallets", "ADD COLUMN observed_capital REAL_"),
     ("wallets", "ADD COLUMN data_quality TEXT_"),
     ("wallets", "ADD COLUMN profile_refreshed_at INT_"),
+    # v22: the pinned notification message. A daily report pins itself so
+    # every member is notified -- Telegram has no API to list non-admin
+    # members, so a pin is the only mechanism that reaches all of them --
+    # and the id is kept so the next day can unpin the last one.
+    ("daily_reports", "ADD COLUMN pinned_message_id INT_"),
 ]
 
 

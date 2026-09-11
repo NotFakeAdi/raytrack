@@ -794,6 +794,13 @@ ADMIN_ONLY = {"lockdown", "newcode", "chats", "lock", "terminatebot", "selftest"
               "usage", "credits", "health", "state", "announce", "post",
               "dmusers", "users", "leavein", "diagnose", "checkup"}
 
+NOT_ADMIN_DAILY = (
+    "🔒 <b>Not that part.</b>" + '\n\n'
+    + "<code>/dailyreport</code> on its own shows this room's report and is "
+    + "open to everybody here. Sending it to the room, or reading another "
+    + "chat's, is limited to whoever runs the bot." + '\n\n'
+    + "<i>Try</i> <code>/dailyreport</code><i> with nothing after it.</i>")
+
 NOT_ADMIN = ("🔒 <b>That one is not for you.</b>" + '\n\n'
              + "It is limited to whoever runs this bot." + '\n\n'
              + "<i>Everything you can use is in</i> <code>/help</code>.")
@@ -1701,6 +1708,59 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         # chat when the bot has gone quiet is the obvious thing to try, and it
         # answered with silence.
         await _privately(client, chat_id, uid, mid, selftest.state_card(), None)
+
+    elif cmd in ("dailyreport", "dailyintel"):
+        # Two things, and both are reads unless the word `now` is typed: what the
+        # schedule thinks, and what the report WOULD say for the current period.
+        # A preview matters more than it looks -- without one the only way to see
+        # the report is to wait for the boundary, and a card nobody can look at
+        # before it goes to a room is a card that gets reviewed in production.
+        #
+        # Open to anybody in the room for THIS room. The daily report is sent to
+        # the whole group anyway, so its contents are not privileged there, and a
+        # read-only command that sends nothing cannot be abused.
+        #
+        # The two privileged halves stay admin-only and for different reasons:
+        # naming ANOTHER chat would let one room read another's tracked tokens,
+        # and `now` writes -- it sends to the room and closes the period, so a
+        # member could spend the day's report at four in the morning.
+        from data import daily_report as _sched
+        from services import daily_report as _reports
+        target = chat_id
+        named_other = bool(args and str(args[0]).lstrip("-").isdigit())
+        force = "now" in [a.lower() for a in args]
+        if (named_other or force) and not access.is_admin(uid):
+            await reply(client, chat_id, NOT_ADMIN_DAILY, mid)
+            return
+        if named_other:
+            target = int(args[0])
+        state = _sched.state(target, config.DAILY_REPORT_HOUR)
+        head = audit_render.daily_report_status(state, target,
+                                          enabled=config.DAILY_REPORT,
+                                          hour=config.DAILY_REPORT_HOUR)
+        await _privately(client, chat_id, uid, mid, head, None)
+        if force:
+            # Forced sends go to the ROOM and are recorded like any other, so a
+            # manual send still closes the period rather than being a preview
+            # that leaves the worker to send a second copy an hour later.
+            async def _send(cid, text):
+                r = await tg(client, "sendMessage", chat_id=cid, text=text,
+                             parse_mode="HTML", disable_web_page_preview=True)
+                return bool(r and r.get("ok"))
+            out = await _reports.deliver(target, _send,
+                                         hour=config.DAILY_REPORT_HOUR)
+            await _privately(client, chat_id, uid, mid,
+                             audit_render.daily_report_sent(out, target), None)
+        else:
+            # The SAME window the scheduled report will use -- the period's own
+            # end, not "now". Built from now, the preview covered
+            # [now-24h, now) while the real report covers the period, and the
+            # two disagreed about the same data: the preview said no wallet had
+            # bought anything while the send that followed counted four. A
+            # preview that does not match the report is worse than none.
+            snap = _reports.build(target, now=state["period_end"])
+            for part in audit_render.daily_report(snap):
+                await _privately(client, chat_id, uid, mid, part, None)
 
     elif cmd in ("selftest", "diagnose", "checkup") and access.is_admin(uid):
         sent = await reply(client, chat_id, "🩺 Checking every part…", mid)

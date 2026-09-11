@@ -936,6 +936,95 @@ async def _send_deploy_card(chat_id, text, keyboard):
                         reply_markup=keyboard)
 
 
+async def _daily_reports() -> None:
+    """Send any 24h report that has fallen due, at most once per period.
+
+    Thin on purpose. Everything that decides anything lives in
+    services/daily_report.py and data/daily_report.py, so this is reachable from
+    the worker, from /dailyreport and from a test with the same behaviour --
+    scheduling logic that lives in a worker can only be exercised by running the
+    worker, which is why the last once-a-day feature (usage.digest_due) marks
+    its day done before the send and loses the digest when Telegram refuses.
+
+    The report does NOT go through broadcast.py's approval gate. That gate is for
+    things the bot says to rooms that did not ask -- an announcement, a public
+    note. This is a standing subscription a room turned on for itself, the same
+    basis the tracking follow-ups send on, and routing it through an owner
+    approval would mean a daily report nobody receives until somebody presses a
+    button every morning.
+    """
+    if not config.DAILY_REPORT:
+        return
+    from data import daily_report as schedule
+    from services import daily_report as reports
+
+    # Anything a killed process left mid-send, put back. Without this a redeploy
+    # during the send leaves the period claimed forever and the room silently
+    # never gets it -- indistinguishable, from outside, from a delivered report.
+    if (freed := schedule.recover()):
+        print(f"[daily-report] recovered {freed} interrupted send(s)")
+
+    async def send(chat_id, text):
+        r = await commands.tg(client, "sendMessage", chat_id=chat_id, text=text,
+                              parse_mode="HTML", disable_web_page_preview=True)
+        # commands.tg RETURNS {"ok": false} on a refusal rather than raising,
+        # which is exactly how the follow-up worker used to lose updates
+        # silently -- its `except` never fired. Checked, not assumed.
+        if not (r and r.get("ok")):
+            return False
+        # The message id, so the summary can be pinned. Truthy either way, so
+        # nothing that only checks the return value changes behaviour.
+        return ((r.get("result") or {}).get("message_id")) or True
+
+    async def pin(chat_id, message_id):
+        """Pin the summary, which is what notifies every member.
+
+        `disable_notification` is left at its default of false on purpose: that
+        is the whole point here. Telegram sends a notification about the new pin
+        to all chat members, and it is the only call in the Bot API that reaches
+        members the bot cannot enumerate.
+        """
+        r = await commands.tg(client, "pinChatMessage", chat_id=chat_id,
+                              message_id=message_id)
+        return bool(r and r.get("ok"))
+
+    async def unpin(chat_id, message_id):
+        r = await commands.tg(client, "unpinChatMessage", chat_id=chat_id,
+                              message_id=message_id)
+        return bool(r and r.get("ok"))
+
+    async def mentions(chat_id):
+        """The members this bot is allowed to name: the administrators.
+
+        There is no Bot API call that lists a group's ordinary members --
+        getChatMember answers about one user you already know and
+        getChatMemberCount returns a number -- so this is genuinely everyone who
+        can be mentioned, not a sample. Bots are left out: pinging another bot
+        notifies nobody.
+        """
+        r = await commands.tg(client, "getChatAdministrators", chat_id=chat_id)
+        if not (r and r.get("ok")):
+            return []
+        out = []
+        for m in r.get("result") or []:
+            u = m.get("user") or {}
+            if u.get("is_bot") or not u.get("id"):
+                continue
+            out.append({"id": u["id"],
+                        "name": u.get("first_name") or u.get("username") or "member"})
+        return out
+
+    for chat_id in reports.audience(config.DAILY_REPORT_CHATS):
+        try:
+            await reports.deliver(
+                chat_id, send, hour=config.DAILY_REPORT_HOUR,
+                pin=pin if config.DAILY_REPORT_PIN else None,
+                unpin=unpin if config.DAILY_REPORT_PIN else None,
+                mentions=mentions if config.DAILY_REPORT_MENTION else None)
+        except Exception as e:                               # noqa: BLE001
+            print("[daily-report]", chat_id, type(e).__name__, e)
+
+
 async def followup_worker() -> None:
     """Re-price alerted tokens once their follow-up falls due."""
     await asyncio.sleep(10)
@@ -1239,6 +1328,21 @@ async def followup_worker() -> None:
                                           disable_web_page_preview=True)
                     except Exception as e:
                         print("[usage report]", type(e).__name__, e)
+
+            # The 24h wallet intelligence report, to the rooms that asked for
+            # one. Costs no provider calls at all -- every figure is a read of
+            # something the alert path already wrote -- so it rides this sweep
+            # rather than earning a worker of its own.
+            #
+            # Whether it is DUE is a durable question, answered by a row per
+            # (chat, period) rather than by anything this process remembers: a
+            # redeploy in the minute the report fell due must not send it twice,
+            # and one that dies mid-send must not lose it. Off unless
+            # DAILY_REPORT is set.
+            try:
+                await _daily_reports()
+            except Exception as e:
+                print("[daily-report]", type(e).__name__, e)
 
             # Base, pulled rather than pushed. Helius holds a webhook open for
             # Solana; nothing free does that for Base, so its pools are read

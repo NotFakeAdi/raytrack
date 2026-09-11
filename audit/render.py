@@ -4319,3 +4319,366 @@ def deployer_status_keyboard(page: str = "home", snap: dict | None = None,
         rows.append(cur)
     rows.append([{"text": "🔄 Refresh", "callback_data": cb("a", "ds", page)}])
     return {"inline_keyboard": [r for r in rows if r]}
+
+
+# --- the 24h wallet intelligence report ------------------------------------
+#
+# Built from the payload services/daily_report.py produced and nothing else.
+# render.py imports none of data/, intel/ or services/ -- that direction is what
+# makes those packages deletable -- so the decision's icon and wording travel ON
+# the verdict rather than being looked up from intel/daily_decision.py here.
+
+# What each wallet class is called on the card. Drawn from TIER above rather than
+# spelled again: the report and an alert badge must not call the same label two
+# different things, and "FRESHIES" is the product's own word for the plural.
+REPORT_CLASSES = (("fresh", "Freshies"), ("dormant", "Dormant reactivated"),
+                  ("whale", "Whales"), ("smart_money", "Smart money"),
+                  ("kol", "KOLs"), ("other", "Other tracked wallets"))
+
+# A token with nothing in it still gets a line in the quiet list, but not a whole
+# section -- twelve sections of "nothing happened" is how a daily report becomes
+# a thing people stop opening.
+QUIET_DECISION = "no_signal"
+
+# How many tickers get a full section. The rest are named in the quiet
+# list or counted, never dropped without saying so.
+MAX_REPORT_SECTIONS = 12
+
+# How many people one report may name. A mention list longer than this is
+# most of the message on a phone, and Telegram stops raising a separate
+# notification per mention well before it.
+MAX_MENTIONS = 12
+
+
+def _report_window(snap: dict) -> str:
+    return f"{_stamp(snap.get('since'))} → {_stamp(snap.get('until'))}"
+
+
+def _class_rows(counts: dict, usd: dict | None = None) -> list[str]:
+    """The per-class lines, in one fixed order so two tokens read the same way.
+
+    The money beside a class is THAT class's money. Carried per class rather
+    than reusing the token total, which printed the whole $80.1k next to two
+    dormant wallets that had put in $8.4k.
+    """
+    out = []
+    for key, name in REPORT_CLASSES:
+        n = int((counts or {}).get(key) or 0)
+        if not n:
+            continue
+        spent = (usd or {}).get(key)
+        out.append(f"{name}: <b>{n}</b>"
+                   + (f" · {money(spent)}" if spent else ""))
+    return out
+
+
+def _matrix(tally: dict) -> list[str]:
+    """§5's added/reduced matrix, as aligned text inside <pre>.
+
+    <pre> rather than spaces in a normal line: Telegram's body font is
+    proportional, so columns built with spaces do not line up on a phone and the
+    "matrix" reads as a smear. Only rendered when there is a reduction side to
+    compare against -- two columns, one of which cannot be read, is a table that
+    invites the reader to treat a blank as a zero.
+    """
+    if not tally.get("exits_known"):
+        return []
+    adds, cuts = tally.get("adds") or {}, tally.get("reductions") or {}
+    rows = [(name, int(adds.get(k) or 0), int(cuts.get(k) or 0))
+            for k, name in REPORT_CLASSES
+            if adds.get(k) or cuts.get(k)]
+    if not rows:
+        return []
+    width = max(len(r[0]) for r in rows)
+    body = [f"{'':<{width}}  Added  Reduced"]
+    body += [f"{n:<{width}}  {a:>5}  {c:>7}" for n, a, c in rows]
+    return ["<pre>" + esc("\n".join(body)) + "</pre>"]
+
+
+def _exit_block(tally: dict) -> list[str]:
+    """What is known about the selling side, including that nothing is.
+
+    The whole reason this is a block rather than a number: "Significant exits:
+    NO" and "nobody could see whether anything was sold" are different claims,
+    and printing the first where the second is true is the mistake this codebase
+    is most organised around. Nothing writes a sell into the store today --
+    data/record.py ingests `side="buy"` only -- so on most tokens this says so.
+    """
+    if not tally.get("exits_known"):
+        return ["Significant exits: <i>not observable — no sell has been "
+                "recorded for this token, so the selling side is unread "
+                "rather than empty</i>"]
+    cuts = sum(int(v or 0) for v in (tally.get("reductions") or {}).values())
+    full = int(tally.get("full_exits") or 0)
+    out = [f"Significant exits: <b>{'YES' if (cuts or full) else 'NO'}</b>"]
+    if cuts:
+        out.append(f"Wallets reducing: <b>{cuts}</b>")
+    if full:
+        out.append(f"Full exits: <b>{full}</b>")
+    small = int(tally.get("small_reductions") or 0)
+    if small:
+        # Named and not weighed. "5 wallets trimmed a little" is true and is not
+        # distribution, and omitting it would make "no reductions" the reading.
+        out.append(f"<i>Plus {small} small reduction"
+                   f"{'' if small == 1 else 's'}, too minor to weigh.</i>")
+    big = tally.get("biggest_reduction")
+    if big and big.get("share_pct") is not None:
+        who = TIER.get(big.get("class")) or str(big.get("class", "")).upper()
+        line = f"Largest reduction: <b>{big['share_pct']:.0f}%</b> of position"
+        if who:
+            line += f" · {who}"
+        if big.get("sold_usd"):
+            line += f" · {money(big['sold_usd'])}"
+        out.append(line)
+    return out
+
+
+def _token_section(t: dict) -> list[str]:
+    """One ticker's complete section. Never split across messages."""
+    ta, v = t.get("tally") or {}, t.get("verdict") or {}
+    name = _ticker(t.get("symbol")) if t.get("symbol") else (t.get("token") or "")[:10]
+    L = ["", f"{v.get('icon', '⚪')} <b>{esc(name)}</b> <i>· {_chain_name(t.get('chain'))}</i>",
+         "", "<b>24H WALLET ACTIVITY</b>"]
+
+    rows = _class_rows(ta.get("adds"), ta.get("add_usd_by_class"))
+    L += rows or ["<i>No tracked wallet bought this in the window.</i>"]
+    if ta.get("add_usd") is not None:
+        L.append(f"Add value: <b>{money(ta['add_usd'])}</b>")
+    elif ta.get("adds"):
+        # Said, not omitted: an absent value line reads as "they added nothing".
+        L.append("Add value: <i>not priced</i>")
+
+    # Which of the adds were wallets arriving versus wallets already in. The two
+    # are different events and §"fresh whale adds" asks for them apart.
+    fw = int(ta.get("fresh_whales") or 0)
+    if fw:
+        # §"INCLUDE WHALES" asks for this apart: a whale three days old is not
+        # the same event as a whale that has traded for a year.
+        L.append("<i>Of the whales, "
+                 + (f"{fw} is a brand-new wallet" if fw == 1
+                    else f"{fw} are brand-new wallets") + ".</i>")
+
+    new = ta.get("new_entries") or {}
+    if new:
+        bits = [f"{name} {int(new.get(k) or 0)}" for k, name in REPORT_CLASSES
+                if new.get(k)]
+        L.append("<i>First entries: " + " · ".join(bits) + "</i>")
+
+    # One blank between blocks, not one per block -- the matrix is absent on
+    # every chain whose sell side cannot be read, which left two blank lines
+    # above the exit block on most tokens.
+    for block in (_matrix(ta), _exit_block(ta)):
+        if block:
+            L += [""] + block
+
+    net = ta.get("net_usd")
+    if net is not None:
+        L.append(f"Net flow: <b>{signed(net)}</b>")
+    L += ["", f"<b>DECISION: {esc(v.get('label', 'NO CLEAR SIGNAL'))}</b>",
+          f"Confidence: <b>{esc(v.get('confidence', 'LOW'))}</b>"]
+    if v.get("reasons"):
+        L += ["", "<b>Why:</b>"] + [f"• {esc(r)}" for r in v["reasons"][:5]]
+    return L
+
+
+def _report_summary(snap: dict) -> list[str]:
+    """§1's executive summary, and it goes out as its own message first."""
+    s = snap.get("summary") or {}
+    cls = s.get("classes") or {}
+    L = ["📊 <b>RAYTRACK — 24H WALLET INTELLIGENCE</b>",
+         f"<i>{_report_window(snap)}</i>"]
+    # Whoever the bot can actually name. Telegram's Bot API has no call that
+    # lists a group's members, so "@everyone" is not expressible -- the PIN on
+    # this message is what notifies all of them, and this line is what somebody
+    # scrolling the group sees. Rendered as tg://user links rather than
+    # @handles because a member without a username has no handle to write.
+    if snap.get("mentions"):
+        L += ["", " ".join(
+            f'<a href="tg://user?id={int(m["id"])}">{esc(m.get("name") or "member")}</a>'
+            for m in snap["mentions"][:MAX_MENTIONS] if m.get("id"))]
+    L += ["",
+         f"<b>Tracked tokens:</b> {s.get('tokens', 0)}", "",
+         f"🟢 Accumulating: <b>{s.get('accumulating', 0)}</b>",
+         f"🟡 Mixed: <b>{s.get('mixed', 0)}</b>",
+         f"🔴 Distributing: <b>{s.get('distributing', 0)}</b>",
+         f"⚪ Quiet: <b>{s.get('quiet', 0)}</b>"]
+
+    rows = _class_rows(cls)
+    if rows:
+        L += ["", "<b>Wallet activity</b>"] + rows
+        if s.get("add_usd") is not None:
+            L.append(f"Total adds: <b>{money(s['add_usd'])}</b>")
+        # Counted per token, so one wallet active in two tracked tokens is two.
+        # Said out loud because "Freshies: 27" otherwise reads as 27 addresses.
+        L.append("<i>Counted once per token, not once per wallet.</i>")
+    else:
+        L += ["", "<i>No tracked wallet bought any tracked token in this "
+              "window.</i>"]
+
+    blind = int(s.get("exit_blind_tokens") or 0)
+    if blind:
+        L += ["", f"<i>⚠️ On {blind} of these the selling side cannot be read "
+              f"at all — no sell is recorded anywhere in the store, so "
+              f"\"no exits\" is not a finding and is not claimed.</i>"]
+
+    top = [t for t in (snap.get("tokens") or [])
+           if t["verdict"]["decision"] in ("add_conviction", "hold_accumulation")]
+    if top:
+        L += ["", "<b>🔥 Top accumulation</b>"]
+        for t in top[:3]:
+            L.append(f"{_ticker(t.get('symbol') or t['token'][:6])} · "
+                     + esc((t["verdict"].get("reasons") or ["—"])[0]))
+    down = [t for t in (snap.get("tokens") or [])
+            if t["verdict"]["decision"] in ("reduce", "caution")]
+    if down:
+        L += ["", "<b>🚨 Top distribution</b>"]
+        for t in down[:3]:
+            L.append(f"{_ticker(t.get('symbol') or t['token'][:6])} · "
+                     + esc((t["verdict"].get("reasons") or ["—"])[0]))
+    return L
+
+
+def _leaderboard_block(snap: dict) -> list[str]:
+    """§10. Boards with nothing in them are omitted, not printed empty."""
+    boards = snap.get("leaderboards") or {}
+    titles = (("fresh", "🌱 Top fresh-wallet inflow"),
+              ("dormant", "😴 Top dormant reactivation"),
+              ("whale", "🐋 Top whale accumulation"),
+              ("smart_money", "🧠 Top smart-money accumulation"),
+              ("exits", "📉 Largest reductions"))
+    L = []
+    for key, title in titles:
+        rows = boards.get(key) or []
+        if not rows:
+            continue
+        L += ["", f"<b>{title}</b>"]
+        for r in rows:
+            name = _ticker(r.get("symbol") or (r.get("token") or "")[:6])
+            if key == "exits":
+                bit = f"{r.get('share_pct', 0):.0f}% of position"
+                if r.get("sold_usd"):
+                    bit += f" · {money(r['sold_usd'])}"
+                L.append(f"{name} — {bit}")
+            else:
+                bit = f"{r.get('n', 0)}"
+                if r.get("usd"):
+                    bit += f" · {money(r['usd'])}"
+                L.append(f"{name} — {bit}")
+    return L
+
+
+def daily_report(snap: dict) -> list[str]:
+    """The whole report, as a LIST of Telegram messages.
+
+    Split rather than trimmed, and split only between ticker sections. §15 asks
+    for the summary first and for no token to be silently dropped, and those two
+    together rule out `fit()` here: fit drops lines, which on this card would
+    mean dropping half of a ticker's evidence and leaving its DECISION line
+    standing -- a verdict with its reasoning cut off is worse than a second
+    message.
+
+    Each part is still built line-by-line and measured before a section is added,
+    so no single message can exceed the cap and no tag can be cut in half.
+    """
+    if not snap.get("ready"):
+        return [fit(["📊 <b>RAYTRACK — 24H WALLET INTELLIGENCE</b>", "",
+                     f"<i>Nothing to report: {esc(snap.get('note') or 'unavailable')}.</i>"])]
+    if not snap.get("tracked"):
+        return [fit(["📊 <b>RAYTRACK — 24H WALLET INTELLIGENCE</b>",
+                     f"<i>{_report_window(snap)}</i>", "",
+                     "<i>No token is being tracked in this room, so there is "
+                     "nothing to report on.</i>", "",
+                     "<i>Tracking is off by default. Turn it on for a token "
+                     "from its card or the watchlist.</i>"])]
+
+    parts: list[str] = ["\n".join(_report_summary(snap))]
+
+    loud = [t for t in (snap.get("tokens") or [])
+            if t["verdict"]["decision"] != QUIET_DECISION]
+    quiet = [t for t in (snap.get("tokens") or [])
+             if t["verdict"]["decision"] == QUIET_DECISION]
+
+    cur: list[str] = []
+    used = 0
+    for t in loud[:MAX_REPORT_SECTIONS]:
+        sec = _token_section(t)
+        cost = sum(len(x) + 1 for x in sec)
+        if cur and used + cost > ROOM:
+            parts.append("\n".join(cur))
+            cur, used = [], 0
+        cur += sec
+        used += cost
+    if cur:
+        parts.append("\n".join(cur))
+
+    tail: list[str] = []
+    if quiet:
+        # Named, never omitted. A tracked token missing from the report is
+        # indistinguishable from one that stopped being tracked.
+        tail += ["", "<b>⚪ Quiet — no meaningful wallet movement</b>",
+                 " · ".join(_ticker(t.get("symbol") or t["token"][:6])
+                            for t in quiet[:20])]
+    if len(loud) > MAX_REPORT_SECTIONS:
+        tail += ["", f"<i>{len(loud) - MAX_REPORT_SECTIONS} more active token"
+                 f"{'' if len(loud) - MAX_REPORT_SECTIONS == 1 else 's'} not "
+                 f"detailed here.</i>"]
+    tail += _leaderboard_block(snap)
+    if tail:
+        parts.append(fit([l for l in tail if l is not None]))
+    return [p for p in parts if p.strip()]
+
+
+def daily_report_status(state: dict, chat_id, *, enabled: bool,
+                        hour: int) -> str:
+    """The schedule, for /dailyreport. Five facts and no verdict.
+
+    Says whether the feature is on separately from whether a report is owed,
+    because "nothing was sent" has those two causes and they need different
+    actions -- one is a config line and the other is a delivery failure.
+    """
+    L = ["🗓 <b>24H WALLET INTELLIGENCE — SCHEDULE</b>", "",
+         f"Room: <code>{esc(chat_id)}</code>",
+         f"Feature: <b>{'on' if enabled else 'off'}</b>"
+         + ("" if enabled else " <i>— set DAILY_REPORT=true to enable</i>"),
+         f"Boundary: <b>{hour:02d}:00 UTC</b>", ""]
+    L += [f"Current period: <i>{_stamp(state.get('period_start'))}</i> → "
+          f"<i>{_stamp(state.get('period_end'))}</i>",
+          f"Status: <b>{esc(state.get('status', 'unknown'))}</b>"]
+    if state.get("attempts"):
+        L.append(f"Attempts: <b>{state['attempts']}</b>")
+    if state.get("error"):
+        L.append(f"Last error: <i>{esc(str(state['error'])[:180])}</i>")
+    L.append("Delivered this period: "
+             f"<b>{'yes' if state.get('delivered_this_period') else 'no'}</b>")
+    if state.get("last_sent_ts"):
+        L.append(f"Last sent: <i>{_stamp(state['last_sent_ts'])}</i>")
+    else:
+        L.append("Last sent: <i>never</i>")
+    L += ["", f"Next due: <i>{_stamp(state.get('next_due_ts'))}</i>", "",
+          "<i>Below is what the report says right now. Send it to the room "
+          "with</i> <code>/dailyreport now</code><i>.</i>"]
+    return fit(L)
+
+
+def daily_report_sent(out: dict, chat_id) -> str:
+    """What a forced send actually did, named rather than implied.
+
+    'already delivered' is the answer that matters most: it is what restart
+    safety looks like from the outside, and reporting it as a failure would send
+    somebody looking for a bug in the thing that just worked.
+    """
+    if out.get("sent"):
+        return (f"✅ <b>Sent</b> to <code>{esc(chat_id)}</code> — "
+                f"{out.get('parts', 1)} message"
+                f"{'' if out.get('parts', 1) == 1 else 's'}, "
+                f"{out.get('tokens', 0)} token"
+                f"{'' if out.get('tokens', 0) == 1 else 's'}.")
+    reason = out.get("reason") or "unknown"
+    extra = ""
+    if reason == "already delivered":
+        extra = ("\n\n<i>This period has already gone out. That is the "
+                 "duplicate guard working, not a failure — it is a stored row "
+                 "per period, so a restart cannot send it twice.</i>")
+    elif out.get("error"):
+        extra = f"\n\n<i>{esc(str(out['error'])[:200])}</i>"
+    return f"⚠️ <b>Not sent</b> — {esc(reason)}.{extra}"

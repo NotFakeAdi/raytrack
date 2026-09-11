@@ -16,6 +16,36 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.12.127",
+        "headline": "A 24-hour wallet report for the tokens a room tracks",
+        "added": [
+            "<b>A daily wallet intelligence report.</b> Once every 24 hours, "
+            "for every token this room is <i>tracking</i>: how many freshies "
+            "came in, how many dormant wallets woke up, which whales, smart "
+            "money and KOLs added, what they put in, and a verdict per token "
+            "with the reasoning under it. It pins itself, which is what "
+            "notifies everybody in the group.",
+            "<b>/dailyreport</b> — the same report on demand, for anybody in "
+            "the room. It shows when the next one is due and what the current "
+            "period says so far.",
+            "Scope is <b>what the room tracks</b> and nothing else. A token "
+            "that alerted but was never tracked is not in it, and neither is "
+            "another room's.",
+        ],
+        "known": [
+            "<b>The selling side is unread, and the report says so per "
+            "token.</b> Nothing in RayTrack records a sell yet, so there is no "
+            "distribution section and no exit count — and <i>“no exits”</i> is "
+            "never printed, because nobody looked. The accumulation half is "
+            "complete.",
+            "Category totals in the summary are counted <b>once per token</b>, "
+            "so a wallet active in two tracked tokens counts twice. The card "
+            "says so rather than passing them off as unique wallets.",
+            "Pinning needs the bot to be an <b>admin that can pin</b>. Without "
+            "it the report still arrives, just without the notification.",
+        ],
+    },
+    {
         "version": "2026.09.11.126",
         "headline": "The dormant list stops saying every sleeper sold out",
         "fixed": [

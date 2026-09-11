@@ -16,6 +16,25 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.12.128",
+        "headline": "/dailyreport answers in the chat, not in your DMs",
+        "fixed": [
+            "<b>/dailyreport in a group replied “Sent to your direct "
+            "messages” three times</b> and put the report in a DM. It now "
+            "posts in the room it was asked in, which is where it is wanted "
+            "and where the daily one goes anyway. Reading <i>another</i> "
+            "chat's report still answers privately, and is still admin-only.",
+            "The schedule is <b>one line under the report</b> rather than a "
+            "card of its own, and only the first message quotes the command — "
+            "answering one command with four messages made a group unreadable.",
+        ],
+        "added": [
+            "<code>/dailyreport status</code> — the full schedule card on its "
+            "own: when the next one is due, whether this period has gone out, "
+            "and the last delivery error if there was one.",
+        ],
+    },
+    {
         "version": "2026.09.12.127",
         "headline": "A 24-hour wallet report for the tokens a room tracks",
         "added": [

@@ -1710,47 +1710,85 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         await _privately(client, chat_id, uid, mid, selftest.state_card(), None)
 
     elif cmd in ("dailyreport", "dailyintel"):
-        # Two things, and both are reads unless the word `now` is typed: what the
-        # schedule thinks, and what the report WOULD say for the current period.
-        # A preview matters more than it looks -- without one the only way to see
-        # the report is to wait for the boundary, and a card nobody can look at
-        # before it goes to a room is a card that gets reviewed in production.
+        # The report, posted where it was asked for.
         #
-        # Open to anybody in the room for THIS room. The daily report is sent to
-        # the whole group anyway, so its contents are not privileged there, and a
-        # read-only command that sends nothing cannot be abused.
+        # This went through `_privately` and that was the wrong helper: it exists
+        # for pages listing other PEOPLE -- handles, chat ids, the codes they
+        # redeemed -- which must not render into a room. A room's own daily
+        # report is not that. The bot posts it to the whole group every day, so
+        # nothing in it is privileged there, and DMing it left three "Sent to
+        # your direct messages" stubs in the group and the answer somewhere
+        # nobody had asked for it. Reported with a screenshot of exactly that.
         #
-        # The two privileged halves stay admin-only and for different reasons:
-        # naming ANOTHER chat would let one room read another's tracked tokens,
-        # and `now` writes -- it sends to the room and closes the period, so a
-        # member could spend the day's report at four in the morning.
+        # Another room's report IS another room's business, so naming a chat
+        # still answers privately -- and that form is admin-only anyway.
         from data import daily_report as _sched
         from services import daily_report as _reports
         target = chat_id
+        lower = [str(a).lower() for a in args]
         named_other = bool(args and str(args[0]).lstrip("-").isdigit())
-        force = "now" in [a.lower() for a in args]
+        force = "now" in lower
+        want_status = "status" in lower or "schedule" in lower
         if (named_other or force) and not access.is_admin(uid):
             await reply(client, chat_id, NOT_ADMIN_DAILY, mid)
             return
         if named_other:
             target = int(args[0])
         state = _sched.state(target, config.DAILY_REPORT_HOUR)
-        head = audit_render.daily_report_status(state, target,
-                                          enabled=config.DAILY_REPORT,
-                                          hour=config.DAILY_REPORT_HOUR)
-        await _privately(client, chat_id, uid, mid, head, None)
+
+        async def _out(text, first=False):
+            """One place decides where the answer goes."""
+            if named_other:
+                await _privately(client, chat_id, uid, mid, text, None)
+            else:
+                # Only the first part quotes the command. Replying to it on all
+                # three made the group a wall of quoted /dailyreport lines.
+                await reply(client, chat_id, text, mid if first else None)
+
         if force:
-            # Forced sends go to the ROOM and are recorded like any other, so a
-            # manual send still closes the period rather than being a preview
-            # that leaves the worker to send a second copy an hour later.
+            # Forced sends go to the ROOM through the delivery path, so a manual
+            # send pins and closes the period exactly as the scheduled one does
+            # rather than being a preview the worker then duplicates.
             async def _send(cid, text):
                 r = await tg(client, "sendMessage", chat_id=cid, text=text,
                              parse_mode="HTML", disable_web_page_preview=True)
+                if not (r and r.get("ok")):
+                    return False
+                return ((r.get("result") or {}).get("message_id")) or True
+
+            async def _pin(cid, message_id):
+                r = await tg(client, "pinChatMessage", chat_id=cid,
+                             message_id=message_id)
                 return bool(r and r.get("ok"))
-            out = await _reports.deliver(target, _send,
-                                         hour=config.DAILY_REPORT_HOUR)
-            await _privately(client, chat_id, uid, mid,
-                             audit_render.daily_report_sent(out, target), None)
+
+            async def _unpin(cid, message_id):
+                r = await tg(client, "unpinChatMessage", chat_id=cid,
+                             message_id=message_id)
+                return bool(r and r.get("ok"))
+
+            async def _mentions(cid):
+                r = await tg(client, "getChatAdministrators", chat_id=cid)
+                if not (r and r.get("ok")):
+                    return []
+                return [{"id": (m.get("user") or {}).get("id"),
+                         "name": ((m.get("user") or {}).get("first_name")
+                                  or (m.get("user") or {}).get("username")
+                                  or "member")}
+                        for m in (r.get("result") or [])
+                        if (m.get("user") or {}).get("id")
+                        and not (m.get("user") or {}).get("is_bot")]
+
+            out = await _reports.deliver(
+                target, _send, hour=config.DAILY_REPORT_HOUR,
+                pin=_pin if config.DAILY_REPORT_PIN else None,
+                unpin=_unpin if config.DAILY_REPORT_PIN else None,
+                mentions=_mentions if config.DAILY_REPORT_MENTION else None)
+            await reply(client, chat_id,
+                        audit_render.daily_report_sent(out, target), mid)
+        elif want_status:
+            await _out(audit_render.daily_report_status(
+                state, target, enabled=config.DAILY_REPORT,
+                hour=config.DAILY_REPORT_HOUR), first=True)
         else:
             # The SAME window the scheduled report will use -- the period's own
             # end, not "now". Built from now, the preview covered
@@ -1759,8 +1797,20 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             # bought anything while the send that followed counted four. A
             # preview that does not match the report is worse than none.
             snap = _reports.build(target, now=state["period_end"])
-            for part in audit_render.daily_report(snap):
-                await _privately(client, chat_id, uid, mid, part, None)
+            parts = audit_render.daily_report(snap)
+            # The schedule as one line under the report rather than a card of
+            # its own, and riding the last part rather than costing a message:
+            # answering one command with four messages in a group is how a
+            # useful command becomes an annoying one. Appended only when it
+            # fits, because a part is already measured against the cap.
+            foot = audit_render.daily_report_footer(
+                state, enabled=config.DAILY_REPORT)
+            if parts and len(parts[-1]) + len(foot) + 2 <= audit_render.CAP:
+                parts[-1] = parts[-1] + "\n\n" + foot
+            else:
+                parts.append(foot)
+            for i, part in enumerate(parts):
+                await _out(part, first=(i == 0))
 
     elif cmd in ("selftest", "diagnose", "checkup") and access.is_admin(uid):
         sent = await reply(client, chat_id, "🩺 Checking every part…", mid)

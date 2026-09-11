@@ -4655,8 +4655,8 @@ def daily_report_status(state: dict, chat_id, *, enabled: bool,
     else:
         L.append("Last sent: <i>never</i>")
     L += ["", f"Next due: <i>{_stamp(state.get('next_due_ts'))}</i>", "",
-          "<i>Below is what the report says right now. Send it to the room "
-          "with</i> <code>/dailyreport now</code><i>.</i>"]
+          "<i>Read it now with</i> <code>/dailyreport</code><i>, or send it to "
+          "the room with</i> <code>/dailyreport now</code><i>.</i>"]
     return fit(L)
 
 
@@ -4682,3 +4682,28 @@ def daily_report_sent(out: dict, chat_id) -> str:
     elif out.get("error"):
         extra = f"\n\n<i>{esc(str(out['error'])[:200])}</i>"
     return f"⚠️ <b>Not sent</b> — {esc(reason)}.{extra}"
+
+
+def daily_report_footer(state: dict, *, enabled: bool) -> str:
+    """The schedule, as one line under the report.
+
+    It was a card of its own, which made the ordinary case four messages in a
+    group to answer one command. Everything an operator needs from it is when
+    the next one lands and whether this period already went out; the full card
+    is still there behind `/dailyreport status`.
+    """
+    if not enabled:
+        return ("<i>⚠️ The daily report is switched off, so this was built on "
+                "demand and nothing is scheduled. Set "
+                "<code>DAILY_REPORT=true</code> to have it arrive by itself.</i>")
+    bits = [f"next {_stamp(state.get('next_due_ts'))}"]
+    if state.get("delivered_this_period"):
+        bits.append("this period already went out")
+    elif state.get("error"):
+        # Named rather than hidden: a report that failed to deliver looks
+        # identical to one that was never due, and only one of those is a
+        # problem somebody should act on.
+        bits.append(f"last attempt failed — {esc(str(state['error'])[:90])}")
+    elif state.get("status") not in (None, "not opened"):
+        bits.append(f"status {esc(state.get('status'))}")
+    return "<i>🗓 " + " · ".join(bits) + " · <code>/dailyreport status</code></i>"

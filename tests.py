@@ -23632,6 +23632,148 @@ def test_the_daily_report_command_is_open_to_the_room_but_sending_is_not():
           "/dailyreport" in commands.NOT_ADMIN_DAILY, True)
 
 
+def test_dailyreport_answers_in_the_room_it_was_asked_in():
+    """Reported with a screenshot: `/dailyreport@phookabot` in the Wallet Testing
+    group answered "🔒 Sent to your direct messages." three times and put the
+    report in a DM.
+
+    It went through `_privately`, which is the helper for pages that list other
+    PEOPLE -- handles, chat ids, the codes they redeemed -- and must not render
+    into a room. A room's own daily report is not that: the bot posts it to the
+    whole group every day, so nothing in it is privileged there. Three stubs in
+    the group and the answer somewhere nobody asked for it.
+
+    Another room's report IS another room's business and still goes privately.
+    """
+    import asyncio
+    import importlib
+    import os
+    import tempfile
+    import time as _t
+
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    os.environ["TELEGRAM_ADMIN_IDS"] = "42"
+    os.environ["TELEGRAM_BOT_TOKEN"] = "x"
+    os.environ["DAILY_REPORT"] = "true"
+    import config; importlib.reload(config)
+    import access; importlib.reload(access)
+    access.config.ADMIN_IDS = config.ADMIN_IDS
+
+    GROUP = -1004402212651
+    access.redeem(access.mint(), {"id": GROUP, "type": "supergroup",
+                                  "title": "Wallet Testing"})
+    access.set_agreed(GROUP)
+
+    _fresh_store()
+    from data import repo, tracking as dt
+    now = int(_t.time())
+    dt.upsert(GROUP, "solana", "TokZ", symbol="ZCAT", starts_at=now - 86400,
+              expires_at=now + 86400)
+    for i in range(6):
+        repo.record_alert("solana", "TokZ", "x", symbol="ZCAT", chat_id=GROUP,
+                          wallets=[{"wallet": f"W{i}",
+                                    "labels": ["whale"] if i < 2 else ["fresh"],
+                                    "buy_usd": 15000 if i < 2 else 900}],
+                          payload={"kind": "major"})
+
+    import commands
+    commands.access = access
+    room, dm = [], []
+
+    async def fr(c, cid, text, mid=None, markup=None):
+        (room if cid == GROUP else dm).append((text, mid))
+        return {"result": {"message_id": 1}}
+
+    async def ft(c, method, **kw):
+        if method == "sendMessage":
+            (room if kw.get("chat_id") == GROUP else dm).append(
+                (kw.get("text"), None))
+        return {"ok": True, "result": {"message_id": 1}}
+
+    # Saved and put back in the finally below, the same way
+    # test_a_chat_can_be_scheduled_out_from_outside_it does and for the reason
+    # written out there: several tests downstream drive the REAL commands.tg
+    # with a fake httpx client and assert on the URLs it posts. Leaving a double
+    # installed broke four of them with an empty `sent` list, several test names
+    # away from the cause, because this file runs in sorted order.
+    _real_reply, _real_tg = commands.reply, commands.tg
+    commands.reply, commands.tg = fr, ft
+
+    def run(text, uid=42):
+        import httpx
+        room.clear(); dm.clear()
+
+        async def go():
+            async with httpx.AsyncClient() as c:
+                await commands.handle(c, {
+                    "chat": {"id": GROUP, "type": "supergroup"},
+                    "from": {"id": uid}, "text": text, "message_id": 7})
+        asyncio.run(go())
+
+    try:
+        _dailyreport_room_checks(run, room, dm, commands)
+    finally:
+        commands.reply, commands.tg = _real_reply, _real_tg
+    check("the real Telegram client is put back", commands.tg is _real_tg, True)
+
+
+def _dailyreport_room_checks(run, room, dm, commands):
+    """The assertions, split out so the caller's finally block stays short."""
+    run("/dailyreport@phookabot")
+    said = "\n".join(t for t, _ in room)
+    check("the report lands in the room", len(room) >= 2, True)
+    check("and nothing is sent to a DM", dm, [])
+    check("there is no 'sent to your direct messages' stub",
+          "direct messages" in said, False)
+    check("the report itself is there",
+          "24H WALLET INTELLIGENCE" in said, True)
+    check("with the per-token verdict", "DECISION:" in said, True)
+    # One quoted reply, not one per part: replying to the command on all three
+    # made the group a wall of quoted /dailyreport lines.
+    check("only the first message quotes the command",
+          sum(1 for _, mid in room if mid), 1)
+    check("every message fits Telegram",
+          [len(t) for t, _ in room if len(t) > 4096], [])
+    # The schedule rides the last message rather than costing one of its own.
+    check("the schedule line is on the last message",
+          "/dailyreport status" in room[-1][0], True)
+
+    # Another room stays private, and that form needs an admin.
+    run("/dailyreport -1009999")
+    check("another room's report is not posted in this one",
+          any("24H WALLET INTELLIGENCE" in t for t, _ in room), False)
+    check("it goes to the asker instead", len(dm) >= 1, True)
+
+    run("/dailyreport -1009999", uid=777)
+    check("and a non-admin cannot read another room at all",
+          "Not that part" in room[0][0], True)
+    run("/dailyreport", uid=777)
+    check("but anybody may read THIS room",
+          any("24H WALLET INTELLIGENCE" in t for t, _ in room), True)
+
+    # `now` still sends through the delivery path, so it pins and closes the
+    # period rather than being a preview the worker then duplicates.
+    import inspect
+    seg = inspect.getsource(commands.handle)
+    seg = seg[seg.index('elif cmd in ("dailyreport"'):]
+    seg = seg[:seg.index("elif cmd", 40)]
+    check("a forced send goes through deliver, not a bare sendMessage loop",
+          "_reports.deliver(" in seg, True)
+    check("and carries the pin so a manual send notifies the room too",
+          "pinChatMessage" in seg, True)
+    # One routing decision, and it is guarded. Asserted on the call rather than
+    # by splitting the source on a string that occurs twice -- `named_other` is
+    # tested once to pick the target and once to pick the destination, and the
+    # first split landed on the wrong one.
+    check("there is exactly one place that could DM the report",
+          seg.count("_privately("), 1)
+    routing = seg[seg.index("async def _out("):]
+    routing = routing[:routing.index("\n\n")]
+    check("and it is reached only when another chat was named",
+          "if named_other:" in routing and "_privately(" in routing, True)
+    check("while this room's report goes to reply()", "reply(client, chat_id" in routing, True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

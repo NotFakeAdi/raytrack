@@ -3490,9 +3490,27 @@ def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
     # is the honest fallback and it goes on the card either way, because the
     # address is the thing somebody pastes somewhere else.
     ca = str(sub.get("token") or "")
-    sym = sub.get("symbol")
+    # The MARKET reading this check already took is the third place to look,
+    # and it was not being looked at.
+    #
+    # Reported live: a card headed "EygStH…pump — tracking update" for a token
+    # the reading in the same function knew was called PUMP. The subscription
+    # stores a symbol only if one was known when it was saved, and `due()`
+    # fills it from the `tokens` table -- which has no row for a mint this bot
+    # has never audited. Both can be empty for a token somebody pasted, which
+    # is most of them.
+    #
+    # `market` is already an argument. It cost nothing to ask, and the answer
+    # was sitting in it.
+    sym = sub.get("symbol") or (market or {}).get("symbol")
+    name = (market or {}).get("name")
     title = f"${esc(sym)}" if sym else (esc(_short_addr(ca)) or "a token")
     L = [f"🔔 <b>{title}</b> — tracking update"]
+    # The full name beside it when it adds something. "$PUMP" and "Pump" say
+    # the same thing twice; "$PUMP · Pump Science" does not.
+    if name and str(name).strip().lower() not in (str(sym or "").lower(),
+                                                  str(ca).lower()):
+        L.append(f"<i>{esc(str(name)[:48])}</i>")
     if ca:
         L.append(f"🪙 <b>CA</b> <code>{esc(ca)}</code>")
     L.append(RULE)

@@ -8092,6 +8092,97 @@ def test_the_tracking_update_carries_the_button_that_stops_it():
     check("and the worker will not pick it up again",
           [s for s in ts.due(limit=50) if s["chat_id"] == CHAT], [])
 
+
+def test_a_tracking_card_names_the_token_the_reading_already_identified():
+    """Reported: a card headed "EygStH…pump — tracking update".
+
+    The reading taken on that same pass knew the token was called PUMP. The
+    subscription stores a symbol only if one was known when it was saved, and
+    `due()` fills it from the `tokens` table -- which has no row for a mint
+    this bot has never audited. Both are empty for a token somebody pasted,
+    which is most of them, so the card fell back to a shortened address while
+    the answer sat in an argument the renderer already had.
+    """
+    import asyncio
+    import os
+    import re
+    import tempfile
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "sym.db"))
+    from data import engine, tracking as dt
+    from services import tracking_service as ts
+    import app as appmod
+
+    CHAT = -1004
+    TOK = "EygStH4gHv1h4E8w4raYv6NGsrDiij3nbfCc26iTpump"
+
+    # Saved from a pasted address: no symbol, and no `tokens` row either.
+    ts.enable(CHAT, "solana", TOK, duration="7d", intervals=["15m"],
+              events=["liquidity_move"], thresholds={"liquidity_pct": 25.0})
+    row = dt.get(CHAT, "solana", TOK)
+    check("nothing knew the ticker at save time", row.get("symbol"), None)
+    check("and the tokens table has no row either",
+          engine.one("SELECT symbol FROM tokens WHERE address=?", (TOK,)),
+          None)
+
+    ts.set_baseline(row["id"], ts.baseline_from(
+        {"priceUsd": 1.0, "marketCap": 826_000.0, "liquidityUsd": 98_600.0}))
+    engine.execute("UPDATE tracking SET next_check_ts=? WHERE id=?",
+                   (int(time.time()) - 5, row["id"]), write=True)
+
+    sent = []
+
+    async def send(**kw):
+        sent.append(kw)
+        return {"ok": True, "result": {"message_id": 1}}
+
+    async def market(client, token):
+        return {"symbol": "PUMP", "name": "Pump Science", "priceUsd": 0.5,
+                "marketCap": 413_000.0, "liquidityUsd": 49_300.0}
+
+    out = asyncio.run(appmod.run_tracking(None, market, send))
+    check("the pass sent the update", out["sent"], 1)
+    plain = re.sub(r"<[^>]+>", "", sent[0]["text"])
+
+    check("the card leads with the ticker", plain.startswith("🔔 $PUMP"), True)
+    check("not with a shortened address", "EygStH…" in plain, False)
+    check("the full name is beside it", "Pump Science" in plain, True)
+    check("and the contract is still printed in full", TOK in plain, True)
+
+    # Learned, not just rendered. The next card, the watchlist and every other
+    # surface must stop rediscovering it.
+    check("the subscription learned the ticker",
+          dt.get(CHAT, "solana", TOK).get("symbol"), "PUMP")
+    tok = engine.one("SELECT symbol, name FROM tokens WHERE address=?",
+                     (TOK,)) or {}
+    check("and so did the token record", tok.get("symbol"), "PUMP")
+    check("with its name", tok.get("name"), "Pump Science")
+
+    # A later read that comes back blank must not blank what is known.
+    check("an empty symbol is refused rather than written",
+          ts.learn_symbol(row["id"], ""), False)
+    ts.learn_symbol(row["id"], "WRONG")
+    check("and a known ticker is never overwritten",
+          dt.get(CHAT, "solana", TOK).get("symbol"), "PUMP")
+
+    # The name is dropped when it merely repeats the ticker -- "$PUMP / Pump"
+    # is the same thing twice on a card with one line to spare.
+    from audit import render
+    sub = dt.get(CHAT, "solana", TOK)
+    evs = [{"event": "liquidity_move", "pct": -50.0, "was": 1.0, "now": 0.5}]
+    twice = re.sub(r"<[^>]+>", "", render.tracking_update(
+        sub, evs, {"symbol": "PUMP", "name": "PUMP"}))
+    check("a name identical to the ticker is not repeated",
+          twice.count("PUMP"), 1)
+
+    # And with no market reading at all -- a wallet-only subscription -- the
+    # address is still the honest fallback rather than the word "token".
+    bare = re.sub(r"<[^>]+>", "", render.tracking_update(
+        {"token": TOK, "chain": "solana"}, evs, None))
+    check("no reading still names the contract", TOK in bare, True)
+    check("and never says the literal word 'token' as a title",
+          bare.startswith("🔔 token"), False)
+
 def test_api_usage_counts_the_hits_as_well_as_the_calls():
     """"Which API is consuming the most" could not be answered at all before.
 

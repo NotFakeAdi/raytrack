@@ -467,6 +467,11 @@ def set_baseline(tracking_id: int, baseline: dict) -> bool:
     return dt.set_baseline(tracking_id, baseline)
 
 
+def learn_symbol(tracking_id: int, symbol: str) -> bool:
+    """Fill in a ticker a market read discovered. Never overwrites one."""
+    return dt.learn_symbol(tracking_id, symbol)
+
+
 def note_market_read(sub: dict, market: dict | None) -> bool:
     """Stamp when this subscription last read a market, and seed its baseline.
 

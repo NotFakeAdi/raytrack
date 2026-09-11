@@ -258,6 +258,27 @@ def set_baseline(tracking_id: int, baseline: dict) -> bool:
         (engine.encode(baseline), _now(), tracking_id), write=True)
 
 
+@safe(False)
+def learn_symbol(tracking_id: int, symbol: str) -> bool:
+    """Fill in a symbol a later market read discovered. Never overwrites.
+
+    A subscription saved from a pasted address stores no symbol, and `due()`
+    fills it from the `tokens` table -- which has no row for a mint this bot
+    has never audited. Both are empty for a token somebody pasted, which is
+    most of them, so a card was headed by a shortened address while the market
+    reading taken on the same pass knew the ticker.
+
+    COALESCE rather than assignment, for the reason every upsert in this
+    package uses it: a later read that came back empty must not blank a good
+    value somebody already has.
+    """
+    if not symbol:
+        return False
+    return engine.execute(
+        "UPDATE tracking SET symbol=COALESCE(symbol,?), updated_at=? "
+        "WHERE id=?", (str(symbol)[:32], _now(), tracking_id), write=True)
+
+
 @safe([])
 def checks(tracking_id: int, limit: int = 50) -> list[dict]:
     rows = engine.query(

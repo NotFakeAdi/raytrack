@@ -16,6 +16,25 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.11.115",
+        "headline": "The card knew the ticker and printed the address",
+        "notes": [
+            "<b>A follow-on from the tracking fixes.</b>",
+        ],
+        "fixed": [
+            "<b>Tracking updates were headed by a shortened contract address "
+            "instead of the token name.</b> A subscription started from a "
+            "pasted address stores no ticker, and nothing had audited the "
+            "token — but the market reading taken on the very same check knew "
+            "it. The card reads «$PUMP · Pump Science» now rather than "
+            "«EygStH…pump».",
+            "<b>And it remembers.</b> The ticker is written back to the "
+            "subscription and to the token record, so the watchlist and every "
+            "other card stop rediscovering it. A later blank reading can "
+            "never wipe a name that is already known.",
+        ],
+    },
+    {
         "version": "2026.09.11.114",
         "headline": "The same tracking update, every fifteen minutes",
         "notes": [

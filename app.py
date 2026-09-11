@@ -662,6 +662,23 @@ async def run_tracking(client, market_for, send, limit: int = 25) -> dict:
     for sub in subs:
         key = (sub["chain"], sub["token"])
         market = prices.get(key)
+        # Learn the ticker from the reading we just took, once.
+        #
+        # A subscription saved from a pasted address has no symbol and the
+        # `tokens` table has no row for a mint nobody has audited, so the card
+        # was headed by a shortened address while this very dict knew the
+        # name. Written to BOTH -- the subscription so its own cards are right
+        # from now on, and `tokens` so the watchlist and every other surface
+        # stop rediscovering it. Neither overwrites a value already there.
+        if market and market.get("symbol") and not sub.get("symbol"):
+            sub["symbol"] = market["symbol"]
+            tracking_service.learn_symbol(sub["id"], market["symbol"])
+            try:
+                datastore.repo.upsert_token(
+                    sub["chain"], sub["token"], symbol=market.get("symbol"),
+                    name=market.get("name"))
+            except Exception as e:                   # noqa: BLE001
+                print("[tracking symbol]", type(e).__name__, str(e)[:80])
         # Charged to the subscription that caused it, and split when several
         # shared one reading, so the per-subscription ledger adds up to the
         # calls actually made rather than over-counting each sharer.

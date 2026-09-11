@@ -16,6 +16,45 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.11.117",
+        "headline": "Which launchpad, and /deployerstatus",
+        "notes": [
+            "<b>Launch-platform surveillance, built on what the providers can "
+            "actually prove.</b>",
+        ],
+        "added": [
+            "<b>/deployerstatus — is RayTrack catching launches right "
+            "now?</b> A different question from «did anything alert», and one "
+            "the health command could not answer. It leads with two numbers: "
+            "how old the newest thing we SAW is, and how long the oldest "
+            "thing waiting has waited. The first says whether the feed is "
+            "broken; the second says the feed is fine and the expensive half "
+            "is behind. Tabs for chains, launchpads, providers and sources, "
+            "and they edit the message rather than sending five.",
+            "<b>Launches are now attributed to a launch platform</b> — from "
+            "the program the creation transaction actually ran, or from an "
+            "index that read the chain. Never from the token's name. A token "
+            "called «pumpcoin» proves nothing, and the attribution function "
+            "has no way to be passed a name at all.",
+            "<b>You can filter alerts by launch platform.</b> It narrows "
+            "rather than replaces — «Pump.fun + rich deploy» means both, and "
+            "selecting a platform still needs one of your wallet triggers to "
+            "match.",
+        ],
+        "known": [
+            "<b>Only Pump.fun and Meteora DBC are confirmed from the chain "
+            "itself.</b> Across 36 live launches sampled, those were the only "
+            "two seen. The other eight platforms are in the list and are "
+            "attributed only when an index names them — /deployerstatus says "
+            "NOT DETECTED for them rather than showing green because a "
+            "checkbox exists.",
+            "<b>Jupiter is deliberately never attributed as a creator.</b> It "
+            "routes between venues and creates nothing, so a token can never "
+            "have come «from» it. Its data is used heavily — as evidence "
+            "about other platforms.",
+        ],
+    },
+    {
         "version": "2026.09.11.116",
         "headline": "Four readers of one table; one of them knew the name",
         "notes": [

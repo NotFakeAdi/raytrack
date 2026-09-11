@@ -8264,6 +8264,264 @@ def test_every_reader_of_a_subscription_names_the_token_the_same_way():
     check("rather than by nothing in particular", "this token" in head, False)
     check("and the full address is still there to copy", TOK in panel, True)
 
+
+def test_a_launch_platform_is_never_attributed_from_a_name():
+    """§3, and it is the rule the whole registry exists to enforce.
+
+    Anyone can call a token "pumpcoin". A symbol ending in `pump`, a name
+    containing it, a website claiming it -- none is evidence of anything, and
+    attributing a launch platform from one would put a real protocol's name on
+    a token that has nothing to do with it.
+
+    The defence is the SIGNATURE rather than a comment: `attribute` has no
+    parameter a token's own name could be passed as, so the rule survives the
+    next person rather than only this commit.
+    """
+    import inspect
+    from intel import launchpads as lp
+
+    params = set(inspect.signature(lp.attribute).parameters)
+    check("attribution takes only chain evidence",
+          params, {"programs", "provider_name", "venue"})
+    for forbidden in ("name", "symbol", "token_name", "description",
+                      "website", "token"):
+        check(f"there is no way to pass a token's {forbidden}",
+              forbidden in params, False)
+
+    # The measured cases. These two program IDs are in the registry because
+    # they were observed in live creation transactions, not looked up.
+    PUMP = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+    DBC = "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN"
+
+    got = lp.attribute(programs=[PUMP])
+    check("the creation program identifies pump.fun", got["protocol"],
+          "pump_fun")
+    check("at the strongest confidence", got["confidence"], lp.VERIFIED)
+    check("and says how it knew", got["method"], lp.BY_PROGRAM)
+
+    got = lp.attribute(provider_name="pump.fun")
+    check("a provider naming it is weaker than the chain",
+          got["confidence"], lp.PROVIDER)
+    check("but still an answer", got["protocol"], "pump_fun")
+
+    both = lp.attribute(programs=[PUMP], provider_name="pump.fun")
+    check("two sources agreeing is recorded", both["corroborated"], True)
+    check("and the chain is still what was used", both["method"],
+          lp.BY_PROGRAM)
+
+    # Disagreement is KEPT, not reduced to a winner -- the one interesting
+    # case is the one where they differ.
+    clash = lp.attribute(programs=[DBC], provider_name="pump.fun")
+    check("the chain wins a disagreement", clash["protocol"], "meteora_dbc")
+    check("and the disagreement is recorded rather than discarded",
+          "provider said pump.fun" in str(clash["evidence"]), True)
+    check("with corroboration explicitly false", clash["corroborated"], False)
+
+    # The venue is the weakest and never upgrades a real answer. Measured:
+    # a met-dbc launch was seen TRADING on pumpswap, so venue is not origin.
+    venue = lp.attribute(venue="pumpswap")
+    check("a venue alone is weak", venue["confidence"], lp.WEAK)
+    kept = lp.attribute(programs=[DBC], venue="pumpswap")
+    check("and never overrides the creation program", kept["protocol"],
+          "meteora_dbc")
+
+    # Nothing at all is UNKNOWN, never a guess.
+    none = lp.attribute()
+    check("no evidence is no protocol", none["protocol"], lp.UNKNOWN)
+    check("with no confidence claimed", none["confidence"], lp.NONE)
+
+    # §1: an aggregator routes and creates nothing, so it can never be an
+    # origin however it was reached.
+    jup = lp.attribute(provider_name="jupiter")
+    check("Jupiter is never attributed as the creator",
+          jup["protocol"], lp.UNKNOWN)
+    check("and the card can say why",
+          "routes rather than creates" in str(jup["evidence"]), True)
+    check("it is typed as an aggregator, not a launchpad",
+          lp.get("jupiter")["protocol_type"], lp.AGGREGATOR)
+    check("and is not offered as a selectable origin filter",
+          [p for p in lp.selectable()
+           if p["key"] == "jupiter"][0]["selectable"], False)
+
+    # All ten the brief names are present, so a missing one is visible.
+    for key in ("pump_fun", "bonk_fun", "bags", "jupiter", "launchlab",
+                "moonshot", "boop_fun", "stonk_fun", "tren_ch", "printr"):
+        check(f"{key} is in the registry", bool(lp.get(key)), True)
+
+    # A protocol with no confirmed program must NOT claim verified
+    # attribution -- that is the difference between the registry describing
+    # what was measured and describing what was hoped for.
+    for p in lp.ALL:
+        if not p["programs"]:
+            check(f"{p['key']} claims no verified attribution",
+                  p["attribution_capability"] != lp.VERIFIED, True)
+
+
+def test_protocol_selection_is_a_real_setting_not_a_checkbox():
+    """§2 and §21: "Do not create frontend-only toggles."
+
+    The same value has to be the one the settings menu writes, the one that
+    survives a restart, and the one the alert evaluator reads.
+    """
+    import os
+    import tempfile
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "proto.db"))
+    from services import deploy_settings as st
+
+    CHAT = 909
+    check("no filter by default", st.get(CHAT)["protocols"], [])
+    check("and no filter admits everything, including unattributed",
+          st.protocol_allows(st.get(CHAT), None), True)
+
+    st.save(CHAT, protocols=["pump_fun", "bonk_fun"])
+    back = st.get(CHAT)
+    check("the selection persists", sorted(back["protocols"]),
+          ["bonk_fun", "pump_fun"])
+    check("a selected protocol is admitted",
+          st.protocol_allows(back, "pump_fun"), True)
+    check("an unselected one is not",
+          st.protocol_allows(back, "meteora_dbc"), False)
+    # The important one: asking for Pump.fun means asking for launches
+    # ESTABLISHED to be Pump.fun, not ones that might be.
+    check("an unattributed launch is excluded by any filter",
+          st.protocol_allows(back, None), False)
+
+    # Select all / deselect all, which the menu offers.
+    from intel import launchpads as lp
+    everything = [p["key"] for p in lp.ALL
+                  if p["protocol_type"] != lp.AGGREGATOR]
+    st.save(CHAT, protocols=everything)
+    check("select all stores every selectable protocol",
+          len(st.get(CHAT)["protocols"]), len(everything))
+    st.save(CHAT, protocols=[])
+    check("deselect all clears it", st.get(CHAT)["protocols"], [])
+    check("and clearing means no filter rather than no alerts",
+          st.protocol_allows(st.get(CHAT), None), True)
+
+    # A key the registry does not have is dropped, not stored: a filter
+    # naming a protocol that cannot exist would match nothing forever and
+    # read as a broken setting.
+    st.save(CHAT, protocols=["pump_fun", "not_a_real_launchpad"])
+    check("an unknown key is refused", st.get(CHAT)["protocols"],
+          ["pump_fun"])
+
+    # And the evaluator honours it, narrowing WITHOUT replacing the trigger.
+    from intel import deploy_disposition as dd
+    a = {"event": {"chain": "solana"}, "worth": 9e6,
+         "score": {"value": 90.0}, "trigger": "rich_deploy",
+         "history": {}, "protocol": {"protocol": "meteora_dbc"}}
+    s = st.get(CHAT)
+    s["enabled"] = True
+    s["chains"] = ["solana"]
+    code, why = dd.for_chat(a, s, trigger="rich_deploy")
+    check("a launch from an unselected platform is narrowed out",
+          code, dd.PROTOCOL_EXCLUDED)
+    check("and says so in words a person reads",
+          "not one of the launch platforms" in why, True)
+
+    a["protocol"] = {"protocol": "pump_fun"}
+    code, _ = dd.for_chat(a, s, trigger="rich_deploy")
+    check("the selected platform still needs its trigger to match",
+          code, dd.WOULD_ALERT)
+    # ...and the trigger still decides. A protocol filter must not stand in
+    # for one: "Pump.fun + rich deploy" means both.
+    code, _ = dd.for_chat(a, s, trigger=None)
+    check("protocol alone does not alert", code, dd.NO_TRIGGER)
+
+
+def test_deployerstatus_separates_catching_from_enriching():
+    """§12, and it is the reason the command exists at all.
+
+    An operator asking "is RayTrack catching launches" is asking about
+    COLLECTION. Answering with an alert count says nothing: a feed catching
+    four hundred an hour and alerting on none is working exactly as
+    configured, and looks identical to a feed that has stopped.
+    """
+    import os
+    import re
+    import tempfile
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "status.db"))
+    from data import deploy_store as dst
+    from intel import deploy_resolution as rs
+    from services import deploy_status
+    from audit import render
+
+    now = int(time.time())
+    # Twelve detected, four enriched, none alerted: collection working,
+    # enrichment behind, nobody told. Three different facts.
+    for i in range(12):
+        did = dst.record_deployment(
+            {"chain": "solana", "token": f"So1St{i:02d}" + "z" * 33,
+             "symbol": f"S{i}", "kind": rs.POOL, "source": "gt_new_pools",
+             "detected_at": now - 30, "liq_usd": 9_000.0},
+            {"deployer": f"D{i}" + "w" * 42, "quality": "high",
+             "resolution": rs.RESOLVED} if i < 6 else None,
+            stage=3 if i < 4 else 1,
+            protocol={"protocol": "pump_fun", "confidence": "verified",
+                      "method": "creation_program",
+                      "evidence": "6EF8rr"} if i < 5 else None)
+
+    snap = deploy_status.snapshot(window=3600, now=now)
+    t = snap["totals"]
+    check("detection is counted", t["detected"], 12)
+    check("resolution separately", t["resolved"], 6)
+    check("enrichment separately", t["enriched"], 4)
+    check("and alerts separately", t["alerted"], 0)
+    check("no alerts does NOT read as nothing happening",
+          t["detected"] > 0 and t["alerted"] == 0, True)
+
+    # §13: the two lags, which separate the two failure modes.
+    check("detection lag is the age of the newest thing SEEN",
+          snap["detection_lag"] <= 60, True)
+    check("and the feed reads as live", snap["overall"], deploy_status.LIVE)
+
+    # §14: protocol state comes from the DETECTOR, not from the registry.
+    by_key = {p["key"]: p for p in snap["protocols"]}
+    check("pump.fun is live because it was attributed",
+          by_key["pump_fun"]["state"], "LIVE")
+    check("with the count the detector recorded",
+          by_key["pump_fun"]["detected"], 5)
+    for quiet in ("bags", "moonshot", "printr"):
+        check(f"{quiet} is NOT green merely for existing",
+              by_key[quiet]["state"], "NOT DETECTED")
+        check(f"and {quiet} says why",
+              bool(by_key[quiet]["why"]), True)
+    check("an aggregator is never live", by_key["jupiter"]["state"],
+          "UNSUPPORTED")
+
+    # The card a phone shows.
+    card = re.sub(r"<[^>]+>", "", render.deployer_status(snap, "home"))
+    check("it leads with the two lags", "Detection lag" in card, True)
+    check("and carries all four counts",
+          all(w in card for w in ("Detected", "resolved", "Enriched",
+                                  "alerted")), True)
+    check("it fits Telegram", len(render.deployer_status(snap, "home"))
+          <= render.CAP, True)
+
+    # Every page renders and every tab callback fits the byte limit.
+    for page in ("home", "chains", "launchpads", "health", "recent"):
+        text = render.deployer_status(snap, page)
+        check(f"the {page} page renders", len(text) > 0, True)
+        check(f"and fits", len(text) <= render.CAP, True)
+        kb = render.deployer_status_keyboard(page)
+        datas = [b["callback_data"] for r in kb["inline_keyboard"] for b in r]
+        check(f"{page} tabs fit the callback limit",
+              all(len(d.encode()) <= render.CALLBACK_LIMIT for d in datas),
+              True)
+        check(f"{page} rows stay two wide for a phone",
+              all(len(r) <= 2 for r in kb["inline_keyboard"]), True)
+        check(f"the {page} tab does not link to itself",
+              f"a:ds:{page}" in datas[:-1], False)
+
+    # An empty window says nothing was SEEN, and does not invent a lag.
+    empty = deploy_status.snapshot(window=60, now=now + 100_000)
+    check("an empty window reports no detection lag rather than zero",
+          empty["detection_lag"], None)
+    card = re.sub(r"<[^>]+>", "", render.deployer_status(empty, "home"))
+    check("and the card says never rather than 0s", "never" in card, True)
+
 def test_api_usage_counts_the_hits_as_well_as_the_calls():
     """"Which API is consuming the most" could not be answered at all before.
 

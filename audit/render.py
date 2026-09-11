@@ -4027,3 +4027,165 @@ def deploy_keyboard(a: dict) -> dict:
     if links:
         rows.append(links)
     return {"inline_keyboard": rows}
+
+
+# ----------------------------------------------- /deployerstatus (§10-§14) --
+
+def _count(n) -> str:
+    """A plain integer with thousands separators, and a dash for unknown.
+
+    `render.py` had no `num` -- the dashboard's `num` lives in TypeScript and
+    the cards here format inline. Kept local and tiny rather than imported
+    from anywhere, because this module deliberately imports nothing outside
+    `audit/`.
+
+    A dash for None, never a zero: an unread count and a count of nothing are
+    different facts, which is the oldest rule in this file.
+    """
+    return "—" if n is None else f"{int(n):,}"
+
+
+def _lag_words(seconds) -> str:
+    """An age, short. None is "never", which is not the same as "just now"."""
+    if seconds is None:
+        return "never"
+    s = max(0, int(seconds))
+    if s < 90:
+        return f"{s}s"
+    if s < 5400:
+        return f"{s // 60}m"
+    if s < 172800:
+        return f"{s // 3600}h"
+    return f"{s // 86400}d"
+
+
+def deployer_status(snap: dict, page: str = "home") -> str:
+    """Is the surveillance feed alive? Four pages, one message.
+
+    §12 is the whole design: DETECTED, STORED, ENRICHED and ALERTED are four
+    numbers and never one. A collector catching four hundred launches an hour
+    and alerting on none is working exactly as configured, and an operator
+    reading only the alert count cannot tell that from a feed that has
+    stopped.
+
+    §13's two lags are the headline for the same reason. Detection lag is the
+    age of the newest thing SEEN -- large means the feed is broken. Enrichment
+    lag is how long the oldest waiting row has waited -- large means the feed
+    is fine and the budget is behind. They are the two failure modes and they
+    call for opposite responses.
+
+    Built for a phone: short lines, one fact per line, no line depending on
+    horizontal space.
+    """
+    s = snap or {}
+    L = [f"{s.get('overall_dot', '⚪')} <b>DEPLOY INTEL — "
+         f"{esc(str(s.get('overall') or 'UNKNOWN'))}</b>"]
+
+    # The two lags, first, because they answer the question the command was
+    # opened with before any count does.
+    L.append(f"<i>Detection lag {esc(_lag_words(s.get('detection_lag')))} · "
+             f"enrichment lag {esc(_lag_words(s.get('enrichment_lag')))}</i>")
+
+    t = s.get("totals") or {}
+    if t:
+        L.append("")
+        L.append(f"Detected <b>{_count(t.get('detected'))}</b> · "
+                 f"resolved <b>{_count(t.get('resolved'))}</b>")
+        L.append(f"Enriched <b>{_count(t.get('enriched'))}</b> · "
+                 f"alerted <b>{_count(t.get('alerted'))}</b>")
+        L.append(f"<i>last hour. Detection and alerts are different "
+                 f"questions.</i>")
+
+    if page == "home" or page == "chains":
+        L += ["", RULE, "<b>CHAINS</b>"]
+        for c in s.get("chains") or []:
+            feeds = []
+            if c.get("pool_feed"):
+                feeds.append("pools")
+            if c.get("creation_feed"):
+                feeds.append("creations")
+            L.append(f"{c['dot']} <b>{esc(c['name'])}</b> · "
+                     f"{esc(' + '.join(feeds) or 'no feed')}")
+            if c["state"] == "UNSUPPORTED":
+                L.append(f"<i>{esc(c.get('creation_note') or 'not collected here')}</i>")
+                continue
+            L.append(f"<i>{_count(c['detected'])} seen · {c['per_min']}/min · "
+                     f"newest {esc(_lag_words(c.get('detection_lag')))}</i>")
+            if page == "chains":
+                L.append(f"<i>resolved {_count(c['resolved'])} · "
+                         f"enriched {_count(c['enriched'])} · "
+                         f"alerted {_count(c['alerted'])}</i>")
+
+    if page == "home" or page == "launchpads":
+        L += ["", RULE, "<b>LAUNCHPADS</b>"]
+        rows = s.get("protocols") or []
+        shown = rows if page == "launchpads" else [
+            p for p in rows if p["detected"] or p["state"] == "LIVE"][:6]
+        for p in shown:
+            L.append(f"{p['dot']} <b>{esc(p['name'])}</b> · "
+                     f"{_count(p['detected'])} seen · {_count(p['alerts'])} alerts")
+            if page == "launchpads":
+                # §14: the state comes from the detector, so a protocol
+                # nothing has attributed says so rather than showing green.
+                L.append(f"<i>{esc(p['state'])} — {esc(p['why'])}</i>")
+        if not shown:
+            L.append("<i>Nothing attributed to a launch platform in this "
+                     "window. That is an attribution result, not an outage — "
+                     "the chains above say whether anything was seen.</i>")
+
+    if page == "health":
+        L += ["", RULE, "<b>PROVIDERS</b>"]
+        for name, p in (s.get("providers") or {}).items():
+            if name.endswith("_cooldown") or not isinstance(p, dict):
+                continue
+            L.append(f"{p.get('dot', '⚪')} {esc(name)} · "
+                     f"<i>{esc(str(p.get('why') or ''))}</i>")
+        cd = (s.get("providers") or {}).get("dexscreener_cooldown") or {}
+        if cd.get("cooling_for"):
+            L.append(f"<i>DexScreener cooling {cd['cooling_for']:.0f}s — "
+                     f"fallbacks in use</i>")
+
+    if page == "recent":
+        L += ["", RULE, "<b>WHERE THEY CAME FROM</b>"]
+        for src, d in (s.get("sources") or {}).items():
+            L.append(f"• {esc(src)} · {_count(d.get('detected'))} · "
+                     f"newest {esc(_lag_words(d.get('lag')))}")
+
+    q = s.get("queue") or {}
+    L += ["", RULE, "<b>QUEUE</b>"]
+    L.append(f"{_count(q.get('waiting'))} waiting · oldest "
+             f"{esc(_lag_words(q.get('oldest_wait')))}")
+    net = q.get("net_per_min")
+    if net is not None:
+        L.append(f"<i>{q.get('arrivals_per_min')}/min in · "
+                 f"{q.get('enriched_per_min')}/min out · "
+                 f"{'+' if net > 0 else ''}{net}/min</i>")
+
+    la = s.get("last_alert")
+    if la:
+        L += ["", f"<i>Last alert: ${esc(la.get('symbol') or '?')} · "
+                  f"{esc(la.get('protocol') or 'unknown')} · "
+                  f"{esc(_lag_words(la.get('age')))} ago</i>"]
+    else:
+        L += ["", "<i>No deployment alert yet. The counts above say whether "
+                  "anything was seen, which is a different question.</i>"]
+    return fit(L)
+
+
+def deployer_status_keyboard(page: str = "home") -> dict:
+    """§11's buttons. Two a row, because this is read on a phone."""
+    tabs = (("home", "🏠 Overview"), ("chains", "⛓ Chains"),
+            ("launchpads", "🚀 Launchpads"), ("health", "🩺 Providers"),
+            ("recent", "📡 Sources"))
+    rows, cur = [], []
+    for key, label in tabs:
+        if key == page:
+            continue
+        cur.append({"text": label, "callback_data": cb("a", "ds", key)})
+        if len(cur) == 2:
+            rows.append(cur)
+            cur = []
+    if cur:
+        rows.append(cur)
+    rows.append([{"text": "🔄 Refresh", "callback_data": cb("a", "ds", page)}])
+    return {"inline_keyboard": [r for r in rows if r]}

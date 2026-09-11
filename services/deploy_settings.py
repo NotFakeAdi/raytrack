@@ -114,6 +114,46 @@ RISK_LEVELS = ("LOW", "MEDIUM", "HIGH", "CRITICAL")
 ALERT_MODES = ("actionable_only", "actionable_and_intel")
 
 
+# §2/§7. Which launch platforms a chat wants, as a REAL setting the detector
+# and the alert evaluator both read -- not a frontend toggle.
+#
+# Empty means EVERY protocol, including tokens nothing could attribute. That
+# is the right default and the opposite of the obvious one: a fresh chat
+# selecting nothing must not silently receive nothing, and "unknown" is the
+# majority state for anything the creation programs do not cover.
+#
+# Selecting protocols NARROWS; it never replaces the wallet triggers. §7:
+# "Pump.fun + rich deploy" means both, and a protocol filter that stood in
+# for a trigger would send every launch on that platform regardless of who
+# made it.
+def _protocol_keys() -> list[str]:
+    """The registry's own keys. Read, never copied -- a second list here is a
+    second place a protocol can be added to and forgotten in."""
+    from intel import launchpads
+    return [p["key"] for p in launchpads.ALL
+            if p["protocol_type"] != launchpads.AGGREGATOR]
+
+
+def default_protocols() -> list[str]:
+    """Empty: no protocol filter. NOT every key -- see `protocol_allows`."""
+    return []
+
+
+def protocol_allows(settings: dict, protocol: str | None) -> bool:
+    """Does this chat's protocol filter admit this launch?
+
+    An empty selection admits everything, including UNKNOWN. A non-empty one
+    admits only what it names -- and a launch nothing could attribute is
+    therefore EXCLUDED by any filter, which is correct and worth saying out
+    loud: asking for Pump.fun launches means asking for launches established
+    to be Pump.fun, not launches that might be.
+    """
+    picked = (settings or {}).get("protocols") or []
+    if not picked:
+        return True
+    return bool(protocol) and protocol in picked
+
+
 def default_chains() -> list[str]:
     return [c.key for c in chains.ALL if c.can(chains.DEPLOY_FEED)]
 
@@ -126,6 +166,7 @@ def defaults() -> dict:
         "filters": {k: True for k in FILTERS},
         "thresholds": {k: v for k, (_, v) in THRESHOLDS.items()},
         "risk": {k: v for k, (_, v, _w) in RISK_POLICY.items()},
+        "protocols": default_protocols(),
     }
 
 
@@ -185,11 +226,14 @@ def get(chat_id) -> dict:
                          ("triggers", engine.decode(row.get("triggers"))),
                          ("filters", engine.decode(row.get("filters"))),
                          ("risk", engine.decode(row.get("risk"))),
+                         ("protocols", engine.decode(row.get("protocols"))),
                          ("thresholds", engine.decode(row.get("thresholds")))):
         if isinstance(decoded, dict):
             out[key].update(decoded)
         elif isinstance(decoded, list) and key == "chains":
             out[key] = [c for c in decoded if c in default_chains()]
+        elif isinstance(decoded, list) and key == "protocols":
+            out[key] = [p for p in decoded if p in _protocol_keys()]
     return out
 
 
@@ -201,6 +245,12 @@ def save(chat_id, *, updated_by=None, **fields) -> bool:
         cur["enabled"] = bool(fields["enabled"])
     if isinstance(fields.get("chains"), list):
         cur["chains"] = [c for c in fields["chains"] if c in default_chains()]
+    if isinstance(fields.get("protocols"), list):
+        # Unknown keys dropped rather than stored: a filter naming a protocol
+        # the registry does not have would match nothing forever and read as
+        # a broken setting.
+        cur["protocols"] = [p for p in fields["protocols"]
+                            if p in _protocol_keys()]
     for group, allowed in (("triggers", TRIGGERS), ("filters", FILTERS)):
         upd = fields.get(group)
         if isinstance(upd, dict):
@@ -247,17 +297,17 @@ def save(chat_id, *, updated_by=None, **fields) -> bool:
 
     engine.execute(
         "INSERT INTO deployintel_settings(chat_id,enabled,chains,triggers,"
-        "filters,thresholds,risk,updated_at,updated_by) "
-        "VALUES(?,?,?,?,?,?,?,?,?) "
+        "filters,thresholds,risk,protocols,updated_at,updated_by) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT (chat_id) DO UPDATE SET enabled=excluded.enabled, "
         "chains=excluded.chains, triggers=excluded.triggers, "
         "filters=excluded.filters, thresholds=excluded.thresholds, "
-        "risk=excluded.risk, "
+        "risk=excluded.risk, protocols=excluded.protocols, "
         "updated_at=excluded.updated_at, updated_by=excluded.updated_by",
         (int(chat_id), bool(cur["enabled"]), engine.encode(cur["chains"]),
          engine.encode(cur["triggers"]), engine.encode(cur["filters"]),
          engine.encode(cur["thresholds"]), engine.encode(cur["risk"]),
-         int(time.time()),
+         engine.encode(cur["protocols"]), int(time.time()),
          int(updated_by) if updated_by else None), write=True)
     return True
 
@@ -281,7 +331,8 @@ def toggle(chat_id, group: str, key: str, *, updated_by=None) -> dict:
 def enabled_chats() -> list[dict]:
     """Every chat the worker has to consider. One query per poll, not per chat."""
     rows = engine.query(
-        "SELECT chat_id, chains, triggers, filters, thresholds, risk "
+        "SELECT chat_id, chains, triggers, filters, thresholds, risk, "
+        "protocols "
         "FROM deployintel_settings WHERE enabled=?", (True,))
     out = []
     for r in rows:

@@ -183,6 +183,13 @@ def panel(which: str, *, is_admin: bool = False) -> str:
             "<b>/deployintel</b> — turn it on, and set what you want",
             "<i>Also </i><b>/deploy</b><i> or </i><b>/deployments</b><i>.</i>",
             "",
+            "<b>/deployerstatus</b> — is the feed actually catching "
+            "launches right now",
+            "<i>A different question from whether anything alerted. It shows "
+            "what was seen, what got enriched and what was sent as three "
+            "separate numbers, plus which launch platforms are being "
+            "attributed.</i>",
+            "",
             "<b>What sets off an alert</b>",
             "<b>Rich deploy</b> — a wallet worth more than your floor "
             "launched something.",

@@ -1,0 +1,213 @@
+"""Is RayTrack actually catching launches right now? (§10-§14)
+
+The question `/deployerstatus` exists for is not "did anything alert" -- it is
+"is the surveillance feed alive". Those come apart constantly and the existing
+`/health` conflates them: a collector catching four hundred launches an hour
+and alerting on none looks identical to a collector that has stopped, because
+the number an operator reaches for is the alert count.
+
+So §12 is the shape of this whole module. Four numbers, never one:
+
+    DETECTED    a feed saw it
+    STORED      it reached the table
+    ENRICHED    the expensive half ran on it
+    ALERTED     somebody was told
+
+and §13's two lags, which separate the two failure modes:
+
+    detection lag    how old the newest thing we SAW is.
+                     Large means the FEED is broken.
+    enrichment lag   how long the oldest thing waiting has waited.
+                     Large means the feed is fine and the budget is behind.
+
+An operator reading "detection lag 8s, enrichment lag 4m" knows immediately
+that nothing is wrong with collection. Reading "no alerts" tells them nothing
+at all, which is what they had before.
+
+Nothing here calls a provider. Every number is a read of something already
+recorded -- a status command that probes its own dependencies is its own
+outage, which is the reason `/health`'s provider section is counted from calls
+already made rather than by testing them.
+"""
+from __future__ import annotations
+
+import time
+
+from audit import chains
+from data import deploy_store
+from data.repo import safe
+from intel import launchpads
+
+# How far back the counts look. An hour is short enough that a feed which
+# stopped twenty minutes ago shows it, and long enough that a quiet minute
+# does not read as a failure.
+WINDOW = 3600
+
+# Feed state, in words a phone can show. `LIVE` is deliberately not the
+# default: a chain nothing has been recorded for is UNKNOWN, not healthy.
+LIVE = "LIVE"
+SLOW = "SLOW"
+STALLED = "STALLED"
+UNSUPPORTED = "UNSUPPORTED"
+UNKNOWN = "UNKNOWN"
+
+# When a feed stops looking live. Solana produces a pool every few seconds, an
+# EVM creation feed far fewer, so this is generous -- it is answering "has
+# collection stopped", not "is it fast".
+SLOW_AFTER = 300
+STALLED_AFTER = 1800
+
+
+def _feed_state(lag: int | None, supported: bool) -> str:
+    if not supported:
+        return UNSUPPORTED
+    if lag is None:
+        return UNKNOWN
+    if lag <= SLOW_AFTER:
+        return LIVE
+    return SLOW if lag <= STALLED_AFTER else STALLED
+
+
+def _dot(state: str) -> str:
+    return {LIVE: "🟢", SLOW: "🟡", STALLED: "🔴",
+            UNSUPPORTED: "⚪", UNKNOWN: "⚪"}.get(state, "⚪")
+
+
+@safe({})
+def snapshot(window: int = WINDOW, now: int | None = None) -> dict:
+    """Everything `/deployerstatus` shows, from stored rows only."""
+    now = int(now or time.time())
+    since = now - int(window)
+    surv = deploy_store.surveillance(since=since, now=now) or {}
+    out = {"now": now, "window": window,
+           "chains": [], "protocols": [], "providers": {}, "queue": {},
+           "totals": surv.get("totals") or {}, "sources": surv.get("sources") or {}}
+
+    # --- per chain ------------------------------------------------------
+    from services import deploy_mints
+    per_chain = surv.get("chains") or {}
+    for c in chains.ALL:
+        seen = per_chain.get(c.key) or {}
+        cov = (deploy_mints.COVERAGE or {}).get(c.key) or {}
+        pools = c.can(chains.DEPLOY_FEED)
+        creations = cov.get("creation") == "full"
+        lag = seen.get("detection_lag")
+        state = _feed_state(lag, pools or creations)
+        out["chains"].append({
+            "key": c.key, "name": c.name, "state": state, "dot": _dot(state),
+            "pool_feed": pools, "creation_feed": creations,
+            "creation_note": cov.get("note"),
+            # §12: four numbers, never one.
+            "detected": seen.get("detected") or 0,
+            "resolved": seen.get("resolved") or 0,
+            "enriched": seen.get("enriched") or 0,
+            "alerted": seen.get("alerted") or 0,
+            "attributed": seen.get("attributed") or 0,
+            "detection_lag": lag,
+            "per_min": round((seen.get("detected") or 0) / max(1, window / 60), 1),
+        })
+
+    # --- per protocol ---------------------------------------------------
+    #
+    # §14: the state comes from what the DETECTOR recorded, not from the
+    # registry. A protocol in the registry that nothing has attributed reports
+    # NOT DETECTED, however green its checkbox looks.
+    seen_p = surv.get("protocols") or {}
+    for p in launchpads.ALL:
+        got = seen_p.get(p["key"]) or {}
+        n = got.get("detected") or 0
+        if p["protocol_type"] == launchpads.AGGREGATOR:
+            state, why = "UNSUPPORTED", "routes rather than creates; never an origin"
+        elif n:
+            state = "LIVE"
+            best = max((got.get("by_confidence") or {}),
+                       key=lambda k: launchpads.CONFIDENCE_RANK.get(k, 0),
+                       default=None)
+            why = f"attributed by {best}" if best else "attributed"
+        elif p["detection_capability"] == launchpads.UNSUPPORTED:
+            state, why = "UNSUPPORTED", p.get("notes") or "not detectable here"
+        else:
+            state = "NOT DETECTED"
+            why = ("no launch attributed to it in this window"
+                   if p["programs"] else
+                   "no creation program confirmed; relies on provider metadata")
+        out["protocols"].append({
+            "key": p["key"], "name": p["display_name"],
+            "type": p["protocol_type"], "state": state,
+            "dot": {"LIVE": "🟢", "NOT DETECTED": "🟡",
+                    "UNSUPPORTED": "⚪"}.get(state, "⚪"),
+            "detected": n, "alerts": got.get("alerted") or 0,
+            "last_seen_age": got.get("last_seen_age"),
+            "attribution": p["attribution_capability"], "why": why,
+        })
+
+    # --- the queue, and the two lags ------------------------------------
+    from services import deploy_worker
+    st = deploy_worker.health() or {}
+    q = st.get("queue") or {}
+    out["queue"] = {
+        "waiting": q.get("waiting"),
+        "oldest_wait": q.get("oldest_waiting_age"),
+        "arrivals_per_min": st.get("arrivals_per_pass"),
+        "enriched_per_min": st.get("throughput_per_pass"),
+        "last_pass_age": ((now - int(st["last_pass_ts"]))
+                          if st.get("last_pass_ts") else None),
+    }
+    a, e = out["queue"]["arrivals_per_min"], out["queue"]["enriched_per_min"]
+    out["queue"]["net_per_min"] = (round(e - a, 1)
+                                   if a is not None and e is not None else None)
+    # §13. The two numbers that separate "the feed is broken" from "the feed
+    # is fine and the expensive half is behind".
+    out["detection_lag"] = (out["totals"] or {}).get("detection_lag")
+    out["enrichment_lag"] = q.get("oldest_waiting_age")
+
+    # --- providers, counted from calls already made ---------------------
+    try:
+        from audit import market
+        from data import usage
+        srcs = (usage.summary(hours=1) or {}).get("sources") or {}
+        for name in ("geckoterminal", "jupiter", "rpc", "helius", "blockscout",
+                     "dexscreener"):
+            u = srcs.get(name)
+            if not u:
+                out["providers"][name] = {"state": UNKNOWN, "dot": "⚪",
+                                          "why": "no call in the last hour"}
+                continue
+            calls, fails = u.get("calls") or 0, u.get("failures") or 0
+            limited = u.get("rate_limited") or 0
+            bad = fails / calls if calls else 0
+            state = (STALLED if bad > 0.5 else SLOW if limited or bad > 0.1
+                     else LIVE)
+            out["providers"][name] = {
+                "state": state, "dot": _dot(state), "calls": calls,
+                "failures": fails, "rate_limited": limited,
+                "why": (f"{limited} rate limited" if limited else
+                        f"{fails} failed" if fails else "answering")}
+        out["providers"]["dexscreener_cooldown"] = market.dex_health()
+    except Exception as e:                                   # noqa: BLE001
+        out["providers"] = {"error": f"{type(e).__name__}"}
+
+    # --- the last thing that actually alerted ---------------------------
+    try:
+        rows = deploy_store.recent_alerts(limit=1) or []
+        if rows:
+            r = rows[0]
+            out["last_alert"] = {
+                "symbol": r.get("symbol"), "token": r.get("token"),
+                "chain": r.get("chain"), "trigger": r.get("trigger"),
+                "age": now - int(r.get("sent_at") or now),
+                "protocol": launchpads.display(r.get("protocol")),
+            }
+        else:
+            out["last_alert"] = None
+    except Exception:                                        # noqa: BLE001
+        out["last_alert"] = None
+
+    # One word for the top of the card, from the feeds rather than the alerts.
+    states = [c["state"] for c in out["chains"]
+              if c["state"] not in (UNSUPPORTED,)]
+    out["overall"] = (STALLED if STALLED in states else
+                      SLOW if SLOW in states else
+                      LIVE if LIVE in states else UNKNOWN)
+    out["overall_dot"] = _dot(out["overall"])
+    return out

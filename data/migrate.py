@@ -125,6 +125,16 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # §A4: what we can actually say about creation, as a state.
     ("deployments", "ADD COLUMN creation_state TEXT_"),
     ("deployments", "ADD COLUMN creation_tx TEXT_"),
+    # Which launch platform, and on what evidence. Four columns rather than
+    # one, because "pump.fun" and "pump.fun, because the creation transaction
+    # ran their program" are different claims and a card that cannot tell
+    # them apart is guessing out loud. `protocol` is NULL when nothing
+    # established it -- never a guess from the token's name (§3).
+    ("deployintel_settings", "ADD COLUMN protocols JSON_"),
+    ("deployments", "ADD COLUMN protocol TEXT_"),
+    ("deployments", "ADD COLUMN protocol_confidence TEXT_"),
+    ("deployments", "ADD COLUMN protocol_method TEXT_"),
+    ("deployments", "ADD COLUMN protocol_evidence TEXT_"),
     # v6: the dormancy verdict, frozen at alert time. Added rather than
     # rebuilt, so a store that already holds alert_intel rows keeps them.
     ("alert_intel", "ADD COLUMN dormancy_confidence REAL_"),

@@ -486,12 +486,21 @@ async def _solana(client, ch, mint: str) -> Resolution:
     # payer, which is what SS33 means by never fabricating certainty.
     payer = (keys[0].get("pubkey") if keys and isinstance(keys[0], dict)
              else signers[0])
-    return _out(payer, quality=HIGH, via="oldest_signature", tx=sig,
-                ts=oldest.get("blockTime") or (tx or {}).get("blockTime"),
-                factory=programs[0] if programs else None, calls=calls,
-                initiator=payer, creator=payer,
-                creator_source="fee_payer_of_creation_tx",
-                role=ROLE_VIA_FACTORY if programs else ROLE_DIRECT)
+    out = _out(payer, quality=HIGH, via="oldest_signature", tx=sig,
+               ts=oldest.get("blockTime") or (tx or {}).get("blockTime"),
+               factory=programs[0] if programs else None, calls=calls,
+               initiator=payer, creator=payer,
+               creator_source="fee_payer_of_creation_tx",
+               role=ROLE_VIA_FACTORY if programs else ROLE_DIRECT)
+    # ALL of them, not just the first. `factory` keeps the one address a card
+    # prints; launchpad attribution needs the whole set, because the program
+    # that identifies the platform is not reliably the first one listed --
+    # measured, pump.fun's own program sat beside its fee program and the
+    # token program in every transaction read.
+    #
+    # Free: these came back in the transaction that was already fetched.
+    out["programs"] = programs
+    return out
 
 
 async def _sol_rpc(client, url: str, method: str, params: list):

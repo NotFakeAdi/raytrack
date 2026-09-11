@@ -56,6 +56,10 @@ ENRICH_FAILED = "ENRICH_FAILED"
 # where every neighbouring row had a sentence.
 ESTABLISHED_TOKEN = "ESTABLISHED_TOKEN"
 NO_CHATS = "NO_CHATS"
+# §7. Narrowed out by the chat's launch-platform filter -- which is a
+# different answer from "nothing matched a trigger", and the funnel has to be
+# able to say which.
+PROTOCOL_EXCLUDED = "PROTOCOL_EXCLUDED"
 
 # ---- what happened for ONE CHAT ------------------------------------------
 WOULD_ALERT = "WOULD_ALERT"
@@ -166,6 +170,23 @@ def for_chat(assessment: dict, settings: dict, *,
         return CHAT_DISABLED, "this chat has deployment alerts off"
     if ev.get("chain") not in (s.get("chains") or []):
         return CHAIN_DISABLED, f"{ev.get('chain')} is not selected here"
+
+    # §7: the protocol filter NARROWS, it never replaces a trigger. A chat
+    # asking for Pump.fun still needs one of its wallet triggers to match --
+    # "Pump.fun + rich deploy" means both.
+    #
+    # A launch nothing could attribute is excluded by ANY protocol filter,
+    # and that is the honest reading: asking for Pump.fun launches is asking
+    # for launches established to be Pump.fun, not ones that might be.
+    from services import deploy_settings as _st
+    proto = (a.get("protocol") or {}).get("protocol")
+    if not _st.protocol_allows(s, proto):
+        from intel import launchpads as _lp
+        return PROTOCOL_EXCLUDED, (
+            f"{_lp.display(proto)} is not one of the launch platforms "
+            f"selected here" if proto else
+            "no launch platform could be established, and this chat filters "
+            "on launch platform")
 
     excluded = a.get("excluded")
     if excluded:
@@ -315,6 +336,7 @@ PLAIN = {
     ESTABLISHED_TOKEN: "An existing token minting, not a new launch",
     ALERTED: "Sent",
     NO_CHATS: "Nobody has deployment alerts on",
+    PROTOCOL_EXCLUDED: "Not from a launch platform you selected",
 }
 
 

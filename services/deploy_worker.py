@@ -336,7 +336,8 @@ async def pass_once(client, *, send=None, now: int | None = None,
 
         dep_id = deploy_store.record_deployment(
             ev, a.get("resolution"), excluded=a.get("excluded"),
-            stage=a.get("stage", 1)) or row["id"]
+            stage=a.get("stage", 1),
+            protocol=a.get("protocol")) or row["id"]
         if a.get("excluded"):
             # Stamped before it leaves, exactly like a candidate that survives.
             #

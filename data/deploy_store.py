@@ -171,7 +171,8 @@ _KEEP_EARLIEST = ("first_mint_tx", "first_mint_block", "first_mint_at")
 def record_deployment(event: dict, resolution: dict | None = None,
                       *, excluded: tuple[str, str] | None = None,
                       stage: int = 1, priority: float | None = None,
-                      priority_why=None, status: str | None = None) -> int | None:
+                      priority_why=None, status: str | None = None,
+                      protocol: dict | None = None) -> int | None:
     """Store one deployment. Idempotent on (chain, token), and MERGING.
 
     Two feeds see the same launch -- the chain-wide mint scan and the pool
@@ -275,7 +276,12 @@ def record_deployment(event: dict, resolution: dict | None = None,
             # A6: why the deployer is or is not known, as a state.
             "resolution", "resolution_detail", "resolve_by",
             "first_mint_tx", "first_mint_block", "first_mint_at",
-            "creation_state", "creation_tx")
+            "creation_state", "creation_tx",
+            # Which launch platform, and on what grounds. Four columns
+            # because "pump.fun" and "pump.fun, because the creation
+            # transaction ran their program" are different claims.
+            "protocol", "protocol_confidence", "protocol_method",
+            "protocol_evidence")
     vals = [
         event.get("pool"), event.get("symbol"), event.get("name"),
         norm_address(chain, res.get("deployer")) if res.get("deployer") else None,
@@ -313,6 +319,13 @@ def record_deployment(event: dict, resolution: dict | None = None,
         event.get("block") if is_mint else None,
         event.get("deployed_at") if is_mint else None,
         res.get("creation_state"), res.get("creation_tx"),
+        # NULL when nothing established it. Never a guess from the token's
+        # own name -- `launchpads.attribute` has no parameter for one.
+        (protocol or {}).get("protocol") if (protocol or {}).get(
+            "protocol") not in (None, "unknown") else None,
+        (protocol or {}).get("confidence"),
+        (protocol or {}).get("method"),
+        (protocol or {}).get("evidence"),
     ]
     # The usual rule -- a new value wins, a stored value survives a NULL.
     sets = ", ".join(f"{c}=COALESCE(excluded.{c}, deployments.{c})"
@@ -690,6 +703,96 @@ def funnel_counts(since: int | None = None) -> dict:
         f"FROM deployments {where} GROUP BY COALESCE(funnel_stage,'DETECTED')",
         tuple(params)) or []
     return {r["stage"]: r["n"] for r in rows}
+
+
+@safe({})
+def surveillance(since: int | None = None, now: int | None = None) -> dict:
+    """What the DETECTOR has actually seen, per chain and per protocol.
+
+    §12 is the reason this is separate from anything about alerts: an
+    operator asking "is RayTrack catching launches right now" is asking about
+    COLLECTION, and answering with an alert count says nothing -- a feed
+    catching four hundred launches an hour and alerting on none is working
+    exactly as configured. Detection, storage, enrichment and alerts are four
+    numbers here and never one.
+
+    `detection_lag` is the age of the newest thing we saw. It is the number
+    that separates "the feed is broken" from "the feed is fine and enrichment
+    is behind", which are the two states this command exists to distinguish
+    and which look identical from an alert count.
+    """
+    now = int(now or _now())
+    where, params = "", ()
+    if since:
+        where, params = "WHERE COALESCE(detected_at,0) >= ?", (int(since),)
+
+    out: dict = {"now": now, "since": since, "chains": {}, "protocols": {},
+                 "sources": {}}
+
+    for r in engine.query(
+            f"SELECT chain, COUNT(*) AS detected, "
+            f"MAX(detected_at) AS newest, MIN(detected_at) AS oldest, "
+            f"SUM(CASE WHEN deployer IS NOT NULL THEN 1 ELSE 0 END) AS resolved, "
+            f"SUM(CASE WHEN COALESCE(stage,1) >= 3 THEN 1 ELSE 0 END) AS enriched, "
+            f"SUM(CASE WHEN status='ALERTED' THEN 1 ELSE 0 END) AS alerted, "
+            f"SUM(CASE WHEN protocol IS NOT NULL THEN 1 ELSE 0 END) AS attributed "
+            f"FROM deployments {where} GROUP BY chain", params) or []:
+        newest = r.get("newest")
+        out["chains"][r["chain"]] = {
+            "detected": r.get("detected") or 0,
+            "resolved": r.get("resolved") or 0,
+            "enriched": r.get("enriched") or 0,
+            "alerted": r.get("alerted") or 0,
+            "attributed": r.get("attributed") or 0,
+            "newest_ts": newest,
+            # None rather than a large number when nothing has been seen:
+            # "no detection in this window" and "detection is 9 hours behind"
+            # are different sentences.
+            "detection_lag": (now - int(newest)) if newest else None,
+        }
+
+    for r in engine.query(
+            f"SELECT protocol, protocol_confidence AS conf, COUNT(*) AS n, "
+            f"MAX(detected_at) AS newest, "
+            f"SUM(CASE WHEN status='ALERTED' THEN 1 ELSE 0 END) AS alerted "
+            f"FROM deployments {where}{' AND' if where else ' WHERE'} "
+            f"protocol IS NOT NULL GROUP BY protocol, protocol_confidence",
+            params) or []:
+        p = out["protocols"].setdefault(
+            r["protocol"], {"detected": 0, "alerted": 0, "newest_ts": None,
+                            "by_confidence": {}})
+        p["detected"] += r["n"] or 0
+        p["alerted"] += r.get("alerted") or 0
+        if r.get("newest") and (not p["newest_ts"]
+                                or r["newest"] > p["newest_ts"]):
+            p["newest_ts"] = r["newest"]
+        if r.get("conf"):
+            p["by_confidence"][r["conf"]] = r["n"] or 0
+    for p in out["protocols"].values():
+        p["last_seen_age"] = ((now - int(p["newest_ts"]))
+                              if p["newest_ts"] else None)
+
+    for r in engine.query(
+            f"SELECT COALESCE(first_source, source) AS src, COUNT(*) AS n, "
+            f"MAX(detected_at) AS newest FROM deployments {where} "
+            f"GROUP BY COALESCE(first_source, source)", params) or []:
+        out["sources"][r["src"] or "unknown"] = {
+            "detected": r["n"] or 0,
+            "lag": (now - int(r["newest"])) if r.get("newest") else None}
+
+    totals = out["chains"].values()
+    out["totals"] = {
+        "detected": sum(c["detected"] for c in totals),
+        "resolved": sum(c["resolved"] for c in totals),
+        "enriched": sum(c["enriched"] for c in totals),
+        "alerted": sum(c["alerted"] for c in totals),
+        "attributed": sum(c["attributed"] for c in totals),
+        "detection_lag": min([c["detection_lag"] for c in totals
+                              if c["detection_lag"] is not None] or [None]
+                             ) if any(c["detection_lag"] is not None
+                                      for c in totals) else None,
+    }
+    return out
 
 
 @safe(False)

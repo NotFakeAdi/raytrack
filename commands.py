@@ -15,6 +15,7 @@ from audit import render as audit_render
 from audit.render import _left, quoted
 from audit import watch
 from audit import command as audit_cmd
+from services import deploy_status
 from services import tracking_service
 import helpmenu
 import access
@@ -276,6 +277,18 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
     if data.startswith("a:tk:"):
         await _track_callback(client, data.split(":"), chat_id, mid,
                               who=pressed_by)
+        return
+
+    # §11: the status tabs EDIT the message rather than sending a new one.
+    # Five tabs sending five messages is the behaviour that makes a status
+    # command something people stop opening.
+    if data.startswith("a:ds:"):
+        page = data.split(":")[2] if len(data.split(":")) > 2 else "home"
+        snap = deploy_status.snapshot()
+        await _safe_edit_or_send(
+            client, chat_id, mid,
+            audit_render.deployer_status(snap, page),
+            audit_render.deployer_status_keyboard(page))
         return
 
     # Audit buttons carry an "a:" prefix so the two keyboards cannot collide.
@@ -1761,6 +1774,20 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                  "walletalerts", "alerts"):
         text, kb = tracked.panel(chat_id)
         await reply(client, chat_id, text, mid, markup=kb)
+
+    elif cmd in ("deployerstatus", "deploystatus", "feedstatus"):
+        # §10. NOT a wallet command despite the name, and not /health either:
+        # this answers "is the surveillance feed alive", which /health cannot
+        # because the number an operator reaches for there is the alert count
+        # -- and a collector catching four hundred launches an hour and
+        # alerting on none looks identical to one that has stopped.
+        #
+        # Reads stored rows only. A status command that probes its own
+        # dependencies is its own outage.
+        snap = deploy_status.snapshot()
+        await reply(client, chat_id,
+                    audit_render.deployer_status(snap, "home"), mid,
+                    markup=audit_render.deployer_status_keyboard("home"))
 
     elif cmd in ("deployintel", "deploy", "deployments"):
         # §21 asks for /deployintel specifically rather than /deployer, and

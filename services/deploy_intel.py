@@ -29,6 +29,7 @@ from data import deploy_store
 from data.models import norm_address
 from data.repo import safe
 from intel import deploy_resolution
+from intel import launchpads
 from intel import (deploy_filter, deploy_funding, deploy_history, deploy_score,
                    deployer as deployer_intel)
 from services import deploy_settings
@@ -362,6 +363,20 @@ async def assess(client, event: dict, settings: dict, *,
     res["creation_state"] = creation
     if creation == deploy_resolution.CREATION_CONFIRMED:
         res["creation_tx"] = known_tx
+
+    # Which launch platform, from evidence already in hand. FREE: the
+    # creation transaction's programs came back with the resolution, the
+    # venue came with the pool event, and the provider's launchpad field
+    # rides along on the market blob the feed already read. No call is made
+    # for this.
+    #
+    # `launchpads.attribute` has no parameter for a token's name or symbol,
+    # which is §3 enforced by the signature rather than by a comment.
+    out["protocol"] = launchpads.attribute(
+        programs=res.get("programs") or ([res["factory"]]
+                                         if res.get("factory") else []),
+        provider_name=event.get("launchpad"),
+        venue=event.get("dex") or event.get("venue"))
     out["resolution"] = dict(res)
     out["calls"] += int(res.get("calls") or 0)
     out["stage"] = 3

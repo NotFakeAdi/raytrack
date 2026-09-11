@@ -1018,7 +1018,9 @@ filter.
 5. **Robinhood's Cloudflare posture may change in either direction** — re-probe
    with `validate_chains.py` each release.
 6. **No Postgres has been exercised.** The dual-backend layer is tested against
-   real SQLite; the Postgres path is tested for SQL generation only.
+   real SQLite; the Postgres path is tested for SQL generation only. Still
+   true on 2026-09-11: production's `/health` reports `store.backend:
+   sqlite`, schema 20.
 
 ---
 
@@ -1072,7 +1074,7 @@ sizes; production arrives at ~39 rows/min, about 1M rows in 2½ weeks.
 
 | Query | 50k | 250k | 1M | Status |
 |---|---|---|---|---|
-| `collect()` whole-table `COUNT(*)`, twice a pass | 0.0ms | 2.3ms | 10.5ms | **replaced** by a `MAX(id)` bracket, constant (<0.01ms). Postgres cannot answer `COUNT(*)` from metadata, so it is the one that mattered |
+| `collect()` whole-table `COUNT(*)`, twice a pass | 0.0ms | 2.3ms | 10.5ms | **replaced** by a `MAX(id)` bracket, constant (<0.01ms). Small on SQLite, which production runs today (`/health` `store.backend`, read 2026-09-11); it is a full scan on Postgres |
 | funnel, 24h window | 4.4ms | 23ms | 101ms | **fixed**: `COALESCE(detected_at,0)` hid a NOT NULL column from its index |
 | `/health` funnel, all time | 17ms | 85ms | 404ms | not changed: `/health` is not Railway's health check here |
 | `queue_health` status GROUP BY, once a pass | 5.7ms | 43ms | 211ms | **not changed; a known limitation.** It needs a status summary kept on write, which is a design change, not a fix |

@@ -208,6 +208,12 @@ async def collect(client, *, now=None) -> dict:
     return out
 
 
+# How many times a candidate's deployer lookup may be tried in all, when a
+# provider refused it. Matches `claim_for_enrichment`'s default limit, so a
+# row is never parked as FAILED with no claim left to retry it.
+RESOLVE_ATTEMPTS = 3
+
+
 async def pass_once(client, *, send=None, now: int | None = None,
                     helius=None) -> dict:
     """One full cycle: collect, then enrich the best of what is waiting.
@@ -232,7 +238,10 @@ async def pass_once(client, *, send=None, now: int | None = None,
            # §2/§9: what the token validation and the risk gate did.
            "validated": 0, "risk_blocked": 0, "intel_only": 0,
            "tradeability": {}, "risk_levels": {}, "actionability": {},
-           "touched": 0, "enrich_seconds": 0.0}
+           "touched": 0, "enrich_seconds": 0.0,
+           # Deployer lookups a provider refused, sent back for another try
+           # rather than closed as "could not be identified".
+           "retry_scheduled": 0}
 
     # --- Stage A: always-on -------------------------------------------
     got = await collect(client, now=now)
@@ -376,9 +385,35 @@ async def pass_once(client, *, send=None, now: int | None = None,
         elif tier == 2:
             out["tier2"] += 1
 
+        # A provider refusing is not a verdict. A rate-limited or failed
+        # deployer lookup was stored FILTERED as NO_DEPLOYER -- final -- though
+        # `deploy_resolution.RETRYABLE` exists for exactly this and the RPC
+        # cooldown's own docstring said the candidate "is retried". It never
+        # was: every candidate claimed inside a 15-second cooldown became a
+        # permanent "could not be identified".
+        #
+        # Decided BEFORE the row is written: `record_deployment(excluded=...)`
+        # stores FILTERED and status only moves forward, and a stamped
+        # exclusion would outlive a later successful retry. So a retried row
+        # keeps its resolution state and no exclusion, as FAILED -- the queue's
+        # existing retry path: backoff from 15 minutes, bounded by the claim's
+        # attempt limit, still inside the 2-hour freshness window. A history
+        # too deep to page is a real limit, not a refusal, and stays final.
+        res_ = a.get("resolution") or {}
+        state_ = res_.get("resolution") or disposition_rs.classify(
+            res_.get("reason"))
+        # A provider's refusal only. RETRYABLE also holds PENDING -- "not
+        # tried yet" -- which is not a refusal, and an assessment that came
+        # back with no resolution at all must not be re-queued as one.
+        retry_ = (code == "NO_DEPLOYER"
+                  and state_ in (disposition_rs.RATE_LIMITED,
+                                 disposition_rs.PROVIDER_ERROR)
+                  and int(row.get("attempts") or 0) + 1 < RESOLVE_ATTEMPTS)
         dep_id = deploy_store.record_deployment(
-            ev, a.get("resolution"), excluded=a.get("excluded"),
+            ev, a.get("resolution"),
+            excluded=None if retry_ else a.get("excluded"),
             stage=a.get("stage", 1),
+            status=deploy_store.FAILED if retry_ else None,
             protocol=a.get("protocol")) or row["id"]
         if a.get("excluded"):
             # Stamped before it leaves, exactly like a candidate that survives.
@@ -391,6 +426,11 @@ async def pass_once(client, *, send=None, now: int | None = None,
             # or NO_DEPLOYER -- was the most useful thing in the panel.
             xcode, xwhy = disposition.candidate(a, enabled_chats=len(chats))
             deploy_store.record_assessment(dep_id, a, xcode, xwhy, now=now)
+            if retry_:
+                deploy_store.mark(dep_id, deploy_store.FAILED,
+                                  error=f"{code}: {state_}")
+                out["retry_scheduled"] += 1
+                continue
             deploy_store.mark(dep_id, deploy_store.FILTERED, error=code)
             continue
         deploy_store.mark(dep_id, deploy_store.ENRICHED)

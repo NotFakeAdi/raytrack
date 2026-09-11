@@ -4095,20 +4095,41 @@ def deployer_status(snap: dict, page: str = "home",
     L = [f"{s.get('overall_dot', '⚪')} <b>DEPLOY INTEL — "
          f"{esc(str(s.get('overall') or 'UNKNOWN'))}</b>"]
 
-    # The two lags, first, because they answer the question the command was
-    # opened with before any count does.
-    L.append(f"<i>Detection lag {esc(_lag_words(s.get('detection_lag')))} · "
-             f"enrichment lag {esc(_lag_words(s.get('enrichment_lag')))}</i>")
-
+    # DETECTION, ENRICHMENT and ALERTING are three sections, never one line.
+    # They fail independently -- a live feed with a stalled enricher, or a
+    # healthy enricher that alerts on nothing -- and a card that merged them
+    # read "0 alerted" as "the bot is down". Every page carries all three.
     t = s.get("totals") or {}
+    q = s.get("queue") or {}
+    mins = max(1.0, float(s.get("window") or 3600) / 60)
+    new = s.get("newest") or {}
+    L += ["", "📡 <b>DETECTION</b>"]
+    seen = (f" · newest ${esc(new.get('symbol') or '?')} on "
+            f"{esc(new.get('chain') or '?')}" if new else "")
+    L.append(f"Detection lag {esc(_lag_words(s.get('detection_lag')))}{seen}")
     if t:
-        L.append("")
-        L.append(f"Detected <b>{_count(t.get('detected'))}</b> · "
-                 f"resolved <b>{_count(t.get('resolved'))}</b>")
+        L.append(f"Detected <b>{_count(t.get('detected'))}</b> in the last "
+                 f"hour · {float(t.get('detected') or 0) / mins:.1f}/min")
+    L += ["", "⚙️ <b>ENRICHMENT</b>"]
+    if t:
         L.append(f"Enriched <b>{_count(t.get('enriched'))}</b> · "
-                 f"alerted <b>{_count(t.get('alerted'))}</b>")
-        L.append(f"<i>last hour. Detection and alerts are different "
-                 f"questions.</i>")
+                 f"resolved <b>{_count(t.get('resolved'))}</b> in the last hour")
+    arr, enr = q.get("arrivals_per_min"), q.get("enriched_per_min")
+    if arr is not None and enr is not None:
+        L.append(f"<i>{arr}/min arriving · {enr}/min enriched</i>")
+    L.append(f"{_count(q.get('waiting'))} waiting · enrichment lag "
+             f"{esc(_lag_words(s.get('enrichment_lag')))}")
+    L += ["", "🔔 <b>ALERTING</b>"]
+    if t:
+        L.append(f"alerted <b>{_count(t.get('alerted'))}</b> in the last hour")
+    la = s.get("last_alert")
+    if la:
+        L.append(f"<i>Last alert: ${esc(la.get('symbol') or '?')} · "
+                 f"{esc(la.get('protocol') or 'unknown')} · "
+                 f"{esc(_lag_words(la.get('age')))} ago</i>")
+    else:
+        L.append("<i>No deployment alert yet. The counts above say whether "
+                 "anything was seen, which is a different question.</i>")
 
     if page == "home" or page == "chains":
         L += ["", RULE, "<b>CHAINS</b>"]
@@ -4200,27 +4221,8 @@ def deployer_status(snap: dict, page: str = "home",
             L.append(f"• {esc(src)} · {_count(d.get('detected'))} · "
                      f"newest {esc(_lag_words(d.get('lag')))}")
 
-    q = s.get("queue") or {}
-    L += ["", RULE, "<b>QUEUE</b>"]
-    L.append(f"{_count(q.get('waiting'))} waiting · oldest "
-             f"{esc(_lag_words(q.get('oldest_wait')))}")
-    # The two rates, named for what they are. This printed a signed net --
-    # "-13.1/min" -- which read as the queue shrinking when it meant arrivals
-    # outrunning enrichment, and was not the depth change either: candidates
-    # also leave by being filtered or retired, so the measured depth held flat
-    # while this said -13. The depth above is the number to watch.
-    arr, enr = q.get("arrivals_per_min"), q.get("enriched_per_min")
-    if arr is not None and enr is not None:
-        L.append(f"<i>{arr}/min arriving · {enr}/min enriched</i>")
-
-    la = s.get("last_alert")
-    if la:
-        L += ["", f"<i>Last alert: ${esc(la.get('symbol') or '?')} · "
-                  f"{esc(la.get('protocol') or 'unknown')} · "
-                  f"{esc(_lag_words(la.get('age')))} ago</i>"]
-    else:
-        L += ["", "<i>No deployment alert yet. The counts above say whether "
-                  "anything was seen, which is a different question.</i>"]
+    # The queue and the last alert now live in the ENRICHMENT and ALERTING
+    # sections at the top, on every page, instead of trailing at the bottom.
     return fit(L)
 
 

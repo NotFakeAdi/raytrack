@@ -174,21 +174,33 @@ def panel(chat_id) -> tuple[str, dict]:
                                        for k in picked_p)))
         L.append("<i>only launches established to come from these</i>")
 
-    # What actually gets SENT, which nothing above said. The default is
-    # verified-route launches only, and only Solana can be quoted -- so a chat
-    # with every chain ticked heard nothing from the other four and the panel
-    # read as though it would. Seen on a real client in the RC audit. The
-    # mode itself is set from the dashboard.
-    mode = (s.get("risk") or {}).get("alert_mode") or "actionable_only"
+    # What actually gets SENT. The default is verified-route launches only,
+    # and only Solana can be quoted -- so a chat with every chain ticked heard
+    # nothing from the other four, and the setting that changes that was
+    # dashboard-only. It is shown and changed here now (🔁 Change mode).
     L.append("")
-    L.append("<b>Sends</b>")
-    if mode == "actionable_only":
-        L.append("Only launches with a verified buy-and-sell route — Solana "
-                 "today. Other chains are recorded, not sent.")
-    else:
-        L.append("Verified-route launches, plus intelligence-only ones where "
-                 "no route can be quoted.")
+    L += _mode_lines(s)
     return "\n".join(L), keyboard(chat_id, s)
+
+
+MODES = (("actionable_only", "ACTIONABLE ONLY"),
+         ("actionable_and_intel", "ACTIONABLE + INTELLIGENCE ONLY"))
+
+
+def _mode(s: dict) -> str:
+    return (s.get("risk") or {}).get("alert_mode") or "actionable_only"
+
+
+def _mode_lines(s: dict) -> list[str]:
+    name = dict(MODES).get(_mode(s), "ACTIONABLE ONLY")
+    if _mode(s) == "actionable_only":
+        why = ("Only launches with a verified buy-and-sell route — Solana "
+               "today. Other chains are recorded, not sent.")
+    else:
+        why = ("Ethereum, Base, BNB and Robinhood may be sent even when "
+               "tradeability cannot currently be verified. Those cards say "
+               "so; nothing is presented as tradeable that was not checked.")
+    return ["<b>Alert mode</b>", f"✅ {name}", f"<i>{why}</i>"]
 
 
 def keyboard(chat_id, s: dict | None = None) -> dict:
@@ -205,6 +217,7 @@ def keyboard(chat_id, s: dict | None = None) -> dict:
         {"text": "⛓ Chains", "callback_data": f"{PREFIX}m|chain"},
     ], [
         {"text": "🚀 Launchpads", "callback_data": f"{PREFIX}m|proto"},
+        {"text": "🔁 Change mode", "callback_data": f"{PREFIX}m|mode"},
     ]]
     return {"inline_keyboard": rows}
 
@@ -278,6 +291,20 @@ def submenu(chat_id, which: str) -> tuple[str, dict]:
             {"text": "✅ All platforms", "callback_data": f"{PREFIX}pa"},
             {"text": "🌐 Any", "callback_data": f"{PREFIX}pc"},
         ])
+    elif which == "mode":
+        cur = _mode(s)
+        head = ["🔁 <b>Alert mode</b>",
+                "<i>Which launches this chat is sent.</i>", "",
+                "<b>ACTIONABLE ONLY</b> — a verified buy-and-sell route is "
+                "required. That can be checked on Solana only today, so the "
+                "other chains are recorded but not sent.", "",
+                "<b>ACTIONABLE + INTELLIGENCE ONLY</b> — also sends launches "
+                "where no route can be verified. Ethereum, Base, BNB and "
+                "Robinhood may be sent even when tradeability cannot currently "
+                "be verified; the card says so."]
+        title = "\n".join(head)
+        rows = [[{"text": f"{'✅' if cur == k else '⬜'} {n.title()}",
+                  "callback_data": f"{PREFIX}am|{k}"}] for k, n in MODES]
     elif which == "chain":
         head = ["⛓ <b>Chains</b>",
                 "<i>Which chains to watch for new launches.</i>", ""]
@@ -362,6 +389,13 @@ def handle(chat_id, data: str, *, uid=None) -> tuple[str, dict] | None:
         return panel(chat_id)
     if rest.startswith("m|"):
         return submenu(chat_id, rest[2:])
+    if rest.startswith("am|"):
+        # One of two known values; anything else is ignored, and `save`
+        # validates against ALERT_MODES as well.
+        want = rest[3:]
+        if want in dict(MODES):
+            st.save(chat_id, updated_by=uid, risk={"alert_mode": want})
+        return submenu(chat_id, "mode")
     if rest == "pa":
         st.select_all_protocols(chat_id, updated_by=uid)
         return submenu(chat_id, "proto")

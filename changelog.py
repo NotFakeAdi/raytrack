@@ -16,6 +16,38 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.11.124",
+        "headline": "Why launch alerts were quiet — and three fixes",
+        "notes": [
+            "<b>A diagnostic of the zero-alert stretch.</b> Most launches "
+            "stopped before any threshold was reached: the wallet behind them "
+            "could not be identified, usually because a free data source was "
+            "busy.",
+        ],
+        "added": [
+            "<b>/deployintel → 🔁 Change mode.</b> Choose ACTIONABLE ONLY "
+            "(verified buy-and-sell route, Solana today) or ACTIONABLE + "
+            "INTELLIGENCE ONLY, which also sends Ethereum, Base, BNB and "
+            "Robinhood launches even when tradeability cannot be verified. "
+            "The current mode is shown on the panel.",
+        ],
+        "fixed": [
+            "<b>A busy data source no longer loses a launch for good.</b> When "
+            "looking up the wallet behind a launch was refused, the launch was "
+            "closed as «wallet not identified» on the spot. It now gets up to "
+            "three tries, spaced out, while it is still fresh.",
+            "<b>/deployerstatus shows detection, enrichment and alerting "
+            "separately</b>, including the newest launch it saw.",
+            "<b>The «why nothing alerted» diagnosis was wrong for any chat "
+            "with a launchpad filter</b> — it reported every launch as "
+            "excluded. It now reads the launchpad correctly.",
+            "<b>Tracked wallets' own transactions are now kept.</b> The bot "
+            "already received them and threw them away, so the «bot» and "
+            "«arbitrage» signals had nothing to measure. They now build up "
+            "from real activity, starting today.",
+        ],
+    },
+    {
         "version": "2026.09.11.123",
         "headline": "Remove all tracked wallets in one tap",
         "added": [

@@ -259,6 +259,30 @@ async def _publish_commands() -> None:
 app = FastAPI(lifespan=lifespan)
 
 
+def _record_tx(tx: dict) -> None:
+    """Keep the transaction itself in the permanent record.
+
+    Nothing wrote the `transactions` table, so the automation, bot and
+    arbitrage features had no samples in production -- while every tracked
+    wallet's own signed transactions were arriving here and being dropped
+    once their trade legs were read. Real rows only, from this payload: the
+    wallet that paid the fee is the one that signed it. A sample of the
+    wallet's activity (what the webhook delivers), never a reconstruction.
+    """
+    try:
+        if not tx.get("feePayer") or not tx.get("timestamp"):
+            return
+        from types import SimpleNamespace
+        from data import repo as _repo
+        _repo.record_transaction(SimpleNamespace(
+            chain="solana", tx_hash=tx["signature"],
+            block_number=tx.get("slot"), ts=int(tx["timestamp"]),
+            signer=tx["feePayer"], success=not tx.get("transactionError"),
+            fee=tx.get("fee"), source="helius_webhook"))
+    except Exception as e:                                   # noqa: BLE001
+        print("[tx record]", type(e).__name__)
+
+
 def parse(tx: dict) -> list[dict]:
     """Extract trade legs for tracked wallets in one transaction.
 
@@ -1294,6 +1318,7 @@ async def hook(req: Request):
         sig = tx.get("signature")
         if not sig or not db.mark_seen(sig):
             continue
+        _record_tx(tx)
         for leg in parse(tx):
             db.record(leg["sig"], leg["wallet"], leg["mint"], leg["side"],
                       leg["sol"], leg["ts"], leg.get("qty") or 0.0,

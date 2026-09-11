@@ -848,6 +848,14 @@ def mark(deployment_id: int, status: str, *, error: str | None = None) -> bool:
         (status, error, deployment_id), write=True)
 
 
+@safe(None)
+def latest_detected() -> dict | None:
+    """The newest thing the feed saw -- one row, off the detected_at index."""
+    return engine.one(
+        "SELECT chain, token, symbol, detected_at FROM deployments "
+        "ORDER BY detected_at DESC LIMIT 1")
+
+
 @safe({})
 def queue_health(now: int | None = None, throughput: float | None = None,
                  arrivals: float | None = None,

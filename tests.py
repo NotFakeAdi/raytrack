@@ -2161,13 +2161,16 @@ def test_the_deployintel_panel_says_what_it_actually_sends():
     from services import deploy_settings as st
 
     text, _kb = m.panel(8181)
-    check("the panel names what it sends", "<b>Sends</b>" in text, True)
-    check("and by default says only verified routes, Solana today",
-          "Solana today" in text and "not sent" in text, True)
+    check("the panel names the alert mode", "<b>Alert mode</b>" in text, True)
+    check("and by default says actionable only, Solana today",
+          "✅ ACTIONABLE ONLY" in text and "Solana today" in text
+          and "not sent" in text, True)
     st.save(8181, risk={"alert_mode": "actionable_and_intel"})
     text, _kb = m.panel(8181)
     check("and says so when intelligence-only launches are sent too",
-          "intelligence-only" in text and "Solana today" not in text, True)
+          "ACTIONABLE + INTELLIGENCE ONLY" in text
+          and "cannot currently be verified" in text
+          and "Solana today" not in text, True)
 
 
 def test_a_chat_can_remove_all_its_tracked_wallets_and_only_its_own():
@@ -2265,6 +2268,236 @@ def test_a_chat_can_remove_all_its_tracked_wallets_and_only_its_own():
         check("Follow all brings them all back", trackprefs.followed(111), None)
     finally:
         store.all, store.get, store.remove, trackprefs._db = real
+
+
+def test_the_alert_mode_can_be_changed_from_telegram():
+    """Final diagnostic: "send intelligence-only launches from other chains"
+    existed only on the dashboard, so a Telegram room with every chain ticked
+    could not choose to hear Ethereum, Base, BNB or Robinhood at all."""
+    import os
+    import tempfile
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "mode.db"))
+    import deployintel_menu as m
+    from services import deploy_settings as st
+    cid = 8282
+
+    _t, kb = m.panel(cid)
+    datas = [b["callback_data"] for r in kb["inline_keyboard"] for b in r]
+    check("the panel offers Change mode", "di|m|mode" in datas, True)
+    text, kb = m.submenu(cid, "mode")
+    labels = [b["text"] for r in kb["inline_keyboard"] for b in r]
+    check("both modes are offered, the current one ticked",
+          any(l.startswith("✅") and "Actionable Only" in l for l in labels)
+          and any(l.startswith("⬜") for l in labels), True)
+    check("and the other chains' trade-off is spelt out",
+          "cannot currently be verified" in text, True)
+    text, kb = m.handle(cid, "di|am|actionable_and_intel", uid=7)
+    check("choosing it is saved", st.get(cid)["risk"]["alert_mode"],
+          "actionable_and_intel")
+    check("and the screen shows the new tick",
+          any(b["text"].startswith("✅") and "Intelligence" in b["text"]
+              for r in kb["inline_keyboard"] for b in r), True)
+    m.handle(cid, "di|am|send_everything", uid=7)
+    check("an unknown mode is ignored", st.get(cid)["risk"]["alert_mode"],
+          "actionable_and_intel")
+    m.handle(cid, "di|am|actionable_only", uid=7)
+    check("and it can be switched back", st.get(cid)["risk"]["alert_mode"],
+          "actionable_only")
+    allcb = [b["callback_data"] for kk in (kb, m.panel(cid)[1])
+             for r in kk["inline_keyboard"] for b in r]
+    check("every callback fits", all(len(c.encode()) <= 64 for c in allcb), True)
+
+
+def test_the_diagnosis_replay_keeps_each_candidates_launchpad():
+    """Production's /health said one chat excluded 100 of 100 candidates by
+    launchpad, while the worker's own live counts for the same chat said 2 of
+    8. `_rebuild` never carried the protocol, so `for_chat` saw none."""
+    import os
+    import tempfile
+    import time
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "replay.db"))
+    from data import deploy_store as dst
+    from intel import deploy_resolution as rs
+    from services import deploy_diag, deploy_settings as st
+    now = int(time.time())
+    did = dst.record_deployment(
+        {"chain": "solana", "token": "Rp" + "x" * 40, "kind": rs.POOL,
+         "source": "gt_new_pools", "detected_at": now - 5, "liq_usd": 30_000.0},
+        {"deployer": "Dp" + "y" * 40, "quality": "high",
+         "resolution": rs.RESOLVED}, stage=3,
+        protocol={"protocol": "pump_fun", "confidence": "verified",
+                  "method": "creation_program", "evidence": "6EF8"})
+    dst.mark(did, dst.ENRICHED)
+    dst.record_assessment(did, {"score": {"value": 80.0, "band": "HIGH"},
+                                "trigger": "rich_deploy", "worth": 9e6,
+                                "history": {}, "funding": None},
+                          "WOULD_ALERT", "seeded", now=now)
+    st.save(1, enabled=True, protocols=["pump_fun"])
+    st.save(2, enabled=True, protocols=["boop_fun"])
+    per = {c["chat_id"]: c["verdict"]
+           for c in deploy_diag.explain(limit=10)["rows"][0]["chats"]}
+    check("a chat that picked Pump.fun is not told it was excluded",
+          per.get(1) != "PROTOCOL_EXCLUDED", True)
+    check("a chat that picked Boop.fun still is", per.get(2), "PROTOCOL_EXCLUDED")
+
+
+def test_a_rate_limited_deployer_lookup_is_retried_not_finalised():
+    """A provider refusing is not a verdict. Rate-limited lookups were marked
+    FILTERED as NO_DEPLOYER -- final -- though RETRYABLE existed for exactly
+    this; every candidate claimed inside the RPC cooldown was lost."""
+    import asyncio
+    import time
+    from data import deploy_store as dst, engine
+    from services import deploy_intel, deploy_settings as st, deploy_worker
+    _dep_reset()
+    now = int(time.time())
+    st.save(4141, enabled=True, chains=["solana"])
+    toks = {"RL": "Rl" + "a" * 40, "DEEP": "Dq" + "b" * 40}
+    for tok in toks.values():
+        dst.record_deployment(
+            {"chain": "solana", "token": tok, "kind": "pool_created",
+             "source": "test", "liq_usd": 25_000.0, "pool": "P",
+             "detected_at": now - 30, "deployed_at": now - 30},
+            None, stage=1, priority=90.0)
+
+    async def assess(client, ev, settings, **kw):
+        rate = ev["token"] == toks["RL"]
+        state = "PROVIDER_RATE_LIMITED" if rate else "HISTORY_TOO_DEEP"
+        return {"event": ev, "excluded": ("NO_DEPLOYER", f"{state}: x"),
+                "resolution": {"deployer": None, "resolution": state,
+                               "reason": "429 too many requests" if rate
+                               else "history deeper than 4000 signatures"},
+                "score": {"value": None}, "calls": 1, "stage": 3}
+
+    async def nothing(client, ch, **kw):
+        return {"chain": getattr(ch, "key", ch), "events": [], "calls": 0,
+                "error": None}
+
+    real = (deploy_intel.assess, deploy_worker.deploy_feed.poll,
+            deploy_worker.deploy_mints.poll)
+    deploy_intel.assess = assess
+    deploy_worker.deploy_feed.poll = nothing
+    deploy_worker.deploy_mints.poll = nothing
+    try:
+        out = asyncio.run(deploy_worker.pass_once(None, now=now))
+        status = {k: engine.scalar("SELECT status FROM deployments WHERE token=?",
+                                   (t,)) for k, t in toks.items()}
+        check("a rate-limited lookup goes back for another try",
+              status["RL"], "FAILED")
+        check("a history too deep to page is a real limit and stays final",
+              status["DEEP"], "FILTERED")
+        check("and the pass says one was rescheduled", out["retry_scheduled"], 1)
+        check("the retry waits for the backoff, not the next pass",
+              [r["token"] for r in dst.claim_for_enrichment(limit=10, now=now)],
+              [])
+        later = now + 901
+        check("then it can be claimed again",
+              [r["token"] for r in dst.claim_for_enrichment(limit=10, now=later)],
+              [toks["RL"]])
+        engine.execute("UPDATE deployments SET attempts=2, status='FAILED', "
+                       "last_attempt=? WHERE token=?", (now - 99999, toks["RL"]),
+                       write=True)
+        asyncio.run(deploy_worker.pass_once(None, now=later))
+        check("after its last attempt it is final, not parked forever",
+              engine.scalar("SELECT status FROM deployments WHERE token=?",
+                            (toks["RL"],)), "FILTERED")
+    finally:
+        (deploy_intel.assess, deploy_worker.deploy_feed.poll,
+         deploy_worker.deploy_mints.poll) = real
+
+
+def test_deployerstatus_keeps_detection_enrichment_and_alerting_apart():
+    """The operational truth is three questions. A card that merged them read
+    "0 alerted" as "the bot is down"."""
+    import re
+    from audit import render
+    snap = {"overall": "LIVE", "overall_dot": "🟢", "window": 3600,
+            "detection_lag": 4, "enrichment_lag": 7200,
+            "newest": {"symbol": "PEPE", "chain": "Solana", "age": 4},
+            "totals": {"detected": 2400, "resolved": 140, "enriched": 460,
+                       "alerted": 0},
+            "queue": {"waiting": 2300, "arrivals_per_min": 46.5,
+                      "enriched_per_min": 33.3},
+            "chains": [], "protocols": [], "last_alert": None}
+    card = re.sub(r"<[^>]+>", "", render.deployer_status(snap, "home"))
+    at = [card.find(h) for h in ("DETECTION", "ENRICHMENT", "ALERTING")]
+    check("three sections, in order", all(a >= 0 for a in at) and at == sorted(at),
+          True)
+    check("detection names what it saw last", "newest $PEPE on Solana" in card,
+          True)
+    check("and its rate", "40.0/min" in card, True)
+    check("enrichment has its own rate and the queue",
+          "33.3/min enriched" in card and "2,300 waiting" in card, True)
+    check("and its own lag", "enrichment lag 2h" in card, True)
+    check("alerting stands on its own", "alerted 0 in the last hour" in card,
+          True)
+    for page in ("chains", "launchpads", "health", "recent"):
+        other = re.sub(r"<[^>]+>", "", render.deployer_status(snap, page))
+        check(f"the {page} page carries all three too",
+              all(h in other for h in ("DETECTION", "ENRICHMENT", "ALERTING")),
+              True)
+
+
+def test_the_webhook_keeps_the_transactions_it_already_receives():
+    """Nothing wrote `transactions`, so automation, bot and arbitrage scored
+    `None` for every wallet in production -- while the Helius webhook was
+    delivering each tracked wallet's own signed transactions and dropping
+    them after reading the trade legs. Real rows, from the payload only."""
+    import os
+    import tempfile
+    import time
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "tx.db"))
+    from fastapi.testclient import TestClient
+    import app
+    from data import engine
+    from intel import features
+
+    now = int(time.time())
+    real_secret = app.WEBHOOK_SECRET
+    app.WEBHOOK_SECRET = ""
+
+    def tx(sig, ts, slot, err=None, payer="WalA" + "1" * 40):
+        return {"signature": sig, "timestamp": ts, "slot": slot,
+                "feePayer": payer, "fee": 5000, "transactionError": err,
+                "tokenTransfers": [], "nativeTransfers": [],
+                "accountData": [], "type": "UNKNOWN"}
+
+    tag = str(now)
+    body = [tx(f"s1-{tag}", now - 300, 100), tx(f"s2-{tag}", now - 200, 110),
+            tx(f"s3-{tag}", now - 100, 120, err={"InstructionError": [0, "x"]}),
+            {"signature": f"s4-{tag}", "timestamp": now}]
+    try:
+        client = TestClient(app.app)
+        r = client.post("/helius", json=body)
+        check("the webhook still answers", r.status_code, 200)
+        rows = engine.query("SELECT tx_hash, ts, block_number, signer, success, "
+                            "source FROM transactions ORDER BY ts")
+        check("each signed transaction is kept", len(rows), 3)
+        check("with who signed it", {r["signer"] for r in rows},
+              {"WalA" + "1" * 40})
+        check("and where it came from", {r["source"] for r in rows},
+              {"helius_webhook"})
+        check("a failed one is kept as failed, not dropped",
+              [bool(r["success"]) for r in rows], [True, True, False])
+        check("one with no signer is not invented",
+              any(r["tx_hash"] == f"s4-{tag}" for r in rows), False)
+        client.post("/helius", json=body)
+        check("a redelivery adds nothing",
+              engine.scalar("SELECT COUNT(*) AS n FROM transactions"), 3)
+
+        # And the consumer the table exists for reads them.
+        txs = engine.query(
+            "SELECT tx_hash, ts, block_number AS block, signer FROM transactions "
+            "WHERE chain=? AND signer=? ORDER BY ts",
+            ("solana", "WalA" + "1" * 40))
+        auto = features.automation([{"ts": t["ts"], "block": t["block"]}
+                                    for t in txs], now=now)
+        check("automation now has real samples", auto["samples"], 3)
+    finally:
+        app.WEBHOOK_SECRET = real_secret
 
 
 def test_privacy_mode_is_re_read_while_running():

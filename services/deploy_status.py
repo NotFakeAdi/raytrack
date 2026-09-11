@@ -180,6 +180,15 @@ def snapshot(window: int = WINDOW, now: int | None = None) -> dict:
            # table's protocol column.
            "unmatched_labels": {}, "labels_read": 0}
 
+    # The newest detection, named: "detection lag 4s" says the feed is alive;
+    # "$SYM on Solana" says what it saw.
+    newest = deploy_store.latest_detected() or {}
+    if newest.get("detected_at"):
+        ch_ = chains.get(newest.get("chain"))
+        out["newest"] = {"symbol": newest.get("symbol"),
+                         "chain": getattr(ch_, "name", newest.get("chain")),
+                         "age": max(0, now - int(newest["detected_at"]))}
+
     # --- per chain ------------------------------------------------------
     from services import deploy_mints
     per_chain = surv.get("chains") or {}

@@ -82,6 +82,13 @@ def _rebuild(row: dict, alert: dict | None = None) -> dict:
         "_assessed": row.get("assessed_at") is not None,
         "_stage": row.get("stage"),
         "_status": row.get("status"),
+        # The launchpad the worker attributed. Without it `for_chat` saw no
+        # protocol at all, so every chat with a launchpad filter was replayed
+        # as PROTOCOL_EXCLUDED for every candidate -- production reported one
+        # chat 100 of 100 excluded while the worker's own live counts for the
+        # same chat said 2 of 8.
+        "protocol": {"protocol": row.get("protocol"),
+                     "confidence": row.get("protocol_confidence")},
     }
 
 

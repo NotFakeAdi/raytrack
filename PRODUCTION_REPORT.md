@@ -974,9 +974,10 @@ filter.
    stops at 3,000 signatures, so `exact AND ≥50,000` is unsatisfiable there. On
    Solana the protection against a bridge solver wearing a WHALE badge is a
    human `flags.is_quiet` and the GMGN bot/arb labels.
-2. **Nothing writes `transactions` rows yet.** The automation features
-   therefore have no samples in production, and `bot`/`arbitrage` return `None`
-   there. The engine is correct and tested; the feed is not wired.
+2. ~~**Nothing writes `transactions` rows yet.**~~ Since `.124` the Helius
+   webhook writes each tracked Solana wallet's own signed transactions, so
+   automation, bot and arbitrage accrue real samples [TEST]. EVM and untracked
+   wallets still have none [LIMITATION].
 3. **Ethereum's public RPC serves ~96 blocks of logs.** Handled by
    `max_log_lookback=64` and chunked catch-up, but a stall longer than
    `64 × 6` blocks still loses the oldest blocks — reported in the log rather
@@ -1205,7 +1206,8 @@ per request, constant. Not changed.
 
 ### Open
 
-1. **Rate-limited deployer lookups are finalised, not retried.**
+1. ~~**Rate-limited deployer lookups are finalised, not retried.**~~
+   Fixed in `.124` (§13e).
    `deploy_resolution.RETRYABLE` is defined and used nowhere; such rows are
    FILTERED as NO_DEPLOYER («could not be identified»). 14,243 production rows.
 2. **EVM launches never send under the default alert mode**, and the mode is
@@ -1216,6 +1218,84 @@ per request, constant. Not changed.
    production runs SQLite.
 5. **`transactions` rows are never written** (`repo.record_transaction` has no
    caller), so bot/arbitrage/automation scores stay `None` in production.
+
+## 13e. Final diagnostic: why no deployment alerts, 2026-09-11
+
+Release `2026.09.11.124`. Tags: [LIVE] measured on production or on live
+chains, [TEST] asserted by the suite, [CODE] read off the code, [LIMITATION].
+
+### The zero-alert window
+
+Production, last 100 enriched candidates, three chats enabled [LIVE,
+`/health` `alert_diagnosis`]: NO_DEPLOYER 65, NOT_TRADEABLE 18,
+INSUFFICIENT_EVIDENCE 7, NO_TRIGGER 5, AWAITING_POOL 2, ESTABLISHED_TOKEN 2,
+WOULD_ALERT 1. Token validation ran **0** times, so tradeability and risk
+never blocked anything. The one WOULD_ALERT candidate met none of the chats'
+own trigger floors; one chat also had 32% CHAIN_DISABLED.
+
+Local instrumented run, 8 live passes, 288 candidates assessed through the
+production `pass_once`, default settings [LIVE]: 0 reached WOULD_ALERT. First
+stopping reason: ESTABLISHED_TOKEN 43%, INSUFFICIENT_EVIDENCE 31% (only 2
+axes measurable; inflated locally, where no Helius client was passed and
+Solana wealth could not be read — production passes one), NO_DEPLOYER 11%,
+NO_TRIGGER 7% (scored 25–51, no rich/first/dormant/funded condition),
+NOT_TRADEABLE 7%.
+
+**Root cause:** mostly no qualifying candidate under the current settings
+(A), with deployer resolution failing on most of the rest (C/F). Of Solana's
+rate-limited lookups, 20 of 23 were this code's own 15-second RPC cooldown
+refusing the call, and every one was finalised. Not B, not G
+(`duplicate_suppressed` 0).
+
+### Fixed in .124
+
+- **Provider refusals were final.** A rate-limited or failed deployer lookup
+  was stored FILTERED as NO_DEPLOYER although `RETRYABLE` existed and the
+  cooldown's docstring promised a retry. It now takes the queue's FAILED
+  path: backoff from 15 minutes, 3 attempts, inside the freshness window
+  [TEST]. Re-running the lookup later for 24 such candidates resolved 20
+  (83%); 4 were genuinely too deep [LIVE].
+- **The diagnosis replay dropped the launchpad**, so production reported one
+  chat 100/100 PROTOCOL_EXCLUDED while the worker's live counts said 2/8
+  [TEST].
+- **Alert mode is set from Telegram**: `/deployintel` → 🔁 Change mode
+  (ACTIONABLE ONLY / ACTIONABLE + INTELLIGENCE ONLY), current mode on the
+  panel [TEST].
+- **`/deployerstatus`** shows DETECTION, ENRICHMENT and ALERTING as separate
+  sections on every page, with the newest detection named [TEST].
+- **`transactions` is written** from the Helius webhook: each tracked
+  wallet's own signed transactions, as delivered. Automation, bot and
+  arbitrage features have real samples from now on [TEST]. A sample, not
+  full history; EVM and untracked wallets still have none [LIMITATION].
+
+### Cost and coverage [LIVE, local run]
+
+| Measure | Value |
+|---|---|
+| Provider calls per candidate | mean 1.94, p50 1, max 8 |
+| Time per candidate | mean 0.77 s, p50 0.43 s |
+| DB work per candidate | 22.4 reads, 10.4 writes |
+| Share of pass time in assessment | 84% |
+| Cheap rejects per pass | 18 of 36 claimed |
+| Stored rows never claimed in the window | 42% |
+| Re-seen events (duplicates, merged) | 50% |
+
+Most expensive outcomes per candidate: NO_TRIGGER 5.3 calls, tier-3 4.8,
+INSUFFICIENT_EVIDENCE 3.3. The budget was **not** raised: nothing measured
+shows provider headroom for it, and the refused lookups were the larger waste.
+
+Deployer resolution by chain [LIVE, local]: Base 19/19, BNB 17/17, Robinhood
+13/16, Solana 58/83 (23 rate-limited), Ethereum 5/9 (4 history too deep).
+Methods: `oldest_signature` (Solana) 58, `rpc_first_log` (EVM) 54.
+
+### Still open
+
+1. Postgres: **NOT LIVE VERIFIED** — no environment here; production runs
+   SQLite.
+2. The queue still takes more than it enriches; 42% of rows were never
+   claimed in the local window.
+3. Ethereum's creation scan mostly finds existing tokens (85% refuted).
+4. BNB and Robinhood cannot reach three scoring axes without wallet data.
 
 ---
 

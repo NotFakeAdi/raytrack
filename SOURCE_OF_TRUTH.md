@@ -8,6 +8,10 @@ still true, and which one just reset?**
 > SQLite (`/health` reports `store.backend: sqlite`, schema 20); Postgres is
 > not exercised in production. The rest of this map was not re-audited line
 > by line in that audit.
+>
+> **2026-09-11, `.124`:** `transactions` is now written by the Helius
+> webhook (`app._record_tx`), one row per delivered transaction signed by
+> the fee payer. Before that no code path wrote the table.
 
 There are two databases and that is deliberate — `db.py` (legacy SQLite) and
 `data/` (Postgres when `DATABASE_URL` is set, SQLite otherwise). They are not

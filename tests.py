@@ -8183,6 +8183,87 @@ def test_a_tracking_card_names_the_token_the_reading_already_identified():
     check("and never says the literal word 'token' as a title",
           bare.startswith("🔔 token"), False)
 
+
+def test_every_reader_of_a_subscription_names_the_token_the_same_way():
+    """Reported twice, from two screenshots of the same mint.
+
+    A tracking update read "$world". The panel you reach by pressing Stop on
+    that very update read "Track this token" over a bare 44-character address.
+
+    `due()` joined `tokens` to fill in a missing symbol; `get()`, `by_id()`
+    and `for_chat()` did not. Four readers of one table, one of which could
+    name the token. That is the "two places deciding one fact will drift" rule
+    with the drift already visible from outside.
+
+    One `_SELECT` and one `_named` now, used by all four -- so this cannot be
+    half-fixed by a later reader being added without the join.
+    """
+    import os
+    import re
+    import tempfile
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "panel.db"))
+    from data import repo, tracking as dt
+    from services import tracking_service as ts
+    from audit import render
+
+    CHAT = -1005
+    TOK = "JAXDPeV7FkZ9niKckjLEoX7WixGf5SJR3TprmDcswr1d"
+
+    # Saved from a pasted address: the subscription itself knows no ticker.
+    ts.enable(CHAT, "solana", TOK, duration="7d", intervals=["15m"],
+              events=["price_move"])
+    check("the subscription stores no symbol",
+          dt.get(CHAT, "solana", TOK).get("symbol"), None)
+
+    # ...and then something learns it. A tracking check, a scan, an alert --
+    # anything that writes a `tokens` row.
+    repo.upsert_token("solana", TOK, symbol="world", name="World")
+
+    row = dt.get(CHAT, "solana", TOK)
+    check("get() fills it from the token record", row.get("symbol"), "world")
+    check("by_id() agrees", dt.by_id(row["id"]).get("symbol"), "world")
+    check("for_chat() agrees",
+          [s.get("symbol") for s in dt.for_chat(CHAT)], ["world"])
+
+    # ...and `due()`, which always could. All four, one answer.
+    from data import engine
+    engine.execute("UPDATE tracking SET next_check_ts=? WHERE id=?",
+                   (int(time.time()) - 5, row["id"]), write=True)
+    check("due() agrees", [s.get("symbol") for s in ts.due(limit=5)],
+          ["world"])
+
+    # The subscription's OWN symbol wins over the token record: it is what
+    # somebody typed, or what a market read taught it directly.
+    ts.learn_symbol(row["id"], None) or None
+    engine.execute("UPDATE tracking SET symbol=? WHERE id=?",
+                   ("WORLD2", row["id"]), write=True)
+    check("its own symbol takes precedence",
+          dt.get(CHAT, "solana", TOK).get("symbol"), "WORLD2")
+    check("and the join's column does not leak into the row",
+          "token_symbol" in dt.get(CHAT, "solana", TOK), False)
+
+    # The panel itself.
+    st = ts.get(CHAT, "solana", TOK)
+    head = re.sub(r"<[^>]+>", "",
+                  render.tracking_panel(st, TOK, st.get("symbol"))).split("\n")[0]
+    check("the panel names the token", "$WORLD2" in head, True)
+    check("and no longer says 'this token'", "this token" in head, False)
+
+    # With nothing known anywhere, the SHORTENED address is the heading --
+    # "this token" names nothing on a screen already full of hex.
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "panel2.db"))
+    ts.enable(CHAT, "solana", TOK, duration="7d", intervals=["15m"],
+              events=["price_move"])
+    st = ts.get(CHAT, "solana", TOK)
+    panel = re.sub(r"<[^>]+>", "",
+                   render.tracking_panel(st, TOK, st.get("symbol")))
+    head = panel.split("\n")[0]
+    check("an unknown token is headed by its short address",
+          "JAXDPe" in head, True)
+    check("rather than by nothing in particular", "this token" in head, False)
+    check("and the full address is still there to copy", TOK in panel, True)
+
 def test_api_usage_counts_the_hits_as_well_as_the_calls():
     """"Which API is consuming the most" could not be answered at all before.
 

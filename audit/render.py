@@ -3335,7 +3335,19 @@ def tracking_panel(state: dict, token: str, symbol=None,
     """
     vocab = vocab or {}
     names = vocab.get("events") or {}
-    L = [f"🔔 <b>Track {esc(symbol or 'this token')}</b>",
+    # The ticker, from the argument or from the state the caller read -- and
+    # the SHORTENED address rather than the words "this token" when neither
+    # has one.
+    #
+    # Reported: a panel headed "Track this token" over a bare 44-character
+    # mint. "this token" names nothing, and the reader is looking at a screen
+    # with two tokens' worth of hex on it. The full address is still printed
+    # underneath because that is what gets pasted elsewhere; the heading only
+    # has to say WHICH one.
+    sym = symbol or (state or {}).get("symbol")
+    head = (f"Track ${esc(sym)}" if sym
+            else f"Track {esc(_short_addr(token)) or 'this token'}")
+    L = [f"🔔 <b>{head}</b>",
          f"<code>{esc(token)}</code>", "", RULE, tracking_line(state), RULE]
 
     if state.get("tracking"):

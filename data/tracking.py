@@ -36,6 +36,42 @@ def _now() -> int:
 
 
 # ------------------------------------------------------------------ read --
+#
+# ONE select, used by every reader.
+#
+# `due()` joined `tokens` to fill in a missing symbol and the other three
+# accessors did not, so the same subscription had a name on one card and a
+# bare contract address on another: a tracking update read "$world" while the
+# panel you reach by pressing Stop read "Track this token" over the same mint.
+# Reported twice, from two different screenshots, which is what two accessors
+# deciding one fact looks like from outside.
+#
+# The join is cheap -- `tokens` is unique on (chain, address) and every reader
+# here is bounded -- and it is the same one `due()` was already paying for.
+_SELECT = ("SELECT t.*, tk.symbol AS token_symbol FROM tracking t "
+           "LEFT JOIN tokens tk ON tk.chain = t.chain "
+           "AND tk.address = t.token")
+
+
+def _named(row) -> dict | None:
+    """A decoded subscription with its symbol resolved, or None.
+
+    Precedence is the subscription's own first: it is what somebody typed or
+    what a market read taught it, and the `tokens` row is a fallback for a
+    subscription saved before either was known. Aliased to `token_symbol` in
+    the SQL rather than to `symbol`, because `t.*` already yields a column of
+    that name and two columns of one name collapse into whichever the driver
+    kept -- which was the NULL.
+    """
+    sub = _decode(row)
+    if not sub:
+        return None
+    if not sub.get("symbol"):
+        sub["symbol"] = sub.pop("token_symbol", None)
+    else:
+        sub.pop("token_symbol", None)
+    return sub
+
 
 @safe(None)
 def get(chat_id: int, chain: str, token: str) -> dict | None:
@@ -44,16 +80,14 @@ def get(chat_id: int, chain: str, token: str) -> dict | None:
     Returns the row even when expired or stopped, because "TRACKING: OFF" and
     "you tracked this until Tuesday" are different things to show somebody.
     """
-    row = engine.one(
-        "SELECT * FROM tracking WHERE chat_id=? AND chain=? AND token=?",
-        (chat_id, chain, token))
-    return _decode(row)
+    return _named(engine.one(
+        f"{_SELECT} WHERE t.chat_id=? AND t.chain=? AND t.token=?",
+        (chat_id, chain, token)))
 
 
 @safe(None)
 def by_id(tracking_id: int) -> dict | None:
-    return _decode(engine.one("SELECT * FROM tracking WHERE id=?",
-                              (tracking_id,)))
+    return _named(engine.one(f"{_SELECT} WHERE t.id=?", (tracking_id,)))
 
 
 @safe([])
@@ -61,13 +95,13 @@ def for_chat(chat_id: int, status: str | None = None,
              limit: int = 100) -> list[dict]:
     if status:
         rows = engine.query(
-            "SELECT * FROM tracking WHERE chat_id=? AND status=? "
-            "ORDER BY expires_at DESC LIMIT ?", (chat_id, status, limit))
+            f"{_SELECT} WHERE t.chat_id=? AND t.status=? "
+            f"ORDER BY t.expires_at DESC LIMIT ?", (chat_id, status, limit))
     else:
         rows = engine.query(
-            "SELECT * FROM tracking WHERE chat_id=? "
-            "ORDER BY status, expires_at DESC LIMIT ?", (chat_id, limit))
-    return [_decode(r) for r in rows]
+            f"{_SELECT} WHERE t.chat_id=? "
+            f"ORDER BY t.status, t.expires_at DESC LIMIT ?", (chat_id, limit))
+    return [_named(r) for r in rows]
 
 
 @safe([])
@@ -110,30 +144,14 @@ def due(limit: int = 25) -> list[dict]:
     expiry passing and the sweep noticing.
     """
     now = _now()
-    # The symbol is COALESCED from `tokens` rather than trusted from the row.
-    # A subscription saved before the symbol was known stores NULL, and the
-    # card then rendered "token - tracking update" and never said which token.
-    # Filling it here fixes the rows that already exist as well as new ones,
-    # and costs one indexed join on a query that returns at most `limit` rows.
-    # Aliased to its OWN name, not to `symbol`. `t.*` already yields a column
-    # called `symbol`, and two columns of one name collapse into whichever the
-    # driver happened to keep -- which was the NULL. Merged explicitly below,
-    # where the precedence is visible.
+    # `_SELECT` and `_named`, the same two every other reader uses. This
+    # function had its own copy of both, which is how the panel and the update
+    # card came to disagree about whether a token had a name.
     rows = engine.query(
-        "SELECT t.*, tk.symbol AS token_symbol FROM tracking t "
-        "LEFT JOIN tokens tk ON tk.chain = t.chain AND tk.address = t.token "
-        "WHERE t.status=? AND t.expires_at>? "
-        "AND t.next_check_ts IS NOT NULL AND t.next_check_ts<=? "
-        "ORDER BY t.next_check_ts LIMIT ?", (ACTIVE, now, now, limit))
-    out = []
-    for r in rows:
-        sub = _decode(r)
-        if not sub.get("symbol"):
-            sub["symbol"] = sub.pop("token_symbol", None)
-        else:
-            sub.pop("token_symbol", None)
-        out.append(sub)
-    return out
+        f"{_SELECT} WHERE t.status=? AND t.expires_at>? "
+        f"AND t.next_check_ts IS NOT NULL AND t.next_check_ts<=? "
+        f"ORDER BY t.next_check_ts LIMIT ?", (ACTIVE, now, now, limit))
+    return [s for s in (_named(r) for r in rows) if s]
 
 
 # ----------------------------------------------------------------- write --

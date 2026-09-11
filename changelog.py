@@ -16,6 +16,25 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.11.116",
+        "headline": "Four readers of one table; one of them knew the name",
+        "notes": [
+            "<b>The same missing-ticker problem, in the settings panel.</b>",
+        ],
+        "fixed": [
+            "<b>«Track this token» over a bare contract address.</b> The "
+            "panel you reach by pressing Stop could not name the token, while "
+            "the update card you pressed Stop ON had just called it $world. "
+            "One of the four ways the bot reads a subscription filled in the "
+            "name from the token record and the other three did not. All four "
+            "now share one reader, so a fifth cannot be added without it.",
+            "<b>And when nothing knows the ticker, the heading is the short "
+            "address</b> rather than the words «this token» — which name "
+            "nothing on a screen already full of hex. The full address is "
+            "still printed underneath for copying.",
+        ],
+    },
+    {
         "version": "2026.09.11.115",
         "headline": "The card knew the ticker and printed the address",
         "notes": [

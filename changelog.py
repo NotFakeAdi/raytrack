@@ -16,6 +16,47 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.11.118",
+        "headline": "Eight launchpads identified from the chain, not two",
+        "notes": [
+            "<b>A proper discovery pass, after the first one stopped too "
+            "early.</b> The earlier sample was one minute of one feed — it "
+            "proved Pump.fun and nothing about anything else.",
+        ],
+        "added": [
+            "<b>Eight launch platforms are now identified from the token's "
+            "own creation transaction</b>: Pump.fun, Bonk.fun / LaunchLab, "
+            "Boop.fun, Bags.fm, Printr, Meteora DBC, Moonit and Dexlab. Each "
+            "one was confirmed by reading real launches from that platform "
+            "and checking the program appears in every one of them and in no "
+            "other platform's.",
+            "<b>Every entry records how many launches confirmed it</b>, so "
+            "you can weigh Boop's six against Dexlab's one instead of being "
+            "told both are «verified».",
+            "<b>Jupiter is now two things.</b> Routing creates nothing and "
+            "can never be a token's origin. Jupiter Studio genuinely issues "
+            "— through Meteora DBC, so the chain names DBC and only a "
+            "provider label can say the front end was Studio.",
+        ],
+        "fixed": [
+            "<b>«Not detected» was covering two different situations.</b> A "
+            "platform whose program we know, checked, and saw nothing from is "
+            "a fact about the platform. One whose program we never confirmed "
+            "is a fact about us. They now read NOT_DETECTED and UNVERIFIED — "
+            "the first says the launchpad was quiet, the second says we "
+            "cannot tell.",
+        ],
+        "known": [
+            "<b>Moonshot has no program of its own.</b> Seven launches read, "
+            "no exclusive program — it issues through Meteora DBC. The chain "
+            "says Meteora; only a provider label can say Moonshot.",
+            "<b>Stonk.fun and tren.ch are not listed by any data source we "
+            "use.</b> They report UNVERIFIED, which means we cannot tell — "
+            "not that they are inactive.",
+            "<b>Dexlab rests on a single launch.</b> Treat it as provisional.",
+        ],
+    },
+    {
         "version": "2026.09.11.117",
         "headline": "Which launchpad, and /deployerstatus",
         "notes": [

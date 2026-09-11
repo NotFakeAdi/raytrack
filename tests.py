@@ -8296,7 +8296,10 @@ def test_a_launch_platform_is_never_attributed_from_a_name():
     got = lp.attribute(programs=[PUMP])
     check("the creation program identifies pump.fun", got["protocol"],
           "pump_fun")
-    check("at the strongest confidence", got["confidence"], lp.VERIFIED)
+    # CONF_VERIFIED, not VERIFIED. A confidence and a STATUS are different
+    # things -- one describes an attribution, the other a protocol's coverage
+    # -- and they shared the word until §4 forced them apart.
+    check("at the strongest confidence", got["confidence"], lp.CONF_VERIFIED)
     check("and says how it knew", got["method"], lp.BY_PROGRAM)
 
     got = lp.attribute(provider_name="pump.fun")
@@ -8345,8 +8348,21 @@ def test_a_launch_platform_is_never_attributed_from_a_name():
 
     # All ten the brief names are present, so a missing one is visible.
     for key in ("pump_fun", "bonk_fun", "bags", "jupiter", "launchlab",
-                "moonshot", "boop_fun", "stonk_fun", "tren_ch", "printr"):
+                "moonshot", "boop_fun", "stonk_fun", "tren_ch", "printr",
+                "jupiter_studio", "meteora_dbc", "moonit"):
         check(f"{key} is in the registry", bool(lp.get(key)), True)
+    # LaunchLab resolves to the Bonk.fun entry because they share one
+    # issuance program -- the chain cannot tell them apart, and a separate
+    # filter would silently match the other one.
+    check("launchlab resolves to the entry that holds its program",
+          lp.get("launchlab")["key"], "bonk_fun")
+    check("and that entry names both",
+          "LaunchLab" in lp.get("bonk_fun")["display_name"], True)
+    # §3's split: routing and Studio are two entries, not one.
+    check("Jupiter routing creates nothing",
+          lp.get("jupiter")["protocol_type"], lp.AGGREGATOR)
+    check("while Jupiter Studio is a launchpad",
+          lp.get("jupiter_studio")["protocol_type"], lp.LAUNCHPAD)
 
     # A protocol with no confirmed program must NOT claim verified
     # attribution -- that is the difference between the registry describing
@@ -8354,7 +8370,19 @@ def test_a_launch_platform_is_never_attributed_from_a_name():
     for p in lp.ALL:
         if not p["programs"]:
             check(f"{p['key']} claims no verified attribution",
-                  p["attribution_capability"] != lp.VERIFIED, True)
+                  p["attribution_capability"] != lp.CONF_VERIFIED, True)
+        else:
+            # ...and one that DOES have a program records how many launches
+            # confirmed it. §6: one coincidence is not verification, and a
+            # reader has to be able to weigh a 1 against a 6.
+            check(f"{p['key']} records its sample size",
+                  p["samples"] >= 1, True)
+    verified = [p for p in lp.ALL if p["programs"]]
+    check(f"the discovery pass confirmed several launchpads "
+          f"({len(verified)})", len(verified) >= 8, True)
+    progs = [x for p in verified for x in p["programs"]]
+    check("and no program is claimed by two protocols",
+          len(progs), len(set(progs)))
 
 
 def test_protocol_selection_is_a_real_setting_not_a_checkbox():
@@ -8478,18 +8506,32 @@ def test_deployerstatus_separates_catching_from_enriching():
     check("and the feed reads as live", snap["overall"], deploy_status.LIVE)
 
     # §14: protocol state comes from the DETECTOR, not from the registry.
+    from intel import launchpads as lp
     by_key = {p["key"]: p for p in snap["protocols"]}
-    check("pump.fun is live because it was attributed",
-          by_key["pump_fun"]["state"], "LIVE")
+    check("pump.fun is VERIFIED because the chain attributed it",
+          by_key["pump_fun"]["state"], lp.VERIFIED)
     check("with the count the detector recorded",
           by_key["pump_fun"]["detected"], 5)
-    for quiet in ("bags", "moonshot", "printr"):
-        check(f"{quiet} is NOT green merely for existing",
-              by_key[quiet]["state"], "NOT DETECTED")
-        check(f"and {quiet} says why",
-              bool(by_key[quiet]["why"]), True)
+
+    # §4's distinction, which is the whole point of six states rather than
+    # three. A protocol whose program we KNOW and which saw nothing is a fact
+    # about the PLATFORM; one whose program was never confirmed is a fact
+    # about US. They must not share a word.
+    for known in ("bags", "printr", "boop_fun"):
+        check(f"{known}: program known, nothing seen -> NOT_DETECTED",
+              by_key[known]["state"], lp.NOT_DETECTED)
+        check(f"and {known} says the program was actually checked",
+              "checked" in by_key[known]["why"], True)
+    for unknown in ("moonshot", "stonk_fun", "tren_ch"):
+        check(f"{unknown}: no program confirmed -> UNVERIFIED",
+              by_key[unknown]["state"], lp.UNVERIFIED)
+        check(f"and {unknown} says that is OUR gap, not the platform's",
+              "not a statement about the platform"
+              in by_key[unknown]["why"], True)
+    check("the two states are genuinely different words",
+          lp.NOT_DETECTED == lp.UNVERIFIED, False)
     check("an aggregator is never live", by_key["jupiter"]["state"],
-          "UNSUPPORTED")
+          lp.UNSUPPORTED)
 
     # The card a phone shows.
     card = re.sub(r"<[^>]+>", "", render.deployer_status(snap, "home"))

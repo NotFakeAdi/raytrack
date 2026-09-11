@@ -116,29 +116,45 @@ def snapshot(window: int = WINDOW, now: int | None = None) -> dict:
     for p in launchpads.ALL:
         got = seen_p.get(p["key"]) or {}
         n = got.get("detected") or 0
+        # §4. The distinction that matters, and the one this got wrong: a
+        # protocol whose program we KNOW, checked, and saw nothing from is
+        # NOT_DETECTED -- a fact about the platform. A protocol whose program
+        # was never confirmed is UNVERIFIED -- a fact about US. Reporting
+        # both as "not detected" told an operator that a gap in our coverage
+        # was a quiet hour on the launchpad.
         if p["protocol_type"] == launchpads.AGGREGATOR:
-            state, why = "UNSUPPORTED", "routes rather than creates; never an origin"
+            state = launchpads.UNSUPPORTED
+            why = "routes rather than creates; never an origin"
         elif n:
-            state = "LIVE"
             best = max((got.get("by_confidence") or {}),
                        key=lambda k: launchpads.CONFIDENCE_RANK.get(k, 0),
                        default=None)
+            state = (launchpads.VERIFIED if best == launchpads.CONF_VERIFIED
+                     else launchpads.PROVIDER_CONFIRMED
+                     if best == launchpads.CONF_PROVIDER
+                     else launchpads.PARTIAL)
             why = f"attributed by {best}" if best else "attributed"
-        elif p["detection_capability"] == launchpads.UNSUPPORTED:
-            state, why = "UNSUPPORTED", p.get("notes") or "not detectable here"
+        elif p["programs"]:
+            state = launchpads.NOT_DETECTED
+            why = (f"program known and checked ({p['samples']} launches "
+                   f"confirmed it); nothing launched in this window")
         else:
-            state = "NOT DETECTED"
-            why = ("no launch attributed to it in this window"
-                   if p["programs"] else
-                   "no creation program confirmed; relies on provider metadata")
+            state = launchpads.UNVERIFIED
+            why = ("no creation program confirmed here — a gap in what we "
+                   "can prove, not a statement about the platform")
         out["protocols"].append({
             "key": p["key"], "name": p["display_name"],
             "type": p["protocol_type"], "state": state,
-            "dot": {"LIVE": "🟢", "NOT DETECTED": "🟡",
-                    "UNSUPPORTED": "⚪"}.get(state, "⚪"),
+            "dot": {launchpads.VERIFIED: "🟢",
+                    launchpads.PROVIDER_CONFIRMED: "🟢",
+                    launchpads.PARTIAL: "🟡",
+                    launchpads.NOT_DETECTED: "🟡",
+                    launchpads.UNVERIFIED: "⚪",
+                    launchpads.UNSUPPORTED: "⚪"}.get(state, "⚪"),
             "detected": n, "alerts": got.get("alerted") or 0,
             "last_seen_age": got.get("last_seen_age"),
-            "attribution": p["attribution_capability"], "why": why,
+            "attribution": p["attribution_capability"],
+            "samples": p.get("samples") or 0, "why": why,
         })
 
     # --- the queue, and the two lags ------------------------------------

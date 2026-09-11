@@ -165,6 +165,20 @@ Always `ast.parse` before writing a file this way.
 disagreed for releases. `audit/worth.py` exists so that is not expressible.
 Prefer one function both callers read over two guards that "should" match.
 
+**A "has been read" timestamp must not be stamped by a failed read, and sibling
+backfills must both get the chain fix.** `backfill_gaps` and
+`backfill_positions` sit twenty lines apart and both asked Solana about whatever
+token they were given. The first was fixed — it reads the token's chain, and the
+comment there explains why. The second was missed, kept calling a Solana-only
+walk for `0x` wallets, and then recorded each failure in `posAt`, the field whose
+whole meaning is "this position HAS been read". The card valued the row on the
+strength of that, found the defaulted zeros, and told 58 dormant $ASTEROID
+buyers they had each **sold out at exactly breakeven**. Two rules fell out of it:
+a failure gets its own key (`posFailedAt`), never the success field; and when a
+chain bug is fixed, grep for the sibling that does the same thing to the same
+data. Half a fix is the dangerous kind, because the fixed half is what gets
+re-read.
+
 **Reading only the first index.** `market_for` is the full chain
 (DexScreener → Jupiter → GeckoTerminal). `get_market` is DexScreener alone.
 DexScreener rate-limits by IP and this bot is one IP — measured at 48 refusals

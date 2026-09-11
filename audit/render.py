@@ -1880,16 +1880,24 @@ def dormant_picker(rows: list[dict], counts: dict) -> tuple[str, dict | None]:
 
 
 def dormant_card(symbol, mint: str, rows: list[dict],
-                 since: int | None = None) -> tuple[str, dict]:
+                 since: int | None = None,
+                 chain: str | None = None) -> tuple[str, dict]:
     """Who slept, how long, and what they did when they woke up.
 
     Ordered by the sleep rather than by the buy, because that is the question:
     the wallet that had been quiet for fourteen months is the one to look at
     first even if it spent less than the one that woke after eight days.
+
+    `chain` is taken so the card can SAY that positions are not read on an EVM
+    chain. Without it the position line is simply absent there, and an absent
+    line is indistinguishable from a wallet that was read and holds nothing --
+    the omission this codebase has the most rules about.
     """
     # Imported here rather than at the top: watch reads its file on import, and
     # render is imported by things that have no business loading a watch db.
-    from .watch import _span_words
+    # WOKE_MIN_SEC comes from there too rather than being restated, so the
+    # summary line below and the judge's quote cannot drift apart again.
+    from .watch import WOKE_MIN_SEC, _span_words
 
     name = _ticker(symbol) if symbol else mint[:6]
     head = [f"<b>😴 DORMANT BUYERS</b> <i>— {esc(name)}</i>"]
@@ -1918,6 +1926,11 @@ def dormant_card(symbol, mint: str, rows: list[dict],
                     "was being kept. Reading those off the chain now — this "
                     "card fills itself in when they land, in under a "
                     "minute.</i>")
+    # Said once, not implied thirty times by an absent line on every row.
+    if (ch := chains.get(chain)) and ch.is_evm:
+        head.append(f"<i>Positions are not read on {esc(ch.name)} yet, so "
+                    "these rows say who woke up and not what they did with "
+                    "it.</i>")
     head.append("")
 
     # Twelve was the cap and twelve does not fit. Measured on the real
@@ -1940,10 +1953,19 @@ def dormant_card(symbol, mint: str, rows: list[dict],
             bits.append(f"bought {money(r['buyUsd'])}")
         if (r.get("buys") or 1) > 1:
             bits.append(f"{r['buys']} buys since")
-        if r.get("wokeSec"):
+        if (r.get("wokeSec") or 0) >= WOKE_MIN_SEC:
             # The funding hop. A wallet funded twenty minutes before it bought
             # is the more interesting kind of dormant, not the less.
-            bits.append(f"moved {_left(r['wokeSec'])} before buying")
+            #
+            # Gated on the judge's own threshold, and worded in the judge's own
+            # units, because this line and the quote under it are the same claim
+            # and were disagreeing. It read `_left(wokeSec)`, which floors
+            # everything under two minutes to "1m" -- correct where _left is
+            # used for time REMAINING, where "0m left" would be wrong, and a
+            # fabricated minute here. On EVM an approve() lands seconds before
+            # the swap, so 57 of 58 $ASTEROID rows claimed "moved 1m before
+            # buying" over a reasons block that had said nothing of the kind.
+            bits.append(f"moved {_span_words(r['wokeSec'])} before buying")
         if r.get("at"):
             bits.append(_stamp(r["at"]))
         if bits:
@@ -1988,6 +2010,20 @@ def _dormant_position(r: dict) -> str:
     been read yet has no P&L, and "$0" is a claim.
     """
     if not r.get("posAt"):
+        return ""
+    # A walk that came back with nothing in it is not a round trip.
+    #
+    # "sold out" asserts they held this and got out of it, so it needs at least
+    # one leg behind it. A successful walk that found no parseable trades has
+    # heldTokens 0 and cost 0, which renders identically to a wallet that
+    # genuinely exited at breakeven -- the same confusion posAt caused one
+    # layer down, arriving by a different route.
+    #
+    # heldTokens counts as evidence in its own right: a wallet that received
+    # the token rather than buying it has a real bag and no cost basis, and
+    # requiring a buy would hide a position that is sitting right there.
+    if not (r.get("posBuys") or r.get("posSells") or r.get("heldTokens")
+            or r.get("costUsd") or r.get("boughtUsd")):
         return ""
     bits = []
     if r.get("avgEntryMc"):

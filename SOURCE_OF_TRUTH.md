@@ -563,6 +563,20 @@ deployment, so it stays UNKNOWN rather than being assumed equal to the payer.
   age. It is only used by the legacy tracked-wallet path.
 - **EVM has no position walk.** `watch.token_position` is Solana-only, so a Base
   or Ethereum DCA card gets `UNKNOWN` and says so rather than guessing.
+
+  **That was only true of the DCA card.** Corrected 2026-09-11, `.126`: the
+  DORMANT card reached the same Solana-only walk through
+  `watch.backfill_positions`, which had no chain guard at all, and then recorded
+  each failed walk in `posAt` — the field whose meaning is "this position HAS
+  been read". `value_positions` valued the row on the strength of it, found
+  `heldTokens` defaulted to 0, and printed **"sold out · P&L +$0"** about a
+  wallet nobody had read. Reported on a 58-row $ASTEROID list where every row
+  said it. A failure is recorded under `posFailedAt` now, `positions_readable()`
+  owns the chain question for both the backfill and the card's staleness check,
+  and the card states the limitation once instead of leaving an empty line on
+  every row. The lesson is the one `backfill_gaps` already carries twenty lines
+  up: **a fix applied to one of two sibling backfills is half a fix**, and the
+  half that was missed is the one nobody re-read.
 - **Nothing writes `data.transactions`**, so `bot`/`arbitrage` scores return
   `None` in production. The engine is correct; the feed does not exist.
 - **Two `alerts` tables** remain, deliberately. The legacy one is a dedup

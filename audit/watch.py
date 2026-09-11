@@ -248,6 +248,19 @@ def is_watching(mint: str, chat_id) -> bool:
 
 DORMANT_LABELS = ("dormant_7d", "dormant_10d")
 
+# Below this, "it woke up and then moved" is not a claim the data supports.
+#
+# On an EVM chain a buy is almost always preceded by an `approve()` a few
+# seconds earlier, and the swap itself lands in the wallet's own history too, so
+# `waking_span` legitimately returns single-digit seconds for most buyers. That
+# is one cluster of activity, not a wallet stirring and then acting on it.
+#
+# Both judges and the dormant card read this ONE constant, because they did not
+# and the card contradicted itself: the summary said "moved 1m before buying"
+# above a reasons block that had declined to say any such thing. Reported on a
+# 58-row $ASTEROID list where all but one row read "moved 1m".
+WOKE_MIN_SEC = 60
+
 
 def dormant_buyers(mint: str, chat_id) -> list[dict]:
     """Every dormant wallet that bought this token since THIS chat started.
@@ -303,6 +316,10 @@ def dormant_buyers(mint: str, chat_id) -> list[dict]:
                     # worked out at the render, from one price for the card,
                     # rather than stored per wallet and wrong within the hour.
                     "posAt": rec.get("posAt") or 0,
+                    # When the read was ATTEMPTED and failed, which is not the
+                    # same fact as posAt and must never be collapsed into it:
+                    # posAt is what licenses the card to value the row.
+                    "posFailedAt": rec.get("posFailedAt") or 0,
                     "heldTokens": rec.get("heldTokens") or 0,
                     "costUsd": rec.get("costUsd") or 0,
                     "boughtUsd": rec.get("boughtUsd") or 0,
@@ -502,6 +519,19 @@ POSITION_ROWS = 12
 POSITION_TTL = 6 * 3600
 
 
+def positions_readable(mint: str) -> bool:
+    """Can this token's positions be walked at all?
+
+    One function rather than an `is_evm` test at each call site, because there
+    are two and they must agree: the backfill decides whether to read, and the
+    card's staleness check decides whether to ASK for a read. With only the
+    first of them chain-aware, every open of an EVM dormant card would queue a
+    background fill that had already decided to do nothing.
+    """
+    on = chains.get((_db["tokens"].get(mint) or {}).get("chain"))
+    return not on.is_evm
+
+
 async def backfill_positions(mint: str, chat_id, sol_price: float | None = None,
                              limit: int = POSITION_ROWS) -> int:
     """What each sleeper actually did with the token: cost, bag, realised.
@@ -512,10 +542,25 @@ async def backfill_positions(mint: str, chat_id, sol_price: float | None = None,
     within the hour; a stored token count stays right until they trade again.
 
     Read only for the rows that get shown, and only once every few hours.
+
+    Solana only, and it returns 0 rather than trying elsewhere. `token_position`
+    walks a token ACCOUNT's signature history through Helius, and an 0x wallet
+    has no such account -- so on an EVM token this asked Solana about every row,
+    got None for every row, and then stamped each failure as a completed read.
+    See the posFailedAt note below for what the card did with that.
+    `backfill_gaps` learned the same lesson one function up; the fix was applied
+    there and missed here.
     """
+    if not positions_readable(mint):
+        return 0
+
     rows = [r for r in dormant_buyers(mint, chat_id)][:limit]
     now = int(time.time())
-    todo = [r for r in rows if now - (r.get("posAt") or 0) > POSITION_TTL]
+    # A failed read counts toward the TTL as well, so the don't-retry-on-every-
+    # open behaviour survives it being recorded separately from a success.
+    todo = [r for r in rows
+            if now - max(r.get("posAt") or 0,
+                         r.get("posFailedAt") or 0) > POSITION_TTL]
     if not todo:
         return 0
 
@@ -536,9 +581,21 @@ async def backfill_positions(mint: str, chat_id, sol_price: float | None = None,
                 if not isinstance(rec, dict):
                     continue
                 if not isinstance(p, dict):
-                    # Marked anyway, so a wallet whose history will not parse
-                    # is not retried on every open.
-                    rec["posAt"] = now
+                    # A failed read is not a position of zero.
+                    #
+                    # This used to set posAt -- the field whose whole meaning is
+                    # "this position HAS been read". value_positions took a
+                    # truthy posAt as permission to value the row, found
+                    # heldTokens defaulted to 0, and the card printed
+                    # "sold out - P&L +$0" about a wallet nobody had managed to
+                    # read. On an EVM token that was every row at once: reported
+                    # as 58 sleepers who had each exited at exactly breakeven.
+                    #
+                    # Its own key, so a wallet whose history will not parse is
+                    # still not retried on every open -- which is the thing this
+                    # branch exists for -- without the failure being mistaken
+                    # for an answer.
+                    rec["posFailedAt"] = now
                     continue
                 rec.update({
                     "posAt": now,
@@ -550,6 +607,9 @@ async def backfill_positions(mint: str, chat_id, sol_price: float | None = None,
                     "posBuys": p.get("buys") or 0,
                     "posSells": p.get("sells") or 0,
                     "posPartial": bool(p.get("partial"))})
+                # An earlier failure, cleared. Left behind, it would keep a
+                # row that reads fine now looking like it had never been read.
+                rec.pop("posFailedAt", None)
                 done += 1
         _save()
     return done
@@ -1703,7 +1763,7 @@ async def judge_base(client, leg: dict, entry: dict) -> dict | None:
         last = time.gmtime(int(leg["ts"] - gap))
         reasons.append(f"silent for {_span_words(gap)} before this — last active "
                        + time.strftime("%b %d %Y, %H:%M UTC", last))
-        if woke >= 60:
+        if woke >= WOKE_MIN_SEC:
             reasons.append(f"woke up {_span_words(woke)} before the buy and "
                            "moved straight into it")
 
@@ -1968,7 +2028,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
         # What it did on the way to the buy. A wallet funded from an exchange
         # minutes before it bought is the more interesting version of dormant,
         # not the less -- and the funding hop is exactly what used to hide it.
-        if woke >= 60:
+        if woke >= WOKE_MIN_SEC:
             reasons.append(f"woke up {_span_words(woke)} before the buy and "
                            "moved straight into it")
 

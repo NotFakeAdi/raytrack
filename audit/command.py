@@ -735,7 +735,8 @@ async def _dormant_fill(client, tg, chat_id: int, mid: int, mint: str,
         seat = (entry.get("chats") or {}).get(str(chat_id)) or {}
         text, kb = dormant_card(entry.get("symbol"), mint,
                                 await _dormant_rows(client, mint, chat_id),
-                                since=seat.get("at"))
+                                since=seat.get("at"),
+                                chain=entry.get("chain"))
         if not filled:
             text += ("\n<i>Nothing came back — either the index would not "
                      "answer, or those wallets have been active since and no "
@@ -948,12 +949,21 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
         # up immediately saying so, and rewrites itself when the numbers land:
         # a card that answers in one step is worth thirty seconds of "reading".
         stale = int(time.time()) - watch.POSITION_TTL
-        if any((not r["gapSec"] and not r.get("checked"))
-               or (r.get("posAt") or 0) < stale for r in rows[:watch.POSITION_ROWS]):
+        # A position worth re-reading, but only on a chain that can read one.
+        # Asking about posAt on an EVM token queued a fill on every single open,
+        # because nothing there ever sets it -- and a failed read is recorded
+        # under posFailedAt now, so both have to count toward the TTL or the
+        # same unreadable wallet is retried forever.
+        pos_stale = watch.positions_readable(target) and any(
+            max(r.get("posAt") or 0, r.get("posFailedAt") or 0) < stale
+            for r in rows[:watch.POSITION_ROWS])
+        if pos_stale or any(not r["gapSec"] and not r.get("checked")
+                            for r in rows[:watch.POSITION_ROWS]):
             asyncio.create_task(
                 _dormant_fill(client, tg, chat_id, mid, target, edit_now=False))
         text, kb = dormant_card(entry.get("symbol"), target, rows,
-                                since=seat.get("at"))
+                                since=seat.get("at"),
+                                chain=entry.get("chain"))
         await _safe_edit(client, tg, chat_id, mid, text, markup=kb)
         return True
 

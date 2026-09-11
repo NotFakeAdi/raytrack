@@ -3893,6 +3893,165 @@ def test_a_sleeper_row_says_what_the_position_did():
           'm.get("priceUsd")' in price, True)
 
 
+def test_an_unreadable_position_is_not_a_wallet_that_sold_out():
+    """Reported on a 58-row $ASTEROID dormant list: every single row read
+    "sold out · P&L +$0", and not one of them showed what it had paid.
+
+    They had not sold out. $ASTEROID is on Base, `token_position` walks a token
+    ACCOUNT's signatures through Helius, and an 0x wallet has no such account --
+    so the walk returned None for all 58. `backfill_positions` then stamped each
+    failure into `posAt`, which is the one field whose meaning is "this position
+    HAS been read". `value_positions` took that as permission to value the row,
+    found `heldTokens` defaulted to 0, and the card reported 58 sleepers who had
+    each exited at exactly breakeven.
+
+    `backfill_gaps` had already been fixed for this same confusion one function
+    up; the fix was applied there and missed here.
+    """
+    import asyncio
+    import inspect
+
+    from audit import render, watch
+
+    # --- the render: three different facts must read differently -------------
+    base = {"wallet": "W", "gapSec": 90 * 86400, "at": 0,
+            "heldTokens": 0, "costUsd": 0, "realisedUsd": 0,
+            "posBuys": 0, "posSells": 0}
+    rows = [dict(base, wallet="Wfailed", posAt=0, posFailedAt=1),
+            dict(base, wallet="Wempty", posAt=1),
+            dict(base, wallet="Wsold", posAt=1, costUsd=498, boughtUsd=498,
+                 realisedUsd=14, posBuys=1, posSells=1)]
+    watch.value_positions(rows, 0.0000123, 1e9)
+    line = {r["wallet"]: render._dormant_position(r) for r in rows}
+
+    check("a position that could not be read claims nothing",
+          line["Wfailed"], "")
+    check("and in particular does not say sold out",
+          "sold out" in line["Wfailed"], False)
+    check("nor print a P&L of zero",
+          "P&amp;L" in line["Wfailed"], False)
+    check("a walk that found no trades claims nothing either",
+          line["Wempty"], "")
+    check("a wallet that really exited still says so",
+          "sold out" in line["Wsold"], True)
+    check("and shows the cost that proves it held any",
+          "paid <b>$498</b>" in line["Wsold"], True)
+
+    # --- the call: a failure must not be recorded as a reading ---------------
+    src = inspect.getsource(watch.backfill_positions)
+    check("a failed read is recorded under its own key",
+          'rec["posFailedAt"] = now' in src, True)
+    check("and never as posAt, which is what licenses the card to value it",
+          'rec["posAt"] = now' in src, False)
+    check("both count toward the TTL, so one is not retried forever",
+          'r.get("posFailedAt")' in src, True)
+    check("and dormant_buyers carries it, or the TTL cannot see it",
+          '"posFailedAt"' in inspect.getsource(watch.dormant_buyers), True)
+
+    # --- the call, behaviourally: a walk that returns None ------------------
+    MINT = "MzzasteroidPositionFailureRegression000000001"
+    watch._db["tokens"][MINT] = {
+        "symbol": "ASTEROID", "chain": "solana", "pool": "p",
+        "chats": {"7": {"at": 1, "until": 9e18}},
+        "alerted": {"Wa": {"at": 5, "labels": ["dormant_10d"], "gapSec": 99 * 86400,
+                           "buyUsd": 498, "buyTs": 5, "buys": 1}}}
+    real, watch.token_position = watch.token_position, None
+    try:
+        async def _none(*a, **k):
+            return None
+        watch.token_position = _none
+        asyncio.run(watch.backfill_positions(MINT, 7, sol_price=210.0))
+        rec = watch._db["tokens"][MINT]["alerted"]["Wa"]
+        check("a walk that answers None leaves posAt alone",
+              rec.get("posAt") or 0, 0)
+        check("and records the attempt instead", bool(rec.get("posFailedAt")), True)
+        got = render._dormant_position(
+            watch.value_positions(watch.dormant_buyers(MINT, 7), 0.0000123, 1e9)[0])
+        check("so the card prints no position for it", got, "")
+
+        # --- and it does not ask Solana about an 0x wallet at all -----------
+        asked = []
+
+        async def _spy(*a, **k):
+            asked.append(a)
+            return None
+        watch.token_position = _spy
+        watch._db["tokens"][MINT]["chain"] = "base"
+        n = asyncio.run(watch.backfill_positions(MINT, 7, sol_price=210.0))
+        check("an EVM token is not walked at all", asked, [])
+        check("and the backfill reports it did nothing", n, 0)
+        check("one function owns that fact, not each call site",
+              watch.positions_readable(MINT), False)
+    finally:
+        watch.token_position = real
+        watch._db["tokens"].pop(MINT, None)
+
+    # The card has to SAY it, or an absent line reads as a wallet holding
+    # nothing -- the omission this codebase has the most rules about.
+    card, _ = render.dormant_card("ASTEROID", "0xabc", [dict(base, posAt=0)],
+                                  chain="base")
+    check("an EVM card says positions are not read there",
+          "Positions are not read on Base" in card, True)
+    check("and a Solana card does not say it",
+          "Positions are not read" in
+          render.dormant_card("BONK", "Mbonk", [dict(base, posAt=0)],
+                              chain="solana")[0], False)
+
+    from audit import command as ac
+    caller = inspect.getsource(ac.handle_callback)
+    check("the caller hands the card its chain",
+          'chain=entry.get("chain")' in caller, True)
+    check("and does not queue a fill that has already decided to do nothing",
+          "watch.positions_readable(" in caller, True)
+
+
+def test_the_wake_up_line_cannot_claim_a_minute_the_judge_would_not():
+    """From the same $ASTEROID report: 57 of 58 rows said "moved 1m before
+    buying", and most carried no "woke up ... before the buy" quote underneath.
+
+    Both statements came from `wokeSec`, and the card was contradicting itself.
+    The judges only assert the quote at 60 seconds and up; the summary line ran
+    through `_left`, which floors everything under two minutes to "1m" -- right
+    where `_left` reports time REMAINING, since "0m left" would be wrong, and a
+    fabricated minute here. On an EVM chain an approve() lands seconds before
+    the swap, so almost every buyer tripped it.
+    """
+    import inspect
+
+    from audit import render, watch
+
+    base = {"wallet": "W", "gapSec": 90 * 86400, "at": 0, "buyUsd": 100,
+            "posAt": 0, "heldTokens": 0, "costUsd": 0}
+
+    def summary(sec):
+        card, _ = render.dormant_card("T", "Mt", [dict(base, wokeSec=sec)],
+                                      chain="solana")
+        return card
+
+    check("a gap of seconds is not reported as a minute",
+          "moved" in summary(13), False)
+    check("nor is 59 seconds", "moved" in summary(59), False)
+    check("the judge's own threshold is where it starts",
+          "moved" in summary(watch.WOKE_MIN_SEC), True)
+    check("and it is worded in the judge's units, not _left's",
+          "moved 33 minutes before buying" in summary(1980), True)
+    check("so it agrees with the quote the judge writes",
+          f"{watch._span_words(1980)} before" in summary(1980), True)
+
+    # One constant, read by all three, because three copies drifted once.
+    src = inspect.getsource(watch)
+    check("neither judge carries a bare 60", "woke >= 60:" in src, False)
+    check("both read the named threshold", src.count("woke >= WOKE_MIN_SEC"), 2)
+    check("and the card reads the same one, imported not restated",
+          "from .watch import WOKE_MIN_SEC" in inspect.getsource(render), True)
+
+    # _left is shared with the watch-expiry lines, where the floor is correct.
+    check("_left still floors a minute for time remaining",
+          render._left(13), "1m")
+    check("and the dormant row no longer uses it",
+          "_left(r['wokeSec'])" in inspect.getsource(render.dormant_card), False)
+
+
 def test_a_missing_sleep_length_is_recoverable_not_a_shrug():
     """Reported with a screenshot of 27 rows all reading "for how long is no
     longer on record". The alert HAD said it -- "silent for 15 days before

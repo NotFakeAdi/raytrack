@@ -16,6 +16,34 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.11.126",
+        "headline": "The dormant list stops saying every sleeper sold out",
+        "fixed": [
+            "<b>Every row of a dormant list on Ethereum or Base read “sold "
+            "out · P&amp;L +$0”</b>. None of them had. Positions are read by "
+            "walking a Solana token account, which an <code>0x</code> wallet "
+            "does not have, so the read failed for every wallet — and the "
+            "failure was then filed as a completed reading of a position worth "
+            "nothing. Reported on a 58-row $ASTEROID list where all 58 said "
+            "it. A position that could not be read now says nothing at all, "
+            "and the card says once that positions are not read on that chain "
+            "yet rather than leaving a blank on every row.",
+            "<b>“moved 1m before buying” on almost every sleeper.</b> Anything "
+            "under two minutes was being rounded up to a minute, and on "
+            "Ethereum and Base the approval that precedes a swap lands seconds "
+            "before it — so the line appeared for nearly every buyer, "
+            "including the ones the bot itself had declined to make that claim "
+            "about lower down the same card. It now starts where the alert's "
+            "own wording starts, and says “moved 33 minutes before buying” in "
+            "the same words as the quote underneath it.",
+        ],
+        "known": [
+            "Average entry, bag and P&amp;L on a dormant row are still "
+            "<b>Solana only</b>. The card states that where it applies instead "
+            "of implying it with an empty line.",
+        ],
+    },
+    {
         "version": "2026.09.11.125",
         "headline": "/deployerstatus right after a restart",
         "fixed": [

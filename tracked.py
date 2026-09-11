@@ -57,8 +57,12 @@ def onboard_card(count: int) -> tuple[str, dict]:
     return text, kb
 
 
-def panel(chat_id, page: int = 0) -> tuple[str, dict]:
-    """What this chat follows, and the switches for changing it."""
+def panel(chat_id, page: int = 0, note: str | None = None) -> tuple[str, dict]:
+    """What this chat follows, and the switches for changing it.
+
+    `note` is one line of trusted HTML under the title -- what the last button
+    did, and who pressed it, for the buttons that change the whole room.
+    """
     everything = sorted(store.all())
     own = trackprefs.followed(chat_id)
     following = everything if own is None else [w for w in own if w in everything]
@@ -66,6 +70,8 @@ def panel(chat_id, page: int = 0) -> tuple[str, dict]:
     on = trackprefs.wants_alerts(chat_id)
 
     L = ["📡 <b>TRACKED WALLETS</b>", ""]
+    if note:
+        L += [note, ""]
     if own is None:
         L.append(f"Following <b>all {len(everything)}</b>, including any added later.")
     else:
@@ -114,9 +120,17 @@ def panel(chat_id, page: int = 0) -> tuple[str, dict]:
                      for label, secs in alertprefs.OFFERS])
     elif on:
         rows.append([{"text": "▶ Resume now", "callback_data": "tw|resume|0"}])
+    # Remove all is THIS chat only, like /remove: the wallets stay tracked for
+    # every other room, and "Follow all" is the way back. It asks first
+    # (tw|rmq) because one tap silences the room's wallet alerts.
+    tail = []
     if own is not None:
-        rows.append([{"text": f"📋 Follow all {len(everything)}",
-                      "callback_data": "tw|all|keep"}])
+        tail.append({"text": f"📋 Follow all {len(everything)}",
+                     "callback_data": "tw|all|keep"})
+    if following:
+        tail.append({"text": "🗑 Remove all", "callback_data": "tw|rmq|0"})
+    if tail:
+        rows.append(tail)
     if following and len(following) > PER_PAGE:
         pages = (len(following) + PER_PAGE - 1) // PER_PAGE
         rows.append([
@@ -125,6 +139,42 @@ def panel(chat_id, page: int = 0) -> tuple[str, dict]:
             {"text": "Next ›", "callback_data": f"tw|page|{(page + 1) % pages}"},
         ])
     return "\n".join(L)[:CAP], {"inline_keyboard": rows}
+
+
+def remove_all_confirm(chat_id) -> tuple[str, dict]:
+    """Asked before a chat stops following every tracked wallet."""
+    everything = sorted(store.all())
+    own = trackprefs.followed(chat_id)
+    n = len(everything) if own is None else len([w for w in own if w in everything])
+    text = "\n".join([
+        "🗑 <b>Remove all tracked wallets from this chat?</b>",
+        "",
+        f"This chat stops following all <b>{n}</b>, and their buy alerts stop "
+        "here.",
+        "",
+        "<i>Other chats keep theirs, and the wallets stay tracked. "
+        "📋 Follow all brings them back in one tap.</i>",
+    ])
+    kb = {"inline_keyboard": [[
+        {"text": "🗑 Yes, remove all", "callback_data": "tw|rma|0"},
+        {"text": "↩ Keep them", "callback_data": "tw|page|0"},
+    ]]}
+    return text, kb
+
+
+def remove_all(chat_id) -> int:
+    """Stop following every wallet HERE. Returns how many were followed.
+
+    The shared registry is not touched -- the same rule /remove follows, and
+    the one the panel states. Emptying the registry would silence every other
+    room and take the wallets off the webhook.
+    """
+    everything = set(store.all())
+    own = trackprefs.followed(chat_id)
+    n = len(everything) if own is None else len([w for w in own if w in everything])
+    trackprefs.set_prefs(chat_id, mode=trackprefs.CUSTOM, wallets=[],
+                         onboarded=True)
+    return n
 
 
 def landing(chat_id) -> tuple[str, dict]:

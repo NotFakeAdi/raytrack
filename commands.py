@@ -597,19 +597,38 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
                      reply_markup=kb)
             return
 
-        page = 0
+        if parts[1] == "rmq":
+            # Asked first: one tap here silences the room's wallet alerts.
+            text, kb = tracked.remove_all_confirm(chat_id)
+            await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                     text=text, parse_mode="HTML", disable_web_page_preview=True,
+                     reply_markup=kb)
+            return
+
+        page, note = 0, None
         if parts[1] == "page":
             page = int(parts[2])
+        elif parts[1] == "rma":
+            n = tracked.remove_all(chat_id)
+            note = (f"🗑 <i>Removed all {n} from this chat — by "
+                    f"{pressed_by}.</i>")
         elif parts[1] == "pause":
             alertprefs.pause(chat_id, int(parts[2]))
         elif parts[1] == "resume":
             alertprefs.resume(chat_id)
         elif parts[1] == "all":
             trackprefs.set_prefs(chat_id, mode=trackprefs.ALL, onboarded=True)
+        elif trackprefs.is_onboarded(chat_id):
+            # The panel's alerts switch. It went through onboard(), which also
+            # reset the list to "follow all" -- so a chat that had picked its
+            # own wallets, or removed them all, was quietly following every
+            # one again after turning alerts off. Now it flips alerts only.
+            trackprefs.set_prefs(chat_id, alerts=(parts[1] == "on"))
         else:
+            # A first-run card from before the "setup" prefix still means setup.
             trackprefs.onboard(chat_id, keep=(parts[2] == "keep"),
                                alerts=(parts[1] == "on"), seed=[])
-        text, kb = tracked.panel(chat_id, page)
+        text, kb = tracked.panel(chat_id, page, note=note)
         await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
                  text=text, parse_mode="HTML", disable_web_page_preview=True,
                  reply_markup=kb)

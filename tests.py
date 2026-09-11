@@ -2170,6 +2170,103 @@ def test_the_deployintel_panel_says_what_it_actually_sends():
           "intelligence-only" in text and "Solana today" not in text, True)
 
 
+def test_a_chat_can_remove_all_its_tracked_wallets_and_only_its_own():
+    """Asked for: one button on /trackedwallets that removes them all.
+
+    THIS chat only. The panel already says "Removing only affects this chat",
+    and /remove works that way; a button that emptied the shared registry
+    would silence every other room and take the wallets off the webhook.
+
+    It also exposed a bug: the alerts switch went through onboard(), which
+    resets the list to "follow all" -- so turning alerts off after removing
+    everything silently re-followed all of them.
+    """
+    import asyncio
+    import commands
+    import store
+    import tracked
+    import trackprefs
+
+    reg = {"W1": {"tier": "A"}, "W2": {"tier": "B"}, "W3": {"tier": "B"}}
+    removed = []
+    real = (store.all, store.get, store.remove, dict(trackprefs._db))
+    store.all = lambda: dict(reg)
+    store.get = lambda a: reg.get(a)
+    store.remove = lambda a: removed.append(a) or (True, "removed")
+    trackprefs._db = {
+        "111": {"mode": trackprefs.ALL, "alerts": True, "onboarded": True},
+        "222": {"mode": trackprefs.CUSTOM, "wallets": ["W1", "W2"],
+                "alerts": True, "onboarded": True}}
+
+    sent = []
+
+    class Resp:
+        status_code = 200
+
+        def json(self):
+            return {"ok": True, "result": {"message_id": 1}}
+
+    class Client:
+        async def post(self, url, **kw):
+            sent.append((url, kw.get("json") or {}))
+            return Resp()
+
+        async def get(self, url, **kw):
+            return Resp()
+
+    def press(data, chat=111):
+        sent.clear()
+        asyncio.run(commands.handle_callback(Client(), {
+            "id": "cb", "data": data, "from": {"id": 42, "username": "tester"},
+            "message": {"chat": {"id": chat, "type": "supergroup"},
+                        "message_id": 9}}))
+        edits = [b for u, b in sent if u.endswith("/editMessageText")]
+        return edits[-1] if edits else {}
+
+    try:
+        text, kb = tracked.panel(111)
+        datas = [b["callback_data"] for r in kb["inline_keyboard"] for b in r]
+        check("the panel offers Remove all", "tw|rmq|0" in datas, True)
+        check("every callback fits", all(len(d.encode()) <= 64 for d in datas),
+              True)
+
+        body = press("tw|rmq|0")
+        check("it asks first", "Remove all tracked wallets" in body.get("text", ""),
+              True)
+        check("says how many, and that other chats keep theirs",
+              "all <b>3</b>" in body["text"] and "Other chats keep theirs"
+              in body["text"], True)
+        check("asking changes nothing", trackprefs.followed(111), None)
+
+        body = press("tw|rma|0")
+        check("yes removes every wallet here", trackprefs.followed(111), [])
+        check("and this chat hears none of them",
+              any(trackprefs.follows(111, w) for w in reg), False)
+        check("another chat keeps its own list",
+              trackprefs.followed(222), ["W1", "W2"])
+        check("and still follows them", trackprefs.follows(222, "W1"), True)
+        check("the shared registry is untouched", removed, [])
+        check("the panel says what happened and who did it",
+              "Removed all 3" in body.get("text", "") and "@tester" in body["text"],
+              True)
+        kb = str(body.get("reply_markup"))
+        check("and offers the way back", "tw|all|keep" in kb, True)
+        check("with nothing left to remove", "tw|rmq|0" in kb, False)
+
+        press("tw|off|keep")
+        check("turning alerts off keeps the list as it is",
+              trackprefs.followed(111), [])
+        check("and does turn them off", trackprefs.wants_alerts(111), False)
+        press("tw|on|keep")
+        check("turning them back on does not re-follow everything",
+              trackprefs.followed(111), [])
+
+        press("tw|all|keep")
+        check("Follow all brings them all back", trackprefs.followed(111), None)
+    finally:
+        store.all, store.get, store.remove, trackprefs._db = real
+
+
 def test_privacy_mode_is_re_read_while_running():
     """Privacy is flipped in BotFather, not here. The bot read it once at boot,
     so the moment it was turned off the running process still reported the old

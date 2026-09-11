@@ -16,6 +16,21 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.11.123",
+        "headline": "Remove all tracked wallets in one tap",
+        "added": [
+            "<b>🗑 Remove all on /trackedwallets.</b> One tap, with a check "
+            "first, and this chat stops following every tracked wallet. Only "
+            "this chat: other chats keep theirs and the wallets stay tracked. "
+            "«📋 Follow all» brings them back.",
+        ],
+        "fixed": [
+            "<b>Turning alerts off no longer resets your wallet list.</b> A "
+            "chat that had picked its own wallets was quietly following all of "
+            "them again after pressing «Turn alerts off».",
+        ],
+    },
+    {
         "version": "2026.09.11.122",
         "headline": "Fixes from a full release check",
         "notes": [

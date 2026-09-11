@@ -13,6 +13,7 @@ anybody wanted them or not. Now the recurring work is something a person asks
 for, per token, per room, with an expiry; `run_tracking` below is the only
 recurring paid work left, and a pass with nothing due is one indexed query.
 """
+import hmac
 import asyncio, json, os, time, httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response
@@ -1245,7 +1246,12 @@ async def followup_worker() -> None:
 
 @app.post("/helius")
 async def hook(req: Request):
-    if WEBHOOK_SECRET and req.headers.get("authorization") != WEBHOOK_SECRET:
+    # Constant-time, like the dashboard's `_auth`. `!=` returns at the first
+    # differing byte, which leaks the secret a character at a time to anyone
+    # who can time enough requests -- impractical over the internet, and free
+    # to rule out.
+    if WEBHOOK_SECRET and not hmac.compare_digest(
+            str(req.headers.get("authorization") or ""), WEBHOOK_SECRET):
         return Response(status_code=401)
     try:
         body = await req.json()
@@ -1506,7 +1512,9 @@ def _fresh_update(upd: dict) -> bool:
 
 @app.post("/telegram")
 async def telegram(req: Request):
-    if TG_SECRET and req.headers.get("x-telegram-bot-api-secret-token") != TG_SECRET:
+    if TG_SECRET and not hmac.compare_digest(
+            str(req.headers.get("x-telegram-bot-api-secret-token") or ""),
+            TG_SECRET):
         return Response(status_code=401)
     try:
         upd = await req.json()

@@ -151,6 +151,21 @@ def panel(chat_id) -> tuple[str, dict]:
     L.append(" ".join(f"{'✅' if s['filters'].get(k) else '⬜'}"
                       f"{html.escape(n.replace('Exclude ', ''))}"
                       for k, n in st.FILTERS.items()))
+    L.append("")
+
+    # Empty and "every box ticked" are different selections, and the panel
+    # has to say which: empty admits launches nothing could attribute (the
+    # majority), a full selection does not.
+    from intel import launchpads
+    picked_p = s.get("protocols") or []
+    L.append("<b>Launchpads</b>")
+    if not picked_p:
+        L.append("Any — including launches no platform could be "
+                 "established for")
+    else:
+        L.append(html.escape(", ".join(launchpads.display(k)
+                                       for k in picked_p)))
+        L.append("<i>only launches established to come from these</i>")
     return "\n".join(L), keyboard(chat_id, s)
 
 
@@ -166,6 +181,8 @@ def keyboard(chat_id, s: dict | None = None) -> dict:
     ], [
         {"text": "🧹 Filters", "callback_data": f"{PREFIX}m|filt"},
         {"text": "⛓ Chains", "callback_data": f"{PREFIX}m|chain"},
+    ], [
+        {"text": "🚀 Launchpads", "callback_data": f"{PREFIX}m|proto"},
     ]]
     return {"inline_keyboard": rows}
 
@@ -203,6 +220,35 @@ def submenu(chat_id, which: str) -> tuple[str, dict]:
         rows = [[{"text": f"{'✅' if s['filters'].get(k) else '⬜'} {n}",
                   "callback_data": f"{PREFIX}t|filters|{k}"}]
                 for k, n in st.FILTERS.items()]
+    elif which == "proto":
+        from intel import launchpads
+        picked = set(s.get("protocols") or [])
+        head = ["🚀 <b>Launchpads</b>",
+                "<i>Only alert on launches established to come from the "
+                "platforms you tick. Tick nothing to hear about every "
+                "platform — including launches nothing could attribute.</i>",
+                ""]
+        rows = []
+        for key in st._protocol_keys():
+            proto = launchpads.get(key, include_retired=False) or {}
+            mark = "✅" if key in picked else "⬜"
+            how = {launchpads.CONF_VERIFIED: "its own creation program",
+                   launchpads.PROVIDER: "a provider's label"}.get(
+                       proto.get("attribution_capability"), "unproven")
+            # How it is attributed goes in the MESSAGE; a button label is
+            # truncated on a phone and the name is the part that has to fit.
+            head.append(f"{mark} <b>{html.escape(proto.get('display_name', key))}"
+                        f"</b> — identified by {html.escape(how)}")
+            rows.append([{"text": f"{mark} {proto.get('display_name', key)}",
+                          "callback_data": f"{PREFIX}t|protocols|{key}"}])
+        head += ["", "<i><b>All platforms</b> ticks every box, which still "
+                 "leaves out launches no platform could be established for. "
+                 "<b>Any</b> removes the filter.</i>"]
+        title = "\n".join(head)
+        rows.append([
+            {"text": "✅ All platforms", "callback_data": f"{PREFIX}pa"},
+            {"text": "🌐 Any", "callback_data": f"{PREFIX}pc"},
+        ])
     elif which == "chain":
         head = ["⛓ <b>Chains</b>",
                 "<i>Which chains to watch for new launches.</i>", ""]
@@ -287,6 +333,12 @@ def handle(chat_id, data: str, *, uid=None) -> tuple[str, dict] | None:
         return panel(chat_id)
     if rest.startswith("m|"):
         return submenu(chat_id, rest[2:])
+    if rest == "pa":
+        st.select_all_protocols(chat_id, updated_by=uid)
+        return submenu(chat_id, "proto")
+    if rest == "pc":
+        st.clear_protocols(chat_id, updated_by=uid)
+        return submenu(chat_id, "proto")
     if rest.startswith("c|"):
         cycle(chat_id, rest[2:], uid=uid)
         return submenu(chat_id, "thr")
@@ -302,5 +354,6 @@ def handle(chat_id, data: str, *, uid=None) -> tuple[str, dict] | None:
             return submenu(chat_id, "trig")
         st.toggle(chat_id, group, key, updated_by=uid)
         return submenu(chat_id, {"triggers": "trig", "filters": "filt",
-                                 "chains": "chain"}.get(group, "trig"))
+                                 "chains": "chain",
+                                 "protocols": "proto"}.get(group, "trig"))
     return None

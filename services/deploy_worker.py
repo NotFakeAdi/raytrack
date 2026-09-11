@@ -40,6 +40,7 @@ from audit import chains
 from data import deploy_store, engine
 from intel import deploy_disposition as disposition
 from intel import deploy_priority
+from intel import launchpads
 from intel import deploy_funnel as funnel
 from intel import deploy_resolution as disposition_rs
 from intel import actionability, deploy_risk, token_validation
@@ -157,7 +158,14 @@ async def collect(client, *, now=None) -> dict:
     # of them -- so it was always exactly equal to `detected` and said nothing.
     # The row count either side of the loop is what "new candidates" means, and
     # it is also the arrival rate the drain estimate needs.
-    before = engine.scalar("SELECT COUNT(*) AS n FROM deployments") or 0
+    #
+    # Bracketed by id rather than by two whole-table COUNT(*)s. Nothing ever
+    # deletes a deployment -- the record is the product -- so the table only
+    # grows, and on Postgres a COUNT(*) is a scan of all of it, twice a pass,
+    # getting slower every day. Rows past the highest id seen before the loop
+    # are exactly the rows the loop added: the same number, read from the
+    # primary key.
+    before = engine.scalar("SELECT MAX(id) AS n FROM deployments") or 0
     unwritten: set = set()
 
     for ev in events:
@@ -176,14 +184,20 @@ async def collect(client, *, now=None) -> dict:
             chains.get(ev["chain"]), ev.get("detected_at"))
         if deploy_store.record_deployment(
                 ev, None, stage=1, priority=pri.score,
-                priority_why=pri.as_dict()):
+                priority_why=pri.as_dict(),
+                # The venue is free on the event, so every detection gets the
+                # platform it can support -- WEAK, never upgrading anything.
+                # A re-poll of an already-attributed pool cannot downgrade it:
+                # `record_deployment` keeps the stronger stored verdict.
+                protocol=launchpads.attribute(venue=ev.get("dex"))):
             out["touched"] += 1
         else:
             # @safe swallowed a write. Do not step the cursor past a range
             # whose rows are not in the store.
             unwritten.add(ev.get("chain"))
-    after = engine.scalar("SELECT COUNT(*) AS n FROM deployments") or 0
-    out["stored"] = max(0, int(after) - int(before))
+    out["stored"] = int(engine.scalar(
+        "SELECT COUNT(*) AS n FROM deployments WHERE id > ?",
+        (int(before),)) or 0)
 
     for key, block in pending_cursor.items():
         if key in unwritten:
@@ -268,6 +282,29 @@ async def pass_once(client, *, send=None, now: int | None = None,
     claimed = deploy_store.claim_for_enrichment(limit=budget)
     out["queued"] = len(claimed)
 
+    # §A2: the provider's launchpad label, read for the CLAIMED Solana rows
+    # that do not have one yet. The pool feed never carried it -- every live
+    # event arrived with launchpad=None -- so `attribute()` had only ever run
+    # on creation programs, and Jupiter Studio, which has no program, could
+    # never be attributed at all. One batched read per eight mints on a
+    # provider already in use (the batch size is the one `market` measured),
+    # on at most `budget` rows a pass: five calls, not one per detection.
+    want = [r["token"] for r in claimed
+            if r.get("chain") == "solana" and not r.get("launchpad_label")]
+    out["labels_fetched"] = 0
+    if want:
+        try:
+            from audit import market as _market
+            got = await _market.jupiter_markets(client, want)
+            for r in claimed:
+                lab = (got.get(r["token"]) or {}).get("launchpad")
+                if lab:
+                    r["launchpad_label"] = lab
+                    out["labels_fetched"] += 1
+        except Exception as e:                               # noqa: BLE001
+            # A label is evidence we did not get, never a reason to stop.
+            out["errors"]["launchpad_labels"] = f"{type(e).__name__}"
+
     for row in claimed:
         # `tradeable` and `fresh` are DERIVED, not stored -- the feed computed
         # them at poll time from fields that never reach the table. Rebuilding
@@ -293,6 +330,10 @@ async def pass_once(client, *, send=None, now: int | None = None,
               # §A3: the free rejection reads this. Without it on the rebuilt
               # event, every established token would be enriched again.
               "mint_windows": row.get("mint_windows"),
+              # §C2: the venue and provider label, carried back so a claimed
+              # candidate is attributed on everything detection saw.
+              "dex": row.get("venue"),
+              "launchpad": row.get("launchpad_label"),
               "first_mint_tx": row.get("first_mint_tx"),
               "creation_state": row.get("creation_state"),
               "resolve_by": row.get("resolve_by"),

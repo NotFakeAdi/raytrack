@@ -183,6 +183,11 @@ def _event(ch, row: dict) -> dict | None:
         "age_seconds": age,
         "source": "geckoterminal/new_pools",
         "kind": "pool_created",
+        # The pool's venue, free on every row -- `relationships.dex` -- and
+        # previously discarded, so `attribute()` never received venue
+        # evidence from this feed at all. The weakest tier: a venue says
+        # where a token trades, which is not always where it was born.
+        "dex": ((rel.get("dex") or {}).get("data") or {}).get("id") or None,
         "fdv_usd": _num(a.get("fdv_usd")),
         "liq_usd": _num(a.get("reserve_in_usd")),
         # Whether this one is worth spending anything on. Kept as a field

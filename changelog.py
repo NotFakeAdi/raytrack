@@ -16,6 +16,63 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.11.120",
+        "headline": "Stonk.fun is back, and launchpads are actually read",
+        "notes": [
+            "<b>A finalisation pass on launch detection.</b> The platform "
+            "list was right; the reading of it was not — most live launches "
+            "were being saved with no platform at all.",
+        ],
+        "added": [
+            "<b>Stonk.fun is back as a supported launchpad.</b> It was "
+            "removed as «named by no provider», which was true of one data "
+            "source only. Jupiter names it on a large share of fresh Solana "
+            "launches. Stonk launches run on LaunchLab's program, so the "
+            "chain proves LaunchLab and Jupiter's label says which front end "
+            "— both are shown.",
+            "<b>/deployintel now has a 🚀 Launchpads selector.</b> Tick the "
+            "platforms you want. «All platforms» ticks every one; «Any» "
+            "removes the filter and also lets through launches no platform "
+            "could be established for. Those two are not the same thing.",
+            "<b>The dashboard has a Launchpads tab</b> beside Alerts, "
+            "Detected, Deployers and Unresolved: per platform, how many "
+            "launches, how sure we are, when it last saw one, and any label "
+            "a provider gave that matches no platform we support.",
+        ],
+        "fixed": [
+            "<b>Most launches were being saved with no platform.</b> The "
+            "platform label was never actually fetched, and the pool's venue "
+            "was thrown away on arrival. Both are now kept. On a live test "
+            "run, unattributed launches went from 27 of 58 to 2 of 71.",
+            "<b>Bonk.fun and Jupiter Studio labels were not recognised.</b> "
+            "Jupiter writes «letsbonk.fun» and «jup-studio»; the list had "
+            "«letsbonk» and «jup studio». Labels are now matched ignoring "
+            "dots, dashes, spaces and case.",
+            "<b>A launch's platform can no longer get weaker on a "
+            "re-check.</b> A later, lower-confidence reading used to replace "
+            "a chain-verified one. The stronger one now stays.",
+            "<b>/deployerstatus no longer calls a platform «not detected» "
+            "when it simply had nothing to read.</b> With no labels read, it "
+            "says we cannot tell — not that the platform was quiet.",
+            "<b>Webhook secrets are now checked in constant time</b>, so "
+            "they cannot be guessed a character at a time by timing "
+            "requests.",
+            "<b>Two database reads no longer get slower as the record "
+            "grows.</b> Every collection pass counted the whole deployments "
+            "table twice, and the dashboard's funnel scanned all of it even "
+            "for a one-hour window.",
+        ],
+        "known": [
+            "<b>Stonk.fun and Jupiter Studio are identified by Jupiter's "
+            "label, not by the chain.</b> Neither has a program of its own. "
+            "If Jupiter does not label a launch, it is recorded as LaunchLab "
+            "or Meteora DBC — which is still true.",
+            "<b>Bags.fm and Boop.fun were quiet in every test window.</b> "
+            "Their programs are known and checked; «not detected» there "
+            "means no launches were seen, not that detection is missing.",
+        ],
+    },
+    {
         "version": "2026.09.11.119",
         "headline": "Five launchpads, not eighteen",
         "notes": [

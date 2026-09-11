@@ -8384,15 +8384,19 @@ def test_a_launch_platform_is_never_attributed_from_a_name():
             # reader has to be able to weigh a 1 against a 6.
             check(f"{p['key']} records its sample size",
                   p["samples"] >= 1, True)
-    # Five of the six supported protocols carry a chain-verified program.
-    # Jupiter Studio is the sixth and deliberately has none -- it issues
-    # through Meteora DBC, so only a provider label can name it.
+    # Five of the seven supported protocols carry a chain-verified program.
+    # Stonk.fun and Jupiter Studio deliberately have none: both are FRONT
+    # ENDS that issue through another entry's program -- LaunchLab and
+    # Meteora DBC -- so only a provider label can name them.
     verified = [p for p in lp.ALL if p["programs"]]
     check(f"the supported set is chain-verified ({len(verified)} of "
           f"{len(lp.ALL)})", len(verified), 5)
-    check("and the one without a program is the provider-only one",
+    check("and the ones without a program are the provider-only front ends",
           [p["key"] for p in lp.ALL if not p["programs"]],
-          ["jupiter_studio"])
+          ["stonk_fun", "jupiter_studio"])
+    check("each naming the infrastructure it issues through",
+          {p["key"]: p["issues_through"] for p in lp.ALL if not p["programs"]},
+          {"stonk_fun": "bonk_fun", "jupiter_studio": "meteora_dbc"})
     # No program may be claimed by two protocols, across the supported set
     # AND the retired one -- a retired entry sharing a program with a live
     # one would make historical rows ambiguous.
@@ -8539,9 +8543,11 @@ def test_deployerstatus_separates_catching_from_enriching():
               by_key[known]["state"], lp.NOT_DETECTED)
         check(f"and {known} says the program was actually checked",
               "checked" in by_key[known]["why"], True)
-    # Jupiter Studio is the only supported protocol with no program: it
-    # issues through Meteora DBC, so nothing on the chain can name it.
-    for unknown in ("jupiter_studio",):
+    # Stonk.fun and Jupiter Studio have no program of their own -- they
+    # issue through LaunchLab and Meteora DBC -- so only a provider label can
+    # name them. No label was read in this fixture: the reader ran on
+    # nothing, so silence proves nothing, and that is a fact about US.
+    for unknown in ("stonk_fun", "jupiter_studio"):
         check(f"{unknown}: no program confirmed -> UNVERIFIED",
               by_key[unknown]["state"], lp.UNVERIFIED)
         check(f"and {unknown} says that is OUR gap, not the platform's",
@@ -8552,12 +8558,12 @@ def test_deployerstatus_separates_catching_from_enriching():
     # §: removed protocols must not appear in the status output at all.
     for gone in ("printr", "moonit", "dexlab", "tren_ch", "heaven",
                  "believe", "daos_fun", "token_mill", "jupiter",
-                 "moonshot", "stonk_fun"):
+                 "moonshot"):
         check(f"{gone} is not reported by /deployerstatus", gone in by_key,
               False)
     check("only the focused set is shown", sorted(by_key),
           sorted(p["key"] for p in lp.ALL))
-    check("which is six protocols", len(by_key), 6)
+    check("which is seven protocols", len(by_key), 7)
 
     # The card a phone shows.
     card = re.sub(r"<[^>]+>", "", render.deployer_status(snap, "home"))
@@ -8604,15 +8610,17 @@ def test_a_retired_launchpad_is_unselectable_but_history_still_reads():
     """
     from intel import launchpads as lp
 
+    # Stonk.fun came BACK on 2026-09-11: it was retired as "named by no
+    # provider", which was a reading of GeckoTerminal alone. Jupiter names it
+    # on the largest share of fresh launches in the feed.
     REMOVED = ("printr", "moonit", "dexlab", "tren_ch", "heaven", "believe",
-               "daos_fun", "token_mill", "jupiter", "moonshot", "stonk_fun",
-               "virtuals")
-    KEPT = ("pump_fun", "bonk_fun", "bags", "boop_fun", "meteora_dbc",
-            "jupiter_studio")
+               "daos_fun", "token_mill", "jupiter", "moonshot", "virtuals")
+    KEPT = ("pump_fun", "bonk_fun", "stonk_fun", "bags", "boop_fun",
+            "meteora_dbc", "jupiter_studio")
 
     check("the supported set is exactly the focused one",
           sorted(p["key"] for p in lp.ALL), sorted(KEPT))
-    check("which is six", len(lp.ALL), 6)
+    check("which is seven", len(lp.ALL), 7)
 
     for gone in REMOVED:
         # 1. cannot be selected
@@ -8706,7 +8714,7 @@ def test_only_the_focused_set_can_be_selected_or_shown():
 
     CHAT = 4242
     REMOVED = ("printr", "moonit", "dexlab", "tren_ch", "heaven", "believe",
-               "daos_fun", "token_mill", "jupiter", "moonshot", "stonk_fun")
+               "daos_fun", "token_mill", "jupiter", "moonshot")
 
     # 1 and 10: select all / deselect all cover the supported set and nothing
     # else.
@@ -19095,6 +19103,329 @@ def test_the_dashboard_gives_no_unverified_state_a_success_tone():
                          if l.strip().startswith("INTELLIGENCE_ONLY")), False)
 
 
+def test_stonk_fun_is_a_front_end_named_on_launchlab_infrastructure():
+    """Part A3/A4. Stonk.fun issues THROUGH LaunchLab.
+
+    Both creation transactions that could be read ran LaunchLab's LanMV9...,
+    which is Bonk.fun's verified program. So before this, every Stonk.fun
+    launch attributed to Bonk.fun at VERIFIED confidence and the provider
+    label saying otherwise was discarded. The chain names the infrastructure;
+    only the provider names the front end, and those two AGREE -- the
+    provider is refining, not contradicting.
+    """
+    from intel import launchpads as lp
+    LAUNCHLAB = "LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj"
+    PUMP = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+
+    stonk = lp.get("stonk_fun", include_retired=False)
+    check("Stonk.fun is supported", stonk is not None, True)
+    check("and issues through LaunchLab", stonk["issues_through"], "bonk_fun")
+    check("with no program claimed -- the candidate is unproven",
+          stonk["programs"], ())
+
+    r = lp.attribute(programs=[LAUNCHLAB], provider_name="stonkfun")
+    check("LaunchLab + a Stonk label is Stonk.fun", r["protocol"], "stonk_fun")
+    check("at the provider's confidence, since the claim rests on it",
+          r["confidence"], lp.PROVIDER)
+    check("with the chain's agreement recorded", r["corroborated"], True)
+    check("and the proven infrastructure kept", r["infrastructure"], "bonk_fun")
+
+    r = lp.attribute(programs=[LAUNCHLAB])
+    check("LaunchLab with no label is still the infrastructure",
+          (r["protocol"], r["confidence"]), ("bonk_fun", lp.CONF_VERIFIED))
+
+    r = lp.attribute(programs=[PUMP], provider_name="stonkfun")
+    check("a label on OTHER infrastructure is a real disagreement",
+          r["protocol"], "pump_fun")
+    check("which the chain wins", r["confidence"], lp.CONF_VERIFIED)
+    check("and the disagreement is kept", "stonkfun" in (r["evidence"] or ""),
+          True)
+
+
+def test_every_label_jupiter_was_observed_emitting_resolves():
+    """Pinned to the labels actually seen from Jupiter on 2026-09-11.
+
+    Two of these matched nothing before this pass: the table had
+    `letsbonk` and `jup studio`, Jupiter says `letsbonk.fun` and `jup-studio`,
+    and exact-string matching cannot see those are the same. Jupiter Studio
+    has no program, so it had never once been attributable.
+    """
+    from intel import launchpads as lp
+    OBSERVED = {"pump.fun": "pump_fun", "met-dbc": "meteora_dbc",
+                "letsbonk.fun": "bonk_fun", "jup-studio": "jupiter_studio",
+                "stonkfun": "stonk_fun"}
+    for label, key in OBSERVED.items():
+        check(f"{label} resolves to {key}",
+              lp.attribute(provider_name=label)["protocol"], key)
+        check(f"and the registry recognises {label}", lp.recognises(label), True)
+
+    r = lp.attribute(provider_name="metadao")
+    check("a platform nobody has added resolves to nothing", r["protocol"],
+          lp.UNKNOWN)
+    check("but is KEPT as an unrecognised label", r["unmatched_label"],
+          "metadao")
+    r = lp.attribute(provider_name="jupiter")
+    check("a router naming itself is refused", r["protocol"], lp.UNKNOWN)
+    check("and is not reported as unrecognised", r["unmatched_label"], None)
+    check("because the registry understands it -- and declines",
+          lp.recognises("jupiter"), True)
+    for a, b in (("pump.fun", "pump-fun"), ("pump.fun", "PUMPFUN"),
+                 ("jup-studio", "Jup Studio")):
+        check(f"{a} and {b} are one label",
+              lp.attribute(provider_name=a)["protocol"],
+              lp.attribute(provider_name=b)["protocol"])
+
+
+def test_a_stored_launchpad_verdict_is_never_downgraded():
+    """Evidence does not get weaker by being asked about again.
+
+    The protocol columns merged "the new value wins", so a re-claimed row
+    whose resolution failed replaced VERIFIED with PROVIDER, and a re-poll
+    carrying only the venue would replace either with WEAK -- and venue
+    attribution now runs on every detection, which would make that routine.
+    """
+    import time
+    from data import deploy_store as store, engine
+    _dep_reset()
+    now = int(time.time())
+    tok = "So" + "8" * 30
+
+    def put(proto):
+        store.record_deployment(
+            {"chain": "solana", "token": tok, "kind": "pool_created",
+             "source": "test", "detected_at": now}, None, stage=1,
+            protocol=proto)
+        return engine.one("SELECT protocol, protocol_confidence FROM "
+                          "deployments WHERE token=?", (tok,))
+
+    got = put({"protocol": "bonk_fun", "confidence": "verified",
+               "method": "creation_program", "evidence": "LanMV9"})
+    check("a verified verdict is stored",
+          (got["protocol"], got["protocol_confidence"]), ("bonk_fun", "verified"))
+    got = put({"protocol": "bonk_fun", "confidence": "weak",
+               "method": "pool_venue", "evidence": "raydium-launchlab"})
+    check("a re-poll's venue does not weaken it",
+          got["protocol_confidence"], "verified")
+    got = put({"protocol": "pump_fun", "confidence": "provider",
+               "method": "provider_metadata", "evidence": "pump.fun"})
+    check("a weaker contradicting label does not replace it",
+          got["protocol"], "bonk_fun")
+    got = put({"protocol": "stonk_fun", "confidence": "provider",
+               "method": "provider_metadata", "evidence": "stonkfun",
+               "infrastructure": "bonk_fun"})
+    check("but a front end named on the SAME infrastructure refines it",
+          got["protocol"], "stonk_fun")
+    got = put({"protocol": "bonk_fun", "confidence": "weak",
+               "method": "pool_venue", "evidence": "raydium-launchlab"})
+    check("and a later venue re-poll cannot undo the refinement",
+          got["protocol"], "stonk_fun")
+
+
+def test_unrecognised_labels_are_asked_of_the_registry_not_the_table():
+    """The first version asked the TABLE -- "label present, protocol NULL" --
+    which measures whether attribution RAN, and reported pump.fun as
+    unrecognised because an early-excluded row never reached attribute()."""
+    import time
+    from data import deploy_store as store
+    from services import deploy_status
+    _dep_reset()
+    now = int(time.time())
+    labels = ("pump.fun", "pump.fun", "stonkfun", "metadao", "metadao",
+              "jupiter")
+    for i, lab in enumerate(labels):
+        store.record_deployment(
+            {"chain": "solana", "token": f"So{i:02d}" + "q" * 30,
+             "kind": "pool_created", "source": "test",
+             "detected_at": now - 10, "launchpad": lab}, None, stage=1)
+
+    snap = deploy_status.snapshot(window=3600, now=now)
+    check("every label read is counted", snap["labels_read"], len(labels))
+    check("only the label no entry understands is unrecognised",
+          snap["unmatched_labels"], {"metadao": 2})
+
+
+def test_a_provider_named_platform_is_not_detected_only_if_labels_were_read():
+    """§A2's two words, for a platform named by a label rather than a program.
+
+    NOT_DETECTED says the detector checked and saw nothing -- a fact about the
+    platform. With no label read at all the reader ran on nothing, so it is
+    UNVERIFIED -- a fact about us.
+    """
+    import time
+    from data import deploy_store as store
+    from intel import launchpads as lp
+    from services import deploy_status
+    _dep_reset()
+    now = int(time.time())
+
+    by = {p["key"]: p for p in deploy_status.snapshot(window=3600,
+                                                      now=now)["protocols"]}
+    check("no labels read: Studio is UNVERIFIED",
+          by["jupiter_studio"]["state"], lp.UNVERIFIED)
+
+    store.record_deployment(
+        {"chain": "solana", "token": "So" + "r" * 30, "kind": "pool_created",
+         "source": "test", "detected_at": now - 5, "launchpad": "pump.fun"},
+        None, stage=1)
+    by = {p["key"]: p for p in deploy_status.snapshot(window=3600,
+                                                      now=now)["protocols"]}
+    check("labels read, none named Studio: NOT_DETECTED",
+          by["jupiter_studio"]["state"], lp.NOT_DETECTED)
+    check("and it says the label was read", "label" in by["jupiter_studio"]["why"],
+          True)
+
+
+def test_the_pool_feed_keeps_the_venue_geckoterminal_sends():
+    """`relationships.dex` is on every new pool and was thrown away, so
+    attribute() never received venue evidence from this feed at all."""
+    from audit import chains
+    from services import deploy_feed
+    row = {"id": "solana_POOLADDR",
+           "attributes": {"name": "ABC / SOL", "reserve_in_usd": "5000",
+                          "fdv_usd": "20000", "pool_created_at": None},
+           "relationships": {"base_token": {"data": {"id": "solana_" + "M" * 32}},
+                             "dex": {"data": {"id": "pump-fun"}}}}
+    ev = deploy_feed._event(chains.get("solana"), row)
+    check("the venue is on the event", ev["dex"], "pump-fun")
+    row["relationships"].pop("dex")
+    check("and an absent venue is None, never a guess",
+          deploy_feed._event(chains.get("solana"), row)["dex"], None)
+
+
+def test_claimed_solana_candidates_get_the_provider_label_in_one_batch():
+    """The pool feed never carried a launchpad label -- every live event had
+    launchpad=None -- so provider attribution had never run. The label is
+    read at claim time, for claimed rows only, in one batched call."""
+    import asyncio
+    import time
+    from audit import market
+    from data import deploy_store as store, engine
+    from services import deploy_intel, deploy_settings as st, deploy_worker
+    _dep_reset()
+    now = int(time.time())
+    st.save(3131, enabled=True, chains=["solana"],
+            thresholds={"min_score": 1, "min_wealth": 0, "min_funding": 0})
+    for i in range(10):
+        store.record_deployment(
+            {"chain": "solana", "token": f"So{i:02d}" + "L" * 30,
+             "kind": "pool_created", "source": "test", "liq_usd": 25_000.0,
+             "pool": "P", "detected_at": now - 30, "deployed_at": now - 30},
+            None, stage=1, priority=90.0)
+
+    calls, seen = [], []
+
+    async def fake_markets(client, mints):
+        calls.append(list(mints))
+        return {m: {"launchpad": "stonkfun"} for m in mints}
+
+    async def assess(client, ev, settings, **kw):
+        seen.append(ev.get("launchpad"))
+        return _fake_assessment(chain="solana", token=ev["token"])
+
+    async def nothing(client, ch, **kw):
+        return {"chain": getattr(ch, "key", ch), "events": [], "calls": 0,
+                "error": None}
+
+    real = (market.jupiter_markets, deploy_worker.deploy_feed.poll,
+            deploy_worker.deploy_mints.poll, deploy_intel.assess)
+    market.jupiter_markets = fake_markets
+    deploy_worker.deploy_feed.poll = nothing
+    deploy_worker.deploy_mints.poll = nothing
+    deploy_intel.assess = assess
+    try:
+        out = asyncio.run(deploy_worker.pass_once(None, now=now))
+    finally:
+        (market.jupiter_markets, deploy_worker.deploy_feed.poll,
+         deploy_worker.deploy_mints.poll, deploy_intel.assess) = real
+
+    check("one batched read for the whole claim, not one per row", len(calls), 1)
+    check("covering every claimed Solana row", len(calls[0]) if calls else 0,
+          len(seen))
+    check("the label reached assess", set(seen), {"stonkfun"})
+    check("and was counted", out["labels_fetched"], len(seen))
+    stored = {r["launchpad_label"] for r in engine.query(
+        "SELECT launchpad_label FROM deployments")}
+    check("and is stored as a durable fact", stored, {"stonkfun"})
+
+
+def test_the_deployintel_menu_has_a_real_launchpad_selector():
+    """The protocol filter existed and nothing a user could reach could set
+    it. And Select All is not the same as no filter: every box ticked still
+    excludes launches no platform could be established for."""
+    import os
+    import tempfile
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "sel.db"))
+    import deployintel_menu as m
+    from intel import launchpads as lp
+    from services import deploy_settings as st
+    cid = 7373
+
+    text, kb = m.panel(cid)
+    check("the panel offers the selector",
+          any(b["callback_data"].endswith("m|proto")
+              for row in kb["inline_keyboard"] for b in row), True)
+    check("and says an empty selection means any platform", "Any" in text, True)
+
+    t, k = m.submenu(cid, "proto")
+    names = [b["text"] for row in k["inline_keyboard"] for b in row]
+    for p in lp.ALL:
+        check(f"{p['display_name']} can be ticked",
+              any(p["display_name"] in n for n in names), True)
+    for gone in lp.RETIRED.values():
+        check(f"{gone['display_name']} is not offered",
+              any(gone["display_name"] in n for n in names), False)
+    allcb = [b["callback_data"] for kk in (kb, k)
+             for row in kk["inline_keyboard"] for b in row]
+    check("every callback fits Telegram's 64 bytes",
+          max(len(c.encode()) for c in allcb) <= 64, True)
+    check("no row is wider than two buttons",
+          max(len(row) for kk in (kb, k) for row in kk["inline_keyboard"]) <= 2,
+          True)
+
+    m.handle(cid, "di|pa", uid=1)
+    check("All ticks every supported platform",
+          sorted(st.get(cid)["protocols"]), sorted(st._protocol_keys()))
+    check("which still excludes an unattributed launch",
+          st.protocol_allows(st.get(cid), None), False)
+    m.handle(cid, "di|pc", uid=1)
+    check("Any removes the filter", st.get(cid)["protocols"], [])
+    check("and admits an unattributed launch",
+          st.protocol_allows(st.get(cid), None), True)
+    m.handle(cid, "di|t|protocols|printr", uid=1)
+    check("a retired key cannot be toggled on", st.get(cid)["protocols"], [])
+    m.handle(cid, "di|t|protocols|stonk_fun", uid=1)
+    check("Stonk.fun can be selected", st.get(cid)["protocols"], ["stonk_fun"])
+
+
+def test_webhook_secrets_are_compared_in_constant_time():
+    """`!=` returns at the first differing byte, which leaks a secret a
+    character at a time to anyone timing enough requests. The dashboard's
+    `_auth` already used compare_digest; the two webhooks did not."""
+    import io as _io
+    src = _io.open("app.py", encoding="utf-8").read()
+    code = "\n".join(l for l in src.splitlines()
+                     if not l.lstrip().startswith("#"))
+    check("the Helius secret is not compared with !=",
+          "!= WEBHOOK_SECRET" in code, False)
+    check("nor the Telegram one", "!= TG_SECRET" in code, False)
+    check("both use compare_digest", code.count("hmac.compare_digest(") >= 2,
+          True)
+
+
+def test_the_dashboard_can_save_a_platform_selection():
+    """The save route's allow-list omitted `protocols`, so the filter could
+    not be set from the dashboard either."""
+    import io as _io
+    src = _io.open("dashboard/api.py", encoding="utf-8").read()
+    at = src.index("async def deployments_save")
+    check("protocols is in the save allow-list",
+          '"protocols"' in src[at:at + 1500], True)
+    from services import deploy_settings as st
+    check("and the vocabulary offers exactly the supported platforms",
+          [p["key"] for p in st.vocabulary()["protocols"]], st._protocol_keys())
+
+
 def test_the_enrichment_queue_defers_rather_than_discards():
     """§23 and §24.
 
@@ -20647,6 +20978,8 @@ def test_the_dashboard_never_calls_a_provider(  # noqa: C901
               "/admin/api/deployments/funnel?window=24h",
               "/admin/api/deployments/alerts?window=24h",
               "/admin/api/deployments/rich?window=24h",
+              "/admin/api/deployments/launchpads?window=24h",
+              "/admin/api/deployments/launchpads?window=all",
               "/admin/api/deployments/vocabulary"]
     socket.socket.connect = refuse
     try:

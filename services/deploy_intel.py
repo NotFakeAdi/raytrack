@@ -318,6 +318,16 @@ async def assess(client, event: dict, settings: dict, *,
            "history": None, "funding": None, "score": None, "trigger": None,
            "worth": None, "calls": 0, "stage": 1}
 
+    # Which launch platform, from the evidence that is FREE -- the provider
+    # label read at claim time and the pool's venue. Done first, so a
+    # candidate dismissed below still leaves with its platform: those exits
+    # returned before the stage-3 call and stored no protocol at all, which is
+    # why half the Stonk.fun rows in a live pass had none. Stage 3 repeats
+    # this with the creation programs added, and supersedes it.
+    out["protocol"] = launchpads.attribute(
+        provider_name=event.get("launchpad"),
+        venue=event.get("dex") or event.get("venue"))
+
     # --- stage 2a: free dismissal that needs no deployer -------------------
     cheap = deploy_filter.free_exclusion(event, None, settings)
     if cheap and cheap[0] in (deploy_filter.NOT_TRADEABLE,

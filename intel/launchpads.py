@@ -62,11 +62,18 @@ transaction fails on anything but a fresh token -- the same clock the
 production resolver races. Both were confirmed from new-pool tokens minutes
 old.
 
-**Stonk.fun and tren.ch are not listed by GeckoTerminal at all** among its 33
-Solana venues, and nothing in the current provider set names them. They stay
-retired rather than carried as permanently-UNVERIFIED rows: a selector entry
-that can never be satisfied is a dead checkbox, which is what the cleanup
-pass was for.
+**Stonk.fun was retired on a wrong reading, and is back.** It is not among
+GeckoTerminal's 33 Solana venues, and that alone was taken to mean nothing in
+the provider set names it. Jupiter does: its launchpad field says `stonkfun`
+on 71 of 139 fresh launches measured 2026-09-11 -- the largest group in the
+feed -- and on all 60 launches on the `raydium-launchlab` venue. It ISSUES
+THROUGH LaunchLab, so the chain names the infrastructure and only the
+provider names the front end; see `issues_through`. The lesson is the one
+this module already states for Moonshot: absence from one index is a fact
+about that index.
+
+**tren.ch is still not named by any provider here**, so it stays retired: a
+selector entry that can never be satisfied is a dead checkbox.
 
 ## Supported, and merely known
 
@@ -142,10 +149,20 @@ class Protocol(dict):
 
 def _p(key, display_name, *, chain="solana", protocol_type=LAUNCHPAD,
        programs=(), aliases=(), venues=(), detection=UNVERIFIED,
-       attribution=NONE, source=None, notes=None, samples=0) -> Protocol:
+       attribution=NONE, source=None, notes=None, samples=0,
+       issues_through=None) -> Protocol:
     return Protocol(
         key=key, display_name=display_name, chain=chain,
         protocol_type=protocol_type,
+        # A FRONT END that issues through another entry's program. The chain
+        # names the infrastructure; only a provider label can name the front
+        # end. Set, the two are not a disagreement to be settled in the
+        # chain's favour -- the provider is REFINING an answer the chain
+        # already agrees with. Measured on Stonk.fun, which issues through
+        # LaunchLab: without this, every Stonk.fun launch was attributed to
+        # Bonk.fun at VERIFIED confidence and the label that said otherwise
+        # was thrown away.
+        issues_through=issues_through,
         # The strong evidence. Empty means we have never confirmed one, and
         # `attribute` will not invent it.
         programs=tuple(programs),
@@ -191,8 +208,11 @@ PROTOCOLS: dict[str, Protocol] = {p["key"]: p for p in (
 
     _p("bonk_fun", "Bonk.fun / LaunchLab",
        programs=("LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj",),
-       aliases=("bonk.fun", "bonkfun", "letsbonk", "lets-bonk", "launchlab",
-                "raydium-launchlab", "raydium launchlab"),
+       # "letsbonk.fun" is verbatim what Jupiter's launchpad field emits,
+       # observed 2026-09-11. It matched nothing before: the table had
+       # `letsbonk` and exact-string comparison does not know .fun is a TLD.
+       aliases=("bonk.fun", "bonkfun", "letsbonk", "letsbonk.fun", "lets-bonk",
+                "launchlab", "raydium-launchlab", "raydium launchlab"),
        venues=("raydium-launchlab", "launchlab"),
        detection=NOT_DETECTED, attribution=CONF_VERIFIED, samples=3,
        source="creation program",
@@ -201,7 +221,31 @@ PROTOCOLS: dict[str, Protocol] = {p["key"]: p for p in (
              "distinguish them -- and two entries would be two names for one "
              "piece of evidence, which is a filter that silently matches the "
              "other one. A provider that names the front end is kept as "
-             "`front_end` beside the attribution, never as a second origin."),
+             "`front_end` beside the attribution, never as a second origin. "
+             "Stonk.fun is the exception that proves it: it issues through "
+             "this same program, and is split out ONLY when a provider names "
+             "it -- see its `issues_through`."),
+
+    _p("stonk_fun", "Stonk.fun",
+       # Verbatim Jupiter labels. "stonkfun" is the one observed.
+       aliases=("stonkfun", "stonk.fun", "stonk-fun", "stonk"),
+       venues=(),
+       issues_through="bonk_fun",
+       detection=UNVERIFIED, attribution=PROVIDER, samples=0,
+       source="provider metadata (Jupiter), corroborated by the LaunchLab "
+              "creation program",
+       notes="Measured 2026-09-11. Jupiter labelled 71 of 139 fresh Solana "
+             "launches `stonkfun` -- the largest single group, ahead of "
+             "pump.fun -- and all 60 launches on GeckoTerminal's "
+             "raydium-launchlab venue. Both creation transactions that could "
+             "be read ran LaunchLab's LanMV9..., so Stonk.fun ISSUES THROUGH "
+             "LaunchLab: the chain names the infrastructure and only the "
+             "provider names the front end. A second program, "
+             "J7pourVwqP1VtRNBiFNqbdGxwkx7ta2LHAURURRRJqmd, was in both, but "
+             "exclusivity could not be tested -- no non-Stonk LaunchLab "
+             "launch was available to compare against -- so it is recorded "
+             "here as a CANDIDATE and deliberately not used as an identifier. "
+             "An unproven program would attribute confidently and wrongly."),
 
     _p("bags", "Bags.fm",
        programs=("FEE2tBhCKAt7shrod19QttSVREUYPiyMzoku1mL1gqVK",),
@@ -231,8 +275,14 @@ PROTOCOLS: dict[str, Protocol] = {p["key"]: p for p in (
              "evidence, because that is what they actually issue through."),
 
     _p("jupiter_studio", "Jupiter Studio",
-       aliases=("jupiter studio", "jup studio", "jupiter-studio", "studio"),
+       # Jupiter emits "jup-studio", observed 2026-09-11. It matched nothing:
+       # the table had "jup studio" and "jupiter-studio", and exact-string
+       # comparison could not see they were the same. Normalised matching
+       # (see `_norm`) fixes that class, and the observed form is listed too.
+       aliases=("jupiter studio", "jup studio", "jup-studio", "jupiter-studio",
+                "studio"),
        venues=(),
+       issues_through="meteora_dbc",
        detection=UNVERIFIED, attribution=PROVIDER, samples=0,
        source="provider metadata only",
        notes="Kept because it ISSUES, which routing does not -- that is the "
@@ -272,7 +322,6 @@ RETIRED: dict[str, Protocol] = {p["key"]: p for p in (
              "through Meteora DBC, so its launches are still DETECTED and "
              "are attributed to Meteora DBC by the chain. Removing the entry "
              "loses no coverage; it removes a second name for one origin."),
-    _p("stonk_fun", "Stonk.fun", detection=UNSUPPORTED, attribution=NONE),
     _p("tren_ch", "tren.ch", detection=UNSUPPORTED, attribution=NONE),
     _p("heaven", "Heaven", detection=UNSUPPORTED, attribution=NONE),
     _p("believe", "Believe", detection=UNSUPPORTED, attribution=NONE),
@@ -298,6 +347,32 @@ ALL = list(PROTOCOLS.values())
 UNKNOWN = "unknown"
 
 
+def _norm(label) -> str:
+    """A provider label with case and punctuation removed.
+
+    Provider launchpad fields are free text -- `pump.fun`, `pump-fun`,
+    `pumpfun` -- and exact-string matching against a hand-written alias table
+    failed silently on two supported protocols (`jup-studio`,
+    `letsbonk.fun`). Normalising is safe HERE because the input is a
+    provider's LAUNCHPAD field, which is evidence about the chain; it is
+    never a token's own name, which §3 forbids and which `attribute` has no
+    parameter to receive.
+    """
+    import re
+    return re.sub(r"[\s._\-]+", "", str(label or "").lower())
+
+
+# Built from the SUPPORTED set only, so no alias can resurrect a retired
+# protocol, and first-writer-wins so two entries can never share one label.
+_ALIAS_INDEX: dict[str, str] = {}
+for _proto in PROTOCOLS.values():
+    for _alias in _proto["aliases"]:
+        _n = _norm(_alias)
+        if _n and _n not in _ALIAS_INDEX:
+            _ALIAS_INDEX[_n] = _proto["key"]
+_REFUSED_NORM = frozenset(_norm(x) for x in REFUSED_NAMES)
+
+
 # Names that resolve to another entry, because the two share one piece of
 # evidence and splitting them would be two names for one program.
 #
@@ -314,6 +389,7 @@ KEY_ALIASES = {
     "letsbonk": "bonk_fun",
     "raydium_launchlab": "bonk_fun",
     "bags_fm": "bags",
+    "stonkfun": "stonk_fun",
     "printr_v2": "printr",          # retired -> retired, display only
 }
 
@@ -391,7 +467,8 @@ def attribute(*, programs=None, provider_name=None, venue=None) -> dict:
     a card can show its working and a reader can disagree with it.
     """
     out = {"protocol": UNKNOWN, "confidence": NONE, "method": None,
-           "evidence": None, "corroborated": False}
+           "evidence": None, "corroborated": False, "infrastructure": None,
+           "unmatched_label": None}
 
     # 1. The creation transaction ran their program. Unambiguous.
     for prog in (programs or []):
@@ -405,17 +482,20 @@ def attribute(*, programs=None, provider_name=None, venue=None) -> dict:
     #    provider's LAUNCHPAD field only -- never a token name.
     named = None
     if provider_name:
-        low = str(provider_name).strip().lower()
+        norm = _norm(provider_name)
         # A router or an AMM naming itself is not an origin. Checked before
-        # the alias scan so no registry entry has to be relied upon to be
+        # the alias lookup so no registry entry has to be relied upon to be
         # absent -- deleting an entry must not be able to re-enable this.
-        if low in REFUSED_NAMES:
-            low = ""
-        for p in ALL:
-            if low and low in p["aliases"]:
-                named = p["key"]
-                break
+        if norm and norm not in _REFUSED_NORM:
+            named = _ALIAS_INDEX.get(norm)
+            if not named:
+                # KEPT rather than dropped. A label no entry recognises is the
+                # one signal that the table has fallen behind the providers --
+                # which is how "stonkfun", the most common label in the fresh
+                # feed, went unnoticed while being discarded on every launch.
+                out["unmatched_label"] = str(provider_name).strip()
     if named:
+        front = PROTOCOLS.get(named) or {}
         if out["protocol"] == UNKNOWN:
             out.update({"protocol": named, "confidence": PROVIDER,
                         "method": BY_PROVIDER,
@@ -424,6 +504,21 @@ def attribute(*, programs=None, provider_name=None, venue=None) -> dict:
             # Two independent sources agreeing is worth recording; it is what
             # made the program map trustworthy in the first place.
             out["corroborated"] = True
+        elif front.get("issues_through") == out["protocol"]:
+            # REFINEMENT, not disagreement. The chain named the infrastructure
+            # and the provider named the front end built on it, and the two
+            # agree about everything they both speak to. The claim "this is
+            # Stonk.fun" rests on the provider, so that is its confidence; the
+            # infrastructure the chain proved is kept beside it.
+            infra, prog = out["protocol"], out["evidence"]
+            out.update({
+                "protocol": named, "confidence": PROVIDER,
+                "method": BY_PROVIDER, "corroborated": True,
+                "infrastructure": infra,
+                "evidence": (f"provider said {provider_name}; creation "
+                             f"program {prog} is {display(infra)} "
+                             f"infrastructure, which {display(named)} issues "
+                             f"through")})
         else:
             # They disagree. The chain wins and the disagreement is KEPT --
             # reducing it to the winner is how the one interesting case
@@ -452,6 +547,20 @@ def attribute(*, programs=None, provider_name=None, venue=None) -> dict:
                 "evidence": f"{p['display_name']} routes rather than creates",
                 "corroborated": False}
     return out
+
+
+def recognises(label) -> bool:
+    """Does the registry understand this provider label at all?
+
+    The question an "unrecognised labels" count has to ask. Asking instead
+    whether a stored row ended up with no protocol measures something else --
+    whether attribution ever RAN -- and reported `pump.fun` as unrecognised
+    because an early-excluded row never reached `attribute()`. A refused name
+    counts as recognised: Jupiter naming itself is understood, and correctly
+    declined, which is not a gap in the table.
+    """
+    n = _norm(label)
+    return bool(n) and (n in _ALIAS_INDEX or n in _REFUSED_NORM)
 
 
 def is_launchpad(key: str | None) -> bool:

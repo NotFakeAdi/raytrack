@@ -4128,10 +4128,27 @@ def deployer_status(snap: dict, page: str = "home") -> str:
                 # §14: the state comes from the detector, so a protocol
                 # nothing has attributed says so rather than showing green.
                 L.append(f"<i>{esc(p['state'])} — {esc(p['why'])}</i>")
+                # §B: when it was last seen, and how sure. One short line,
+                # because this is read on a phone.
+                extra = []
+                if p.get("last_seen_age") is not None:
+                    extra.append(f"last {_lag_words(p['last_seen_age'])} ago")
+                if p.get("confidence"):
+                    extra.append(f"by {p['confidence']}")
+                if extra:
+                    L.append(f"<i>{esc(' · '.join(extra))}</i>")
         if not shown:
             L.append("<i>Nothing attributed to a launch platform in this "
                      "window. That is an attribution result, not an outage — "
                      "the chains above say whether anything was seen.</i>")
+        # A provider named a platform the registry does not know. Said out
+        # loud, because a label discarded silently is how the largest group
+        # in the feed went unnoticed.
+        miss = s.get("unmatched_labels") or {}
+        if page == "launchpads" and miss:
+            top = sorted(miss.items(), key=lambda kv: -kv[1])[:3]
+            L.append("<i>Unrecognised labels: " + esc(", ".join(
+                f"{k} ×{v}" for k, v in top)) + "</i>")
 
     if page == "health":
         L += ["", RULE, "<b>PROVIDERS</b>"]
@@ -4174,9 +4191,10 @@ def deployer_status(snap: dict, page: str = "home") -> str:
 
 def deployer_status_keyboard(page: str = "home") -> dict:
     """§11's buttons. Two a row, because this is read on a phone."""
+    # §B's labels: Chains, Launchpads, Recent, Health, Refresh.
     tabs = (("home", "🏠 Overview"), ("chains", "⛓ Chains"),
-            ("launchpads", "🚀 Launchpads"), ("health", "🩺 Providers"),
-            ("recent", "📡 Sources"))
+            ("launchpads", "🚀 Launchpads"), ("health", "🩺 Health"),
+            ("recent", "📡 Recent"))
     rows, cur = [], []
     for key, label in tabs:
         if key == page:

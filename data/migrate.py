@@ -135,6 +135,13 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("deployments", "ADD COLUMN protocol_confidence TEXT_"),
     ("deployments", "ADD COLUMN protocol_method TEXT_"),
     ("deployments", "ADD COLUMN protocol_evidence TEXT_"),
+    # §C2: two facts detection already had and threw away. The pool's venue
+    # comes free on every GeckoTerminal row; the provider's launchpad label
+    # is what the claim-time batch read returns. Stored RAW, so a label no
+    # registry entry recognises survives as evidence and can be counted --
+    # the count is how an unrecognised platform stops being invisible.
+    ("deployments", "ADD COLUMN venue TEXT_"),
+    ("deployments", "ADD COLUMN launchpad_label TEXT_"),
     # v6: the dormancy verdict, frozen at alert time. Added rather than
     # rebuilt, so a store that already holds alert_intel rows keeps them.
     ("alert_intel", "ADD COLUMN dormancy_confidence REAL_"),

@@ -864,6 +864,105 @@ state name: `TRADEABILITY: NOT VERIFIABLE — INTELLIGENCE ONLY`.
 4. **The default silences four chains.** Intentional, reversible in one
    setting, and stated on the Alerts page.
 
+## 11e. Launchpad attribution, 2026-09-11 [live] [test]
+
+### The supported set [code]
+
+| Platform | Identified by | Confidence |
+|---|---|---|
+| Pump.fun | creation program | VERIFIED |
+| Bonk.fun / LaunchLab | creation program | VERIFIED |
+| Stonk.fun | Jupiter label `stonkfun`; issues through LaunchLab | PROVIDER |
+| Bags.fm | creation program | VERIFIED |
+| Boop.fun | creation program | VERIFIED |
+| Meteora DBC | creation program | VERIFIED |
+| Jupiter Studio | Jupiter label `jup-studio`; issues through Meteora DBC | PROVIDER |
+
+Retired, so not selectable, not attributable and not in Select All:
+Printr, Moonit, Dexlab, Moonshot, tren.ch, Heaven, Believe, Daos.fun,
+Virtuals, Token Mill. Old rows keep the name they were saved with. Jupiter
+*routing* is refused by rule rather than by a list entry.
+
+Stonk.fun was retired in .119 as "named by no provider". That was a reading
+of GeckoTerminal alone. Jupiter labelled 71 of 139 fresh launches `stonkfun`
+in one measured window, so it is back.
+
+### Evidence, strongest first [code]
+
+creation program (VERIFIED) > provider label (PROVIDER) > pool venue (WEAK).
+Never a token's name, symbol, website or socials: `launchpads.attribute()`
+takes no parameter those could arrive through.
+
+A **front end** issues through another entry's program. Stonk.fun uses
+LaunchLab; Jupiter Studio uses Meteora DBC. The chain can prove only the
+infrastructure, so a provider label naming a front end on the *same*
+infrastructure refines the verdict: the protocol is the front end, confidence
+is PROVIDER, `corroborated` is true, and the infrastructure is kept. A label
+naming a platform on *different* infrastructure is a disagreement. The chain
+wins and the disagreement stays in the evidence.
+
+A stored verdict never gets weaker on a re-check (`record_deployment`), except
+through that refinement.
+
+### What was broken, found by running the real pipeline [live]
+
+- The pool feed discarded GeckoTerminal's `relationships.dex`, so venue
+  evidence never reached attribution.
+- Jupiter's launchpad label was never fetched. Every live event had
+  `launchpad=None`, so provider attribution had never run once, and Jupiter
+  Studio, which has no program, could never be attributed at all.
+- The alias table had `letsbonk` and `jup studio`, but Jupiter writes
+  `letsbonk.fun` and `jup-studio`. Labels are now normalised: case, spaces,
+  dots, dashes and underscores are ignored.
+- Rows excluded early (for example no liquidity) never reached attribution.
+
+Two live Solana passes through `pass_once` into a throwaway store:
+
+| | first run with labels | final |
+|---|---|---|
+| launches stored | 58 | 71 |
+| no platform | **27** | **2** |
+| `stonkfun`-labelled → Stonk.fun | 2 of 4 | **2 of 2** |
+| "unrecognised" labels reported | `pump.fun`, `met-dbc`, `stonkfun` (wrong) | none |
+
+The unrecognised-label report first asked the table for rows with a label
+and no protocol, which measures whether attribution *ran*. It now asks
+`launchpads.recognises()`.
+
+### Cost [code]
+
+About one batched Jupiter search per eight claimed Solana launches (the batch
+size `market` measured against single reads), and only for claimed rows
+lacking a label. The label is stored in `launchpad_label`, so it is never
+fetched twice. Venue attribution is free because it's on the event already.
+
+### Where it is shown [code] [test]
+
+`/deployerstatus` and the dashboard's **Launchpads** tab read the same
+function (`deploy_status._protocols`), so they cannot disagree. Neither calls
+a provider. For a label-identified platform, NOT_DETECTED is reported only if
+labels were read in the window; with none read it is UNVERIFIED, which is a
+gap in what we can see, not a quiet platform. `/deployintel` and the dashboard
+both have a platform selector. *All platforms* ticks every supported one and
+still excludes launches no platform was established for. *Any* removes the
+filter.
+
+### Limitations [limit]
+
+1. **Stonk.fun and Jupiter Studio depend on Jupiter's label.** Without it a
+   Stonk launch reads as Bonk.fun / LaunchLab and a Studio launch as Meteora
+   DBC, which is true of the infrastructure. A candidate Stonk program
+   (`J7pourVw…`) appeared in both readable creations but could not be proven
+   exclusive, because every other LaunchLab pool reachable had over 1,000
+   signatures and no readable creation. It is not used as an identifier.
+2. **Bags.fm, Boop.fun, Bonk.fun and Jupiter Studio produced no launches in
+   any live test window** (a few minutes each). Their programs were verified
+   in the discovery pass. The live flow has not yet been observed attributing
+   one of them.
+3. **Labels exist on Solana only.** EVM chains have no launchpad attribution.
+
+---
+
 ## 12. Known limitations
 
 1. **The machinery gate is EVM-only.** `MACHINE_TXS` lives in `judge_base`.
@@ -888,12 +987,15 @@ state name: `TRADEABILITY: NOT VERIFIABLE — INTELLIGENCE ONLY`.
    double masking cluster coverage), `test_discord.py` (ImportError,
    `audit.menu` does not exist). None regressed during Phases 1–5; all four
    verified identical before and after.
-7. **The dashboard builds but has not been run against a live bot.**
-   `npm install && npm run build` succeeds (46 modules, 224 kB, TypeScript
-   clean under `noUnusedLocals`/`strict`), and the build caught two unused
-   imports that shipping unverified would have left in. It has not been opened
-   against a running instance, so the API shapes are checked by types and by
-   the Python tests, not end to end in a browser.
+7. ~~**The dashboard builds but has not been run against a live bot.**~~
+   Superseded 2026-09-11 [live]: the real app was served locally over a store
+   seeded by live Solana passes through `pass_once`, and Deployment
+   Intelligence was opened in a browser. Alerts, Detected, Launchpads,
+   Deployers and Unresolved all render populated, and every API request the
+   page made returned 200. The run was local, not against production's
+   Postgres, and auth was disabled in that process only, so the login gate
+   itself was not exercised in the browser. It is covered by the socket-guard
+   route test, which asserts 401 without a token.
 
 ---
 
@@ -961,6 +1063,19 @@ feed, which is why none of them reaches zero.
   body and each fetched it.
 - No dashboard GET reaches any provider. Asserted with a socket guard over
   every route, not read off the source [test].
+
+### Queries that grow with the record [test]
+
+Nothing deletes a deployment (the record is the product), so a query that
+scans the whole table gets slower every day. Measured on SQLite at three
+sizes; production arrives at ~39 rows/min, about 1M rows in 2½ weeks.
+
+| Query | 50k | 250k | 1M | Status |
+|---|---|---|---|---|
+| `collect()` whole-table `COUNT(*)`, twice a pass | 0.0ms | 2.3ms | 10.5ms | **replaced** by a `MAX(id)` bracket, constant (<0.01ms). Postgres cannot answer `COUNT(*)` from metadata, so it is the one that mattered |
+| funnel, 24h window | 4.4ms | 23ms | 101ms | **fixed**: `COALESCE(detected_at,0)` hid a NOT NULL column from its index |
+| `/health` funnel, all time | 17ms | 85ms | 404ms | not changed: `/health` is not Railway's health check here |
+| `queue_health` status GROUP BY, once a pass | 5.7ms | 43ms | 211ms | **not changed; a known limitation.** It needs a status summary kept on write, which is a design change, not a fix |
 
 ### What is NOT claimed
 

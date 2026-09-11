@@ -743,6 +743,11 @@ def _jup_row(t: dict | None, mint: str) -> dict | None:
         "pools": [x for x in [(t.get("firstPool") or {}).get("id")] if x],
         "pairCreatedAt": created * 1000 if created else None,
         "dex": t.get("launchpad") or "launchpad",
+        # The provider's launchpad field, RAW and None when absent. `dex`
+        # above falls back to the literal word "launchpad", which is fine for
+        # a card and useless as evidence -- attribution needs to know when
+        # Jupiter said nothing.
+        "launchpad": t.get("launchpad"),
         "pairCount": 1,
         "holderCount": t.get("holderCount"),
         # Both are stated as "disabled", which is the same fact the mint

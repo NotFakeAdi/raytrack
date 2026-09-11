@@ -73,6 +73,99 @@ def _dot(state: str) -> str:
             UNSUPPORTED: "⚪", UNKNOWN: "⚪"}.get(state, "⚪")
 
 
+def _protocols(surv: dict) -> dict:
+    """Per launchpad, what the detector recorded.
+
+    `snapshot`'s section, shared with the dashboard's Launchpads tab so
+    the two can never describe the same platform differently.
+    """
+    out = {"protocols": [], "unmatched_labels": {}, "labels_read": 0}
+    seen_p = surv.get("protocols") or {}
+    labels = surv.get("label_counts") or {}
+    labels_read = sum(labels.values())
+    out["labels_read"] = labels_read
+    out["unmatched_labels"] = {k: v for k, v in labels.items()
+                               if not launchpads.recognises(k)}
+    for p in launchpads.ALL:
+        got = seen_p.get(p["key"]) or {}
+        n = got.get("detected") or 0
+        # §4. The distinction that matters, and the one this got wrong: a
+        # protocol whose program we KNOW, checked, and saw nothing from is
+        # NOT_DETECTED -- a fact about the platform. A protocol whose program
+        # was never confirmed is UNVERIFIED -- a fact about US. Reporting
+        # both as "not detected" told an operator that a gap in our coverage
+        # was a quiet hour on the launchpad.
+        if p["protocol_type"] == launchpads.AGGREGATOR:
+            state = launchpads.UNSUPPORTED
+            why = "routes rather than creates; never an origin"
+        elif n:
+            best = max((got.get("by_confidence") or {}),
+                       key=lambda k: launchpads.CONFIDENCE_RANK.get(k, 0),
+                       default=None)
+            state = (launchpads.VERIFIED if best == launchpads.CONF_VERIFIED
+                     else launchpads.PROVIDER_CONFIRMED
+                     if best == launchpads.CONF_PROVIDER
+                     else launchpads.PARTIAL)
+            why = f"attributed by {best}" if best else "attributed"
+        elif p["programs"]:
+            state = launchpads.NOT_DETECTED
+            why = (f"program known and checked ({p['samples']} launches "
+                   f"confirmed it); nothing launched in this window")
+        elif (p["attribution_capability"] == launchpads.PROVIDER
+              and p["aliases"] and labels_read):
+            # §A2's distinction, for a platform identified by a provider label
+            # rather than a program. The label IS read -- for every claimed
+            # Solana candidate -- so a quiet window here is a fact about the
+            # platform, not a gap in what we can see.
+            state = launchpads.NOT_DETECTED
+            why = ("identified by a provider label, which is read for every "
+                   "claimed Solana launch; none carried it this window")
+        else:
+            # §A2: UNVERIFIED is a fact about US. For a platform named only by
+            # a provider label, that means no label was read this window --
+            # the reader ran on nothing, so silence proves nothing.
+            state = launchpads.UNVERIFIED
+            why = (("identified only by a provider label, and no label was "
+                    "read in this window — a gap in what we can prove, not a "
+                    "statement about the platform")
+                   if p["attribution_capability"] == launchpads.PROVIDER else
+                   "no creation program confirmed here — a gap in what we "
+                   "can prove, not a statement about the platform")
+        out["protocols"].append({
+            "key": p["key"], "name": p["display_name"],
+            "type": p["protocol_type"], "state": state,
+            "dot": {launchpads.VERIFIED: "🟢",
+                    launchpads.PROVIDER_CONFIRMED: "🟢",
+                    launchpads.PARTIAL: "🟡",
+                    launchpads.NOT_DETECTED: "🟡",
+                    launchpads.UNVERIFIED: "⚪",
+                    launchpads.UNSUPPORTED: "⚪"}.get(state, "⚪"),
+            "detected": n, "alerts": got.get("alerted") or 0,
+            # §B: how sure, per platform -- the best tier seen this window.
+            "confidence": (max((got.get("by_confidence") or {}),
+                               key=lambda k: launchpads.CONFIDENCE_RANK.get(k, 0),
+                               default=None) if n else None),
+            "issues_through": p.get("issues_through"),
+            "last_seen_age": got.get("last_seen_age"),
+            "attribution": p["attribution_capability"],
+            "samples": p.get("samples") or 0, "why": why,
+        })
+    return out
+
+
+@safe({})
+def launchpads_view(window: int = WINDOW, now: int | None = None) -> dict:
+    """The Launchpads tab: the per-platform half of `snapshot` and no more.
+
+    The full snapshot also reads the queue and the provider usage, which
+    the tab does not show and should not pay for on every open. Stored
+    rows only, like everything here: no provider is called.
+    """
+    now = int(now or time.time())
+    surv = deploy_store.surveillance(since=now - int(window), now=now) or {}
+    return {"now": now, "window": int(window), **_protocols(surv)}
+
+
 @safe({})
 def snapshot(window: int = WINDOW, now: int | None = None) -> dict:
     """Everything `/deployerstatus` shows, from stored rows only."""
@@ -81,7 +174,11 @@ def snapshot(window: int = WINDOW, now: int | None = None) -> dict:
     surv = deploy_store.surveillance(since=since, now=now) or {}
     out = {"now": now, "window": window,
            "chains": [], "protocols": [], "providers": {}, "queue": {},
-           "totals": surv.get("totals") or {}, "sources": surv.get("sources") or {}}
+           "totals": surv.get("totals") or {}, "sources": surv.get("sources") or {},
+           # Labels a provider gave that no registry entry recognised --
+           # filled in below from `launchpads.recognises`, never from the
+           # table's protocol column.
+           "unmatched_labels": {}, "labels_read": 0}
 
     # --- per chain ------------------------------------------------------
     from services import deploy_mints
@@ -112,50 +209,7 @@ def snapshot(window: int = WINDOW, now: int | None = None) -> dict:
     # §14: the state comes from what the DETECTOR recorded, not from the
     # registry. A protocol in the registry that nothing has attributed reports
     # NOT DETECTED, however green its checkbox looks.
-    seen_p = surv.get("protocols") or {}
-    for p in launchpads.ALL:
-        got = seen_p.get(p["key"]) or {}
-        n = got.get("detected") or 0
-        # §4. The distinction that matters, and the one this got wrong: a
-        # protocol whose program we KNOW, checked, and saw nothing from is
-        # NOT_DETECTED -- a fact about the platform. A protocol whose program
-        # was never confirmed is UNVERIFIED -- a fact about US. Reporting
-        # both as "not detected" told an operator that a gap in our coverage
-        # was a quiet hour on the launchpad.
-        if p["protocol_type"] == launchpads.AGGREGATOR:
-            state = launchpads.UNSUPPORTED
-            why = "routes rather than creates; never an origin"
-        elif n:
-            best = max((got.get("by_confidence") or {}),
-                       key=lambda k: launchpads.CONFIDENCE_RANK.get(k, 0),
-                       default=None)
-            state = (launchpads.VERIFIED if best == launchpads.CONF_VERIFIED
-                     else launchpads.PROVIDER_CONFIRMED
-                     if best == launchpads.CONF_PROVIDER
-                     else launchpads.PARTIAL)
-            why = f"attributed by {best}" if best else "attributed"
-        elif p["programs"]:
-            state = launchpads.NOT_DETECTED
-            why = (f"program known and checked ({p['samples']} launches "
-                   f"confirmed it); nothing launched in this window")
-        else:
-            state = launchpads.UNVERIFIED
-            why = ("no creation program confirmed here — a gap in what we "
-                   "can prove, not a statement about the platform")
-        out["protocols"].append({
-            "key": p["key"], "name": p["display_name"],
-            "type": p["protocol_type"], "state": state,
-            "dot": {launchpads.VERIFIED: "🟢",
-                    launchpads.PROVIDER_CONFIRMED: "🟢",
-                    launchpads.PARTIAL: "🟡",
-                    launchpads.NOT_DETECTED: "🟡",
-                    launchpads.UNVERIFIED: "⚪",
-                    launchpads.UNSUPPORTED: "⚪"}.get(state, "⚪"),
-            "detected": n, "alerts": got.get("alerted") or 0,
-            "last_seen_age": got.get("last_seen_age"),
-            "attribution": p["attribution_capability"],
-            "samples": p.get("samples") or 0, "why": why,
-        })
+    out.update(_protocols(surv))
 
     # --- the queue, and the two lags ------------------------------------
     from services import deploy_worker

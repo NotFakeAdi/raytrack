@@ -1605,7 +1605,7 @@ async def deployments_save(chat_id: int, request: Request,
     deploy_settings.save(chat_id, **{
         k: v for k, v in (body or {}).items()
         if k in ("enabled", "chains", "triggers", "filters", "thresholds",
-                 "risk")})
+                 "risk", "protocols")})
     # §32: the editor writes the SAME record Telegram writes, so the rules
     # explanation comes back reflecting the change immediately rather than
     # the page keeping its own idea of what was saved.
@@ -1737,6 +1737,27 @@ def deployments_alerts(window: str = Query("24h"), trigger: str | None = None,
         r["actionability"] = dep.get("actionability") or "NOT_CHECKED"
         r["actionability_why"] = dep.get("actionability_why")
     return {"window": window, "alerts": rows, "count": len(rows)}
+
+
+@router.get("/deployments/launchpads")
+def deployments_launchpads(window: str = Query("24h"),
+                           authorization: str | None = Header(default=None)):
+    """Part H2: per launchpad, what the detector actually recorded.
+
+    The same section `/deployerstatus` shows, from the same function, so the
+    tab and the command cannot disagree. Stored rows only -- opening the tab
+    calls no provider. "all" reads the last 30 days: the view is about whether
+    detection is working, and a year of history does not answer that better.
+    """
+    _auth(authorization)
+    from services import deploy_status
+    secs = _DEPLOY_WINDOWS.get((window or "24h").lower(), 86400) or 2592000
+    got = deploy_status.launchpads_view(window=secs) or {}
+    return {"window": window, "window_seconds": secs,
+            "now": got.get("now") or int(time.time()),
+            "protocols": got.get("protocols") or [],
+            "unmatched_labels": got.get("unmatched_labels") or {},
+            "labels_read": got.get("labels_read") or 0}
 
 
 @router.get("/deployments/rules")

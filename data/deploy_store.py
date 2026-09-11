@@ -206,7 +206,8 @@ def record_deployment(event: dict, resolution: dict | None = None,
 
     prior = engine.one(
         "SELECT id, stage, status, deployed_at, sources, excluded, pool, "
-        "liq_usd, mint_windows, first_mint_tx, kind, creation_state "
+        "liq_usd, mint_windows, first_mint_tx, kind, creation_state, "
+        "protocol, protocol_confidence "
         "FROM deployments WHERE chain=? AND token=?", (chain, token))
 
     # --- the three merge rules -------------------------------------------
@@ -252,6 +253,23 @@ def record_deployment(event: dict, resolution: dict | None = None,
     # does not. Counted here because it is free -- a column, not a call --
     # and it is the only discriminator that works on chains with no explorer.
     from intel import deploy_resolution as _rs
+    # A stored launchpad verdict is never DOWNGRADED. The protocol columns
+    # merged "the new value wins", so a re-claimed row whose resolution failed
+    # -- no programs, but a provider label -- replaced a VERIFIED verdict with
+    # a PROVIDER one, and a re-poll carrying only the venue would replace
+    # either with WEAK. Evidence does not get weaker by being asked about
+    # again. The one exception is a REFINEMENT: a front end (Stonk.fun) named
+    # on top of the infrastructure the stored verdict already is (LaunchLab)
+    # is more specific, not less sure.
+    if protocol and prior and prior.get("protocol"):
+        from intel import launchpads as _lp
+        rank = _lp.CONFIDENCE_RANK
+        weaker = (rank.get(protocol.get("confidence"), 0)
+                  < rank.get(prior.get("protocol_confidence"), 0))
+        refines = protocol.get("infrastructure") == prior.get("protocol")
+        if weaker and not refines:
+            protocol = None
+
     is_mint = event.get("kind") == _rs.FIRST_MINT
     mint_windows = (prior or {}).get("mint_windows") or 0
     if is_mint:
@@ -281,7 +299,9 @@ def record_deployment(event: dict, resolution: dict | None = None,
             # because "pump.fun" and "pump.fun, because the creation
             # transaction ran their program" are different claims.
             "protocol", "protocol_confidence", "protocol_method",
-            "protocol_evidence")
+            "protocol_evidence",
+            # §C2: the venue and the provider's raw label, kept as found.
+            "venue", "launchpad_label")
     vals = [
         event.get("pool"), event.get("symbol"), event.get("name"),
         norm_address(chain, res.get("deployer")) if res.get("deployer") else None,
@@ -326,6 +346,8 @@ def record_deployment(event: dict, resolution: dict | None = None,
         (protocol or {}).get("confidence"),
         (protocol or {}).get("method"),
         (protocol or {}).get("evidence"),
+        event.get("dex") or event.get("venue"),
+        event.get("launchpad"),
     ]
     # The usual rule -- a new value wins, a stored value survives a NULL.
     sets = ", ".join(f"{c}=COALESCE(excluded.{c}, deployments.{c})"
@@ -697,7 +719,11 @@ def funnel_counts(since: int | None = None) -> dict:
     """How many deployments reached each stage. For /health and the dashboard."""
     where, params = "", []
     if since:
-        where, params = "WHERE COALESCE(detected_at,0) >= ?", [int(since)]
+        # `detected_at` is NOT NULL, so the COALESCE changed no result -- it
+        # only hid the column from `ix_deploy_detected` and made every
+        # windowed read a full scan. Measured at 1M rows: 101ms, all of it
+        # spent on rows outside the window.
+        where, params = "WHERE detected_at >= ?", [int(since)]
     rows = engine.query(
         f"SELECT COALESCE(funnel_stage,'DETECTED') AS stage, COUNT(*) AS n "
         f"FROM deployments {where} GROUP BY COALESCE(funnel_stage,'DETECTED')",
@@ -771,6 +797,18 @@ def surveillance(since: int | None = None, now: int | None = None) -> dict:
     for p in out["protocols"].values():
         p["last_seen_age"] = ((now - int(p["newest_ts"]))
                               if p["newest_ts"] else None)
+
+    # Every provider label seen in the window, RAW. Which of them the
+    # registry does not understand is asked by `deploy_status` against
+    # `launchpads.recognises` -- the version of this that asked the TABLE
+    # ("label present, protocol NULL") measured whether attribution had RUN,
+    # and reported pump.fun as unrecognised because an early-excluded row
+    # never reached `attribute()`.
+    out["label_counts"] = {
+        r["launchpad_label"]: r["n"] for r in engine.query(
+            f"SELECT launchpad_label, COUNT(*) AS n FROM deployments {where}"
+            f"{' AND' if where else ' WHERE'} launchpad_label IS NOT NULL "
+            f"GROUP BY launchpad_label", params) or []}
 
     for r in engine.query(
             f"SELECT COALESCE(first_source, source) AS src, COUNT(*) AS n, "

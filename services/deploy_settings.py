@@ -200,7 +200,19 @@ def vocabulary() -> dict:
                     "creation_note": (_creation(c.key) or {}).get("note")}
                    for c in chains.ALL if c.can(chains.DEPLOY_FEED)],
         "dormant_options": list(dh.ALLOWED_DAYS),
+        # The SUPPORTED platforms only -- what can be ticked. Read from the
+        # registry, never copied, so the dashboard and the Telegram menu offer
+        # the same list and a retired platform cannot reappear in either.
+        "protocols": [_protocol_vocab(k) for k in _protocol_keys()],
     }
+
+
+def _protocol_vocab(key: str) -> dict:
+    from intel import launchpads
+    p = launchpads.get(key, include_retired=False) or {}
+    return {"key": key, "name": p.get("display_name", key),
+            "attribution": p.get("attribution_capability"),
+            "issues_through": p.get("issues_through")}
 
 
 @safe(None)
@@ -324,6 +336,30 @@ def toggle(chat_id, group: str, key: str, *, updated_by=None) -> dict:
         save(chat_id, updated_by=updated_by, chains=sorted(picked))
     elif group == "enabled":
         save(chat_id, updated_by=updated_by, enabled=not cur["enabled"])
+    elif group == "protocols" and key in _protocol_keys():
+        picked = list(cur.get("protocols") or [])
+        if key in picked:
+            picked.remove(key)
+        else:
+            picked.append(key)
+        save(chat_id, updated_by=updated_by, protocols=picked)
+    return get(chat_id)
+
+
+def select_all_protocols(chat_id, *, updated_by=None) -> dict:
+    """Tick every SUPPORTED platform. Retired ones are not in the list to tick.
+
+    NOT the same as no filter: every box ticked still leaves out launches no
+    platform could be established for, which `clear_protocols` does not. The
+    menu labels the two differently for exactly that reason.
+    """
+    save(chat_id, updated_by=updated_by, protocols=_protocol_keys())
+    return get(chat_id)
+
+
+def clear_protocols(chat_id, *, updated_by=None) -> dict:
+    """No platform filter at all -- every launch, attributed or not."""
+    save(chat_id, updated_by=updated_by, protocols=[])
     return get(chat_id)
 
 

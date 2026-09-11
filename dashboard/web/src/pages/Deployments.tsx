@@ -298,16 +298,51 @@ interface Rules {
   };
 }
 
-type Tab = "alerts" | "feed" | "unresolved" | "deployers";
+/** One supported launchpad, as the detector recorded it (Part H2). */
+interface LaunchpadRow {
+  key: string;
+  name: string;
+  state: string;
+  detected: number;
+  alerts: number;
+  /** The best attribution tier seen in the window, or null if none. */
+  confidence: string | null;
+  /** A front end that issues through another platform's program. */
+  issues_through: string | null;
+  /** Seconds since the last attributed launch, or null. */
+  last_seen_age: number | null;
+  attribution: string;
+  why: string;
+}
+interface Launchpads {
+  now: number;
+  protocols: LaunchpadRow[];
+  unmatched_labels: Record<string, number>;
+  labels_read: number;
+}
+
+// The same words `/deployerstatus` uses, and the same colours as its dots:
+// a verdict the bot calls green is not amber here.
+const LP_TONE: Record<string, "ok" | "warn" | "muted"> = {
+  VERIFIED: "ok",
+  PROVIDER_CONFIRMED: "ok",
+  PARTIAL: "warn",
+  NOT_DETECTED: "warn",
+  UNVERIFIED: "muted",
+  UNSUPPORTED: "muted",
+};
+
+type Tab = "alerts" | "feed" | "launchpads" | "unresolved" | "deployers";
 
 const TABS: { key: Tab; label: string }[] = [
   { key: "alerts", label: "Alerts" },
   { key: "feed", label: "Detected" },
+  { key: "launchpads", label: "Launchpads" },
+  { key: "deployers", label: "Deployers" },
   // §6. "Dismissed" said the system had judged these and refused them. Most
   // of them it could not read at all, which is a different thing entirely
   // and the one an operator most needs to tell apart.
   { key: "unresolved", label: "Unresolved" },
-  { key: "deployers", label: "Deployers" },
 ];
 
 export default function Deployments() {
@@ -319,6 +354,7 @@ export default function Deployments() {
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [feed, setFeed] = useState<Deployment[]>([]);
   const [deployers, setDeployers] = useState<TopDeployer[]>([]);
+  const [launchpads, setLaunchpads] = useState<Launchpads | null>(null);
   const [funnel, setFunnel] = useState<Funnel | null>(null);
   const [stages, setStages] = useState<Stages | null>(null);
   const [deployerStats, setDeployerStats] = useState<Record<
@@ -352,6 +388,13 @@ export default function Deployments() {
           `/deployments/alerts?${q}`,
         );
         setAlerts(r.alerts ?? []);
+      } else if (tab === "launchpads") {
+        // Stored rows only: the route reads what the detector recorded and
+        // calls no provider, so opening this tab costs nothing upstream.
+        const r = await api.get<Launchpads>(
+          `/deployments/launchpads?window=${window_}`,
+        );
+        setLaunchpads(r);
       } else if (tab === "deployers") {
         const q = new URLSearchParams({ window: window_ });
         if (onlyAlerted) q.set("only_alerted", "true");
@@ -447,7 +490,7 @@ export default function Deployments() {
             ))}
           </select>
         </label>
-        {tab !== "alerts" && tab !== "deployers" && (
+        {tab !== "alerts" && tab !== "deployers" && tab !== "launchpads" && (
           <label>
             Chain
             <select value={chain} onChange={(e) => setChain(e.target.value)}>
@@ -923,6 +966,98 @@ export default function Deployments() {
               })(),
             ])}
           />
+        </Panel>
+      )}
+
+      {tab === "launchpads" && (
+        <Panel
+          title="Launchpads"
+          note="Which platform each launch came from, and how sure we are. Read from what the detector recorded — nothing here is inferred from a token's name or website."
+        >
+          {launchpads && (
+            <div className="stat-row">
+              <Stat
+                label="Attributed"
+                value={num(
+                  launchpads.protocols.reduce((a, p) => a + p.detected, 0),
+                )}
+                hint="launches attributed to a supported platform in this window"
+              />
+              <Stat
+                label="Provider labels read"
+                value={num(launchpads.labels_read)}
+                hint="a label is read for every claimed Solana launch"
+              />
+              <Stat
+                label="Unrecognised labels"
+                value={num(
+                  Object.values(launchpads.unmatched_labels).reduce(
+                    (a, n) => a + n,
+                    0,
+                  ),
+                )}
+                hint="labels a provider gave that no supported platform matches"
+              />
+            </div>
+          )}
+          <Table
+            empty="No launchpad data for this window."
+            head={[
+              "Launchpad",
+              "State",
+              "Launches",
+              "Alerts",
+              "Confidence",
+              "Last seen",
+              "Why",
+            ]}
+            rows={(launchpads?.protocols ?? []).map((p) => {
+              const via = p.issues_through
+                ? (launchpads?.protocols.find(
+                    (o) => o.key === p.issues_through,
+                  )?.name ?? p.issues_through)
+                : null;
+              return [
+                <span key="n">
+                  <b>{p.name}</b>
+                  {via && (
+                    <>
+                      <br />
+                      <small className="muted">issues through {via}</small>
+                    </>
+                  )}
+                </span>,
+                <Badge key="s" tone={LP_TONE[p.state] ?? "muted"}>
+                  {p.state.replace(/_/g, " ")}
+                </Badge>,
+                num(p.detected),
+                num(p.alerts),
+                p.confidence ?? (
+                  <i key="c" className="muted">
+                    —
+                  </i>
+                ),
+                p.last_seen_age === null || !launchpads
+                  ? "—"
+                  : ago(launchpads.now - p.last_seen_age),
+                <small key="w" className="muted">
+                  {p.why}
+                </small>,
+              ];
+            })}
+          />
+          {launchpads &&
+            Object.keys(launchpads.unmatched_labels).length > 0 && (
+              <p className="note">
+                Labels no supported platform matches:{" "}
+                {Object.entries(launchpads.unmatched_labels)
+                  .sort((a, b) => b[1] - a[1])
+                  .map(([k, n]) => `${k} (${num(n)})`)
+                  .join(", ")}
+                . These launches are recorded with no platform rather than
+                guessed at.
+              </p>
+            )}
         </Panel>
       )}
 

@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.11.125",
+        "headline": "/deployerstatus right after a restart",
+        "fixed": [
+            "<b>/deployerstatus said nothing was waiting right after a "
+            "restart</b> — «— waiting · enrichment lag never» — while "
+            "thousands were queued. It now reads the queue from the "
+            "database until the worker has run.",
+            "<b>The newest launch is named by its address</b> when the token "
+            "has no symbol yet, instead of «$?».",
+        ],
+    },
+    {
         "version": "2026.09.11.124",
         "headline": "Why launch alerts were quiet — and three fixes",
         "notes": [

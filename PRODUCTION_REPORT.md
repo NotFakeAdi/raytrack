@@ -1268,6 +1268,38 @@ refusing the call, and every one was finalised. Not B, not G
   arbitrage features have real samples from now on [TEST]. A sample, not
   full history; EVM and untracked wallets still have none [LIMITATION].
 
+### Fixed in .125
+
+- **`/deployerstatus` straight after a restart** read "— waiting ·
+  enrichment lag never" while 2,491 rows waited [LIVE, production]. The
+  worker's in-process queue view is empty until its first pass; the card now
+  reads the queue from the store until then [TEST].
+- **A newest detection with no symbol yet** read "$?" — Robinhood creations
+  arrive before their metadata [LIVE]. It is named by its address [TEST].
+
+### Telegram smoke on production [LIVE, bot DM, .124]
+
+| Check | Result |
+|---|---|
+| `/deployerstatus`: DETECTION, ENRICHMENT, ALERTING on Overview, Chains, Launchpads, Health, Recent | pass |
+| A launchpad mute survived the deploy restart (Boop.fun still 🔕) | pass |
+| Unmute all → "Nothing muted"; the keyboard keeps its height | pass |
+| Overview reached from every page | pass |
+| Refresh pressed twice quickly → one edited message, nothing duplicated | pass |
+| `/deployintel` shows Alert mode ✅ ACTIONABLE ONLY with its explanation | pass |
+| 🔁 Change mode → both modes explained, the current one ticked | pass |
+| Switch to ACTIONABLE + INTELLIGENCE ONLY, press it again, switch back | pass |
+| Every tap acknowledged (no stuck spinner) | pass |
+
+### Production after .124 [LIVE, `/health` 2.4 h after the deploy]
+
+Last 100 candidates: NO_DEPLOYER **37** (65 before), ESTABLISHED_TOKEN 20,
+INSUFFICIENT_EVIDENCE 16, NO_TRIGGER 10, NOT_TRADEABLE 9, AWAITING_POOL 8;
+validated 0. 115 refused lookups wait for their retry (13 scheduled in the
+last pass). One chat reads PROTOCOL_EXCLUDED 75/100 — its own launchpad
+filter, no longer the replay's 100/100. The queue still grows: 44.4 arrivals
+against 32.3 enriched a minute, oldest waiting 2.4 h [LIMITATION].
+
 ### Cost and coverage [LIVE, local run]
 
 | Measure | Value |

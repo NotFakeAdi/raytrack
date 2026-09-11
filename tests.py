@@ -2439,6 +2439,37 @@ def test_deployerstatus_keeps_detection_enrichment_and_alerting_apart():
               all(h in other for h in ("DETECTION", "ENRICHMENT", "ALERTING")),
               True)
 
+    # Seen on production: "newest $?" for a token with no symbol yet.
+    snap["newest"] = {"symbol": None, "token": "0x" + "ab" * 20,
+                      "chain": "Robinhood Chain", "age": 60}
+    card = re.sub(r"<[^>]+>", "", render.deployer_status(snap, "home"))
+    check("a token with no symbol is named by its address, not $?",
+          "$?" in card or "0xab…abab" not in card, False)
+
+
+def test_deployerstatus_reads_the_queue_from_the_store_after_a_restart():
+    """Seen on production after the .124 deploy: "— waiting · enrichment lag
+    never" with 2,491 rows waiting. The worker had not run a pass yet, so its
+    in-process queue view was empty; the store was not asked."""
+    import time
+    from data import deploy_store as dst
+    from services import deploy_status, deploy_worker
+    _dep_reset()
+    now = int(time.time())
+    for i in range(3):
+        dst.record_deployment(
+            {"chain": "base", "token": "0x" + f"{i:040x}", "kind": "pool_created",
+             "source": "test", "detected_at": now - 600 * (i + 1)}, None, stage=1)
+    real = deploy_worker.health
+    deploy_worker.health = lambda: {}
+    try:
+        snap = deploy_status.snapshot(window=3600, now=now)
+    finally:
+        deploy_worker.health = real
+    check("the waiting count comes from the store", snap["queue"]["waiting"], 3)
+    check("and so does the enrichment lag", snap["enrichment_lag"] is not None,
+          True)
+
 
 def test_the_webhook_keeps_the_transactions_it_already_receives():
     """Nothing wrote `transactions`, so automation, bot and arbitrage scored

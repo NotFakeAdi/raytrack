@@ -186,6 +186,7 @@ def snapshot(window: int = WINDOW, now: int | None = None) -> dict:
     if newest.get("detected_at"):
         ch_ = chains.get(newest.get("chain"))
         out["newest"] = {"symbol": newest.get("symbol"),
+                         "token": newest.get("token"),
                          "chain": getattr(ch_, "name", newest.get("chain")),
                          "age": max(0, now - int(newest["detected_at"]))}
 
@@ -223,7 +224,11 @@ def snapshot(window: int = WINDOW, now: int | None = None) -> dict:
     # --- the queue, and the two lags ------------------------------------
     from services import deploy_worker
     st = deploy_worker.health() or {}
-    q = st.get("queue") or {}
+    # Right after a restart the worker has not run a pass, so its in-process
+    # queue view is empty and the card read "— waiting · enrichment lag
+    # never" while 2,491 rows waited (seen on production after the .124
+    # deploy). The store knows; ask it, as /health already does.
+    q = st.get("queue") or deploy_store.queue_health() or {}
     out["queue"] = {
         "waiting": q.get("waiting"),
         "oldest_wait": q.get("oldest_waiting_age"),

@@ -4104,8 +4104,12 @@ def deployer_status(snap: dict, page: str = "home",
     mins = max(1.0, float(s.get("window") or 3600) / 60)
     new = s.get("newest") or {}
     L += ["", "📡 <b>DETECTION</b>"]
-    seen = (f" · newest ${esc(new.get('symbol') or '?')} on "
-            f"{esc(new.get('chain') or '?')}" if new else "")
+    # A token with no symbol yet is named by its address, never "$?".
+    tok = str(new.get("token") or "")
+    name = (f"${esc(new['symbol'])}" if new.get("symbol")
+            else esc(f"{tok[:4]}…{tok[-4:]}") if len(tok) > 8 else "a token")
+    seen = (f" · newest {name} on {esc(new.get('chain') or '?')}"
+            if new else "")
     L.append(f"Detection lag {esc(_lag_words(s.get('detection_lag')))}{seen}")
     if t:
         L.append(f"Detected <b>{_count(t.get('detected'))}</b> in the last "

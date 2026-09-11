@@ -4059,7 +4059,21 @@ def _lag_words(seconds) -> str:
     return f"{s // 86400}d"
 
 
-def deployer_status(snap: dict, page: str = "home") -> str:
+# One short phrase per launchpad state, for the status card. The full reason
+# is on the dashboard's Launchpads tab; a phone gets the gist.
+_LP_STATE = {
+    "VERIFIED": "verified on-chain",
+    "PROVIDER_CONFIRMED": "named by a provider label",
+    "PARTIAL": "venue only",
+    "NOT_DETECTED": "none this hour",
+    "UNVERIFIED": "can't tell — nothing to read",
+    "UNSUPPORTED": "not a launch platform",
+}
+
+
+def deployer_status(snap: dict, page: str = "home",
+                    alerts: dict | None = None,
+                    enabled: bool | None = None) -> str:
     """Is the surveillance feed alive? Four pages, one message.
 
     §12 is the whole design: DETECTED, STORED, ENRICHED and ALERTED are four
@@ -4121,22 +4135,30 @@ def deployer_status(snap: dict, page: str = "home") -> str:
         rows = s.get("protocols") or []
         shown = rows if page == "launchpads" else [
             p for p in rows if p["detected"] or p["state"] == "LIVE"][:6]
+        # `alerts` is THIS chat's mute state, handed in by the caller:
+        # `audit/` imports no service, and the snapshot is the same for
+        # every chat while what each one mutes is not.
+        on = alerts or {}
         for p in shown:
+            # Muted is said on the line itself, not only on a button: a
+            # button label is the first thing a phone truncates.
+            mute = ("" if alerts is None or on.get(p["key"], True)
+                    else " · 🔕 muted")
             L.append(f"{p['dot']} <b>{esc(p['name'])}</b> · "
-                     f"{_count(p['detected'])} seen · {_count(p['alerts'])} alerts")
+                     f"{_count(p['detected'])} seen · "
+                     f"{_count(p['alerts'])} alerts{mute}")
             if page == "launchpads":
                 # §14: the state comes from the detector, so a protocol
                 # nothing has attributed says so rather than showing green.
-                L.append(f"<i>{esc(p['state'])} — {esc(p['why'])}</i>")
-                # §B: when it was last seen, and how sure. One short line,
-                # because this is read on a phone.
-                extra = []
+                # One short line -- the long reason is on the dashboard.
+                bits = [_LP_STATE.get(p["state"]) or p["state"]]
                 if p.get("last_seen_age") is not None:
-                    extra.append(f"last {_lag_words(p['last_seen_age'])} ago")
-                if p.get("confidence"):
-                    extra.append(f"by {p['confidence']}")
-                if extra:
-                    L.append(f"<i>{esc(' · '.join(extra))}</i>")
+                    bits.append(f"last {_lag_words(p['last_seen_age'])} ago")
+                L.append(f"<i>{esc(' · '.join(bits))}</i>")
+        if page == "launchpads" and alerts is not None:
+            mute = "" if on.get("unattributed", True) else " · 🔕 muted"
+            L.append(f"❓ <b>No platform found</b>{mute}")
+            L.append("<i>every EVM launch, and Solana ones nothing named</i>")
         if not shown:
             L.append("<i>Nothing attributed to a launch platform in this "
                      "window. That is an attribution result, not an outage — "
@@ -4149,6 +4171,16 @@ def deployer_status(snap: dict, page: str = "home") -> str:
             top = sorted(miss.items(), key=lambda kv: -kv[1])[:3]
             L.append("<i>Unrecognised labels: " + esc(", ".join(
                 f"{k} ×{v}" for k, v in top)) + "</i>")
+        if page == "launchpads" and alerts is not None:
+            L.append("")
+            if enabled is False:
+                L.append("<i>Deploy alerts are OFF in this chat — "
+                         "/deployintel turns them on. Mutes are kept.</i>")
+            L.append("<i>Tap a launchpad below to mute or unmute its alerts "
+                     "here.</i>")
+            if sum(1 for v in on.values() if v) == 1:
+                L.append("<i>One has to stay on — /deployintel → Disable "
+                         "stops them all.</i>")
 
     if page == "health":
         L += ["", RULE, "<b>PROVIDERS</b>"]
@@ -4189,13 +4221,43 @@ def deployer_status(snap: dict, page: str = "home") -> str:
     return fit(L)
 
 
-def deployer_status_keyboard(page: str = "home") -> dict:
-    """§11's buttons. Two a row, because this is read on a phone."""
+def deployer_status_keyboard(page: str = "home", snap: dict | None = None,
+                             alerts: dict | None = None) -> dict:
+    """§11's buttons. Two a row, because this is read on a phone.
+
+    On the Launchpads page, one button per launchpad mutes or unmutes its
+    alerts for THIS chat -- 🔔 on, 🔕 muted -- plus the launches no platform
+    was found for. The page redraws in place, so what the tap did is what
+    the next screen shows.
+    """
+    rows, cur = [], []
+    if page == "launchpads" and alerts is not None:
+        items = [(p["key"], p["name"])
+                 for p in (snap or {}).get("protocols") or []]
+        items.append(("unattributed", "No platform"))
+        for key, name in items:
+            data = cb("a", "ds", "m", key)
+            if not data:
+                continue
+            # The short name: "Bonk.fun / LaunchLab" is twenty characters
+            # before the bell, and the half after the slash is not the one
+            # anybody recognises first.
+            label = name.split(" / ")[0][:16]
+            cur.append({"text": f"{'🔔' if alerts.get(key, True) else '🔕'} "
+                                f"{label}", "callback_data": data})
+            if len(cur) == 2:
+                rows.append(cur)
+                cur = []
+        if cur:
+            rows.append(cur)
+            cur = []
+        if not all(alerts.values()):
+            rows.append([{"text": "🔔 Unmute all",
+                          "callback_data": cb("a", "ds", "m", "all")}])
     # §B's labels: Chains, Launchpads, Recent, Health, Refresh.
     tabs = (("home", "🏠 Overview"), ("chains", "⛓ Chains"),
             ("launchpads", "🚀 Launchpads"), ("health", "🩺 Health"),
             ("recent", "📡 Recent"))
-    rows, cur = [], []
     for key, label in tabs:
         if key == page:
             continue

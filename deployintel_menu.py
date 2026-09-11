@@ -159,9 +159,16 @@ def panel(chat_id) -> tuple[str, dict]:
     from intel import launchpads
     picked_p = s.get("protocols") or []
     L.append("<b>Launchpads</b>")
+    muted = [k for k in st._protocol_keys() if k not in picked_p]
     if not picked_p:
         L.append("Any — including launches no platform could be "
                  "established for")
+    elif st.UNATTRIBUTED in picked_p:
+        # Everything except what was muted -- launches with no platform,
+        # which is every EVM launch, still come through.
+        L.append("Every launch except " + html.escape(", ".join(
+            launchpads.display(k) for k in muted)) if muted else "Any")
+        L.append("<i>launches with no platform still come through</i>")
     else:
         L.append(html.escape(", ".join(launchpads.display(k)
                                        for k in picked_p)))
@@ -241,6 +248,13 @@ def submenu(chat_id, which: str) -> tuple[str, dict]:
                         f"</b> — identified by {html.escape(how)}")
             rows.append([{"text": f"{mark} {proto.get('display_name', key)}",
                           "callback_data": f"{PREFIX}t|protocols|{key}"}])
+        # No-platform, as a row of its own: every EVM launch lands here,
+        # because platforms are only identified on Solana.
+        mark = "✅" if st.UNATTRIBUTED in picked else "⬜"
+        head.append(f"{mark} <b>No platform found</b> — launches nothing "
+                    f"identified, including every EVM launch")
+        rows.append([{"text": f"{mark} No platform found",
+                      "callback_data": f"{PREFIX}t|protocols|{st.UNATTRIBUTED}"}])
         head += ["", "<i><b>All platforms</b> ticks every box, which still "
                  "leaves out launches no platform could be established for. "
                  "<b>Any</b> removes the filter.</i>"]

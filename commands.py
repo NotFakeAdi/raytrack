@@ -16,6 +16,7 @@ from audit.render import _left, quoted
 from audit import watch
 from audit import command as audit_cmd
 from services import deploy_status
+from services import deploy_settings
 from services import tracking_service
 import helpmenu
 import access
@@ -283,12 +284,21 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
     # Five tabs sending five messages is the behaviour that makes a status
     # command something people stop opening.
     if data.startswith("a:ds:"):
-        page = data.split(":")[2] if len(data.split(":")) > 2 else "home"
-        snap = deploy_status.snapshot()
-        await _safe_edit_or_send(
-            client, chat_id, mid,
-            audit_render.deployer_status(snap, page),
-            audit_render.deployer_status_keyboard(page))
+        parts = data.split(":")
+        page = parts[2] if len(parts) > 2 else "home"
+        if page == "m" and len(parts) > 3:
+            # A launchpad muted or unmuted for THIS chat, from the Launchpads
+            # page. Anyone here can, exactly as with every /deployintel
+            # button -- it is the same setting.
+            if parts[3] == "all":
+                deploy_settings.clear_protocols(chat_id,
+                                                updated_by=_from.get("id"))
+            else:
+                deploy_settings.mute_toggle(chat_id, parts[3],
+                                            updated_by=_from.get("id"))
+            page = "launchpads"
+        text, kb = _deployer_status_view(chat_id, page)
+        await _safe_edit_or_send(client, chat_id, mid, text, kb)
         return
 
     # Audit buttons carry an "a:" prefix so the two keyboards cannot collide.
@@ -566,7 +576,7 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
             uid = ((cq.get("from") or {}).get("id"))
             which = "audit" if where == "audit" else "home"
             text = helpmenu.panel(which, is_admin=uid in ADMIN_IDS)
-            kb = helpmenu.keyboard(which)
+            kb = helpmenu.keyboard(which, is_admin=uid in ADMIN_IDS)
         await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
                  text=text, parse_mode="HTML", disable_web_page_preview=True,
                  reply_markup=kb)
@@ -645,7 +655,8 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
         await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
                  text=helpmenu.panel(which, is_admin=uid in ADMIN_IDS),
                  parse_mode="HTML", disable_web_page_preview=True,
-                 reply_markup=helpmenu.keyboard(which))
+                 reply_markup=helpmenu.keyboard(which,
+                                                is_admin=uid in ADMIN_IDS))
         return
     if not data.startswith("p|"):
         return
@@ -1349,7 +1360,7 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         await reply(client, chat_id,
                     helpmenu.panel("home", is_admin=uid in ADMIN_IDS)
                     + intro.address_hint(chat.get("type")), mid,
-                    markup=helpmenu.keyboard("home"))
+                    markup=helpmenu.keyboard("home", is_admin=uid in ADMIN_IDS))
 
     elif cmd in ("status", "stats"):
         a, b = store.counts()
@@ -1784,10 +1795,8 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         #
         # Reads stored rows only. A status command that probes its own
         # dependencies is its own outage.
-        snap = deploy_status.snapshot()
-        await reply(client, chat_id,
-                    audit_render.deployer_status(snap, "home"), mid,
-                    markup=audit_render.deployer_status_keyboard("home"))
+        text, kb = _deployer_status_view(chat_id, "home")
+        await reply(client, chat_id, text, mid, markup=kb)
 
     elif cmd in ("deployintel", "deploy", "deployments"):
         # §21 asks for /deployintel specifically rather than /deployer, and
@@ -2243,6 +2252,21 @@ async def _track_callback(client, parts, chat_id, mid, who=None) -> bool:
     await _safe_edit_or_send(client, chat_id, mid,
                              _track_form_text(d, chat_id), _track_keyboard(d))
     return True
+
+
+def _deployer_status_view(chat_id, page: str) -> tuple[str, dict]:
+    """/deployerstatus for one chat: the feed, plus what THIS chat mutes.
+
+    The snapshot is the same for every chat; the mute state is not, so it is
+    read here and handed to the renderer -- `audit/` imports no service.
+    """
+    snap = deploy_status.snapshot()
+    s = deploy_settings.get(chat_id)
+    alerts = deploy_settings.alerting(s)
+    return (audit_render.deployer_status(snap, page, alerts=alerts,
+                                         enabled=s.get("enabled")),
+            audit_render.deployer_status_keyboard(page, snap=snap,
+                                                  alerts=alerts))
 
 
 async def _safe_edit_or_send(client, chat_id, mid, text, markup) -> None:

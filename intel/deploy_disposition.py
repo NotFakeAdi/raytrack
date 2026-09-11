@@ -175,9 +175,10 @@ def for_chat(assessment: dict, settings: dict, *,
     # asking for Pump.fun still needs one of its wallet triggers to match --
     # "Pump.fun + rich deploy" means both.
     #
-    # A launch nothing could attribute is excluded by ANY protocol filter,
-    # and that is the honest reading: asking for Pump.fun launches is asking
-    # for launches established to be Pump.fun, not ones that might be.
+    # A launch nothing could attribute is excluded unless the list names
+    # no-platform. Asking for Pump.fun launches is asking for launches
+    # established to be Pump.fun, not ones that might be; muting Boop.fun
+    # keeps no-platform, because it means "everything but Boop.fun".
     from services import deploy_settings as _st
     proto = (a.get("protocol") or {}).get("protocol")
     if not _st.protocol_allows(s, proto):
@@ -185,8 +186,8 @@ def for_chat(assessment: dict, settings: dict, *,
         return PROTOCOL_EXCLUDED, (
             f"{_lp.display(proto)} is not one of the launch platforms "
             f"selected here" if proto else
-            "no launch platform could be established, and this chat filters "
-            "on launch platform")
+            "no launch platform could be established, and launches with "
+            "no platform are not selected here")
 
     excluded = a.get("excluded")
     if excluded:

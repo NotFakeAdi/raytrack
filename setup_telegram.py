@@ -8,52 +8,90 @@ from config import TELEGRAM_TOKEN, PUBLIC_URL, TG_SECRET, CHAT_IDS, ADMIN_IDS
 
 API = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/"
 
-# The single source of truth for the command menu. app.py publishes this on
-# boot, so a redeploy is enough — the list drifted from the router once already,
-# leaving /check, /mute and /unmute in the autocomplete after they were removed
-# and none of the audit commands in it at all.
+# The single source of truth for the command menu -- the list Telegram offers
+# when someone types "/". app.py publishes this on boot, so a redeploy is
+# enough. It drifted from the router twice: /check, /mute and /unmute stayed
+# in the autocomplete after they were removed, and /deployintel,
+# /deployerstatus and /dormantlist all worked without ever appearing in it --
+# a command nobody can find is a command nobody uses.
+#
+# Short descriptions: Telegram shows one line, and a phone cuts it.
 COMMANDS = [
-    # Ordered the way someone meets the bot, not alphabetically and not grouped
-    # by which half of the code owns them. Help first because it is the only one
-    # that explains the rest; then the things you reach for, which are the
-    # on-demand tools; then looking at what tracking is doing; then changing it;
+    # Ordered the way someone meets the bot, not alphabetically. Help first,
+    # because it is the only one that explains the rest; then the on-demand
+    # tools; then watching a token; then launches; then the tracked wallets;
     # then the plumbing you touch once.
-    ("help",        "start here — what this bot does"),
+    ("help",           "what this bot does, and every command"),
 
     # Ask it something.
-    ("scan",        "audit a token's holders: /scan <mint>"),
-    ("walletcheck", "everything about one wallet: /walletcheck <address>"),
+    ("price",          "price, liquidity and holders: /price <ca>"),
+    ("scan",           "who holds a token: /scan <ca>"),
+    ("walletcheck",    "everything about a wallet: /walletcheck <address>"),
+    ("holders",        "holder count and trend: /holders <ca> 14h"),
 
     # Point it at a token and walk away.
-    ("watch",       "watch a token for whale/dormant/fresh buys: /watch <mint> 6h"),
-    ("unwatch",     "stop watching a token: /unwatch <mint>"),
-    ("watchlist",   "tokens on watch here, and how long each has left"),
+    ("watch",          "alert on whale, dormant or fresh buys: /watch <ca> 6h"),
+    ("unwatch",        "stop watching: /unwatch <ca>"),
+    ("watchlist",      "tokens on watch here"),
+    ("dormantlist",    "dormant wallets that bought a watched token"),
 
-    # See what it is watching.
-    ("status",      "what's tracked and 24h activity"),
-    ("list",        "tracked wallets (/list a | /list b)"),
-    ("top",         "best tracked wallets by realized PnL"),
-    ("wallet",      "stats for a tracked wallet"),
-    ("trackedwallets", "what this chat follows, and whether it gets alerts"),
-    ("settings",    "alert thresholds, and what each one decides"),
+    # New launches.
+    ("deployintel",    "launch alerts: on/off, chains, launchpads"),
+    ("deployerstatus", "is the launch feed live; mute launchpads"),
 
-    # Admin commands are deliberately absent: /add, /remove, /set, /newcode,
-    # /chats, /lock, /terminatebot, /selftest, /dmuser and /lockdown all route
-    # and are documented on the Tracking page for the people who have them, but
-    # autocompleting them for everybody else offers a room of strangers a menu
-    # of things they will be refused.
+    # The tracked wallets.
+    ("trackedwallets", "tracked-wallet alerts here: on, off, pause"),
+    ("status",         "what's tracked, and the last 24h"),
+    ("list",           "tracked wallets: /list a | /list b"),
+    ("top",            "best tracked wallets by profit"),
+    ("wallet",         "one tracked wallet: /wallet <address>"),
+    ("settings",       "this chat's alert thresholds"),
+    ("set",            "change a threshold: /set <key> <value>"),
+    ("add",            "follow a wallet here: /add <address> [A|B]"),
+    ("remove",         "stop following it: /remove <address>"),
+    ("flag",           "label a wallet: /flag <address> kol|bot|mm"),
+    ("unflag",         "remove a label: /unflag <address>"),
+    ("flaglist",       "every flagged wallet, with buttons"),
 
-    # Setup, touched once.
-    ("add",         "follow a wallet here: /add <address> [A|B]"),
-    ("remove",      "stop following it here: /remove <address>"),
-    ("set",         "tune this chat's alert thresholds: /set <key> <value>"),
-    ("flag",        "say what a wallet is: /flag <address> kol|bot|mm|..."),
-    ("unflag",      "take a flag back: /unflag <address>"),
-    ("price",       "price, liquidity and holders in one look: /price <ca>"),
-    ("holders",     "holder count and which way it is moving: /holders <ca> 14h"),
-    ("flaglist",    "every wallet anyone has flagged, with buttons"),
-    ("redeem",      "unlock this chat: /redeem <code>"),
+    # Touched once.
+    ("redeem",         "unlock this chat: /redeem <code>"),
 ]
+
+# Admin commands are NOT in the list above: autocompleting them for everybody
+# offers a room of strangers a menu of things they will be refused. They are
+# published separately, scoped to each admin's own DM with the bot, so the
+# people who have them can find them too.
+ADMIN_COMMANDS = [
+    ("chats",          "everyone with access, sent to your DMs"),
+    ("dmuser",         "the access list, on the DM page"),
+    ("newcode",        "mint an access code"),
+    ("lock",           "revoke a chat: /lock <chat id>"),
+    ("lockdown",       "stop the bot everywhere but here"),
+    ("terminatebot",   "schedule the bot out of a chat"),
+    ("announce",       "propose the what's-new note"),
+    ("health",         "lockdown, group reach, storage, release"),
+    ("selftest",       "probe every dependency"),
+    ("usage",          "Helius spend this month"),
+]
+
+
+# How /help's command index groups the list above. Every command in COMMANDS
+# sits in exactly one group -- tested, so adding a command here without
+# placing it fails rather than leaving it out of the help.
+SECTIONS = (
+    ("Ask it something", ("price", "scan", "walletcheck", "holders")),
+    ("Watch a token", ("watch", "unwatch", "watchlist", "dormantlist")),
+    ("New launches", ("deployintel", "deployerstatus")),
+    ("Tracked wallets", ("trackedwallets", "status", "list", "top", "wallet",
+                         "settings", "set", "add", "remove", "flag",
+                         "unflag", "flaglist")),
+    ("Getting started", ("help", "redeem")),
+)
+
+
+def payload(cmds) -> list[dict]:
+    """The list in the shape setMyCommands takes."""
+    return [{"command": c, "description": d} for c, d in cmds]
 
 
 def call(c, method, **payload):
@@ -74,13 +112,13 @@ def main() -> int:
         print(f"bot @{me['result'].get('username')}")
 
         if PUBLIC_URL:
-            payload = {"url": f"{PUBLIC_URL}/telegram",
-                       "allowed_updates": ["message", "edited_message", "callback_query",
-                                           "my_chat_member"],
-                       "drop_pending_updates": True}
+            body = {"url": f"{PUBLIC_URL}/telegram",
+                    "allowed_updates": ["message", "edited_message", "callback_query",
+                                        "my_chat_member"],
+                    "drop_pending_updates": True}
             if TG_SECRET:
-                payload["secret_token"] = TG_SECRET
-            r = call(c, "setWebhook", **payload)
+                body["secret_token"] = TG_SECRET
+            r = call(c, "setWebhook", **body)
             print(f"setWebhook -> {r.get('ok')} {r.get('description', '')}")
             if not r.get("ok"):
                 return 1
@@ -88,9 +126,13 @@ def main() -> int:
             print("setWebhook -> SKIPPED (PUBLIC_URL unset). Commands will appear "
                   "in the menu but won't respond until the app is deployed.")
 
-        cmds = [{"command": k, "description": d} for k, d in COMMANDS]
-        r = call(c, "setMyCommands", commands=cmds)
-        print(f"setMyCommands -> {r.get('ok')} ({len(cmds)} commands)")
+        r = call(c, "setMyCommands", commands=payload(COMMANDS))
+        print(f"setMyCommands -> {r.get('ok')} ({len(COMMANDS)} commands)")
+        for admin in sorted(ADMIN_IDS or ()):
+            r = call(c, "setMyCommands", commands=payload(COMMANDS + ADMIN_COMMANDS),
+                     scope={"type": "chat", "chat_id": int(admin)})
+            print(f"setMyCommands admin {admin} -> {r.get('ok')} "
+                  f"{r.get('description', '')}")
 
         call(c, "setMyDescription",
              description="Alerts on wallets verified profitable on-chain. "

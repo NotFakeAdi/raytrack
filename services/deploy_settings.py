@@ -139,19 +139,36 @@ def default_protocols() -> list[str]:
     return []
 
 
+# Launches no platform could be established for: every EVM launch, since
+# platforms are only identified on Solana, and any Solana launch neither a
+# program nor a label named. A key in the SAME list as the platforms rather
+# than a second setting beside it, so "mute Boop.fun and keep everything else"
+# is said in the one place the filter is read -- and muting one launchpad
+# cannot silently take every EVM alert with it.
+UNATTRIBUTED = "unattributed"
+
+
+def _selectable() -> list[str]:
+    """What the list may hold: the supported platforms, then no-platform."""
+    return _protocol_keys() + [UNATTRIBUTED]
+
+
 def protocol_allows(settings: dict, protocol: str | None) -> bool:
     """Does this chat's protocol filter admit this launch?
 
     An empty selection admits everything, including UNKNOWN. A non-empty one
-    admits only what it names -- and a launch nothing could attribute is
-    therefore EXCLUDED by any filter, which is correct and worth saying out
-    loud: asking for Pump.fun launches means asking for launches established
-    to be Pump.fun, not launches that might be.
+    admits only what it names -- so a launch nothing could attribute gets
+    through only when the list names UNATTRIBUTED. Ticking Pump.fun asks for
+    launches established to be Pump.fun, not ones that might be; muting
+    Boop.fun from /deployerstatus keeps UNATTRIBUTED, because it means
+    "everything but Boop.fun".
     """
     picked = (settings or {}).get("protocols") or []
     if not picked:
         return True
-    return bool(protocol) and protocol in picked
+    if not protocol:
+        return UNATTRIBUTED in picked
+    return protocol in picked
 
 
 def default_chains() -> list[str]:
@@ -245,7 +262,7 @@ def get(chat_id) -> dict:
         elif isinstance(decoded, list) and key == "chains":
             out[key] = [c for c in decoded if c in default_chains()]
         elif isinstance(decoded, list) and key == "protocols":
-            out[key] = [p for p in decoded if p in _protocol_keys()]
+            out[key] = [p for p in decoded if p in _selectable()]
     return out
 
 
@@ -262,7 +279,7 @@ def save(chat_id, *, updated_by=None, **fields) -> bool:
         # the registry does not have would match nothing forever and read as
         # a broken setting.
         cur["protocols"] = [p for p in fields["protocols"]
-                            if p in _protocol_keys()]
+                            if p in _selectable()]
     for group, allowed in (("triggers", TRIGGERS), ("filters", FILTERS)):
         upd = fields.get(group)
         if isinstance(upd, dict):
@@ -336,7 +353,7 @@ def toggle(chat_id, group: str, key: str, *, updated_by=None) -> dict:
         save(chat_id, updated_by=updated_by, chains=sorted(picked))
     elif group == "enabled":
         save(chat_id, updated_by=updated_by, enabled=not cur["enabled"])
-    elif group == "protocols" and key in _protocol_keys():
+    elif group == "protocols" and key in _selectable():
         picked = list(cur.get("protocols") or [])
         if key in picked:
             picked.remove(key)
@@ -360,6 +377,40 @@ def select_all_protocols(chat_id, *, updated_by=None) -> dict:
 def clear_protocols(chat_id, *, updated_by=None) -> dict:
     """No platform filter at all -- every launch, attributed or not."""
     save(chat_id, updated_by=updated_by, protocols=[])
+    return get(chat_id)
+
+
+def alerting(settings: dict) -> dict:
+    """Would each launchpad -- and no-platform -- alert here? One bool each.
+
+    What the /deployerstatus mute buttons are drawn from. An empty selection
+    is "any", so everything reads as on.
+    """
+    picked = (settings or {}).get("protocols") or []
+    return {k: (not picked) or k in picked for k in _selectable()}
+
+
+def mute_toggle(chat_id, key: str, *, updated_by=None) -> dict:
+    """Mute or unmute ONE launchpad and leave every other launch alone.
+
+    The opposite gesture to ticking in /deployintel, on the same list: muting
+    Boop.fun from "any" stores everything except Boop.fun, no-platform
+    included. Unmuting the last muted one stores empty again, so "any" stays
+    one state rather than two spellings of it.
+
+    The last one on cannot be muted. Empty already means "any", so storing
+    nothing would switch everything back ON -- the opposite of what was
+    pressed. The card points at /deployintel's Disable for that instead.
+    """
+    if key not in _selectable():
+        return get(chat_id)
+    on = {k for k, v in alerting(get(chat_id)).items() if v}
+    on.symmetric_difference_update({key})
+    keep = [k for k in _selectable() if k in on]
+    if not keep:
+        return get(chat_id)
+    save(chat_id, updated_by=updated_by,
+         protocols=[] if len(keep) == len(_selectable()) else keep)
     return get(chat_id)
 
 

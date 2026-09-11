@@ -16,6 +16,38 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.11.121",
+        "headline": "Mute launchpads, find every command, shorter /help",
+        "added": [
+            "<b>Mute a launchpad from /deployerstatus.</b> Open 🚀 Launchpads "
+            "and tap one: 🔔 means its launches alert here, 🔕 means they "
+            "don't. Muting one leaves every other launch alerting — including "
+            "every Ethereum, Base, BNB and Robinhood launch, which have no "
+            "launchpad. «🔔 Unmute all» puts everything back.",
+            "<b>Every command now shows up when you type /.</b> /deployintel, "
+            "/deployerstatus and /dormantlist worked but never appeared in "
+            "the list. Admins also get the admin commands — only in their own "
+            "DM with the bot, so a group is never offered commands it would "
+            "be refused.",
+        ],
+        "fixed": [
+            "<b>/help is short again.</b> Every page fits a phone screen: "
+            "what it does, the commands, and the few things worth knowing. "
+            "«📖 All commands» lists everything in one place, and each "
+            "command there runs when tapped.",
+            "<b>The launches help page was out of date.</b> It said every "
+            "launch is seen when its pool appears; Ethereum, Base and "
+            "Robinhood see launches at creation. It also left out the "
+            "«Rich-funded early buy» trigger. Both now come from the code.",
+        ],
+        "known": [
+            "<b>Telegram caches the command list.</b> If / still shows the "
+            "old list, close and reopen the chat.",
+            "<b>The last launchpad left on cannot be muted.</b> To stop "
+            "launch alerts entirely, use /deployintel → Disable.",
+        ],
+    },
+    {
         "version": "2026.09.11.120",
         "headline": "Stonk.fun is back, and launchpads are actually read",
         "notes": [

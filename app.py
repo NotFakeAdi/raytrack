@@ -219,16 +219,41 @@ async def _recover_scans() -> None:
 
 
 async def _publish_commands() -> None:
-    """Never fatal: a bot with a stale menu still answers every command."""
+    """Publish the "/" menu. Never fatal: a stale menu still answers commands.
+
+    Twice over: the public list for everyone, then public + admin commands
+    scoped to each admin's own DM with the bot, so the people who have them
+    can find them without a room of strangers being offered them.
+
+    Telegram's answer is READ. One bad entry rejects the whole list, and this
+    used to print "published" whatever came back.
+    """
     try:
-        from setup_telegram import COMMANDS
-        await client.post(
-            f"https://api.telegram.org/bot{config.TELEGRAM_TOKEN}/setMyCommands",
-            json={"commands": [{"command": c, "description": d} for c, d in COMMANDS]},
-            timeout=20)
-        print(f"[boot] published {len(COMMANDS)} commands to Telegram")
+        from setup_telegram import ADMIN_COMMANDS, COMMANDS, payload
     except Exception as e:
-        print("[boot] setMyCommands failed:", type(e).__name__, e)
+        print("[boot] command list unreadable:", type(e).__name__, e)
+        return
+    url = f"https://api.telegram.org/bot{config.TELEGRAM_TOKEN}/setMyCommands"
+    jobs = [("everyone", {"commands": payload(COMMANDS)})]
+    for admin in sorted(config.ADMIN_IDS or ()):
+        jobs.append((f"admin {admin}", {
+            "commands": payload(COMMANDS + ADMIN_COMMANDS),
+            "scope": {"type": "chat", "chat_id": int(admin)}}))
+    for who, body in jobs:
+        try:
+            r = await client.post(url, json=body, timeout=20)
+            got = r.json() or {}
+            if got.get("ok"):
+                print(f"[boot] published {len(body['commands'])} commands "
+                      f"for {who}")
+            else:
+                # An admin who has never opened a DM with the bot has no chat
+                # to scope to. Expected, and said rather than hidden.
+                print(f"[boot] setMyCommands for {who} refused:",
+                      got.get("description"))
+        except Exception as e:
+            print(f"[boot] setMyCommands for {who} failed:",
+                  type(e).__name__, e)
 
 
 app = FastAPI(lifespan=lifespan)

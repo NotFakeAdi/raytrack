@@ -188,11 +188,24 @@ def test_every_menu_command_routes_and_is_documented():
     routed |= {"watch"}
     menu = [n for n, _ in st.COMMANDS]
     check("every menu command routes", [n for n in menu if n not in routed], [])
+    # The hand-written pages -- NOT the generated "All commands" index,
+    # which lists everything by construction and so would prove nothing.
     pages = " ".join(helpmenu.panel(w, is_admin=True)
-                     for w in ("home", "audit", "watch", "track"))
+                     for w in ("home",) + tuple(k for k, _ in helpmenu.TOPICS)
+                     + ("admin",))
     undocumented = [n for n in menu
                     if n != "help" and not re.search(rf"/{n}\b(?!\w)", pages)]
     check("every menu command is on a help page", undocumented, [])
+
+    # The admin list is published too now, to admins' own DMs, so it gets
+    # the same two guarantees.
+    admin_menu = [n for n, _ in st.ADMIN_COMMANDS]
+    check("every admin menu command routes",
+          [n for n in admin_menu
+           if not re.search(rf'cmd (?:==|in) [^\n]*"{n}"', src)], [])
+    admin_page = helpmenu.panel("admin", is_admin=True)
+    check("and is on the admin page",
+          [n for n in admin_menu if not _mentions(admin_page, n)], [])
 
 
 # --- the setup gate that would have trapped the main group -----------------
@@ -432,15 +445,20 @@ def test_the_public_menu_holds_only_public_commands():
     menu = {n for n, _ in st.COMMANDS}
     check("no admin command is in the slash menu",
           sorted(menu & set(commands.ADMIN_ONLY)), [])
+    admin_menu = {n for n, _ in st.ADMIN_COMMANDS}
+    check("admin commands are published apart from the public list",
+          sorted(admin_menu & menu), [])
+    check("and every one of them is refused to everybody else",
+          sorted(admin_menu - set(commands.ADMIN_ONLY)), [])
 
     public = " ".join(helpmenu.panel(w, is_admin=False)
-                      for w in ("home", "audit", "watch", "track"))
+                      for w in helpmenu.PAGES)
     check("no admin command appears on a help page a normal user sees",
           [c for c in sorted(commands.ADMIN_ONLY)
            if _mentions(public, c)], [])
 
     admin = " ".join(helpmenu.panel(w, is_admin=True)
-                     for w in ("home", "audit", "watch", "track"))
+                     for w in helpmenu.PAGES)
     for c in ("newcode", "chats", "lock", "terminatebot", "selftest", "dmuser",
               "lockdown"):
         check(f"/{c} is documented for the people who have it",
@@ -1741,8 +1759,10 @@ def test_the_privacy_trap_is_written_down_for_admins():
     import helpmenu
     config.BOT_USERNAME = "phookabot"
 
-    admin = helpmenu.panel("track", is_admin=True)
-    plain = helpmenu.panel("track", is_admin=False)
+    # Its own page now, which only an admin is ever offered.
+    admin = helpmenu.panel("admin", is_admin=True)
+    plain = " ".join(helpmenu.panel(w, is_admin=False)
+                     for w in helpmenu.PAGES)
 
     check("it says what is actually happening",
           "never delivered" in admin, True)
@@ -1763,6 +1783,298 @@ def test_the_privacy_trap_is_written_down_for_admins():
 
     check("none of it leaks to a non-admin",
           "never delivered" in plain, False)
+
+def test_every_help_page_fits_a_phone_screen():
+    """Reported with a screenshot: each /help button opened a wall of text.
+
+    The Watching page ran past four thousand characters and four screens,
+    and the middle of a four-screen help page is never read. Every page has a
+    budget now -- a phone screen, not a document. The admin page, which
+    carries the privacy-mode explanation nobody should have to ask for twice,
+    gets a little more.
+    """
+    import re
+    import config
+    import helpmenu
+    import setup_telegram as st
+    config.BOT_USERNAME = "phookabot"
+
+    for admin in (False, True):
+        who = "admin" if admin else "user"
+        for page in helpmenu.PAGES:
+            text = helpmenu.panel(page, is_admin=admin)
+            plain = re.sub(r"<[^>]+>", "", text)
+            budget = 2000 if page == "admin" else 1500
+            check(f"{page} for a {who} is short ({len(plain)} chars)",
+                  len(plain) <= budget, True)
+            check(f"{page} for a {who} fits one phone screen "
+                  f"({len(text.splitlines())} lines)",
+                  len(text.splitlines()) <= 26, True)
+            check(f"{page} tags balance",
+                  all(text.count(f"<{t}>") == text.count(f"</{t}>")
+                      for t in ("b", "i", "code")), True)
+            kb = helpmenu.keyboard(page, is_admin=admin)["inline_keyboard"]
+            datas = [b["callback_data"] for r in kb for b in r]
+            check(f"{page} buttons are two a row at most",
+                  all(len(r) <= 2 for r in kb), True)
+            check(f"{page} labels fit a phone",
+                  all(len(b["text"]) <= 22 for r in kb for b in r), True)
+            shown = "home" if page == "admin" and not admin else page
+            if shown != "home":
+                check(f"{page} does not link to itself",
+                      f"h|{shown}" in datas, False)
+                check(f"{page} offers the way back", "h|home" in datas, True)
+
+    def offered(kb):
+        return [b["callback_data"] for r in kb["inline_keyboard"] for b in r]
+
+    check("a non-admin asking for the admin page gets home",
+          helpmenu.panel("admin", is_admin=False), helpmenu.panel("home"))
+    check("and is never offered it",
+          "h|admin" in offered(helpmenu.keyboard("home")), False)
+    check("an admin is", "h|admin" in offered(
+        helpmenu.keyboard("home", is_admin=True)), True)
+
+    # The index is built from the "/" menu, so the two cannot drift.
+    placed = [n for _, names in st.SECTIONS for n in names]
+    check("every menu command sits in exactly one index group",
+          sorted(placed), sorted(n for n, _ in st.COMMANDS))
+    index = helpmenu.panel("commands")
+    check("the index lists every menu command",
+          [n for n, _ in st.COMMANDS if not _mentions(index, n)], [])
+    check("and no admin command for a non-admin",
+          [n for n, _ in st.ADMIN_COMMANDS if _mentions(index, n)], [])
+    admin_index = helpmenu.panel("commands", is_admin=True)
+    check("an admin's index has them",
+          [n for n, _ in st.ADMIN_COMMANDS if not _mentions(admin_index, n)],
+          [])
+
+
+def test_the_launches_help_page_is_built_from_the_code():
+    """The page said every launch is seen when its pool appears.
+
+    True once. Ethereum, Base and Robinhood have seen launches at creation
+    since the chain-wide scan shipped, and nothing made the sentence wrong
+    when that changed. It also described four of the five triggers.
+    """
+    import html
+    import helpmenu
+    from services import deploy_mints, deploy_settings as ds
+    page = helpmenu.panel("deploy")
+    check("every trigger the settings own is on it",
+          [n for n in ds.TRIGGERS.values() if html.escape(n) not in page], [])
+    creation = [k for k, v in deploy_mints.COVERAGE.items()
+                if v.get("creation") == "full"]
+    check("it names the chains that see a launch at creation",
+          "seen at creation" in page and bool(creation), True)
+    check("and says the rest are seen at their pool",
+          "seen when a pool appears" in page, True)
+    check("and points at the command that mutes a launchpad",
+          "/deployerstatus" in page and "mute" in page, True)
+
+
+def test_the_slash_menu_is_published_for_everyone_and_for_admins():
+    """Reported: /deployerstatus works but never autocompletes.
+
+    It, /deployintel and /dormantlist were routed and never added to the list
+    Telegram is given. And the boot publish printed "published" whatever
+    Telegram answered, so a list rejected for one bad entry looked fine.
+    """
+    import asyncio
+    import re
+    import app
+    import config
+    import setup_telegram as st
+
+    for c, d in st.COMMANDS + st.ADMIN_COMMANDS:
+        check(f"/{c} is a name Telegram accepts",
+              bool(re.fullmatch(r"[a-z0-9_]{1,32}", c)), True)
+        check(f"/{c} has a description Telegram accepts",
+              3 <= len(d) <= 256, True)
+    names = [c for c, _ in st.COMMANDS + st.ADMIN_COMMANDS]
+    check("no command is listed twice", len(names), len(set(names)))
+    check("inside Telegram's hundred", len(names) <= 100, True)
+    for c in ("deployerstatus", "deployintel", "dormantlist"):
+        check(f"/{c} autocompletes now", c in dict(st.COMMANDS), True)
+
+    calls, printed = [], []
+
+    class Resp:
+        def __init__(self, ok):
+            self.ok = ok
+
+        def json(self):
+            return {"ok": self.ok, "description":
+                    None if self.ok else "Bad Request: chat not found"}
+
+    class Client:
+        async def post(self, url, json=None, **kw):
+            calls.append((url, json))
+            # One admin has never opened a DM with the bot.
+            return Resp((json.get("scope") or {}).get("chat_id") != 222)
+
+    import builtins
+    real = (app.client, config.ADMIN_IDS, builtins.print)
+    app.client, config.ADMIN_IDS = Client(), {111, 222}
+    builtins.print = lambda *a, **k: printed.append(" ".join(map(str, a)))
+    try:
+        asyncio.run(app._publish_commands())
+    finally:
+        app.client, config.ADMIN_IDS, builtins.print = real
+
+    check("one publish for everyone, one per admin", len(calls), 3)
+    everyone = calls[0][1]
+    check("everyone's list has no scope", "scope" in everyone, False)
+    check("and no admin command in it",
+          [c["command"] for c in everyone["commands"]
+           if c["command"] in dict(st.ADMIN_COMMANDS)], [])
+    scoped = {j["scope"]["chat_id"]: j for _, j in calls[1:]}
+    check("each admin gets a list of their own", sorted(scoped), [111, 222])
+    check("scoped to that admin's chat, never to every group",
+          {j["scope"]["type"] for j in scoped.values()}, {"chat"})
+    check("with the admin commands in it",
+          all("chats" in [c["command"] for c in j["commands"]]
+              for j in scoped.values()), True)
+    check("Telegram's refusal is reported, not called a success",
+          any("222" in m and "refused" in m for m in printed), True)
+    check("and the successes say so",
+          sum("published" in m for m in printed), 2)
+
+
+def test_a_launchpad_can_be_muted_without_silencing_everything_else():
+    """Asked for: choose, from /deployerstatus, which launchpads alert here.
+
+    The filter was an allow-list, and a non-empty allow-list drops every
+    launch no platform was found for -- which is every EVM launch, because
+    platforms are only identified on Solana. Built the obvious way, muting
+    Boop.fun would have silently ended every Ethereum, Base, BNB and
+    Robinhood alert in the chat.
+    """
+    from services import deploy_settings as st
+    import deployintel_menu as m
+    _dep_reset()
+    cid = 5151
+
+    check("nothing is muted to begin with",
+          all(st.alerting(st.get(cid)).values()), True)
+    st.mute_toggle(cid, "boop_fun", updated_by=1)
+    s = st.get(cid)
+    check("Boop.fun is muted", st.protocol_allows(s, "boop_fun"), False)
+    check("Pump.fun still alerts", st.protocol_allows(s, "pump_fun"), True)
+    check("and so does a launch with no platform -- every EVM launch",
+          st.protocol_allows(s, None), True)
+    check("the card reads it back", st.alerting(s)["boop_fun"], False)
+    check("/deployintel says what is muted",
+          "Every launch except Boop.fun" in m.panel(cid)[0], True)
+
+    st.mute_toggle(cid, "boop_fun", updated_by=1)
+    check("unmuting the last one goes back to 'any', not a full list",
+          st.get(cid)["protocols"], [])
+
+    st.mute_toggle(cid, st.UNATTRIBUTED, updated_by=1)
+    s = st.get(cid)
+    check("no-platform can be muted on its own",
+          st.protocol_allows(s, None), False)
+    check("without touching the platforms", st.protocol_allows(s, "bags"), True)
+
+    st.clear_protocols(cid)
+    st.mute_toggle(cid, "printr", updated_by=1)
+    check("a retired launchpad cannot be muted or unmuted",
+          st.get(cid)["protocols"], [])
+
+    for k in st._selectable():
+        st.mute_toggle(cid, k, updated_by=1)
+    s = st.get(cid)
+    check("muting one by one stops at the last -- empty would mean everything",
+          sum(st.alerting(s).values()), 1)
+    check("so the stored list is never emptied by a mute",
+          bool(s["protocols"]), True)
+
+    # The /deployintel ticks keep their meaning.
+    st.clear_protocols(cid)
+    st.toggle(cid, "protocols", "pump_fun")
+    s = st.get(cid)
+    check("ticking Pump.fun in /deployintel still means only Pump.fun",
+          (st.protocol_allows(s, "pump_fun"), st.protocol_allows(s, "boop_fun"),
+           st.protocol_allows(s, None)), (True, False, False))
+    st.toggle(cid, "protocols", st.UNATTRIBUTED)
+    check("and no-platform can be ticked there too",
+          st.protocol_allows(st.get(cid), None), True)
+
+
+def test_the_status_card_mutes_a_launchpad_in_place():
+    """The buttons are on the Launchpads page, and a press redraws it."""
+    import asyncio
+    import re
+    import commands
+    from audit import render
+    from services import deploy_settings as st, deploy_status
+    _dep_reset()
+    cid = 6161
+
+    snap = deploy_status.snapshot(window=3600)
+    alerts = st.alerting(st.get(cid))
+    kb = render.deployer_status_keyboard("launchpads", snap=snap,
+                                         alerts=alerts)
+    datas = [b["callback_data"] for r in kb["inline_keyboard"] for b in r]
+    labels = [b["text"] for r in kb["inline_keyboard"] for b in r]
+    check("one mute button per launchpad, plus no-platform",
+          sum(d.startswith("a:ds:m:") for d in datas),
+          len(snap["protocols"]) + 1)
+    check("every callback fits", all(len(d.encode()) <= 64 for d in datas),
+          True)
+    check("two a row", all(len(r) <= 2 for r in kb["inline_keyboard"]), True)
+    check("labels fit a phone", all(len(x) <= 22 for x in labels), True)
+    check("refresh is still the last button", datas[-1], "a:ds:launchpads")
+    check("nothing offers to unmute when nothing is muted",
+          "a:ds:m:all" in datas, False)
+    home = render.deployer_status_keyboard("home", snap=snap, alerts=alerts)
+    check("the mute buttons are only on the Launchpads page",
+          any(b["callback_data"].startswith("a:ds:m:")
+              for r in home["inline_keyboard"] for b in r), False)
+
+    sent = []
+
+    class Resp:
+        status_code = 200
+
+        def json(self):
+            return {"ok": True, "result": {"message_id": 1}}
+
+    class Client:
+        async def post(self, url, **kw):
+            sent.append((url, kw.get("json") or {}))
+            return Resp()
+
+        async def get(self, url, **kw):
+            return Resp()
+
+    asyncio.run(commands.handle_callback(Client(), {
+        "id": "cb", "data": "a:ds:m:boop_fun", "from": {"id": 42},
+        "message": {"chat": {"id": cid, "type": "supergroup"},
+                    "message_id": 7}}))
+    after = st.alerting(st.get(cid))
+    check("the press mutes Boop.fun for this chat", after["boop_fun"], False)
+    check("and nothing else", sum(not v for v in after.values()), 1)
+    edits = [b for u, b in sent if u.endswith("/editMessageText")]
+    check("the card is redrawn in place, not sent again", len(edits), 1)
+    body = str(edits[-1]) if edits else ""
+    check("showing Boop.fun muted on the card", "🔕 muted" in body, True)
+    check("and on its button", "🔕 Boop.fun" in body, True)
+    check("with the way to undo it", "a:ds:m:all" in body, True)
+
+    text = render.deployer_status(snap, "launchpads", alerts=after,
+                                  enabled=False)
+    line = next(x for x in text.splitlines() if "Boop.fun" in x)
+    check("the muted launchpad says so on its own line", "🔕 muted" in line,
+          True)
+    check("and the card says alerts are off here when they are",
+          "OFF in this chat" in text, True)
+    check("and still fits one message", len(text) <= render.CAP, True)
+    plain = re.sub(r"<[^>]+>", "", render.deployer_status(snap, "launchpads"))
+    check("without a chat's state, the card is unchanged in kind",
+          "muted" in plain, False)
+
 
 def test_privacy_mode_is_re_read_while_running():
     """Privacy is flipped in BotFather, not here. The bot read it once at boot,
@@ -2943,7 +3255,7 @@ def test_access_can_be_taken_back_from_the_list_it_is_shown_on():
           and "access.is_admin(uid)" in cb, True)
 
     pages = " ".join(helpmenu.panel(w, is_admin=True)
-                     for w in ("home", "audit", "watch", "track"))
+                     for w in helpmenu.PAGES)
     check("the help describes what the command now does",
           "🚫 Revoke" in pages and "asks first" in pages, True)
 

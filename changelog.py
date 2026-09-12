@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.12.132",
+        "headline": "Where this week's launch fixes landed",
+        "notes": [
+            "<b>No change to the bot — this is the measurement.</b> Across "
+            "the last three updates: launches detected per minute doubled as "
+            "the pool feed recovered, the backlog kept shrinking anyway, "
+            "lookups refused by our own rate limiter fell from about 1,600 "
+            "an hour to none, and launches sent back for a retry fell by "
+            "seven in eight.",
+            "<b>Still the known gap:</b> most launches on Ethereum, Base and "
+            "Robinhood still end as «wallet not identified». The fix for "
+            "that only applies to launches seen since yesterday, so the "
+            "older backlog keeps the old behaviour until it drains.",
+        ],
+    },
+    {
         "version": "2026.09.12.131",
         "headline": "The launch queue keeps full speed when a source is busy",
         "fixed": [

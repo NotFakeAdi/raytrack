@@ -1413,6 +1413,42 @@ above; the production effect is measured after the deploy.
 - **A candidate refused by our own cooldown keeps its attempts** and its
   place in the queue; parked chains are not claimed into [TEST].
 
+### What production did, measured
+
+Nine sampled passes on each release. `.129` shipped the three fixes; `.130`
+and `.131` repaired the throughput they cost.
+
+| Per pass | .128 before | .131 after |
+|---|---|---|
+| Detections | 78.2 | 123.1 |
+| Of which from the pool feed | 14% | 31% |
+| Enrichment slots used | 32.6 | 30.2 |
+| Provider calls | 77.8 | 93.2 |
+| Candidates sent back for a retry | 8.5 | 1.2 |
+| Arrivals a minute | 20.6 | 42.5 |
+| Enriched a minute | 33.0 | 30.5 |
+| Queue over the window | 2,110 → 1,947 | 1,746 → 1,658 |
+
+The queue still drains with arrivals at twice the rate. Calls per pass rose
+with detections, not with waste: calls skipped by the RPC cooldown went from
+**1,594 an hour to 0**, because a parked host is no longer called into at
+all -- the slot is handed to a chain that is answering (18 of 36 in one
+sampled pass, all 18 refilled).
+
+**The correction worth recording.** Releasing a parked candidate (`.129`)
+without refilling its slot cut enrichment to 17.4 a pass and the queue's net
+drain from 12.4 a minute to 1.5. Deferring it inside the pass (`.130`)
+recovered part of it. Only claiming a replacement (`.131`) restored the
+budget. Handing work back is not the same as moving it, and only the
+production numbers showed the difference.
+
+### Still NO_DEPLOYER
+
+91% of exclusions on `.131`, against 89% before. The exact-transaction route
+only serves candidates detected since `.129`: the fix reads `mint_txs` and
+`mint_blocks`, and every row already in the queue has them NULL. The backlog
+was ~1,700 rows at the deploy [LIMITATION].
+
 ### Not fixed, and why
 
 - **GeckoTerminal refuses the pool feed on production.** Solana's pool feed

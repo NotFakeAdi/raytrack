@@ -1329,6 +1329,103 @@ Methods: `oldest_signature` (Solana) 58, `rpc_first_log` (EVM) 54.
 3. Ethereum's creation scan mostly finds existing tokens (85% refuted).
 4. BNB and Robinhood cannot reach three scoring axes without wallet data.
 
+## 13f. Core optimization pass, 2026-09-12
+
+Release `2026.09.12.129`. Tags: [LIVE] measured on production or against live
+chains, [TEST] asserted by the suite, [CODE] read off the code, [LIMITATION].
+
+### What was actually costing
+
+Eight production passes, sampled 20s apart [LIVE]: 78.2 detections a pass,
+36 claimed (the budget, every pass), 32.6 enriched, 77.8 provider calls.
+Exclusions across those passes: **NO_DEPLOYER 208, NOT_TRADEABLE 14,
+ESTABLISHED_TOKEN 13** -- 89% of every enrichment outcome was "the wallet
+behind this could not be identified".
+
+Two causes, both measured:
+
+1. **The exact-transaction resolver could not reach the launches it was
+   written for.** `_evm_from_tx` reads the creation transaction by hash --
+   one call, age-independent -- and `known_tx` was passed to it only when the
+   explorer CONFIRMED creation. The explorer cannot confirm a factory deploy;
+   it returns no creation record at all, which is what most real launches
+   look like. Those rows fell through to a log walk bounded by the chain's
+   lookback (64 blocks on Ethereum, about 13 minutes), which a queued
+   candidate has usually outlived [CODE].
+2. **Refusals we generated ourselves spent candidates' attempts.** 84 of 288
+   assessed candidates came back PROVIDER_RATE_LIMITED, and production had
+   skipped 1,594 calls on the host cooldown in an hour [LIVE]. Each one
+   consumed an enrichment slot and one of the candidate's three attempts, so
+   a token could be closed as unresolvable having never been asked about.
+
+### EVM creation precision [LIVE]
+
+One scan window per chain (base 240 blocks, ethereum 40, robinhood 240),
+every candidate checked against the explorer's own creation record: **143
+emitted candidates, of which 3 were confirmed creations (2%), 88 were
+provably refuted (62%) and 52 unresolvable (36%)**.
+
+The free discriminator, from logs the scan already holds:
+
+| Distinct transactions the supply minted in | Candidates | Confirmed creations |
+|---|---|---|
+| 1 | 78 | 3 |
+| 2 | 27 | 0 |
+| 3 or more | 38 | 0 |
+
+So refuting at three transactions and more than one block removes **38 of 143
+candidates (27%) for free, and no confirmed creation** [LIVE]. The threshold
+deliberately keeps the two-transaction case: a launch that mints a team
+allocation or an LP position separately is the most legitimate multi-mint
+shape there is, and a lost launch cannot be recovered later while a wasted
+explorer call can [TEST].
+
+### Before and after, same pipeline, live chains
+
+| Measure (eight passes each, live chains) | Before | After |
+|---|---|---|
+| Candidates assessed | 288 | 247 |
+| Refuted free on the FIRST pass, before any lookup | 0 | 21 |
+| Refuted free over eight passes | 72 | 90 |
+| Candidates left in the queue by a parked host | 0 (no such path) | 41 |
+| Ended NO_DEPLOYER | 31% | 5% |
+| Deployer named | 30% | 51% |
+| Refused by our own cooldown | 29% | 2% |
+| Provider calls per candidate | 1.76 | 2.58 |
+
+The first three rows are the changes themselves. The rest are **not a
+controlled comparison**: the two runs are different eight-minute windows on
+live chains, with a cold store each time, and the candidate mix differs
+(Ethereum supplied 99 of 106 EVM candidates in one and 102 of 105 in the
+other). Calls per candidate rose because more Solana lookups SUCCEEDED --
+292 calls to the Solana RPC against 167 -- not because more were wasted.
+The controlled measurement of the refutation is the ground-truth table
+above; the production effect is measured after the deploy.
+
+### Fixed
+
+- **Routine minting is refuted for free**, in `free_exclusion` and in the
+  bulk sweep, from two counters the mint scan now keeps [TEST].
+- **A factory launch is resolved from the mint already seen**, when the
+  explorer answered and holds no creation record, guarded by the free
+  single-transaction evidence and by `_evm_from_tx`'s own mint-count refusal
+  [TEST].
+- **A candidate refused by our own cooldown keeps its attempts** and its
+  place in the queue; parked chains are not claimed into [TEST].
+
+### Not fixed, and why
+
+- **GeckoTerminal refuses the pool feed on production.** Solana's pool feed
+  errored on 8 of 8 sampled passes and the other four chains on 6-8 of 8, so
+  86% of detections came from the EVM mint scan alone [LIVE]. The same
+  endpoint answers 200 from this machine, so it is Railway's shared egress
+  being rate limited, not the call pattern. Solana and BNB are pool-only, so
+  Solana launch detection is largely dark in production [LIMITATION].
+- **Solana deployer resolution still runs on the public RPC**, which parks
+  about 20% of the time [LIVE]. Moving it to the Helius key already
+  configured would fix both, and is a capability change this pass was told
+  not to make [LIMITATION].
+
 ---
 
 ## 14. Future improvements

@@ -41,6 +41,7 @@ from audit import chains
 from data import deploy_store, engine
 from intel import deploy_disposition as disposition
 from intel import deploy_priority
+from intel import deployer as deployer_intel
 from intel import launchpads
 from intel import deploy_funnel as funnel
 from intel import deploy_resolution as disposition_rs
@@ -289,7 +290,17 @@ async def pass_once(client, *, send=None, now: int | None = None,
     out["free_swept"] = deploy_store.sweep_free_rejections(
         fresh_within=STALE_AFTER, min_liq_usd=deploy_feed.MIN_LIQ_USD,
         now=now)
-    claimed = deploy_store.claim_for_enrichment(limit=budget)
+    # A chain whose resolver host is parked cannot be served this pass, and
+    # a candidate claimed into that refusal spends a slot and one of its
+    # three attempts to learn what the cooldown already knew. Measured
+    # 2026-09-12: 84 of 288 assessed candidates came back
+    # PROVIDER_RATE_LIMITED, and production had skipped 1,594 calls that way.
+    parked = tuple(c for c in COLLECT_CHAINS
+                   if deployer_intel.cooling_for_chain(c) > 0)
+    out["parked_chains"] = list(parked)
+    out["parked_skipped"] = 0
+    claimed = deploy_store.claim_for_enrichment(limit=budget,
+                                                skip_chains=parked)
     out["queued"] = len(claimed)
 
     # §A2: the provider's launchpad label, read for the CLAIMED Solana rows
@@ -316,6 +327,15 @@ async def pass_once(client, *, send=None, now: int | None = None,
             out["errors"]["launchpad_labels"] = f"{type(e).__name__}"
 
     for row in claimed:
+        # The host may have parked partway through this pass -- the first
+        # Solana candidate takes the 429 and every one after it in the same
+        # batch would be refused locally. Those rows go back untouched rather
+        # than spending an attempt on a question nobody was asked.
+        if deployer_intel.cooling_for_chain(row["chain"]) > 0:
+            deploy_store.release(row["id"])
+            out["parked_skipped"] += 1
+            continue
+
         # `tradeable` and `fresh` are DERIVED, not stored -- the feed computed
         # them at poll time from fields that never reach the table. Rebuilding
         # the event from the row without them made every claimed candidate
@@ -337,6 +357,12 @@ async def pass_once(client, *, send=None, now: int | None = None,
               "block": row.get("deploy_block"),
               "mint_to": row.get("mint_to"),
               "mint_logs": row.get("mint_logs"),
+              # The free creation evidence, carried back for the same reason
+              # `mint_logs` is: without it the rebuilt event cannot tell
+              # routine minting from a launch, and the claim path would spend
+              # the explorer call the sweep already knows it can skip.
+              "mint_txs": row.get("mint_txs"),
+              "mint_blocks": row.get("mint_blocks"),
               # §A3: the free rejection reads this. Without it on the rebuilt
               # event, every established token would be enriched again.
               "mint_windows": row.get("mint_windows"),

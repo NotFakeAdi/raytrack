@@ -278,7 +278,24 @@ def _remember_worth(chain: str, wallet: str, usd: float) -> None:
                        worth_kind="priced")
 
 
-async def _confirm_creation(client, ch, event) -> tuple[str | None, int]:
+def _one_transaction_mint(event: dict) -> bool:
+    """Did this contract's whole supply appear in ONE transaction, one block?
+
+    What a creation looks like, from facts the scan already had. Measured
+    2026-09-12 against the explorer's own creation record: every confirmed
+    creation minted in exactly one transaction in one block. Absent counts
+    are not a yes -- a pool-feed row, or one stored before these columns
+    existed, has nothing to say here and must not be read as evidence.
+    """
+    txs, blocks = event.get("mint_txs"), event.get("mint_blocks")
+    if not txs or not blocks:
+        return False
+    return (int(txs) == 1 and int(blocks) == 1
+            and int(event.get("mint_logs") or 0)
+            <= deployer_intel.CREATION_MAX_MINTS)
+
+
+async def _confirm_creation(client, ch, event) -> tuple[str | None, int, bool]:
     """Did the transaction we saw actually create this token? (§A1)
 
     The cheapest trustworthy test in the current provider set. Two others
@@ -290,16 +307,19 @@ async def _confirm_creation(client, ch, event) -> tuple[str | None, int]:
     """
     tx = event.get("first_mint_tx") or event.get("deploy_tx")
     if not tx or not ch or not getattr(ch, "scan", None):
-        return deploy_resolution.CREATION_UNKNOWN, 0
+        return deploy_resolution.CREATION_UNKNOWN, 0, False
     # `deployer_intel.contract_row` rather than a GET here, and that is the
     # whole of the change: `deployer.resolve` reads `creator_address_hash`
     # off this exact URL moments later, so every EVM creation candidate was
     # fetching one body twice to read one field from each half of it.
     row = await deployer_intel.contract_row(client, ch, event["token"])
     if row is None:
-        return deploy_resolution.CREATION_UNKNOWN, 1
+        # The explorer could not be read. That is OUR failure and not a fact
+        # about the token, and the third value says so: a caller must never
+        # read an unanswered call as "the explorer holds no creation record".
+        return deploy_resolution.CREATION_UNKNOWN, 1, False
     got = row.get("creation_transaction_hash")
-    return deploy_resolution.confirm_creation(got, tx), 1
+    return deploy_resolution.confirm_creation(got, tx), 1, True
 
 
 async def assess(client, event: dict, settings: dict, *,
@@ -352,7 +372,8 @@ async def assess(client, event: dict, settings: dict, *,
     creation = None
     if event.get("kind") in (deploy_resolution.FIRST_MINT,
                              deploy_resolution.CREATION):
-        creation, spent = await _confirm_creation(client, ch, event)
+        creation, spent, explorer_answered = await _confirm_creation(
+            client, ch, event)
         out["calls"] += spent
         out["creation_state"] = creation
         if creation == deploy_resolution.CREATION_REFUTED:
@@ -364,6 +385,27 @@ async def assess(client, event: dict, settings: dict, *,
             out["resolution"] = {"creation_state": creation}
             return out
         if creation == deploy_resolution.CREATION_CONFIRMED:
+            known_tx = event.get("first_mint_tx") or known_tx
+        elif (creation == deploy_resolution.CREATION_UNKNOWN
+              and explorer_answered and _one_transaction_mint(event)):
+            # A6/A3. The explorer ANSWERED and holds no creation record --
+            # which is what a factory deploy looks like, and the comment
+            # above says those are the launches worth finding. So the mint
+            # this scan saw is the only creation evidence there is, and
+            # handing it to `resolve` is the narrowest trustworthy route:
+            # one transaction, read by hash, age-independent.
+            #
+            # Without it `resolve` falls back to a log walk bounded by the
+            # chain's lookback -- 64 blocks on Ethereum, about 13 minutes --
+            # which a row that waited in the queue has usually outlived. That
+            # is where NO_DEPLOYER comes from: 23-32 of every 35 enriched
+            # candidates on production, measured 2026-09-12.
+            #
+            # Guarded twice over. The free evidence must say the supply
+            # appeared in ONE transaction in one block, and `_evm_from_tx`
+            # independently refuses to name a deployer above
+            # CREATION_MAX_MINTS -- the guard that stops a routine USDC mint
+            # naming whoever triggered it.
             known_tx = event.get("first_mint_tx") or known_tx
 
     res = await deployer_intel.resolve(

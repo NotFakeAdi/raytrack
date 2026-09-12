@@ -584,6 +584,23 @@ def _rpc_check(url: str) -> None:
             f"{rpc_cooling(url):.0f}s")
 
 
+def cooling_for_chain(chain) -> float:
+    """Seconds left on the cooldown of the host THIS chain's resolver uses.
+
+    `resolve` routes every chain to `ch.rpc` (Solana falling back to the
+    public endpoint), so this is the only place that can answer "is this
+    candidate's provider refusing right now" without repeating the routing.
+
+    The caller is the worker, which uses it to leave a candidate in the queue
+    rather than spend a slot and an attempt learning what the cooldown
+    already knows.
+    """
+    ch = chains.get(chain) if isinstance(chain, str) else chain
+    if ch is None:
+        return 0.0
+    return rpc_cooling(getattr(ch, "rpc", None) or SOL_RPC)
+
+
 def rpc_health() -> dict:
     return {"cooldown_seconds": RPC_COOLDOWN_SECONDS,
             "calls_skipped": RPC_SKIPPED["skipped"],

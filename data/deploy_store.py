@@ -290,7 +290,8 @@ def record_deployment(event: dict, resolution: dict | None = None,
             # source that found the deployment, and every one was previously
             # discarded on the way to the table -- so a candidate whose log
             # window had closed had nothing to fall back on.
-            "deploy_block", "mint_to", "mint_logs",
+            "deploy_block", "mint_to", "mint_logs", "mint_txs",
+            "mint_blocks",
             # A6: why the deployer is or is not known, as a state.
             "resolution", "resolution_detail", "resolve_by",
             "first_mint_tx", "first_mint_block", "first_mint_at",
@@ -330,6 +331,7 @@ def record_deployment(event: dict, resolution: dict | None = None,
         res.get("creator_source"),
         res.get("role"),
         event.get("block"), event.get("mint_to"), event.get("mint_logs"),
+        event.get("mint_txs"), event.get("mint_blocks"),
         res.get("resolution"), res.get("resolution_detail"),
         event.get("resolve_by"),
         # §A2: the mint stays as evidence in its OWN fields. It must never
@@ -411,6 +413,14 @@ def retire_stale(now: int | None = None, limit: int = 500) -> int:
     return n
 
 
+# How many separate transactions a token's supply may appear in and still be
+# a launch. One is the creation itself; the allowance covers a launch that
+# mints a team allocation or an LP position separately, which is the most
+# legitimate multi-mint shape there is. Above it, this is an established
+# token going about its business.
+MAX_CREATION_MINT_TXS = 2
+
+
 @safe({})
 def sweep_free_rejections(*, fresh_within: int, min_liq_usd: float,
                           now: int | None = None, limit: int = 2000) -> dict:
@@ -458,6 +468,21 @@ def sweep_free_rejections(*, fresh_within: int, min_liq_usd: float,
          "minted in separate scan windows; an established token, not a launch",
          "established")
 
+    # 1b. Routine minting, from the same free evidence one step sharper:
+    #     supply that appeared across SEVERAL transactions in several blocks
+    #     was not created here. `mint_windows` above only catches a token on
+    #     its SECOND sighting; this catches it on the first, which is where
+    #     the explorer call was being spent. Measured 2026-09-12 against the
+    #     explorer's creation record over one window per chain: of 143
+    #     candidates this refutes 38 -- 21 of them provably established, the
+    #     rest unresolvable -- and refutes NO confirmed creation.
+    bulk(f"COALESCE(mint_txs,0) > {MAX_CREATION_MINT_TXS} "
+         f"AND COALESCE(mint_blocks,0) > 1", (),
+         "ESTABLISHED_TOKEN",
+         "supply minted in separate transactions across separate blocks; "
+         "routine minting, not a launch",
+         "established")
+
     # 2. Too late to be actionable. Age only ever increases, so this verdict
     #    cannot become wrong -- and it is the same one the claim path already
     #    reaches for these rows, just without spending a slot to reach it.
@@ -496,6 +521,7 @@ def claim_for_enrichment(limit: int = 12, *, retry_after: int = 900,
                          max_attempts: int = 3,
                          reserve_creations: int = 3,
                          reserve_oldest: int = OLDEST_RESERVE,
+                         skip_chains: tuple = (),
                          now: int | None = None) -> list[dict]:
     """The enrichment queue, ordered so nothing waits forever.
 
@@ -542,11 +568,17 @@ def claim_for_enrichment(limit: int = 12, *, retry_after: int = 900,
     # whole backoff apparatus below could never fire once.
     WHERE = ("WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED','FAILED') "
              "AND COALESCE(attempts,0) < ?")
+    # Chains whose resolver is currently refusing. Claiming them would spend
+    # the budget on rows that cannot be served this pass; they keep their
+    # place and their attempts, and the slots go to a chain that can answer.
+    skip = tuple(c for c in (skip_chains or ()) if c)
+    if skip:
+        WHERE += f" AND chain NOT IN ({','.join('?' for _ in skip)})"
 
     def pool(order: str, n: int, extra: str = "", params: tuple = ()) -> list:
         return engine.query(
             f"SELECT * FROM deployments {WHERE} {extra} ORDER BY {order} "
-            f"LIMIT ?", (int(max_attempts), *params, int(n))) or []
+            f"LIMIT ?", (int(max_attempts), *skip, *params, int(n))) or []
 
     by_priority = pool("COALESCE(priority,0) DESC, detected_at ASC", POOL)
     # Bounded by the reserve rather than by POOL: this only has to find the
@@ -846,6 +878,25 @@ def mark(deployment_id: int, status: str, *, error: str | None = None) -> bool:
     return engine.execute(
         "UPDATE deployments SET status=?, last_error=? WHERE id=?",
         (status, error, deployment_id), write=True)
+
+
+@safe(False)
+def release(deployment_id: int) -> bool:
+    """Put a claimed row back, as though it had never been claimed.
+
+    For the one case where nothing was asked of anybody: the provider's host
+    was already parked, so the candidate was returned untouched. `mark(...,
+    FAILED)` would be a lie about what happened and -- worse -- would spend
+    one of the three attempts `claim_for_enrichment` allows, so a token could
+    be written off as unresolvable having never once been looked up.
+
+    Only ever moves a row backwards from QUEUED, so it cannot resurrect
+    anything already judged.
+    """
+    return engine.execute(
+        "UPDATE deployments SET status=?, attempts=MAX(COALESCE(attempts,1)-1,0) "
+        "WHERE id=? AND COALESCE(status,'RAW')=?",
+        (RAW, int(deployment_id), QUEUED), write=True)
 
 
 @safe(None)

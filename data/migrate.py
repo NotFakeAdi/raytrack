@@ -108,6 +108,10 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("deployments", "ADD COLUMN deploy_block INT_"),
     ("deployments", "ADD COLUMN mint_to TEXT_"),
     ("deployments", "ADD COLUMN mint_logs INT_"),
+    # How many distinct transactions and blocks those mints came from. The
+    # free refutation: a creation happens in one transaction.
+    ("deployments", "ADD COLUMN mint_txs INT_"),
+    ("deployments", "ADD COLUMN mint_blocks INT_"),
     # A5/A6: why the deployer is or is not known, as a state, plus when the
     # chain stops being able to answer.
     ("deployments", "ADD COLUMN resolution TEXT_"),

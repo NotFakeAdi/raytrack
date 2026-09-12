@@ -2408,6 +2408,204 @@ def test_a_rate_limited_deployer_lookup_is_retried_not_finalised():
          deploy_worker.deploy_mints.poll) = real
 
 
+def test_routine_minting_is_refuted_for_free_and_launches_are_not():
+    """A1/A3: the precision and RECALL of the free refutation, case by case.
+
+    Measured 2026-09-12 against the explorer's own creation record, one scan
+    window per chain: of 143 emitted candidates every confirmed creation
+    minted in exactly one transaction in one block, while 38 candidates -- 21
+    of them provably established -- minted in three or more. The threshold is
+    deliberately loose enough that the launches in the middle of this table
+    keep their candidacy, because a lost launch cannot be recovered later and
+    a wasted explorer call can.
+    """
+    from intel import deploy_filter as f
+
+    def ev(**kw):
+        e = {"chain": "base", "kind": "first_mint_observed", "liq_usd": None,
+             "tradeable": False, "fresh": True, "mint_windows": 1}
+        e.update(kw)
+        return e
+
+    cases = [
+        ("a real new token: supply in one transaction",
+         dict(mint_logs=1, mint_txs=1, mint_blocks=1), False),
+        ("a launchpad token minting supply and its LP in one block",
+         dict(mint_logs=2, mint_txs=2, mint_blocks=1), False),
+        ("a launch minting a team allocation in a second transaction",
+         dict(mint_logs=2, mint_txs=2, mint_blocks=2), False),
+        ("a launch minting supply, LP and an airdrop separately",
+         dict(mint_logs=3, mint_txs=2, mint_blocks=2), False),
+        ("an established token minting to five buyers",
+         dict(mint_logs=5, mint_txs=5, mint_blocks=4), True),
+        ("a bridge minting once per arrival",
+         dict(mint_logs=30, mint_txs=28, mint_blocks=22), True),
+        ("a wrapped token minting on every deposit",
+         dict(mint_logs=41, mint_txs=39, mint_blocks=30), True),
+    ]
+    for label, facts, refuted in cases:
+        got = f.free_exclusion(ev(**facts), None, {})
+        code = got[0] if got else None
+        check(label, code == f.ESTABLISHED_TOKEN, refuted)
+
+    check("a pool event carries no mint counts and is never refuted on them",
+          (f.free_exclusion(
+              {"chain": "solana", "kind": "pool_created", "liq_usd": 9000.0,
+               "tradeable": True, "fresh": True}, None, {}) or (None,))[0]
+          == f.ESTABLISHED_TOKEN, False)
+    check("nor is a row stored before the counts existed",
+          (f.free_exclusion(ev(mint_logs=9), None, {}) or (None,))[0]
+          == f.ESTABLISHED_TOKEN, False)
+
+
+def test_the_mint_scan_counts_transactions_and_blocks_not_just_logs():
+    """The counts the refutation reads are free: they come from logs the scan
+    already holds, in the pass that already groups them."""
+    from services import deploy_mints
+
+    def log(addr, blk, idx, tx):
+        return {"address": addr, "blockNumber": hex(blk), "logIndex": hex(idx),
+                "transactionHash": tx,
+                "topics": [deploy_mints.TRANSFER_TOPIC, deploy_mints.ZERO_TOPIC,
+                           "0x" + "00" * 12 + "ab" * 20]}
+
+    logs = [log("0xaa", 100, 0, "0xt1"),            # a launch: one tx
+            log("0xbb", 100, 1, "0xt2"),            # routine: four txs
+            log("0xbb", 101, 0, "0xt3"),
+            log("0xbb", 102, 0, "0xt4"),
+            log("0xbb", 103, 0, "0xt5")]
+    got = {e["token"]: e for e in deploy_mints._events("base", logs, 103)}
+    check("the launch minted in one transaction", got["0xaa"]["mint_txs"], 1)
+    check("in one block", got["0xaa"]["mint_blocks"], 1)
+    check("the routine minter's transactions are counted",
+          got["0xbb"]["mint_txs"], 4)
+    check("and its blocks", got["0xbb"]["mint_blocks"], 4)
+
+
+def test_the_queue_sweeps_routine_minting_before_it_costs_a_slot():
+    """The same verdict in bulk. A row the sweep can judge must never reach a
+    claim: that is the difference between one UPDATE and one explorer call."""
+    import time
+    from data import deploy_store as dst
+    _dep_reset()
+    now = int(time.time())
+
+    def row(token, **kw):
+        ev = {"chain": "base", "token": token, "kind": "first_mint_observed",
+              "source": "rpc_first_mint", "detected_at": now, "liq_usd": None}
+        ev.update(kw)
+        dst.record_deployment(ev, None, stage=1)
+
+    row("0x" + "a1" * 20, mint_logs=1, mint_txs=1, mint_blocks=1)
+    row("0x" + "a2" * 20, mint_logs=9, mint_txs=9, mint_blocks=7)
+    row("0x" + "a3" * 20, mint_logs=2, mint_txs=2, mint_blocks=2)
+    out = dst.sweep_free_rejections(fresh_within=7200, min_liq_usd=1000.0,
+                                    now=now)
+    check("the routine minter is judged without a slot", out["established"], 1)
+    left = {r["token"] for r in dst.claim_for_enrichment(limit=10, now=now)}
+    check("the launch is still claimable", "0x" + "a1" * 20 in left, True)
+    check("so is the two-transaction launch", "0x" + "a3" * 20 in left, True)
+    check("the routine minter is not", "0x" + "a2" * 20 in left, False)
+
+
+def test_a_factory_launch_is_resolved_from_the_mint_we_already_saw():
+    """A3/A6. The explorer holds no creation record for a factory deploy --
+    which is most real launches -- and the exact-transaction route existed for
+    exactly that case but could never reach it: `known_tx` was only passed
+    when the explorer CONFIRMED creation, which for these rows it cannot do.
+    The fallback is a log walk bounded by the chain's lookback, which a queued
+    row has usually outlived, and that is where NO_DEPLOYER came from."""
+    import asyncio
+    from services import deploy_intel
+    seen = {}
+
+    async def contract_row(client, ch, token):
+        return {} if token.endswith("ok") else None      # answered / unreadable
+
+    async def resolve(client, ch, token, *, known_tx=None, mint_logs=None):
+        seen[token] = known_tx
+        return {"deployer": None, "reason": "stub", "calls": 0,
+                "resolution": "DEPLOYER_UNKNOWN"}
+
+    real = (deploy_intel.deployer_intel.contract_row,
+            deploy_intel.deployer_intel.resolve)
+    deploy_intel.deployer_intel.contract_row = contract_row
+    deploy_intel.deployer_intel.resolve = resolve
+    try:
+        def ev(token, **kw):
+            e = {"chain": "base", "token": token, "kind": "first_mint_observed",
+                 "first_mint_tx": "0xMINT", "liq_usd": None, "fresh": True,
+                 "tradeable": False, "mint_windows": 1, "mint_logs": 1,
+                 "mint_txs": 1, "mint_blocks": 1}
+            e.update(kw)
+            return e
+
+        asyncio.run(deploy_intel.assess(None, ev("0xok"), {}))
+        check("the mint we already saw is handed to the resolver",
+              seen["0xok"], "0xMINT")
+
+        asyncio.run(deploy_intel.assess(None, ev("0xunreadable"), {}))
+        check("but not when the explorer could not be read at all",
+              seen["0xunreadable"], None)
+
+        asyncio.run(deploy_intel.assess(
+            None, ev("0xok2", mint_txs=4, mint_blocks=3, mint_logs=4), {}))
+        check("nor when the supply appeared across several transactions",
+              seen.get("0xok2"), None)
+    finally:
+        (deploy_intel.deployer_intel.contract_row,
+         deploy_intel.deployer_intel.resolve) = real
+
+
+def test_a_candidate_refused_by_our_own_cooldown_keeps_its_attempts():
+    """A refusal we generated ourselves is not a lookup. Measured 2026-09-12:
+    84 of 288 assessed candidates came back PROVIDER_RATE_LIMITED and
+    production had skipped 1,594 calls that way -- each one spending an
+    enrichment slot and one of the candidate's three attempts, so a token
+    could be written off as unresolvable having never been asked about."""
+    import asyncio
+    import time
+    from audit import chains
+    from data import deploy_store as dst, engine
+    from intel import deployer as dep
+    from services import deploy_intel, deploy_worker
+    _dep_reset()
+    now = int(time.time())
+    token = "0x" + "c1" * 20
+    dst.record_deployment(
+        {"chain": "base", "token": token, "kind": "pool_created",
+         "source": "test", "liq_usd": 25_000.0, "pool": "P",
+         "detected_at": now - 30, "deployed_at": now - 30}, None, stage=1)
+
+    async def nothing(client, ch, **kw):
+        return {"chain": getattr(ch, "key", ch), "events": [], "calls": 0,
+                "error": None}
+
+    async def assess(client, ev, settings, **kw):
+        raise AssertionError("a parked chain must not reach assessment")
+
+    real = (deploy_intel.assess, deploy_worker.deploy_feed.poll,
+            deploy_worker.deploy_mints.poll)
+    deploy_intel.assess = assess
+    deploy_worker.deploy_feed.poll = nothing
+    deploy_worker.deploy_mints.poll = nothing
+    dep._rpc_park(chains.get("base").rpc)
+    try:
+        out = asyncio.run(deploy_worker.pass_once(None, now=now))
+        check("the pass says it left the parked chain alone",
+              out["parked_skipped"] + len(out["parked_chains"]) > 0, True)
+        row = engine.one("SELECT status, attempts FROM deployments WHERE token=?",
+                         (token,))
+        check("the candidate is still waiting, not failed",
+              (row.get("status") or "RAW") in ("RAW", None), True)
+        check("and it has spent no attempt", int(row.get("attempts") or 0), 0)
+    finally:
+        dep._rpc_parked.clear()
+        (deploy_intel.assess, deploy_worker.deploy_feed.poll,
+         deploy_worker.deploy_mints.poll) = real
+
+
+
 def test_deployerstatus_keeps_detection_enrichment_and_alerting_apart():
     """The operational truth is three questions. A card that merged them read
     "0 alerted" as "the bot is down"."""
@@ -7674,11 +7872,14 @@ def test_one_explorer_body_is_not_fetched_twice_to_read_two_of_its_fields():
           "first_mint_tx": "0xdeadbeef", "deploy_tx": "0xdeadbeef"}
 
     async def run():
-        state, spent = await deploy_intel._confirm_creation(Client(), ch, ev)
+        # Three values since A6: the third says whether the explorer ANSWERED,
+        # which a caller must not infer from an UNKNOWN state.
+        state, spent, answered = await deploy_intel._confirm_creation(
+            Client(), ch, ev)
         creator = await di._blockscout(Client(), ch, ev["token"])
-        return state, spent, creator
+        return state, spent, creator, answered
 
-    state, spent, creator = asyncio.run(run())
+    state, spent, creator, answered = asyncio.run(run())
 
     from intel import deploy_resolution as rs
     check("the creation is still confirmed", state, rs.CREATION_CONFIRMED)
@@ -7687,6 +7888,7 @@ def test_one_explorer_body_is_not_fetched_twice_to_read_two_of_its_fields():
     check("but the body was fetched once, not twice", len(calls), 1)
     check("and it was the address row", "/addresses/" in calls[0], True)
     check("the call is still counted, so the budget is honest", spent, 1)
+    check("and the explorer is reported as having answered", answered, True)
 
     # A DIFFERENT token is a different body, so the de-duplicator must not
     # answer for one token with another's row -- the cache-aliasing bug

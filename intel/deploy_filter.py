@@ -50,6 +50,18 @@ GOVERNED_BY = {CEX: "exclude_cex", BOT: "exclude_bot", MM: "exclude_mm",
 # Score at or above which a stored behavioural verdict is acted on. Matches
 # the discovery pipeline's vetoes so one wallet cannot be a bot on one page
 # and a candidate on another.
+# How many separate transactions a token's supply may appear in and still
+# read as a launch. A creation mints in ONE transaction; the allowance covers
+# a launch that mints a team allocation or an LP position separately.
+#
+# Measured 2026-09-12 against the explorer's own creation record, one scan
+# window per chain, 143 emitted candidates: every confirmed creation minted
+# in exactly one transaction in one block, while 21 provably established
+# tokens -- and 17 the explorer could not resolve -- minted in three or more.
+# Refuting on it costs a stored integer and saves the explorer call that was
+# previously the only way to learn the same thing.
+MAX_CREATION_MINT_TXS = 2
+
 BOT_VETO = 70.0
 MM_VETO = 70.0
 ARB_VETO = 70.0
@@ -117,6 +129,19 @@ def free_exclusion(event: dict, resolution: dict | None = None,
         return (ESTABLISHED_TOKEN,
                 f"minted in {int(event['mint_windows'])} separate scan "
                 f"windows; an established token, not a launch")
+
+    # The same evidence one step sharper, and the reason it matters: the rule
+    # above only fires on a token's SECOND sighting, so the first sighting of
+    # every established token still spent the explorer call that established
+    # nothing. Supply that appeared across several transactions in several
+    # blocks was not created in this window. Both counts are required: a
+    # launch that mints twice inside one block keeps its candidacy.
+    txs = int(event.get("mint_txs") or 0)
+    blocks = int(event.get("mint_blocks") or 0)
+    if txs > MAX_CREATION_MINT_TXS and blocks > 1:
+        return (ESTABLISHED_TOKEN,
+                f"supply minted in {txs} separate transactions across "
+                f"{blocks} blocks; routine minting, not a launch")
 
     awaiting = (event.get("kind") in _rs.CREATION_CANDIDATES
                 and not event.get("liq_usd"))

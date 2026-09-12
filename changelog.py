@@ -16,6 +16,29 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.12.129",
+        "headline": "Fewer lookups wasted on tokens that were not launching",
+        "fixed": [
+            "<b>A launch made through a launchpad now gets its deployer "
+            "named.</b> The wallet behind it was being looked for in a "
+            "window of recent blocks that had usually closed by the time the "
+            "launch reached the front of the queue — so it came back as "
+            "«wallet not identified» on nine of every ten launches. It now "
+            "uses the transaction the scan already saw, which does not "
+            "expire.",
+            "<b>Ordinary minting is no longer mistaken for a launch.</b> A "
+            "token whose supply appeared across several transactions cost a "
+            "lookup to rule out, once for every such token. That is now read "
+            "from what the scan already had, and the lookup is spent on real "
+            "candidates instead.",
+            "<b>A launch is no longer written off because a data source was "
+            "busy.</b> When our own rate limiter refused a lookup, the "
+            "launch still used up one of its three tries — so it could end "
+            "as «wallet not identified» having never actually been looked "
+            "up. Those attempts are now kept.",
+        ],
+    },
+    {
         "version": "2026.09.12.128",
         "headline": "/dailyreport answers in the chat, not in your DMs",
         "fixed": [

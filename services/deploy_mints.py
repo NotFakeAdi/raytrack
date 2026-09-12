@@ -249,9 +249,13 @@ def _events(key: str, logs: list, to_block: int) -> list[dict]:
         if hit is None:
             by_token[addr] = {"block": blk, "index": idx, "count": 1,
                               "tx": log.get("transactionHash"),
-                              "to": to_addr}
+                              "to": to_addr,
+                              "txs": {log.get("transactionHash")},
+                              "blocks": {blk}}
         else:
             hit["count"] += 1
+            hit["txs"].add(log.get("transactionHash"))
+            hit["blocks"].add(blk)
             if (blk, idx) < (hit["block"], hit["index"]):
                 hit.update(block=blk, index=idx, to=to_addr,
                            tx=log.get("transactionHash"))
@@ -294,6 +298,17 @@ def _events(key: str, logs: list, to_block: int) -> list[dict]:
             # mints while established ones showed 45-343, and USDC showed 41.
             # Stored as evidence rather than acted on as a threshold here.
             "mint_logs": hit["count"],
+            # How many DISTINCT transactions and blocks those mints came
+            # from. Free from the same logs, and a sharper discriminator than
+            # the count alone: supply appears in ONE transaction when a token
+            # is created, while an established token's mints are scattered
+            # across the window. Measured 2026-09-12 over one scan window per
+            # chain against the explorer's own creation record -- 143
+            # candidates: every confirmed creation minted in exactly one
+            # transaction in one block, and 21 provably established tokens
+            # minted in three or more.
+            "mint_txs": len(hit["txs"]),
+            "mint_blocks": len(hit["blocks"]),
             "mint_to": hit.get("to"),
             # Read by `deploy_filter.free_exclusion`. `fresh` is true because
             # this IS the block it happened in -- the scan reads a range that

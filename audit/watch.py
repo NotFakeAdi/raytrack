@@ -51,6 +51,27 @@ FILE = config.DATA_DIR / "watches.json"
 # wallet. Tunable per deployment, not per chat — it protects a shared quota.
 MIN_BUY_USD = float(os.getenv("WATCH_MIN_BUY_USD", "250"))
 
+# What a buy can be paid in and still be priced for free.
+#
+# A purchase does not have to move native lamports. Reported 2026-09-12: a
+# wallet put $14,000 into a watched token through a Jupiter route and `buys()`
+# sized it at SIXTY-SIX CENTS, because the only lamports that left the wallet
+# were the fee. It paid in another token entirely, and the same reads for USDC,
+# for USDT, and for wrapped SOL a wallet already holds -- all of which are
+# token transfers rather than balance changes. Anything else is priced from the
+# token side in `_leg_usd`, because "we could not price what it paid" must not
+# arrive at the size floor looking like "it paid nothing".
+WSOL = "So11111111111111111111111111111111111111112"
+STABLE_MINTS = {
+    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v": 1.0,   # USDC
+    "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB": 1.0,   # USDT
+}
+
+# What the size floor turned away and could not price. Reported through
+# `lookup_health`, because a buy nobody could size is a buy nobody looked at,
+# and that is a decision the bot made rather than a silence to be discovered.
+UNPRICED = {"seen": 0, "valued_from_token": 0, "unknown": 0}
+
 # Longest the whole pricing effort may take before the card falls back to
 # the chain balance. The webhook is answered from this call path, and
 # Helius redelivers what it is not answered about.
@@ -636,15 +657,36 @@ def expire() -> list[str]:
 
 
 def pools() -> list[str]:
-    """Pool addresses to hand Helius. These join the tracked wallets on the one
-    webhook — it takes a flat address list and does not care what each one is."""
+    """Addresses to hand Helius for the watched tokens. These join the tracked
+    wallets on the one webhook — it takes a flat address list and does not care
+    what each one is.
+
+    **The mint goes on the list too, and it is the important half.** A pool
+    list is a guess about where a token will trade, and it is wrong in three
+    ways at once: pools created after the watch started are not on it, pools
+    the index did not return are not on it, and a fill that crosses no pool at
+    all can never be on it. Reported 2026-09-12: a $14,000 buy was filled
+    straight out of a market maker's own wallet through a Jupiter route, so it
+    touched none of the token's eleven pools and the bot never heard about it.
+
+    The mint has none of those problems, because SPL's checked transfer names
+    it: measured over 56 real swaps on the pools this bot listens to, the mint
+    was in the transaction's account list **56 times, always in the static keys
+    rather than only behind a lookup table**. So it is a superset of the pools
+    and costs one slot per token instead of one per pool.
+
+    The pools stay. They cost little, they are already registered, and a
+    measurement of fifty-six swaps is a good reason to add an address, not a
+    good reason to remove the one that has been working.
+    """
     out = []
-    for t in _db["tokens"].values():
+    for mint, t in _db["tokens"].items():
         # Solana only. Helius takes a flat address list and does not check what
         # is on it, so a Base pool would be accepted, never match anything, and
         # quietly spend one of the webhook's address slots forever.
         if t.get("chain") not in (None, "solana"):
             continue
+        out.append(mint)
         # Older entries carry a single pool; both shapes are read.
         out += list(t.get("pools") or ([t["pool"]] if t.get("pool") else []))
     return sorted(set(out))
@@ -1184,6 +1226,36 @@ async def remove_all(chat_id) -> list[str]:
 BIG_BUY_USD = float(os.getenv("WATCH_BIG_BUY_USD", "1000"))
 RESERVED_LOOKUPS = int(os.getenv("WATCH_RESERVED_LOOKUPS", "15"))
 
+# How stale a "looked at, nothing to say" verdict may get before a BIG buy from
+# the same wallet is allowed to ask again.
+REJUDGE_AFTER = float(os.getenv("WATCH_REJUDGE_AFTER", str(6 * 3600)))
+
+
+def _relook(rec: dict, usd: float, sized: bool) -> bool:
+    """Should a wallet that was passed over once be judged again?
+
+    The record it leaves behind says "looked at, nothing to say", and that memo
+    is permanent and free -- which is right for a wallet that really is
+    ordinary and wrong in two ways that both end in silence.
+
+    **A failed read is not a finding.** If the portfolio would not price when
+    the wallet was first seen, "not a whale" was never established; it was
+    unavailable. Rate limits are exactly why that happens, and the wallet then
+    goes quiet on that token for as long as the watch lives.
+
+    **And the labels describe the wallet, not the buy.** Worth and dormancy are
+    both statements about a moment. A wallet holding $80k this morning holds
+    $3m tonight, and the memo would still be answering this morning's question.
+    Re-asking is rationed rather than free: only for a buy big enough to have
+    the reserved budget behind it, and only once the verdict has gone stale.
+    """
+    if rec.get("passUnpriced"):
+        return True
+    if not (sized and usd >= BIG_BUY_USD):
+        return False
+    passed = rec.get("passAt") or rec.get("at") or 0
+    return bool(passed) and (time.time() - passed) >= REJUDGE_AFTER
+
 # What the budget turned away, so it stops being invisible. A skip used to be a
 # bare `return None` with no log line and nothing on /health, which is
 # indistinguishable from "no dormant wallet bought" -- and that is precisely
@@ -1230,7 +1302,12 @@ def lookup_health() -> dict:
             "big_buy_usd": BIG_BUY_USD,
             "skipped_by_token": dict(sorted(SKIPPED.items(),
                                             key=lambda kv: -kv[1])[:10]),
-            "skipped_total": sum(SKIPPED.values())}
+            "skipped_total": sum(SKIPPED.values()),
+            # Buys paid for in something the size floor cannot read directly.
+            # `unknown` is the one that matters: those went through unsized
+            # rather than being dropped, and if it grows the answer is another
+            # quote asset here, not a lower floor.
+            "paid_in_other_tokens": dict(UNPRICED)}
 
 
 def _prior(entry: dict, wallet: str) -> dict | None:
@@ -1257,31 +1334,108 @@ def buys(tx: dict, watched: set[str]) -> list[dict]:
     the opposite of what is needed here: the entire point is the buyer nobody
     knows yet. The pool's own leg is excluded by requiring that the account paid
     SOL — a pool receives it.
+
+    A buy paid in something other than native SOL is priced too, and that half
+    is newer than the rest of this function. It is restricted to the fee payer,
+    which is not a heuristic dressed up as a rule: measured over 37 buys on the
+    pools this bot actually listens to, **36 were the fee payer**, so the
+    restriction changes nothing about who is called a buyer. Lifting it does:
+    24 further accounts — routers, curves and pool authorities, which receive
+    the token and pay out a token in exactly the same shape a buyer does —
+    would start being announced as whales. A pool is never the fee payer.
     """
     if tx.get("transactionError"):
         return []
     native = {a.get("account"): (a.get("nativeBalanceChange") or 0) / 1e9
               for a in (tx.get("accountData") or []) if a.get("account")}
+    payer = tx.get("feePayer")
 
     got: dict[tuple, float] = {}
+    # Net, not gross. A route that borrows USDC and hands it back inside the
+    # same transaction has not spent any, and the whale in the report moved
+    # 13,513 USDC out and 13,513 back on the way to what it actually paid with.
+    flow: dict[tuple, float] = {}
     for t in tx.get("tokenTransfers") or []:
-        mint, to = t.get("mint"), t.get("toUserAccount")
+        mint = t.get("mint")
         amount = float(t.get("tokenAmount") or 0)
-        if mint in watched and to and amount > 0:
+        if not mint or amount <= 0:
+            continue
+        to, frm = t.get("toUserAccount"), t.get("fromUserAccount")
+        if mint in watched and to:
             got[(to, mint)] = got.get((to, mint), 0.0) + amount
+        if to:
+            flow[(to, mint)] = flow.get((to, mint), 0.0) + amount
+        if frm:
+            flow[(frm, mint)] = flow.get((frm, mint), 0.0) - amount
 
     out = []
-    for (wallet, mint), qty in got.items():
+    for (wallet, mint), _gross in got.items():
+        # NET, and this guard is load-bearing now that a token payment counts.
+        # A route can pass THROUGH a watched token -- USDC in, the watched
+        # token bought and sold again, SOL out -- and the wallet ends holding
+        # none of it. Gross receipts call that a purchase. The native-only
+        # sizing used to reject it by accident, because such a wallet ends the
+        # transaction with MORE lamports than it started with; nothing rejects
+        # it by accident once USDC counts as payment.
+        qty = flow.get((wallet, mint), 0.0)
+        if qty <= 0:
+            continue
         spent = -native.get(wallet, 0.0)
-        if spent <= 0:
+        paid_usd, unpriced = 0.0, False
+        if wallet == payer:
+            for (who, m), net in flow.items():
+                if who != wallet or net >= 0 or m == mint:
+                    continue
+                if m == WSOL:
+                    spent += -net          # same asset, same price
+                elif m in STABLE_MINTS:
+                    paid_usd += -net * STABLE_MINTS[m]
+                else:
+                    # Paid with some third token. Not zero, not guessable here:
+                    # `_leg_usd` values it from what was bought instead.
+                    unpriced = True
+        if spent <= 0 and paid_usd <= 0 and not unpriced:
             continue  # received the token without paying: a transfer, or the pool
-        out.append({"wallet": wallet, "mint": mint, "qty": qty, "sol": spent,
+        out.append({"wallet": wallet, "mint": mint, "qty": qty,
+                    "sol": max(spent, 0.0), "usd": round(paid_usd, 2),
+                    "unpriced": unpriced,
                     "sig": tx.get("signature"),
                     "ts": tx.get("timestamp") or int(time.time())})
     return out
 
 
-def _hold(rec: dict, usd: float, leg: dict) -> None:
+async def _leg_usd(client, leg: dict, sol_price: float) -> tuple[float, bool]:
+    """What this buy cost, and whether that figure can be stood behind.
+
+    Priced from what the wallet handed over when that is SOL, wrapped SOL or a
+    stable. When it paid in some third token, the buy is valued from the other
+    side instead — the quantity received times the price of the token being
+    watched, which is the one price this bot always has and which `market_for`
+    has already cached for the card that is about to be drawn.
+
+    Returns `(usd, known)`. `known=False` means neither side could be priced,
+    which is not the same as a small buy and must not be dropped as one — the
+    caller lets it through to the enrichment budget, and the card says the size
+    is unknown rather than printing a zero.
+    """
+    usd = leg["sol"] * (sol_price or 0) + (leg.get("usd") or 0.0)
+    if usd >= MIN_BUY_USD or not leg.get("unpriced"):
+        return usd, True
+
+    UNPRICED["seen"] += 1
+    price, qty = None, leg.get("qty") or 0.0
+    try:
+        price = (await _token_snapshot(client, leg["mint"])).get("price")
+    except Exception:
+        pass                    # an index that will not answer is not a verdict
+    if price and qty:
+        UNPRICED["valued_from_token"] += 1
+        return max(usd, qty * float(price)), True
+    UNPRICED["unknown"] += 1
+    return usd, False
+
+
+def _hold(rec: dict, usd: float, leg: dict, sized: bool = True) -> None:
     """Remember a buy that is not being reported on its own.
 
     The individual swaps, not just their sum. "Topped up $5.2k across 5 buys"
@@ -1291,14 +1445,22 @@ def _hold(rec: dict, usd: float, leg: dict) -> None:
 
     Capped, because a wallet doing this two hundred times does not need two
     hundred entries to make the point.
+
+    A clip nobody could price still counts as a buy and adds nothing to the
+    total, which makes the total a floor rather than a sum -- `pendingFloor`
+    says so, and the line prints "at least". Dropping the clip instead would
+    lose the buy; adding a zero would quietly understate it while looking exact.
     """
     rec["pendingUsd"] = (rec.get("pendingUsd") or 0) + usd
     rec["pendingBuys"] = (rec.get("pendingBuys") or 0) + 1
     rec["buys"] = (rec.get("buys") or 1) + 1
     rec["lastSig"] = leg["sig"]
+    if not sized:
+        rec["pendingFloor"] = True
     clips = rec.setdefault("pendingClips", [])
     if len(clips) < 12:
-        clips.append({"usd": round(usd, 2), "ts": leg["ts"]})
+        clips.append({"usd": round(usd, 2), "ts": leg["ts"],
+                      **({} if sized else {"unpriced": True})})
 
 
 _LAST_SOL_PRICE = 210.0
@@ -1322,20 +1484,27 @@ async def _note(client, mint: str, wallet: str) -> dict | None:
     """
     entry = _db["tokens"].get(mint) or {}
     rec = (entry.get("alerted") or {}).get(wallet)
-    if not isinstance(rec, dict) or not rec.get("pendingUsd"):
+    # Buys, not dollars. A top-up nobody could price adds nothing to the total
+    # and is still a top-up; testing the total alone dropped it on the floor of
+    # the one function whose whole promise is that nothing is silently held.
+    if not isinstance(rec, dict) or not (rec.get("pendingUsd")
+                                         or rec.get("pendingBuys")):
         return None
 
-    usd, count = rec["pendingUsd"], rec.get("pendingBuys") or 1
+    usd, count = rec.get("pendingUsd") or 0.0, rec.get("pendingBuys") or 1
     clips = rec.get("pendingClips") or []
+    floor = bool(rec.get("pendingFloor"))
     rec["pendingUsd"] = 0.0
     rec["pendingBuys"] = 0
     rec["pendingClips"] = []
+    rec["pendingFloor"] = False
     rec["lastNote"] = int(time.time())
     _save(force=False)
 
     snap = await _token_snapshot(client, mint)
     return {"kind": "dca", "owner": wallet, "labels": rec.get("labels") or [],
             "buyUsd": usd, "buys": count, "clips": clips,
+            "buyUsdIsFloor": floor,
             "position": await token_position(wallet, mint, sol_price_hint(),
                                              snap.get("price")),
             "mcap": snap.get("mcap") or await _mcap(client, mint),
@@ -1356,7 +1525,10 @@ def due_notes() -> list[tuple[str, str]]:
     out = []
     for mint, t in _db["tokens"].items():
         for wallet, rec in (t.get("alerted") or {}).items():
-            if not isinstance(rec, dict) or not rec.get("pendingUsd"):
+            # Same reason as in `_note`: a held buy is counted in pendingBuys
+            # whether or not anything could put a dollar figure on it.
+            if not isinstance(rec, dict) or not (rec.get("pendingUsd")
+                                                 or rec.get("pendingBuys")):
                 continue
             if now - (rec.get("lastNote") or rec.get("at") or 0) >= DCA_COOLDOWN:
                 out.append((mint, wallet))
@@ -1885,7 +2057,11 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     if flags.is_quiet(leg["wallet"]):
         return None
 
-    usd = leg["sol"] * (sol_price or 0)
+    # Sized before anything is decided, and from whichever side can be priced.
+    # This used to be `leg["sol"] * sol_price` and nothing else, which valued a
+    # $14,000 purchase paid in another token at sixty-six cents and dropped it
+    # under the floor without a trace.
+    usd, sized = await _leg_usd(client, leg, sol_price)
 
     # Already known here. No enrichment, no classification, no record lookup --
     # all of that was done and stored on the first buy, and none of it has
@@ -1894,6 +2070,13 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     # costs nothing to decide: the enrichment, classification and record lookup
     # all happened on its first buy.
     prior = _prior(entry, leg["wallet"])
+    if prior and prior.get("labels") is not None and not prior.get("labels")             and not prior.get("claimed") and _relook(prior, usd, sized):
+        # The earlier "nothing to say" was reached without pricing the wallet,
+        # or is old enough that a buy this size deserves a fresh answer. Fall
+        # through to the first-buy path, which claims the wallet and enriches
+        # it again. Reported as a whale that added to a position it opened
+        # before the watch began and was never mentioned.
+        prior = None
     if prior:
         if not prior.get("labels"):
             if not prior.get("claimed"):
@@ -1901,10 +2084,10 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
             # Claimed but not yet judged: another buy from this wallet is being
             # worked on right now. Hold this one rather than dropping it -- the
             # labels land in a moment and the sweep turns it into a top-up.
-            _hold(prior, usd, leg)
+            _hold(prior, usd, leg, sized)
             _save(force=False)
             return None
-        if usd < MIN_DCA_USD:
+        if sized and usd < MIN_DCA_USD:
             return None
 
         # Accumulated, not dropped. A top-up inside the quiet window used to be
@@ -1912,7 +2095,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
         # produced exactly nothing after its first card -- which reads as the
         # bot having missed them. They are summed instead, and reported as one
         # line covering the lot.
-        _hold(prior, usd, leg)
+        _hold(prior, usd, leg, sized)
         _save(force=False)
 
         if time.time() - (prior.get("lastNote") or prior.get("at") or 0) < DCA_COOLDOWN:
@@ -1921,9 +2104,14 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
 
     # First buy from an unknown wallet: the expensive path, and the only one the
     # size floor guards.
-    if usd < MIN_BUY_USD:
+    #
+    # A buy nobody could size does not meet the floor and is not turned away by
+    # it either -- unknown is not small. It goes through on the ordinary budget
+    # rather than the reserve big buys get, so the cost of being honest about it
+    # is bounded by `_may_look_up` exactly like every other buy.
+    if sized and usd < MIN_BUY_USD:
         return None
-    if not _may_look_up(entry, usd):
+    if not _may_look_up(entry, usd if sized else 0.0):
         return None
 
     # Claim the wallet NOW, before anything is awaited.
@@ -2071,7 +2259,13 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
         # dismiss instead of paying for the same enrichment again.
         rec = entry["alerted"][leg["wallet"]]
         rec.update({"claimed": False, "labels": [], "pendingUsd": 0.0,
-                    "pendingBuys": 0, "pendingClips": []})
+                    "pendingBuys": 0, "pendingClips": [],
+                    # When this verdict was reached, and whether it rests on a
+                    # portfolio that actually priced. Without the second field
+                    # a rate limit is indistinguishable from an ordinary
+                    # wallet, and `_relook` cannot tell them apart later.
+                    "passAt": int(time.time()),
+                    "passUnpriced": not w.get("usdKnown")})
         _save(force=False)
         return None
 
@@ -2224,7 +2418,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
                 # falls out of cache in six hours, and by then the answer is
                 # gone. One integer at the moment it is known.
                 "gapSec": gap or 0, "wokeSec": woke or 0,
-                "buyUsd": round(usd), "buyTs": leg["ts"],
+                "buyUsd": round(usd) if sized else None, "buyTs": leg["ts"],
                 # What the alert actually said about this wallet, in the words
                 # it said it. The card that lists these afterwards was
                 # rebuilding a worse version of a sentence the bot had already
@@ -2249,7 +2443,13 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     # whale above "could not be priced", and nothing in the code said which
     # line was the lie. Named fields cannot drift apart like that.
     return {"kind": "major", "heldBefore": held_before, "priorTxs": prior,
-            "labels": labels, "reasons": reasons, "buyUsd": usd,
+            # None, not zero, when neither what it paid nor what it bought
+            # could be priced. The card prints the quantity in that case and
+            # says the dollar size is unknown -- "Bought $0" about a real
+            # purchase is the same class of lie as announcing a first buy
+            # nobody verified.
+            "labels": labels, "reasons": reasons,
+            "buyUsd": usd if sized else None,
             "qty": leg.get("qty"), "mcap": mcap, "token": snap,
             "position": position,
             "mcapAtWatch": entry.get("mcapAtWatch"), "gmgn": record,

@@ -16,6 +16,34 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.12.131",
+        "headline": "Buys paid for in anything but SOL are seen, and so are "
+                    "fills that cross no pool",
+        "fixed": [
+            "<b>A buy paid for in USDC, in wrapped SOL, or by swapping "
+            "another token is now measured properly.</b> Buy size was read "
+            "from the SOL that left the wallet, so a purchase routed through "
+            "an aggregator looked like whatever the fee cost. A reported "
+            "$14,000 buy from a wallet holding $3.7m reached the size floor "
+            "as <b>66 cents</b> and was dropped as dust. Tokens quoted "
+            "against something other than SOL were affected on every single "
+            "buy.",
+            "<b>Buys that never touch a pool now arrive.</b> The bot listened "
+            "to a token's pools, so a fill served straight from a market "
+            "maker's own inventory — which is what that $14,000 buy was — was "
+            "never delivered at all, and neither was anything trading on a "
+            "pool created after the watch started. It listens to the token "
+            "itself now, which every swap of it names.",
+            "<b>A wallet looked at once and passed over is no longer silent "
+            "for good.</b> If its holdings could not be priced at the time, "
+            "nothing was ever established about it, and it stayed unreported "
+            "on that token however much it bought afterwards. Reported as a "
+            "whale adding to a position it had opened before the watch began.",
+            "<b>A buy the bot cannot put a price on says so</b> rather than "
+            "printing «$0», and is no longer mistaken for a small one.",
+        ],
+    },
+    {
         "version": "2026.09.12.130",
         "headline": "A launch waiting on a busy source is retried in the same minute",
         "fixed": [

@@ -154,6 +154,26 @@ def money(n) -> str:
 
 
 
+def _buy_size(hit: dict) -> str:
+    """The dollar size of a buy, or an honest admission there is not one.
+
+    `buyUsd` is None when neither what the wallet handed over nor what it
+    received could be priced -- a routed swap paid in some third token, on a
+    token whose own index would not answer. The old line rendered that as
+    "Bought $0", which is a claim about a real purchase that the data does not
+    support; the quantity on the next line is what the reader actually has.
+
+    A floor is not a total: a run of top-ups where one clip could not be priced
+    sums to less than what was spent, so it says "at least".
+    """
+    usd = hit.get("buyUsd")
+    if usd is None:
+        return "an unpriced amount"
+    if hit.get("buyUsdIsFloor"):
+        return f"at least {money(usd)}"
+    return money(usd)
+
+
 def token_price(v) -> str:
     """A token price, at a readable number of digits.
 
@@ -2134,7 +2154,7 @@ def watch_dca(hit: dict) -> str:
 
     # The plain statement of the buy, kept for the no-enrichment case and
     # because the market cap it happened at is the number a reader checks.
-    L += ["", f"<b>Topped up {money(hit.get('buyUsd') or 0)}</b>"
+    L += ["", f"<b>Topped up {_buy_size(hit)}</b>"
               + (f" at {money(hit['mcap'])} mc" + _since_watched(hit)
                  if hit.get("mcap") else " — <i>market cap unavailable</i>")
               # One line can cover several buys: buys inside the quiet window
@@ -2959,10 +2979,10 @@ def watch_alert(hit: dict) -> str:
         pos = hit.get("position") or {}
         exact = (pos.get("txs") - 1) if (pos.get("txs") and not pos.get("partial")) else None
         count = f"{exact}" if exact is not None else f"{prior}+"
-        bought = (f"<b>Added {money(hit.get('buyUsd') or 0)}</b>"
+        bought = (f"<b>Added {_buy_size(hit)}</b>"
                   f" — <i>already {count} transactions on this token</i>")
     elif prior == 0:
-        bought = f"<b>First buy — {money(hit.get('buyUsd') or 0)}</b>"
+        bought = f"<b>First buy — {_buy_size(hit)}</b>"
     else:
         # priorTxs is None: the history lookup did not answer. It is NOT zero,
         # and it is not "the first buy I saw" either -- both of those are claims
@@ -2972,7 +2992,7 @@ def watch_alert(hit: dict) -> str:
         # reports: a wallet with a hundred prior transactions kept being
         # announced as a first buyer, and every fix so far addressed why the
         # lookup failed rather than what to print when it does.
-        bought = f"<b>Bought {money(hit.get('buyUsd') or 0)}</b>"
+        bought = f"<b>Bought {_buy_size(hit)}</b>"
     # The market cap the buy happened at, on the same line as the size.
     #
     # This is the number the whole alert is for: $312 at a $200k cap and $312

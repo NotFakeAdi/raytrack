@@ -3104,7 +3104,11 @@ def test_a_watch_listens_on_every_pool_that_matters():
     check("every pool of a new watch is handed over",
           all(p in got for p in ("p1", "p2", "p3")), True)
     check("an older watch still works from its single pool", "q1" in got, True)
-    check("and an entry with none contributes none", len(got), 4)
+    check("the mint is registered alongside them",
+          all(m in got for m in ("new", "old", "empty")), True)
+    check("an entry with no pool at all still contributes its mint",
+          "empty" in got, True)
+    check("and nothing else is added", len(got), 7)
 
     src = inspect.getsource(watch.backfill_pools)
     check("older watches are widened rather than left deaf",
@@ -3883,7 +3887,10 @@ def test_a_base_watch_does_not_reach_the_solana_webhook():
                   "quote": "0xweth", "chats": {"-1": {"until": soon, "at": 0}}}}}
     watch._save = lambda force=True: None
 
-    check("only the Solana pool is handed to Helius", watch.pools(), ["solpool"])
+    check("only Solana addresses are handed to Helius",
+          watch.pools(), ["SOLMINT", "solpool"])
+    check("and the mint is one of them, so a fill that crosses no pool "
+          "still arrives", "SOLMINT" in watch.pools(), True)
     check("and the Base one is what the poller reads", watch.base_mints(), ["0xabc"])
 
     src = inspect.getsource(watch.backfill_pools)
@@ -7173,6 +7180,202 @@ def test_a_buy_is_only_a_buy_if_the_wallet_paid():
           [b["wallet"] for b in watch.buys(tx, {"OTHER"})], ["buyer"])
     check("a failed transaction buys nothing",
           watch.buys({**tx, "transactionError": {"e": 1}}, {"M"}), [])
+
+
+def test_a_fourteen_thousand_dollar_buy_is_not_sixty_six_cents():
+    """Reported: "this wallet blasted 14k into [a watched token] and it didnt
+    give me alert".
+
+    The wallet is worth $3.73m and would have earned WHALE on sight. It never
+    got that far: `buys()` sized the purchase from the buyer's NATIVE balance
+    change, the buy was routed through Jupiter and paid for with another token,
+    and the only lamports that left were the fee. Measured against the real
+    transaction, a $14,000 purchase arrived at the size floor as **$0.66** and
+    was dropped as dust.
+
+    Wrapped SOL and the stables are the same hole -- a wallet spending USDC
+    moves no lamports either, and the token in the report is quoted in DKNG
+    rather than SOL, so every buy on it was being sized at nothing.
+    """
+    from audit import watch
+
+    def tx(pay, payer="buyer"):
+        return {"signature": "s", "timestamp": 1700, "feePayer": payer,
+                "accountData": [{"account": "buyer",
+                                 "nativeBalanceChange": -3_148_063}],
+                "tokenTransfers": [
+                    {"mint": "M", "toUserAccount": "buyer",
+                     "fromUserAccount": "pool", "tokenAmount": 9_699_673}] + pay}
+
+    usdc = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+    paid_usdc = [{"mint": usdc, "fromUserAccount": "buyer",
+                  "toUserAccount": "pool", "tokenAmount": 13_513.85}]
+    got = watch.buys(tx(paid_usdc), {"M"})
+    check("a buy paid in USDC is still a buy", len(got), 1)
+    check("and it is priced in dollars, not in the fee it happened to cost",
+          got[0]["usd"], 13513.85)
+    check("the fee is still counted as SOL, and is all it is",
+          round(got[0]["sol"], 6), 0.003148)
+
+    paid_wsol = [{"mint": watch.WSOL, "fromUserAccount": "buyer",
+                  "toUserAccount": "pool", "tokenAmount": 60.0}]
+    got = watch.buys(tx(paid_wsol), {"M"})
+    check("wrapped SOL a wallet already held counts as SOL",
+          round(got[0]["sol"], 3), 60.003)
+
+    # Net, not gross: the whale in the report moved 13,513 USDC out and the
+    # same 13,513 back on its way to what it actually paid with.
+    passthrough = paid_usdc + [{"mint": usdc, "fromUserAccount": "pool",
+                                "toUserAccount": "buyer",
+                                "tokenAmount": 13_513.85}]
+    got = watch.buys(tx(passthrough), {"M"})
+    check("USDC handed back inside the same route was never spent",
+          got[0]["usd"], 0.0)
+
+    paid_token = [{"mint": "DKNG", "fromUserAccount": "buyer",
+                   "toUserAccount": "pool", "tokenAmount": 546.57}]
+    got = watch.buys(tx(paid_token), {"M"})
+    check("a buy paid in some third token is not priced here", got[0]["usd"], 0.0)
+    check("but it is flagged rather than passed off as nothing",
+          got[0]["unpriced"], True)
+
+    # Routed THROUGH rather than into: the wallet ends holding none of it.
+    # The old native-only sizing rejected this by accident, because such a
+    # wallet finishes with more lamports than it began with.
+    through = paid_usdc + [{"mint": "M", "fromUserAccount": "buyer",
+                            "toUserAccount": "pool2", "tokenAmount": 9_699_673}]
+    check("a token a route passed through was never bought",
+          watch.buys(tx(through), {"M"}), [])
+    partial = paid_usdc + [{"mint": "M", "fromUserAccount": "buyer",
+                            "toUserAccount": "friend", "tokenAmount": 699_673}]
+    check("but sending some of it on is still a buy of the rest",
+          watch.buys(tx(partial), {"M"})[0]["qty"], 9_000_000)
+
+    # The guard that makes the whole thing safe. A pool receives the token and
+    # pays out a token in exactly the shape a buyer does; 24 such accounts were
+    # measured on the live pool list, against 36 of 37 real buyers being the
+    # fee payer.
+    got = watch.buys(tx(paid_usdc, payer="somebody-else"), {"M"})
+    check("only the fee payer may be paying in tokens", got[0]["usd"], 0.0)
+    check("and a pool that paid nothing native is still not a buyer",
+          [b["wallet"] for b in watch.buys(
+              {"signature": "s", "feePayer": "seller",
+               "accountData": [{"account": "pool", "nativeBalanceChange": 0}],
+               "tokenTransfers": [
+                   {"mint": "M", "toUserAccount": "pool",
+                    "fromUserAccount": "seller", "tokenAmount": 5},
+                   {"mint": watch.WSOL, "fromUserAccount": "pool",
+                    "toUserAccount": "seller", "tokenAmount": 9}]}, {"M"})],
+          [])
+
+
+def test_a_buy_nobody_could_price_is_not_a_small_buy():
+    """The other half of the same report, and the rule it turns on.
+
+    When the payment is some third token, the buy is valued from the side the
+    bot always knows: the quantity received times the price of the token it is
+    already watching. The real transaction values at about $12.1k that way,
+    against the $0.66 the old path produced.
+
+    When even that fails, the size is UNKNOWN, and unknown is not zero -- it
+    goes through to the enrichment budget instead of being dropped under a
+    floor it was never measured against, and the card says so rather than
+    printing "$0".
+    """
+    import asyncio
+    from audit import watch, render
+
+    async def snapshot(client, mint):
+        return snap
+
+    leg = {"wallet": "w", "mint": "M", "qty": 9_699_673.85, "sol": 0.003148,
+           "usd": 0.0, "unpriced": True, "sig": "s", "ts": 1700}
+    before = dict(watch.UNPRICED)
+    snap = {"price": 0.001293}
+    real_snap = watch._token_snapshot
+    watch._token_snapshot = snapshot
+
+    usd, sized = asyncio.run(watch._leg_usd(None, leg, 210.0))
+    check("valued from what was bought", round(usd), 12542)
+    check("and that is a figure the card can stand behind", sized, True)
+    check("counted, so the health page shows the floor is being reached",
+          watch.UNPRICED["valued_from_token"] - before["valued_from_token"], 1)
+
+    snap = {}
+    usd, sized = asyncio.run(watch._leg_usd(None, leg, 210.0))
+    check("with no price on either side the size is unknown", sized, False)
+    check("unknown is recorded rather than guessed",
+          watch.UNPRICED["unknown"] - before["unknown"], 1)
+
+    watch._token_snapshot = real_snap
+    check("a priced buy never pays for the extra lookup",
+          asyncio.run(watch._leg_usd(None, {**leg, "unpriced": False,
+                                            "sol": 2.0}, 210.0)),
+          (420.0, True))
+
+    check("and the card refuses to print a dollar figure it does not have",
+          render._buy_size({"buyUsd": None}), "an unpriced amount")
+    check("a run of top-ups with one unpriced clip is a floor, not a total",
+          render._buy_size({"buyUsd": 5200, "buyUsdIsFloor": True}),
+          "at least $5.2k")
+
+
+def test_a_wallet_passed_over_once_is_not_silenced_forever():
+    """Reported: "a whale added to its position that whale aped prior to
+    watching but I didnt get any alert".
+
+    A wallet that earns no labels is remembered as looked-at-and-passed, and
+    that memo was permanent: every later buy from it on that token returned
+    None for free. Two things make that wrong. A portfolio that would not price
+    never established "not a whale" -- it established nothing, and a rate limit
+    is the usual reason. And worth is a statement about a moment: the wallet
+    that held $80k this morning is the one adding $50k tonight.
+
+    Re-asking is rationed, not free: a stale verdict is only re-opened for a
+    buy big enough to have the reserved budget behind it.
+    """
+    import asyncio, time
+    from audit import watch
+
+    fresh = time.time()
+    stale = fresh - (watch.REJUDGE_AFTER + 60)
+    check("a verdict reached without pricing the wallet is re-opened at once",
+          watch._relook({"passUnpriced": True, "passAt": fresh}, 300, True), True)
+    check("a fresh verdict stands, however big the buy",
+          watch._relook({"passAt": fresh}, 50_000, True), False)
+    check("a stale verdict stands against a small buy",
+          watch._relook({"passAt": stale}, 300, True), False)
+    check("and is re-opened by a big one",
+          watch._relook({"passAt": stale}, watch.BIG_BUY_USD, True), True)
+    check("a buy nobody could size does not re-open anything",
+          watch._relook({"passAt": stale}, 0, False), False)
+
+    # The guard is only worth having if the judge asks it. A test that checks
+    # the helper alone passes while nothing calls it -- which is how a guard
+    # here went four releases without doing anything.
+    asked = []
+    was = (watch._relook, watch._db, watch._save, watch.flags.is_quiet)
+    try:
+        watch._relook = lambda rec, usd, sized: (asked.append((usd, sized)),
+                                                 False)[1]
+        watch._db = {"tokens": {
+            "M": {"chain": "solana", "symbol": "M", "chats": {}, "lookups": [],
+                  "alerted": {"w": {"labels": [], "claimed": False,
+                                    "passAt": stale, "at": stale}}}}}
+        watch._save = lambda force=True: None
+        watch.flags.is_quiet = lambda w: False
+        leg = {"wallet": "w", "mint": "M", "qty": 1.0, "sol": 30.0, "usd": 0.0,
+               "unpriced": False, "sig": "s", "ts": 1700}
+        out = asyncio.run(watch.judge(None, leg, 210.0))
+        check("the judge asks before honouring the memo", len(asked), 1)
+        check("with the size of the buy in front of it", asked[0], (6300.0, True))
+        check("and still says nothing when the answer is no", out, None)
+    finally:
+        # Restored, and the restoration is checked. A double left in place here
+        # runs for every test that sorts after this one, which is how a whole
+        # suite came to be exercising a stub.
+        watch._relook, watch._db, watch._save, watch.flags.is_quiet = was
+    check("the doubles are put back", watch._relook is was[0], True)
 
 
 # ---------------------------------------------------------------------------

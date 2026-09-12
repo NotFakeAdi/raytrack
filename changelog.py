@@ -17,6 +17,18 @@ tool somebody was handed, and release notes for it are noise.
 RELEASES = [
     {
         "version": "2026.09.12.131",
+        "headline": "The launch queue keeps full speed when a source is busy",
+        "fixed": [
+            "<b>A minute's work is no longer lost when a data source is "
+            "busy.</b> When a launch could not be looked up because our own "
+            "rate limiter was holding that source back, the launch kept its "
+            "place — but so did the slot it was holding, so the minute went "
+            "half used and the backlog grew. The slot now goes to a launch "
+            "on a source that is answering.",
+        ],
+    },
+    {
+        "version": "2026.09.12.131",
         "headline": "Buys paid for in anything but SOL are seen, and so are "
                     "fills that cross no pool",
         "fixed": [

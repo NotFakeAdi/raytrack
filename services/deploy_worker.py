@@ -338,6 +338,7 @@ async def pass_once(client, *, send=None, now: int | None = None,
     # only then does it go back to the queue with its attempts intact.
     pending = list(claimed)
     deferred: set = set()
+    out["topped_up"] = 0
     while pending:
         row = pending.pop(0)
         if deployer_intel.cooling_for_chain(row["chain"]) > 0:
@@ -347,6 +348,20 @@ async def pass_once(client, *, send=None, now: int | None = None,
                 continue
             deploy_store.release(row["id"])
             out["parked_skipped"] += 1
+            # ...and the slot goes to a candidate on a chain that CAN answer,
+            # which is the half the cooldown's docstring promised and neither
+            # release nor deferral delivered: 13 of every 36 slots were being
+            # handed back, so enrichment ran at 19 a pass against a budget of
+            # 36 while arrivals climbed to 37 a minute and the queue grew.
+            # Bounded by the budget, so a pass can never assess more than it
+            # claimed however long a host stays parked.
+            if out["topped_up"] < budget:
+                spare = deploy_store.claim_for_enrichment(
+                    limit=1, skip_chains=tuple(
+                        c for c in COLLECT_CHAINS
+                        if deployer_intel.cooling_for_chain(c) > 0))
+                out["topped_up"] += len(spare)
+                pending.extend(spare)
             continue
 
         # `tradeable` and `fresh` are DERIVED, not stored -- the feed computed

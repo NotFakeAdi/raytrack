@@ -2668,6 +2668,80 @@ def test_a_parked_candidate_waits_out_the_pass_before_giving_up_its_slot():
 
 
 
+def test_a_slot_a_parked_host_cannot_use_goes_to_a_chain_that_can():
+    """Measured on production across .129 and .130: 13 of every 36 claimed
+    candidates were handed back because the Solana RPC was parked and nothing
+    refilled the slot, so enrichment ran at 19 a pass against a budget of 36
+    while arrivals climbed to 37 a minute and the queue turned around and
+    grew. Parking is supposed to move the slot, not lose it."""
+    import asyncio
+    import time
+    from audit import chains
+    from data import deploy_store as dst, engine
+    from intel import deployer as dep
+    from services import deploy_intel, deploy_settings, deploy_worker
+    _dep_reset()
+    deploy_settings.save(7001, enabled=True)
+    now = int(time.time())
+
+    def row(chain, token, pri):
+        dst.record_deployment(
+            {"chain": chain, "token": token, "kind": "pool_created",
+             "source": "test", "liq_usd": 25_000.0, "pool": "P",
+             "detected_at": now - 30, "deployed_at": now - 30},
+            None, stage=1, priority=pri)
+
+    # Two parked-chain candidates rank highest, so the budget claims them
+    # both; two on an open chain wait behind them.
+    row("base", "0x" + "b1" * 20, 99.0)
+    row("base", "0x" + "b2" * 20, 98.0)
+    row("solana", "S" + "1" * 43, 10.0)
+    row("solana", "S" + "2" * 43, 9.0)
+
+    seen = []
+
+    async def nothing(client, ch, **kw):
+        return {"chain": getattr(ch, "key", ch), "events": [], "calls": 0,
+                "error": None}
+
+    async def assess(client, ev, settings, **kw):
+        seen.append(ev["token"])
+        # The host parks PARTWAY through the pass, which is how it happens on
+        # production: the first candidate takes the 429 and the rest of the
+        # batch would be refused locally, having asked nobody.
+        if len(seen) == 1:
+            dep._rpc_park(chains.get("base").rpc)
+        return {"event": ev, "excluded": ("NOT_TRADEABLE", "stub"),
+                "resolution": None, "score": {"value": None}, "calls": 0,
+                "stage": 2}
+
+    real = (deploy_intel.assess, deploy_worker.deploy_feed.poll,
+            deploy_worker.deploy_mints.poll, deploy_intel.MAX_ENRICH_PER_POLL)
+    deploy_intel.assess = assess
+    deploy_worker.deploy_feed.poll = nothing
+    deploy_worker.deploy_mints.poll = nothing
+    deploy_intel.MAX_ENRICH_PER_POLL = 2
+    try:
+        out = asyncio.run(deploy_worker.pass_once(None, now=now))
+        check("the candidate the parked host cannot serve is handed back",
+              out["parked_skipped"], 1)
+        check("and its slot is refilled", out["topped_up"], 1)
+        check("so the pass still spent both slots on servable candidates",
+              len(seen), 2)
+        check("the replacement came from the chain that could answer",
+              seen[1].startswith("S"), True)
+        handed_back = engine.query(
+            "SELECT attempts FROM deployments WHERE chain='base' "
+            "AND COALESCE(status,'RAW')='RAW'")
+        check("the row handed back kept its attempts",
+              [int(r.get("attempts") or 0) for r in handed_back], [0])
+    finally:
+        dep._rpc_parked.clear()
+        (deploy_intel.assess, deploy_worker.deploy_feed.poll,
+         deploy_worker.deploy_mints.poll,
+         deploy_intel.MAX_ENRICH_PER_POLL) = real
+
+
 def test_deployerstatus_keeps_detection_enrichment_and_alerting_apart():
     """The operational truth is three questions. A card that merged them read
     "0 alerted" as "the bot is down"."""

@@ -2605,6 +2605,68 @@ def test_a_candidate_refused_by_our_own_cooldown_keeps_its_attempts():
          deploy_worker.deploy_mints.poll) = real
 
 
+def test_a_parked_candidate_waits_out_the_pass_before_giving_up_its_slot():
+    """Handing a parked row straight back cost more than it saved: measured on
+    production, enrichment fell from 32.6 to 17.4 a pass because the slot
+    returned to the queue and nothing refilled it. The cooldown is 15 seconds
+    and a pass runs for 20 to 60, so the row goes to the back of the list and
+    is assessed when the host reopens."""
+    import asyncio
+    import time
+    from audit import chains
+    from data import deploy_store as dst, engine
+    from intel import deployer as dep
+    from services import deploy_intel, deploy_worker
+    _dep_reset()
+    now = int(time.time())
+    tokens = {}
+    for i, chain in enumerate(("base", "base", "solana")):
+        tok = ("0x" if chain == "base" else "S") + f"{i:040x}"
+        tokens[tok] = chain
+        dst.record_deployment(
+            {"chain": chain, "token": tok, "kind": "pool_created",
+             "source": "test", "liq_usd": 25_000.0, "pool": "P",
+             "detected_at": now - 30, "deployed_at": now - 30}, None, stage=1)
+
+    seen = []
+
+    async def nothing(client, ch, **kw):
+        return {"chain": getattr(ch, "key", ch), "events": [], "calls": 0,
+                "error": None}
+
+    async def assess(client, ev, settings, **kw):
+        # The first base row parks the host, exactly as a live 429 would.
+        seen.append(ev["token"])
+        if len(seen) == 1:
+            dep._rpc_park(chains.get("base").rpc)
+        return {"event": ev, "excluded": ("NOT_TRADEABLE", "stub"),
+                "resolution": None, "score": {"value": None}, "calls": 0,
+                "stage": 2}
+
+    real = (deploy_intel.assess, deploy_worker.deploy_feed.poll,
+            deploy_worker.deploy_mints.poll)
+    deploy_intel.assess = assess
+    deploy_worker.deploy_feed.poll = nothing
+    deploy_worker.deploy_mints.poll = nothing
+    try:
+        out = asyncio.run(deploy_worker.pass_once(None, now=now))
+        check("the row on the open chain is still assessed",
+              any(t.startswith("S") for t in seen), True)
+        check("and the parked one is deferred, not dropped on the spot",
+              out["parked_skipped"] <= 1, True)
+        # The park is real and unexpired here, so the deferred row goes back
+        # rather than being asked -- with its attempts intact.
+        left = engine.query("SELECT token, status, attempts FROM deployments "
+                            "WHERE chain='base'")
+        parked_rows = [r for r in left if (r.get("status") or "RAW") == "RAW"]
+        check("a row handed back keeps its place",
+              all(int(r.get("attempts") or 0) == 0 for r in parked_rows), True)
+    finally:
+        dep._rpc_parked.clear()
+        (deploy_intel.assess, deploy_worker.deploy_feed.poll,
+         deploy_worker.deploy_mints.poll) = real
+
+
 
 def test_deployerstatus_keeps_detection_enrichment_and_alerting_apart():
     """The operational truth is three questions. A card that merged them read

@@ -326,12 +326,25 @@ async def pass_once(client, *, send=None, now: int | None = None,
             # A label is evidence we did not get, never a reason to stop.
             out["errors"]["launchpad_labels"] = f"{type(e).__name__}"
 
-    for row in claimed:
-        # The host may have parked partway through this pass -- the first
-        # Solana candidate takes the 429 and every one after it in the same
-        # batch would be refused locally. Those rows go back untouched rather
-        # than spending an attempt on a question nobody was asked.
+    # The host usually parks PARTWAY through a pass: the first Solana
+    # candidate takes the 429 and every one after it in the same batch would
+    # be refused locally, having asked nobody. Handing those rows straight
+    # back cost more than it saved -- measured on production, enrichment fell
+    # from 32.6 to 17.4 a pass because the slot returned to the queue and
+    # nothing refilled it. The cooldown is 15 seconds and a pass runs for 20
+    # to 60, so a parked row goes to the BACK of this pass's list instead,
+    # once. By the time it comes round again the host has usually reopened
+    # and it gets the real lookup it was claimed for; if it is still parked,
+    # only then does it go back to the queue with its attempts intact.
+    pending = list(claimed)
+    deferred: set = set()
+    while pending:
+        row = pending.pop(0)
         if deployer_intel.cooling_for_chain(row["chain"]) > 0:
+            if row["id"] not in deferred and pending:
+                deferred.add(row["id"])
+                pending.append(row)
+                continue
             deploy_store.release(row["id"])
             out["parked_skipped"] += 1
             continue

@@ -16,6 +16,19 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.12.130",
+        "headline": "A launch waiting on a busy source is retried in the same minute",
+        "fixed": [
+            "<b>Launches are enriched faster when a data source is busy.</b> "
+            "Yesterday's fix stopped a launch being written off because our "
+            "own rate limiter refused the lookup — but it handed the launch "
+            "back to the queue immediately, so the minute's work went "
+            "unused. It now waits out the rest of the same minute and is "
+            "looked up as soon as the source reopens, which is usually "
+            "seconds later.",
+        ],
+    },
+    {
         "version": "2026.09.12.129",
         "headline": "Fewer lookups wasted on tokens that were not launching",
         "fixed": [

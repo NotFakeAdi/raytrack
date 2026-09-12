@@ -7343,6 +7343,59 @@ def test_a_fourteen_thousand_dollar_buy_is_not_sixty_six_cents():
           [])
 
 
+def test_wrapping_sol_to_buy_is_one_payment_not_two():
+    """Reported as "wrong alert fired" the same day the payment fix shipped.
+
+    Wrapping SOL inside the swap moves lamports from the wallet into a wSOL
+    account it owns. The wallet's native balance change carries that, and so
+    does the wSOL transfer out of it, so counting both charged the buyer
+    exactly **2.00x** what it spent -- measured on two live Jupiter swaps,
+    4.100013 SOL read as 8.200013 and 4.95 read as 9.956.
+
+    The balance delta cannot be fooled by it. A wrap-and-spend nets to zero
+    because the lamports are already counted; spending wSOL the wallet held
+    beforehand nets to exactly what left.
+    """
+    from audit import watch
+
+    def tx(transfers, balances):
+        return {"signature": "s", "timestamp": 1700, "feePayer": "buyer",
+                "accountData": [
+                    {"account": "buyer", "nativeBalanceChange": -4_100_013_254,
+                     "tokenBalanceChanges": [
+                         {"userAccount": "buyer", "mint": m,
+                          "rawTokenAmount": {"tokenAmount": str(v),
+                                             "decimals": 9}}
+                         for m, v in balances]}],
+                "tokenTransfers": [
+                    {"mint": "M", "toUserAccount": "buyer",
+                     "fromUserAccount": "pool", "tokenAmount": 153_166.9}]
+                + transfers}
+
+    spend = [{"mint": watch.WSOL, "fromUserAccount": "buyer",
+              "toUserAccount": "pool", "tokenAmount": 4.1}]
+
+    # Wrapped inside the transaction: the wSOL account nets to zero, so the
+    # lamports are the whole story and must be counted once.
+    got = watch.buys(tx(spend, [("M", 153_166_900_000_000)]), {"M"})
+    check("a wrapped-SOL buy is charged once", round(got[0]["sol"], 6), 4.100013)
+
+    # Held beforehand: the lamports are only the fee, and the wSOL balance
+    # going down is the payment.
+    got = watch.buys(tx(spend, [("M", 153_166_900_000_000),
+                                (watch.WSOL, -4_100_000_000)]), {"M"})
+    check("wSOL the wallet already held is charged too",
+          round(got[0]["sol"], 6), 8.200013)
+
+    # No balance changes at all: the transfer sum is all there is, and that is
+    # what shipped before. Wrong, but not silent.
+    bare = tx(spend, [])
+    for a in bare["accountData"]:
+        a.pop("tokenBalanceChanges")
+    check("a payload without balance changes still finds the buy",
+          round(watch.buys(bare, {"M"})[0]["sol"], 6), 8.200013)
+
+
 def test_a_buy_nobody_could_price_is_not_a_small_buy():
     """The other half of the same report, and the rule it turns on.
 

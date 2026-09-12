@@ -1350,6 +1350,35 @@ def buys(tx: dict, watched: set[str]) -> list[dict]:
               for a in (tx.get("accountData") or []) if a.get("account")}
     payer = tx.get("feePayer")
 
+    # Where a wallet ENDED UP, per token, rather than what moved past it.
+    #
+    # This exists for wrapped SOL and nothing else. Wrapping inside the swap
+    # moves lamports from the wallet into a wSOL account it owns, so the same
+    # payment is reported twice -- once as the wallet's native balance change,
+    # once as a wSOL transfer out of it -- and adding both charged a buyer
+    # exactly **2.00x** what it spent. Measured on two live Jupiter swaps:
+    # 4.100013 SOL read as 8.200013, 4.95 read as 9.956. The balance delta
+    # cannot be fooled by it: a wrap-and-spend nets to zero, spending wSOL the
+    # wallet already held nets to what it spent.
+    balances: dict[tuple, float] = {}
+    for a in tx.get("accountData") or []:
+        for tb in a.get("tokenBalanceChanges") or []:
+            owner, m = tb.get("userAccount"), tb.get("mint")
+            raw = tb.get("rawTokenAmount") or {}
+            if not owner or not m:
+                continue
+            try:
+                amt = int(raw.get("tokenAmount") or 0) / (
+                    10 ** int(raw.get("decimals") or 0))
+            except (TypeError, ValueError):
+                continue
+            balances[(owner, m)] = balances.get((owner, m), 0.0) + amt
+    # An older or trimmed payload carries no balance changes at all. Falling
+    # back to the transfer sum is the pre-existing behaviour, double count and
+    # all -- wrong, but wrong in a way that has been shipping, where reading
+    # zero would silence every buy on the chain.
+    weighed = bool(balances)
+
     got: dict[tuple, float] = {}
     # Net, not gross. A route that borrows USDC and hands it back inside the
     # same transaction has not spent any, and the whale in the report moved
@@ -1387,13 +1416,18 @@ def buys(tx: dict, watched: set[str]) -> list[dict]:
                 if who != wallet or net >= 0 or m == mint:
                     continue
                 if m == WSOL:
-                    spent += -net          # same asset, same price
+                    # Taken from the balance delta below when there is one, so
+                    # a wrap is not charged twice.
+                    if not weighed:
+                        spent += -net      # same asset, same price
                 elif m in STABLE_MINTS:
                     paid_usd += -net * STABLE_MINTS[m]
                 else:
                     # Paid with some third token. Not zero, not guessable here:
                     # `_leg_usd` values it from what was bought instead.
                     unpriced = True
+            if weighed:
+                spent += max(0.0, -balances.get((wallet, WSOL), 0.0))
         if spent <= 0 and paid_usd <= 0 and not unpriced:
             continue  # received the token without paying: a transfer, or the pool
         out.append({"wallet": wallet, "mint": mint, "qty": qty,

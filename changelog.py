@@ -16,6 +16,21 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.12.133",
+        "headline": "A buy that wraps SOL is no longer reported at twice its size",
+        "fixed": [
+            "<b>Buy sizes are right again when the wallet wraps SOL to pay.</b> "
+            "Yesterday's fix taught the bot to read payments made in wrapped "
+            "SOL, USDC and other tokens — but a wallet that wraps SOL inside "
+            "the same swap has that payment reported twice by the chain, once "
+            "as the SOL leaving its balance and once as the wrapped SOL "
+            "reaching the pool. Both were counted, so those alerts claimed "
+            "<b>exactly twice</b> what was spent. Measured live: 4.1 SOL read "
+            "as 8.2. Sizes now come from what the wallet actually ended up "
+            "holding, which cannot be counted twice.",
+        ],
+    },
+    {
         "version": "2026.09.12.132",
         "headline": "Where this week's launch fixes landed",
         "notes": [

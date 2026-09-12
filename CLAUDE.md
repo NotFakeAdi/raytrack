@@ -209,6 +209,25 @@ pools now.** SPL's checked transfer names it, measured 56/56 on real swaps and
 always in the static keys rather than behind a lookup table, so it is a superset
 of the pools at one slot per token instead of one per pool.
 
+**And the fix for it double-counted a wrap, which is the trap inside the
+trap.** Counting wSOL as payment is right; counting it *alongside* the native
+balance change is not. Wrapping inside the swap moves lamports from the wallet
+into a wSOL account it owns, so the chain reports the same payment twice and
+the buyer was charged exactly **2.00x** — measured live, 4.100013 SOL read as
+8.200013 and 4.95 as 9.956. The rule that survives it: **size a payment from
+where the wallet ENDED UP, not from what moved past it.**
+`accountData[].tokenBalanceChanges` carries the owner and the net delta, a
+wrap-and-spend nets to zero there, and wSOL held beforehand nets to what left.
+Transfers still answer everything else, because only wSOL has an internal move
+that looks like a second payment.
+
+Also worth knowing when a report says the size is wrong: **a routed order fills
+on several pools, and a token's trade table usually shows one of them.** A
+reported "wrong alert" was a $9,000 USDC order that filled 36,922 tokens on one
+pool and 22,548 on another; GMGN showed only the second leg, so the card's
+59,470 tokens looked like nearly three times the truth and was exactly right.
+Add the legs before believing the screenshot.
+
 **"Looked at once, judged unremarkable" must not be permanent when nothing was
 established.** A wallet earning no labels is memoised and every later buy from
 it on that token returns None for free. But if its portfolio would not price,

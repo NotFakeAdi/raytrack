@@ -179,6 +179,45 @@ chain bug is fixed, grep for the sibling that does the same thing to the same
 data. Half a fix is the dangerous kind, because the fixed half is what gets
 re-read.
 
+**A buy does not have to move SOL, and a fill does not have to cross a pool.**
+Both halves of one report, 2026-09-12, and each would have killed the alert on
+its own. `buys()` sized a purchase from the buyer's **native balance change**,
+so a $14,000 buy routed through Jupiter and paid for with another token arrived
+at the size floor as **$0.66** — the fee. USDC, USDT and wrapped SOL a wallet
+already holds are the same hole: all token transfers, no lamports. A token
+quoted against something other than SOL (the one in the report trades against
+DKNG) had *every* buy on it sized at nothing. Payment is now read net rather
+than gross — a route borrowed 13,513 USDC and handed the same 13,513 back — and
+valued from the token side when the payment itself cannot be priced.
+
+Two guards make that safe, and both are measured rather than assumed. Token
+payment counts **only for the fee payer**: 36 of 37 real buyers on the live pool
+list are the fee payer, and lifting the restriction turns 24 routers and pool
+authorities into whales, because a pool receiving the token and paying out a
+token has exactly the shape of a buyer. And the buyer's **net** holding of the
+watched token must be positive: a route that passes *through* it ends holding
+none, which native-only sizing rejected by accident and nothing rejects by
+accident once USDC counts.
+
+The second half is worse, because no sizing fix reaches it. That buy was filled
+straight from a **market maker's own wallet** — System-owned, 1,274 SOL, no
+program data — so it touched none of the token's eleven pools and the webhook
+never delivered it. A pool list is a guess about where a token will trade and is
+wrong three ways: pools made after the watch, pools the index did not return,
+and fills that cross no pool at all. **The mint is registered alongside the
+pools now.** SPL's checked transfer names it, measured 56/56 on real swaps and
+always in the static keys rather than behind a lookup table, so it is a superset
+of the pools at one slot per token instead of one per pool.
+
+**"Looked at once, judged unremarkable" must not be permanent when nothing was
+established.** A wallet earning no labels is memoised and every later buy from
+it on that token returns None for free. But if its portfolio would not price,
+"not a whale" was never established — a rate limit was. And worth is a statement
+about a moment: the wallet holding $80k this morning is the one adding $50k
+tonight. `_relook` re-opens a verdict reached without a priced portfolio at
+once, and a stale one only for a buy over `BIG_BUY_USD`, so the re-asking is
+rationed rather than free.
+
 **Reading only the first index.** `market_for` is the full chain
 (DexScreener → Jupiter → GeckoTerminal). `get_market` is DexScreener alone.
 DexScreener rate-limits by IP and this bot is one IP — measured at 48 refusals

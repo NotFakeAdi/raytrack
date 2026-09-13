@@ -22,10 +22,17 @@ interface Failure {
   detail: string;
 }
 
+// The feed below reads this exact path on this exact clock, and the shared
+// store turns two readers of one path into one request. It used to be a
+// second request -- `?limit=1` every minute -- for a block the feed's own
+// response already carries.
+const FEED_LIMIT = 120;
+const FEED_EVERY = 6;
+
 export default function Activity() {
   const live = useLive<{ provider_failures?: Failure[] }>(
-    "/activity?limit=1",
-    { interval: 60 },
+    `/activity?limit=${FEED_LIMIT}`,
+    { interval: FEED_EVERY },
   );
   const failures = live.data?.provider_failures ?? [];
 
@@ -62,7 +69,7 @@ export default function Activity() {
         </Panel>
       )}
 
-      <ActivityFeed limit={120} interval={6} title="All events" />
+      <ActivityFeed limit={FEED_LIMIT} interval={FEED_EVERY} title="All events" />
     </>
   );
 }

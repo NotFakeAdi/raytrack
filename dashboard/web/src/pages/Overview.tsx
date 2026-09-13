@@ -1,28 +1,28 @@
 // The Command Centre: what happened, what to look at, is anything wrong.
 //
-// §1 and §3. This is an operator's home screen, not a report. The order is
-// fixed and it is the order of the questions somebody actually opens it with:
+// §1 and §3. This is an operator's home screen, not a report. The six numbers
+// are fixed at the top; below them, sections in the order of the questions
+// somebody actually opens it with:
 //
-//   HOW ARE WE DOING          six numbers, nothing else
 //   LIVE ALERTS               what fired
-//   INTERESTING DEPLOYMENTS   the newest pipeline, which this page never had
+//   INTERESTING DEPLOYMENTS   the newest pipeline
+//   LAUNCHPAD ACTIVITY        which platforms are launching, and how sure we are
 //   TOP WALLETS TO WATCH      who to look at next
 //   SYSTEM WARNINGS           only what is actually wrong
+//   ALPHA FEED                a browse, for when none of the above answered
 //
-// What was removed is as deliberate as what stayed. The chain capability
-// table, the provider call table, the store backend, the Claude panel and the
-// triage breakdown all had a home already -- Coverage, API usage, Health --
-// and repeating them here made an operator scroll past four panels of
-// methodology to reach the alerts. §1: technical detail belongs in a tooltip
-// or a detail page, never on the main screen.
+// The sections can be reordered or hidden, and the default restored. Held in
+// this browser only: there is no per-operator settings store to put it in, and
+// inventing one for a layout preference would be a second settings system.
 //
-// ONE request, not ten. Six polling loops on six clocks cost 790 requests an
-// hour from a single open tab, and -- worse than the cost -- assembled the
-// page from six moments up to three minutes apart while presenting them as
-// one picture. `/command` returns the lot, on one clock.
+// ONE request for the numbers, not ten. `/command` returns the lot on one
+// clock, launchpad activity included; the only other read is the alert list,
+// and hiding that section stops its request.
 
+import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { useLive } from "../lib/refresh";
+import { lpStatus, strong, type Launchpads } from "../lib/launchpads";
+import { REFRESH, useLive } from "../lib/refresh";
 import {
   Badge,
   Body,
@@ -76,6 +76,8 @@ interface Cmd {
     deployers: Record<string, number>;
   };
   tracking: { active: number; due_now: number; checks: number };
+  /** Null when the launchpad read failed; absent from an older server. */
+  launchpads?: Launchpads | null;
   warnings: Warning[];
   overall: "HEALTHY" | "DEGRADED" | "BLOCKED";
   hours: number;
@@ -89,10 +91,9 @@ function uptime(s: number): string {
 
 /** ACTIONABLE / INTELLIGENCE_ONLY / BLOCKED, in one glance.
  *
- *  §5 of the previous pass and §18 of this one: only the verified state gets
- *  a success tone. An intelligence-only row is not a smaller version of an
- *  actionable one, and colouring it like one is how a 98 over an unsellable
- *  token came to look like a trade. */
+ *  Only the verified state gets a success tone. An intelligence-only row is
+ *  not a smaller version of an actionable one, and colouring it like one is
+ *  how a 98 over an unsellable token came to look like a trade. */
 function Act({ mode }: { mode: string | null | undefined }) {
   const m = (mode ?? "NOT_CHECKED").toUpperCase();
   if (m === "ACTIONABLE") return <Badge tone="ok">ACTIONABLE</Badge>;
@@ -102,66 +103,106 @@ function Act({ mode }: { mode: string | null | undefined }) {
   return <DataState state="not_measured" />;
 }
 
+// ----------------------------------------------------------------- layout --
+
+const DEFAULT_ORDER = [
+  "alerts", "deployments", "launchpads", "wallets", "warnings", "alpha",
+] as const;
+type WidgetId = (typeof DEFAULT_ORDER)[number];
+const TITLES: Record<WidgetId, string> = {
+  alerts: "Live alerts",
+  deployments: "Interesting deployments",
+  launchpads: "Launchpad activity",
+  wallets: "Top wallets to watch",
+  warnings: "System warnings",
+  alpha: "Alpha feed",
+};
+const LAYOUT_KEY = "raytrack.command.layout";
+
+interface Layout { order: WidgetId[]; hidden: WidgetId[] }
+
+function loadLayout(): Layout {
+  const known = DEFAULT_ORDER as readonly string[];
+  try {
+    const v = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? "") as Partial<Layout>;
+    const order = (v.order ?? []).filter((id) => known.includes(id)) as WidgetId[];
+    // A section added after the layout was saved is appended, not lost.
+    for (const id of DEFAULT_ORDER) if (!order.includes(id)) order.push(id);
+    const hidden = (v.hidden ?? []).filter((id) => known.includes(id)) as WidgetId[];
+    return { order, hidden };
+  } catch {
+    return { order: [...DEFAULT_ORDER], hidden: [] };
+  }
+}
+
+function useLayout() {
+  const [layout, set] = useState<Layout>(loadLayout);
+  const save = (next: Layout) => {
+    set(next);
+    try {
+      localStorage.setItem(LAYOUT_KEY, JSON.stringify(next));
+    } catch {
+      /* not remembered, still applied */
+    }
+  };
+  return {
+    layout,
+    move: (id: WidgetId, by: -1 | 1) => {
+      const visible = layout.order.filter((w) => !layout.hidden.includes(w));
+      const i = visible.indexOf(id);
+      const j = i + by;
+      if (i < 0 || j < 0 || j >= visible.length) return;
+      const swap = visible[j];
+      const order = [...layout.order];
+      const a = order.indexOf(id);
+      const b = order.indexOf(swap);
+      [order[a], order[b]] = [order[b], order[a]];
+      save({ ...layout, order });
+    },
+    hide: (id: WidgetId) => save({ ...layout, hidden: [...layout.hidden, id] }),
+    show: (id: WidgetId) =>
+      save({ ...layout, hidden: layout.hidden.filter((w) => w !== id) }),
+    reset: () => save({ order: [...DEFAULT_ORDER], hidden: [] }),
+  };
+}
+
+// ------------------------------------------------------------------- page --
+
 export default function Overview() {
   const nav = useNavigate();
-  const live = useLive<Cmd>("/command?hours=24", { interval: 30 });
-  const alerts = useLive<{ alerts: AlertRow[] }>("/alerts?limit=8",
-                                                 { interval: 30 });
+  const { layout, move, hide, show, reset } = useLayout();
+  const [editing, setEditing] = useState(false);
+  const hidden = (id: WidgetId) => layout.hidden.includes(id);
+
+  const live = useLive<Cmd>("/command?hours=24", { interval: REFRESH.active });
+  const alerts = useLive<{ alerts: AlertRow[] }>("/alerts?limit=8", {
+    interval: REFRESH.active,
+    skip: hidden("alerts"),
+  });
   const d = live.data;
   const dep = d?.deployments;
 
-  return (
-    <>
-      <div className="page-head">
-        <h1>Command centre</h1>
-        <span className="sub">what happened, what to look at, what is wrong</span>
-        <span className="spacer" />
-        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
-      </div>
+  const visible = layout.order.filter((id) => !hidden(id));
 
-      {d && d.ok === false && (
-        <div className="gap-note">
-          The durable store is not answering, so the counters below are absent
-          rather than zero. {d.reason}
-        </div>
-      )}
+  const controls = (id: WidgetId, fallback: React.ReactNode) => {
+    if (!editing) return fallback;
+    const i = visible.indexOf(id);
+    return (
+      <span className="widget-ctl">
+        <button className="tiny" disabled={i === 0} onClick={() => move(id, -1)}
+                aria-label={`Move ${TITLES[id]} up`}>↑</button>
+        <button className="tiny" disabled={i === visible.length - 1}
+                onClick={() => move(id, 1)}
+                aria-label={`Move ${TITLES[id]} down`}>↓</button>
+        <button className="tiny" onClick={() => hide(id)}>Hide</button>
+      </span>
+    );
+  };
 
-      {/* ============================================== §3's top row, and only it */}
-      <Body live={live}>
-        {(o) => (
-          <div className="stats" style={{ marginBottom: 14 }}>
-            <Stat label="Active watches" big to="/admin/live"
-                  value={<Metric value={o.watches?.active} missing="unknown" />}
-                  hint={Object.entries(o.watches?.by_chain ?? {})
-                    .map(([k, v]) => `${k} ${v}`).join(" · ") || "none running"} />
-            <Stat label="Alerts today" big to="/admin/alerts"
-                  value={<Metric value={o.alerts_window} />}
-                  hint={`${num(o.alerts_total)} all time`} />
-            <Stat label="New deployments" big to="/admin/deployments"
-                  value={<Metric value={dep?.funnel?.detected} />}
-                  hint={`${num(dep?.deployers?.alerted)} alerted · ${num(dep?.deployers?.unique_deployers)} deployers`} />
-            <Stat label={<Term name="Discovery Value">Interesting wallets</Term>}
-                  big to="/admin/candidates"
-                  value={<Metric value={o.candidates?.length} />}
-                  hint={`${num(o.counts?.discovered_24h)} seen in 24h`} />
-            <Stat label={<Term name="Tracking" />} big to="/admin/watches"
-                  value={<Metric value={o.tracking?.active} />}
-                  hint={`${num(o.tracking?.due_now)} due now`} />
-            <Stat label="System" big to="/admin/health"
-                  tone={o.overall === "HEALTHY" ? "ok"
-                        : o.overall === "BLOCKED" ? "bad" : "warn"}
-                  value={o.overall === "HEALTHY" ? "healthy"
-                         : o.overall.toLowerCase()}
-                  hint={o.warnings?.length
-                    ? `${o.warnings.length} need attention`
-                    : `up ${uptime(o.uptime_seconds)}`} />
-          </div>
-        )}
-      </Body>
-
-      {/* ========================================================== live alerts */}
-      <Panel title="Live alerts"
-             actions={<Link to="/admin/alerts">all alerts →</Link>}>
+  const widgets: Record<WidgetId, () => React.ReactNode> = {
+    alerts: () => (
+      <Panel title={TITLES.alerts} live={alerts}
+             actions={controls("alerts", <Link to="/admin/alerts">all alerts →</Link>)}>
         <Body live={alerts}
               empty="No alert fired in this window. That is a quiet market or a quiet watchlist, not a failure.">
           {(a) => (
@@ -184,21 +225,25 @@ export default function Overview() {
           )}
         </Body>
       </Panel>
+    ),
 
-      {/* ============================================== interesting deployments */}
-      <Panel title="Interesting deployments"
-             note="Signal is about the DEPLOYER. Tradeability and risk are about the token — they are different questions."
-             actions={<Link to="/admin/deployments">deployment intel →</Link>}>
-        <Body live={live}
-              empty="No deployment alert in this window.">
+    deployments: () => (
+      <Panel title={TITLES.deployments} live={live}
+             note={editing ? undefined : "Signal is about the deployer; tradeability and risk are about the token."}
+             actions={controls("deployments",
+               <Link to="/admin/deployments">deployment intel →</Link>)}>
+        <Body live={live} empty="No deployment alert in this window.">
           {() =>
             dep?.recent?.length ? (
               <Table
                 dense
                 head={["When", "Token", "Chain", "Trigger", "Signal",
                        "Deployer", "Worth", "Verdict"]}
+                // The token page, which exists. This used to open
+                // /deployments?token=..., a filter the page never read, so
+                // the click landed on an unfiltered table.
                 onRow={(i) =>
-                  nav(`/admin/deployments?token=${dep.recent[i].token}`)}
+                  nav(`/admin/tokens/${dep.recent[i].chain}/${dep.recent[i].token}`)}
                 rows={dep.recent.map((r) => [
                   ago(r.sent_at),
                   <TokenLink chain={r.chain} token={r.token} symbol={r.symbol} />,
@@ -216,21 +261,59 @@ export default function Overview() {
               />
             ) : (
               <p className="empty">
-                No deployment alert in this window. The pipeline is still
-                collecting — {num(dep?.funnel?.detected)} detected,{" "}
-                {num(dep?.funnel?.resolved)} with a deployer identified.
+                No deployment alert in this window —{" "}
+                {num(dep?.funnel?.detected)} detected,{" "}
+                {num(dep?.funnel?.deployer_resolved)} with a deployer identified.
               </p>
             )
           }
         </Body>
       </Panel>
+    ),
 
-      {/* ========================================================= top wallets */}
-      <Panel title="Top wallets to watch"
-             note="Suggestions. Nothing here promotes itself — you approve."
-             actions={<Link to="/admin/candidates">queue →</Link>}>
-        <Body live={live}
-              empty="Nothing is being suggested yet.">
+    launchpads: () => (
+      <Panel title={TITLES.launchpads} live={live}
+             actions={controls("launchpads",
+               <Link to="/admin/deployments?tab=launchpads">launchpads →</Link>)}>
+        <Body live={live} empty="No launchpad data yet.">
+          {(o) => {
+            const l = o.launchpads;
+            if (l === null)
+              return (
+                <p className="muted">
+                  The launchpad read failed on the server. The Launchpads tab
+                  shows the same table and says why.
+                </p>
+              );
+            if (!l?.protocols?.length)
+              return <p className="muted">No launchpad data yet.</p>;
+            return (
+              <Table
+                dense
+                head={["Launchpad", "Status", "Launches 24h", "Proven", "Last seen"]}
+                onRow={() => nav("/admin/deployments?tab=launchpads")}
+                rows={l.protocols.map((p) => {
+                  const st = lpStatus(p);
+                  return [
+                    <b>{p.name}</b>,
+                    <Badge tone={st.tone} title={p.why}>{st.word}</Badge>,
+                    num(p.detected),
+                    p.detected ? `${num(strong(p))} / ${num(p.detected)}` : "—",
+                    p.last_seen_age == null ? "—" : ago(l.now - p.last_seen_age),
+                  ];
+                })}
+              />
+            );
+          }}
+        </Body>
+      </Panel>
+    ),
+
+    wallets: () => (
+      <Panel title={TITLES.wallets} live={live}
+             note={editing ? undefined : "Suggestions. Nothing here promotes itself — you approve."}
+             actions={controls("wallets", <Link to="/admin/candidates">queue →</Link>)}>
+        <Body live={live} empty="Nothing is being suggested yet.">
           {(o) =>
             o.candidates?.length ? (
               <Table
@@ -265,16 +348,18 @@ export default function Overview() {
           }
         </Body>
       </Panel>
+    ),
 
-      {/* ==================================================== system warnings */}
-      <Panel title="System warnings"
-             actions={<Link to="/admin/health">health →</Link>}>
+    warnings: () => (
+      <Panel title={TITLES.warnings} live={live}
+             actions={controls("warnings", <Link to="/admin/health">health →</Link>)}>
         <Body live={live} empty="">
           {(o) =>
             o.warnings?.length ? (
               <Table
                 dense
                 head={["Subsystem", "State", "What is happening"]}
+                onRow={() => nav("/admin/health")}
                 rows={o.warnings.map((w) => [
                   <b>{w.name}</b>,
                   <Badge tone={w.status === "BLOCKED" ? "bad" : "warn"}>
@@ -284,20 +369,17 @@ export default function Overview() {
                 ])}
               />
             ) : (
-              <p className="empty ok">
-                Nothing is degraded or blocked.
-              </p>
+              <p className="empty ok">Nothing is degraded or blocked.</p>
             )
           }
         </Body>
       </Panel>
+    ),
 
-      {/* The high-value wallet feed, last, because it is a browse rather than
-          a thing to act on. Everything above answers a question; this one is
-          for when none of them did. */}
-      <Panel title="Alpha feed"
-             note="Only what cleared the bar. Everything else is on Activity."
-             actions={<Link to="/admin/alpha">feed →</Link>}>
+    alpha: () => (
+      <Panel title={TITLES.alpha} live={live}
+             note={editing ? undefined : "Only what cleared the bar. Everything else is on Activity."}
+             actions={controls("alpha", <Link to="/admin/alpha">feed →</Link>)}>
         <Body live={live} empty="Nothing has cleared the bar this week.">
           {(o) =>
             o.alpha?.length ? (
@@ -326,6 +408,91 @@ export default function Overview() {
           }
         </Body>
       </Panel>
+    ),
+  };
+
+  return (
+    <>
+      <div className="page-head">
+        <h1>Command centre</h1>
+        <span className="sub">what happened, what to look at, what is wrong</span>
+        <span className="spacer" />
+        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
+        <button className={editing ? "primary" : ""}
+                onClick={() => setEditing((e) => !e)}>
+          {editing ? "Done" : "Customize"}
+        </button>
+      </div>
+
+      {editing && (
+        <div className="customize-bar">
+          <span className="muted">
+            Move or hide sections. Saved in this browser.
+          </span>
+          {layout.hidden.length > 0 && (
+            <span className="chips">
+              {layout.hidden.map((id) => (
+                <button key={id} onClick={() => show(id)}>+ {TITLES[id]}</button>
+              ))}
+            </span>
+          )}
+          <span className="spacer" />
+          <button onClick={reset}>Restore default layout</button>
+        </div>
+      )}
+
+      {d && d.ok === false && (
+        <div className="gap-note">
+          The durable store is not answering, so the counters below are absent
+          rather than zero. {d.reason}
+        </div>
+      )}
+
+      <Body live={live}>
+        {(o) => (
+          <div className="stats" style={{ marginBottom: 14 }}>
+            <Stat label="Active watches" big to="/admin/live"
+                  value={<Metric value={o.watches?.active} missing="unknown" />}
+                  hint={Object.entries(o.watches?.by_chain ?? {})
+                    .map(([k, v]) => `${k} ${v}`).join(" · ") || "none running"} />
+            <Stat label="Alerts today" big to="/admin/alerts"
+                  value={<Metric value={o.alerts_window} />}
+                  hint={`${num(o.alerts_total)} all time`} />
+            <Stat label="New deployments" big to="/admin/deployments?tab=feed"
+                  value={<Metric value={dep?.funnel?.detected} />}
+                  hint={`${num(dep?.deployers?.alerted)} alerted · ${num(dep?.deployers?.unique_deployers)} deployers`} />
+            <Stat label={<Term name="Discovery Value">Interesting wallets</Term>}
+                  big to="/admin/candidates"
+                  value={<Metric value={o.candidates?.length} />}
+                  hint={`${num(o.counts?.discovered_24h)} seen in 24h`} />
+            <Stat label={<Term name="Tracking" />} big to="/admin/watches"
+                  value={<Metric value={o.tracking?.active} />}
+                  hint={`${num(o.tracking?.due_now)} due now`} />
+            <Stat label="System" big to="/admin/health"
+                  tone={o.overall === "HEALTHY" ? "ok"
+                        : o.overall === "BLOCKED" ? "bad" : "warn"}
+                  value={<span className="stat-word">
+                           {o.overall === "HEALTHY" ? "healthy"
+                            : o.overall.toLowerCase()}
+                         </span>}
+                  hint={o.warnings?.length
+                    ? `${o.warnings.length} need attention`
+                    : `up ${uptime(o.uptime_seconds)}`} />
+          </div>
+        )}
+      </Body>
+
+      {visible.map((id) => (
+        <div key={id} className={editing ? "widget editing" : "widget"}>
+          {widgets[id]()}
+        </div>
+      ))}
+
+      {visible.length === 0 && (
+        <p className="empty">
+          Every section is hidden. <button onClick={reset}>Restore default layout</button>
+        </p>
+      )}
     </>
   );
 }

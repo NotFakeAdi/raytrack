@@ -1,4 +1,4 @@
-import { Link, useParams } from "react-router-dom";
+import { useParams } from "react-router-dom";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
   Body, Chain, Freshly, Panel, Stat, Table, TokenLink, ago, num, stamp,
@@ -33,7 +33,6 @@ export default function UserDetail() {
           <>
             <div className="detail-head">
               <div>
-                <Link className="back" to="/admin/users">← users</Link>
                 <h1>{d.user.username ? `@${d.user.username}` : d.user.telegram_id}</h1>
                 <div className="addr">
                   <span className="mono">{d.user.telegram_id}</span>

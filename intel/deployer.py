@@ -423,7 +423,108 @@ async def _rpc(client, ch, method: str, params: list):
 SOL_RPC = "https://api.mainnet-beta.solana.com"
 
 
+def _helius_rpc() -> str | None:
+    """The Helius RPC endpoint for the key the bot already holds, or None.
+
+    Read at call time, not import time, so a key set after boot is used --
+    the same reason ADMIN_API_TOKEN is read per request.
+    """
+    key = (os.getenv("HELIUS_API_KEY") or "").strip()
+    return f"https://mainnet.helius-rpc.com/?api-key={key}" if key else None
+
+
+def _solana_endpoints(ch) -> list[tuple[str, str]]:
+    """Where a Solana deployer lookup is asked, in order.
+
+    Helius first when a key is configured, the public RPC second. Both answer
+    `getSignaturesForAddress` and `getTransaction` identically -- it is the
+    same JSON-RPC -- so this changes WHO is asked, never what is concluded.
+
+    Measured before the change, production: the public endpoint's host
+    cooldown entered 228 times and skipped 1,594 calls in an hour, and a third
+    of every enrichment budget came back PROVIDER_RATE_LIMITED. The public RPC
+    rate limits per IP, and Railway's egress IP is shared.
+    """
+    public = getattr(ch, "rpc", None) or SOL_RPC
+    helius = _helius_rpc()
+    return ([("helius", helius)] if helius else []) + [("public", public)]
+
+
+# Which endpoint answered each Solana resolution, so the effect of routing is
+# measured rather than assumed. `fallback` counts lookups the public RPC had
+# to take over after Helius refused; `over_budget` counts lookups sent to the
+# public RPC because this path had spent its Helius allowance for the hour.
+SOLANA_RPC_USE = {"helius": 0, "public": 0, "fallback": 0, "over_budget": 0}
+
+# What deployer resolution may spend on Helius in an hour, in calls.
+#
+# Helius bills in credits and the same key carries the wallet webhooks, the
+# scans and /watch -- the features the bot exists for. Deployer resolution is
+# the bulkiest caller on Solana, so it gets an allowance rather than the whole
+# key: past it, lookups go to the public RPC exactly as they did before Helius
+# was added, and nothing else on the key can be starved by a busy launch hour.
+# 300 calls is roughly 150 resolutions (a signatures page and a transaction
+# each), at most ~216k credits a month -- small beside the key's measured
+# 3,249 calls in an hour, which already drew 157 rate-limit refusals (public
+# /health, 2026-09-13). Set HELIUS_DEPLOYER_CALLS_PER_HOUR to change it; 0
+# turns Helius off for this path.
+HELIUS_DEPLOYER_CALLS_PER_HOUR_DEFAULT = 300
+_helius_spend = {"hour": 0, "calls": 0}
+
+
+def _helius_allowance() -> int:
+    try:
+        return max(0, int(os.getenv("HELIUS_DEPLOYER_CALLS_PER_HOUR",
+                                    HELIUS_DEPLOYER_CALLS_PER_HOUR_DEFAULT)))
+    except ValueError:
+        return HELIUS_DEPLOYER_CALLS_PER_HOUR_DEFAULT
+
+
+def _helius_spent() -> int:
+    hour = int(time.time() // 3600)
+    if _helius_spend["hour"] != hour:
+        _helius_spend["hour"], _helius_spend["calls"] = hour, 0
+    return _helius_spend["calls"]
+
+
+def _is_helius(url: str) -> bool:
+    return "helius-rpc.com" in (url or "")
+
+
 async def _solana(client, ch, mint: str) -> Resolution:
+    """Resolve a Solana deployer on the first endpoint that will answer.
+
+    A refusal (rate limit, provider error) moves to the next endpoint. A real
+    answer does not: "history too deep" and "no signatures" are facts about
+    the mint, and asking a second provider the same question would only spend
+    a call to be told the same thing.
+    """
+    endpoints = _solana_endpoints(ch)
+    last: Exception | None = None
+    for i, (name, url) in enumerate(endpoints):
+        final = i == len(endpoints) - 1
+        if not final and rpc_cooling(url) > 0:
+            continue          # parked: ask the next host rather than nobody
+        if name == "helius" and not final \
+                and _helius_spent() >= _helius_allowance():
+            SOLANA_RPC_USE["over_budget"] += 1
+            continue          # this hour's allowance is spent
+        try:
+            out = await _solana_on(client, url, mint)
+        except Exception as e:                           # noqa: BLE001
+            last = e
+            if not final and rs.classify(str(e)) in (rs.RATE_LIMITED,
+                                                     rs.PROVIDER_ERROR):
+                SOLANA_RPC_USE["fallback"] += 1
+                continue
+            raise
+        SOLANA_RPC_USE[name] += 1
+        out["rpc_source"] = name
+        return out
+    raise last or RuntimeError("no Solana RPC endpoint available")
+
+
+async def _solana_on(client, rpc: str, mint: str) -> Resolution:
     """The mint's oldest signature is its creation; its fee payer is the human.
 
     Pages backwards rather than trusting one page. A busy launch returns a
@@ -432,7 +533,6 @@ async def _solana(client, ch, mint: str) -> Resolution:
     page held. Naming that transaction's payer would be a confident answer
     that is simply the wrong wallet.
     """
-    rpc = ch.rpc or SOL_RPC
     calls = 0
     before = None
     oldest = None
@@ -504,19 +604,51 @@ async def _solana(client, ch, mint: str) -> Resolution:
     return out
 
 
+def _meter_sol(url: str, method: str, *, ok: bool, t0: float,
+               status=None, rate_limited: bool = False) -> None:
+    """One row in api_usage per Solana deployer call.
+
+    These were not metered at all: the API usage page could not show the
+    public RPC's refusals on this path, and would not have shown a single
+    Helius credit spent on it either.
+    """
+    try:
+        from data import usage as _usage
+        _usage.record("helius" if _is_helius(url) else "rpc",
+                      f"deployer:{method}", chain="solana", ok=ok,
+                      latency_ms=int((time.time() - t0) * 1000),
+                      status=None if status is None else str(status),
+                      rate_limited=rate_limited)
+    except Exception:                                        # noqa: BLE001
+        pass
+
+
 async def _sol_rpc(client, url: str, method: str, params: list):
     _rpc_check(url)
+    if _is_helius(url):
+        _helius_spent()                   # rolls the hour over if it changed
+        _helius_spend["calls"] += 1
+    t0 = time.time()
     try:
         r = await client.post(url, json={"jsonrpc": "2.0", "id": 1,
                                          "method": method, "params": params},
                               timeout=20)
-    except Exception:
+    except Exception as e:
+        _meter_sol(url, method, ok=False, t0=t0, status=type(e).__name__)
         raise
     if r.status_code == 429:
+        _meter_sol(url, method, ok=False, t0=t0, status=429, rate_limited=True)
         _rpc_park(url)
         raise RuntimeError(f"{method}: 429 too many requests")
+    if r.status_code >= 400:
+        _meter_sol(url, method, ok=False, t0=t0, status=r.status_code)
     r.raise_for_status()
     data = r.json()
+    body_error = str(data.get("error") or "")
+    _meter_sol(url, method, ok=not body_error, t0=t0,
+               status=(r.status_code if not body_error else "rpc_error"),
+               rate_limited=("429" in body_error
+                             or "too many requests" in body_error.lower()))
     if data.get("error"):
         # A node can answer 200 and refuse in the body. Solana's public RPC
         # does exactly this for its per-second limit, so the status code alone
@@ -598,11 +730,22 @@ def cooling_for_chain(chain) -> float:
     ch = chains.get(chain) if isinstance(chain, str) else chain
     if ch is None:
         return 0.0
+    if getattr(ch, "family", None) == "solana":
+        # Servable while ANY endpoint is open: a parked public RPC is not a
+        # reason to hand back a Solana candidate Helius would answer. Helius
+        # past its hourly allowance is not open, whatever its cooldown says.
+        waits = [rpc_cooling(url) for name, url in _solana_endpoints(ch)
+                 if name != "helius" or _helius_spent() < _helius_allowance()]
+        return min(waits) if waits else 0.0
     return rpc_cooling(getattr(ch, "rpc", None) or SOL_RPC)
 
 
 def rpc_health() -> dict:
-    return {"cooldown_seconds": RPC_COOLDOWN_SECONDS,
+    return {"solana_rpc_use": dict(SOLANA_RPC_USE),
+            "solana_helius_configured": _helius_rpc() is not None,
+            "solana_helius_calls_this_hour": _helius_spent(),
+            "solana_helius_allowance_per_hour": _helius_allowance(),
+            "cooldown_seconds": RPC_COOLDOWN_SECONDS,
             "calls_skipped": RPC_SKIPPED["skipped"],
             "cooldowns_entered": RPC_SKIPPED["cooldowns"],
             "cooling": {h: round(max(0.0, t - time.time()), 1)

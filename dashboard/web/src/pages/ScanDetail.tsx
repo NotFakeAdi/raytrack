@@ -92,7 +92,6 @@ export default function ScanDetail() {
           <>
             <div className="detail-head">
               <div>
-                <Link className="back" to="/admin/scans">← scans</Link>
                 <h1>Scan history</h1>
                 <div className="addr">
                   <Chain chain={chain} />

@@ -11,7 +11,6 @@
 // rather than quietly dropped, because "we checked and it was not dormant" is
 // a finding and an empty row is not.
 
-import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Column, DataTable, ScoreChip } from "../components/DataTable";
 import { ExportMenu, WalletActions } from "../components/WalletActions";
@@ -22,6 +21,8 @@ import {
   Badge, Body, Chain, Freshly, Panel, Stat, TokenLink, WalletLink,
   ago, num, pct, stamp, usd,
 } from "../lib/ui";
+import ChainOptions from "../components/ChainOptions";
+import { useUrlFilters, useUrlNumber } from "../lib/urlstate";
 
 interface Row {
   chain: string;
@@ -132,8 +133,8 @@ function Gap({ r }: { r: Row }) {
 
 export default function Dormant() {
   const nav = useNavigate();
-  const [f, setF] = useState({ ...empty });
-  const [offset, setOffset] = useState(0);
+  const [f, setF] = useUrlFilters(empty);
+  const [offset, setOffset] = useUrlNumber("offset", 0);
 
   const query = { ...f, limit: 150, offset };
   const live = useLive<Payload>(`/intel/dormant?${filterParams(query)}`, {
@@ -325,9 +326,7 @@ export default function Dormant() {
         <label>Chain</label>
         <select value={f.chain} onChange={(e) => set("chain", e.target.value)}>
           <option value="">all</option>
-          <option value="solana">solana</option>
-          <option value="base">base</option>
-          <option value="ethereum">ethereum</option>
+          <ChainOptions />
         </select>
         <label>Sort</label>
         <select value={f.order_by} onChange={(e) => set("order_by", e.target.value)}>
@@ -373,7 +372,7 @@ export default function Dormant() {
                onChange={(e) => set("min_buy_usd", e.target.value)} />
         <button className="ghost tiny"
                 onClick={() => { setF({ ...empty }); setOffset(0); }}>
-          reset
+          Clear all
         </button>
         <span className="spacer" />
         <ExportMenu

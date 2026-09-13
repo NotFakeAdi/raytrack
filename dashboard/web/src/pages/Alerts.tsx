@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { StackedBars } from "../lib/charts";
 import { useLive } from "../lib/refresh";
@@ -6,6 +5,9 @@ import {
   Body, Chain, Freshly, Panel, Sample, Signal, Stat, Table, Tabs, TokenLink,
   ago, num, pct, usd,
 } from "../lib/ui";
+import ChainOptions from "../components/ChainOptions";
+import { useUrlState } from "../lib/urlstate";
+import ClearFilters from "../components/ClearFilters";
 
 const HORIZONS = ["5m", "15m", "30m", "1h", "6h", "24h"] as const;
 type H = (typeof HORIZONS)[number];
@@ -26,13 +28,15 @@ interface Sig {
   x10_rate: number; best: number; worst: number;
 }
 
+const FILTER_KEYS = ["chain", "type", "outcome", "days"] as const;
+
 export default function Alerts() {
   const nav = useNavigate();
-  const [horizon, setHorizon] = useState<H>("24h");
-  const [chain, setChain] = useState("");
-  const [kind, setKind] = useState("");
-  const [outcome, setOutcome] = useState("");
-  const [days, setDays] = useState("30");
+  const [horizon, setHorizon] = useUrlState<H>("horizon", "24h", HORIZONS);
+  const [chain, setChain] = useUrlState<string>("chain", "");
+  const [kind, setKind] = useUrlState<string>("type", "");
+  const [outcome, setOutcome] = useUrlState<string>("outcome", "");
+  const [days, setDays] = useUrlState<string>("days", "30");
 
   const q = new URLSearchParams({ limit: "80" });
   if (chain) q.set("chain", chain);
@@ -84,9 +88,7 @@ export default function Alerts() {
         <label>Chain</label>
         <select value={chain} onChange={(e) => setChain(e.target.value)}>
           <option value="">all</option>
-          <option value="solana">solana</option>
-          <option value="base">base</option>
-          <option value="ethereum">ethereum</option>
+          <ChainOptions />
         </select>
         <label>Type</label>
         <select value={kind} onChange={(e) => setKind(e.target.value)}>
@@ -111,6 +113,7 @@ export default function Alerts() {
           <option value="30">30</option>
           <option value="365">365</option>
         </select>
+        <ClearFilters keys={FILTER_KEYS} />
       </div>
 
       <Panel title="Alerts per day">

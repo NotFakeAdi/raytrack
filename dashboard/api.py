@@ -150,6 +150,21 @@ def command_centre(hours: int = Query(24, ge=1, le=720),
         "deployers": dstore.deployer_summary_stats(since=since),
     }
 
+    # LAUNCHPAD ACTIVITY, from the function the Launchpads tab and
+    # /deployerstatus read, over this page's window. Carried here rather than
+    # fetched by the page on its own clock: a third request on the home page
+    # is how it got to 790 an hour before.
+    try:
+        from services import deploy_status
+        lp = deploy_status.launchpads_view(window=hours * 3600) or {}
+        out["launchpads"] = {"now": lp.get("now") or int(time.time()),
+                             "window_seconds": hours * 3600,
+                             "protocols": lp.get("protocols") or [],
+                             "unmatched_labels": lp.get("unmatched_labels") or {},
+                             "labels_read": lp.get("labels_read") or 0}
+    except Exception:                                        # noqa: BLE001
+        out["launchpads"] = None
+
     # §3's SYSTEM WARNINGS. Derived from the same pipeline states /health
     # reads, so the home page cannot say healthy while Health says blocked.
     try:
@@ -286,12 +301,24 @@ def activity(limit: int = Query(40, ge=1, le=150),
     # §18. Repeated provider refusals collapsed into one line each, so a
     # rate-limited hour does not bury everything an operator needs to see
     # under forty identical rows.
-    try:
-        from data import usage as _usage
-        out["provider_failures"] = _usage.failure_digest(hours=24)
-    except Exception:
-        out["provider_failures"] = []
+    #
+    # Held for 30 seconds. The feed polls every few seconds so new events
+    # arrive promptly, and the digest is a GROUP BY over a day of api_usage --
+    # a day's refusals grouped again every six seconds, per open tab, changes
+    # nothing an operator can see.
+    now = time.time()
+    if now - _FAILURE_DIGEST["at"] > 30:
+        try:
+            from data import usage as _usage
+            _FAILURE_DIGEST["value"] = _usage.failure_digest(hours=24)
+        except Exception:
+            _FAILURE_DIGEST["value"] = []
+        _FAILURE_DIGEST["at"] = now
+    out["provider_failures"] = _FAILURE_DIGEST["value"]
     return out
+
+
+_FAILURE_DIGEST: dict = {"at": 0.0, "value": []}
 
 
 @router.get("/search")
@@ -403,11 +430,16 @@ def api_usage(hours: int = Query(24, ge=1, le=720),
     _auth(authorization)
     from data import cache as datacache
     from data import usage as datausage
+    # One grouped read feeds all three breakdowns.
+    parts = datausage.breakdown(hours=hours)
     return {"ok": True, "summary": datausage.summary(hours=hours),
             "busiest": datausage.busiest(hours=hours),
             # §20. "DexScreener 8,132" says a cost exists and nothing about
             # what to do. This says where the calls went.
-            "by_category": datausage.by_category(hours=hours),
+            "by_category": parts["by_category"],
+            # Part 32: by feature and by chain.
+            "by_feature": parts["by_feature"],
+            "by_chain": parts["by_chain"],
             "failures": datausage.failure_digest(hours=hours),
             "cache": datacache.stats(),
             "series": query_service.usage_series(hours=hours).get("series", [])}
@@ -431,7 +463,10 @@ def health(authorization: str | None = Header(default=None)):
         engine.scalar("SELECT 1 AS n", default=None)
         db_ms = round((time.time() - t0) * 1000, 1)
     except Exception as e:
-        db_error = f"{type(e).__name__}: {str(e)[:120]}"
+        # Redacted: a driver error can carry the connection URL, and this
+        # response is the one an operator screenshots.
+        from audit.redact import redact
+        db_error = f"{type(e).__name__}: {redact(e)[:120]}"
 
     # Provider latency and failures over the last hour, from calls already
     # made. Nothing here probes anything -- a health page that fires a dozen
@@ -444,7 +479,8 @@ def health(authorization: str | None = Header(default=None)):
                                "rate_limited": u["rate_limited"],
                                "avg_ms": u["avg_ms"]}
     except Exception as e:
-        providers = {"error": f"{type(e).__name__}: {str(e)[:80]}"}
+        from audit.redact import redact
+        providers = {"error": f"{type(e).__name__}: {redact(e)[:80]}"}
 
     counts = watch_service.counts()
 
@@ -460,10 +496,16 @@ def health(authorization: str | None = Header(default=None)):
             "deployintel": deploy_worker.health(),
             "api": providers,
         }
+        try:
+            from intel import deployer as _deployer
+            pipeline_state["rpc_cooldown"] = _deployer.rpc_health()
+        except Exception:                                    # noqa: BLE001
+            pass
         pipelines = coverage.pipelines(pipeline_state)
     except Exception as e:
+        from audit.redact import redact
         pipelines = [{"name": "Health check", "status": "DEGRADED",
-                      "why": f"{type(e).__name__}: {str(e)[:80]}"}]
+                      "why": f"{type(e).__name__}: {redact(e)[:80]}"}]
 
     return {
         "ok": True,

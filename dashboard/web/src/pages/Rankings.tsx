@@ -10,14 +10,15 @@
 // automation score is still listed, because unscored is not the same as clean —
 // and the note under each ranking says so rather than leaving it implied.
 
-import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Column, DataTable, ScoreChip } from "../components/DataTable";
 import { WINDOWS, Window } from "../lib/intel";
-import { useLive } from "../lib/refresh";
+import { REFRESH, useLive } from "../lib/refresh";
+import { useUrlState } from "../lib/urlstate";
 import {
   Badge, Body, Chain, Freshly, Panel, Tabs, WalletLink, ago, num, pct, usd,
 } from "../lib/ui";
+import ClearFilters from "../components/ClearFilters";
 
 interface Row {
   chain: string;
@@ -139,12 +140,22 @@ function extras(kind: string): Column<Row>[] {
   ];
 }
 
+const FILTER_KEYS = ["window", "chain", "bots"] as const;
+
 export default function Rankings() {
   const nav = useNavigate();
-  const [kind, setKind] = useState("discovery");
-  const [win, setWin] = useState<Window>("all");
-  const [chain, setChain] = useState("");
-  const [bots, setBots] = useState(false);
+  // The ranking, window, chain and bot toggle are the view -- in the URL, so
+  // a refresh or a pasted link opens the same list.
+  const [kind, setKind] = useUrlState<string>("ranking", "discovery");
+  const [win, setWin] = useUrlState<Window>("window", "all", WINDOWS);
+  const [chain, setChain] = useUrlState<string>("chain", "");
+  const [botsFlag, setBotsFlag] = useUrlState<string>("bots", "");
+  const bots = botsFlag === "1";
+  const setBots = (v: boolean) => setBotsFlag(v ? "1" : "");
+  // Every supported chain, from the backend's own registry. Three were
+  // hardcoded here, so BNB and Robinhood wallets could not be ranked at all.
+  const vocab = useLive<{ chains: { key: string; name: string }[] }>(
+    "/deployments/vocabulary", { interval: REFRESH.fixed });
 
   const p = new URLSearchParams({ limit: "40", window: win,
                                   include_bots: bots ? "1" : "0" });
@@ -254,14 +265,15 @@ export default function Rankings() {
         <label>Chain</label>
         <select value={chain} onChange={(e) => setChain(e.target.value)}>
           <option value="">all</option>
-          <option value="solana">solana</option>
-          <option value="base">base</option>
-          <option value="ethereum">ethereum</option>
+          {(vocab.data?.chains ?? []).map((c) => (
+            <option key={c.key} value={c.key}>{c.key}</option>
+          ))}
         </select>
         <label className="check" title={meta?.bot_note}>
           <input type="checkbox" checked={bots} onChange={(e) => setBots(e.target.checked)} />
           Show bots
         </label>
+        <ClearFilters keys={FILTER_KEYS} />
         {meta && (
           <Badge tone="info" title={meta.floor_note}>
             floor: {meta.min_sample} {meta.sample_unit}

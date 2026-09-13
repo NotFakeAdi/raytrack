@@ -440,6 +440,37 @@ def pipelines(state: dict) -> list[dict]:
     else:
         add("Deployer resolution", HEALTHY,
             f"{solved}/{total} deployments attributed")
+    # Which Solana endpoint answered, so a Helius outage or a spent allowance
+    # is visible here rather than only as a slower queue.
+    rpc = state.get("rpc_cooldown") or {}
+    use = rpc.get("solana_rpc_use") or {}
+    if out and out[-1]["name"] == "Deployer resolution" and any(use.values()):
+        out[-1]["why"] += (
+            f" · Solana: Helius {use.get('helius', 0)}, public "
+            f"{use.get('public', 0)}, fell back {use.get('fallback', 0)}, "
+            f"over allowance {use.get('over_budget', 0)} since restart")
+        out[-1]["detail"] = {"resolution": res, "solana_rpc": rpc}
+
+    # --- funding -----------------------------------------------------------
+    fund = di.get("funding") or {}
+    traced = fund.get("traced") or 0
+    blind = fund.get("not_searched") or 0
+    if not di.get("last_pass_ts"):
+        pass                            # the collection row already says so
+    elif not traced:
+        add("Funding", HEALTHY,
+            "no candidate reached the funding trace last pass — it runs only "
+            "on deployments with a named deployer", fund)
+    elif blind * 2 > traced:
+        add("Funding", DEGRADED,
+            f"{blind} of {traced} funding traces could not be completed — "
+            f"that is a provider gap, not a finding that nobody funded them",
+            fund)
+    else:
+        add("Funding", HEALTHY,
+            f"{traced} traced: {fund.get('found', 0)} funder found, "
+            f"{fund.get('no_funder', 0)} none, {blind} could not be read",
+            fund)
 
     growth = q.get("growing_per_min")
     if growth is not None and growth > 0:

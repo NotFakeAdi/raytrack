@@ -2742,6 +2742,135 @@ def test_a_slot_a_parked_host_cannot_use_goes_to_a_chain_that_can():
          deploy_intel.MAX_ENRICH_PER_POLL) = real
 
 
+def test_solana_deployers_are_resolved_on_helius_with_the_public_rpc_behind():
+    """Part 44. The public Solana RPC rate limits per IP and Railway's egress
+    is shared: production parked it 228 times and skipped 1,594 calls in an
+    hour. The same JSON-RPC is served by Helius on the key the bot already
+    holds. Asked first; the public RPC answers only when Helius refuses."""
+    import asyncio
+    import os
+    from audit import chains
+    from intel import deployer as dep
+
+    asked = []
+    MINT = "Mint" + "1" * 40
+    PAYER = "Payer" + "2" * 39
+
+    class Resp:
+        def __init__(self, body, status=200):
+            self.status_code, self._b = status, body
+
+        def json(self):
+            return self._b
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+    class Client:
+        def __init__(self, helius_refuses):
+            self.refuse = helius_refuses
+
+        async def post(self, url, json=None, timeout=None):
+            host = "helius" if "helius" in url else "public"
+            asked.append((host, json["method"]))
+            if host == "helius" and self.refuse:
+                return Resp({}, 429)
+            if json["method"] == "getSignaturesForAddress":
+                return Resp({"result": [{"signature": "SIG", "blockTime": 1}]})
+            return Resp({"result": {"transaction": {"message": {
+                "accountKeys": [{"pubkey": PAYER, "signer": True}],
+                "instructions": []}}, "blockTime": 1}})
+
+    ch = chains.get("solana")
+    real_key = os.environ.get("HELIUS_API_KEY")
+    dep._rpc_parked.clear()
+    before = dict(dep.SOLANA_RPC_USE)
+    try:
+        os.environ["HELIUS_API_KEY"] = "test-key-not-real"
+        out = asyncio.run(dep.resolve(Client(helius_refuses=False), ch, MINT))
+        check("the deployer is named", out.get("deployer"), PAYER)
+        check("by Helius", out.get("rpc_source"), "helius")
+        check("and the public RPC was never asked",
+              any(h == "public" for h, _ in asked), False)
+
+        asked.clear()
+        dep._rpc_parked.clear()
+        out = asyncio.run(dep.resolve(Client(helius_refuses=True), ch, MINT))
+        check("when Helius refuses, the public RPC still answers",
+              out.get("deployer"), PAYER)
+        check("and says so", out.get("rpc_source"), "public")
+        check("the fallback is counted",
+              dep.SOLANA_RPC_USE["fallback"] - before["fallback"] >= 1, True)
+
+        # A parked public RPC does not make Solana unservable while Helius
+        # is open -- the worker must not hand those candidates back.
+        dep._rpc_parked.clear()
+        dep._rpc_park(dep.SOL_RPC)
+        check("a parked public RPC leaves Solana servable",
+              dep.cooling_for_chain("solana"), 0.0)
+
+        # Every call is metered, on the provider that answered it: these
+        # calls were not in api_usage at all before.
+        from data import usage as _usage
+        _usage._pending.clear()
+        dep._rpc_parked.clear()
+        asyncio.run(dep.resolve(Client(helius_refuses=False), ch, MINT))
+        rows = [(r[0], r[1], r[2]) for r in _usage._pending]
+        check("the Helius calls are metered as Helius, for deployer resolution",
+              ("helius", "deployer:getSignaturesForAddress", "solana") in rows,
+              True)
+        check("and only as Helius", {r[0] for r in rows}, {"helius"})
+        _usage._pending.clear()
+
+        # The allowance: past it, the public RPC answers and Helius is not
+        # asked, so a busy launch hour cannot spend the key the wallet
+        # webhooks run on.
+        os.environ["HELIUS_DEPLOYER_CALLS_PER_HOUR"] = "2"
+        dep._helius_spend.update(hour=0, calls=0)
+        asked.clear()
+        asyncio.run(dep.resolve(Client(helius_refuses=False), ch, MINT))
+        check("within the allowance Helius answers",
+              {h for h, _ in asked}, {"helius"})
+        asked.clear()
+        over = dep.SOLANA_RPC_USE["over_budget"]
+        out = asyncio.run(dep.resolve(Client(helius_refuses=False), ch, MINT))
+        check("past it, the public RPC answers instead",
+              ({h for h, _ in asked}, out.get("rpc_source")),
+              ({"public"}, "public"))
+        check("and the deployer is still named", out.get("deployer"), PAYER)
+        check("counted as over budget, not as a refusal",
+              dep.SOLANA_RPC_USE["over_budget"] - over, 1)
+        check("health shows the spend against the allowance",
+              (dep.rpc_health()["solana_helius_calls_this_hour"],
+               dep.rpc_health()["solana_helius_allowance_per_hour"]), (2, 2))
+        os.environ["HELIUS_DEPLOYER_CALLS_PER_HOUR"] = "0"
+        asked.clear()
+        asyncio.run(dep.resolve(Client(helius_refuses=False), ch, MINT))
+        check("an allowance of 0 turns Helius off for this path",
+              {h for h, _ in asked}, {"public"})
+        os.environ.pop("HELIUS_DEPLOYER_CALLS_PER_HOUR", None)
+        dep._helius_spend.update(hour=0, calls=0)
+
+        os.environ.pop("HELIUS_API_KEY", None)
+        asked.clear()
+        dep._rpc_parked.clear()
+        out = asyncio.run(dep.resolve(Client(helius_refuses=False), ch, MINT))
+        check("with no key, only the public RPC is asked",
+              {h for h, _ in asked}, {"public"})
+        check("and it still resolves", out.get("deployer"), PAYER)
+        check("health says whether Helius is configured",
+              dep.rpc_health()["solana_helius_configured"], False)
+    finally:
+        dep._rpc_parked.clear()
+        os.environ.pop("HELIUS_DEPLOYER_CALLS_PER_HOUR", None)
+        dep._helius_spend.update(hour=0, calls=0)
+        if real_key is None:
+            os.environ.pop("HELIUS_API_KEY", None)
+        else:
+            os.environ["HELIUS_API_KEY"] = real_key
+
+
 def test_deployerstatus_keeps_detection_enrichment_and_alerting_apart():
     """The operational truth is three questions. A card that merged them read
     "0 alerted" as "the bot is down"."""
@@ -8159,7 +8288,7 @@ def test_the_command_centre_is_one_request():
     check("it answers", r.status_code, 200)
     body = r.json()
     for section in ("watches", "counts", "alpha", "candidates", "deployments",
-                    "tracking", "warnings", "overall"):
+                    "launchpads", "tracking", "warnings", "overall"):
         check(f"it carries {section}", section in body, True)
     check("deployments carries the funnel",
           "funnel" in (body.get("deployments") or {}), True)
@@ -9359,6 +9488,12 @@ def test_a_refusing_rpc_is_asked_once_not_once_per_candidate():
     from audit import chains
     sol = chains.get("solana")
 
+    # One host for this half. With a Helius key configured, Solana has two
+    # endpoints and each is asked once -- asserted separately at the end. The
+    # test used to inherit whatever key the shell had set.
+    import os as _os
+    real_key = _os.environ.pop("HELIUS_API_KEY", None)
+
     # Twenty candidates arrive in one pass, as they do.
     outs = [asyncio.run(di.resolve(Refusing(), sol, f"So1Tok{i:02d}" + "z" * 34))
             for i in range(20)]
@@ -9439,7 +9574,29 @@ def test_a_refusing_rpc_is_asked_once_not_once_per_candidate():
     check("health reports what was skipped", h["calls_skipped"] > 0, True)
     check("and which hosts are cooling", bool(h["cooling"]), True)
 
+    # With Helius configured: two hosts, and still each asked ONCE. A refusal
+    # parks Helius and hands over to the public RPC; that refusal parks the
+    # public RPC; every later candidate is skipped on both.
     di._rpc_parked.clear()
+    di.RPC_SKIPPED["skipped"] = 0
+    di.RPC_SKIPPED["cooldowns"] = 0
+    calls["n"] = 0
+    try:
+        _os.environ["HELIUS_API_KEY"] = "test-key-not-real"
+        outs = [asyncio.run(di.resolve(Refusing(), sol,
+                                       f"So1Hel{i:02d}" + "z" * 34))
+                for i in range(20)]
+        check("with Helius configured, each of the two hosts is asked once",
+              calls["n"], 2)
+        check("and each cooldown is entered once", di.RPC_SKIPPED["cooldowns"], 2)
+        check("every candidate is still RATE_LIMITED",
+              {o["resolution"] for o in outs}, {rs.RATE_LIMITED})
+    finally:
+        if real_key is None:
+            _os.environ.pop("HELIUS_API_KEY", None)
+        else:
+            _os.environ["HELIUS_API_KEY"] = real_key
+        di._rpc_parked.clear()
 
 
 def test_a_token_that_stays_down_is_reported_once_not_every_check():
@@ -16609,10 +16766,20 @@ def test_the_dashboard_reaches_every_new_feature():
     for page in ("candidates", "watchers", "rankings", "compare", "alpha"):
         check(f"/{page} is routed", f'path: "{page}"' in main, True)
 
+    # The sidebar is built from the page registry in lib/nav.ts; App.tsx
+    # renders `sidebarGroups()`. Both halves are asserted, or a registry the
+    # shell never reads would pass.
     app_tsx = _io.open(os.path.join(root, "src", "App.tsx"), encoding="utf-8").read()
+    nav_ts = _io.open(os.path.join(root, "src", "lib", "nav.ts"),
+                      encoding="utf-8").read()
+    check("the shell renders the page registry", "sidebarGroups()" in app_tsx, True)
+    hidden_m = _re.search(r"SIDEBAR_HIDDEN = new Set\(\[([^\]]*)\]\)", nav_ts)
+    hidden = set(_re.findall(r'"([a-z]*)"', hidden_m.group(1))) if hidden_m else set()
+    listed = set(_re.findall(r'\{ path: "([a-z]*)"', nav_ts))
     for page in ("candidates", "watchers", "rankings", "compare", "alpha",
                  "wallets"):
-        check(f"and {page} is in the navigation", f'["{page}"' in app_tsx, True)
+        check(f"and {page} is in the navigation",
+              page in listed and page not in hidden, True)
 
     # Every /intel path the app fetches must exist on the router. A typo here
     # is a page that renders an error state forever and looks like a data gap.
@@ -20147,6 +20314,73 @@ def test_the_dashboard_browser_cannot_trigger_a_provider_call():
     check("no GET route is async", offenders, [])
 
 
+def test_api_usage_is_broken_down_by_feature_and_chain_from_one_read():
+    """Part 32: WHAT IS COSTING ME, by feature and by chain. Both rollups come
+    from the one grouped read that feeds the operation table, and anything
+    whose purpose is not recorded is reported as unattributed -- never spread
+    across the features that are."""
+    import io
+    import os
+    import tempfile
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "usage.db"))
+    from data import engine as _eng
+    from data import usage
+
+    usage.record("rpc", "deployer:getSignaturesForAddress", chain="solana")
+    usage.record("helius", "deployer:getTransaction", chain="solana",
+                 ok=False, rate_limited=True, status="429")
+    usage.record("rpc", "eth_getLogs", chain="base")
+    usage.record("dexscreener", "market", cache_hit=True)
+    usage.record("blockscout", "something_new", chain="ethereum")
+    usage.record("telegram", "sendMessage")
+    usage.flush_pending()
+
+    reads = []
+    real = _eng.query
+
+    def counting(sql, params=()):
+        if "FROM api_usage" in sql:
+            reads.append(sql)
+        return real(sql, params)
+
+    _eng.query = counting
+    try:
+        got = usage.breakdown(hours=1)
+    finally:
+        _eng.query = real
+    check("one grouped read feeds all three breakdowns", len(reads), 1)
+
+    feats = {f["feature"]: f for f in got["by_feature"]}
+    check("deployer resolution is its own feature, across both providers",
+          (feats["deployer resolution"]["calls"],
+           feats["deployer resolution"]["sources"]),
+          (2, {"rpc": 1, "helius": 1}))
+    check("with its refusal counted", feats["deployer resolution"]["rate_limited"], 1)
+    check("Telegram is attributed to Telegram", feats["Telegram"]["calls"], 1)
+    check("an operation with no recorded purpose is not guessed",
+          feats["not attributed"]["calls"], 1)
+    check("a cache hit is not a live call",
+          (feats["market snapshots for cards and the watchboard"]["calls"],
+           feats["market snapshots for cards and the watchboard"]["live"]),
+          (1, 0))
+    check("every call lands in exactly one feature",
+          sum(f["calls"] for f in got["by_feature"]), 6)
+
+    chains_ = {c["chain"]: c["calls"] for c in got["by_chain"]}
+    check("and in exactly one chain",
+          chains_, {"solana": 2, "base": 1, "ethereum": 1, "none recorded": 2})
+    check("the operation table still reads the same rows",
+          sum(c["calls"] for c in got["by_category"]), 6)
+
+    src = io.open("dashboard/api.py", encoding="utf-8").read()
+    body = src[src.index('@router.get("/api-usage")'):]
+    body = body[:body.index("@router.get", 10)]
+    check("the endpoint serves both breakdowns",
+          '"by_feature"' in body and '"by_chain"' in body, True)
+    check("behind the admin check", "_auth(authorization)" in body, True)
+
+
 def test_search_finds_a_deployment_nobody_alerted_on():
     """§31. A contract that was detected but never alerted had no row in
     `tokens` or `alerts`, so pasting its address found nothing -- and nothing
@@ -20160,25 +20394,68 @@ def test_search_finds_a_deployment_nobody_alerted_on():
     from data import deploy_store as store
     from services import query_service as qs
 
+    import io
+    import time
     token = "So" + "7" * 30
     store.record_deployment(
         {"chain": "solana", "token": token, "symbol": "NEEDLE",
-         "kind": "pool_created", "source": "test", "detected_at": 1},
+         "kind": "pool_created", "source": "test",
+         "detected_at": int(time.time()) - 3600},
         {"deployer": "D" * 43}, stage=3)
+    # A deployment from long ago: still found by its address, not by symbol.
+    old = "So" + "8" * 30
+    store.record_deployment(
+        {"chain": "solana", "token": old, "symbol": "NEEDLEOLD",
+         "kind": "pool_created", "source": "test", "detected_at": 1},
+        {"deployer": "E" * 43}, stage=3)
 
     by_symbol = qs.search("NEEDLE")
     check("a symbol finds it",
           [r["kind"] for r in by_symbol["results"]], ["deployment"])
     check("labelled as a deployment",
           by_symbol["results"][0]["label"], "$NEEDLE")
+    check("the symbol search is bounded to the last 7 days",
+          [r["id"] for r in by_symbol["results"]], [token])
 
     by_addr = qs.search(token)
     check("so does the contract address",
           [r["kind"] for r in by_addr["results"]], ["deployment"])
+    check("and an old contract by its address",
+          [(r["kind"], r["id"]) for r in qs.search(old)["results"]],
+          [("deployment", old)])
 
+    # The deployer of a contract is a wallet, and opens on the wallet page.
     by_deployer = qs.search("D" * 43)
-    check("and the deployer address",
-          any(r["kind"] == "deployment" for r in by_deployer["results"]), True)
+    check("and the deployer address, as the wallet it is",
+          [(r["kind"], r["chain"], r["id"]) for r in by_deployer["results"]],
+          [("wallet", "solana", "D" * 43)])
+    check("labelled as the deployer of what it made",
+          by_deployer["results"][0]["sub"], "deployer · latest $NEEDLE")
+
+    # By address, one lookup per chain on the (chain, token) and
+    # (chain, deployer) indexes -- never the OR that could use neither.
+    src = io.open("services/query_service.py", encoding="utf-8").read()
+    body = src[src.index("def search("):src.index("def search(") + 12000]
+    check("no unindexed token-or-deployer lookup",
+          "token=? OR deployer=?" in body, False)
+    from data import engine as _eng
+    if getattr(_eng, "backend", lambda: "sqlite")() == "sqlite":
+        plan = " ".join(str(dict(r)) for r in _eng.query(
+            "EXPLAIN QUERY PLAN SELECT id FROM deployments "
+            "WHERE chain=? AND deployer=? ORDER BY deployed_at DESC LIMIT 1",
+            ("solana", "D" * 43)))
+        check("the deployer lookup uses its index",
+              "ix_deploy_deployer" in plan, True)
+
+    # Scan hits carry the room and the token: the scan page is keyed by them,
+    # and without them the dashboard routed a scan id to the users page.
+    tsx = io.open("dashboard/web/src/components/SearchBox.tsx",
+                  encoding="utf-8").read()
+    check("a scan hit opens the scan page",
+          'case "scan"' in tsx and "/admin/scans/detail?" in tsx, True)
+    check("the palette routes hits the same way",
+          "hitHref" in io.open("dashboard/web/src/components/CommandPalette.tsx",
+                               encoding="utf-8").read(), True)
 
     # §31 asks for grouping, done server-side so the labels cannot drift.
     check("results come grouped", [g["kind"] for g in by_symbol["groups"]],
@@ -23159,10 +23436,17 @@ def test_the_navigation_lost_no_page():
     import re
     app = _io.open("dashboard/web/src/App.tsx", encoding="utf-8").read()
     main = _io.open("dashboard/web/src/main.tsx", encoding="utf-8").read()
-    nav = set(re.findall(r'\["([a-z]*)",', app))
+    # The sidebar is the page registry in lib/nav.ts, minus the pages it
+    # hides; App.tsx renders it through `sidebarGroups()`.
+    reg = _io.open("dashboard/web/src/lib/nav.ts", encoding="utf-8").read()
+    check("the shell renders the registry", "sidebarGroups()" in app, True)
+    hidden = set(re.findall(r'"([a-z]*)"', re.search(
+        r"SIDEBAR_HIDDEN = new Set\(\[([^\]]*)\]\)", reg).group(1)))
+    nav = set(re.findall(r'\{ path: "([a-z]*)"', reg)) - hidden
     routes = set(re.findall(r'path: "([a-z]+)"', main))
     # `watches` is reached from the watchboard rather than the sidebar, and
-    # was already unlisted before the regrouping.
+    # was already unlisted before the regrouping. Nothing else may be hidden.
+    check("only watches is hidden from the sidebar", hidden, {"watches"})
     check("every navigable route is in the sidebar",
           sorted(routes - nav - {"watches"}), [])
     check("and the sidebar points at nothing that does not exist",

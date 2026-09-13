@@ -16,12 +16,18 @@ interface CategoryUsage {
   /** null where the recorded category does not say what it was for. */
   purpose: string | null;
 }
+interface Rollup {
+  calls: number; cache_hits: number; live: number; failures: number;
+  rate_limited: number; avg_ms: number; sources: Record<string, number>;
+}
 interface FailureRow {
   source: string; count: number; rate_limited: number;
   first_ts: number; last_ts: number; headline: string; detail: string;
 }
 interface Resp {
   by_category?: CategoryUsage[];
+  by_feature?: (Rollup & { feature: string })[];
+  by_chain?: (Rollup & { chain: string })[];
   failures?: FailureRow[];
   summary: { hours: number; sources: Record<string, ProviderUsage> };
   busiest: { source: string; category: string; chain: string | null;
@@ -39,7 +45,7 @@ export default function ApiUsage() {
     <>
       <div className="page-head">
         <h1>API usage</h1>
-        <span className="sub">what is costing me requests</span>
+        <span className="sub">what is costing me — last 24 hours</span>
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
       </div>
@@ -71,6 +77,54 @@ export default function ApiUsage() {
             ])}
           />
         </Panel>
+      )}
+
+      {/* Part 32: WHAT IS COSTING ME, by feature and by chain. Both are
+          rollups of the same rows as the operation table below. */}
+      {(live.data?.by_feature?.length ?? 0) > 0 && (
+        <div className="grid two">
+          <Panel
+            title="By feature"
+            note="Only operations whose purpose is recorded unambiguously are attributed. The rest is shown as not attributed, not guessed."
+          >
+            <Table
+              dense
+              head={["Feature", "Calls", "Live", "429", "Failed", "Avg", "Providers"]}
+              rows={(live.data?.by_feature ?? []).map((f) => [
+                f.feature === "not attributed"
+                  ? <i key="f" className="muted">not attributed</i>
+                  : <b key="f">{f.feature}</b>,
+                num(f.calls),
+                num(f.live),
+                f.rate_limited ? <span className="warn">{num(f.rate_limited)}</span> : "0",
+                f.failures ? <span className="bad">{num(f.failures)}</span> : "0",
+                f.avg_ms ? `${num(f.avg_ms)}ms` : "—",
+                <span key="s" className="muted small">
+                  {Object.entries(f.sources).map(([s, n]) => `${s} ${num(n)}`).join(" · ")}
+                </span>,
+              ])}
+            />
+          </Panel>
+          <Panel title="By chain"
+                 note="Calls that carry no chain (market lookups by address, Telegram) are listed as none recorded.">
+            <Table
+              dense
+              head={["Chain", "Calls", "Live", "429", "Failed", "Providers"]}
+              rows={(live.data?.by_chain ?? []).map((c) => [
+                c.chain === "none recorded"
+                  ? <i key="c" className="muted">none recorded</i>
+                  : <b key="c">{c.chain}</b>,
+                num(c.calls),
+                num(c.live),
+                c.rate_limited ? <span className="warn">{num(c.rate_limited)}</span> : "0",
+                c.failures ? <span className="bad">{num(c.failures)}</span> : "0",
+                <span key="s" className="muted small">
+                  {Object.entries(c.sources).map(([s, n]) => `${s} ${num(n)}`).join(" · ")}
+                </span>,
+              ])}
+            />
+          </Panel>
+        </div>
       )}
 
       {live.data?.by_category && live.data.by_category.length > 0 && (

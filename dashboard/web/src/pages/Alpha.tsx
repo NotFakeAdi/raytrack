@@ -9,13 +9,15 @@
 //
 // The Activity page is still the firehose. This is the opposite of it.
 
-import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useLive } from "../lib/refresh";
 import {
   Badge, Body, Chain, Freshly, Panel, Signal, TokenLink, WalletLink,
   ago, stamp, usd,
 } from "../lib/ui";
+import ChainOptions from "../components/ChainOptions";
+import { useUrlNumber, useUrlState } from "../lib/urlstate";
+import ClearFilters from "../components/ClearFilters";
 
 interface Event {
   kind: string;
@@ -64,11 +66,13 @@ const SPANS: [string, number][] = [
   ["30d", 2592000],
 ];
 
+const FILTER_KEYS = ["span", "chain", "kind"] as const;
+
 export default function Alpha() {
   const nav = useNavigate();
-  const [span, setSpan] = useState(604800);
-  const [chain, setChain] = useState("");
-  const [kind, setKind] = useState("");
+  const [span, setSpan] = useUrlNumber("span", 604800);
+  const [chain, setChain] = useUrlState<string>("chain", "");
+  const [kind, setKind] = useUrlState<string>("kind", "");
 
   const since = Math.floor(Date.now() / 1000) - span;
   const p = new URLSearchParams({ limit: "80", since_ts: String(since) });
@@ -98,9 +102,7 @@ export default function Alpha() {
         <label>Chain</label>
         <select value={chain} onChange={(e) => setChain(e.target.value)}>
           <option value="">all</option>
-          <option value="solana">solana</option>
-          <option value="base">base</option>
-          <option value="ethereum">ethereum</option>
+          <ChainOptions />
         </select>
         <label>Kind</label>
         <select value={kind} onChange={(e) => setKind(e.target.value)}>
@@ -109,6 +111,7 @@ export default function Alpha() {
             <option key={k} value={k}>{l}</option>
           ))}
         </select>
+        <ClearFilters keys={FILTER_KEYS} />
         {th && (
           <span className="note">
             Bar: signal ≥ {th.min_signal} · buy ≥ {usd(th.min_buy_usd)} · wallet

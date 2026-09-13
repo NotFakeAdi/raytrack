@@ -34,6 +34,8 @@ import {
   Badge, Body, Chain, Freshly, Panel, Stat, Table, Tabs, WalletLink, ago,
   num, pct, usd,
 } from "../lib/ui";
+import ChainOptions from "../components/ChainOptions";
+import { useUrlFilters, useUrlNumber } from "../lib/urlstate";
 
 const PAGE = 100;
 
@@ -109,8 +111,10 @@ const emptyFilters = {
 
 export default function Wallets() {
   const nav = useNavigate();
-  const [f, setF] = useState({ ...emptyFilters });
-  const [offset, setOffset] = useState(0);
+  // Filters and page in the URL; see useUrlFilters for why a filter change
+  // clears the offset by itself.
+  const [f, setF] = useUrlFilters(emptyFilters);
+  const [offset, setOffset] = useUrlNumber("offset", 0);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [bulk, setBulk] = useState<string | null>(null);
   const [bulkMsg, setBulkMsg] = useState<string | null>(null);
@@ -398,9 +402,7 @@ export default function Wallets() {
         <label>Chain</label>
         <select value={f.chain} onChange={(e) => set("chain", e.target.value)}>
           <option value="">all</option>
-          <option value="solana">solana</option>
-          <option value="base">base</option>
-          <option value="ethereum">ethereum</option>
+          <ChainOptions />
         </select>
         <label>Status</label>
         <select value={f.status} onChange={(e) => set("status", e.target.value)}>
@@ -497,7 +499,7 @@ export default function Wallets() {
             setOffset(0);
           }}
         >
-          reset
+          Clear all
         </button>
         <span className="spacer" />
         <label>View</label>

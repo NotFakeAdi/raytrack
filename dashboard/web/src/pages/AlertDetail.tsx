@@ -114,9 +114,6 @@ export default function AlertDetail() {
           <>
             <div className="detail-head">
               <div>
-                <Link className="back" to="/admin/alerts">
-                  ← alerts
-                </Link>
                 <h1>
                   <Signal kind={a.alert_type} />{" "}
                   {a.symbol ?? short(a.token, 8, 6)}

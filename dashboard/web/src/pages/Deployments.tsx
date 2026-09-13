@@ -12,8 +12,11 @@
 // matching the day one is renamed in Python — the same rule Discovery.tsx and
 // the tracking panel already follow.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ApiError, api, download } from "../lib/api";
+import { useMemo, useState } from "react";
+import { useUrlState } from "../lib/urlstate";
+import { download } from "../lib/api";
+import { REFRESH, useLive } from "../lib/refresh";
+import { type Launchpads, lpStatus, strong } from "../lib/launchpads";
 import {
   Badge,
   Chain,
@@ -67,6 +70,14 @@ interface Deployment {
   creation_state: string | null;
   disposition: string | null;
   status: string | null;
+  /** Which launch platform, when one was established. Never from a name. */
+  protocol?: string | null;
+  protocol_confidence?: string | null;
+  tradeability_state?: string;
+  risk_level?: string;
+  risk_flags?: string[];
+  actionability?: string;
+  actionability_why?: string | null;
 }
 /** §19/§29. One vocabulary for tradeability, everywhere it is shown.
  *
@@ -196,6 +207,7 @@ interface Alert {
   quality: string | null;
   sent_at: number;
   evidence: { why?: string[]; missing?: string[] } | null;
+  protocol?: string | null;
 }
 interface TopDeployer {
   chain: string;
@@ -298,39 +310,7 @@ interface Rules {
   };
 }
 
-/** One supported launchpad, as the detector recorded it (Part H2). */
-interface LaunchpadRow {
-  key: string;
-  name: string;
-  state: string;
-  detected: number;
-  alerts: number;
-  /** The best attribution tier seen in the window, or null if none. */
-  confidence: string | null;
-  /** A front end that issues through another platform's program. */
-  issues_through: string | null;
-  /** Seconds since the last attributed launch, or null. */
-  last_seen_age: number | null;
-  attribution: string;
-  why: string;
-}
-interface Launchpads {
-  now: number;
-  protocols: LaunchpadRow[];
-  unmatched_labels: Record<string, number>;
-  labels_read: number;
-}
 
-// The same words `/deployerstatus` uses, and the same colours as its dots:
-// a verdict the bot calls green is not amber here.
-const LP_TONE: Record<string, "ok" | "warn" | "muted"> = {
-  VERIFIED: "ok",
-  PROVIDER_CONFIRMED: "ok",
-  PARTIAL: "warn",
-  NOT_DETECTED: "warn",
-  UNVERIFIED: "muted",
-  UNSUPPORTED: "muted",
-};
 
 type Tab = "alerts" | "feed" | "launchpads" | "unresolved" | "deployers";
 
@@ -345,108 +325,124 @@ const TABS: { key: Tab; label: string }[] = [
   { key: "unresolved", label: "Unresolved" },
 ];
 
+
+function lpName(lp: Launchpads | null, key?: string | null): React.ReactNode {
+  if (!key) return <i className="muted">no platform</i>;
+  return lp?.protocols.find((p) => p.key === key)?.name ?? key;
+}
+
+/** Where a detected launch got to, in one word. */
+function AlertState({ row }: { row: Deployment }) {
+  const st = (row.status ?? "RAW").toUpperCase();
+  if (st === "ALERTED") return <Badge tone="ok">alerted</Badge>;
+  if (st === "FILTERED")
+    return (
+      <Badge tone="muted" title={row.exclude_detail ?? undefined}>
+        {(row.excluded ?? "filtered").replace(/_/g, " ").toLowerCase()}
+      </Badge>
+    );
+  if (st === "ENRICHED") return <Badge tone="info">assessed</Badge>;
+  if (st === "STALE") return <Badge tone="muted">expired</Badge>;
+  return <Badge tone="muted">waiting</Badge>;
+}
+
 export default function Deployments() {
-  const [vocab, setVocab] = useState<Vocab | null>(null);
-  const [tab, setTab] = useState<Tab>("alerts");
-  const [window_, setWindow] = useState("24h");
-  const [chain, setChain] = useState("");
-  const [trigger, setTrigger] = useState("");
-  const [alerts, setAlerts] = useState<Alert[]>([]);
-  const [feed, setFeed] = useState<Deployment[]>([]);
-  const [deployers, setDeployers] = useState<TopDeployer[]>([]);
-  const [launchpads, setLaunchpads] = useState<Launchpads | null>(null);
-  const [funnel, setFunnel] = useState<Funnel | null>(null);
-  const [stages, setStages] = useState<Stages | null>(null);
-  const [deployerStats, setDeployerStats] = useState<Record<
-    string,
-    number
-  > | null>(null);
-  const [rules, setRules] = useState<Rules | null>(null);
+  const [tab, setTab] = useUrlState<Tab>(
+    "tab", "alerts", TABS.map((t) => t.key));
+  // Time range, chain and trigger are part of the view, so they travel with
+  // the URL: a refresh, a copied link and Back all reopen the same screen.
+  const [window_, setWindow] = useUrlState("window", "24h", WINDOWS);
+  const [chain, setChain] = useUrlState<string>("chain", "");
+  const [trigger, setTrigger] = useUrlState<string>("trigger", "");
   // §1: details COLLAPSED by default. The panel's job is to answer the
   // question in seven lines; the full policy is one click away.
   const [showRules, setShowRules] = useState(false);
   /** B12: a discovered deployer need not have alerted to be worth seeing. */
   const [onlyAlerted, setOnlyAlerted] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    api
-      .get<Vocab>("/deployments/vocabulary")
-      .then(setVocab)
-      .catch((e: ApiError) => setErr(e.message));
-  }, []);
+  // Every tab through the shared live store. This page used to load once per
+  // tab change and never again, so a Deployment Intel tab left open went out
+  // of date with nothing on screen saying so -- and it ignored LIVE/PAUSED.
+  // A tab that is not open makes no request.
+  const vocabLive = useLive<Vocab>("/deployments/vocabulary", {
+    interval: REFRESH.fixed,
+  });
+  const rulesLive = useLive<Rules>("/deployments/rules", {
+    interval: REFRESH.slow,
+  });
+  const funnelLive = useLive<Funnel>(`/deployments/funnel?window=${window_}`, {
+    interval: REFRESH.active,
+  });
+  const stagesLive = useLive<Stages>(`/deployments/stages?window=${window_}`, {
+    interval: REFRESH.active,
+    skip: tab !== "alerts",
+  });
 
-  const load = useCallback(async () => {
-    setBusy(true);
-    setErr(null);
-    try {
-      if (tab === "alerts") {
-        const q = new URLSearchParams({ window: window_ });
-        if (trigger) q.set("trigger", trigger);
-        const r = await api.get<{ alerts: Alert[] }>(
-          `/deployments/alerts?${q}`,
-        );
-        setAlerts(r.alerts ?? []);
-      } else if (tab === "launchpads") {
-        // Stored rows only: the route reads what the detector recorded and
-        // calls no provider, so opening this tab costs nothing upstream.
-        const r = await api.get<Launchpads>(
-          `/deployments/launchpads?window=${window_}`,
-        );
-        setLaunchpads(r);
-      } else if (tab === "deployers") {
-        const q = new URLSearchParams({ window: window_ });
-        if (onlyAlerted) q.set("only_alerted", "true");
-        if (chain) q.set("chain", chain);
-        const r = await api.get<{
-          deployers: TopDeployer[];
-          summary: Record<string, number>;
-        }>(`/deployments/rich?${q}`);
-        setDeployers(r.deployers ?? []);
-        setDeployerStats(r.summary ?? null);
-      } else {
-        const q = new URLSearchParams({ window: window_, limit: "200" });
-        if (chain) q.set("chain", chain);
-        q.set("excluded", tab === "unresolved" ? "true" : "false");
-        const r = await api.get<{ deployments: Deployment[] }>(
-          `/deployments?${q}`,
-        );
-        setFeed(r.deployments ?? []);
-      }
-    } catch (e) {
-      // A failed refresh shows STALE and an error, never zeros — an empty
-      // table and an unreachable server must not look the same.
-      setErr(e instanceof ApiError ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }, [tab, window_, chain, trigger, onlyAlerted]);
+  const alertsQ = new URLSearchParams({ window: window_ });
+  if (trigger && tab === "alerts") alertsQ.set("trigger", trigger);
+  const alertsLive = useLive<{ alerts: Alert[] }>(
+    `/deployments/alerts?${alertsQ}`,
+    { interval: REFRESH.active, skip: tab !== "alerts" && tab !== "launchpads" },
+  );
 
-  // The funnel is window-scoped and cheap, and it is the first thing an
-  // operator needs when the alert list is empty — so it loads alongside
-  // whichever tab is open rather than being a tab of its own.
-  useEffect(() => {
-    api
-      .get<Rules>("/deployments/rules")
-      .then(setRules)
-      .catch(() => setRules(null));
-  }, []);
+  // Stored rows only: the route reads what the detector recorded and calls no
+  // provider, so keeping this tab open costs nothing upstream.
+  const lpLive = useLive<Launchpads>(
+    `/deployments/launchpads?window=${window_}`,
+    { interval: REFRESH.active, skip: tab !== "launchpads" },
+  );
 
-  useEffect(() => {
-    api
-      .get<Funnel>(`/deployments/funnel?window=${window_}`)
-      .then(setFunnel)
-      .catch(() => setFunnel(null));
-    api
-      .get<Stages>(`/deployments/stages?window=${window_}`)
-      .then(setStages)
-      .catch(() => setStages(null));
-  }, [window_]);
+  const richQ = new URLSearchParams({ window: window_ });
+  if (onlyAlerted) richQ.set("only_alerted", "true");
+  if (chain) richQ.set("chain", chain);
+  const richLive = useLive<{
+    deployers: TopDeployer[];
+    summary: Record<string, number>;
+  }>(`/deployments/rich?${richQ}`, {
+    interval: REFRESH.steady,
+    skip: tab !== "deployers",
+  });
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const feedQ = new URLSearchParams({ window: window_, limit: "200" });
+  if (tab !== "launchpads") {
+    if (chain) feedQ.set("chain", chain);
+    feedQ.set("excluded", tab === "unresolved" ? "true" : "false");
+  }
+  const feedLive = useLive<{ deployments: Deployment[] }>(
+    `/deployments?${feedQ}`,
+    {
+      interval: REFRESH.active,
+      skip: tab !== "feed" && tab !== "unresolved" && tab !== "launchpads",
+    },
+  );
+
+  const vocab = vocabLive.data;
+  const rules = rulesLive.data;
+  const funnel = funnelLive.data;
+  const stages = stagesLive.data;
+  const alerts = alertsLive.data?.alerts ?? [];
+  const launchpads = lpLive.data;
+  const deployers = richLive.data?.deployers ?? [];
+  const deployerStats = richLive.data?.summary ?? null;
+  const feed = feedLive.data?.deployments ?? [];
+
+  const tabLive =
+    tab === "alerts"
+      ? alertsLive
+      : tab === "launchpads"
+        ? lpLive
+        : tab === "deployers"
+          ? richLive
+          : feedLive;
+  // An error with nothing on screen is said at the top. A failed refresh over
+  // data that IS showing marks its panel STALE instead of blanking it.
+  const err = tabLive.state === "error" ? tabLive.error : null;
+  const busy = tabLive.refreshing;
+  const load = () => {
+    tabLive.reload();
+    funnelLive.reload();
+    if (tab === "alerts") stagesLive.reload();
+  };
 
   const triggerName = useMemo(() => {
     const m = new Map((vocab?.triggers ?? []).map((t) => [t.key, t.name]));
@@ -970,95 +966,189 @@ export default function Deployments() {
       )}
 
       {tab === "launchpads" && (
-        <Panel
-          title="Launchpads"
-          note="Which platform each launch came from, and how sure we are. Read from what the detector recorded — nothing here is inferred from a token's name or website."
-        >
-          {launchpads && (
-            <div className="stat-row">
-              <Stat
-                label="Attributed"
-                value={num(
-                  launchpads.protocols.reduce((a, p) => a + p.detected, 0),
-                )}
-                hint="launches attributed to a supported platform in this window"
-              />
-              <Stat
-                label="Provider labels read"
-                value={num(launchpads.labels_read)}
-                hint="a label is read for every claimed Solana launch"
-              />
-              <Stat
-                label="Unrecognised labels"
-                value={num(
-                  Object.values(launchpads.unmatched_labels).reduce(
-                    (a, n) => a + n,
-                    0,
-                  ),
-                )}
-                hint="labels a provider gave that no supported platform matches"
-              />
-            </div>
-          )}
-          <Table
-            empty="No launchpad data for this window."
-            head={[
-              "Launchpad",
-              "State",
-              "Launches",
-              "Alerts",
-              "Confidence",
-              "Last seen",
-              "Why",
-            ]}
-            rows={(launchpads?.protocols ?? []).map((p) => {
-              const via = p.issues_through
-                ? (launchpads?.protocols.find(
-                    (o) => o.key === p.issues_through,
-                  )?.name ?? p.issues_through)
-                : null;
-              return [
-                <span key="n">
-                  <b>{p.name}</b>
-                  {via && (
-                    <>
-                      <br />
-                      <small className="muted">issues through {via}</small>
-                    </>
+        <>
+          <Panel
+            title="Launchpads"
+            note="Per supported platform, from what the detector recorded. Attribution is never inferred from a token's name, website or trading route."
+            live={lpLive}
+          >
+            {launchpads && (
+              <div className="stat-row">
+                <Stat
+                  label="Launches"
+                  value={num(
+                    launchpads.protocols.reduce((a, p) => a + p.detected, 0),
                   )}
-                </span>,
-                <Badge key="s" tone={LP_TONE[p.state] ?? "muted"}>
-                  {p.state.replace(/_/g, " ")}
-                </Badge>,
-                num(p.detected),
-                num(p.alerts),
-                p.confidence ?? (
-                  <i key="c" className="muted">
-                    —
-                  </i>
-                ),
-                p.last_seen_age === null || !launchpads
-                  ? "—"
-                  : ago(launchpads.now - p.last_seen_age),
-                <small key="w" className="muted">
-                  {p.why}
-                </small>,
-              ];
-            })}
-          />
-          {launchpads &&
-            Object.keys(launchpads.unmatched_labels).length > 0 && (
-              <p className="note">
-                Labels no supported platform matches:{" "}
-                {Object.entries(launchpads.unmatched_labels)
-                  .sort((a, b) => b[1] - a[1])
-                  .map(([k, n]) => `${k} (${num(n)})`)
-                  .join(", ")}
-                . These launches are recorded with no platform rather than
-                guessed at.
-              </p>
+                  hint="linked to a supported platform in this window"
+                />
+                <Stat
+                  label="Attributed"
+                  value={num(
+                    launchpads.protocols.reduce((a, p) => a + strong(p), 0),
+                  )}
+                  hint="proven by creation program or provider label"
+                />
+                <Stat
+                  label="Alerts"
+                  value={num(
+                    launchpads.protocols.reduce((a, p) => a + p.alerts, 0),
+                  )}
+                />
+                <Stat
+                  label="Labels read"
+                  value={num(launchpads.labels_read)}
+                  hint="provider labels read for claimed Solana launches"
+                />
+              </div>
             )}
-        </Panel>
+            <Table
+              empty="No launchpad data for this window."
+              head={[
+                "Launchpad",
+                "Status",
+                "Launches",
+                "Attributed",
+                "Alerts",
+                "Last seen",
+                "Confidence",
+              ]}
+              rows={(launchpads?.protocols ?? []).map((p) => {
+                const via = p.issues_through
+                  ? (launchpads?.protocols.find(
+                      (o) => o.key === p.issues_through,
+                    )?.name ?? p.issues_through)
+                  : null;
+                const st = lpStatus(p, lpLive.state === "error");
+                return [
+                  <span key="n">
+                    <b>{p.name}</b>
+                    {via && (
+                      <>
+                        <br />
+                        <small className="muted">issues through {via}</small>
+                      </>
+                    )}
+                  </span>,
+                  <Badge key="s" tone={st.tone} title={p.why}>
+                    {st.word}
+                  </Badge>,
+                  num(p.detected),
+                  p.detected ? (
+                    <span key="a">
+                      {num(strong(p))}
+                      <small className="muted">
+                        {" "}
+                        / {num(p.detected)}
+                      </small>
+                    </span>
+                  ) : (
+                    "—"
+                  ),
+                  num(p.alerts),
+                  p.last_seen_age === null || !launchpads
+                    ? "—"
+                    : ago(launchpads.now - p.last_seen_age),
+                  p.confidence ?? (
+                    <i key="c" className="muted">
+                      none
+                    </i>
+                  ),
+                ];
+              })}
+            />
+            {launchpads && (
+              <details className="tech">
+                <summary>Why each status</summary>
+                <Table
+                  dense
+                  head={["Launchpad", "Why"]}
+                  rows={launchpads.protocols.map((p) => [
+                    <b key="n">{p.name}</b>,
+                    <small key="w" className="muted">
+                      {p.why}
+                    </small>,
+                  ])}
+                />
+              </details>
+            )}
+            {launchpads &&
+              Object.keys(launchpads.unmatched_labels).length > 0 && (
+                <p className="note">
+                  Labels no supported platform matches:{" "}
+                  {Object.entries(launchpads.unmatched_labels)
+                    .sort((a, b) => b[1] - a[1])
+                    .map(([k, n]) => `${k} (${num(n)})`)
+                    .join(", ")}
+                  . These launches are recorded with no platform rather than
+                  guessed at.
+                </p>
+              )}
+          </Panel>
+
+          <div className="grid two">
+            <Panel title="Recent launches" live={feedLive}>
+              <Table
+                empty="No attributed launches in this window."
+                head={[
+                  "Time",
+                  "Launchpad",
+                  "Token",
+                  "Deployer",
+                  "Tradeability",
+                  "Alert state",
+                ]}
+                rows={feed
+                  .filter((d) => d.protocol)
+                  .slice(0, 15)
+                  .map((d) => [
+                    ago(d.detected_at),
+                    lpName(launchpads, d.protocol),
+                    <span key="t">
+                      <Chain chain={d.chain} />{" "}
+                      <b>{d.symbol ?? short(d.token, 5, 4)}</b>
+                    </span>,
+                    d.deployer ? (
+                      <Copy key="d" value={d.deployer} label={short(d.deployer, 5, 4)} />
+                    ) : (
+                      <i key="d" className="muted">
+                        unresolved
+                      </i>
+                    ),
+                    <Tradeable key="tr" state={d.tradeability_state} />,
+                    <AlertState key="as" row={d} />,
+                  ])}
+              />
+            </Panel>
+            <Panel title="Recent alerts" live={alertsLive}>
+              <Table
+                empty="No deployment alert was sent in this window."
+                head={[
+                  "Time",
+                  "Launchpad",
+                  "Token",
+                  "Trigger",
+                  "Signal",
+                  "Actionability",
+                ]}
+                rows={alerts.slice(0, 15).map((a) => [
+                  ago(a.sent_at),
+                  lpName(launchpads, a.protocol),
+                  <span key="t">
+                    <Chain chain={a.chain} />{" "}
+                    <b>{a.symbol ?? short(a.token, 5, 4)}</b>
+                  </span>,
+                  a.trigger.replace(/_/g, " "),
+                  a.score === null ? "—" : num(a.score),
+                  <Actionable
+                    key="ac"
+                    mode={a.actionability}
+                    why={a.actionability_why}
+                  />,
+                ])}
+              />
+            </Panel>
+          </div>
+        </>
       )}
 
       {tab === "deployers" && (
@@ -1174,6 +1264,13 @@ export default function Deployments() {
         </Panel>
       )}
 
+      {/* Simple first, detail second. These two panels rendered under
+          EVERY tab, so the Launchpads view ended in a stage funnel and a
+          chain table nobody opened it for. Folded, one click away. */}
+      <details className="pipeline-detail">
+        <summary>
+          Pipeline detail — where the window went, and what detection sees
+        </summary>
       {/* B14. "deployers = 0" used to be read off "alerts = 0", which
           conflates a system that judged everything and found nothing worth
           sending with one that never got far enough to judge. These are the
@@ -1326,6 +1423,7 @@ export default function Deployments() {
           ])}
         />
       </Panel>
+      </details>
     </div>
   );
 }

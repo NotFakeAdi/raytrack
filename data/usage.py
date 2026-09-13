@@ -285,6 +285,10 @@ def failure_digest(hours: int = 24, limit: int = 12) -> list[dict]:
 CATEGORY_PURPOSE = {
     "eth_getLogs": "chain-wide deployment scan, and the Base/ETH buy sweep",
     "eth_getTransactionByHash": "deployer resolution",
+    # Recorded by intel/deployer.py with its own prefix, so these cannot be
+    # confused with the same RPC methods called for wallet history.
+    "deployer:getSignaturesForAddress": "deployer resolution",
+    "deployer:getTransaction": "deployer resolution",
     "eth_getBlockByNumber": "deployment timestamps",
     "eth_blockNumber": "sweep and scan cursors",
     "eth_call": "token metadata",
@@ -336,3 +340,86 @@ def by_category(hours: int = 24, limit: int = 40) -> list[dict]:
             "purpose": CATEGORY_PURPOSE.get(r["category"]),
         })
     return out
+
+
+NOT_ATTRIBUTED = "not attributed"
+
+
+def breakdown(hours: int = 24, top: int = 40) -> dict:
+    """Where the calls went, three ways, from one grouped read.
+
+    Part 32 asks for provider usage broken down by FEATURE and by CHAIN. Both
+    are rollups of the same rows `by_category` already reads, so they come
+    from the same query -- grouped by chain as well -- rather than two more
+    passes over a day of `api_usage`.
+
+    A feature is the category's `purpose` where that is recorded
+    unambiguously, Telegram for Telegram's own calls, and "not attributed"
+    otherwise. The unattributed share is reported, not spread across the
+    others: a guessed attribution on a cost page sends somebody optimising
+    the wrong thing.
+    """
+    try:
+        flush_pending()
+    except Exception:
+        pass
+    cutoff = int(time.time()) - int(hours) * 3600
+    try:
+        rows = engine.query(
+            "SELECT source, category, chain, COUNT(*) AS calls, "
+            "SUM(cache_hit) AS hits, "
+            "SUM(CASE WHEN ok=0 THEN 1 ELSE 0 END) AS failures, "
+            "SUM(rate_limited) AS limited, "
+            "SUM(COALESCE(latency_ms,0)) AS ms "
+            "FROM api_usage WHERE ts>=? GROUP BY source, category, chain",
+            (cutoff,)) or []
+    except Exception:
+        return {"by_category": [], "by_feature": [], "by_chain": []}
+
+    def blank():
+        return {"calls": 0, "cache_hits": 0, "failures": 0,
+                "rate_limited": 0, "ms": 0, "sources": {}}
+
+    cats: dict = {}
+    feats: dict = {}
+    chains_: dict = {}
+    for r in rows:
+        calls = int(r["calls"] or 0)
+        hits = int(r["hits"] or 0)
+        fails = int(r["failures"] or 0)
+        limited = int(r["limited"] or 0)
+        ms = int(r["ms"] or 0)
+        purpose = CATEGORY_PURPOSE.get(r["category"])
+        feature = ("Telegram" if r["source"] == "telegram"
+                   else purpose or NOT_ATTRIBUTED)
+        for bucket, key in ((cats, (r["source"], r["category"])),
+                            (feats, feature),
+                            (chains_, r["chain"] or "none recorded")):
+            b = bucket.setdefault(key, blank())
+            b["calls"] += calls
+            b["cache_hits"] += hits
+            b["failures"] += fails
+            b["rate_limited"] += limited
+            b["ms"] += ms
+            b["sources"][r["source"]] = b["sources"].get(r["source"], 0) + calls
+
+    def finish(b: dict) -> dict:
+        calls = b["calls"]
+        return {"calls": calls, "cache_hits": b["cache_hits"],
+                "live": max(0, calls - b["cache_hits"]),
+                "failures": b["failures"], "rate_limited": b["rate_limited"],
+                "avg_ms": round(b["ms"] / calls, 1) if calls else 0.0,
+                "sources": dict(sorted(b["sources"].items(),
+                                       key=lambda kv: -kv[1]))}
+
+    by_category = sorted(
+        ({"source": s, "category": c, "purpose": CATEGORY_PURPOSE.get(c),
+          **{k: v for k, v in finish(b).items() if k != "sources"}}
+         for (s, c), b in cats.items()),
+        key=lambda x: -x["calls"])[:int(top)]
+    by_feature = sorted(({"feature": f, **finish(b)} for f, b in feats.items()),
+                        key=lambda x: -x["calls"])
+    by_chain = sorted(({"chain": c, **finish(b)} for c, b in chains_.items()),
+                      key=lambda x: -x["calls"])
+    return {"by_category": by_category, "by_feature": by_feature,
+            "by_chain": by_chain}

@@ -11,25 +11,44 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 
 interface Hit {
-  kind: "token" | "wallet" | "user" | "alert";
+  kind: "token" | "wallet" | "user" | "alert" | "scan" | "deployment";
   chain: string | null;
   id: string | number;
   label: string;
   sub: string;
+  token?: string | null;
+  chat_id?: number | string | null;
 }
 
-function href(h: Hit): string {
+// Exported: the command palette routes the same hits the same way.
+export function hitHref(h: Hit): string {
   switch (h.kind) {
     case "token":
+    // A deployment is a token; its page is the token page.
+    case "deployment":
       return `/admin/tokens/${h.chain}/${h.id}`;
     case "wallet":
       return `/admin/wallets/${h.chain}/${h.id}`;
     case "alert":
       return `/admin/alerts/${h.id}`;
-    default:
+    case "scan": {
+      // Scans used to fall through to the users route and open
+      // /admin/users/<scan id>: somebody else's page, or nobody's.
+      const q = new URLSearchParams({
+        chat_id: String(h.chat_id ?? ""),
+        chain: h.chain ?? "",
+        token: h.token ?? "",
+      });
+      return `/admin/scans/detail?${q}`;
+    }
+    case "user":
       return `/admin/users/${h.id}`;
+    default:
+      return "/admin/";
   }
 }
+
+export type SearchHit = Hit;
 
 export default function SearchBox() {
   const [q, setQ] = useState("");
@@ -88,7 +107,7 @@ export default function SearchBox() {
   const go = (h: Hit) => {
     setOpen(false);
     setQ("");
-    nav(href(h));
+    nav(hitHref(h));
   };
 
   return (

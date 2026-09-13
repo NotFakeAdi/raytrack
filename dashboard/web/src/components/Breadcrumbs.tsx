@@ -1,0 +1,130 @@
+// Where am I, and how do I get back to where I was.
+//
+// The browser's back button was the only way out of a detail page, and it
+// cannot be relied on: a link opened in a new tab has no history, and a detail
+// reached from a search result goes "back" to whatever was open before search.
+//
+// Back here goes to the place the operator actually came from, WITH its
+// filters: an in-app navigation stack for this browser tab, plus the last URL
+// of every list page -- tab, chain, sort, page -- so "← Wallets" reopens the
+// filtered list rather than a fresh one.
+//
+// The stack is computed by one pure function in both the render and the
+// effect. Reading "the previous location" during render, before the effect has
+// recorded the current one, is off by one; and a single "previous" slot
+// ping-pongs between two detail pages (A → B, back to A, "back" to B again).
+
+import { useEffect } from "react";
+import { Link, useLocation } from "react-router-dom";
+import { describe } from "../lib/nav";
+
+const LIST_KEY = "raytrack.nav.lists";
+const STACK_KEY = "raytrack.nav.stack";
+const STACK_MAX = 30;
+
+function readJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = sessionStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJson(key: string, value: unknown) {
+  try {
+    sessionStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* private mode: Back still works, it just forgets filters */
+  }
+}
+
+/** Arriving at `here`: a repeat, a step back, or a step forward. */
+export function advance(stack: string[], here: string): string[] {
+  if (stack[stack.length - 1] === here) return stack;
+  if (stack[stack.length - 2] === here) return stack.slice(0, -1);
+  return [...stack, here].slice(-STACK_MAX);
+}
+
+/** Remember the navigation stack and every list page's last URL. */
+export function useNavMemory() {
+  const loc = useLocation();
+  useEffect(() => {
+    const here = loc.pathname + loc.search;
+    writeJson(STACK_KEY, advance(readJson<string[]>(STACK_KEY, []), here));
+    const place = describe(loc.pathname, loc.search);
+    if (place.page && !place.detail) {
+      const lists = readJson<Record<string, string>>(LIST_KEY, {});
+      lists[place.page.path] = here;
+      writeJson(LIST_KEY, lists);
+    }
+  }, [loc.pathname, loc.search]);
+}
+
+export function listUrl(path: string): string {
+  return readJson<Record<string, string>>(LIST_KEY, {})[path] ?? `/admin/${path}`;
+}
+
+export default function Breadcrumbs() {
+  const loc = useLocation();
+  const here = loc.pathname + loc.search;
+  const place = describe(loc.pathname, loc.search);
+  if (!place.page) return null;
+  // The command centre is home; a crumb trail of one word helps nobody.
+  if (place.page.path === "" && !place.detail) return null;
+
+  const parent = place.page;
+  const stack = advance(readJson<string[]>(STACK_KEY, []), here);
+  const prev = stack.length >= 2 ? stack[stack.length - 2] : null;
+
+  let backTo: string | null = null;
+  let backLabel = "";
+  if (place.detail) {
+    const [p, q = ""] = (prev ?? "").split("?");
+    const prevPlace = prev ? describe(p, q) : null;
+    if (prevPlace?.page) {
+      backTo = prev;
+      backLabel = prevPlace.detail ?? prevPlace.page.title;
+    } else {
+      backTo = listUrl(parent.path);
+      backLabel = parent.title;
+    }
+  }
+
+  return (
+    <div className="crumbs">
+      {backTo && (
+        <Link className="back" to={backTo}>
+          ← {backLabel}
+        </Link>
+      )}
+      <nav aria-label="Breadcrumb" className="trail">
+        {parent.group.toLowerCase() !== parent.title.toLowerCase() && (
+          <>
+            <span className="crumb-group">{parent.group}</span>
+            <span className="sep">/</span>
+          </>
+        )}
+        {place.detail || place.tab ? (
+          <Link to={place.detail ? listUrl(parent.path) : `/admin/${parent.path}`}>
+            {parent.title}
+          </Link>
+        ) : (
+          <span className="here">{parent.title}</span>
+        )}
+        {place.tab && (
+          <>
+            <span className="sep">/</span>
+            <span className="here">{place.tab}</span>
+          </>
+        )}
+        {place.detail && (
+          <>
+            <span className="sep">/</span>
+            <span className="here mono">{place.detail}</span>
+          </>
+        )}
+      </nav>
+    </div>
+  );
+}

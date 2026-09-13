@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLive } from "../lib/refresh";
 import {
   Badge, Body, Chain, Freshly, Panel, Table, TokenLink, ago, num, pct,
 } from "../lib/ui";
+import { useUrlState } from "../lib/urlstate";
+import ClearFilters from "../components/ClearFilters";
 
 interface T {
   chain: string; token: string; symbol: string | null; alerts: number;
@@ -12,12 +14,24 @@ interface T {
   best_mcap: number | null; watching: boolean;
 }
 
+const FILTER_KEYS = ["chain", "sort", "min_alerts", "q"] as const;
+
 export default function Tokens() {
   const nav = useNavigate();
-  const [chain, setChain] = useState("");
-  const [order, setOrder] = useState("latest");
-  const [minAlerts, setMinAlerts] = useState("1");
-  const [q, setQ] = useState("");
+  // In the URL: a refresh, a copied link and Back reopen the same list.
+  const [chain, setChain] = useUrlState<string>("chain", "");
+  const [order, setOrder] = useUrlState<string>("sort", "latest");
+  const [minAlerts, setMinAlerts] = useUrlState<string>("min_alerts", "1");
+  const [q, setQ] = useUrlState<string>("q", "");
+  // Typed into a local box and written to the URL once typing pauses. Written
+  // per keystroke, every letter of a contract address was a new request.
+  const [typed, setTyped] = useState(q);
+  useEffect(() => setTyped(q), [q]);
+  useEffect(() => {
+    if (typed === q) return;
+    const t = window.setTimeout(() => setQ(typed), 350);
+    return () => window.clearTimeout(t);
+  }, [typed, q, setQ]);
 
   const p = new URLSearchParams({ limit: "120", order_by: order,
                                   min_alerts: minAlerts });
@@ -66,8 +80,9 @@ export default function Tokens() {
           <option value="2">2</option>
           <option value="5">5</option>
         </select>
-        <input placeholder="symbol or contract" value={q}
-               onChange={(e) => setQ(e.target.value)} />
+        <input placeholder="symbol or contract" value={typed}
+               onChange={(e) => setTyped(e.target.value)} />
+        <ClearFilters keys={FILTER_KEYS} />
       </div>
 
       <Panel

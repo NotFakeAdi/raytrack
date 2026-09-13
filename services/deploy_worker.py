@@ -242,7 +242,12 @@ async def pass_once(client, *, send=None, now: int | None = None,
            "touched": 0, "enrich_seconds": 0.0,
            # Deployer lookups a provider refused, sent back for another try
            # rather than closed as "could not be identified".
-           "retry_scheduled": 0}
+           "retry_scheduled": 0,
+           # Funding traces this pass, split the way the score splits them:
+           # a funder found, a search that found none, and a search that
+           # could not be completed -- which is not "unfunded".
+           "funding": {"traced": 0, "found": 0, "no_funder": 0,
+                       "not_searched": 0}}
 
     # --- Stage A: always-on -------------------------------------------
     got = await collect(client, now=now)
@@ -428,6 +433,16 @@ async def pass_once(client, *, send=None, now: int | None = None,
         out["calls"] += a.get("calls") or 0
         if a.get("stage", 1) >= 3:
             out["enriched"] += 1
+        fund = a.get("funding")
+        if isinstance(fund, dict):
+            fo = out["funding"]
+            fo["traced"] += 1
+            if fund.get("funder"):
+                fo["found"] += 1
+            elif fund.get("searched"):
+                fo["no_funder"] += 1
+            else:
+                fo["not_searched"] += 1
         code = (a.get("excluded") or (None,))[0]
         if code:
             out["excluded"][code] = out["excluded"].get(code, 0) + 1

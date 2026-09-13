@@ -16,6 +16,26 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.13.134",
+        "headline": "Solana launches get their deployer from Helius, and a rebuilt admin dashboard",
+        "fixed": [
+            "<b>Fewer Solana launches stuck at «wallet not identified».</b> "
+            "The public Solana node refuses a large share of lookups from our "
+            "server. Deployer lookups now go to Helius first, within a fixed "
+            "hourly allowance so wallet alerts on the same key are never "
+            "crowded out, and fall back to the public node when Helius is "
+            "busy or the allowance is spent.",
+        ],
+        "notes": [
+            "<b>Admin dashboard:</b> one navigation with Back that returns to "
+            "the exact list and filters you came from, Ctrl+K search that "
+            "finds tokens, deployments, deployer wallets and scans, a "
+            "Launchpads table with clear LIVE / PARTIAL / NOT DETECTED "
+            "status, API usage by feature and chain, and a System health "
+            "table. No change to Telegram alerts or commands.",
+        ],
+    },
+    {
         "version": "2026.09.12.133",
         "headline": "A buy that wraps SOL is no longer reported at twice its size",
         "fixed": [

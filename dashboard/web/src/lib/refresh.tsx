@@ -7,31 +7,262 @@
 // as 0 -- one of those looks like "nothing happened" and the other looks like
 // "the answer is nothing". Neither is what a failed fetch means.
 //
-// One interval per hook, one clock for the whole app. A page with six panels
-// on six independent timers wakes the browser six times as often and refetches
-// an expensive endpoint on a schedule nobody chose.
+// ONE RESOURCE, ONE FETCH, MANY CONSUMERS.
+//
+// Every `useLive(path)` used to own its own state, its own request and its own
+// timer. Two components reading `/health` -- the status bar and the Health page
+// -- were two requests on two clocks for one answer. Resources now live in a
+// module-level store keyed by path:
+//
+//   dedup          one entry per path, however many components read it
+//   coalescing     a request already in flight is joined, never repeated
+//   one clock      a resource polls at the fastest interval any reader asked
+//                  for, and stops when the last reader unmounts
+//   stale-while-   a remount shows the cached reading at once and revalidates
+//   revalidate     behind it, rather than flashing "loading…"
+//   backoff        consecutive failures double the wait (capped at 8x), so a
+//                  backend that is struggling is not leaned on harder
+//   hidden tab     polling slows to a fifth while the tab is hidden, and every
+//                  resource that went stale refreshes the moment it returns
+//
+// The previous version's comment said hidden tabs stopped polling. They did
+// not: it refreshed on RETURN but every timer kept running underneath. Now the
+// code does what the comment says.
 
 import {
   createContext,
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { ApiError, api } from "./api";
 
 export type Freshness = "loading" | "live" | "stale" | "error" | "empty";
 
+// ------------------------------------------------------------------ store --
+
+interface Entry {
+  data: unknown | null;
+  error: string | null;
+  updatedAt: number | null;
+  inflight: Promise<void> | null;
+  failures: number;
+  /** Subscriber id -> requested interval in seconds (0 = fetch once). */
+  subs: Map<number, number>;
+  listeners: Set<() => void>;
+  timer: number | null;
+  version: number;
+  /** When the entry last lost its final reader, for eviction. */
+  idleSince: number | null;
+}
+
+const store = new Map<string, Entry>();
+
+/** Read by the scheduler without going through React. */
+const clock = { paused: false, speed: 1, hidden: false };
+
+/** Request accounting, shown on the Health page. */
+export const liveStats = {
+  requests: 0,
+  coalesced: 0,
+  servedCached: 0,
+  failures: 0,
+  startedAt: Date.now(),
+};
+
+const HIDDEN_SLOWDOWN = 5;
+const MAX_BACKOFF = 8;
+/** A resource nobody has read for this long is dropped from memory. */
+const EVICT_AFTER_MS = 5 * 60 * 1000;
+
+let nextId = 1;
+
+function entry(path: string): Entry {
+  let e = store.get(path);
+  if (!e) {
+    e = {
+      data: null,
+      error: null,
+      updatedAt: null,
+      inflight: null,
+      failures: 0,
+      subs: new Map(),
+      listeners: new Set(),
+      timer: null,
+      version: 0,
+      idleSince: null,
+    };
+    store.set(path, e);
+  }
+  return e;
+}
+
+function notify(e: Entry) {
+  e.version += 1;
+  e.listeners.forEach((l) => l());
+}
+
+function everyOf(e: Entry): number {
+  let best = 0;
+  e.subs.forEach((s) => {
+    if (s > 0 && (best === 0 || s < best)) best = s;
+  });
+  return best;
+}
+
+function schedule(path: string) {
+  const e = store.get(path);
+  if (!e) return;
+  if (e.timer !== null) {
+    window.clearTimeout(e.timer);
+    e.timer = null;
+  }
+  const every = everyOf(e);
+  if (!every || clock.paused || e.subs.size === 0) return;
+  const backoff = Math.min(MAX_BACKOFF, 2 ** Math.min(e.failures, 3));
+  const delay =
+    every * 1000 * clock.speed * backoff * (clock.hidden ? HIDDEN_SLOWDOWN : 1);
+  e.timer = window.setTimeout(() => {
+    e.timer = null;
+    void fetchPath(path);
+  }, delay);
+}
+
+async function fetchPath(path: string): Promise<void> {
+  const e = entry(path);
+  if (e.inflight) {
+    liveStats.coalesced += 1;
+    return e.inflight;
+  }
+  const run = (async () => {
+    liveStats.requests += 1;
+    try {
+      const d = await api.get<unknown>(path);
+      e.data = d;
+      e.error = null;
+      e.updatedAt = Date.now();
+      e.failures = 0;
+    } catch (err) {
+      // Data already on screen is KEPT. The panel goes stale rather than
+      // blank: an operator reading a two-minute-old number knowingly is
+      // better served than one reading a dash.
+      liveStats.failures += 1;
+      e.failures += 1;
+      e.error = err instanceof ApiError ? err.message : String(err);
+    } finally {
+      e.inflight = null;
+      notify(e);
+      schedule(path);
+    }
+  })();
+  e.inflight = run;
+  notify(e); // readers see `refreshing` while it is in flight
+  return run;
+}
+
+function subscribe(path: string, id: number, every: number) {
+  const e = entry(path);
+  const first = e.subs.size === 0;
+  e.subs.set(id, every);
+  e.idleSince = null;
+  if (e.data === null && !e.inflight) {
+    void fetchPath(path);
+    return;
+  }
+  if (first && e.data !== null && !e.inflight) {
+    // Cached from an earlier reader: shown immediately, and revalidated only
+    // when it is older than this reader's interval -- or, for a one-shot read,
+    // older than a minute, since it could have changed while nobody looked.
+    liveStats.servedCached += 1;
+    const age = (Date.now() - (e.updatedAt ?? 0)) / 1000;
+    if (every === 0 ? age > 60 : age >= every) {
+      void fetchPath(path);
+      return;
+    }
+  }
+  schedule(path);
+}
+
+function unsubscribe(path: string, id: number) {
+  const e = store.get(path);
+  if (!e) return;
+  e.subs.delete(id);
+  if (e.subs.size === 0) {
+    if (e.timer !== null) window.clearTimeout(e.timer);
+    e.timer = null;
+    e.idleSince = Date.now();
+  } else {
+    schedule(path);
+  }
+}
+
+function rescheduleAll() {
+  store.forEach((_, path) => schedule(path));
+}
+
+function evictIdle() {
+  const now = Date.now();
+  store.forEach((e, path) => {
+    if (e.subs.size === 0 && e.idleSince && now - e.idleSince > EVICT_AFTER_MS)
+      store.delete(path);
+  });
+}
+
+/** Force every resource somebody is reading. What "Refresh" means. */
+function refreshAll() {
+  store.forEach((e, path) => {
+    if (e.subs.size > 0) void fetchPath(path);
+  });
+}
+
+export interface LiveResource {
+  path: string;
+  readers: number;
+  every: number;
+  state: Freshness;
+  age: number | null;
+}
+
+/** Resources currently being read, for the Health page's request panel. */
+export function liveResources(): LiveResource[] {
+  const out: LiveResource[] = [];
+  store.forEach((e, path) => {
+    if (e.subs.size === 0) return;
+    out.push({
+      path,
+      readers: e.subs.size,
+      every: everyOf(e),
+      state:
+        e.error && e.data === null
+          ? "error"
+          : e.error
+            ? "stale"
+            : e.data !== null
+              ? "live"
+              : "loading",
+      age: e.updatedAt ? Math.round((Date.now() - e.updatedAt) / 1000) : null,
+    });
+  });
+  return out.sort((x, y) => x.path.localeCompare(y.path));
+}
+
+// --------------------------------------------------------------- context --
+
 interface RefreshCtx {
   paused: boolean;
   setPaused: (v: boolean) => void;
-  /** Bumped by "Refresh now"; every hook watches it. */
+  /** Bumped by "Refresh now"; kept for callers that watch it. */
   tick: number;
   refreshNow: () => void;
-  /** Multiplier on every hook's own interval, so one control slows all. */
+  /** Multiplier on every resource's interval, so one control slows all. */
   speed: number;
   setSpeed: (v: number) => void;
+  /** Epoch ms of the most recent successful read of anything. */
+  lastRefresh: number | null;
 }
 
 const Ctx = createContext<RefreshCtx>({
@@ -41,28 +272,76 @@ const Ctx = createContext<RefreshCtx>({
   refreshNow: () => {},
   speed: 1,
   setSpeed: () => {},
+  lastRefresh: null,
 });
 
 export function RefreshProvider({ children }: { children: React.ReactNode }) {
-  const [paused, setPaused] = useState(false);
+  const [paused, setPausedState] = useState(false);
   const [tick, setTick] = useState(0);
-  const [speed, setSpeed] = useState(1);
-  const refreshNow = useCallback(() => setTick((t) => t + 1), []);
+  const [speed, setSpeedState] = useState(1);
+  const [lastRefresh, setLastRefresh] = useState<number | null>(null);
 
-  // The tab being hidden is not a reason to keep polling. A dashboard left
-  // open on a second monitor and then covered was still spending a request a
-  // second against providers that rate limit by IP.
+  const setPaused = useCallback((v: boolean) => {
+    clock.paused = v;
+    setPausedState(v);
+    if (v) rescheduleAll();
+    else refreshAll(); // resuming should not wait a full interval to be honest
+  }, []);
+
+  const setSpeed = useCallback((v: number) => {
+    clock.speed = v;
+    setSpeedState(v);
+    rescheduleAll();
+  }, []);
+
+  const refreshNow = useCallback(() => {
+    setTick((t) => t + 1);
+    refreshAll();
+  }, []);
+
   useEffect(() => {
     const onVisible = () => {
-      if (!document.hidden) refreshNow();
+      const wasHidden = clock.hidden;
+      clock.hidden = document.hidden;
+      if (wasHidden && !document.hidden) {
+        // Back in view: anything older than its own interval refreshes now,
+        // and every clock returns to full speed.
+        store.forEach((e, path) => {
+          const every = everyOf(e);
+          if (!every || e.subs.size === 0) return;
+          const age = (Date.now() - (e.updatedAt ?? 0)) / 1000;
+          if (age >= every) void fetchPath(path);
+        });
+      }
+      rescheduleAll();
     };
+    clock.hidden = document.hidden;
     document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [refreshNow]);
+    const sweep = window.setInterval(() => {
+      evictIdle();
+      let newest = 0;
+      store.forEach((e) => {
+        if (e.updatedAt && e.updatedAt > newest) newest = e.updatedAt;
+      });
+      setLastRefresh(newest || null);
+    }, 1000);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.clearInterval(sweep);
+    };
+  }, []);
 
   return (
     <Ctx.Provider
-      value={{ paused, setPaused, tick, refreshNow, speed, setSpeed }}
+      value={{
+        paused,
+        setPaused,
+        tick,
+        refreshNow,
+        speed,
+        setSpeed,
+        lastRefresh,
+      }}
     >
       {children}
     </Ctx.Provider>
@@ -70,6 +349,8 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
 }
 
 export const useRefresh = () => useContext(Ctx);
+
+// ------------------------------------------------------------------ hook --
 
 export interface Live<T> {
   data: T | null;
@@ -91,6 +372,9 @@ export interface LiveOptions {
   isEmpty?: (d: unknown) => boolean;
 }
 
+const NEVER = () => -1;
+const NOOP_SUB = () => () => {};
+
 /**
  * Fetch `path`, keep it fresh, and say honestly how fresh it is.
  *
@@ -100,80 +384,70 @@ export interface LiveOptions {
  *   stale    a read failed, and what is on screen is older than it looks
  *   error    a read failed and there is nothing to fall back on
  *   empty    the read succeeded and there is genuinely nothing there
+ *
+ * Any number of components may call this with the same path; they share one
+ * request, one cached reading and one clock.
  */
 export function useLive<T>(path: string, opts: LiveOptions = {}): Live<T> {
-  const { interval = 0, skip = false, isEmpty } = opts;
-  const { paused, tick, speed } = useRefresh();
-
-  const [data, setData] = useState<T | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [updatedAt, setUpdatedAt] = useState<number | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
-  const [self, setSelf] = useState(0);
-
-  // Held in a ref so the effect does not re-run when data arrives, which
-  // would restart the timer on every poll and turn a 30s interval into
-  // whatever the round trip happened to be.
-  const hasData = useRef(false);
-  hasData.current = data !== null;
+  const { interval: every = 0, skip = false, isEmpty } = opts;
+  const id = useRef(0);
+  if (id.current === 0) id.current = nextId++;
 
   useEffect(() => {
     if (skip) return;
-    let live = true;
-    let timer: number | undefined;
+    const mine = id.current;
+    subscribe(path, mine, every);
+    return () => unsubscribe(path, mine);
+  }, [path, every, skip]);
 
-    const run = async () => {
-      if (!live) return;
-      setRefreshing(true);
-      try {
-        const d = await api.get<T>(path);
-        if (!live) return;
-        setData(d);
-        setError(null);
-        setUpdatedAt(Date.now());
-      } catch (e) {
-        if (!live) return;
-        // Data already on screen is KEPT. The panel goes stale rather than
-        // blank: an operator reading a two-minute-old number knowingly is
-        // better served than one reading a dash.
-        setError(e instanceof ApiError ? e.message : String(e));
-      } finally {
-        if (live) setRefreshing(false);
-      }
-      if (live && interval > 0 && !paused) {
-        timer = window.setTimeout(run, interval * 1000 * speed);
-      }
-    };
+  const sub = useCallback(
+    (cb: () => void) => {
+      const e = entry(path);
+      e.listeners.add(cb);
+      return () => {
+        e.listeners.delete(cb);
+      };
+    },
+    [path],
+  );
+  const snap = useCallback(() => entry(path).version, [path]);
+  const version = useSyncExternalStore(
+    skip ? NOOP_SUB : sub,
+    skip ? NEVER : snap,
+  );
 
-    run();
-    return () => {
-      live = false;
-      if (timer) window.clearTimeout(timer);
+  const reload = useCallback(() => {
+    if (!skip) void fetchPath(path);
+  }, [path, skip]);
+
+  return useMemo(() => {
+    const e = skip ? undefined : store.get(path);
+    const data = (e?.data ?? null) as T | null;
+    const error = e?.error ?? null;
+    let state: Freshness = "loading";
+    if (error && data === null) state = "error";
+    else if (error) state = "stale";
+    else if (data !== null) state = isEmpty?.(data) ? "empty" : "live";
+    return {
+      data,
+      error,
+      state,
+      updatedAt: e?.updatedAt ?? null,
+      refreshing: !!e?.inflight,
+      reload,
     };
+    // `version` is the change signal; the entry itself is mutable. `isEmpty`
+    // is usually an inline arrow and would otherwise rebuild every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, interval, paused, tick, speed, skip, self]);
-
-  let state: Freshness = "loading";
-  if (error && data === null) state = "error";
-  else if (error) state = "stale";
-  else if (data !== null) state = isEmpty?.(data) ? "empty" : "live";
-
-  return {
-    data,
-    error,
-    state,
-    updatedAt,
-    refreshing,
-    reload: useCallback(() => setSelf((n) => n + 1), []),
-  };
+  }, [version, path, skip, reload]);
 }
 
 /** Seconds since a successful read, ticking once a second for the label. */
 export function useAgeSeconds(updatedAt: number | null): number | null {
   const [, force] = useState(0);
   useEffect(() => {
-    const id = window.setInterval(() => force((n) => n + 1), 1000);
-    return () => window.clearInterval(id);
+    const t = window.setInterval(() => force((n) => n + 1), 1000);
+    return () => window.clearInterval(t);
   }, []);
   if (!updatedAt) return null;
   return Math.max(0, Math.floor((Date.now() - updatedAt) / 1000));
@@ -183,12 +457,6 @@ export function useAgeSeconds(updatedAt: number | null): number | null {
 //
 // How often a page should refetch, named rather than typed as a number at
 // each call site.
-//
-// The audit that produced this: intervals had been chosen one page at a time,
-// so a completed scan -- a historical record that cannot change -- was
-// refetched every 60 seconds, while the page an operator leaves open all day
-// ran six loops on six clocks for 790 requests an hour. Neither number was
-// decided; both were inherited.
 //
 // The question each name answers is "how fast does this data actually
 // change", which is a property of the DATA and not of the page showing it --

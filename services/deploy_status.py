@@ -146,6 +146,11 @@ def _protocols(surv: dict) -> dict:
                                key=lambda k: launchpads.CONFIDENCE_RANK.get(k, 0),
                                default=None) if n else None),
             "issues_through": p.get("issues_through"),
+            # Per-tier counts, so a view can say how many launches are
+            # PROVEN to be this platform (program or provider label) against
+            # how many only traded on its venue. The best tier alone hid that
+            # 105 "Pump.fun" launches could all be venue-only.
+            "by_confidence": dict(got.get("by_confidence") or {}),
             "last_seen_age": got.get("last_seen_age"),
             "attribution": p["attribution_capability"],
             "samples": p.get("samples") or 0, "why": why,

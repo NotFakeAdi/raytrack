@@ -92,7 +92,6 @@ export default function TokenDetail() {
           <>
             <div className="detail-head">
               <div>
-                <Link className="back" to="/admin/tokens">← tokens</Link>
                 <h1>{d.identity.symbol ?? short(d.token, 8, 6)}</h1>
                 <div className="addr">
                   <Chain chain={d.chain} />

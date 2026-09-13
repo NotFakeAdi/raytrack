@@ -703,7 +703,14 @@ cd dashboard/web && npm run build   # tsc -b && vite build
 | File | What it owns |
 |---|---|
 | `src/lib/api.ts` | The only way the app reaches data. Bearer token in sessionStorage; `download()` for authenticated file downloads |
-| `src/lib/refresh.tsx` | Polling, and the five states a panel can be in. A failed refresh goes STALE, never to zeros |
+| `src/lib/refresh.tsx` | The ONE live-data store. `useLive(path)` readers of the same path share one request and one clock (fastest reader wins); failures back off; hidden tabs slow down; a failed refresh goes STALE, never to zeros. `liveStats`/`liveResources` feed Health's "This dashboard" panel |
+| `src/lib/nav.ts` | The page registry. Sidebar, breadcrumbs, Back and the command palette all read `PAGES`; a page missing here is missing everywhere |
+| `src/lib/urlstate.ts` | Tabs, filters, sort and page in the query string (`useUrlState`, `useUrlNumber`, `useUrlFilters`, `useActiveFilters`) |
+| `src/components/Breadcrumbs.tsx` | The global Back: the previous in-app place, else the parent list with its remembered filters |
+| `src/components/CommandPalette.tsx` | Ctrl/Cmd+K. Pages locally, entities from `/search`; routes hits with `hitHref` from `SearchBox.tsx` |
+| `src/components/ErrorBoundary.tsx` | Route-level boundaries: one failed page shows "what failed / retry", the shell survives |
+| `src/components/EventCentre.tsx` | The bell. Derived from `/health` (already polled by the status bar), read/clear kept in localStorage |
+| `src/lib/launchpads.ts` | LIVE / PARTIAL / NOT DETECTED / UNVERIFIED / ERROR, shared by the Launchpads tab and the Command Centre |
 | `src/lib/ui.tsx` | Shared pieces. `num`/`usd`/`pct` return a dash for null, and only for null |
 | `src/lib/intel.ts` | Wallet-intelligence shapes, the status/window vocabulary, and the export helpers |
 | `src/components/DataTable.tsx` | Sortable/paginated table + `ScoreChip` (a number with its reasoning on hover) |
@@ -723,6 +730,20 @@ DATA_DB_PATH=... ADMIN_API_TOKEN=... uvicorn app:app --port 8099
 ```
 
 ## Frontend traps
+
+**Two same-tick URL updates both start from the stale URL.** A page calling
+`setOffset(0)` then `setFilters(...)` loses the offset reset, because each
+`setSearchParams` computes from the params of the last render. `useUrlFilters`
+clears `offset`/`page` itself for exactly this reason — do not "tidy" that out.
+
+**A new poll on a page is a new clock.** The Command Centre is pinned by
+`test_the_command_centre_is_one_request` to `/command` plus one list. A widget
+that needs data gets a section on `/command`, not its own `useLive`. Two
+readers of the SAME path cost one request, so a component and its page should
+agree on the path and interval (see `Activity.tsx`).
+
+**A text filter written to the URL per keystroke is a request per keystroke.**
+Keep the typed value local and write it after a pause (`Tokens.tsx`).
 
 **A descendant selector will reach inside a component you did not mean.**
 `.cand-scores span { display: flex }` also matched the hover card's own spans —
@@ -808,7 +829,14 @@ Do not "fix" a blank column by defaulting it. Check the Coverage page first.
 ## Environment
 
 `.env` is gitignored. Needed: `TELEGRAM_BOT_TOKEN`, `HELIUS_API_KEY`,
-`GMGN_API_KEY`, `TELEGRAM_ADMIN_ID`. Base needs nothing. Runtime state
+`GMGN_API_KEY`, `TELEGRAM_ADMIN_ID`. Base needs nothing.
+
+`HELIUS_DEPLOYER_CALLS_PER_HOUR` (default 300) caps what Solana deployer
+resolution may spend on the Helius key per hour; past it, lookups use the
+public RPC as before. `0` turns Helius off for that path. The same key carries
+the wallet webhooks, so do not raise it without looking at Helius's 429 count
+on `/health` first. **A test that touches Solana resolution must set or clear
+`HELIUS_API_KEY` itself** — a key in your shell changes how many hosts exist. Runtime state
 (`access.json`, watches, wallets) lives on Railway's volume, not in git — the
 local copies are stale and must not be treated as truth.
 

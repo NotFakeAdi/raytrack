@@ -5,13 +5,19 @@
 // alerts in each band the honest answer is that we do not know yet -- which is
 // what this page says, rather than drawing a confident line through four
 // points.
+//
+// ONE question, ONE horizon at a time. The page used to open on the score
+// bands, then every signal at every horizon flattened into one long table,
+// then a chart pinned to 24h whatever horizon was selected -- three answers at
+// three granularities before the reader had decided what they were asking.
+// The breakdown is still here, one click away, and it follows the horizon.
 
-import { useState } from "react";
 import { HBars } from "../lib/charts";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
   Body, Freshly, Panel, Sample, Signal, Stat, Table, Tabs, num, pct,
 } from "../lib/ui";
+import { useUrlState } from "../lib/urlstate";
 
 const HORIZONS = ["5m", "15m", "30m", "1h", "6h", "24h"] as const;
 type H = (typeof HORIZONS)[number];
@@ -36,104 +42,125 @@ interface Buckets {
   note: string;
 }
 
+const rate = (v?: number) => (v != null ? `${v.toFixed(0)}%` : "—");
+const roi = (v?: number) => (v != null ? pct(v) : "—");
+
 export default function Performance() {
-  const [horizon, setHorizon] = useState<H>("24h");
-  const m = useLive<Matrix>("/performance?days=90", { interval: REFRESH.historical });
+  const [horizon, setHorizon] = useUrlState<H>("horizon", "24h", HORIZONS);
+  const [view, setView] = useUrlState<string>("view", "");
+  const full = view === "full";
+
   const b = useLive<Buckets>(`/performance/score?horizon=${horizon}&days=90`,
                              { interval: REFRESH.historical });
+  // The matrix is only needed for the breakdown; closed, it costs nothing.
+  const m = useLive<Matrix>("/performance?days=90",
+                            { interval: REFRESH.historical, skip: !full });
 
   return (
     <>
       <div className="page-head">
         <h1>Performance</h1>
-        <span className="sub">what each signal has actually been worth</span>
+        <span className="sub">does a stronger signal do better?</span>
         <span className="spacer" />
-        <Freshly state={m.state} updatedAt={m.updatedAt} error={m.error} />
+        <Freshly state={b.state} updatedAt={b.updatedAt} error={b.error} />
       </div>
 
-      <Panel title="Does a high Signal Score do better?"
-             note={b.data?.note}>
-        <Tabs value={horizon} onChange={setHorizon} options={HORIZONS} />
+      <Panel
+        title={`Signal score vs outcome · ${horizon}`}
+        actions={
+          <Tabs value={horizon} onChange={setHorizon} options={HORIZONS} />
+        }
+      >
         <Body live={b} empty="No scored alert has been measured yet.">
           {(d) => (
             <>
               <Table
-                head={["Score band", "Sample", "Median", "Positive", "2x", "5x", "10x"]}
+                head={["Score band", "Sample", "Median", "Positive", "2x",
+                       "5x", "10x", "Best", "Worst"]}
                 rows={(d.buckets ?? []).map((r) => [
                   r.band,
                   <Sample n={r.samples} meaningful={r.meaningful} />,
-                  r.median_roi != null ? pct(r.median_roi) : "—",
-                  r.positive_rate != null ? `${r.positive_rate.toFixed(0)}%` : "—",
-                  r.x2_rate != null ? `${r.x2_rate.toFixed(0)}%` : "—",
-                  r.x5_rate != null ? `${r.x5_rate.toFixed(0)}%` : "—",
-                  r.x10_rate != null ? `${r.x10_rate.toFixed(0)}%` : "—",
+                  roi(r.median_roi),
+                  rate(r.positive_rate),
+                  rate(r.x2_rate),
+                  rate(r.x5_rate),
+                  rate(r.x10_rate),
+                  roi(r.best),
+                  roi(r.worst),
                 ])}
               />
-              {/* Said plainly rather than implied by empty cells. */}
               {!(d.buckets ?? []).some((r) => r.meaningful) && (
                 <p className="empty">
-                  No band has reached {num(m.data?.meaningful_sample ?? 10)}{" "}
-                  measured alerts yet, so none of these rates is a finding.
-                  The scoring layer shipped recently; this fills in as alerts
-                  are measured at each horizon.
+                  Not enough measured alerts in any band at {horizon} to draw a
+                  conclusion. Rates below the minimum sample are shown, and
+                  marked, rather than hidden.
                 </p>
               )}
+              {d.note && <p className="note small">{d.note}</p>}
             </>
           )}
         </Body>
       </Panel>
 
-      <Body live={m}>
-        {(d) => (
-          <>
-            <div className="stats" style={{ marginBottom: 12 }}>
-              {(d.totals ?? []).map((t) => (
-                <Stat key={t.kind} label={t.kind.replace(/_/g, " ")}
-                      value={num(t.alerts)}
-                      hint={`${Object.entries(d.coverage[t.kind] ?? {})
-                        .map(([k, v]) => `${v} ${k}`).join(" · ")}`} />
-              ))}
-            </div>
+      <button
+        className="breakdown-toggle"
+        onClick={() => setView(full ? "" : "full")}
+        aria-expanded={full}
+      >
+        {full ? "▾ Hide full breakdown" : "▸ View full breakdown"}
+      </button>
 
-            <Panel title="Every signal at every horizon" note={d.note}>
-              <Table
-                head={["Signal", "Horizon", "Sample", "Median", "Average",
-                       "Positive", "2x", "5x", "10x", "Best", "Worst"]}
-                rows={Object.entries(d.matrix ?? {}).flatMap(([kind, hz]) =>
-                  HORIZONS.filter((h) => hz[h]).map((h) => {
-                    const r = hz[h];
-                    return [
-                      <Signal kind={kind} />, h,
-                      <Sample n={r.samples} meaningful={r.meaningful} />,
-                      r.median_roi != null ? pct(r.median_roi) : "—",
-                      r.avg_roi != null ? pct(r.avg_roi) : "—",
-                      r.positive_rate != null ? `${r.positive_rate.toFixed(0)}%` : "—",
-                      r.x2_rate != null ? `${r.x2_rate.toFixed(0)}%` : "—",
-                      r.x5_rate != null ? `${r.x5_rate.toFixed(0)}%` : "—",
-                      r.x10_rate != null ? `${r.x10_rate.toFixed(0)}%` : "—",
-                      r.best != null ? pct(r.best) : "—",
-                      r.worst != null ? pct(r.worst) : "—",
-                    ];
-                  }),
-                )}
-                empty="No alert has been measured at any horizon yet."
-              />
-            </Panel>
+      {full && (
+        <Body live={m}>
+          {(d) => {
+            const rows = Object.entries(d.matrix ?? {}).filter(
+              ([, hz]) => hz[horizon],
+            );
+            return (
+              <>
+                <div className="stats" style={{ margin: "12px 0" }}>
+                  {(d.totals ?? []).map((t) => (
+                    <Stat key={t.kind} label={t.kind.replace(/_/g, " ")}
+                          value={num(t.alerts)}
+                          hint={Object.entries(d.coverage[t.kind] ?? {})
+                            .map(([k, v]) => `${v} ${k}`).join(" · ")} />
+                  ))}
+                </div>
 
-            <Panel title="Median return by signal, at 24h"
-                   note="Only signals with a measured sample appear. A missing bar is an unmeasured signal, not a flat one.">
-              <HBars
-                rows={Object.entries(d.matrix ?? {}).map(([kind, hz]) => ({
-                  label: kind,
-                  value: hz["24h"]?.median_roi ?? null,
-                  hint: hz["24h"] ? `n=${hz["24h"].samples}` : "",
-                }))}
-                format={(v) => pct(v)}
-              />
-            </Panel>
-          </>
-        )}
-      </Body>
+                <Panel title={`Every signal at ${horizon}`} note={d.note}>
+                  <Table
+                    head={["Signal", "Sample", "Median", "Average", "Positive",
+                           "2x", "5x", "10x", "Best", "Worst"]}
+                    rows={rows.map(([kind, hz]) => {
+                      const r = hz[horizon];
+                      return [
+                        <Signal kind={kind} />,
+                        <Sample n={r.samples} meaningful={r.meaningful} />,
+                        roi(r.median_roi), roi(r.avg_roi), rate(r.positive_rate),
+                        rate(r.x2_rate), rate(r.x5_rate), rate(r.x10_rate),
+                        roi(r.best), roi(r.worst),
+                      ];
+                    })}
+                    empty={`No alert has been measured at ${horizon} yet.`}
+                  />
+                </Panel>
+
+                <Panel title={`Median return by signal · ${horizon}`}
+                       note="A missing bar is an unmeasured signal, not a flat one.">
+                  <HBars
+                    rows={Object.entries(d.matrix ?? {}).map(([kind, hz]) => ({
+                      label: kind,
+                      value: hz[horizon]?.median_roi ?? null,
+                      hint: hz[horizon] ? `n=${hz[horizon].samples}` : "",
+                    }))}
+                    format={(v) => pct(v)}
+                  />
+                </Panel>
+              </>
+            );
+          }}
+        </Body>
+      )}
     </>
   );
 }

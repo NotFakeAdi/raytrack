@@ -1289,9 +1289,9 @@ def search(q: str, limit: int = 12) -> dict:
     out: list[dict] = []
     low = text.lower()
 
-    def add(kind, chain, ident, label, sub):
+    def add(kind, chain, ident, label, sub, **extra):
         out.append({"kind": kind, "chain": chain, "id": ident,
-                    "label": label, "sub": sub})
+                    "label": label, "sub": sub, **extra})
 
     looks_evm = low.startswith("0x") and len(low) == 42
     looks_hash = low.startswith("0x") and len(low) == 66
@@ -1350,11 +1350,12 @@ def search(q: str, limit: int = 12) -> dict:
             # a scan id typed in returned nothing, which reads as "no such
             # scan" rather than "nobody looked".
             for r in engine.query(
-                    "SELECT id, chain, token, ts, scanned, notable "
+                    "SELECT id, chat_id, chain, token, ts, scanned, notable "
                     "FROM scan_snapshots WHERE id=? LIMIT 1", (int(text),)):
                 add("scan", r["chain"], r["id"], f"scan #{r['id']}",
                     f"{r.get('notable') or 0} notable of "
-                    f"{r.get('scanned') or 0}")
+                    f"{r.get('scanned') or 0}",
+                    token=r.get("token"), chat_id=r.get("chat_id"))
             for r in engine.query(
                     "SELECT id, chain, token, symbol, alert_type FROM alerts "
                     "WHERE id=? LIMIT 1", (int(text),)):
@@ -1366,10 +1367,12 @@ def search(q: str, limit: int = 12) -> dict:
     # lookup below -- what is being searched for is often the scan that was
     # just run on it.
     for r in engine.query(
-            "SELECT id, chain, token, ts, scanned, notable FROM scan_snapshots "
-            "WHERE token=? ORDER BY ts DESC LIMIT 3", (key,)) or []:
+            "SELECT id, chat_id, chain, token, ts, scanned, notable FROM "
+            "scan_snapshots WHERE token=? ORDER BY ts DESC LIMIT 3",
+            (key,)) or []:
         add("scan", r["chain"], r["id"], f"scan #{r['id']}",
-            f"{r.get('notable') or 0} notable of {r.get('scanned') or 0}")
+            f"{r.get('notable') or 0} notable of {r.get('scanned') or 0}",
+            token=r.get("token"), chat_id=r.get("chat_id"))
 
     # Live watches are searched too: the thing an operator is looking for is
     # often the one running right now, which may have no stored rows at all.
@@ -1389,22 +1392,54 @@ def search(q: str, limit: int = 12) -> dict:
     # pasting its address found nothing -- and "nothing" is indistinguishable
     # from "never seen", which is the one thing the deployment record exists
     # to be able to answer.
+    #
+    # By address it is one lookup per chain, not one OR across both columns: the
+    # table's indexes lead with `chain` -- (chain, token) and (chain, deployer,
+    # deployed_at) -- so the OR form could use neither and read every
+    # deployment ever recorded, on every keystroke that looked like an address.
+    # The deployer of a contract is a WALLET, and opens as one; it used to be
+    # listed as a "deployment" and open the token page of whatever it made.
+    looks_sol = not low.startswith("0x") and 32 <= len(text) <= 44
     try:
-        for r in engine.query(
-                "SELECT id, chain, token, symbol, deployer, status, "
-                "tradeability, risk_level FROM deployments "
-                "WHERE token=? OR deployer=? LIMIT 6", (key, key)) or []:
-            add("deployment", r["chain"], r["token"],
-                f"${r['symbol']}" if r.get("symbol") else r["token"][:14] + "…",
-                f"deployment · {str(r.get('status') or 'seen').lower()}"
-                + (f" · {str(r['tradeability']).lower()}"
-                   if r.get("tradeability") else ""))
-        if len(text) >= 2 and not looks_evm:
+        if looks_evm or looks_sol:
+            from audit import chains as _chains
+            for c in _chains.ALL:
+                if (c.family == "solana") != looks_sol:
+                    continue
+                for r in engine.query(
+                        "SELECT id, chain, token, symbol, status, "
+                        "tradeability, protocol FROM deployments "
+                        "WHERE chain=? AND token=? LIMIT 1",
+                        (c.key, key)) or []:
+                    add("deployment", r["chain"], r["token"],
+                        f"${r['symbol']}" if r.get("symbol")
+                        else r["token"][:14] + "…",
+                        f"deployment · {str(r.get('status') or 'seen').lower()}"
+                        + (f" · {r['protocol']}" if r.get("protocol") else "")
+                        + (f" · {str(r['tradeability']).lower()}"
+                           if r.get("tradeability") else ""))
+                for r in engine.query(
+                        "SELECT chain, deployer, symbol FROM deployments "
+                        "WHERE chain=? AND deployer=? "
+                        "ORDER BY deployed_at DESC LIMIT 1",
+                        (c.key, key)) or []:
+                    add("wallet", r["chain"], r["deployer"],
+                        r["deployer"][:14] + "…",
+                        f"deployer · latest ${r['symbol']}"
+                        if r.get("symbol") else "deployer")
+        # By symbol: a prefix match can use no index, so it is bounded to the
+        # last 7 days on `ix_deploy_detected` -- the longest window the
+        # Deployments page offers. Unbounded, a symbol nothing matches read
+        # the whole table. Anything older is still found by its address above,
+        # and alerted tokens of any age by the `tokens` lookup.
+        if len(text) >= 2 and not looks_evm and not looks_sol:
+            import time as _time
             for r in engine.query(
                     "SELECT id, chain, token, symbol, status FROM deployments "
-                    "WHERE symbol IS NOT NULL AND LOWER(symbol) LIKE ? "
+                    "WHERE detected_at >= ? AND symbol IS NOT NULL "
+                    "AND LOWER(symbol) LIKE ? "
                     "ORDER BY detected_at DESC LIMIT 6",
-                    (low + "%",)) or []:
+                    (int(_time.time()) - 7 * 86400, low + "%")) or []:
                 add("deployment", r["chain"], r["token"], f"${r['symbol']}",
                     f"deployment · {str(r.get('status') or 'seen').lower()}")
     except Exception:                                        # noqa: BLE001

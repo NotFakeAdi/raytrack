@@ -30,6 +30,7 @@ import Coverage from "./pages/Coverage";
 import ApiUsage from "./pages/ApiUsage";
 import Health from "./pages/Health";
 import Database from "./pages/Database";
+import { RouteError } from "./components/ErrorBoundary";
 import "./styles.css";
 
 // Real paths, not hashes: the server returns index.html for anything under
@@ -56,6 +57,9 @@ const router = createBrowserRouter([
   {
     path: "/admin",
     element: <App />,
+    // A loader or routing failure renders a readable page, never React
+    // Router's developer screen.
+    errorElement: <RouteError />,
     children: [
       { index: true, element: <Overview /> },
       { path: "live", element: <Live /> },

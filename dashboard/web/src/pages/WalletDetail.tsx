@@ -150,7 +150,6 @@ export default function WalletDetail() {
           <>
             <div className="detail-head">
               <div>
-                <Link className="back" to="/admin/wallets">← wallets</Link>
                 <h1 className="mono">{short(w.address, 10, 8)}</h1>
                 <div className="addr">
                   <Chain chain={w.chain} />

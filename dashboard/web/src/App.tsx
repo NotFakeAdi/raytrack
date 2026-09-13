@@ -1,83 +1,143 @@
-// The shell: grouped navigation, the status bar, search, and the token gate.
+// The shell: navigation, the top bar, breadcrumbs, and the token gate.
 //
 // The gate is a convenience, not the security boundary. The server refuses an
 // unauthenticated request whatever this component does -- a browser check is
 // a nicety for whoever is typing, and treating it as protection is how an
 // admin surface ends up open to anyone who can open dev tools.
 //
-// The sidebar is grouped rather than flat because the pages answer different
-// kinds of question: what is happening now, what do we know, what has it been
-// worth, and is the machine healthy. A flat list of fourteen makes an operator
-// read all fourteen every time.
+// One application rather than a row of pages: every route renders inside the
+// same frame, with the same status, the same search (Ctrl/Cmd+K), the same
+// breadcrumb trail and Back link, and an error boundary around the page alone
+// -- so a panel that throws takes down its page, never the terminal.
 
-import { useState } from "react";
-import { NavLink, Outlet } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { getToken, setToken } from "./lib/api";
+import { sidebarGroups } from "./lib/nav";
 import { RefreshProvider } from "./lib/refresh";
+import Breadcrumbs, { useNavMemory } from "./components/Breadcrumbs";
+import CommandPalette from "./components/CommandPalette";
+import ErrorBoundary from "./components/ErrorBoundary";
+import EventCentre from "./components/EventCentre";
 import SearchBox from "./components/SearchBox";
 import StatusBar from "./components/StatusBar";
 
-// §2. Grouped by the question a page answers rather than by which service
-// wrote it. Two changes carry most of the benefit: "Market" split into
-// TOKENS (the things) and left Alerts beside the deployment alerts it is
-// constantly confused with, and Users moved out of Analytics, where it sat
-// next to Performance and Behaviour and looked like a metric.
-//
-// Nothing is removed. Every page that existed is still reachable, at the
-// same route, because a reorganisation that loses a page is a regression
-// wearing a tidy hat.
-const GROUPS: { title: string; pages: [string, string, string][] }[] = [
-  {
-    title: "Command",
-    pages: [
-      ["", "Command centre", "◎"],
-      ["alpha", "Alpha feed", "✦"],
-      ["activity", "Activity", "≡"],
-    ],
-  },
-  {
-    title: "Deployments",
-    pages: [["deployments", "Deployment intel", "◆"]],
-  },
-  {
-    title: "Tokens",
-    pages: [
-      ["live", "Watchboard", "◆"],
-      ["tokens", "Tokens", "◇"],
-      ["alerts", "Wallet alerts", "!"],
-      ["scans", "Scans", "⌕"],
-    ],
-  },
-  {
-    title: "Wallets",
-    pages: [
-      ["discovery", "Discovery", "◎"],
-      ["wallets", "Wallets", "◈"],
-      ["dormant", "Dormant", "◐"],
-      ["candidates", "Candidates", "△"],
-      ["watchers", "Watchers", "◉"],
-      ["rankings", "Rankings", "↑"],
-      ["compare", "Compare", "║"],
-    ],
-  },
-  {
-    title: "Analytics",
-    pages: [
-      ["performance", "Performance", "▲"],
-      ["intelligence", "Behaviour", "❉"],
-    ],
-  },
-  {
-    title: "System",
-    pages: [
-      ["health", "Health", "♥"],
-      ["api", "API usage", "⇄"],
-      ["coverage", "Coverage", "▩"],
-      ["database", "Database", "▤"],
-      ["users", "Users", "◍"],
-    ],
-  },
-];
+type Density = "compact" | "normal" | "dense";
+const DENSITY_KEY = "raytrack.density";
+
+function useDensity(): [Density, (d: Density) => void] {
+  const [d, set] = useState<Density>(() => {
+    try {
+      const v = localStorage.getItem(DENSITY_KEY);
+      return v === "compact" || v === "dense" ? v : "normal";
+    } catch {
+      return "normal";
+    }
+  });
+  const update = (v: Density) => {
+    set(v);
+    try {
+      localStorage.setItem(DENSITY_KEY, v);
+    } catch {
+      /* not remembered; still applied */
+    }
+  };
+  return [d, update];
+}
+
+function Shell({ onSignOut }: { onSignOut: () => void }) {
+  const loc = useLocation();
+  const [drawer, setDrawer] = useState(false);
+  const [density, setDensity] = useDensity();
+  useNavMemory();
+
+  // A drawer left open over the page it just navigated to is in the way.
+  useEffect(() => setDrawer(false), [loc.pathname]);
+
+  return (
+    <div className={`shell density-${density} ${drawer ? "drawer-open" : ""}`}>
+      <nav className="sidenav" aria-label="Main">
+        <div className="brand">
+          <span className="brand-mark">◤</span>
+          <span>
+            RayTrack
+            <em>command</em>
+          </span>
+          <button
+            className="drawer-close"
+            onClick={() => setDrawer(false)}
+            aria-label="Close menu"
+          >
+            ✕
+          </button>
+        </div>
+        {sidebarGroups().map((g) => (
+          <div className="nav-group" key={g.title}>
+            <div className="nav-title">{g.title}</div>
+            {g.pages.map((p) => (
+              <NavLink
+                key={p.path}
+                to={`/admin/${p.path}`}
+                end={p.path === ""}
+                className={({ isActive }) => (isActive ? "active" : "")}
+              >
+                <i>{p.icon}</i>
+                {p.title}
+              </NavLink>
+            ))}
+          </div>
+        ))}
+        <div className="nav-foot">
+          <label className="density" title="Row spacing across every table">
+            <span>Density</span>
+            <select
+              value={density}
+              onChange={(e) => setDensity(e.target.value as Density)}
+            >
+              <option value="compact">compact</option>
+              <option value="normal">normal</option>
+              <option value="dense">dense</option>
+            </select>
+          </label>
+          <button className="signout" onClick={onSignOut}>
+            Sign out
+          </button>
+        </div>
+      </nav>
+      <div className="drawer-veil" onClick={() => setDrawer(false)} />
+
+      <div className="frame">
+        <header className="topbar">
+          <button
+            className="hamburger"
+            onClick={() => setDrawer(true)}
+            aria-label="Open menu"
+          >
+            ☰
+          </button>
+          <SearchBox />
+          <button
+            className="palette-hint"
+            onClick={() => window.dispatchEvent(new Event("raytrack:palette"))}
+            title="Jump to a page or find anything (Ctrl/Cmd+K)"
+          >
+            <kbd>Ctrl</kbd>
+            <kbd>K</kbd>
+          </button>
+          <StatusBar />
+          <EventCentre />
+        </header>
+        <Breadcrumbs />
+        <main>
+          <ErrorBoundary resetKey={loc.pathname}>
+            <Outlet />
+          </ErrorBoundary>
+        </main>
+      </div>
+      <CommandPalette />
+    </div>
+  );
+}
 
 export default function App() {
   const [token, set] = useState(getToken());
@@ -113,52 +173,12 @@ export default function App() {
 
   return (
     <RefreshProvider>
-      <div className="shell">
-        <nav>
-          <div className="brand">
-            <span className="brand-mark">◤</span>
-            <span>
-              RayTrack
-              <em>command</em>
-            </span>
-          </div>
-          {GROUPS.map((g) => (
-            <div className="nav-group" key={g.title}>
-              <div className="nav-title">{g.title}</div>
-              {g.pages.map(([path, label, icon]) => (
-                <NavLink
-                  key={path}
-                  to={`/admin/${path}`}
-                  end={path === ""}
-                  className={({ isActive }) => (isActive ? "active" : "")}
-                >
-                  <i>{icon}</i>
-                  {label}
-                </NavLink>
-              ))}
-            </div>
-          ))}
-          <button
-            className="signout"
-            onClick={() => {
-              setToken("");
-              set("");
-            }}
-          >
-            Sign out
-          </button>
-        </nav>
-
-        <div className="frame">
-          <header className="topbar">
-            <SearchBox />
-            <StatusBar />
-          </header>
-          <main>
-            <Outlet />
-          </main>
-        </div>
-      </div>
+      <Shell
+        onSignOut={() => {
+          setToken("");
+          set("");
+        }}
+      />
     </RefreshProvider>
   );
 }

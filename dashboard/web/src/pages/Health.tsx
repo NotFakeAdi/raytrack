@@ -1,5 +1,6 @@
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { REFRESH, useLive } from "../lib/refresh";
+import { REFRESH, liveResources, liveStats, useLive } from "../lib/refresh";
 import {
   Badge, Body, Chain, Dot, Freshly, Missing, Panel, Stat, Table, num,
 } from "../lib/ui";
@@ -30,8 +31,37 @@ interface H {
   uptime_seconds: number;
 }
 
+/** The dashboard's own row: what this browser tab asked the server for.
+ *  Read from the shared request store, so it costs no request to show. */
+function useDashboardRow(): { pipeline: Pipeline; stats: typeof liveStats;
+                              resources: ReturnType<typeof liveResources> } {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => tick((n) => n + 1), 5000);
+    return () => window.clearInterval(t);
+  }, []);
+  const resources = liveResources();
+  const failing = resources.filter((r) => r.state === "error");
+  const stale = resources.filter((r) => r.state === "stale");
+  const pipeline: Pipeline = failing.length
+    ? { name: "Dashboard", status: "DEGRADED",
+        why: `${failing.length} of ${resources.length} live reads failing: ${
+          failing.map((r) => r.path.split("?")[0]).join(", ")}` }
+    : stale.length
+      ? { name: "Dashboard", status: "DEGRADED",
+          why: `${stale.length} live read(s) showing their last good answer after a failed refresh` }
+      : { name: "Dashboard", status: "HEALTHY",
+          why: `${resources.length} live read(s) answering from this tab` };
+  return { pipeline, stats: { ...liveStats }, resources };
+}
+
 export default function Health() {
   const live = useLive<H>("/health", { interval: REFRESH.active });
+  const dash = useDashboardRow();
+  const pipelines = live.data?.pipelines
+    ? [...live.data.pipelines, dash.pipeline]
+    : null;
+  const minutes = Math.max(1, (Date.now() - dash.stats.startedAt) / 60000);
 
   return (
     <>
@@ -46,14 +76,14 @@ export default function Health() {
           answers "is anything wrong", which is why the page gets opened.
           Every verdict is derived from a counter already on this response,
           so the two cannot disagree. */}
-      {live.data?.pipelines && (
+      {pipelines && (
         <Panel
-          title={`System status — ${live.data.overall ?? "unknown"}`}
-          note="Each part of the pipeline, and one sentence saying why."
+          title={`System health — ${live.data?.overall ?? "unknown"}`}
+          note="Each part of the system, and one sentence saying why. Hover a reason for the technical detail."
         >
           <Table
             head={["", "Part", "State", "Why"]}
-            rows={live.data.pipelines.map((p) => [
+            rows={pipelines.map((p) => [
               <Dot
                 key="d"
                 tone={
@@ -164,6 +194,33 @@ export default function Health() {
                 )}
               </Panel>
             </div>
+
+            <Panel title="This dashboard"
+                   note="Requests this browser tab made to RayTrack's own API. The dashboard never calls a provider directly.">
+              <div className="stats" style={{ marginBottom: 10 }}>
+                <Stat label="Requests" value={num(dash.stats.requests)}
+                      hint={`${(dash.stats.requests / minutes).toFixed(1)}/min since this tab opened`} />
+                <Stat label="Shared" value={num(dash.stats.coalesced)}
+                      hint="asked for while an identical request was in flight" />
+                <Stat label="From memory" value={num(dash.stats.servedCached)}
+                      hint="answered by a read another panel already made" />
+                <Stat label="Failed" value={num(dash.stats.failures)}
+                      tone={dash.stats.failures ? "warn" : undefined} />
+              </div>
+              <Table
+                dense
+                head={["Live read", "Panels", "Every", "State", "Age"]}
+                rows={dash.resources.map((r) => [
+                  <code key="p">{r.path}</code>,
+                  num(r.readers),
+                  r.every ? `${r.every}s` : "once",
+                  <Badge key="s" tone={r.state === "error" ? "bad"
+                    : r.state === "stale" ? "warn" : "ok"}>{r.state}</Badge>,
+                  r.age == null ? "—" : `${Math.round(r.age)}s`,
+                ])}
+                empty="Nothing on this page is polling."
+              />
+            </Panel>
 
             <Panel title="Chains"
                    note="Cannot look for = a signal with no free source on that chain, not one the bot looked for and did not find.">

@@ -1,9 +1,11 @@
-import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
   Body, Chain, Freshly, Panel, Table, TokenLink, ago, num, short,
 } from "../lib/ui";
+import ChainOptions from "../components/ChainOptions";
+import { useUrlState } from "../lib/urlstate";
+import ClearFilters from "../components/ClearFilters";
 
 interface S {
   chain: string; token: string; telegram_id: number | null;
@@ -12,10 +14,12 @@ interface S {
   duration_ms: number | null; ok: number; error: string | null; ts: number;
 }
 
+const FILTER_KEYS = ["chain", "result"] as const;
+
 export default function Scans() {
   const nav = useNavigate();
-  const [chain, setChain] = useState("");
-  const [okOnly, setOkOnly] = useState("");
+  const [chain, setChain] = useUrlState<string>("chain", "");
+  const [okOnly, setOkOnly] = useUrlState<string>("result", "");
   const p = new URLSearchParams({ days: "30", limit: "150" });
   if (chain) p.set("chain", chain);
   if (okOnly) p.set("ok", okOnly);
@@ -37,9 +41,7 @@ export default function Scans() {
         <label>Chain</label>
         <select value={chain} onChange={(e) => setChain(e.target.value)}>
           <option value="">all</option>
-          <option value="solana">solana</option>
-          <option value="base">base</option>
-          <option value="ethereum">ethereum</option>
+          <ChainOptions />
         </select>
         <label>Result</label>
         <select value={okOnly} onChange={(e) => setOkOnly(e.target.value)}>
@@ -47,6 +49,7 @@ export default function Scans() {
           <option value="true">succeeded</option>
           <option value="false">failed</option>
         </select>
+        <ClearFilters keys={FILTER_KEYS} />
       </div>
 
       <Panel title="Scan log"

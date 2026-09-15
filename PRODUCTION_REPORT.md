@@ -1530,12 +1530,124 @@ dashboard routes call `_auth`; the public `/health` carries no secret.
 
 ### Not done in this pass
 
-Slide-over drawers, a bulk-action review, table-controls pass, watchboard
-LIVE/STALE cards, Tokens/Discovery/Candidates lifecycle views, Compare, a
-per-endpoint database audit, EVM creation precision, Telegram mobile QA.
+Everything listed here as not done was done in `.136`-`.140`; see 13h.
 **Postgres: NOT LIVE VERIFIED** -- production reports `backend: sqlite`.
 `test_commands.py` fails 17 checks identically on the commit before this
 pass; the script also exits 0 when it fails.
+
+---
+
+## 13h. Detection that keeps up, and the rest of the finalization brief, 2026-09-15 to 09-16 [live] [test]
+
+`.135` measurement, `.136` Robinhood/BNB resolution, `.137` discovery and
+tickers, `.138` sells and logs, `.139` the mint scan, `.140` store load.
+
+### Why HISTORY_TOO_DEEP was the largest failure [live]
+
+`.135` split resolution by chain, feed and launchpad over a day. Of 1,077
+HISTORY_TOO_DEEP: **Robinhood 782 (73%)**, BNB pool feed 209, Solana 84. Three
+causes, found in order, each hiding the next:
+
+1. **No explorer, so no creation proof.** The creation check needs an explorer;
+   Robinhood has none, so its launches never reached the exact-transaction
+   route. `.136` proves creation from the chain's own state at detection --
+   `eth_getCode` at the block before the first mint, which Robinhood's node
+   answers truthfully for 3,600-7,200 blocks and refuses (not lies about)
+   beyond. Live, 600 blocks: new tokens CONFIRMED, existing ones REFUTED,
+   including one that minted once in one transaction.
+2. **Block times wrong in the chain table.** BNB 0.45s (table: 3), Robinhood
+   0.1s (table: 2). Deadlines read 6.7x and 20x too long, and Robinhood's
+   2,000-block log walk covered three minutes. `.136` corrected both and added
+   `Chain.mint_search_blocks` (Robinhood 2,000,000; BNB 7,000), a mint-filtered
+   search the nodes serve far wider than a full log walk. BNB's free node
+   refuses anything past ~8,000 blocks from the head, paged or not.
+3. **The mint scan itself was days behind.** Measured 2026-09-16: Robinhood's
+   cursor **3,851,748 blocks (about 4.5 days) behind** the head -- 240 blocks a
+   pass against ~600 produced a minute -- so every "first mint" enriched that
+   day was days old, beyond both the proof and the search. Base's cursor had
+   sat for hours on three blocks holding 5,016 mint events: ten blocks
+   answered HTTP 500, thirty "backend response too large", and the narrowing
+   stopped at thirty. `.139`: a two-hour backlog cap (skipped blocks reported
+   as a pass error), several windows a pass, Robinhood 1,500 blocks a window,
+   narrowing to one block on a size refusal or HTTP 500, and a single block
+   refused for size stepped over and named.
+
+Live check with production's cursors (local store, read-only against the
+nodes): Base skipped 129,430 blocks and read 720 (323 events); Robinhood
+skipped 3,851,748 and read 6,000 in four windows (475 events) in 9s. Proven
+Robinhood launches resolved **15 of 15** on the exact-transaction route.
+
+On production after `.139`: Base caught up on the first pass; Robinhood went
+from 72,000 blocks behind (after the jump) to 51,060 ten minutes later while
+its node returned intermittent 429s. About eight minutes later (21:07 UTC,
+`.140` live) it was **40,724 blocks behind** -- the cursor gained 15,000 blocks
+while the head moved 4,664, a net ~1,300 blocks a minute, so on that rate it
+reaches the head in roughly half an hour. Base was 49 blocks behind, Ethereum 8.
+The 24-hour resolution split is still dominated by launches detected before
+`.139` (Robinhood mint feed: 927 HISTORY_TOO_DEEP against 19 resolved); a
+post-fix split is **NOT MEASURED** until that window rolls over. Catching up
+also raised arrivals to 266 a minute against 32.7 enriched a minute, so the
+waiting set grew to 5,171.
+
+### Queue, 24h (`queue.outcomes_24h`, first available 09-15) [live]
+
+| | 09-15 (first read) | 09-16 |
+|---|---|---|
+| Detected | 7,446 | 12,050 |
+| Enriched | 26.5% | 27.7% |
+| NO_DEPLOYER | 16.8% | 13.8% |
+| ESTABLISHED_TOKEN | 5.6% | 5.5% |
+| STALE | 13.9% | 27.3% |
+| Wait p50 / p95 | 28m / 119m | 31m / 120m |
+
+STALE rose with detection volume (arrivals ~53 a pass against ~28-31
+enriched); the queue is capacity-bound, and nothing in this pass raised
+concurrency.
+
+### Bugs found and fixed [test]
+
+| Severity | Bug | Fix |
+|---|---|---|
+| High | Robinhood mint scan 4.5 days behind; every Robinhood launch detected days late | `.139` backlog cap, chunks, 1,500-block windows |
+| High | Base mint scan stuck on a mass-mint range | `.139` narrowing to one block, HTTP 500 narrows |
+| High | Discovery discarded the scan's per-holder facts (`positionUsd` read as `usd`) | `.137` read the scanner's fields; facts kept beside scores |
+| High | Tracked wallets' sells never recorded; no position ever closed | `.138` `_record_leg` from the webhook |
+| High | Robinhood/BNB block times wrong (20x / 6.7x) | `.136` measured values |
+| Medium | Wallet alerts list never sent `intel` -- Signal column blank for every scored alert | `.137` |
+| Medium | Secrets reachable in logs; `tg()` network-failure description carried the bot-token URL onto public `/health` | `.138` stream masking, redaction |
+| Medium | Discovery runs, scans, deployment rows showed addresses where a ticker was known | `.137` `token_labels` / `fill_symbols` |
+| Medium | Deployment card had no launchpad line | `.137`, evidence-only |
+| Medium | Search: scan hits opened the users page; unindexed token-OR-deployer scan | `.134` |
+| Low | Command Centre polled a third endpoint for launchpads | `.134` folded into `/command` |
+| Low | Activity page duplicated the feed's request | `.134` |
+| Low | Clicking a control inside a clickable row also opened the row | `.137` |
+| Low | Token page alert rows reloaded the whole app | `.136` |
+| Low | Claims stamped wall-clock time while the backoff used the pass clock | `.140` |
+
+### Store load [test, local at production-like volume]
+
+160,000 deployments and 400,000 api_usage rows:
+
+| Read | Before | After |
+|---|---|---|
+| `deployer_summary_stats` 24h (Command Centre, 30s) | 1,677 ms | 583 ms, response cached 15s |
+| `usage.summary` + `breakdown` 24h (API usage) | ~3,000 ms a load | cached 60s |
+| `queue_health` all-time totals | full GROUP BY every pass | once per 10 min |
+| waiting-row filters | full scan (`COALESCE`) | `ix_deploy_queue` |
+
+### Dashboard and Telegram
+
+Every page named in the brief was opened against a seeded store and checked
+for errors, including detail pages, quick views, filters and Back. Telegram
+at phone width in the bot's DM: /deployerstatus (and its Launchpads tab, which
+edits in place), /deployintel, /watchlist -- two short buttons a row, nothing
+clipped. The Helius webhook on the new key: active, 92 addresses.
+
+### Still not verified
+
+**Postgres: NOT LIVE VERIFIED** (production runs SQLite). Per-route API
+latency and DB query counts are on the admin `/health`, which needs the admin
+token and was not read in production.
 
 ---
 

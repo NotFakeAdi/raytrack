@@ -74,7 +74,7 @@ export default function UserDetail() {
                   head={["When", "Token", "Chain", "Holders", "Result"]}
                   rows={(d.scans ?? []).map((s) => [
                     `${ago(s.ts)} ago`,
-                    <TokenLink chain={s.chain} token={s.token} symbol={null} />,
+                    <TokenLink chain={s.chain} token={s.token} symbol={(s as { symbol?: string | null }).symbol} />,
                     <Chain chain={s.chain} />,
                     num(s.holders_read),
                     s.ok ? <span className="ok">ok</span>

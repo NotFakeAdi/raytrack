@@ -86,6 +86,31 @@ interface Legacy {
   note: string;
 }
 
+/** Where this wallet stands in the lifecycle, from the four stores that say. */
+function Stage({ status, watcher, tracked }: {
+  status: string; watcher: string | undefined;
+  tracked: { tier: string | null } | null | undefined;
+}) {
+  const steps: [string, boolean][] = [
+    ["observed", true],
+    ["candidate", ["CANDIDATE", "REVIEWED", "WATCHER"].includes(status)],
+    ["approved", ["REVIEWED", "WATCHER"].includes(status)],
+    ["watcher", watcher === "active"],
+    ["tracked", !!tracked],
+  ];
+  return (
+    <span className="stage-line" title="Observed → candidate → approved → watcher → tracked">
+      {steps.map(([label, on], i) => (
+        <span key={label} className={on ? "stage on" : "stage"}>
+          {i > 0 && <span className="stage-sep">›</span>}
+          {label}
+          {label === "tracked" && tracked?.tier ? ` (${tracked.tier}-tier)` : ""}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 const SHOWN = ["smart_money", "trader", "bot", "whale", "kol_like", "sniper",
                "machine", "arbitrage", "investor", "market_maker"];
 
@@ -158,6 +183,8 @@ export default function WalletDetail() {
                   <Badge tone={status === "WATCHER" ? "ok" : "info"}>
                     {status.toLowerCase()}
                   </Badge>
+                  <Stage status={status} watcher={watcher?.status}
+                         tracked={(w as unknown as { tracked?: { tier: string | null } | null }).tracked} />
                   {w.status?.default && (
                     <em className="muted small">
                       default — nobody has triaged this wallet
@@ -188,6 +215,11 @@ export default function WalletDetail() {
             {/* ---------------------------------------------- the three axes */}
             <div className="stats" style={{ marginBottom: 12 }}>
               <Stat
+                label={<Term name="Wallet Quality" />} big
+                value={<ScoreChip value={scoreOf("smart_money")} />}
+                hint="how good a trader it looks like"
+              />
+              <Stat
                 label={<Term name="Discovery Value" />} big
                 value={
                   <ScoreChip
@@ -207,11 +239,6 @@ export default function WalletDetail() {
                              absent="too little evidence to rate our own confidence" />
                 }
                 hint="how much to believe the rest of this page"
-              />
-              <Stat
-                label={<Term name="Wallet Quality" />}
-                value={<ScoreChip value={scoreOf("smart_money")} />}
-                hint="how good a trader it looks like"
               />
               <Stat label="Automation"
                     value={<ScoreChip value={scoreOf("bot")} good={101} poor={-1} />}
@@ -251,6 +278,34 @@ export default function WalletDetail() {
               </div>
             )}
 
+            {((w as unknown as { deployments?: unknown[] }).deployments ?? []).length > 0 && (
+              <Panel title="Tokens this wallet deployed"
+                     note="From the deployment record. Signal, tradeability and risk are separate verdicts.">
+                <Table
+                  dense
+                  head={["Token", "Launchpad", "Deployed", "Outcome", "Signal",
+                         "Tradeability", "Risk"]}
+                  rows={((w as unknown as { deployments: {
+                    token: string; symbol: string | null; protocol: string | null;
+                    detected_at: number; deployed_at: number | null;
+                    disposition: string | null; score: number | null;
+                    tradeability: string | null; risk_level: string | null;
+                  }[] }).deployments).map((x) => [
+                    <TokenLink chain={w.chain} token={x.token} symbol={x.symbol} />,
+                    x.protocol ?? <span className="muted">—</span>,
+                    `${ago(x.deployed_at ?? x.detected_at)} ago`,
+                    x.disposition ?? <span className="muted">—</span>,
+                    x.score != null ? x.score.toFixed(0) : <span className="muted">—</span>,
+                    (x.tradeability ?? "not checked").replace(/_/g, " ").toLowerCase(),
+                    x.risk_level ?? <span className="muted">not checked</span>,
+                  ])}
+                />
+              </Panel>
+            )}
+
+            {/* Methodology, one click away rather than the first screen. */}
+            <details className="pipeline-detail">
+              <summary>Evidence and methodology — what we actually hold about this wallet</summary>
             <Panel
               title="What we actually hold about this wallet"
               note={cov.data?.note}
@@ -283,6 +338,7 @@ export default function WalletDetail() {
                 )}
               </Body>
             </Panel>
+            </details>
 
             <Panel title="Status and watcher"
                    note="Every move is stored with who made it and why.">

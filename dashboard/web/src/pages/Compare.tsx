@@ -15,7 +15,7 @@ import { ScoreChip } from "../components/DataTable";
 import { ApiError, api } from "../lib/api";
 import { COMPARE_ROWS } from "../lib/compare-rows";
 import { WINDOWS } from "../lib/intel";
-import { Badge, Chain, Loading, Panel, WalletLink, num } from "../lib/ui";
+import { Badge, Chain, Loading, Panel, WalletLink } from "../lib/ui";
 
 export interface CompareRow {
   chain: string;
@@ -29,6 +29,10 @@ export interface CompareRow {
   data_quality: string | null;
   status: string | null;
   trust: { score: number | null; band: string; why: string[]; cautions: string[] };
+  wallet_quality: number | null;
+  early_entry: number | null;
+  exits: { median_capture: number | null; measured: number };
+  consistency: number | null;
   windows: Record<string, Record<string, number | null>>;
 }
 
@@ -143,14 +147,6 @@ export default function Compare() {
                           <li key={c} className="muted">{c}</li>
                         ))}
                       </ul>
-                    </td>
-                  ))}
-                </tr>
-                <tr>
-                  <th>Sightings</th>
-                  {rows.map((r) => (
-                    <td key={r.address}>
-                      {num(r.observations)} across {num(r.unique_tokens)} tokens
                     </td>
                   ))}
                 </tr>

@@ -22,7 +22,7 @@ import {
   ago, num, pct, stamp, usd,
 } from "../lib/ui";
 import ChainOptions from "../components/ChainOptions";
-import { useUrlFilters, useUrlNumber } from "../lib/urlstate";
+import { useUrlFilters, useUrlNumber, useUrlState } from "../lib/urlstate";
 
 interface Row {
   chain: string;
@@ -135,6 +135,11 @@ export default function Dormant() {
   const nav = useNavigate();
   const [f, setF] = useUrlFilters(empty);
   const [offset, setOffset] = useUrlNumber("offset", 0);
+  // Part 27. The default answers three questions -- who woke up, how long
+  // were they gone, what did they do -- in seven columns. The rest of the
+  // evidence the scorer judged on is one switch away, not the first screen.
+  const [cols, setCols] = useUrlState<"answer" | "evidence">(
+    "cols", "answer", ["answer", "evidence"]);
 
   const query = { ...f, limit: 150, offset };
   const live = useLive<Payload>(`/intel/dormant?${filterParams(query)}`, {
@@ -295,6 +300,12 @@ export default function Dormant() {
     },
   ];
 
+  const ANSWER = ["wallet", "token", "gap", "confidence", "buy_usd",
+                  "signal_score", "peak_roi_pct", "observed_at", "actions"];
+  const shown = cols === "answer"
+    ? ANSWER.map((k) => columns.find((c) => c.key === k)!).filter(Boolean)
+    : columns;
+
   return (
     <>
       <div className="page-head">
@@ -375,6 +386,12 @@ export default function Dormant() {
           Clear all
         </button>
         <span className="spacer" />
+        <label>Columns</label>
+        <select value={cols}
+                onChange={(e) => setCols(e.target.value as "answer" | "evidence")}>
+          <option value="answer">who woke up</option>
+          <option value="evidence">all evidence</option>
+        </select>
         <ExportMenu
           label="Download these"
           run={(fmt) => {
@@ -409,7 +426,7 @@ export default function Dormant() {
           {(d) => (
             <DataTable
               rows={d.rows}
-              columns={columns}
+              columns={shown}
               dense
               rowKey={(r) => `${r.chain}:${r.wallet}:${r.alert_id}`}
               onRow={(r) => nav(`/admin/wallets/${r.chain}/${r.wallet}`)}

@@ -1,9 +1,9 @@
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { StackedBars } from "../lib/charts";
 import { useLive } from "../lib/refresh";
 import {
   Body, Chain, Freshly, Panel, Sample, Signal, Stat, Table, Tabs, TokenLink,
-  ago, num, pct, usd,
+  WalletLink, ago, num, pct, usd,
 } from "../lib/ui";
 import ChainOptions from "../components/ChainOptions";
 import { useUrlState } from "../lib/urlstate";
@@ -21,6 +21,8 @@ interface Alert {
   performance: Record<string, number | null>;
   intel: { signal_score: number | null; buy_significance: number | null;
            signal_band: string | null } | null;
+  /** The largest buyer named on the alert. */
+  lead_wallet: { wallet: string; buy_usd: number | null; labels: string[] } | null;
 }
 interface Sig {
   signal: string; samples: number; meaningful: boolean; median_roi: number;
@@ -59,8 +61,11 @@ export default function Alerts() {
   return (
     <>
       <div className="page-head">
-        <h1>Alerts</h1>
-        <span className="sub">what fired, and what came of it</span>
+        <h1>Wallet alerts</h1>
+        <span className="sub">
+          buys by tracked and watched wallets — deployment alerts are in{" "}
+          <Link to="/admin/deployments">Deployment intel</Link>
+        </span>
         <span className="spacer" />
         <Freshly state={alerts.state} updatedAt={alerts.updatedAt}
                  error={alerts.error} />
@@ -164,33 +169,44 @@ export default function Alerts() {
              note="Click a row for the full reasoning and outcome.">
         <Body live={alerts} empty="No alert matches these filters.">
           {(d) => (
+            // Part 24: time, token, chain, type, wallet, signal, outcome.
+            // The outcome column follows the horizon picked above; every
+            // horizon is on the alert's own page.
             <Table
-              head={["When", "Token", "Chain", "Type", "Signal", "Buy sig",
-                     "D/F/W", "Entry mc", ...HORIZONS, "Peak"]}
+              head={["When", "Token", "Chain", "Type", "Wallet", "Signal",
+                     "Entry mc", `Outcome ${horizon}`, "Peak"]}
               onRow={(i) => nav(`/admin/alerts/${d.alerts[i].id}`)}
-              rows={d.alerts.map((a) => [
-                `${ago(a.triggered_at)} ago`,
-                <TokenLink chain={a.chain} token={a.token} symbol={a.symbol} />,
-                <Chain chain={a.chain} />,
-                <Signal kind={a.alert_type} />,
-                a.intel?.signal_score != null
-                  ? <b className={a.intel.signal_score >= 70 ? "ok" : ""}>
-                      {a.intel.signal_score.toFixed(0)}
-                    </b>
-                  : <span className="muted">—</span>,
-                a.intel?.buy_significance != null
-                  ? a.intel.buy_significance.toFixed(0)
-                  : <span className="muted">—</span>,
-                `${a.dormant_count}/${a.freshie_count}/${a.whale_count}`,
-                usd(a.trigger_mcap),
-                ...HORIZONS.map((h) => {
-                  const v = a.performance?.[h];
-                  return v == null ? <span className="muted">—</span>
-                    : <span className={v >= 0 ? "ok" : "bad"}>{pct(v)}</span>;
-                }),
-                a.peak_roi_pct != null ? pct(a.peak_roi_pct)
-                  : <span className="muted">pending</span>,
-              ])}
+              rows={d.alerts.map((a) => {
+                const v = a.performance?.[horizon];
+                return [
+                  `${ago(a.triggered_at)} ago`,
+                  <TokenLink chain={a.chain} token={a.token} symbol={a.symbol} />,
+                  <Chain chain={a.chain} />,
+                  <span title={`dormant ${a.dormant_count} · fresh ${a.freshie_count} · whale ${a.whale_count}`}>
+                    <Signal kind={a.alert_type} />
+                  </span>,
+                  a.lead_wallet
+                    ? <span>
+                        <WalletLink chain={a.chain} address={a.lead_wallet.wallet} />
+                        {a.wallets_involved > 1 && (
+                          <span className="muted small"> +{a.wallets_involved - 1}</span>
+                        )}
+                      </span>
+                    : <span className="muted">—</span>,
+                  a.intel?.signal_score != null
+                    ? <b className={a.intel.signal_score >= 70 ? "ok" : ""}
+                         title={a.intel.buy_significance != null
+                           ? `buy significance ${a.intel.buy_significance.toFixed(0)}` : undefined}>
+                        {a.intel.signal_score.toFixed(0)}
+                      </b>
+                    : <span className="muted" title="fired before signal scoring existed">—</span>,
+                  usd(a.trigger_mcap),
+                  v == null ? <span className="muted">not measured</span>
+                    : <span className={v >= 0 ? "ok" : "bad"}>{pct(v)}</span>,
+                  a.peak_roi_pct != null ? pct(a.peak_roi_pct)
+                    : <span className="muted">pending</span>,
+                ];
+              })}
             />
           )}
         </Body>

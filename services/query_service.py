@@ -123,10 +123,40 @@ def alerts(limit: int = 50, chain: str | None = None,
         f"ath_price, peak_roi_pct, max_drawdown_pct "
         f"FROM alerts WHERE {' AND '.join(where)} "
         f"ORDER BY triggered_at DESC LIMIT ?", (*args, limit))
-    perf = _performance_map([r["id"] for r in rows])
+    ids = [r["id"] for r in rows]
+    perf = _performance_map(ids)
+    # The alert-time scores. The Alerts page has always read `intel`, and this
+    # route never sent it -- so its Signal column, "Scored" and "Median
+    # signal" were blank for every alert that HAD a score. The token page's
+    # route sent it; this one did not.
+    intel_map = _intel_map(ids)
+    lead = _lead_wallets(ids)
     for r in rows:
         r["performance"] = perf.get(r["id"], {})
+        r["intel"] = intel_map.get(r["id"])
+        r["lead_wallet"] = lead.get(r["id"])
     return {"ok": True, "alerts": rows}
+
+
+def _lead_wallets(alert_ids: list[int]) -> dict[int, dict]:
+    """The largest buyer named on each alert, in one query. Part 24: a
+    wallet alert without its wallet is half a row."""
+    if not alert_ids:
+        return {}
+    marks = ",".join("?" for _ in alert_ids)
+    out: dict[int, dict] = {}
+    try:
+        for w in engine.query(
+                f"SELECT alert_id, wallet, buy_usd, labels FROM alert_wallets "
+                f"WHERE alert_id IN ({marks})", tuple(alert_ids)) or []:
+            best = out.get(w["alert_id"])
+            if best is None or (w.get("buy_usd") or 0) > (best.get("buy_usd") or 0):
+                out[w["alert_id"]] = {"wallet": w["wallet"],
+                                      "buy_usd": w.get("buy_usd"),
+                                      "labels": engine.decode(w.get("labels")) or []}
+    except Exception:                                        # noqa: BLE001
+        return {}
+    return out
 
 
 @_safe({"ok": False})
@@ -744,12 +774,14 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
             (deployment["id"],), default=0)
 
     ch = chains.get(chain)
+    known_as = token_labels([(chain, addr)]).get((chain, addr)) or {}
     return {
         "ok": True, "chain": chain, "token": addr,
         "identity": {
-            "symbol": (row or {}).get("symbol") or (alerts_rows[0]["symbol"]
-                                                    if alerts_rows else None),
-            "name": (row or {}).get("name"),
+            "symbol": ((row or {}).get("symbol")
+                       or (alerts_rows[0]["symbol"] if alerts_rows else None)
+                       or known_as.get("symbol")),
+            "name": (row or {}).get("name") or known_as.get("name"),
             "decimals": (row or {}).get("decimals"),
             "holder_count": (row or {}).get("holder_count"),
             "first_seen": (row or {}).get("first_seen"),
@@ -1320,6 +1352,86 @@ def intelligence(limit: int = 15) -> dict:
 
 # ---------------------------------------------------------------- search ----
 
+def token_labels(pairs: list) -> dict:
+    """A token's ticker and name, from everything the store knows about it.
+
+    Many tables record a symbol -- the token row, a deployment, an alert, a
+    discovery run, a watch -- and each page used to read only its own, so a
+    token known by name in one place showed as a raw address in another. This
+    is the one place that asks all of them, in batched reads keyed on
+    (chain, token), and returns {(chain, token): {"symbol", "name"}} for the
+    ones it could name. Nothing is guessed and no provider is called.
+    """
+    keys = [(c, norm_address(c, t)) for c, t in dict.fromkeys(pairs or [])
+            if c and t]
+    out: dict = {}
+    if not keys:
+        return out
+
+    def batch(sql_head: str, col: str):
+        todo = [k for k in keys if k not in out or not out[k].get("symbol")]
+        for i in range(0, len(todo), 200):
+            chunk = todo[i:i + 200]
+            marks = ",".join("(?,?)" for _ in chunk)
+            flat: list = []
+            for c, t in chunk:
+                flat += [c, t]
+            try:
+                rows = engine.query(
+                    f"{sql_head} WHERE (chain, {col}) IN ({marks})",
+                    tuple(flat)) or []
+            except Exception:                                # noqa: BLE001
+                rows = []
+            for r in rows:
+                k = (r["chain"], r["token"])
+                cur = out.setdefault(k, {"symbol": None, "name": None})
+                cur["symbol"] = cur["symbol"] or r.get("symbol")
+                cur["name"] = cur["name"] or r.get("name")
+
+    batch("SELECT chain, address AS token, symbol, name FROM tokens", "address")
+    batch("SELECT chain, token, symbol, name FROM deployments", "token")
+    batch("SELECT DISTINCT chain, token, symbol, NULL AS name FROM alerts",
+          "token")
+    batch("SELECT chain, token, symbol, NULL AS name FROM discovery_runs", "token")
+    # Watches carry their symbol in the live registry.
+    try:
+        from . import watch_service
+        for w in watch_service.listing()["watches"]:
+            k = (w.get("chain"), norm_address(w.get("chain"), w.get("mint")))
+            if k in dict.fromkeys(keys) and w.get("symbol"):
+                cur = out.setdefault(k, {"symbol": None, "name": None})
+                cur["symbol"] = cur["symbol"] or w["symbol"]
+    except Exception:                                        # noqa: BLE001
+        pass
+    return {k: v for k, v in out.items() if v.get("symbol") or v.get("name")}
+
+
+def fill_symbols(rows, *, token_key: str = "token", chain_key: str = "chain"):
+    """Give every row that names a token by address its ticker, where the
+    store knows one. In place, one batched lookup, returns the rows.
+
+    The dashboard showed raw addresses wherever a table happened not to carry
+    a symbol of its own -- every scan, and any deployment or alert whose own
+    row was written before the name was read -- although another table had
+    the name all along. A row that already has a symbol keeps it.
+    """
+    if not rows:
+        return rows
+    need = [(r.get(chain_key), r.get(token_key)) for r in rows
+            if isinstance(r, dict) and not r.get("symbol")
+            and r.get(chain_key) and r.get(token_key)]
+    if not need:
+        return rows
+    names = token_labels(need)
+    for r in rows:
+        if isinstance(r, dict) and not r.get("symbol") and r.get(token_key):
+            v = names.get((r.get(chain_key),
+                           norm_address(r.get(chain_key) or "", r.get(token_key))))
+            if v and v.get("symbol"):
+                r["symbol"] = v["symbol"]
+    return rows
+
+
 @_safe({"ok": False, "results": []})
 def search(q: str, limit: int = 12) -> dict:
     """Resolve one box of text to the thing it names.
@@ -1496,6 +1608,45 @@ def search(q: str, limit: int = 12) -> dict:
                     f"deployment · {str(r.get('status') or 'seen').lower()}")
     except Exception:                                        # noqa: BLE001
         pass
+
+    # A contract the tokens table does not hold can still be known by name --
+    # from a discovery run, a scan, a deployment or an alert. Searched by its
+    # address it should come back as its TICKER, and link to its page.
+    if looks_evm or looks_sol:
+        from audit import chains as _chains
+        # A deployment hit already opens the token page; a second "token" row
+        # for the same contract would be the same destination listed twice.
+        have = {(r["chain"], str(r["id"])) for r in out
+                if r["kind"] in ("token", "deployment")}
+        cands = [(c.key, key) for c in _chains.ALL
+                 if (c.family == "solana") == bool(looks_sol)]
+        scanned = [(r["chain"], r["token"]) for r in engine.query(
+            "SELECT DISTINCT chain, token FROM scan_snapshots WHERE token=? "
+            "LIMIT 5", (key,)) or []]
+        for (c, t), v in token_labels(cands + scanned).items():
+            if (c, t) not in have and t == key:
+                add("token", c, t, f"${v['symbol']}" if v.get("symbol")
+                    else (v.get("name") or t[:12]),
+                    v.get("name") or "token")
+
+    # Every token-shaped hit named by its ticker where any table knows one.
+    names = token_labels([(r["chain"], str(r["id"])) for r in out
+                          if r["kind"] in ("token", "deployment") and r["chain"]]
+                         + [(r["chain"], r.get("token")) for r in out
+                            if r["kind"] == "scan" and r.get("token")])
+    for r in out:
+        if r["kind"] in ("token", "deployment") and r["chain"]:
+            v = names.get((r["chain"], str(r["id"]))) or {}
+            if v.get("symbol") and not str(r["label"]).lstrip("$"):
+                r["label"] = f"${v['symbol']}"
+            elif v.get("symbol") and str(r["label"]).startswith(str(r["id"])[:6]):
+                r["label"] = f"${v['symbol']}"
+            r["symbol"] = v.get("symbol")
+        elif r["kind"] == "scan" and r.get("token"):
+            v = names.get((r["chain"], r["token"])) or {}
+            if v.get("symbol"):
+                r["sub"] = f"${v['symbol']} · {r['sub']}"
+                r["symbol"] = v["symbol"]
 
     seen, uniq = set(), []
     for r in out:

@@ -272,9 +272,11 @@ def alerts(limit: int = Query(50, le=200), chain: str | None = None,
            outcome: str | None = None,
            authorization: str | None = Header(default=None)):
     _auth(authorization)
-    return query_service.alerts(limit=limit, chain=chain,
-                                alert_type=alert_type, token=token,
-                                days=days, outcome=outcome)
+    out = query_service.alerts(limit=limit, chain=chain,
+                               alert_type=alert_type, token=token,
+                               days=days, outcome=outcome)
+    query_service.fill_symbols((out or {}).get("alerts") or [])
+    return out
 
 
 @router.get("/alerts/series")
@@ -443,15 +445,22 @@ def scans(days: int = Query(30, ge=1, le=365), limit: int = Query(100, le=500),
           ok: bool | None = None,
           authorization: str | None = Header(default=None)):
     _auth(authorization)
-    return query_service.scans(limit=limit, days=days, chain=chain,
-                               telegram_id=telegram_id, ok=ok)
+    out = query_service.scans(limit=limit, days=days, chain=chain,
+                              telegram_id=telegram_id, ok=ok)
+    # A scan row stores the contract and never its name.
+    query_service.fill_symbols((out or {}).get("scans") or [])
+    return out
 
 
 @router.get("/users/{telegram_id}")
 def user_detail(telegram_id: int, days: int = Query(90, ge=1, le=3650),
                 authorization: str | None = Header(default=None)):
     _auth(authorization)
-    return query_service.user_detail(telegram_id, days=days)
+    out = query_service.user_detail(telegram_id, days=days)
+    for key in ("scans", "watches", "alerts"):
+        if isinstance((out or {}).get(key), list):
+            query_service.fill_symbols(out[key])
+    return out
 
 
 @router.get("/api-usage")
@@ -1260,8 +1269,8 @@ def intel_alpha(limit: int = Query(40, le=200), chain: str | None = None,
                 authorization: str | None = Header(default=None)):
     """The high-value feed. Thresholds, not a recency sort -- §33."""
     _auth(authorization)
-    return {"rows": wallet_intel.alpha(limit=limit, chain=chain,
-                                       since_ts=since_ts),
+    return {"rows": query_service.fill_symbols(
+                wallet_intel.alpha(limit=limit, chain=chain, since_ts=since_ts)),
             "thresholds": {"min_signal": wallet_intel.ALPHA_MIN_SIGNAL,
                            "min_buy_usd": wallet_intel.ALPHA_MIN_BUY_USD,
                            "min_worth_usd": wallet_intel.ALPHA_MIN_WORTH_USD}}
@@ -1627,17 +1636,30 @@ async def discovery_start(request: Request,
     if not run_id:
         raise HTTPException(503, "the durable store is unavailable")
 
+    started = time.time()
     try:
-        holders = await wallet_discovery.read_holders(ch.key, token)
+        holders, summary = await wallet_discovery.read_holders_and_token(
+            ch.key, token)
     except Exception as e:
+        from audit.redact import redact
         wallet_discovery.finish_run(
             run_id, counts={}, status=wallet_discovery.FAILED,
-            error=f"{type(e).__name__}: {str(e)[:200]}")
+            error=f"{type(e).__name__}: {redact(e)[:200]}")
         raise HTTPException(502, f"could not read holders: {type(e).__name__}")
 
+    # The scan read the token's ticker, name and market. Kept on the run, so
+    # the page and the run history name the token rather than its address.
+    symbol = body.get("symbol") or summary.get("symbol")
+    context = {**(body.get("token_context") or {}),
+               **{k: v for k, v in summary.items() if v is not None}}
+    wallet_discovery.set_token(run_id, symbol=symbol, token_context=context)
+
     out = wallet_discovery.analyse(
-        ch.key, token, holders, run_id=run_id, symbol=body.get("symbol"),
-        token_context=body.get("token_context"))
+        ch.key, token, holders, run_id=run_id, symbol=symbol,
+        token_context=context)
+    wallet_discovery.set_cost(run_id,
+                              duration_ms=(time.time() - started) * 1000,
+                              provider_calls=summary.get("provider_calls"))
     return {"ok": True, "run_id": run_id, **(out or {"counts": {}})}
 
 
@@ -1706,6 +1728,7 @@ def deployments_list(window: str = Query("24h"), chain: str | None = None,
     since = _deploy_since(window)
     rows = deploy_store.recent(since=since, chain=chain, excluded=excluded,
                                order=order, limit=limit)
+    query_service.fill_symbols(rows)
     return {"window": window, "since": since,
             "deployments": [_with_validation(r) for r in rows],
             "count": len(rows)}
@@ -1792,6 +1815,7 @@ def deployments_alerts(window: str = Query("24h"), trigger: str | None = None,
     # look like duplicate deployments.
     rows = deploy_store.recent_alerts_grouped(since=since, trigger=trigger,
                                               limit=limit)
+    query_service.fill_symbols(rows)
     # §19: the ALERTS table shows tradeability and risk beside the signal, so
     # a reader can see at a glance that a 98 sat on an unsellable token.
     #

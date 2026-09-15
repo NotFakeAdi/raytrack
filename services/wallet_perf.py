@@ -743,6 +743,30 @@ def compare(wallets: list, windows_wanted=("30d", "90d", "1y", "all")) -> dict:
         row.update({k: reg.get(k) for k in
                     ("worth_usd", "worth_kind", "data_quality")})
         row["discovery_value"] = reg.get("discovery_value")
+
+        # Part 29 asks for quality, entry, exits and consistency beside the
+        # three axes. Each is read from where it is already measured; none is
+        # computed here, and an unmeasured one stays None.
+        q = engine.one("SELECT score FROM wallet_scores WHERE chain=? AND "
+                       "wallet=? AND kind='smart_money'", (chain, addr)) or {}
+        row["wallet_quality"] = q.get("score")
+        early = engine.one(
+            "SELECT early_entry FROM discovery_wallets WHERE chain=? AND "
+            "wallet=? AND early_entry IS NOT NULL ORDER BY run_id DESC LIMIT 1",
+            (chain, addr)) or {}
+        row["early_entry"] = early.get("early_entry")
+        cap = profit_capture(chain, addr) or {}
+        row["exits"] = {"median_capture": cap.get("median_capture"),
+                        "measured": cap.get("measured") or 0}
+        # Consistency is the discovery score's own part -- how widely the
+        # results are spread across tokens rather than one lucky contract --
+        # as a share of what that part can earn. None when it was not scored.
+        from intel import discovery as _disc
+        parts = ((_disc.score(stats).as_dict().get("evidence") or {})
+                 .get("parts") or {})
+        cons = parts.get("consistency")
+        row["consistency"] = (round(100.0 * cons / _disc.WEIGHTS["consistency"])
+                              if cons is not None else None)
         rows.append(row)
     return {"rows": rows,
             "note": "Laid out, not scored - the axes disagree and the reader "

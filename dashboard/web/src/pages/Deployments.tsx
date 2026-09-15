@@ -17,6 +17,7 @@ import { useUrlState } from "../lib/urlstate";
 import { download } from "../lib/api";
 import { REFRESH, useLive } from "../lib/refresh";
 import { type Launchpads, lpStatus, strong } from "../lib/launchpads";
+import QuickView, { usePeek } from "../components/QuickView";
 import {
   Badge,
   Chain,
@@ -386,6 +387,7 @@ export default function Deployments() {
   const [window_, setWindow] = useUrlState("window", "24h", WINDOWS);
   const [chain, setChain] = useUrlState<string>("chain", "");
   const [trigger, setTrigger] = useUrlState<string>("trigger", "");
+  const [, peek] = usePeek();
   // §1: details COLLAPSED by default. The panel's job is to answer the
   // question in seven lines; the full policy is one click away.
   const [showRules, setShowRules] = useState(false);
@@ -491,6 +493,7 @@ export default function Deployments() {
 
   return (
     <div className="page">
+      <QuickView />
       <header className="page-head">
         <h1>Deployment Intelligence</h1>
         <p className="sub">
@@ -965,10 +968,11 @@ export default function Deployments() {
                 : "Resolution",
               "Alert",
             ]}
+            onRow={(i) => peek("token", feed[i].chain, feed[i].token)}
             rows={feed.map((d) => [
               ago(d.detected_at),
               <span key="t">
-                <Chain chain={d.chain} /> ${d.symbol ?? "?"}{" "}
+                <Chain chain={d.chain} /> {d.symbol ? `$${d.symbol}` : <span className="muted">unnamed</span>}{" "}
                 <Copy value={d.token} />
               </span>,
               // §5. A mint, a pool and a confirmed creation are three
@@ -1313,6 +1317,7 @@ export default function Deployments() {
               "Wealth",
               "Resolution",
             ]}
+            onRow={(i) => peek("wallet", deployers[i].chain, deployers[i].deployer)}
             rows={deployers.map((d) => [
               <span key="d">
                 {short(d.deployer)} <Copy value={d.deployer} />

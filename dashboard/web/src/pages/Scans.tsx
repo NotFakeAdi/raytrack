@@ -69,7 +69,7 @@ export default function Scans() {
                 s.telegram_id
                   ? <span className="mono small">{s.telegram_id}</span>
                   : <span className="muted">—</span>,
-                <TokenLink chain={s.chain} token={s.token} symbol={null} />,
+                <TokenLink chain={s.chain} token={s.token} symbol={(s as { symbol?: string | null }).symbol} />,
                 <Chain chain={s.chain} />,
                 num(s.holders_read),
                 num(s.notable),

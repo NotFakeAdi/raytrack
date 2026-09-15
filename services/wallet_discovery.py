@@ -351,6 +351,30 @@ def start_run(chain: str, token: str, *, symbol=None, requested_by=None,
 
 
 @safe(False)
+def set_token(run_id: int, *, symbol=None, token_context=None) -> bool:
+    """The token's ticker and market, once the scan has read them.
+
+    The run row is opened BEFORE the scan so a failure is still recorded, so
+    it cannot carry what the scan finds. It used to keep the null it was
+    opened with: every run was labelled by its contract address, and the
+    registry recorded the discovered wallets against a token with no name.
+    """
+    return engine.execute(
+        "UPDATE discovery_runs SET symbol=COALESCE(?, symbol), "
+        "token_context=? WHERE id=?",
+        (symbol, engine.encode(token_context or {}), run_id), write=True)
+
+
+@safe(False)
+def set_cost(run_id: int, *, duration_ms: int, provider_calls) -> bool:
+    """The whole run's time and calls, scan included. `analyse` can only time
+    itself, which is how a run that read 200 holders reported 13ms."""
+    return engine.execute(
+        "UPDATE discovery_runs SET duration_ms=?, provider_calls=? WHERE id=?",
+        (int(duration_ms), int(provider_calls or 0), run_id), write=True)
+
+
+@safe(False)
 def finish_run(run_id: int, *, counts: dict, stages=None, provider_calls=0,
                duration_ms=None, status: str = DONE, error=None) -> bool:
     """Freeze the summary. Counts are STORED, not derived later (SS36)."""
@@ -394,7 +418,8 @@ def analyse(chain: str, token: str, holders: list, *, run_id: int,
                          # Named `basis` for the same reason data/followup.py
                          # carries one: a holdings figure read from a holder
                          # list is a position, not a realised outcome.
-                         "basis": "holder_list"}})
+                         "basis": "holder_list",
+                         "scan": h.get("scan") or {}}})
     stages["stage1_holders"] = len(seen)
 
     # STAGE 2 -- free exclusions. No fetch, no score, no query.
@@ -626,6 +651,10 @@ def run(run_id: int) -> dict | None:
         return None
     r["token_context"] = engine.decode(r.get("token_context"))
     r["stages"] = engine.decode(r.get("stages"))
+    if not r.get("symbol"):
+        from services import query_service as _qs
+        r["symbol"] = (_qs.token_labels([(r["chain"], r["token"])])
+                       .get((r["chain"], r["token"])) or {}).get("symbol")
     return r
 
 
@@ -643,9 +672,19 @@ def runs(chain: str | None = None, token: str | None = None,
     clause = ("WHERE " + " AND ".join(where)) if where else ""
     rows = engine.query(
         f"SELECT id, chain, token, symbol, started_at, finished_at, status, "
-        f"analysed, excluded, qualified, high_confidence, duration_ms, error "
+        f"analysed, excluded, qualified, usable, needs_evidence, "
+        f"high_confidence, duration_ms, error "
         f"FROM discovery_runs {clause} ORDER BY started_at DESC LIMIT ?",
         (*args, limit)) or []
+    # Runs recorded before the scan's ticker was kept have none. Resolved from
+    # everything else the store knows about the contract, never guessed.
+    missing = [(r["chain"], r["token"]) for r in rows if not r.get("symbol")]
+    if missing:
+        from services import query_service as _qs
+        names = _qs.token_labels(missing)
+        for r in rows:
+            if not r.get("symbol"):
+                r["symbol"] = (names.get((r["chain"], r["token"])) or {}).get("symbol")
     return rows
 
 
@@ -724,6 +763,13 @@ def wallet_runs(chain: str, wallet: str, limit: int = 50) -> list:
 # ------------------------------------------------------------- stage 1 --
 
 async def read_holders(chain: str, token: str, *, client=None) -> list:
+    """The holder rows alone. Kept for callers that want only these."""
+    rows, _ = await read_holders_and_token(chain, token, client=client)
+    return rows
+
+
+async def read_holders_and_token(chain: str, token: str, *,
+                                 client=None) -> tuple[list, dict]:
     """The one step that touches a provider: who holds this contract.
 
     Reuses the scanner the Telegram `/scan` already runs rather than a second
@@ -759,18 +805,51 @@ async def read_holders(chain: str, token: str, *, client=None) -> list:
         addr = h.get("owner") or h.get("address") or h.get("wallet")
         if not addr:
             continue
+        rec = h.get("record") or {}
+        pnl = h.get("pnl") or {}
+        gm = h.get("gmgn") or {}
         rows.append({
             "address": addr,
             "labels": h.get("labels") or ([h["label"]] if h.get("label") else []),
-            # `usd` where the scanner priced the holding, and left absent
-            # rather than zeroed where it could not. A holder whose position
-            # could not be valued is not a holder of nothing.
-            "usd": h.get("usd") or h.get("valueUsd"),
+            # The scanners name the holding's value `positionUsd`. This read
+            # `usd` and `valueUsd`, which neither scanner writes -- so every
+            # position was None, the deep-profile shortlist was sorted on
+            # nothing, and the Position column was a dash for every wallet.
+            # Left absent rather than zeroed where the scan could not price it.
+            "usd": h.get("positionUsd") or h.get("usd") or h.get("valueUsd"),
             "qty": h.get("uiAmount") or h.get("qty"),
             "pct": h.get("pct"),
             "rank": h.get("rank"),
+            # What the scan ALREADY read about the wallet, discarded before.
+            # Facts from the holder scan, carried beside the scores rather
+            # than into them: alpha and trust are judged on RayTrack's own
+            # history and their meaning does not change here.
+            "scan": {
+                "worth_usd": (h.get("usdTotal") if h.get("usdKnown", True)
+                              else None),
+                "tx_count": h.get("txCount"),
+                "buys": h.get("buys"), "sells": h.get("sells"),
+                "entry_mcap": h.get("entryMcap"),
+                "entry_ts": h.get("entryTs"),
+                "pnl_pct": h.get("pnlPct"),
+                "net_usd": pnl.get("netUsd"),
+                "realised_usd": pnl.get("realisedUsd"),
+                "has_sold": pnl.get("hasSold"),
+                "record_closes": rec.get("closes"),
+                "record_wins": rec.get("wins"),
+                "record_win_rate": rec.get("winRate"),
+                "gmgn_period": gm.get("period"),
+                "gmgn_win_rate": gm.get("winRate"),
+                "gmgn_tokens": gm.get("tokens"),
+                "gmgn_realised_usd": gm.get("realisedUsd"),
+                "first_ever_action": h.get("firstEverAction"),
+                "dormant_gap_days": h.get("dormantGapDays"),
+                "notable": h.get("notable"),
+            },
         })
-    return rows[:MAX_HOLDERS]
+    summary = token_summary(result)
+    summary["provider_calls"] = ((result or {}).get("stats") or {}).get("apiCalls")
+    return rows[:MAX_HOLDERS], summary
 
 
 def token_summary(result: dict) -> dict:

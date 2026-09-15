@@ -100,6 +100,10 @@ COVERAGE = {
 MAX_BLOCKS = {"ethereum": 40, "base": 240, "robinhood": 240}
 DEFAULT_MAX_BLOCKS = 40
 
+# How many times one pass halves a window the node refused as too large.
+# Three halvings take Base's 240 blocks to 30, which has always answered.
+NARROW_ATTEMPTS = 3
+
 # Never start further back than this on a cold cursor. A first run should
 # cover the recent past, not attempt the chain's history.
 COLD_START_BLOCKS = 30
@@ -227,16 +231,35 @@ async def poll(client, chain) -> dict:
         return out                          # nothing new since last pass
     out["from_block"], out["to_block"] = from_block, to_block
 
-    try:
-        logs = await _rpc(client, url, "eth_getLogs", [{
-            "fromBlock": hex(from_block), "toBlock": hex(to_block),
-            "topics": [TRANSFER_TOPIC, ZERO_TOPIC]}])
-        out["calls"] += 1
-    except Exception as e:
-        # The cursor is NOT advanced. The range is retried next pass, which is
-        # what stops a bad minute becoming a permanent hole in the record.
-        out["error"] = f"getLogs: {type(e).__name__}: {redact(e)[:90]}"
-        return out
+    # A range the node calls too large is narrowed and asked again, in this
+    # pass. Retrying the SAME range next pass -- which is what a refusal did --
+    # can never succeed when the refusal is about size: production on
+    # 2026-09-15 showed Base answering "backend response too large" for its
+    # 240-block window, and a cursor that only advances on success then asks
+    # for that window forever while every Base launch goes unseen. Only a
+    # size complaint narrows; any other failure keeps the old behaviour.
+    logs = None
+    for attempt in range(NARROW_ATTEMPTS + 1):
+        try:
+            logs = await _rpc(client, url, "eth_getLogs", [{
+                "fromBlock": hex(from_block), "toBlock": hex(to_block),
+                "topics": [TRANSFER_TOPIC, ZERO_TOPIC]}])
+            out["calls"] += 1
+            break
+        except Exception as e:
+            out["calls"] += 1
+            text = str(e).lower()
+            too_big = ("too large" in text or "413" in text
+                       or "limit exceeded" in text or "-32020" in text)
+            if too_big and attempt < NARROW_ATTEMPTS and to_block > from_block:
+                to_block = from_block + max(1, (to_block - from_block + 1) // 2) - 1
+                out["narrowed"] = out.get("narrowed", 0) + 1
+                continue
+            # The cursor is NOT advanced. The range is retried next pass,
+            # which is what stops a bad minute becoming a permanent hole.
+            out["error"] = f"getLogs: {type(e).__name__}: {redact(e)[:90]}"
+            return out
+    out["to_block"] = to_block
 
     out["events"] = _events(key, logs or [], to_block)
     if key in HISTORIC_STATE and out["events"]:

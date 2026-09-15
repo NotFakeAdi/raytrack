@@ -353,7 +353,14 @@ export function Table({
             <tr
               key={i}
               className={onRow ? "clickable" : ""}
-              onClick={onRow ? () => onRow(i) : undefined}
+              // A click on a link, a Copy button or a select INSIDE a
+              // clickable row belongs to that control. Without this, copying
+              // an address from a row also navigated away from the list.
+              onClick={onRow ? (e) => {
+                if ((e.target as HTMLElement).closest("a,button,input,select,label,summary"))
+                  return;
+                onRow(i);
+              } : undefined}
             >
               {r.map((c, j) => (
                 <td key={j}>{c}</td>

@@ -440,6 +440,26 @@ def dossier(chain: str, wallet: str) -> dict:
             engine.decode(out["registry"].get("alert_types")) or []
         out["registry"].pop("discovery_detail", None)
     out["discovery"]["stored"] = detail.get("score")
+
+    # Part 20: "tracked" is its own stage, held in a different store -- the
+    # wallets the Telegram bot follows and alerts on. A watcher is checked on
+    # a schedule; a tracked wallet streams through the webhook. The page used
+    # to show neither distinction.
+    try:
+        import store as _tracked
+        t = _tracked.get(addr) if chain == "solana" else None
+        out["tracked"] = ({"tier": t.get("tier"), "added": t.get("added")}
+                          if t else None)
+    except Exception:                                        # noqa: BLE001
+        out["tracked"] = None
+
+    # What this wallet has DEPLOYED, from the deployment record -- one read
+    # on (chain, deployer, deployed_at). Bounded, newest first.
+    out["deployments"] = engine.query(
+        "SELECT token, symbol, protocol, detected_at, deployed_at, status, "
+        "disposition, score, tradeability, risk_level FROM deployments "
+        "WHERE chain=? AND deployer=? ORDER BY deployed_at DESC LIMIT 20",
+        (chain, addr)) or []
     return out
 
 

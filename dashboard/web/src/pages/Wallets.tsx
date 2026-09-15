@@ -118,6 +118,10 @@ export default function Wallets() {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [bulk, setBulk] = useState<string | null>(null);
   const [bulkMsg, setBulkMsg] = useState<string | null>(null);
+  // Part 38. Two of the bulk moves need a second click: WATCHER starts
+  // recurring checks on every wallet selected, and IGNORED takes wallets out
+  // of every suggestion list -- both easy to do to forty wallets by accident.
+  const [arming, setArming] = useState<string | null>(null);
   const [density, setDensity] = useState<Density>(loadDensity);
   const counts = useLive<{ wallets: number; scored: number; watchers: number;
                            bots: number; discovered_24h: number;
@@ -522,11 +526,56 @@ export default function Wallets() {
       {picked.size > 0 && (
         <div className="bulk-bar">
           <b>{picked.size} selected</b>
-          {(["INTERESTING", "CANDIDATE", "WATCHER", "IGNORED"] as Status[]).map((s) => (
-            <button key={s} disabled={bulk !== null} onClick={() => runBulk(s)}>
-              {bulk === s ? "…" : `mark ${s.toLowerCase()}`}
-            </button>
-          ))}
+          {(["INTERESTING", "CANDIDATE", "WATCHER", "IGNORED"] as Status[]).map((s) => {
+            const guarded = s === "WATCHER" || s === "IGNORED";
+            const armed = arming === s;
+            return (
+              <button
+                key={s}
+                disabled={bulk !== null}
+                className={armed ? "warn-btn" : undefined}
+                title={s === "WATCHER"
+                  ? "Starts a recurring check on every selected wallet."
+                  : s === "IGNORED" ? "Removes every selected wallet from suggestions." : undefined}
+                onClick={() => {
+                  if (guarded && !armed) { setArming(s); return; }
+                  setArming(null);
+                  runBulk(s);
+                }}
+                onBlur={() => armed && setArming(null)}
+              >
+                {bulk === s ? "…"
+                  : armed ? `confirm: mark ${picked.size} ${s.toLowerCase()}`
+                    : `mark ${s.toLowerCase()}`}
+              </button>
+            );
+          })}
+          <button
+            onClick={() => {
+              // The selection, as the list shows it. Built from rows this
+              // page already holds under the admin login -- no new request,
+              // and nothing in it the table did not already display.
+              const chosen = (live.data?.rows ?? []).filter((r) =>
+                picked.has(`${r.chain}:${r.address}`));
+              const cols = ["chain", "address", "status", "discovery_value",
+                            "discovery_count", "unique_tokens", "best_signal",
+                            "worth_usd", "bot_score", "last_observed_ts"] as const;
+              const esc = (v: unknown) => {
+                const t = v == null ? "" : String(v);
+                return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+              };
+              const csv = [cols.join(","),
+                ...chosen.map((r) => cols.map((c) => esc(r[c])).join(","))].join("\n");
+              const a = document.createElement("a");
+              a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+              a.download = `raytrack-selected-wallets-${chosen.length}.csv`;
+              a.click();
+              URL.revokeObjectURL(a.href);
+            }}
+            title="The selected rows on this page, as CSV"
+          >
+            download {picked.size}
+          </button>
           <button
             onClick={() => nav(`/admin/compare?w=${[...picked].join(",")}`)}
             disabled={picked.size < 2 || picked.size > 5}

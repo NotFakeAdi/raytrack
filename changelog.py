@@ -16,6 +16,27 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.15.137",
+        "headline": "Launch cards name the launchpad; Base launch detection keeps up",
+        "fixed": [
+            "<b>Deployment alerts now say which launchpad a token came from</b> "
+            "— but only when the chain itself proves it, or a data provider "
+            "that read the chain says so. A token merely trading on a "
+            "platform's pool is not labelled as launched there.",
+            "<b>Base launch detection could stall.</b> When the Base node "
+            "said a block range was too large, the bot asked for the same "
+            "range again every minute and never moved on. It now asks for a "
+            "smaller range and keeps going.",
+        ],
+        "notes": [
+            "<b>Admin dashboard:</b> wallet discovery now shows each holder's "
+            "position, wallet worth, profit on the token and trading record, "
+            "which the scan was reading and then discarding; tokens are shown "
+            "by their ticker everywhere, with the full contract beside it; "
+            "wallet alerts show their signal score and lead wallet again.",
+        ],
+    },
+    {
         "version": "2026.09.15.136",
         "headline": "Robinhood and BNB launches get their deployer",
         "fixed": [

@@ -20757,6 +20757,220 @@ def test_the_watchboard_shows_moves_and_freshness_from_readings_the_bot_holds():
           ("NOT_MEASURED", None, None))
 
 
+def test_the_alerts_list_carries_its_signal_and_its_wallet():
+    """The Alerts page read `intel` for its Signal column and the list route
+    never sent it: every scored alert showed a dash. Part 24 also wants the
+    wallet on the row."""
+    import os
+    import tempfile
+    import time
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "al.db"))
+    from data import engine as _eng
+    from services import query_service as qs
+
+    now = int(time.time())
+    _eng.execute("INSERT INTO alerts(id, chain, token, symbol, alert_type, "
+                 "triggered_at, wallets_involved, dormant_count, freshie_count, "
+                 "whale_count) VALUES(1,'solana','Tok','T','whale',?,2,0,0,2)",
+                 (now,), write=True)
+    for w, usd in (("WalSmall", 900.0), ("WalBig", 14_000.0)):
+        _eng.execute("INSERT INTO alert_wallets(alert_id, chain, wallet, buy_usd) "
+                     "VALUES(1,'solana',?,?)", (w, usd), write=True)
+    try:
+        _eng.execute("INSERT INTO alert_intel(alert_id, signal_score, "
+                     "buy_significance) VALUES(1, 82, 64)", write=True)
+        has_intel = True
+    except Exception:
+        has_intel = False
+    got = qs.alerts(limit=5)["alerts"][0]
+    check("the lead wallet is the largest buyer",
+          (got["lead_wallet"]["wallet"], got["lead_wallet"]["buy_usd"]),
+          ("WalBig", 14_000.0))
+    check("the signal travels with the row",
+          (got["intel"] or {}).get("signal_score") if has_intel else "n/a",
+          82 if has_intel else "n/a")
+
+
+def test_a_mint_scan_window_refused_as_too_large_is_narrowed_not_retried_forever():
+    """Production 2026-09-15: Base answered its 240-block mint scan with
+    "backend response too large". The cursor advances only on success, so the
+    same refused window was asked every pass and Base launches went unseen.
+    A size refusal now halves the window in the same pass; the cursor
+    advances to what was actually read, and the rest follows."""
+    import asyncio
+    import os
+    import tempfile
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "narrow.db"))
+    from audit import chains
+    from services import deploy_mints
+
+    asked = []
+
+    class R:
+        def __init__(self, b):
+            self._b = b
+
+        def json(self):
+            return self._b
+
+    class Client:
+        async def post(self, url, json=None, timeout=None):
+            m, p = json["method"], json["params"]
+            if m == "eth_blockNumber":
+                return R({"result": hex(10_000)})
+            lo, hi = int(p[0]["fromBlock"], 16), int(p[0]["toBlock"], 16)
+            asked.append(hi - lo + 1)
+            if hi - lo + 1 > 60:
+                return R({"error": {"code": -32020,
+                                    "message": "backend response too large"}})
+            return R({"result": []})
+
+    deploy_mints.advance("base", 5_000)
+    got = asyncio.run(deploy_mints.poll(Client(), chains.get("base")))
+    check("the refused window is halved until the node answers",
+          asked, [240, 120, 60])
+    check("and the pass succeeds", got["error"], None)
+    check("the cursor advances only to what was read",
+          (got["from_block"], got["advance_to"]), (5_001, 5_060))
+
+    asked.clear()
+
+    class Down(Client):
+        async def post(self, url, json=None, timeout=None):
+            if json["method"] == "eth_getLogs":
+                asked.append(1)
+                return R({"error": {"code": -32000, "message": "upstream timeout"}})
+            return await Client.post(self, url, json=json, timeout=timeout)
+
+    got = asyncio.run(deploy_mints.poll(Down(), chains.get("base")))
+    check("a failure that is not about size is not narrowed", len(asked), 1)
+    check("and leaves the cursor for next pass", got.get("advance_to"), None)
+
+
+def test_a_token_is_named_by_its_ticker_wherever_any_table_knows_it():
+    """Reported with a screenshot: a discovery run, its history and the scan
+    list all showed a contract address where the ticker belonged. The scan
+    had read the ticker; discovery kept only the holders. And a table without
+    a symbol of its own showed the address although another table knew the
+    name."""
+    import asyncio
+    import os
+    import tempfile
+    import time
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "tick.db"))
+    from data import engine as _eng
+    from services import query_service as qs
+    from services import wallet_discovery as wd
+
+    now = int(time.time())
+    CA = "4MMQY9bwkxxTtsK3W227Q5ABT6yFY8Pmn9Ze7wmAXKY8"
+
+    # The scanner's real holder shape: positionUsd, usdTotal, record, gmgn.
+    fake_scan = {
+        "token": {"mint": CA, "symbol": "ALLINU", "name": "All In"},
+        "market": {"marketCap": 812_000.0, "liquidityUsd": 90_000.0},
+        "stats": {"uniqueOwners": 1400, "apiCalls": 37},
+        "holders": [{"owner": "HaHToY" + "x" * 38, "rank": 1, "pct": 2.1,
+                     "uiAmount": 1e6, "labels": ["whale"], "positionUsd": 14_000,
+                     "usdKnown": True, "usdTotal": 523_000, "txCount": 900,
+                     "pnlPct": 41.5, "pnl": {"netUsd": 4100, "realisedUsd": 0,
+                                             "hasSold": False},
+                     "record": {"closes": 12, "wins": 7, "winRate": 0.58},
+                     "gmgn": {"period": "30d", "winRate": 61.0, "tokens": 40,
+                              "realisedUsd": 88_000}}]}
+
+    import audit.scan as _scan
+    real = _scan.run_scan
+
+    async def fake(token, *a, **k):
+        return fake_scan
+    _scan.run_scan = fake
+    try:
+        rows, summary = asyncio.run(wd.read_holders_and_token("solana", CA))
+    finally:
+        _scan.run_scan = real
+    check("the position is read from the scanner's own field",
+          rows[0]["usd"], 14_000)
+    check("with the facts the scan read about the wallet",
+          (rows[0]["scan"]["worth_usd"], rows[0]["scan"]["record_wins"],
+           rows[0]["scan"]["gmgn_win_rate"], rows[0]["scan"]["pnl_pct"]),
+          (523_000, 7, 61.0, 41.5))
+    check("and the token's ticker and market come back with them",
+          (summary["symbol"], summary["mcap"], summary["provider_calls"]),
+          ("ALLINU", 812_000.0, 37))
+
+    run_id = wd.start_run("solana", CA)
+    wd.set_token(run_id, symbol=summary["symbol"], token_context=summary)
+    wd.analyse("solana", CA, rows, run_id=run_id, symbol="ALLINU")
+    check("the run is named by its ticker", wd.run(run_id)["symbol"], "ALLINU")
+    check("and so is its history", wd.runs()[0]["symbol"], "ALLINU")
+    kept = wd.results(run_id)["rows"][0]
+    check("the stored wallet keeps the scan's facts",
+          (kept["token_metrics"]["usd"], kept["token_metrics"]["scan"]["record_closes"]),
+          (14_000, 12))
+
+    # An older run with no symbol is named from anywhere else the store knows.
+    old = wd.start_run("solana", "Old" + "t" * 40)
+    _eng.execute("INSERT INTO deployments(chain, token, symbol, detected_at, "
+                 "source) VALUES('solana', ?, 'OLDIE', ?, 't')",
+                 ("Old" + "t" * 40, now), write=True)
+    check("an unnamed run is named from the deployment record",
+          wd.run(old)["symbol"], "OLDIE")
+
+    # A scan row has no symbol column at all.
+    rows = [{"chain": "solana", "token": CA}, {"chain": "solana", "token": "Nope"}]
+    qs.fill_symbols(rows)
+    check("a scan row is given the ticker another table knows",
+          [r.get("symbol") for r in rows], ["ALLINU", None])
+
+    # Searched by its address, a token known only from a discovery run.
+    hits = qs.search(CA)["results"]
+    check("searching the contract returns its ticker",
+          any(h["kind"] == "token" and h["label"] == "$ALLINU" for h in hits), True)
+
+
+def test_the_deployment_card_names_its_launchpad_only_on_evidence():
+    """Part 19: a deployment card shows the launchpad. It had no line for it
+    at all. Printed only where the creation program or an index established
+    it -- a venue match is routing, not attribution, and is left off."""
+    from audit import render
+    from intel import launchpads
+    from services import deploy_intel
+
+    base = {"event": {"chain": "solana", "token": "So1" + "a" * 40,
+                      "symbol": "KAS", "age_seconds": 240, "fdv_usd": 185000,
+                      "liq_usd": 42000, "source": "geckoterminal/new_pools"},
+            "resolution": {"deployer": "Dep" + "b" * 40, "quality": "high"},
+            "trigger": "first_deploy", "worth": 1.2e6}
+
+    verified = deploy_intel.launchpad_view(
+        {"protocol": "pump_fun", "confidence": launchpads.CONF_VERIFIED})
+    provider = deploy_intel.launchpad_view(
+        {"protocol": "pump_fun", "confidence": launchpads.PROVIDER})
+    venue = deploy_intel.launchpad_view(
+        {"protocol": "pump_fun", "confidence": launchpads.WEAK})
+    check("a verified attribution is named, with how it was established",
+          (verified or {}).get("confidence"), "verified on-chain")
+    check("a provider attribution says whose word it is",
+          (provider or {}).get("confidence"), "per data provider")
+    check("a venue match is not printed", venue, None)
+    check("nor is an unknown platform",
+          deploy_intel.launchpad_view({"protocol": launchpads.UNKNOWN,
+                                       "confidence": launchpads.CONF_VERIFIED}),
+          None)
+
+    card = render.deploy_alert({**base, "launchpad_view": verified})
+    check("the card carries the line", "LAUNCHPAD: <b>" in card, True)
+    check("in the token block, before the deployer",
+          card.index("LAUNCHPAD") < card.index("DEPLOYER"), True)
+    check("and without evidence the card says nothing about it",
+          "LAUNCHPAD" in render.deploy_alert({**base, "launchpad_view": venue}),
+          False)
+
+
 def test_search_finds_a_deployment_nobody_alerted_on():
     """§31. A contract that was detected but never alerted had no row in
     `tokens` or `alerts`, so pasting its address found nothing -- and nothing

@@ -278,6 +278,29 @@ def _remember_worth(chain: str, wallet: str, usd: float) -> None:
                        worth_kind="priced")
 
 
+def launchpad_view(protocol: dict | None) -> dict | None:
+    """What a card may say about the launch platform, as flat strings.
+
+    Only an attribution that rests on evidence ABOUT THE CHAIN is printed: the
+    creation transaction ran the platform's program (verified), or an index
+    that read the chain names it (provider). A venue match is not printed --
+    a token trading on a platform's pool was not necessarily born there, and
+    routing is not attribution. `audit/` may not import `intel/`, so the card
+    receives this dict rather than the registry.
+    """
+    p = protocol or {}
+    conf = p.get("confidence")
+    if p.get("protocol") in (None, launchpads.UNKNOWN):
+        return None
+    if conf == launchpads.CONF_VERIFIED:
+        how = "verified on-chain"
+    elif conf == launchpads.PROVIDER:
+        how = "per data provider"
+    else:
+        return None
+    return {"name": launchpads.display(p["protocol"]), "confidence": how}
+
+
 def _one_transaction_mint(event: dict) -> bool:
     """Did this contract's whole supply appear in ONE transaction, one block?
 
@@ -439,6 +462,7 @@ async def assess(client, event: dict, settings: dict, *,
                                          if res.get("factory") else []),
         provider_name=event.get("launchpad"),
         venue=event.get("dex") or event.get("venue"))
+    out["launchpad_view"] = launchpad_view(out["protocol"])
     out["resolution"] = dict(res)
     out["calls"] += int(res.get("calls") or 0)
     out["stage"] = 3

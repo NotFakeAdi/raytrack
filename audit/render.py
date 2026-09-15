@@ -3892,6 +3892,13 @@ def deploy_alert(a: dict) -> str:
         facts.append(f"LIQ: {money(ev['liq_usd'])}")
     facts.append(f"AGE: {_age_words(ev.get('age_seconds'))}")
     L.append(esc(" · ".join(facts)))
+    # The launch platform, only where the chain or an index established it
+    # (see services/deploy_intel.launchpad_view). A line that is absent says
+    # nothing; a guessed platform would say something false.
+    lp = a.get("launchpad_view") or {}
+    if lp.get("name"):
+        L.append(f"LAUNCHPAD: <b>{esc(lp['name'])}</b> · "
+                 f"<i>{esc(lp.get('confidence') or '')}</i>")
     L.append("")
 
     # --- the deployer ------------------------------------------------------

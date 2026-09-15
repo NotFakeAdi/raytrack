@@ -86,7 +86,20 @@ interface DWallet {
   label: string | null;
   sample_size: number | null;
   data_quality: string | null;
-  token_metrics: Record<string, number | string | null> | null;
+  token_metrics: (Record<string, number | string | null> & {
+    /** What the holder scan read about this wallet: facts, not scores. */
+    scan?: {
+      worth_usd?: number | null; tx_count?: number | null;
+      buys?: number | null; sells?: number | null;
+      entry_mcap?: number | null; pnl_pct?: number | null;
+      net_usd?: number | null; realised_usd?: number | null;
+      record_closes?: number | null; record_wins?: number | null;
+      record_win_rate?: number | null;
+      gmgn_period?: string | null; gmgn_win_rate?: number | null;
+      gmgn_tokens?: number | null; gmgn_realised_usd?: number | null;
+      first_ever_action?: boolean | null;
+    };
+  }) | null;
   performance: Record<string, number | string | null> | null;
   early: { score?: number | null; band?: string; evidence?: string[];
            timing?: { median_sec?: number | null } } | null;
@@ -121,6 +134,36 @@ function Score({ v, hint, thin }: { v: number | null | undefined; hint?: string;
   return (
     <span title={hint} className={v >= 70 ? "ok" : v >= 50 ? "" : "muted"}>
       {v.toFixed(0)}
+    </span>
+  );
+}
+
+/** The wallet's own trading record, as the holder scan read it. */
+function Record_({ w }: { w: DWallet }) {
+  const sc = w.token_metrics?.scan;
+  if (!sc) return <span className="muted">—</span>;
+  const parts: string[] = [];
+  if (sc.record_closes)
+    parts.push(`${sc.record_wins ?? 0}/${sc.record_closes} wins`);
+  if (sc.gmgn_win_rate != null)
+    parts.push(`${sc.gmgn_win_rate.toFixed(0)}% GMGN ${sc.gmgn_period ?? ""}`.trim());
+  if (!parts.length && sc.first_ever_action) return <span className="muted">first-ever action</span>;
+  if (!parts.length) return <span className="muted">not read</span>;
+  return (
+    <span title={sc.gmgn_realised_usd != null
+      ? `GMGN realised ${usd(sc.gmgn_realised_usd)} over ${num(sc.gmgn_tokens ?? null)} tokens` : undefined}>
+      {parts.join(" · ")}
+    </span>
+  );
+}
+
+function PnlHere({ w }: { w: DWallet }) {
+  const sc = w.token_metrics?.scan;
+  if (sc?.pnl_pct == null) return <span className="muted">—</span>;
+  return (
+    <span className={sc.pnl_pct >= 0 ? "ok" : "bad"}
+          title={sc.net_usd != null ? `net ${usd(sc.net_usd)} on this token` : undefined}>
+      {sc.pnl_pct > 0 ? "+" : ""}{sc.pnl_pct.toFixed(0)}%
     </span>
   );
 }
@@ -265,7 +308,7 @@ export default function Discovery() {
         title="Analyse a contract"
         note={
           vocab
-            ? `reads up to ${vocab.caps.max_holders} holders and deep-profiles the top ${vocab.caps.max_deep}`
+            ? `scans up to ${vocab.caps.max_holders} holders, then scores the ${vocab.caps.max_deep} largest positions on RayTrack's own history of each wallet`
             : undefined
         }
       >
@@ -311,13 +354,25 @@ export default function Discovery() {
           <div className="detail-head">
             <div>
               <h2>
-                {run.symbol ?? short(run.token, 8, 6)}{" "}
+                {run.symbol ? `$${run.symbol}` : "Unnamed token"}{" "}
+                {typeof run.token_context?.name === "string" && (
+                  <span className="dim">{run.token_context.name as string}</span>
+                )}{" "}
                 <span className="muted">run #{run.id}</span>
               </h2>
               <div className="addr">
                 <Chain chain={run.chain} />
                 <code>{run.token}</code>
                 <Copy value={run.token} />
+                {typeof run.token_context?.mcap === "number" && (
+                  <span className="small dim">MC {usd(run.token_context.mcap as number)}</span>
+                )}
+                {typeof run.token_context?.liquidity === "number" && (
+                  <span className="small dim">· Liq {usd(run.token_context.liquidity as number)}</span>
+                )}
+                {typeof run.token_context?.holders === "number" && (
+                  <span className="small dim">· {num(run.token_context.holders as number)} holders</span>
+                )}
               </div>
             </div>
             <div className="detail-actions">
@@ -327,7 +382,9 @@ export default function Discovery() {
                 <Badge tone="bad">{run.status}</Badge>
               )}
               <span className="muted">
-                {stamp(run.started_at)} · {run.duration_ms ?? "—"}ms
+                {stamp(run.started_at)} · {run.duration_ms == null ? "—"
+                  : run.duration_ms >= 1000 ? `${(run.duration_ms / 1000).toFixed(1)}s`
+                    : `${run.duration_ms}ms`}
               </span>
               <button
                 onClick={() =>
@@ -429,7 +486,7 @@ export default function Discovery() {
           <Panel
             title={scope === "qualified" ? "Kept wallets" : "Excluded wallets"}
             note={scope === "qualified"
-              ? `${total} kept — a label of INSUFFICIENT DATA here means the wallet was not rejected, only that too little record exists to judge it`
+              ? `${total} kept. Position, worth, PnL and track record are what the holder scan read. Alpha, early and trust are scored on RayTrack's own sightings of the wallet — INSUFFICIENT DATA means too few of those, not that nothing is known.`
               : `${total} excluded — a filter rejected these`}
             actions={
               <>
@@ -479,25 +536,31 @@ export default function Discovery() {
 
             {scope === "qualified" ? (
               <Table
-                head={["#", "Wallet", "Label", "Alpha", "Early", "Trust",
-                       "Discovery", "Bot", "Seen", "Entry", "Position"]}
+                head={["#", "Wallet", "Label", "Position", "Worth", "PnL here",
+                       "Track record", "Alpha", "Early", "Trust", "Bot",
+                       "Seen", "Entry"]}
                 rows={rows.map((w) => [
                   w.rank ?? "—",
                   <WalletLink chain={w.chain} address={w.wallet} />,
-                  <Badge tone={LABEL_TONE[w.label ?? ""] ?? "muted"}>
+                  <Badge tone={LABEL_TONE[w.label ?? ""] ?? "muted"}
+                         title={w.label === THIN
+                           ? "RayTrack has too few of its own sightings of this wallet to score it. The scan's facts beside it are real."
+                           : undefined}>
                     {w.label ?? "—"}
                   </Badge>,
+                  usd((w.token_metrics?.usd as number) ?? null),
+                  usd(w.token_metrics?.scan?.worth_usd ?? null),
+                  <PnlHere w={w} />,
+                  <Record_ w={w} />,
                   <Score v={w.alpha_quality} thin={w.label === THIN}
                          hint={(w.evidence?.alpha ?? []).join(" · ")} />,
                   <Score v={w.early_entry} thin={w.label === THIN}
                          hint={(w.early?.evidence ?? []).join(" · ")} />,
                   <Score v={w.trust_score} thin={w.label === THIN}
                          hint={(w.evidence?.trust ?? []).join(" · ")} />,
-                  <Score v={w.discovery_score} thin={w.label === THIN} />,
                   <Score v={w.bot_score} />,
                   num(w.sample_size),
                   secs(w.early?.timing?.median_sec ?? null),
-                  usd((w.token_metrics?.usd as number) ?? null),
                 ])}
               />
             ) : (
@@ -525,7 +588,10 @@ export default function Discovery() {
                  "Excluded", "Status", ""]}
           rows={history.map((r) => [
             `#${r.id}`,
-            r.symbol ?? short(r.token, 6, 4),
+            <span key="t" title={r.token}>
+              {r.symbol ? <b>${r.symbol}</b> : <span className="muted">unnamed</span>}{" "}
+              <span className="muted small mono">{short(r.token, 4, 4)}</span>
+            </span>,
             <Chain chain={r.chain} />,
             `${ago(r.started_at)} ago`,
             num(r.analysed),

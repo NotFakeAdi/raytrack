@@ -1460,7 +1460,82 @@ was ~1,700 rows at the deploy [LIMITATION].
 - **Solana deployer resolution still runs on the public RPC**, which parks
   about 20% of the time [LIVE]. Moving it to the Helius key already
   configured would fix both, and is a capability change this pass was told
-  not to make [LIMITATION].
+  not to make [LIMITATION]. **Done in `.134`, see 13g.**
+
+---
+
+## 13g. Dashboard shell and Solana on Helius, 2026-09-13 to 09-15 [live] [test]
+
+`.134` (commit `9376acd`): the admin dashboard rebuilt around one page
+registry (`lib/nav.ts`), one live-data store (`lib/refresh.tsx`) and URL
+state (`lib/urlstate.ts`); Solana deployer resolution moved to Helius behind
+an hourly allowance. The Helius key was replaced on Railway the same day.
+
+### Helius, one hour before and after the key swap [live]
+
+| | Old key (09-13) | New key (09-15) |
+|---|---|---|
+| Calls | 3,255 | 1,245 |
+| Rate limited | **1,816** | **0** |
+| Failures | 1,816 | 5 |
+
+The new key's webhook was read directly: active, enhanced, `SWAP`, 92
+addresses (84 tracked wallets and 8 watched pools), pointing at `/helius`
+with an auth header set. The LIST endpoint returns `accountAddresses`
+empty -- only the single-webhook read shows them, so do not diagnose a
+missing webhook from the list. A webhook left on the old key's account
+cannot double-alert: `app.py` drops a signature it has already seen.
+
+### Solana deployer resolution [live]
+
+Counters since the restart that followed the key swap:
+
+| Answered by Helius | Answered by the public RPC | Helius refused, public took over | Sent to public because the hour's allowance was spent |
+|---|---|---|---|
+| 2,281 | 2,809 | 1 | 3,416 |
+
+The 300-call allowance is reached every hour (301 at the sample). All-time
+resolution totals, same store:
+
+| | 09-13, before `.134` | 09-15 | Added |
+|---|---|---|---|
+| DEPLOYER_RESOLVED | 28,360 | 39,852 | +11,492 |
+| HISTORY_TOO_DEEP | 30,260 | 37,224 | +6,964 |
+| PROVIDER_RATE_LIMITED | 19,272 | 19,791 | +519 |
+
+Of outcomes added since, 2.7% were rate limited, against 24.9% of every row
+before. That is not a controlled comparison: the key swap landed the same
+day and removed Helius's own refusals too [LIMITATION].
+
+**HISTORY_TOO_DEEP is now the largest failure.** Both routes write it --
+Solana after 4,000 signatures without reaching the creation, EVM when the log
+range has expired -- and the all-time total cannot say which. `.135` adds
+`queue.resolution_24h` (chain, feed, launchpad, state; a day on
+`ix_deploy_detected`, recomputed at most every ten minutes) so the next fix
+goes to the route that is actually failing. On Solana a deep history also
+costs up to four Helius calls for no answer, which spends the allowance.
+
+### Queue [live]
+
+Enriched 28.1 a pass against 52.7 arriving: the backlog is growing again,
+with detection up since the pool feed recovered.
+
+### Dashboard [test]
+
+Verified against a seeded store in the browser, every page and detail page:
+navigation, Back to the remembered list, Ctrl+K, Clear all, the Launchpads
+table, System health, API usage by feature and chain. The Command Centre
+makes `/command` and `/alerts` only, plus the shell's `/health`. All 96
+dashboard routes call `_auth`; the public `/health` carries no secret.
+
+### Not done in this pass
+
+Slide-over drawers, a bulk-action review, table-controls pass, watchboard
+LIVE/STALE cards, Tokens/Discovery/Candidates lifecycle views, Compare, a
+per-endpoint database audit, EVM creation precision, Telegram mobile QA.
+**Postgres: NOT LIVE VERIFIED** -- production reports `backend: sqlite`.
+`test_commands.py` fails 17 checks identically on the commit before this
+pass; the script also exits 0 when it fails.
 
 ---
 

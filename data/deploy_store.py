@@ -907,6 +907,41 @@ def latest_detected() -> dict | None:
         "ORDER BY detected_at DESC LIMIT 1")
 
 
+# How resolution went for deployments detected in the last day, split by
+# chain, by the feed that found them and by launchpad.
+#
+# The all-time `resolution` totals cannot say WHICH route is failing:
+# HISTORY_TOO_DEEP is written both by Solana ("more than 4,000 signatures")
+# and by EVM ("no logs in the recent range"), and in production it passed
+# 37,000 rows with no way to tell the two apart. Bounded to a day on
+# `ix_deploy_detected`, and recomputed at most every ten minutes -- the queue
+# view runs every pass, and a day of rows grouped again each minute would
+# change nothing anyone reads.
+RESOLUTION_WINDOW = 86400
+RESOLUTION_TTL = 600
+_resolution_cache: dict = {"at": 0, "value": None}
+
+
+@safe([])
+def resolution_breakdown(now: int | None = None, *, fresh: bool = False) -> list:
+    now = int(now or time.time())
+    if (not fresh and _resolution_cache["value"] is not None
+            and now - _resolution_cache["at"] < RESOLUTION_TTL):
+        return _resolution_cache["value"]
+    rows = engine.query(
+        "SELECT chain, COALESCE(source,'?') AS source, "
+        "COALESCE(protocol,'none') AS protocol, resolution, COUNT(*) AS n "
+        "FROM deployments WHERE detected_at >= ? AND resolution IS NOT NULL "
+        "GROUP BY chain, source, protocol, resolution",
+        (now - RESOLUTION_WINDOW,)) or []
+    value = sorted(
+        ([r["chain"], r["source"], r["protocol"], r["resolution"], int(r["n"])]
+         for r in rows),
+        key=lambda x: -x[4])[:60]
+    _resolution_cache.update(at=now, value=value)
+    return value
+
+
 @safe({})
 def queue_health(now: int | None = None, throughput: float | None = None,
                  arrivals: float | None = None,
@@ -996,6 +1031,7 @@ def queue_health(now: int | None = None, throughput: float | None = None,
             "SELECT resolution, COUNT(*) AS n FROM deployments "
             "WHERE resolution IS NOT NULL GROUP BY resolution "
             "ORDER BY n DESC") or [])}
+    out["resolution_24h"] = resolution_breakdown(now=now)
 
     # Honest about not knowing: a drain estimate with no measured throughput
     # is a made-up number, and §1E asks for the measured one.

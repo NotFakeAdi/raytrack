@@ -16,6 +16,20 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.15.135",
+        "headline": "Measuring why launches still end without a deployer",
+        "notes": [
+            "<b>No change to alerts.</b> Since the last update about one "
+            "launch lookup in forty was refused by a rate limit, against one "
+            "in four across everything before it, and Helius has stopped "
+            "refusing the bot on the new key.",
+            "<b>What is left:</b> the most common reason a launch still has no "
+            "named deployer is now that its history is too long to page back "
+            "to the creation. This update records which chain and launchpad "
+            "that happens on, so the next fix goes to the right place.",
+        ],
+    },
+    {
         "version": "2026.09.13.134",
         "headline": "Solana launches get their deployer from Helius, and a rebuilt admin dashboard",
         "fixed": [

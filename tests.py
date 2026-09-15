@@ -20381,6 +20381,56 @@ def test_api_usage_is_broken_down_by_feature_and_chain_from_one_read():
     check("behind the admin check", "_auth(authorization)" in body, True)
 
 
+def test_resolution_is_split_by_chain_feed_and_launchpad_over_one_day():
+    """HISTORY_TOO_DEEP is written by two different routes -- Solana's
+    signature paging and EVM's log range -- and the all-time total (37,224 in
+    production) could not say which one was failing. The day's breakdown can.
+    Bounded to a day, and not recomputed on every pass."""
+    import os
+    import tempfile
+    import time
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "res24.db"))
+    from data import deploy_store as store
+    from data import engine as _eng
+
+    now = int(time.time())
+
+    def row(token, chain, source, protocol, resolution, detected_at):
+        store.record_deployment(
+            {"chain": chain, "token": token, "symbol": "X", "source": source,
+             "kind": "pool_created", "detected_at": detected_at}, {}, stage=1)
+        _eng.execute("UPDATE deployments SET resolution=?, protocol=? "
+                     "WHERE chain=? AND token=?",
+                     (resolution, protocol, chain, token), write=True)
+
+    for i in range(3):
+        row(f"So{i}" + "a" * 40, "solana", "gt_pools", "pump", "HISTORY_TOO_DEEP",
+            now - 600)
+    row("0x" + "1" * 40, "base", "mint_logs", None, "HISTORY_TOO_DEEP", now - 600)
+    row("So9" + "b" * 40, "solana", "gt_pools", "pump", "DEPLOYER_RESOLVED",
+        now - 3 * 86400)                               # outside the day
+
+    got = store.resolution_breakdown(now=now, fresh=True)
+    check("split by chain, feed and launchpad",
+          sorted(map(tuple, got)),
+          [("base", "mint_logs", "none", "HISTORY_TOO_DEEP", 1),
+           ("solana", "gt_pools", "pump", "HISTORY_TOO_DEEP", 3)])
+    check("a deployment older than a day is not counted",
+          any(r[3] == "DEPLOYER_RESOLVED" for r in got), False)
+
+    # Held for ten minutes: a new row does not change it until then.
+    row("So8" + "c" * 40, "solana", "gt_pools", "pump", "DEPLOYER_RESOLVED",
+        now - 60)
+    check("not recomputed within the ten minutes",
+          store.resolution_breakdown(now=now + 60), got)
+    later = store.resolution_breakdown(now=now + store.RESOLUTION_TTL + 1)
+    check("and recomputed after them",
+          any(r[3] == "DEPLOYER_RESOLVED" for r in later), True)
+    check("the queue view carries it", "resolution_24h" in
+          store.queue_health(now=now), True)
+
+
 def test_search_finds_a_deployment_nobody_alerted_on():
     """§31. A contract that was detected but never alerted had no row in
     `tokens` or `alerts`, so pasting its address found nothing -- and nothing

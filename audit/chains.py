@@ -112,7 +112,7 @@ class Chain:
     rpc: str | None = None        # JSON-RPC, EVM only
     scan: str | None = None       # Blockscout-shaped explorer API, EVM only
     chain_id: int | None = None   # EIP-155 id, EVM only
-    block_seconds: int = 2        # how long one block takes, for block<->time
+    block_seconds: float = 2      # how long one block takes, for block<->time
     max_block_span: int = 2000    # how wide one eth_getLogs may reach
     # How far BACK this chain's RPC will serve logs at all, which is a
     # different limit from how wide one call may be.
@@ -127,6 +127,12 @@ class Chain:
     # Base served 120 blocks without complaint on the same day and has run in
     # production for weeks at the 2000 default, so it keeps it.
     max_log_lookback: int = 2000
+    # How far back a query for ONE token's mints -- `address` plus
+    # Transfer-from-zero -- is served, where that is wider than the plain log
+    # lookback. A token mints once or twice, so the answer stays tiny however
+    # wide the range, and the first mint found is the creation transaction the
+    # deployer resolver needs. None where it was not measured to work.
+    mint_search_blocks: int | None = None
     # What pools quote in, and to how many places. Not cosmetic, and per chain
     # rather than per symbol: USDC has six decimals against WETH's eighteen, and
     # defaulting to eighteen prices every USDC-quoted buy at a trillionth of its
@@ -263,7 +269,16 @@ BNB = Chain(
     tx_url="https://bscscan.com/tx/{}",
     address_url="https://bscscan.com/address/{}",
     chart_url="https://dexscreener.com/bsc/{}",
-    block_seconds=3,
+    # 0.45, not 3. Measured 2026-09-15 on bsc-rpc.publicnode.com: 10,000
+    # blocks spanned 4,500 seconds. BSC shortened its blocks twice in 2025, and
+    # the 3 written here made every BNB deadline read 6.7 times longer than the
+    # chain actually serves -- so the queue believed a candidate had well over
+    # an hour when it had minutes.
+    block_seconds=0.45,
+    # The same node served a mint-filtered query 8,000 blocks back and refused
+    # 10,000 with 403, paged or not: a recency limit, about an hour. 7,000
+    # keeps inside it.
+    mint_search_blocks=7_000,
     capabilities=RPC_ONLY,
     quotes={
         "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c": ("WBNB", 18),
@@ -304,7 +319,14 @@ ROBINHOOD = Chain(
     tx_url="https://robinscan.io/tx/{}",
     address_url="https://robinscan.io/address/{}",
     chart_url="https://dexscreener.com/robinhood/{}",
-    block_seconds=2,
+    # 0.1, not 2. Measured 2026-09-15 on rpc.mainnet.chain.robinhood.com:
+    # 36,000 blocks spanned one hour. At the 2 written here, the 2,000-block
+    # log walk looked like 67 minutes of history and was really three -- which
+    # is most of why 782 Robinhood launches a day ended HISTORY_TOO_DEEP.
+    block_seconds=0.1,
+    # The same node answered a mint-filtered query over 2,000,000 blocks
+    # (~56 hours) in about a second, for every token sampled.
+    mint_search_blocks=2_000_000,
     capabilities=RPC_ONLY,
     # Read off the chain, not from memory. The addresses came from the pairs
     # DexScreener lists for this network and every one was then confirmed with

@@ -771,6 +771,15 @@ def counts() -> dict:
     out["observations_24h"] = (engine.one(
         "SELECT COUNT(*) AS n FROM wallet_observations WHERE observed_at >= ?",
         (day,)) or {}).get("n", 0)
+    # The last stage of the lifecycle: wallets the Telegram bot follows and
+    # alerts on. A different store from the registry -- the tracked-wallet
+    # list the webhook streams -- so it is read from there, and reported as
+    # unknown rather than zero if that store cannot be read.
+    try:
+        import store as _tracked
+        out["tracked"] = len(_tracked.all())
+    except Exception:                                        # noqa: BLE001
+        out["tracked"] = None
     return out
 
 

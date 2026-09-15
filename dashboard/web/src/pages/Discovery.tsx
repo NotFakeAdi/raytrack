@@ -17,6 +17,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ApiError, api } from "../lib/api";
+import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import {
   Badge,
   Chain,
@@ -102,10 +103,21 @@ const LABEL_TONE: Record<string, "ok" | "warn" | "bad" | "info" | "muted"> = {
   EXCLUDED: "bad",
 };
 
-/** A score, or a dash. Never a zero — an unmeasured score is not a low one. */
-function Score({ v, hint }: { v: number | null | undefined; hint?: string }) {
+const THIN = "INSUFFICIENT DATA";
+
+/** A score, or a dash. Never a zero — an unmeasured score is not a low one.
+ *  On a wallet with too little record the number is shown greyed and marked,
+ *  so an 80 earned on two trades cannot look like an 80 earned on forty. */
+function Score({ v, hint, thin }: { v: number | null | undefined; hint?: string;
+                                    thin?: boolean }) {
   if (v === null || v === undefined)
     return <span className="muted" title="not measured">—</span>;
+  if (thin)
+    return (
+      <span className="muted" title={`${hint ? hint + " · " : ""}too little record to rely on`}>
+        {v.toFixed(0)}<sup>?</sup>
+      </span>
+    );
   return (
     <span title={hint} className={v >= 70 ? "ok" : v >= 50 ? "" : "muted"}>
       {v.toFixed(0)}
@@ -131,8 +143,12 @@ export default function Discovery() {
 
   const [run, setRun] = useState<Run | null>(null);
   const [history, setHistory] = useState<Run[]>([]);
-  const [scope, setScope] = useState<"qualified" | "excluded">("qualified");
-  const [order, setOrder] = useState("rank");
+  // The open run, its view and its sort live in the URL. Held in state
+  // alone, opening a wallet and pressing Back returned to an empty page.
+  const [runParam, setRunParam] = useUrlNumber("run", 0);
+  const [scope, setScope] = useUrlState<"qualified" | "excluded">(
+    "scope", "qualified", ["qualified", "excluded"]);
+  const [order, setOrder] = useUrlState<string>("sort", "rank");
   const [rows, setRows] = useState<DWallet[]>([]);
   const [total, setTotal] = useState(0);
 
@@ -158,6 +174,14 @@ export default function Discovery() {
       .then((d) => setHistory(d.runs))
       .catch(() => undefined);
   }, []);
+
+  // Reopen the run named in the URL -- after Back, a refresh or a pasted link.
+  useEffect(() => {
+    if (!runParam || run?.id === runParam) return;
+    api.get<Run>(`/discovery/runs/${runParam}`)
+      .then(setRun)
+      .catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
+  }, [runParam, run?.id]);
 
   const query = useMemo(() => {
     const p = new URLSearchParams({ scope, order, limit: "200" });
@@ -203,6 +227,7 @@ export default function Discovery() {
       });
       const full = await api.get<Run>(`/discovery/runs/${res.run_id}`);
       setRun(full);
+      setRunParam(full.id);
       const h = await api.get<{ runs: Run[] }>("/discovery/runs?limit=25");
       setHistory(h.runs);
     } catch (e) {
@@ -216,12 +241,16 @@ export default function Discovery() {
     setError(null);
     try {
       setRun(await api.get<Run>(`/discovery/runs/${id}`));
+      setRunParam(id);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
     }
   }
 
-  const top = rows.filter((r) => !r.excluded).slice(0, 3);
+  // Only wallets with a record worth the name. A thin wallet can carry a
+  // high alpha score off two trades, and the top of the page is exactly
+  // where that would be read as proven.
+  const top = rows.filter((r) => !r.excluded && r.label !== THIN).slice(0, 3);
 
   return (
     <>
@@ -341,8 +370,14 @@ export default function Discovery() {
 
           {/* §32: "why this wallet?" is one of the most prominent things on
               the page, not something behind a click. */}
+          {top.length === 0 && rows.some((r) => !r.excluded) && (
+            <div className="gap-note">
+              No wallet in this run has enough record to be a top candidate
+              yet. The kept list below still has them, marked as thin.
+            </div>
+          )}
           {top.length > 0 && (
-            <Panel title="Top candidates" note="why each one ranks">
+            <Panel title="Top candidates" note="why each one ranks — only wallets with enough record to judge">
               <div className="candidates">
                 {top.map((w) => (
                   <div className="candidate" key={w.wallet}>
@@ -366,6 +401,9 @@ export default function Discovery() {
                       <span>
                         Bot <b><Score v={w.bot_score} /></b>
                       </span>
+                      <span>
+                        Sample <b>{num(w.sample_size)}</b>
+                      </span>
                     </div>
                     <ul className="cand-why">
                       {(w.evidence?.alpha ?? []).slice(0, 5).map((e, i) => (
@@ -377,6 +415,11 @@ export default function Discovery() {
                     {(w.evidence?.cautions ?? []).map((c, i) => (
                       <div className="cand-caution" key={i}>! {c}</div>
                     ))}
+                    {(w.evidence?.missing ?? []).length > 0 && (
+                      <div className="small muted">
+                        Missing evidence: {(w.evidence?.missing ?? []).join(", ")}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -444,13 +487,13 @@ export default function Discovery() {
                   <Badge tone={LABEL_TONE[w.label ?? ""] ?? "muted"}>
                     {w.label ?? "—"}
                   </Badge>,
-                  <Score v={w.alpha_quality}
+                  <Score v={w.alpha_quality} thin={w.label === THIN}
                          hint={(w.evidence?.alpha ?? []).join(" · ")} />,
-                  <Score v={w.early_entry}
+                  <Score v={w.early_entry} thin={w.label === THIN}
                          hint={(w.early?.evidence ?? []).join(" · ")} />,
-                  <Score v={w.trust_score}
+                  <Score v={w.trust_score} thin={w.label === THIN}
                          hint={(w.evidence?.trust ?? []).join(" · ")} />,
-                  <Score v={w.discovery_score} />,
+                  <Score v={w.discovery_score} thin={w.label === THIN} />,
                   <Score v={w.bot_score} />,
                   num(w.sample_size),
                   secs(w.early?.timing?.median_sec ?? null),

@@ -16,6 +16,30 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.15.136",
+        "headline": "Robinhood and BNB launches get their deployer",
+        "fixed": [
+            "<b>Robinhood launches were almost never named.</b> About 780 a "
+            "day ended as «history too deep» because the bot had Robinhood's "
+            "block time wrong by twenty times and so looked back three minutes "
+            "when it thought it was looking back an hour. It now checks each "
+            "new Robinhood token against the chain itself the moment it "
+            "appears — which also sorts real launches from old tokens minting "
+            "again — and can find a launch's creation up to two days back.",
+            "<b>BNB</b> had its block time wrong too (0.45 seconds, not 3), so "
+            "the queue thought BNB launches had over an hour to be looked up "
+            "when they had minutes. They are now ranked with the time they "
+            "really have, and searched as far back as the free node allows.",
+        ],
+        "notes": [
+            "<b>Admin dashboard:</b> the watchboard shows price, 5m / 1h / 24h "
+            "moves and LIVE or STALE on every card; Tokens shows market cap, "
+            "liquidity and volume; a token's page shows its launch, deployer, "
+            "tradeability and risk; Deployment Intel shows whether the queue "
+            "is keeping up and why launches fail per chain.",
+        ],
+    },
+    {
         "version": "2026.09.15.135",
         "headline": "Measuring why launches still end without a deployer",
         "notes": [

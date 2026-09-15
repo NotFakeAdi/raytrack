@@ -1,6 +1,6 @@
 // One token: what it is, why RayTrack watched it, what fired, and what came of it.
 
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { LineChart } from "../lib/charts";
 import { TrackingPanel, type TrackingState } from "../components/TrackingPanel";
 import { TokenWallets } from "../components/TokenWallets";
@@ -42,6 +42,22 @@ interface Detail {
               last_seen: number | null; known: boolean };
   contract: { verified: boolean | null; proxy: boolean | null;
               deployer: string | null } | null;
+  /** The deployment record, when detection saw this token. */
+  deployment: {
+    detected_at: number; deployed_at: number | null; source: string;
+    kind: string | null; status: string | null; protocol: string | null;
+    protocol_confidence: string | null; deployer: string | null;
+    deployer_via: string | null; quality: string | null;
+    resolution: string | null; resolution_detail: string | null;
+    creation_state: string | null; disposition: string | null;
+    disposition_why: string | null; score: number | null;
+    score_band: string | null; trigger_name: string | null;
+    deployer_worth: number | null; funding_usd: number | null;
+    dormancy_days: number | null; tradeability: string | null;
+    risk_level: string | null; risk_flags: string[];
+    actionability: string | null; actionability_why: string | null;
+    alerts_sent: number;
+  } | null;
   watch: { symbol: string | null; until: number; rooms: number | null;
            alerts: number; mcap_at_watch: number | null;
            missing_signals: string[]; chats: number[] | null } | null;
@@ -74,7 +90,62 @@ interface Detail {
   note: string;
 }
 
+/** The deployment, as four separate verdicts. Never one merged "safety". */
+function DeploymentPanel({ d, chain }: { d: NonNullable<Detail["deployment"]>;
+                                        chain: string }) {
+  const tone = (v: string | null, good: string[], bad: string[]) =>
+    v == null ? "muted" : good.includes(v) ? "ok" : bad.includes(v) ? "bad" : "warn";
+  return (
+    <Panel
+      title="Deployment"
+      note="What detection recorded. Signal says how interesting the deployer is; tradeability, risk and actionability are separate questions and are never averaged into one."
+      actions={<Link to={`/admin/deployments?tab=feed&chain=${chain}`}>deployment intel →</Link>}
+    >
+      <div className="stats" style={{ marginBottom: 10 }}>
+        <Stat label="Launchpad"
+              value={d.protocol ?? <span className="muted">not attributed</span>}
+              hint={d.protocol_confidence ? `${d.protocol_confidence.toLowerCase()} evidence` : undefined} />
+        <Stat label="Signal"
+              value={d.score != null ? d.score.toFixed(0) : "—"}
+              hint={d.score_band ?? d.trigger_name ?? undefined} />
+        <Stat label="Tradeability"
+              value={<Badge tone={tone(d.tradeability, ["BUYABLE_SELLABLE_VERIFIED"],
+                                       ["NOT_TRADEABLE", "SELL_BLOCKED"])}>
+                       {(d.tradeability ?? "NOT CHECKED").replace(/_/g, " ")}</Badge>} />
+        <Stat label="Risk"
+              value={<Badge tone={tone(d.risk_level, ["LOW"], ["HIGH", "CRITICAL"])}>
+                       {d.risk_level ?? "NOT CHECKED"}</Badge>} />
+        <Stat label="Actionability"
+              value={<Badge tone={tone(d.actionability, ["ACTIONABLE"], ["BLOCKED"])}>
+                       {(d.actionability ?? "NOT DECIDED").replace(/_/g, " ")}</Badge>}
+              hint={d.actionability_why ?? undefined} />
+        <Stat label="Deployment alerts" value={num(d.alerts_sent)} />
+      </div>
+      <Field label="Deployer" value={d.deployer
+        ? <WalletLink chain={chain} address={d.deployer} />
+        : <span className="muted">{d.resolution?.replace(/_/g, " ").toLowerCase() ?? "not resolved"}</span>} />
+      {d.deployer && (
+        <Field label="How it was found"
+               value={`${d.deployer_via ?? "—"} · ${d.quality ?? "unrated"}`} />
+      )}
+      <Field label="Deployer worth" value={usd(d.deployer_worth)} />
+      <Field label="Funding" value={usd(d.funding_usd)} />
+      <Field label="Dormancy" value={d.dormancy_days != null ? `${d.dormancy_days.toFixed(1)} days` : "—"} />
+      <Field label="Seen" value={`${ago(d.detected_at)} ago via ${d.source}`} />
+      {d.deployed_at && <Field label="Deployed" value={`${ago(d.deployed_at)} ago`} />}
+      {d.creation_state && <Field label="Creation evidence" value={d.creation_state.replace(/_/g, " ").toLowerCase()} />}
+      <Field label="Outcome" value={d.disposition
+        ? <span><b>{d.disposition}</b>{d.disposition_why ? ` — ${d.disposition_why}` : ""}</span>
+        : "—"} />
+      {d.risk_flags.length > 0 && (
+        <Field label="Risk flags" value={d.risk_flags.join(", ")} />
+      )}
+    </Panel>
+  );
+}
+
 export default function TokenDetail() {
+  const nav = useNavigate();
   const { chain, token } = useParams();
   const live = useLive<Detail>(`/tokens/${chain}/${token}`, { interval: 30 });
   const hist = useLive<{ signals: { id: number; symbol: string | null;
@@ -129,7 +200,8 @@ export default function TokenDetail() {
               <Stat label="Market cap" value={usd(latest?.mcap_usd ?? null)}
                     hint={d.watch?.mcap_at_watch
                       ? `${usd(d.watch.mcap_at_watch)} at watch` : undefined} />
-              <Stat label="Liquidity" value={usd(latest?.liquidity_usd ?? null)} />
+              <Stat label="Liquidity" value={usd(latest?.liquidity_usd ?? null)}
+                    hint={latest ? `read ${ago(latest.ts)} ago` : "no reading stored"} />
               <Stat label="Holders" value={num(d.identity.holder_count)} />
               <Stat label="First seen"
                     value={d.identity.first_seen ? `${ago(d.identity.first_seen)} ago` : "—"} />
@@ -143,6 +215,8 @@ export default function TokenDetail() {
                 question nobody asked, not an answer.
               </div>
             )}
+
+            {d.deployment && <DeploymentPanel d={d.deployment} chain={d.chain} />}
 
             <TrackingPanel
               chain={d.chain}
@@ -190,9 +264,9 @@ export default function TokenDetail() {
               <Table
                 head={["When", "Type", "Signal", "Buy sig", "D/F/W", "Entry mc",
                        ...HORIZONS, "Peak"]}
-                onRow={(i) => {
-                  window.location.href = `/admin/alerts/${d.alerts[i].id}`;
-                }}
+                // Router navigation, not window.location: a full reload
+                // dropped the in-app history the Back link walks.
+                onRow={(i) => nav(`/admin/alerts/${d.alerts[i].id}`)}
                 rows={(d.alerts ?? []).map((a) => [
                   stamp(a.triggered_at),
                   <Signal kind={a.alert_type} />,

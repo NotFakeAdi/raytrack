@@ -346,6 +346,38 @@ function AlertState({ row }: { row: Deployment }) {
   return <Badge tone="muted">waiting</Badge>;
 }
 
+/** Part 45: the queue as an operator reads it. From `/intel/deployments/queue`. */
+interface QueueView {
+  queue: {
+    waiting?: number;
+    oldest_waiting_age?: number | null;
+    arrivals_per_min?: number | null;
+    throughput_per_min?: number | null;
+    growing_per_min?: number;
+    drain_note?: string;
+    past_freshness_window?: number;
+    expired_before_enrichment?: number;
+    resolution_24h?: [string, string, string, string, number][];
+    outcomes_24h?: {
+      detected: number; enriched: number; enriched_pct: number | null;
+      still_waiting: number; no_deployer_pct: number | null;
+      established_pct: number | null; stale_pct: number | null;
+      enrich_wait_p50: number | null; enrich_wait_p95: number | null;
+      waiting_age_p50: number | null; waiting_age_p95: number | null;
+    };
+  };
+}
+
+/** Seconds as the shortest honest duration. */
+function dur(s: number | null | undefined): string {
+  if (s == null) return "—";
+  if (s < 90) return `${Math.round(s)}s`;
+  if (s < 5400) return `${Math.round(s / 60)}m`;
+  return `${(s / 3600).toFixed(1)}h`;
+}
+
+const pctOf = (v: number | null | undefined) => (v == null ? "—" : `${v}%`);
+
 export default function Deployments() {
   const [tab, setTab] = useUrlState<Tab>(
     "tab", "alerts", TABS.map((t) => t.key));
@@ -401,6 +433,12 @@ export default function Deployments() {
   }>(`/deployments/rich?${richQ}`, {
     interval: REFRESH.steady,
     skip: tab !== "deployers",
+  });
+
+  // Only on Unresolved, where "why did nothing resolve" is the question.
+  const queueLive = useLive<QueueView>("/intel/deployments/queue", {
+    interval: REFRESH.steady,
+    skip: tab !== "unresolved",
   });
 
   const feedQ = new URLSearchParams({ window: window_, limit: "200" });
@@ -827,6 +865,77 @@ export default function Deployments() {
           />
         </Panel>
       )}
+
+      {tab === "unresolved" && queueLive.data?.queue && (() => {
+        const q = queueLive.data.queue;
+        const o = q.outcomes_24h;
+        // One line per chain and state: which route is failing, summed over
+        // feed and launchpad. The full split is in the technical detail.
+        const byChain = new Map<string, Record<string, number>>();
+        for (const [c, , , st, n] of q.resolution_24h ?? []) {
+          const m = byChain.get(c) ?? {};
+          m[st] = (m[st] ?? 0) + n;
+          byChain.set(c, m);
+        }
+        const states = ["DEPLOYER_RESOLVED", "HISTORY_TOO_DEEP",
+                        "PROVIDER_RATE_LIMITED", "DEPLOYER_UNKNOWN"];
+        const growing = (q.growing_per_min ?? 0) > 0;
+        return (
+          <Panel
+            title="Is the queue keeping up?"
+            live={queueLive}
+            note="Last 24 hours of detections. Waits are what the queue actually delivered, detection to verdict."
+          >
+            <div className="stats" style={{ marginBottom: 10 }}>
+              <Stat label="Waiting" value={num(q.waiting)}
+                    hint={`oldest ${dur(q.oldest_waiting_age)}`}
+                    tone={growing ? "warn" : undefined} />
+              <Stat label="In / out a minute"
+                    value={`${q.arrivals_per_min ?? "—"} / ${q.throughput_per_min ?? "—"}`}
+                    hint={growing ? `growing by ${q.growing_per_min}/min` : "keeping up"}
+                    tone={growing ? "warn" : "ok"} />
+              <Stat label="Wait p50 / p95"
+                    value={`${dur(o?.enrich_wait_p50)} / ${dur(o?.enrich_wait_p95)}`} />
+              <Stat label="Enriched" value={pctOf(o?.enriched_pct)}
+                    hint={o ? `${num(o.enriched)} of ${num(o.detected)}` : undefined} />
+              <Stat label="No deployer" value={pctOf(o?.no_deployer_pct)} />
+              <Stat label="Established token" value={pctOf(o?.established_pct)}
+                    hint="a routine mint, not a launch" />
+            </div>
+            {byChain.size > 0 && (
+              <Table
+                dense
+                head={["Chain", "Resolved", "History too deep", "Rate limited",
+                       "Unknown"]}
+                rows={[...byChain.entries()]
+                  .sort((a, b) => (b[1].HISTORY_TOO_DEEP ?? 0) - (a[1].HISTORY_TOO_DEEP ?? 0))
+                  .map(([c, m]) => [
+                    <Chain key="c" chain={c} />,
+                    ...states.map((st) => {
+                      const n = m[st] ?? 0;
+                      return st === "DEPLOYER_RESOLVED" || !n
+                        ? num(n)
+                        : <b key={st} className={st === "HISTORY_TOO_DEEP" ? "warn" : "bad"}>{num(n)}</b>;
+                    }),
+                  ])}
+              />
+            )}
+            <details className="pipeline-detail">
+              <summary>By feed and launchpad</summary>
+              <Table
+                dense
+                head={["Chain", "Feed", "Launchpad", "State", "Count"]}
+                rows={(q.resolution_24h ?? []).map(([c, src, lp, st, n]) => [
+                  <Chain key="c" chain={c} />, <code key="s">{src}</code>,
+                  lp === "none" ? <i key="l" className="muted">none</i> : lp,
+                  st, num(n),
+                ])}
+              />
+              {q.drain_note && <p className="note">{q.drain_note}</p>}
+            </details>
+          </Panel>
+        );
+      })()}
 
       {(tab === "feed" || tab === "unresolved") && (
         <Panel

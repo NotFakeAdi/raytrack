@@ -154,7 +154,10 @@ def deadline_seconds(chain) -> int | None:
         return None
     if getattr(chain, "family", None) == "solana":
         return SOLANA_ASSUMED_WINDOW
-    blocks = getattr(chain, "max_log_lookback", None)
+    # The furthest back the resolver can still find the creation: the plain
+    # log walk, or the mint-filtered search where the chain serves one.
+    blocks = max(getattr(chain, "max_log_lookback", None) or 0,
+                 getattr(chain, "mint_search_blocks", None) or 0) or None
     secs = getattr(chain, "block_seconds", None)
     if not blocks or not secs:
         return None

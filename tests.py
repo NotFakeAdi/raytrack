@@ -20431,6 +20431,332 @@ def test_resolution_is_split_by_chain_feed_and_launchpad_over_one_day():
           store.queue_health(now=now), True)
 
 
+def test_robinhood_proves_creation_from_its_own_state_at_detection():
+    """Robinhood has no explorer, so the creation check could never answer
+    and its launches never reached the exact-transaction route: 662 a day
+    ended HISTORY_TOO_DEEP on production. Its node answers eth_getCode at a
+    past block truthfully -- for minutes -- so the scan proves creation while
+    it is still minutes behind the head.
+
+    Driven over the six shapes Part 46 names: a new token, an existing token,
+    a bridge token, a wrapped token, a routine mint and a multi-mint launch."""
+    import asyncio
+    import io
+    import os
+    import tempfile
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "rhc.db"))
+    from audit import chains
+    from data import deploy_store as store
+    from intel import deploy_resolution as rs
+    from services import deploy_intel, deploy_mints
+
+    TRANSFER, ZERO = deploy_mints.TRANSFER_TOPIC, deploy_mints.ZERO_TOPIC
+    NEW, MULTI = "0x" + "a1" * 20, "0x" + "a2" * 20
+    OLD, BRIDGE, WRAPPED, PRUNED = ("0x" + "b1" * 20, "0x" + "b2" * 20,
+                                    "0x" + "b3" * 20, "0x" + "b4" * 20)
+    KNOWN = "0x" + "c1" * 20
+    created_at = {NEW: 1000, MULTI: 1002}          # block each came to exist
+
+    def mint(token, block, tx, idx=0):
+        return {"address": token, "blockNumber": hex(block),
+                "logIndex": hex(idx), "transactionHash": tx,
+                "topics": [TRANSFER, ZERO, "0x" + "0" * 24 + "d" * 40]}
+
+    logs = ([mint(NEW, 1000, "0xnew")]
+            + [mint(MULTI, 1002, f"0xmm{i}", i) for i in range(3)]
+            + [mint(OLD, 1001, "0xold")]
+            # a bridge and a wrapped token mint constantly: many txs, blocks
+            + [mint(BRIDGE, 990 + i, f"0xbr{i}") for i in range(6)]
+            + [mint(WRAPPED, 995 + i, f"0xwr{i}") for i in range(5)]
+            + [mint(PRUNED, 1003, "0xpr")]
+            + [mint(KNOWN, 1004, "0xkn")])
+    asked = []
+
+    class R:
+        def __init__(self, body):
+            self._b = body
+
+        def json(self):
+            return self._b
+
+    class Client:
+        async def post(self, url, json=None, timeout=None):
+            m, p = json["method"], json["params"]
+            if m == "eth_blockNumber":
+                return R({"result": hex(1010)})
+            if m == "eth_getLogs":
+                return R({"result": logs})
+            if m == "eth_getCode":
+                asked.append(p[0])
+                token, block = p[0], int(p[1], 16)
+                if token == PRUNED:
+                    return R({"error": {"code": -32000,
+                                        "message": "metadata is not found"}})
+                born = created_at.get(token, 0)
+                return R({"result": "0x6080" if block >= born else "0x"})
+            raise AssertionError(m)
+
+    store.record_deployment({"chain": "robinhood", "token": KNOWN,
+                             "source": "rpc_first_mint", "kind": rs.FIRST_MINT,
+                             "detected_at": 1}, None, stage=1)
+    ch = chains.get("robinhood")
+    got = asyncio.run(deploy_mints.poll(Client(), ch))
+    by = {e["token"]: e for e in got["events"]}
+
+    check("a new token is proven a creation",
+          by[NEW].get("creation_state"), rs.CREATION_CONFIRMED)
+    check("so is a launch that minted in three transactions in its block",
+          by[MULTI].get("creation_state"), rs.CREATION_CONFIRMED)
+    check("an existing token minting once is refuted -- the case no free "
+          "test could catch", by[OLD].get("creation_state"), rs.CREATION_REFUTED)
+    check("a pruned answer is no verdict, not a refutation",
+          by[PRUNED].get("creation_state"), None)
+    check("bridge and wrapped tokens cost no proof call",
+          BRIDGE in asked or WRAPPED in asked, False)
+    check("a token already stored is not asked about again", KNOWN in asked, False)
+    check("the calls are counted", got["calls"], 2 + len(asked))
+
+    # Base's free RPC ignores the block argument: never asked there.
+    asked.clear()
+    asyncio.run(deploy_mints.poll(Client(), chains.get("base")))
+    check("a chain whose node ignores the block is never asked", asked, [])
+
+    # The verdict is stored, the refuted token leaves for free, and enrichment
+    # trusts a stored verdict without an explorer.
+    from services import deploy_worker
+    for e in got["events"]:
+        store.record_deployment(
+            e, {"creation_state": e["creation_state"]}
+            if e.get("creation_state") else None, stage=1)
+    row = lambda t: _ds_one(t)
+
+    def _ds_one(t):
+        from data import engine
+        return engine.one("SELECT creation_state, status, excluded FROM "
+                          "deployments WHERE chain='robinhood' AND token=?", (t,))
+
+    check("the proof is stored with the row",
+          row(NEW)["creation_state"], rs.CREATION_CONFIRMED)
+    swept = store.sweep_free_rejections(fresh_within=7200, min_liq_usd=1000)
+    check("the refuted token is swept out without a slot",
+          (row(OLD)["status"], row(OLD)["excluded"]),
+          (store.FILTERED, "ESTABLISHED_TOKEN"))
+    check("the proven launch is not", row(NEW)["excluded"], None)
+    check("and the sweep counts it", swept["established"] >= 1, True)
+
+    state, spent, answered = asyncio.run(deploy_intel._confirm_creation(
+        None, ch, {"chain": "robinhood", "token": NEW,
+                   "first_mint_tx": "0xnew",
+                   "creation_state": rs.CREATION_CONFIRMED}))
+    check("enrichment trusts the stored proof, with no explorer and no call",
+          (state, spent, answered), (rs.CREATION_CONFIRMED, 0, True))
+    state, spent, answered = asyncio.run(deploy_intel._confirm_creation(
+        None, ch, {"chain": "robinhood", "token": PRUNED,
+                   "first_mint_tx": "0xpr"}))
+    check("with no proof it still says it cannot know",
+          (state, answered), (rs.CREATION_UNKNOWN, False))
+    check("the collector hands the proof to the store",
+          "proven = ({\"creation_state\"" in io.open(
+              "services/deploy_worker.py", encoding="utf-8").read(), True)
+
+
+def test_block_times_are_measured_and_a_mint_search_reaches_past_the_log_walk():
+    """BNB's blocks are 0.45s and Robinhood's 0.1s, not the 3 and 2 written in
+    the chain table -- so their resolution deadlines read 6.7 and 20 times
+    too long, and Robinhood's 2,000-block log walk was three minutes of
+    history. Where the node serves a mint-filtered query over a wide range,
+    that search finds the creation the walk cannot, and a node refusing it
+    falls back to the walk rather than being recorded as FORBIDDEN."""
+    import asyncio
+    from audit import chains
+    from intel import deploy_resolution as rs
+    from intel import deployer as di
+
+    bnb, rh = chains.get("bnb"), chains.get("robinhood")
+    check("BNB's block time is the measured one", bnb.block_seconds, 0.45)
+    check("so is Robinhood's", rh.block_seconds, 0.1)
+    check("Robinhood's deadline reaches as far as its mint search",
+          rs.deadline_seconds(rh),
+          int(rh.mint_search_blocks * 0.1 * rs.DEADLINE_SAFETY))
+    check("Ethereum, with no mint search, keeps its log lookback",
+          rs.deadline_seconds(chains.get("ethereum")),
+          max(60, int(64 * 12 * rs.DEADLINE_SAFETY)))
+    check("Base is not given a search it refuses", chains.get("base")
+          .mint_search_blocks, None)
+
+    TOKEN = "0x" + "e1" * 20
+    seen = []
+
+    class R:
+        status_code = 200
+
+        def __init__(self, body):
+            self._b = body
+
+        def json(self):
+            return self._b
+
+        def raise_for_status(self):
+            pass
+
+    def client(search_answer, mints=1):
+        class C:
+            async def post(self, url, json=None, timeout=None):
+                m, p = json["method"], json["params"]
+                seen.append((m, bool(m == "eth_getLogs" and p[0].get("topics"))))
+                if m == "eth_blockNumber":
+                    return R({"result": hex(5_000_000)})
+                if m == "eth_getLogs" and p[0].get("topics"):
+                    if search_answer == "refuse":
+                        return R({"error": {"code": 403, "message": "Forbidden"}})
+                    return R({"result": [
+                        {"blockNumber": hex(3_000_000 + i), "logIndex": "0x0",
+                         "transactionHash": f"0xmint{i}"} for i in range(mints)]})
+                if m == "eth_getLogs":
+                    return R({"result": []})          # the walk finds nothing
+                if m == "eth_getTransactionByHash":
+                    return R({"result": {"from": "0x" + "d0" * 20,
+                                         "to": "0x" + "f0" * 20,
+                                         "blockNumber": hex(3_000_000)}})
+                if m == "eth_getBlockByNumber":
+                    return R({"result": {"timestamp": hex(1_700_000_000)}})
+                raise AssertionError(m)
+
+            async def get(self, url, **kw):
+                raise RuntimeError("no explorer on this chain")
+        return C()
+
+    di._rpc_parked.clear()
+    out = asyncio.run(di.resolve(client("answer"), rh, TOKEN))
+    check("a launch two million blocks back is resolved from its first mint",
+          (out["resolution"], out["deployer"], out.get("via")),
+          (rs.RESOLVED, "0x" + "d0" * 20, "first_mint_search"))
+    check("from the transaction that minted, not a later one", out.get("tx"),
+          "0xmint0")
+
+    seen.clear()
+    out = asyncio.run(di.resolve(client("answer", mints=30), rh, TOKEN))
+    check("thirty mints in range is an established token: no deployer claimed",
+          (out["resolution"], out["deployer"]), (rs.NOT_A_CREATION, None))
+
+    seen.clear()
+    out = asyncio.run(di.resolve(client("refuse"), bnb, TOKEN))
+    check("a node refusing the search falls back to the log walk",
+          any(m == "eth_getLogs" and not filtered for m, filtered in seen), True)
+    check("and is not recorded as the provider forbidding access",
+          out["resolution"] != rs.FORBIDDEN, True)
+
+    seen.clear()
+    asyncio.run(di.resolve(client("answer"), chains.get("base"),
+                           TOKEN))
+    check("a chain without a measured search never sends one",
+          any(filtered for _, filtered in seen), False)
+    di._rpc_parked.clear()
+
+
+def test_the_queue_reports_wait_percentiles_and_how_the_day_ended():
+    """Part 45: p50/p95 wait, and the share enriched, NO_DEPLOYER and
+    ESTABLISHED_TOKEN. The wait is what the queue DELIVERED --
+    assessed_at minus detected_at -- never an estimate."""
+    import os
+    import tempfile
+    import time
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "qo.db"))
+    from data import deploy_store as store
+    from data import engine as _eng
+
+    now = int(time.time())
+
+    def row(i, status, excluded=None, waited=None, age=600):
+        tok = f"0x{i:040x}"
+        store.record_deployment({"chain": "base", "token": tok, "source": "t",
+                                 "kind": "pool_created",
+                                 "detected_at": now - age}, None, stage=1)
+        _eng.execute("UPDATE deployments SET status=?, excluded=?, assessed_at=? "
+                     "WHERE token=?",
+                     (status, excluded,
+                      (now - age + waited) if waited is not None else None, tok),
+                     write=True)
+
+    # ten assessed rows waiting 60..600s, and two still waiting
+    for i in range(10):
+        row(i, store.ENRICHED if i < 6 else store.FILTERED,
+            excluded=(None if i < 6 else
+                      "NO_DEPLOYER" if i < 9 else "ESTABLISHED_TOKEN"),
+            waited=60 * (i + 1), age=3600)
+    row(20, store.RAW, age=100)
+    row(21, store.QUEUED, age=900)
+    row(22, store.ENRICHED, waited=5, age=3 * 86400)      # outside the day
+
+    got = store.queue_outcomes(now=now, fresh=True)
+    check("counts the day's detections only", got["detected"], 12)
+    check("enriched share", (got["enriched"], got["enriched_pct"]), (6, 50.0))
+    check("NO_DEPLOYER share", got["no_deployer_pct"], 25.0)
+    check("ESTABLISHED_TOKEN share", got["established_pct"], round(100 / 12, 1))
+    check("the delivered wait, p50 and p95 (nearest rank)",
+          (got["enrich_wait_p50"], got["enrich_wait_p95"]), (300, 600))
+    check("what is still waiting has its own age",
+          (got["still_waiting"], got["waiting_age_p50"] in (100, 900)), (2, True))
+    check("an empty day is unknown, not zero",
+          store.queue_outcomes(now=now - 10 * 86400, fresh=True)["enrich_wait_p50"],
+          None)
+    check("the queue view carries it", "outcomes_24h" in store.queue_health(now=now),
+          True)
+
+
+def test_the_watchboard_shows_moves_and_freshness_from_readings_the_bot_holds():
+    """Part 22: price, 5m/1h/24h and LIVE/STALE on every card, from the
+    market reading the bot's own sweep took -- the page never causes a
+    provider call, and a reading with no age is not shown as current."""
+    import os
+    import tempfile
+    import time
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "wb.db"))
+    os.environ["ADMIN_API_TOKEN"] = "wb-test-token"
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from audit import market
+    from dashboard import api as dapi
+    from services import watch_service
+
+    now = time.time()
+    FRESH, OLD, NONE = ("So1Fresh" + "a" * 36, "So1Old" + "b" * 38,
+                        "So1None" + "c" * 37)
+    fake = [{"mint": m, "chain": "solana", "symbol": s, "until": int(now) + 3600,
+             "started": int(now) - 7200, "mcap_at_watch": 100_000.0}
+            for m, s in ((FRESH, "F"), (OLD, "O"), (NONE, "N"))]
+    real_listing = watch_service.listing
+    watch_service.listing = lambda: {"watches": [dict(w) for w in fake]}
+    market._cache[FRESH] = (now - 30, {"priceUsd": 0.01, "marketCap": 150_000.0,
+                                       "liquidityUsd": 20_000.0, "change5m": 2.5,
+                                       "change1h": -4.0, "change24h": 12.0})
+    market._cache[OLD] = (now - 3600, {"priceUsd": 0.02, "marketCap": 50_000.0,
+                                       "change5m": 1.0})
+    try:
+        app = FastAPI()
+        app.include_router(dapi.router)
+        r = TestClient(app).get("/admin/api/watches",
+                                headers={"Authorization": "Bearer wb-test-token"})
+        by = {w["mint"]: w for w in r.json()["watches"]}
+    finally:
+        watch_service.listing = real_listing
+        market._cache.pop(FRESH, None)
+        market._cache.pop(OLD, None)
+
+    check("a fresh reading is LIVE", by[FRESH]["freshness"], "LIVE")
+    check("with its moves", by[FRESH]["change"], {"m5": 2.5, "h1": -4.0, "h24": 12.0})
+    check("and the change since the watch began",
+          (by[FRESH]["market"]["mcap_usd"], by[FRESH]["mcap_change_pct"]),
+          (150_000.0, 50.0))
+    check("an hour-old reading is STALE, not current", by[OLD]["freshness"], "STALE")
+    check("a token nobody read is NOT_MEASURED with no invented numbers",
+          (by[NONE]["freshness"], by[NONE]["market"], by[NONE]["change"]),
+          ("NOT_MEASURED", None, None))
+
+
 def test_search_finds_a_deployment_nobody_alerted_on():
     """§31. A contract that was detected but never alerted had no row in
     `tokens` or `alerts`, so pasting its address found nothing -- and nothing

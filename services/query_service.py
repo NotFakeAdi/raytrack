@@ -260,6 +260,39 @@ def token_performance(limit: int = 50, chain: str | None = None,
         live = set()
     for r in rows:
         r["watching"] = r["token"] in live
+
+    # Part 21: the page is Token Intelligence, not an alert tally. Name, MC,
+    # liquidity and volume from what is already STORED -- the newest snapshot
+    # and the token row -- in two batched reads, never a call per row and
+    # never a provider. A token with no reading keeps None, which the page
+    # shows as not measured rather than as zero, and the reading's time
+    # travels with it.
+    try:
+        from data import repo as _repo
+        snaps = _repo.latest_snapshots([(r["chain"], r["token"]) for r in rows])
+        names: dict = {}
+        pairs = [(r["chain"], r["token"]) for r in rows]
+        for i in range(0, len(pairs), 200):
+            chunk = pairs[i:i + 200]
+            marks = ",".join("(?,?)" for _ in chunk)
+            flat: list = []
+            for c, t in chunk:
+                flat += [c, t]
+            for t in engine.query(
+                    f"SELECT chain, address, name FROM tokens "
+                    f"WHERE (chain, address) IN ({marks})", tuple(flat)) or []:
+                names[(t["chain"], t["address"])] = t.get("name")
+    except Exception:                                        # noqa: BLE001
+        snaps, names = {}, {}
+    for r in rows:
+        s = snaps.get((r["chain"], r["token"])) or {}
+        r["name"] = names.get((r["chain"], r["token"]))
+        r["mcap_usd"] = s.get("mcap_usd")
+        r["liquidity_usd"] = s.get("liquidity_usd")
+        r["volume24h"] = s.get("volume24h")
+        r["market_ts"] = s.get("ts")
+        r["last_activity"] = max([t for t in (r.get("last_alert"), s.get("ts"))
+                                  if t], default=None)
     return {"ok": True, "tokens": rows, "orders": sorted(TOKEN_ORDERS)}
 
 
@@ -692,6 +725,24 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
     from . import watch_service
     live = watch_service.one(token)
 
+    # Part 21/55: the deployment record, when detection saw this token. One
+    # indexed read on (chain, token). This is what the "deployment detail"
+    # is: the token page with its launch, its deployer, and the four separate
+    # verdicts -- signal, tradeability, risk, actionability -- never merged.
+    deployment = engine.one(
+        "SELECT id, detected_at, deployed_at, source, kind, status, protocol, "
+        "protocol_confidence, protocol_method, deployer, deployer_via, quality, "
+        "deployer_role, resolution, resolution_detail, creation_state, "
+        "disposition, disposition_why, score, score_band, trigger_name, "
+        "deployer_worth, funding_usd, dormancy_days, tradeability, risk_level, "
+        "risk_flags, actionability, actionability_why, liq_usd, fdv_usd "
+        "FROM deployments WHERE chain=? AND token=?", (chain, addr))
+    if deployment:
+        deployment["risk_flags"] = engine.decode(deployment.get("risk_flags")) or []
+        deployment["alerts_sent"] = engine.scalar(
+            "SELECT COUNT(*) AS n FROM deployment_alerts WHERE deployment_id=?",
+            (deployment["id"],), default=0)
+
     ch = chains.get(chain)
     return {
         "ok": True, "chain": chain, "token": addr,
@@ -708,6 +759,7 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
             "known": bool(row),
         },
         "contract": contract,
+        "deployment": deployment,
         "watch": live.get("watch") if live.get("ok") else None,
         "watch_reason": None if live.get("ok") else live.get("reason"),
         "alerts": alerts_rows,

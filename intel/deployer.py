@@ -246,16 +246,66 @@ async def _evm_from_tx(client, ch, token: str, tx_hash: str,
                 resolution=rs.RESOLVED)
 
 
+TRANSFER_TOPIC = ("0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55"
+                  "a4df523b3ef")
+ZERO_TOPIC = "0x" + "00" * 32
+
+
+async def _first_mint(client, ch, token: str, head: int):
+    """The token's earliest mint inside the chain's mint-search range.
+
+    Returns (tx_hash, mints_found, calls) or None. Never raises: a node that
+    refuses the search -- BNB's answers 403 past its recency limit -- sends
+    the caller to the ordinary log walk, and must not be recorded as the
+    provider forbidding access, which is a permanent verdict.
+    """
+    span = getattr(ch, "mint_search_blocks", None)
+    if not span:
+        return None
+    try:
+        mints = await _rpc(client, ch, "eth_getLogs", [{
+            "address": token, "fromBlock": hex(max(0, head - int(span))),
+            "toBlock": "latest", "topics": [TRANSFER_TOPIC, ZERO_TOPIC]}])
+    except Exception:                                        # noqa: BLE001
+        return None
+    if not mints:
+        return None
+    first = min(mints, key=lambda l: (int(l.get("blockNumber") or "0x0", 16),
+                                      int(l.get("logIndex") or "0x0", 16)))
+    tx = first.get("transactionHash")
+    return (tx, len(mints), 1) if tx else None
+
+
 async def _evm(client, ch, token: str) -> Resolution:
     """The token's oldest log, then that transaction's sender.
 
     Corroborated against Blockscout where an instance exists AND answers --
     two sources agreeing is what VERIFIED means, and it is the only thing
     that distinguishes a deployer we are sure of from one we merely read.
+
+    On chains whose RPC serves a mint-filtered search over a wide range
+    (`Chain.mint_search_blocks`), that search runs first: a token's mints are
+    one or two logs where its full log history is every swap it ever had, so
+    the same node reaches back hours further. The mint is then read exactly
+    as a creation transaction the feed saw would be, guard included -- more
+    than CREATION_MAX_MINTS in range and no deployer is claimed.
     """
     calls = 0
     head = int(await _rpc(client, ch, "eth_blockNumber", []), 16)
     calls += 1
+
+    found = await _first_mint(client, ch, token, head)
+    if found:
+        tx_hash, mints, spent = found
+        calls += spent
+        direct = await _evm_from_tx(client, ch, token, tx_hash, mints)
+        if direct is not None:
+            direct["calls"] = int(direct.get("calls") or 0) + calls
+            direct["via"] = "first_mint_search"
+            return direct
+    elif getattr(ch, "mint_search_blocks", None):
+        calls += 1                                  # the search was asked
+
     span = ch.max_log_lookback or LOOKBACK_FALLBACK
 
     logs = None

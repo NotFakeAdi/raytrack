@@ -483,6 +483,15 @@ def sweep_free_rejections(*, fresh_within: int, min_liq_usd: float,
          "routine minting, not a launch",
          "established")
 
+    # 1c. Refuted by the chain itself at detection: the contract had code the
+    #     block before its first mint in the scan (`deploy_mints`). The same
+    #     verdict the explorer check reaches at enrichment, reached for free.
+    bulk("creation_state = 'CREATION_REFUTED' AND excluded IS NULL", (),
+         "ESTABLISHED_TOKEN",
+         "the contract already had code before this mint; an established "
+         "token minting, not a launch",
+         "established")
+
     # 2. Too late to be actionable. Age only ever increases, so this verdict
     #    cannot become wrong -- and it is the same one the claim path already
     #    reaches for these rows, just without spending a slot to reach it.
@@ -942,6 +951,84 @@ def resolution_breakdown(now: int | None = None, *, fresh: bool = False) -> list
     return value
 
 
+_outcome_cache: dict = {"at": 0, "value": None}
+
+
+def _percentile(sorted_vals: list, q: float):
+    """Nearest-rank percentile: a value that actually occurred, never an
+    interpolation between two waits nobody had."""
+    if not sorted_vals:
+        return None
+    import math
+    i = min(len(sorted_vals) - 1, max(0, math.ceil(q * len(sorted_vals)) - 1))
+    return int(sorted_vals[i])
+
+
+@safe({})
+def queue_outcomes(now: int | None = None, *, fresh: bool = False) -> dict:
+    """What happened to the last day's detections, and how long they waited.
+
+    Part 45 asks for p50/p95 wait, and the share that was enriched, that
+    ended NO_DEPLOYER and that was an ESTABLISHED_TOKEN. The queue view had
+    the backlog and the oldest row, which say whether the queue is behind but
+    not what a candidate typically waits or how its day tends to end.
+
+    `enrich_wait` is `assessed_at - detected_at` for rows assessed in the
+    window: the wait the queue actually delivered, not an estimate.
+    `waiting_age` is how long what is still queued has waited so far. Both
+    are over the same day on `ix_deploy_detected`, and recomputed at most
+    every ten minutes, like the resolution breakdown beside it.
+    """
+    now = int(now or _now())
+    if (not fresh and _outcome_cache["value"] is not None
+            and now - _outcome_cache["at"] < RESOLUTION_TTL):
+        return _outcome_cache["value"]
+    since = now - RESOLUTION_WINDOW
+    rows = engine.query(
+        "SELECT COALESCE(status,'RAW') AS status, excluded, detected_at, "
+        "assessed_at FROM deployments WHERE detected_at >= ? AND detected_at <= ?",
+        (since, now)) or []
+    total = len(rows)
+    by_status: dict = {}
+    by_excluded: dict = {}
+    waits, ages = [], []
+    for r in rows:
+        st = r["status"]
+        by_status[st] = by_status.get(st, 0) + 1
+        if r.get("excluded"):
+            by_excluded[r["excluded"]] = by_excluded.get(r["excluded"], 0) + 1
+        if r.get("assessed_at") and r.get("detected_at"):
+            waits.append(max(0, int(r["assessed_at"]) - int(r["detected_at"])))
+        elif st in (RAW, QUEUED, FAILED) and r.get("detected_at"):
+            ages.append(max(0, now - int(r["detected_at"])))
+    waits.sort()
+    ages.sort()
+
+    def share(n):
+        return round(100.0 * n / total, 1) if total else None
+
+    enriched = by_status.get(ENRICHED, 0) + by_status.get(ALERTED, 0)
+    value = {
+        "window_seconds": RESOLUTION_WINDOW,
+        "detected": total,
+        "enriched": enriched, "enriched_pct": share(enriched),
+        "alerted": by_status.get(ALERTED, 0),
+        "filtered": by_status.get(FILTERED, 0),
+        "still_waiting": (by_status.get(RAW, 0) + by_status.get(QUEUED, 0)
+                          + by_status.get(FAILED, 0)),
+        "no_deployer_pct": share(by_excluded.get("NO_DEPLOYER", 0)),
+        "established_pct": share(by_excluded.get("ESTABLISHED_TOKEN", 0)),
+        "stale_pct": share(by_excluded.get("STALE", 0)),
+        "excluded": dict(sorted(by_excluded.items(), key=lambda kv: -kv[1])),
+        "enrich_wait_p50": _percentile(waits, 0.50),
+        "enrich_wait_p95": _percentile(waits, 0.95),
+        "waiting_age_p50": _percentile(ages, 0.50),
+        "waiting_age_p95": _percentile(ages, 0.95),
+    }
+    _outcome_cache.update(at=now, value=value)
+    return value
+
+
 @safe({})
 def queue_health(now: int | None = None, throughput: float | None = None,
                  arrivals: float | None = None,
@@ -1032,6 +1119,7 @@ def queue_health(now: int | None = None, throughput: float | None = None,
             "WHERE resolution IS NOT NULL GROUP BY resolution "
             "ORDER BY n DESC") or [])}
     out["resolution_24h"] = resolution_breakdown(now=now)
+    out["outcomes_24h"] = queue_outcomes(now=now)
 
     # Honest about not knowing: a drain estimate with no measured throughput
     # is a made-up number, and §1E asks for the measured one.
@@ -1089,6 +1177,18 @@ def enriched_recent(limit: int = 100) -> list[dict]:
 
 
 @safe(None)
+@safe(set())
+def stored_tokens(chain: str, tokens: list[str]) -> set:
+    """Which of these tokens already have a row, in one indexed read."""
+    tokens = [t for t in dict.fromkeys(tokens) if t]
+    if not tokens:
+        return set()
+    marks = ",".join("?" for _ in tokens)
+    return {r["token"] for r in (engine.query(
+        f"SELECT token FROM deployments WHERE chain=? AND token IN ({marks})",
+        (chain, *tokens)) or [])}
+
+
 def deployer_of(chain: str, token: str) -> str | None:
     """Whoever an earlier pass resolved for this token, or None.
 

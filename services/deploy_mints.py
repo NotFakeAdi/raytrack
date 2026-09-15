@@ -84,7 +84,9 @@ COVERAGE = {
                  "note": "public RPC refuses this; a named endpoint answers"},
     "base": {"creation": "full", "via": "address-less eth_getLogs",
              "note": None},
-    "robinhood": {"creation": "full", "via": "address-less eth_getLogs",
+    "robinhood": {"creation": "full",
+                  "via": "address-less eth_getLogs, creation proven from "
+                         "the chain's own state at detection",
                   "note": None},
     "bnb": {"creation": "none", "via": None,
             "note": "no free RPC answers an address-less log query; pools only"},
@@ -101,6 +103,37 @@ DEFAULT_MAX_BLOCKS = 40
 # Never start further back than this on a cold cursor. A first run should
 # cover the recent past, not attempt the chain's history.
 COLD_START_BLOCKS = 30
+
+# Chains whose RPC answers `eth_getCode` at a PAST block truthfully, so "was
+# there code the block before this mint" proves or refutes a creation with no
+# explorer at all.
+#
+# Measured 2026-09-15 on rpc.mainnet.chain.robinhood.com, 12 tokens from one
+# scan window: 7 had no code the block before their first mint and code from
+# that block on -- launches -- and 5 had code before, including one that
+# minted exactly once in one transaction. That last one passes every free
+# test this scan has, and is precisely the routine mint the explorer check
+# exists to catch. Asked about block 1, the node returns an ERROR ("metadata
+# is not found"), never a wrong empty answer, so a refusal stays unknown.
+#
+# The node keeps that state for minutes, not hours: 3,600 blocks back
+# answered, 7,200 did not. So the proof is taken HERE, while the scan is
+# minutes behind the head, and never at enrichment, which on production runs
+# hours behind. Transactions by hash were still served 3,000,000 blocks back,
+# so the deployer can be read from the proven transaction whenever the queue
+# gets to it.
+#
+# Not on Ethereum or Base: free RPCs there were measured ignoring the block
+# argument and answering with current code, which would refute every launch.
+HISTORIC_STATE = frozenset({"robinhood"})
+
+# A bound on the proof calls one pass may spend per chain. A window holds a
+# handful of genuinely new tokens; the rest are established tokens already in
+# the store, which are not asked about again.
+MAX_CODE_PROOFS = 40
+
+# Proven at detection: how the verdict was reached, stored with the row.
+CREATION_VIA_CODE = "code_before_first_mint"
 
 # A token that mints to many addresses in its first block is a distribution,
 # not a launch, and a token minted thousands of times is a rebasing or
@@ -206,6 +239,8 @@ async def poll(client, chain) -> dict:
         return out
 
     out["events"] = _events(key, logs or [], to_block)
+    if key in HISTORIC_STATE and out["events"]:
+        out["calls"] += await _prove_creations(client, url, key, out["events"])
     # The cursor is NOT moved here. `advance` documents itself as being called
     # only after the range's rows are committed, and calling it from inside the
     # read broke that promise: `collect()` writes the rows AFTERWARDS, and
@@ -216,6 +251,47 @@ async def poll(client, chain) -> dict:
     # rows are in.
     out["advance_to"] = to_block
     return out
+
+
+async def _prove_creations(client, url: str, key: str,
+                           events: list[dict]) -> int:
+    """Mark each new token CONFIRMED or REFUTED from the chain's own state.
+
+    One `eth_getCode` at the block before the token's first mint in this
+    window. Empty means the contract did not exist yet, so this block created
+    it; code means it already existed and this was a later mint. A refusal
+    leaves the event with no verdict -- the node declining is not a finding.
+
+    Tokens already in the store are skipped: an established token mints over
+    and over, and asking about it each window would spend a call to relearn
+    what the first answer said.
+    """
+    from data import deploy_store
+    known = deploy_store.stored_tokens(key, [e["token"] for e in events])
+    spent = 0
+    for ev in events:
+        if spent >= MAX_CODE_PROOFS:
+            break
+        if ev["token"] in known or not ev.get("block"):
+            continue
+        # Supply scattered across several transactions AND several blocks is
+        # swept as routine minting for free; no call is worth spending on it.
+        if (ev.get("mint_txs") or 0) > 2 and (ev.get("mint_blocks") or 0) > 1:
+            continue
+        try:
+            code = await _rpc(client, url, "eth_getCode",
+                              [ev["token"], hex(int(ev["block"]) - 1)])
+        except Exception:                                    # noqa: BLE001
+            spent += 1
+            continue
+        spent += 1
+        if not isinstance(code, str):
+            continue
+        ev["creation_state"] = (_rs.CREATION_CONFIRMED
+                                if code in ("0x", "0x0", "")
+                                else _rs.CREATION_REFUTED)
+        ev["creation_via"] = CREATION_VIA_CODE
+    return spent
 
 
 def _events(key: str, logs: list, to_block: int) -> list[dict]:

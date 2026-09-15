@@ -14,6 +14,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ScoreChip } from "../components/DataTable";
 import { StatusControl } from "../components/WalletActions";
+import Lifecycle from "../components/Lifecycle";
 import { useLive } from "../lib/refresh";
 import {
   Badge, Body, Chain, Freshly, WalletLink, ago, num, usd,
@@ -60,6 +61,8 @@ export default function Candidates() {
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
       </div>
+
+      <Lifecycle here="CANDIDATE" />
 
       <div className="filters">
         <label className="check">

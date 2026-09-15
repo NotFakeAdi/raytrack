@@ -306,6 +306,16 @@ async def _confirm_creation(client, ch, event) -> tuple[str | None, int, bool]:
     A chain with no explorer cannot answer, and says so rather than guessing.
     """
     tx = event.get("first_mint_tx") or event.get("deploy_tx")
+    # A decisive verdict already on the row -- proven at detection from the
+    # chain's state, or by the explorer on an earlier attempt -- is not asked
+    # for again. On a chain with no explorer it is the ONLY verdict there can
+    # be: without this, Robinhood's launches never reached the exact-
+    # transaction route and 662 a day ended HISTORY_TOO_DEEP (production,
+    # 2026-09-15).
+    stored = event.get("creation_state")
+    if tx and stored in (deploy_resolution.CREATION_CONFIRMED,
+                         deploy_resolution.CREATION_REFUTED):
+        return stored, 0, True
     if not tx or not ch or not getattr(ch, "scan", None):
         return deploy_resolution.CREATION_UNKNOWN, 0, False
     # `deployer_intel.contract_row` rather than a GET here, and that is the

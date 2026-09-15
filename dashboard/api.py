@@ -211,10 +211,12 @@ def watches(scope: str = Query("active"), chain: str | None = None,
     # and stored. One query for the whole board, and every row carries the
     # AGE of its reading: a stored price shown without one is a stale number
     # wearing a current label.
+    from audit import market as _market
     from data import repo as _repo
     from data.models import norm_address
     rows = out.get("watches") or []
     snaps = _repo.latest_snapshots([(w["chain"], w["mint"]) for w in rows])
+    now_ts = int(time.time())
     for w in rows:
         # `norm_address`, not a lower() here. EVM addresses are folded and
         # Solana's are not -- base58 is case-sensitive and folding it
@@ -230,9 +232,37 @@ def watches(scope: str = Query("active"), chain: str | None = None,
                         "volume24h": s["volume24h"]} if s else None)
         at = w.get("mcap_at_watch")
         now_mc = (s or {}).get("mcap_usd")
-        w["mcap_change_pct"] = (round((now_mc - at) / at * 100.0, 1)
-                                if at and now_mc and at > 0 else None)
+        # Part 22: price and the 5m/1h/24h moves. Read from the market
+        # reading the BOT last took for this token -- the in-process cache its
+        # own sweeps fill -- never fetched for the page. Newer than the stored
+        # snapshot, it wins; either way the reading carries its own time.
+        hit = _market._cache.get(w["mint"])
+        row = hit[1] if hit and isinstance(hit[1], dict) else None
+        if row and (not w["market"] or hit[0] >= (w["market"] or {}).get("ts", 0)):
+            w["market"] = {
+                "ts": int(hit[0]), "price_usd": row.get("priceUsd"),
+                "mcap_usd": row.get("marketCap") or row.get("fdv"),
+                "liquidity_usd": row.get("liquidityUsd"),
+                "volume24h": row.get("volume24h")}
+            now_mc = w["market"]["mcap_usd"]
+            w["mcap_change_pct"] = (round((now_mc - at) / at * 100.0, 1)
+                                    if at and now_mc and at > 0 else None)
+        w["change"] = ({"m5": row.get("change5m"), "h1": row.get("change1h"),
+                        "h24": row.get("change24h")} if row else None)
+        # LIVE while the reading is younger than the tracking cadence, STALE
+        # after, NOT_MEASURED with none. A price with no age is how a stale
+        # number passes for a current one.
+        age = (now_ts - int(w["market"]["ts"])) if w["market"] else None
+        w["freshness"] = ("NOT_MEASURED" if age is None
+                          else "LIVE" if age <= WATCH_LIVE_SECONDS else "STALE")
+        w["reading_age"] = age
     return out
+
+
+# A watch's market reading counts as LIVE for this long. The tracking sweep
+# re-reads watched tokens every few minutes; past ten, the number on the card
+# is history and says so.
+WATCH_LIVE_SECONDS = 600
 
 
 @router.get("/alerts")

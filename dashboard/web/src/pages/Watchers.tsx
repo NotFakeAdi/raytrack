@@ -9,6 +9,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Column, DataTable } from "../components/DataTable";
 import { WatcherControl } from "../components/WalletActions";
+import Lifecycle from "../components/Lifecycle";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
   Badge, Body, Chain, Freshly, Panel, Stat, WalletLink, ago, num, stamp,
@@ -181,6 +182,8 @@ export default function Watchers() {
         <Stat label="Provider calls" value="0"
               tone="ok" hint="wallet checks read stored rows only" />
       </div>
+
+      <Lifecycle here="WATCHER" />
 
       <div className="filters">
         <label>Show</label>

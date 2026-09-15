@@ -9,6 +9,7 @@ import ActivityFeed from "../components/ActivityFeed";
 import { useLive } from "../lib/refresh";
 import {
   Action,
+  Badge,
   Body,
   Chain,
   Countdown,
@@ -34,6 +35,21 @@ interface W {
   market: { ts: number; price_usd: number | null; mcap_usd: number | null;
             liquidity_usd: number | null; volume24h: number | null } | null;
   mcap_change_pct: number | null;
+  /** 5m / 1h / 24h price moves from the bot's own last market read, or null. */
+  change: { m5: number | null; h1: number | null; h24: number | null } | null;
+  freshness: "LIVE" | "STALE" | "NOT_MEASURED";
+  reading_age: number | null;
+}
+
+function Move({ v }: { v: number | null | undefined }) {
+  if (v == null) return <span className="muted">—</span>;
+  return <span className={v >= 0 ? "ok" : "bad"}>{v > 0 ? "+" : ""}{v}%</span>;
+}
+
+function span(started: number | null, until: number): string {
+  if (!started) return "—";
+  const h = (until - started) / 3600;
+  return h >= 48 ? `${Math.round(h / 24)}d` : `${Math.round(h)}h`;
 }
 
 export default function Live() {
@@ -64,6 +80,10 @@ export default function Live() {
               value={num(rows.reduce((a, w) => a + (w.alerts ?? 0), 0))} />
         <Stat label="Rooms"
               value={num(rows.reduce((a, w) => a + (w.rooms ?? 0), 0))} />
+        <Stat label="Stale readings"
+              value={num(rows.filter((w) => w.freshness !== "LIVE").length)}
+              tone={rows.some((w) => w.freshness === "STALE") ? "warn" : undefined}
+              hint="market data older than ten minutes, or none yet" />
         {Object.entries(byChain).map(([c, n]) => (
           <Stat key={c} label={c} value={num(n)} />
         ))}
@@ -88,6 +108,15 @@ export default function Live() {
                   <div className="wcard-top">
                     <span className="wcard-sym">{w.symbol ?? short(w.mint, 6, 4)}</span>
                     <Chain chain={w.chain} />
+                    <Badge
+                      tone={w.freshness === "LIVE" ? "ok"
+                        : w.freshness === "STALE" ? "warn" : "muted"}
+                      title={w.reading_age == null
+                        ? "No market reading has been taken for this token yet."
+                        : `Last market reading ${ago(Date.now() / 1000 - w.reading_age)} ago.`}
+                    >
+                      {w.freshness === "NOT_MEASURED" ? "NO DATA" : w.freshness}
+                    </Badge>
                     <span style={{ marginLeft: "auto" }}>
                       <Countdown until={w.until} />
                     </span>
@@ -127,17 +156,37 @@ export default function Live() {
                       <span>liquidity</span>
                     </div>
                     <div className="wcard-cell">
+                      <b className="small">
+                        {w.market?.price_usd != null
+                          ? usd(w.market.price_usd)
+                          : <DataState state="not_measured" />}
+                      </b>
+                      <span>price</span>
+                    </div>
+                    <div className="wcard-cell">
+                      <b className="small"><Move v={w.change?.m5} /></b>
+                      <span>5m</span>
+                    </div>
+                    <div className="wcard-cell">
+                      <b className="small"><Move v={w.change?.h1} /></b>
+                      <span>1h</span>
+                    </div>
+                    <div className="wcard-cell">
+                      <b className="small"><Move v={w.change?.h24} /></b>
+                      <span>24h</span>
+                    </div>
+                    <div className="wcard-cell">
                       <b>{num(w.alerts)}</b>
                       <span>alerts</span>
                     </div>
                     <div className="wcard-cell">
-                      <b>{num(w.rooms)}</b>
-                      <span>rooms</span>
+                      <b className="small">{span(w.started, w.until)}</b>
+                      <span>duration</span>
                     </div>
                   </div>
                   {w.market && (
-                    <span className="small muted" title="The last stored reading. Opening this page does not fetch a new one.">
-                      market read {ago(w.market.ts)}
+                    <span className="small muted" title="The bot's last reading. Opening this page does not fetch a new one.">
+                      read {ago(w.market.ts)} ago · {num(w.rooms)} room{w.rooms === 1 ? "" : "s"}
                     </span>
                   )}
 

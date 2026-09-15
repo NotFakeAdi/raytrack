@@ -2,19 +2,31 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLive } from "../lib/refresh";
 import {
-  Badge, Body, Chain, Freshly, Panel, Table, TokenLink, ago, num, pct,
+  Badge, Body, Chain, DataState, Freshly, Panel, Table, TokenLink, ago, num, pct,
+  usd,
 } from "../lib/ui";
 import { useUrlState } from "../lib/urlstate";
 import ClearFilters from "../components/ClearFilters";
 
 interface T {
-  chain: string; token: string; symbol: string | null; alerts: number;
-  first_alert: number; last_alert: number; dormant: number; freshie: number;
-  whale: number; peak_roi: number | null; drawdown: number | null;
-  best_mcap: number | null; watching: boolean;
+  chain: string; token: string; symbol: string | null; name: string | null;
+  alerts: number; first_alert: number; last_alert: number; dormant: number;
+  freshie: number; whale: number; peak_roi: number | null;
+  drawdown: number | null; best_mcap: number | null; watching: boolean;
+  /** From the newest stored market reading; null when none was ever taken. */
+  mcap_usd: number | null; liquidity_usd: number | null;
+  volume24h: number | null; market_ts: number | null;
+  last_activity: number | null;
 }
 
 const FILTER_KEYS = ["chain", "sort", "min_alerts", "q"] as const;
+const VIEWS = ["market", "outcomes"] as const;
+
+/** A stored reading, or an honest "not measured" -- never a zero. */
+function Reading({ v, ts }: { v: number | null; ts: number | null }) {
+  if (v == null) return <DataState state="not_measured" />;
+  return <span title={ts ? `read ${ago(ts)} ago` : undefined}>{usd(v)}</span>;
+}
 
 export default function Tokens() {
   const nav = useNavigate();
@@ -23,6 +35,7 @@ export default function Tokens() {
   const [order, setOrder] = useUrlState<string>("sort", "latest");
   const [minAlerts, setMinAlerts] = useUrlState<string>("min_alerts", "1");
   const [q, setQ] = useUrlState<string>("q", "");
+  const [view, setView] = useUrlState<(typeof VIEWS)[number]>("view", "market", VIEWS);
   // Typed into a local box and written to the URL once typing pauses. Written
   // per keystroke, every letter of a contract address was a new request.
   const [typed, setTyped] = useState(q);
@@ -83,32 +96,58 @@ export default function Tokens() {
         <input placeholder="symbol or contract" value={typed}
                onChange={(e) => setTyped(e.target.value)} />
         <ClearFilters keys={FILTER_KEYS} />
+        <span className="spacer" />
+        <label>Columns</label>
+        <select value={view}
+                onChange={(e) => setView(e.target.value as (typeof VIEWS)[number])}>
+          <option value="market">market</option>
+          <option value="outcomes">alert outcomes</option>
+        </select>
       </div>
 
       <Panel
         title="Alerted contracts"
-        note="Peak and drawdown are extremes of what was SAMPLED at the six horizons, not continuous highs."
+        note={view === "market"
+          ? "Market figures are the newest stored reading for each token; hover one for its age. Opening this page fetches nothing."
+          : "Peak and drawdown are extremes of what was SAMPLED at the six horizons, not continuous highs."}
       >
         <Body live={live} empty="No token matches these filters.">
           {(d) => (
             <Table
-              head={["Token", "Chain", "", "Alerts", "Dormant", "Freshie",
-                     "Whale", "First", "Last", "Peak ROI", "Drawdown"]}
+              head={view === "market"
+                ? ["Token", "Name", "Chain", "MC", "Liquidity", "Volume 24h",
+                   "Alerts", "Watch", "Last activity"]
+                : ["Token", "Chain", "", "Alerts", "Dormant", "Freshie",
+                   "Whale", "First", "Last", "Peak ROI", "Drawdown"]}
               onRow={(i) =>
                 nav(`/admin/tokens/${d.tokens[i].chain}/${d.tokens[i].token}`)}
-              rows={d.tokens.map((t) => [
-                <TokenLink chain={t.chain} token={t.token} symbol={t.symbol} />,
-                <Chain chain={t.chain} />,
-                t.watching ? <Badge tone="ok">live</Badge> : "",
-                <b>{num(t.alerts)}</b>,
-                num(t.dormant), num(t.freshie), num(t.whale),
-                `${ago(t.first_alert)} ago`,
-                `${ago(t.last_alert)} ago`,
-                t.peak_roi != null ? <span className="ok">{pct(t.peak_roi)}</span>
-                  : <span className="muted">pending</span>,
-                t.drawdown != null ? <span className="bad">{pct(t.drawdown)}</span>
-                  : <span className="muted">—</span>,
-              ])}
+              rows={d.tokens.map((t) => view === "market"
+                ? [
+                    <TokenLink chain={t.chain} token={t.token} symbol={t.symbol} />,
+                    t.name ? <span className="small">{t.name}</span>
+                      : <span className="muted">—</span>,
+                    <Chain chain={t.chain} />,
+                    <Reading v={t.mcap_usd} ts={t.market_ts} />,
+                    <Reading v={t.liquidity_usd} ts={t.market_ts} />,
+                    <Reading v={t.volume24h} ts={t.market_ts} />,
+                    <b>{num(t.alerts)}</b>,
+                    t.watching ? <Badge tone="ok">watching</Badge>
+                      : <span className="muted">—</span>,
+                    t.last_activity ? `${ago(t.last_activity)} ago` : "—",
+                  ]
+                : [
+                    <TokenLink chain={t.chain} token={t.token} symbol={t.symbol} />,
+                    <Chain chain={t.chain} />,
+                    t.watching ? <Badge tone="ok">live</Badge> : "",
+                    <b>{num(t.alerts)}</b>,
+                    num(t.dormant), num(t.freshie), num(t.whale),
+                    `${ago(t.first_alert)} ago`,
+                    `${ago(t.last_alert)} ago`,
+                    t.peak_roi != null ? <span className="ok">{pct(t.peak_roi)}</span>
+                      : <span className="muted">pending</span>,
+                    t.drawdown != null ? <span className="bad">{pct(t.drawdown)}</span>
+                      : <span className="muted">—</span>,
+                  ])}
             />
           )}
         </Body>

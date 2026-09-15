@@ -184,8 +184,13 @@ async def collect(client, *, now=None) -> dict:
         # unresolvable rather than discovering it afterwards.
         ev["resolve_by"] = disposition_rs.expires_at(
             chains.get(ev["chain"]), ev.get("detected_at"))
+        # A creation verdict the scan proved from the chain's own state
+        # travels with the row, so enrichment never has to ask again -- on
+        # Robinhood it could not: the state is gone within minutes.
+        proven = ({"creation_state": ev["creation_state"]}
+                  if ev.get("creation_state") else None)
         if deploy_store.record_deployment(
-                ev, None, stage=1, priority=pri.score,
+                ev, proven, stage=1, priority=pri.score,
                 priority_why=pri.as_dict(),
                 # The venue is free on the event, so every detection gets the
                 # platform it can support -- WEAK, never upgrading anything.

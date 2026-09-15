@@ -616,13 +616,21 @@ def latest_snapshots(pairs: list) -> dict:
         flat: list = []
         for c, t in chunk:
             flat += [c, t]
-        # Newest last, so the dict ends up holding the latest per token
-        # without a window function -- which SQLite's older builds and the
-        # Postgres translation would have to agree about.
+        # The newest row per token by joining on its MAX(ts), which the
+        # (chain, token, ts) index answers per group. It used to read EVERY
+        # snapshot the token ever had, oldest first, and keep the last --
+        # on the watchboard's ten-second poll, for tokens snapshotted at every
+        # alert horizon for days. Still no window function, which SQLite's
+        # older builds and the Postgres translation would have to agree about.
         for r in engine.query(
-                f"SELECT chain, token, ts, price_usd, mcap_usd, "
-                f"liquidity_usd, volume24h FROM token_performance_snapshots "
-                f"WHERE (chain, token) IN ({marks}) ORDER BY ts ASC",
+                f"SELECT s.chain AS chain, s.token AS token, s.ts AS ts, "
+                f"s.price_usd AS price_usd, s.mcap_usd AS mcap_usd, "
+                f"s.liquidity_usd AS liquidity_usd, s.volume24h AS volume24h "
+                f"FROM token_performance_snapshots s JOIN ("
+                f"SELECT chain, token, MAX(ts) AS mts FROM "
+                f"token_performance_snapshots WHERE (chain, token) IN ({marks}) "
+                f"GROUP BY chain, token) m ON s.chain = m.chain "
+                f"AND s.token = m.token AND s.ts = m.mts ORDER BY s.id ASC",
                 tuple(flat)) or []:
             out[(r["chain"], r["token"])] = r
     return out

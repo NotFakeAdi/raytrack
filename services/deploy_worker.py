@@ -318,8 +318,11 @@ async def pass_once(client, *, send=None, now: int | None = None,
                    if deployer_intel.cooling_for_chain(c) > 0)
     out["parked_chains"] = list(parked)
     out["parked_skipped"] = 0
+    # The pass's own clock, not the wall clock: `last_attempt` is written from
+    # it and the retry backoff is measured against it, so a pass that took a
+    # few seconds must not make its own retries look a few seconds younger.
     claimed = deploy_store.claim_for_enrichment(limit=budget,
-                                                skip_chains=parked)
+                                                skip_chains=parked, now=now)
     out["queued"] = len(claimed)
 
     # §A2: the provider's launchpad label, read for the CLAIMED Solana rows
@@ -376,7 +379,7 @@ async def pass_once(client, *, send=None, now: int | None = None,
             # claimed however long a host stays parked.
             if out["topped_up"] < budget:
                 spare = deploy_store.claim_for_enrichment(
-                    limit=1, skip_chains=tuple(
+                    limit=1, now=now, skip_chains=tuple(
                         c for c in COLLECT_CHAINS
                         if deployer_intel.cooling_for_chain(c) > 0))
                 out["topped_up"] += len(spare)

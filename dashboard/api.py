@@ -137,9 +137,34 @@ def overview(hours: int = Query(24, ge=1, le=720),
 _BOOTED = time.time()
 
 
+# Part 42. The two heaviest dashboard responses are kept for a few seconds
+# per argument set, so five open tabs on a thirty-second poll cost one read
+# rather than five. Short enough that nothing on screen is meaningfully old;
+# the page's own "updated" stamp is when the browser received it.
+_RESPONSE_CACHE: dict = {}
+
+
+def _cached(key, seconds: float, build):
+    hit = _RESPONSE_CACHE.get(key)
+    now = time.time()
+    if hit and now - hit[0] < seconds:
+        return hit[1]
+    value = build()
+    _RESPONSE_CACHE[key] = (now, value)
+    if len(_RESPONSE_CACHE) > 64:
+        for k in sorted(_RESPONSE_CACHE, key=lambda k: _RESPONSE_CACHE[k][0])[:32]:
+            _RESPONSE_CACHE.pop(k, None)
+    return value
+
+
 @router.get("/command")
 def command_centre(hours: int = Query(24, ge=1, le=720),
                    authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    return _cached(("command", hours), 15, lambda: _command_centre(hours))
+
+
+def _command_centre(hours: int):
     """Everything the Command Centre shows, in ONE response.
 
     §3 and §20-§21. The page was six independent polling loops on six clocks
@@ -155,7 +180,6 @@ def command_centre(hours: int = Query(24, ge=1, le=720),
     Everything here is a stored read. Nothing on this route calls a provider
     -- §23's rule that the browser must not be able to drive the rate limit.
     """
-    _auth(authorization)
     from data import deploy_store as dstore
     from data import store as datastore
     from audit import evm, market
@@ -495,6 +519,10 @@ def user_detail(telegram_id: int, days: int = Query(90, ge=1, le=3650),
 def api_usage(hours: int = Query(24, ge=1, le=720),
               authorization: str | None = Header(default=None)):
     _auth(authorization)
+    return _cached(("api-usage", hours), 60, lambda: _api_usage(hours))
+
+
+def _api_usage(hours: int):
     from data import cache as datacache
     from data import usage as datausage
     # One grouped read feeds all three breakdowns.

@@ -16,6 +16,17 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.16.140",
+        "headline": "Lighter database load behind the dashboard and the launch queue",
+        "notes": [
+            "<b>No change to alerts.</b> The admin dashboard's busiest pages "
+            "and the launch queue now ask the database far less: one summary "
+            "that took about 1.7 seconds on every refresh takes well under "
+            "one, and totals that only change slowly are no longer recounted "
+            "every minute.",
+        ],
+    },
+    {
         "version": "2026.09.16.139",
         "headline": "Base and Robinhood launch detection catch up to the present",
         "fixed": [

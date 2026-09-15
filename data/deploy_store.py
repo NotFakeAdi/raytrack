@@ -401,8 +401,8 @@ def retire_stale(now: int | None = None, limit: int = 500) -> int:
     cutoff = now - STALE_AFTER
     rows = engine.query(
         "SELECT id FROM deployments "
-        "WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED','FAILED') "
-        "AND COALESCE(detected_at, 0) < ? LIMIT ?", (cutoff, int(limit))) or []
+        "WHERE (status IN ('RAW','QUEUED','FAILED') OR status IS NULL) "
+        "AND detected_at < ? LIMIT ?", (cutoff, int(limit))) or []
     n = 0
     for r in rows:
         if engine.execute(
@@ -445,7 +445,7 @@ def sweep_free_rejections(*, fresh_within: int, min_liq_usd: float,
     """
     now = int(now or _now())
     out = {"established": 0, "not_tradeable": 0, "stale": 0}
-    live = ("COALESCE(status,'RAW') IN ('RAW','QUEUED','FAILED')")
+    live = ("(status IN ('RAW','QUEUED','FAILED') OR status IS NULL)")
 
     def bulk(where: str, params: tuple, code: str, reason: str,
              key: str) -> None:
@@ -575,7 +575,7 @@ def claim_for_enrichment(limit: int = 12, *, retry_after: int = 900,
     # meant to come back: `retry_due` spaces the attempts and `max_attempts`
     # bounds them. Without it here, `mark(id, FAILED)` was terminal and the
     # whole backoff apparatus below could never fire once.
-    WHERE = ("WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED','FAILED') "
+    WHERE = ("WHERE (status IN ('RAW','QUEUED','FAILED') OR status IS NULL) "
              "AND COALESCE(attempts,0) < ?")
     # Chains whose resolver is currently refusing. Claiming them would spend
     # the budget on rows that cannot be served this pass; they keep their
@@ -791,7 +791,7 @@ def surveillance(since: int | None = None, now: int | None = None) -> dict:
     now = int(now or _now())
     where, params = "", ()
     if since:
-        where, params = "WHERE COALESCE(detected_at,0) >= ?", (int(since),)
+        where, params = "WHERE detected_at >= ?", (int(since),)
 
     out: dict = {"now": now, "since": since, "chains": {}, "protocols": {},
                  "sources": {}}
@@ -952,6 +952,36 @@ def resolution_breakdown(now: int | None = None, *, fresh: bool = False) -> list
 
 
 _outcome_cache: dict = {"at": 0, "value": None}
+_totals_cache: dict = {"at": 0, "value": None}
+_sources_cache: dict = {"at": 0, "value": None}
+
+
+def reset_caches() -> None:
+    """Forget every cached aggregate. Called when the store itself is swapped
+    (tests); in production the store never is, and the caches simply expire."""
+    for c in (_resolution_cache, _outcome_cache, _totals_cache, _sources_cache):
+        c.update(at=0, value=None)
+
+
+@safe({})
+def resolution_totals(now: int | None = None, *, fresh: bool = False) -> dict:
+    """All-time resolution counts, recomputed at most every ten minutes.
+
+    A GROUP BY over every deployment ever recorded, and the queue view runs it
+    every pass. All-time totals move by a few dozen rows a minute; re-reading
+    the whole table each pass to learn that was the largest single cost in the
+    queue view.
+    """
+    now = int(now or _now())
+    if (not fresh and _totals_cache["value"] is not None
+            and now - _totals_cache["at"] < RESOLUTION_TTL):
+        return _totals_cache["value"]
+    value = {r["resolution"]: r["n"] for r in (engine.query(
+        "SELECT resolution, COUNT(*) AS n FROM deployments "
+        "WHERE resolution IS NOT NULL GROUP BY resolution "
+        "ORDER BY n DESC") or [])}
+    _totals_cache.update(at=now, value=value)
+    return value
 
 
 def _percentile(sorted_vals: list, q: float):
@@ -1059,7 +1089,7 @@ def queue_health(now: int | None = None, throughput: float | None = None,
 
     oldest = engine.scalar(
         "SELECT MIN(detected_at) AS n FROM deployments "
-        "WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED','FAILED')")
+        "WHERE (status IN ('RAW','QUEUED','FAILED') OR status IS NULL)")
     out["oldest_waiting_ts"] = oldest
     out["oldest_waiting_age"] = (now - int(oldest)) if oldest else None
 
@@ -1076,7 +1106,7 @@ def queue_health(now: int | None = None, throughput: float | None = None,
     # is reaching the oldest rows.
     out["oldest_waiting_cohort"] = engine.scalar(
         "SELECT COUNT(*) AS n FROM deployments "
-        "WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED','FAILED') "
+        "WHERE (status IN ('RAW','QUEUED','FAILED') OR status IS NULL) "
         "AND detected_at = ?", (oldest,)) if oldest else 0
 
     # Rows that will be excluded as STALE the moment they ARE claimed, because
@@ -1086,8 +1116,8 @@ def queue_health(now: int | None = None, throughput: float | None = None,
     if fresh_within:
         out["past_freshness_window"] = engine.scalar(
             "SELECT COUNT(*) AS n FROM deployments "
-            "WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED','FAILED') "
-            "AND COALESCE(detected_at,0) < ?",
+            "WHERE (status IN ('RAW','QUEUED','FAILED') OR status IS NULL) "
+            "AND detected_at < ?",
             (now - int(fresh_within),))
         out["freshness_window_seconds"] = int(fresh_within)
     out["stale_after_hours"] = STALE_AFTER // 3600
@@ -1099,7 +1129,7 @@ def queue_health(now: int | None = None, throughput: float | None = None,
     # rows carry no deadline at all (chains where none can be derived, and
     # every row written before the column existed).
     q = ("SELECT COUNT(*) AS n FROM deployments "
-         "WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED','FAILED') ")
+         "WHERE (status IN ('RAW','QUEUED','FAILED') OR status IS NULL) ")
     out["expiring_soon"] = engine.scalar(
         q + "AND resolve_by IS NOT NULL AND resolve_by > ? AND resolve_by <= ?",
         (now, now + EXPIRING_WITHIN)) or 0
@@ -1113,11 +1143,7 @@ def queue_health(now: int | None = None, throughput: float | None = None,
     # semantic state rather than by free text. This is what makes
     # "PROVIDER_RATE_LIMITED 40" distinguishable from "HISTORY_TOO_DEEP 300",
     # which read identically as NO_DEPLOYER before.
-    out["resolution"] = {
-        r["resolution"]: r["n"] for r in (engine.query(
-            "SELECT resolution, COUNT(*) AS n FROM deployments "
-            "WHERE resolution IS NOT NULL GROUP BY resolution "
-            "ORDER BY n DESC") or [])}
+    out["resolution"] = resolution_totals(now=now)
     out["resolution_24h"] = resolution_breakdown(now=now)
     out["outcomes_24h"] = queue_outcomes(now=now)
 
@@ -1161,8 +1187,14 @@ def queue_health(now: int | None = None, throughput: float | None = None,
                               params) or [])}
 
     out["by_source"] = by_src(
-        "WHERE COALESCE(status,'RAW') IN ('RAW','QUEUED','FAILED')")
-    out["by_source_all_time"] = by_src("")
+        "WHERE (status IN ('RAW','QUEUED','FAILED') OR status IS NULL)")
+    # All-time, so it moves slowly: read at most every ten minutes, like the
+    # resolution totals, rather than as a full-table grouping every pass.
+    now_ = int(now or _now())
+    if (_sources_cache["value"] is None
+            or now_ - _sources_cache["at"] >= RESOLUTION_TTL):
+        _sources_cache.update(at=now_, value=by_src(""))
+    out["by_source_all_time"] = _sources_cache["value"]
     return out
 
 
@@ -1620,21 +1652,18 @@ def deployer_summary_stats(*, since: int | None = None) -> dict:
         where.append("detected_at >= ?")
         params.append(int(since))
     w = " AND ".join(where)
+    # ONE grouped pass over the window. This was six -- a distinct count, a
+    # repeat count, and one grouping each for rich and dormant -- and on the
+    # Command Centre's thirty-second poll it measured 1.7s at 160k rows.
     row = engine.one(
-        f"SELECT COUNT(DISTINCT chain || deployer) AS unique_deployers, "
-        f"COUNT(*) AS deployments FROM deployments WHERE {w}",
+        f"SELECT COUNT(*) AS unique_deployers, SUM(n) AS deployments, "
+        f"SUM(CASE WHEN n > 1 THEN 1 ELSE 0 END) AS repeat_n, "
+        f"SUM(rich) AS rich_n, SUM(dormant) AS dormant_n FROM ("
+        f"SELECT chain, deployer, COUNT(*) AS n, "
+        f"MAX(CASE WHEN deployer_worth > 0 THEN 1 ELSE 0 END) AS rich, "
+        f"MAX(CASE WHEN dormancy_days > 0 THEN 1 ELSE 0 END) AS dormant "
+        f"FROM deployments WHERE {w} GROUP BY chain, deployer) x",
         tuple(params)) or {}
-
-    def distinct(extra: str, extra_params: tuple = ()) -> int:
-        return engine.scalar(
-            f"SELECT COUNT(*) AS n FROM (SELECT chain, deployer FROM "
-            f"deployments WHERE {w} AND {extra} GROUP BY chain, deployer) x",
-            (*params, *extra_params)) or 0
-
-    repeat = engine.scalar(
-        f"SELECT COUNT(*) AS n FROM (SELECT chain, deployer FROM deployments "
-        f"WHERE {w} GROUP BY chain, deployer HAVING COUNT(*) > 1) x",
-        tuple(params)) or 0
     alerted = engine.scalar(
         f"SELECT COUNT(*) AS n FROM (SELECT a.chain, a.deployer FROM "
         f"deployment_alerts a GROUP BY a.chain, a.deployer) x", ()) or 0
@@ -1642,10 +1671,10 @@ def deployer_summary_stats(*, since: int | None = None) -> dict:
     return {
         "unique_deployers": int(row.get("unique_deployers") or 0),
         "deployments": int(row.get("deployments") or 0),
-        "repeat": int(repeat),
+        "repeat": int(row.get("repeat_n") or 0),
         "alerted": int(alerted),
-        "rich": distinct("deployer_worth IS NOT NULL AND deployer_worth > 0"),
-        "dormant": distinct("dormancy_days IS NOT NULL AND dormancy_days > 0"),
+        "rich": int(row.get("rich_n") or 0),
+        "dormant": int(row.get("dormant_n") or 0),
         # Deployments whose wallet could not be identified: counted apart,
         # because "unresolved" is a property of the DEPLOYMENT and the rest
         # of this table counts wallets.

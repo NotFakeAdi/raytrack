@@ -78,6 +78,12 @@ def reset_for_tests(path: str | None = None) -> dict:
     engine.reset_for_tests(path)
     cache.clear_hot()
     usage._pending.clear()
+    # Aggregates cached for minutes belong to the store they were read from.
+    try:
+        from . import deploy_store as _ds
+        _ds.reset_caches()
+    except Exception:                                        # noqa: BLE001
+        pass
     _setup_done = False
     _setup_result = {}
     return setup()

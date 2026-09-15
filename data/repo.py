@@ -12,6 +12,7 @@ and `safe()` swallows what the engine does not. The bot ran for months with no
 durable store and has to keep being able to.
 """
 from __future__ import annotations
+from audit.redact import redact
 
 import functools
 import os
@@ -29,7 +30,7 @@ def safe(default=None):
             try:
                 return fn(*a, **kw)
             except Exception as e:
-                print(f"[data.{fn.__name__}]", type(e).__name__, str(e)[:140])
+                print(f"[data.{fn.__name__}]", type(e).__name__, redact(e)[:140])
                 return default
         return inner
     return wrap
@@ -483,7 +484,7 @@ def record_alert(chain, token, alert_type, *, symbol=None, watch_event_id=None,
                            "liquidity": trigger_liquidity},
             observed_at=now)
     except Exception as e:                       # never into the alert path
-        print("[data.record_alert] observe:", type(e).__name__, str(e)[:120])
+        print("[data.record_alert] observe:", type(e).__name__, redact(e)[:120])
 
     return alert_id
 

@@ -106,6 +106,21 @@ def _classify(status: int | None, description: str) -> str:
     return TG_BAD_REQUEST
 
 
+def _meter_tg(method: str, *, ok: bool, t0: float, status=None,
+              rate_limited: bool = False) -> None:
+    """One row in api_usage per Telegram call: Part 58's send latency and
+    failures, readable on API usage beside every other provider. Buffered by
+    `data.usage`, so the send path gains no database write of its own."""
+    try:
+        from data import usage as _usage
+        _usage.record("telegram", method, ok=ok,
+                      latency_ms=int((time.monotonic() - t0) * 1000),
+                      status=None if status is None else str(status),
+                      rate_limited=rate_limited)
+    except Exception:                                        # noqa: BLE001
+        pass
+
+
 async def tg(client: httpx.AsyncClient, method: str, **payload):
     """One Telegram API call, with the failure named rather than flattened.
 
@@ -116,19 +131,28 @@ async def tg(client: httpx.AsyncClient, method: str, **payload):
 
     Never raises: a Telegram outage must not take a webhook handler with it.
     """
+    t0 = time.monotonic()
     try:
         r = await client.post(API.format(TELEGRAM_TOKEN, method),
                               json=payload, timeout=20)
     except Exception as e:
         print(f"[tg] {method} {TG_NETWORK} {type(e).__name__}: {redact(e)[:120]}")
+        _meter_tg(method, ok=False, t0=t0, status=type(e).__name__)
+        # Redacted here too, not only in the log line: callers keep this
+        # description, and a deployment send's failure reasons are published
+        # on /health. An httpx error's text is the request URL, and the bot
+        # token is in that URL's path.
         return {"ok": False, "kind": TG_NETWORK,
-                "description": f"{type(e).__name__}: {str(e)[:120]}"}
+                "description": f"{type(e).__name__}: {redact(e)[:120]}"}
     try:
         body = r.json()
     except Exception:                                    # noqa: BLE001
         body = {}
     if body.get("ok"):
+        _meter_tg(method, ok=True, t0=t0, status=r.status_code)
         return body
+    _meter_tg(method, ok=False, t0=t0, status=r.status_code,
+              rate_limited=r.status_code == 429)
     kind = _classify(r.status_code, body.get("description") or "")
     body.setdefault("ok", False)
     body["kind"] = kind

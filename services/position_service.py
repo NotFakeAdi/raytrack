@@ -38,6 +38,7 @@ Fetching a fresh on-chain history is `watch.token_position`, and it stays the
 caller's decision because it is the expensive one.
 """
 from __future__ import annotations
+from audit.redact import redact
 
 EXACT = "exact"
 PARTIAL = "partial"
@@ -133,7 +134,7 @@ def from_trades(chain: str, wallet: str, token: str,
             "SELECT side, qty, usd, price_usd, ts FROM trades WHERE chain=? "
             "AND wallet=? AND token=? ORDER BY ts", (chain, w, t))
     except Exception as e:                          # pragma: no cover
-        print("[position_service.from_trades]", type(e).__name__, str(e)[:90])
+        print("[position_service.from_trades]", type(e).__name__, redact(e)[:90])
         return _blank(UNKNOWN, "trades")
     if not rows:
         return _blank(UNKNOWN, "trades")

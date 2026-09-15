@@ -814,9 +814,11 @@ A test that genuinely needs a provider: `@pytest.mark.live`, skipped unless
 ## What the store actually holds
 
 Read `SOURCE_OF_TRUTH.md` before trusting any wallet metric. The short version:
-`transactions`, `transaction_events`, `token_transfers`, `swaps`,
-`funding_edges` and `wallet_clusters` **have no writer**, `trades` gets buys
-only, and `positions` therefore never closes.
+`transaction_events`, `token_transfers`, `swaps`, `funding_edges` and
+`wallet_clusters` **have no writer**. `trades` gets alerted buys plus, since
+`.138`, every buy and sell a TRACKED wallet makes (from the webhook), and
+`transactions` gets tracked wallets' signed transactions -- so positions close
+for tracked wallets only.
 
 So bot scores are always `None`, and win rate / realised PnL / hold time /
 profit capture are structurally unavailable rather than merely sparse. The

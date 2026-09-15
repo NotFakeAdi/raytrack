@@ -20971,6 +20971,172 @@ def test_the_deployment_card_names_its_launchpad_only_on_evidence():
           False)
 
 
+def test_secrets_are_masked_out_of_the_logs():
+    """Part 49: no secret in logs. Forty-odd log lines print a raw exception,
+    and an httpx error's text is the request URL -- the Telegram bot token is in
+    its path and the Helius key in its query. The process streams are wrapped
+    once at boot so no print can leak one."""
+    import io as _io
+    import os
+    from audit import redact as rd
+
+    saved = {k: os.environ.get(k) for k in ("TELEGRAM_BOT_TOKEN", "HELIUS_API_KEY",
+                                            "DATABASE_URL")}
+    try:
+        os.environ["TELEGRAM_BOT_TOKEN"] = "1234567:AAHs3cretT0kenValueXXXXXXXXXXXX"
+        os.environ["HELIUS_API_KEY"] = "4a112428-test-key-not-real-000000"
+        os.environ["DATABASE_URL"] = "postgresql://raytrack:hunter2pass@db:5432/x"
+        sink = _io.StringIO()
+        stream = rd._MaskedStream(sink, rd._secret_values())
+        print("[tg] HTTPStatusError Client error '429' for url "
+              "'https://api.telegram.org/bot1234567:AAHs3cretT0kenValueXXXXXXXXXXXX/sendMessage'",
+              file=stream)
+        print("[rpc] https://mainnet.helius-rpc.com/?api-key=4a112428-test-key-not-real-000000 refused",
+              file=stream)
+        print("[db] could not connect: password hunter2pass rejected", file=stream)
+        out = sink.getvalue()
+        check("the bot token is gone", "AAHs3cretT0ken" in out, False)
+        check("the Helius key is gone", "4a112428-test-key" in out, False)
+        check("a database password printed on its own is gone", "hunter2pass" in out, False)
+        check("and the line is still readable",
+              "api.telegram.org" in out and "sendMessage" in out and "refused" in out, True)
+        check("installing twice does not wrap twice",
+              (rd.install_log_redaction(), rd.install_log_redaction())[1], False)
+        src = _io.open("app.py", encoding="utf-8").read()
+        check("the app installs it before anything logs",
+              src.index("install_log_redaction()") < src.index("async def lifespan"), True)
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def test_telegram_calls_are_metered_and_their_failures_carry_no_token():
+    """Part 58: Telegram send latency and failures, observable. And a network
+    failure's description -- which callers keep, and which reaches /health as
+    a send-failure reason -- used to be the raw exception text: the request URL,
+    bot token included."""
+    import asyncio
+    import commands
+    from data import usage
+
+    TOKEN = commands.TELEGRAM_TOKEN or "0"
+
+    class Down:
+        async def post(self, url, json=None, timeout=None):
+            raise RuntimeError(f"ConnectError for url 'https://api.telegram.org/"
+                               f"bot{TOKEN}:AAHs3cretT0kenValueXXXXXXXXXXXX/sendMessage'")
+
+    class R:
+        status_code = 429
+
+        def json(self):
+            return {"ok": False, "error_code": 429,
+                    "description": "Too Many Requests: retry after 3"}
+
+    class Limited:
+        async def post(self, url, json=None, timeout=None):
+            return R()
+
+    usage._pending.clear()
+    out = asyncio.run(commands.tg(Down(), "sendMessage", chat_id=1, text="x"))
+    check("a network failure keeps no token in its description",
+          "AAHs3cretT0ken" in out["description"], False)
+    asyncio.run(commands.tg(Limited(), "sendMessage", chat_id=1, text="x"))
+    rows = [(r[0], r[1], r[6], r[9]) for r in usage._pending]
+    check("both calls are metered as Telegram",
+          [(src, cat) for src, cat, _, _ in rows],
+          [("telegram", "sendMessage"), ("telegram", "sendMessage")])
+    check("as failures, the second a rate limit",
+          [(ok, limited) for _, _, ok, limited in rows], [(0, 0), (0, 1)])
+    usage._pending.clear()
+
+
+def test_the_store_and_the_dashboard_api_report_their_own_load():
+    """Part 58: DB queries and API latency, observable on Health. Counted in
+    process; the slowest statement is kept by shape, never with parameters."""
+    import io
+    import os
+    import tempfile
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "obs.db"))
+    from data import engine
+    from dashboard import api
+
+    before = engine.query_stats()
+    engine.query("SELECT ? AS secret_param", ("0xSECRETADDRESS",))
+    engine.execute("CREATE TABLE IF NOT EXISTS obs_t (x INT)", write=True)
+    after = engine.query_stats()
+    check("reads and writes are counted",
+          (after["reads"] - before["reads"] >= 1,
+           after["writes"] - before["writes"] >= 1), (True, True))
+    check("a statement's parameters never reach the stats",
+          "0xSECRETADDRESS" in str(after), False)
+
+    api._LATENCY.clear()
+    for ms in (10, 20, 30, 400):
+        api.record_latency("/admin/api/tokens/{chain}/{token}", ms, 200)
+    api.record_latency("/admin/api/tokens/{chain}/{token}", 50, 500)
+    snap = api.latency_snapshot()
+    check("latency is kept per route template, not per address",
+          [r["route"] for r in snap], ["/admin/api/tokens/{chain}/{token}"])
+    check("with calls, errors and percentiles",
+          (snap[0]["calls"], snap[0]["errors"], snap[0]["p95_ms"]), (5, 1, 400))
+    src = io.open("app.py", encoding="utf-8").read()
+    check("the app measures every dashboard route",
+          "@app.middleware" in src and "_record_latency(" in src, True)
+
+
+def test_a_tracked_wallets_sells_reach_the_trade_record_and_close_positions():
+    """Part 47: reuse the webhook data already in hand. Every tracked wallet's
+    buys and sells arrive on the webhook; only watch-alert buys reached
+    `trades`, so a position never closed and realised PnL was unmeasurable.
+    Priced from a recent SOL price only; otherwise stored unpriced."""
+    import os
+    import tempfile
+    import time
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "legs.db"))
+    import app
+    import enrich
+    from data import engine
+
+    W, M = "Trk" + "w" * 40, "Mint" + "m" * 40
+    saved = enrich._cache.get("__sol__")
+    try:
+        enrich._cache["__sol__"] = (time.time(), {"p": 150.0})
+        app._record_leg({"sig": "S1", "wallet": W, "mint": M, "side": "buy",
+                         "sol": 2.0, "qty": 1000.0, "ts": 1, "venue": "pumpswap"})
+        app._record_leg({"sig": "S1", "wallet": W, "mint": M, "side": "buy",
+                         "sol": 2.0, "qty": 1000.0, "ts": 1, "venue": "pumpswap"})
+        app._record_leg({"sig": "S2", "wallet": W, "mint": M, "side": "sell",
+                         "sol": 5.0, "qty": 1000.0, "ts": 2, "venue": "pumpswap"})
+        enrich._cache["__sol__"] = (time.time() - 7200, {"p": 150.0})
+        app._record_leg({"sig": "S3", "wallet": W, "mint": "Other" + "o" * 39,
+                         "side": "buy", "sol": 1.0, "qty": 10.0, "ts": 3})
+    finally:
+        if saved is None:
+            enrich._cache.pop("__sol__", None)
+        else:
+            enrich._cache["__sol__"] = saved
+
+    trades = engine.query("SELECT tx_hash, side, usd, source FROM trades "
+                          "WHERE wallet=? ORDER BY ts", (W,))
+    check("a buy and a sell are both recorded, once each",
+          [(t["tx_hash"], t["side"]) for t in trades],
+          [("S1", "buy"), ("S2", "sell"), ("S3", "buy")])
+    check("valued at the SOL they moved, from a recent price",
+          [t["usd"] for t in trades[:2]], [300.0, 750.0])
+    check("and never from a stale one", trades[2]["usd"], None)
+    pos = engine.one("SELECT qty, realised_usd, closed_ts FROM positions "
+                     "WHERE wallet=? AND token=?", (W, M))
+    check("the position closes on the sell",
+          (pos["qty"], pos["closed_ts"] is not None), (0.0, True))
+    check("with its realised result", pos["realised_usd"], 450.0)
+
+
 def test_search_finds_a_deployment_nobody_alerted_on():
     """§31. A contract that was detected but never alerted had no row in
     `tokens` or `alerts`, so pasting its address found nothing -- and nothing

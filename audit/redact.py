@@ -29,3 +29,89 @@ def redact(x) -> str:
     s = _URL.sub(r"\1/…", s)
     s = _BOT.sub("bot…", s)
     return _PAIR.sub(r"\1…", s)
+
+
+# ------------------------------------------------------------ the logs ----
+#
+# `redact()` protects the error text this codebase stores and serves. The LOGS
+# were not covered: about forty-five `print(..., type(e).__name__, e)` lines
+# print the raw exception, and an httpx error's text is the full request URL --
+# which for Telegram carries the bot token in the path and for Helius the API
+# key in the query string. Railway's logs are private, but a pasted log excerpt
+# is how a key leaves the building.
+#
+# Rather than chase every print, the process's stdout and stderr are wrapped
+# once at boot. Two passes per write: every configured secret VALUE is replaced
+# outright, and the patterns `redact` already knows (bot tokens, api-key= and
+# friends) catch a key that arrived from somewhere other than the environment.
+# URLs are otherwise left intact -- a log line that loses its host and path is
+# a log line nobody can debug from.
+
+SECRET_ENV = ("TELEGRAM_BOT_TOKEN", "HELIUS_API_KEY", "GMGN_API_KEY",
+              "ADMIN_API_TOKEN", "WEBHOOK_AUTH", "WEBHOOK_SECRET",
+              "HELIUS_WEBHOOK_SECRET",
+              "TELEGRAM_WEBHOOK_SECRET", "ANTHROPIC_API_KEY",
+              "DISCORD_BOT_TOKEN", "DATABASE_URL")
+
+
+def _secret_values() -> list[str]:
+    import os
+    vals = []
+    for name in SECRET_ENV:
+        v = (os.getenv(name) or "").strip()
+        # Short values are not masked: a four-character "secret" would eat
+        # every occurrence of those four characters in the log.
+        if len(v) >= 8:
+            vals.append(v)
+    # A database URL's password, on its own, in case a driver prints it apart
+    # from the URL.
+    import re as _re
+    db = (os.getenv("DATABASE_URL") or "")
+    m = _re.match(r"\w+://[^:/@]+:([^@]+)@", db)
+    if m and len(m.group(1)) >= 6:
+        vals.append(m.group(1))
+    return sorted(set(vals), key=len, reverse=True)
+
+
+def mask_secrets(text: str, secrets: list[str] | None = None) -> str:
+    """`text` with every configured secret value and key pattern removed."""
+    if not text:
+        return text
+    for v in (secrets if secrets is not None else _secret_values()):
+        if v in text:
+            text = text.replace(v, "…")
+    text = _BOT.sub("bot…", text)
+    return _PAIR.sub(r"\1…", text)
+
+
+class _MaskedStream:
+    """A text stream that masks secrets on the way out and is otherwise the
+    stream it wraps. Everything but `write` is delegated untouched."""
+
+    def __init__(self, inner, secrets: list[str]):
+        self._inner = inner
+        self._secrets = secrets
+
+    def write(self, s):
+        try:
+            return self._inner.write(mask_secrets(s, self._secrets))
+        except Exception:                                    # noqa: BLE001
+            return self._inner.write(s)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def install_log_redaction() -> bool:
+    """Wrap sys.stdout and sys.stderr once. Safe to call more than once."""
+    import sys
+    secrets = _secret_values()
+    changed = False
+    for name in ("stdout", "stderr"):
+        cur = getattr(sys, name)
+        if isinstance(cur, _MaskedStream):
+            cur._secrets = secrets
+            continue
+        setattr(sys, name, _MaskedStream(cur, secrets))
+        changed = True
+    return changed

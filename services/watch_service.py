@@ -11,6 +11,7 @@ keep working exactly as they did, and the way to keep that true is to not touch
 the code that does it.
 """
 from __future__ import annotations
+from audit.redact import redact
 
 import time
 
@@ -45,7 +46,7 @@ async def start(client, mint: str, chat_id, user_id=None,
         added, why, token = await watch.add(client, mint, chat_id, user_id,
                                             seconds)
     except Exception as e:
-        return _no(f"{type(e).__name__}: {str(e)[:160]}")
+        return _no(f"{type(e).__name__}: {redact(e)[:160]}")
 
     if not added and why not in ("extended",):
         return _no(why, mint=mint)
@@ -70,7 +71,7 @@ async def stop(mint: str, chat_id) -> dict:
     try:
         gone = await watch.remove(mint, chat_id)
     except Exception as e:
-        return _no(f"{type(e).__name__}: {str(e)[:160]}")
+        return _no(f"{type(e).__name__}: {redact(e)[:160]}")
     if not gone:
         return _no("that chat was not watching it", mint=mint)
     entry = watch.entry(mint) or {}
@@ -110,7 +111,7 @@ async def stop_everywhere(mint: str) -> dict:
                 failed.append(chat_id)
         except Exception as e:
             failed.append(chat_id)
-            print("[watch_service.stop_everywhere]", type(e).__name__, str(e)[:90])
+            print("[watch_service.stop_everywhere]", type(e).__name__, redact(e)[:90])
     if not stopped:
         return _no("could not stop it in any room", mint=mint, failed=failed)
     # `failed` travels even on success. "Stopped in 3 of 4 rooms" is a
@@ -124,7 +125,7 @@ async def stop_all(chat_id) -> dict:
     try:
         stopped = await watch.remove_all(chat_id)
     except Exception as e:
-        return _no(f"{type(e).__name__}: {str(e)[:160]}")
+        return _no(f"{type(e).__name__}: {redact(e)[:160]}")
     return _ok(stopped=stopped, count=len(stopped))
 
 

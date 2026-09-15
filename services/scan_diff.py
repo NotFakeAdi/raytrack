@@ -23,6 +23,7 @@ empty diff. The scan card has always rendered without this and still must --
 persistence is a side effect of scanning, never a precondition.
 """
 from __future__ import annotations
+from audit.redact import redact
 
 import time
 
@@ -72,7 +73,7 @@ def _safe(default):
             try:
                 return fn(*a, **kw)
             except Exception as e:
-                print(f"[scan_diff.{fn.__name__}]", type(e).__name__, str(e)[:120])
+                print(f"[scan_diff.{fn.__name__}]", type(e).__name__, redact(e)[:120])
                 return default() if callable(default) else default
         return inner
     return wrap

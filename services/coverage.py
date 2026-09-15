@@ -14,9 +14,9 @@ schema **has no writer at all**:
 |---|---|---|
 | `wallet_observations` | `repo.record_alert` | yes, every alert |
 | `alerts`, `alert_intel` | `data.record.watch_alert` | yes |
-| `trades` | `repo.ingest_trade` | **buys only** -- one per alerted buy that had a USD value |
-| `positions` | folded from those buys | never closes: no sell is ever ingested |
-| `transactions` | `repo.record_transaction` | **no caller** |
+| `trades` | `repo.ingest_trade` | alerted buys, and since 2026-09-15 every tracked wallet's webhook buy AND sell |
+| `positions` | folded from those trades | closes for tracked wallets; still never for untracked ones |
+| `transactions` | `repo.record_transaction` | tracked wallets' signed transactions, from the webhook |
 | `transaction_events` | -- | **no writer** |
 | `token_transfers` | `repo.record_transfer` | **no caller** |
 | `swaps` | `repo.record_swap` | **no caller** |
@@ -122,10 +122,11 @@ def for_wallet(chain: str, wallet: str) -> dict:
     #    the point: every wallet looks like it never sells otherwise.
     out["trades"] = {
         "state": NONE if not trades else (PARTIAL if not sells else HIGH),
-        "detail": ("no trade recorded — RayTrack ingests a trade only from an "
-                   "alerted buy" if not trades else
-                   f"{trades} buys, no sells — sells are not ingested, so "
-                   f"nothing here closes" if not sells else
+        "detail": ("no trade recorded — RayTrack records trades from alerted "
+                   "buys and from the swaps of wallets it tracks"
+                   if not trades else
+                   f"{trades} buys, no sells — no sell recorded for this "
+                   f"wallet, so nothing here closes" if not sells else
                    f"{trades} trades ({sells} sells), "
                    f"{t.get('priced') or 0} priced"),
         "value": trades,
@@ -202,11 +203,12 @@ SOURCES = {
                     "dormancy verdicts, gap statistics, buy significance"),
     "alert_performance": ("the follow-up worker, per horizon",
                           "every win rate and ROI figure"),
-    "trades": ("one buy per alerted buy that carried a USD value",
+    "trades": ("alerted buys, plus every buy and sell of a tracked wallet "
+               "from the webhook",
                "trade counts, and everything positions are built from"),
-    "positions": ("folded from those buys",
+    "positions": ("folded from those trades",
                   "win rate, realised PnL, hold time, profit capture"),
-    "transactions": ("nothing — `repo.record_transaction` has no caller",
+    "transactions": ("tracked wallets' signed transactions, from the webhook",
                      "bot and machine scores, which need 30 transactions"),
     "transaction_events": ("nothing — no writer exists",
                            "the swap decoder, and therefore sells"),
@@ -249,9 +251,10 @@ def system() -> dict:
     # zeroes. This is the part somebody reads.
     limits = []
     if not sells:
-        limits.append("No sell has ever been ingested, so no position closes: "
+        limits.append("No sell has been recorded yet, so no position closes: "
                       "win rate, realised PnL, hold time and profit capture "
-                      "are structurally unavailable, not merely empty.")
+                      "are structurally unavailable, not merely empty. Sells "
+                      "arrive only for wallets the bot tracks.")
     if not closed:
         limits.append("No closed position exists, so the Trust score's largest "
                       "component cannot be measured for any wallet.")

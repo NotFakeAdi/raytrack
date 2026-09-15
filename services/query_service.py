@@ -11,6 +11,7 @@ number on a screen reads as a finding. `MEANINGFUL_SAMPLE` gates every rate,
 and the count travels beside it.
 """
 from __future__ import annotations
+from audit.redact import redact
 
 import time
 
@@ -54,9 +55,9 @@ def _safe(default):
             try:
                 return fn(*a, **kw)
             except Exception as e:
-                print(f"[query.{fn.__name__}]", type(e).__name__, str(e)[:120])
+                print(f"[query.{fn.__name__}]", type(e).__name__, redact(e)[:120])
                 out = dict(default)
-                out["reason"] = f"{type(e).__name__}: {str(e)[:120]}"
+                out["reason"] = f"{type(e).__name__}: {redact(e)[:120]}"
                 return out
         return inner
     return wrap
@@ -577,7 +578,7 @@ def _intel_map(alert_ids: list[int]) -> dict[int, dict]:
     except Exception as e:
         # A store migrated to v2 but not v3 has no such table. That is a
         # missing column on a dashboard, never a failed page.
-        print("[query._intel_map]", type(e).__name__, str(e)[:100])
+        print("[query._intel_map]", type(e).__name__, redact(e)[:100])
         return {}
     return {r["alert_id"]: r for r in rows}
 
@@ -605,7 +606,7 @@ def score_vs_outcome(horizon: str = "24h", days: int = 90) -> dict:
             "AND i.signal_score IS NOT NULL AND a.triggered_at>=?",
             (horizon, cutoff))
     except Exception as e:
-        return {"ok": False, "reason": f"{type(e).__name__}: {str(e)[:100]}"}
+        return {"ok": False, "reason": f"{type(e).__name__}: {redact(e)[:100]}"}
 
     bands = [(90, 101, "90-100 exceptional"), (80, 90, "80-89 strong"),
              (70, 80, "70-79 good"), (55, 70, "55-69 moderate"),
@@ -893,7 +894,7 @@ def wallet_detail(chain: str, address: str, *, trade_limit: int = 60) -> dict:
             profile.save(chain, addr, doc)
             profile_state = "built"
     except Exception as e:
-        print("[query.wallet_detail profile]", type(e).__name__, str(e)[:120])
+        print("[query.wallet_detail profile]", type(e).__name__, redact(e)[:120])
         profile_state = f"unavailable ({type(e).__name__})"
 
     trades = engine.query(

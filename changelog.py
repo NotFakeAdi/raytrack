@@ -16,6 +16,23 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.15.138",
+        "headline": "Tracked wallets' sells are recorded, so their results can be measured",
+        "fixed": [
+            "<b>A tracked wallet's sells were never recorded.</b> The bot saw "
+            "every buy and sell they made but kept only the buys it alerted "
+            "on, so no position ever closed and profit, win rate and exits "
+            "could not be worked out for the wallets it follows most closely. "
+            "Both sides are recorded now, and those numbers fill in as the "
+            "wallets trade.",
+        ],
+        "notes": [
+            "<b>No change to alerts.</b> Behind the scenes: keys and tokens "
+            "can no longer appear in the bot's logs, and Telegram delivery "
+            "speed and failures are now measured on the admin dashboard.",
+        ],
+    },
+    {
         "version": "2026.09.15.137",
         "headline": "Launch cards name the launchpad; Base launch detection keeps up",
         "fixed": [

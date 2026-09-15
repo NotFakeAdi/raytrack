@@ -80,6 +80,34 @@ def _dep(authorization: str | None = Header(default=None)) -> None:
     _auth(authorization)
 
 
+# Part 58: how long each dashboard route takes, measured by app.py's
+# middleware. Keyed by the route TEMPLATE (`/tokens/{chain}/{token}`), so an
+# address in a path is never a key -- and bounded, so it cannot grow.
+_LATENCY: dict = {}
+_LATENCY_SAMPLES = 200
+
+
+def record_latency(route: str, ms: float, status: int) -> None:
+    b = _LATENCY.setdefault(route, {"n": 0, "errors": 0, "samples": []})
+    b["n"] += 1
+    if status >= 500:
+        b["errors"] += 1
+    b["samples"].append(ms)
+    del b["samples"][:-_LATENCY_SAMPLES]
+
+
+def latency_snapshot(top: int = 15) -> list:
+    out = []
+    for route, b in _LATENCY.items():
+        s = sorted(b["samples"])
+        if not s:
+            continue
+        out.append({"route": route, "calls": b["n"], "errors": b["errors"],
+                    "p50_ms": round(s[len(s) // 2], 1),
+                    "p95_ms": round(s[min(len(s) - 1, int(len(s) * 0.95))], 1)})
+    return sorted(out, key=lambda r: -r["p95_ms"])[:top]
+
+
 # ------------------------------------------------------------- read-only --
 
 @router.get("/overview")
@@ -176,7 +204,7 @@ def command_centre(hours: int = Query(24, ge=1, le=720),
         })
     except Exception as e:                                   # noqa: BLE001
         pipelines = [{"name": "Health check", "status": "DEGRADED",
-                      "why": f"{type(e).__name__}: {str(e)[:80]}"}]
+                      "why": f"{type(e).__name__}: {redact(e)[:80]}"}]
     out["warnings"] = [p for p in pipelines
                        if p.get("status") in ("DEGRADED", "BLOCKED")]
     out["overall"] = ("BLOCKED" if any(p["status"] == "BLOCKED"
@@ -546,8 +574,16 @@ def health(authorization: str | None = Header(default=None)):
         pipelines = [{"name": "Health check", "status": "DEGRADED",
                       "why": f"{type(e).__name__}: {redact(e)[:80]}"}]
 
+    try:
+        from data import engine as _engine
+        db_queries = _engine.query_stats()
+    except Exception:                                        # noqa: BLE001
+        db_queries = None
     return {
         "ok": True,
+        # Part 58: the store's load and this API's own latency, per route.
+        "db_queries": db_queries,
+        "api_latency": latency_snapshot(),
         "pipelines": pipelines,
         "overall": ("BLOCKED" if any(p["status"] == "BLOCKED"
                                      for p in pipelines)

@@ -28,6 +28,11 @@ interface H {
                 | { error: string };
   chains: { key: string; name: string; capabilities: string[];
             missing_signals: string[]; watching: number }[];
+  db_queries?: { reads: number; writes: number; avg_ms: number | null;
+                 per_min: number; slow: number; slowest_ms: number;
+                 slowest_sql: string | null } | null;
+  api_latency?: { route: string; calls: number; errors: number;
+                  p50_ms: number; p95_ms: number }[];
   uptime_seconds: number;
 }
 
@@ -192,6 +197,43 @@ export default function Health() {
                     empty="No provider call in the last hour."
                   />
                 )}
+              </Panel>
+            </div>
+
+            <div className="grid two">
+              <Panel title="Database load"
+                     note="Every query this process has run since it started. Slow means 250ms or more.">
+                {d.db_queries ? (
+                  <>
+                    <div className="stats">
+                      <Stat label="Queries a minute" value={num(d.db_queries.per_min)} />
+                      <Stat label="Average" value={d.db_queries.avg_ms != null ? `${d.db_queries.avg_ms}ms` : "—"} />
+                      <Stat label="Slow" value={num(d.db_queries.slow)}
+                            tone={d.db_queries.slow ? "warn" : undefined} />
+                      <Stat label="Reads / writes"
+                            value={`${num(d.db_queries.reads)} / ${num(d.db_queries.writes)}`} />
+                    </div>
+                    {d.db_queries.slowest_sql && (
+                      <p className="note">
+                        Slowest, {d.db_queries.slowest_ms}ms: <code>{d.db_queries.slowest_sql}</code>
+                      </p>
+                    )}
+                  </>
+                ) : <p className="empty">Not measured on this server.</p>}
+              </Panel>
+              <Panel title="Dashboard API latency"
+                     note="Per route, over its last 200 calls. The slowest first.">
+                <Table
+                  dense
+                  head={["Route", "Calls", "p50", "p95", "5xx"]}
+                  rows={(d.api_latency ?? []).map((r) => [
+                    <code key="r">{r.route.replace("/admin/api", "")}</code>,
+                    num(r.calls), `${r.p50_ms}ms`,
+                    <span key="p" className={r.p95_ms >= 1000 ? "warn" : ""}>{r.p95_ms}ms</span>,
+                    r.errors ? <span className="bad">{num(r.errors)}</span> : "0",
+                  ])}
+                  empty="No dashboard request measured yet."
+                />
               </Panel>
             </div>
 

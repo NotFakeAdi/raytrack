@@ -21,6 +21,11 @@ from fastapi.responses import FileResponse, JSONResponse
 
 import config, db, alerts, enrich, store, commands
 import os
+
+# Before anything can log: every secret in the environment is masked out of
+# stdout and stderr (see audit/redact.install_log_redaction).
+from audit.redact import install_log_redaction
+install_log_redaction()
 import pathlib
 import time
 
@@ -281,6 +286,45 @@ def _record_tx(tx: dict) -> None:
             fee=tx.get("fee"), source="helius_webhook"))
     except Exception as e:                                   # noqa: BLE001
         print("[tx record]", type(e).__name__)
+
+
+# A SOL price the bot read this recently is used to value a webhook leg;
+# older, and the leg is stored unpriced rather than priced from a stale number.
+LEG_PRICE_MAX_AGE = 1800
+
+
+def _record_leg(leg: dict) -> None:
+    """Keep a tracked wallet's trade -- buys AND sells -- in `trades`.
+
+    Part 47. The webhook delivers every swap a tracked wallet makes, and each
+    leg was written to the legacy event log only. `trades` got buys, and only
+    those a watch alert fired on, so a position could never close: realised
+    PnL, profit capture and a wallet's exits were unmeasurable for the very
+    wallets the bot follows most closely. This is the data already in hand,
+    persisted -- nothing fetched, nothing reconstructed.
+
+    `usd` is the SOL the leg moved, valued at a SOL price the bot read in the
+    last half hour; with none that recent it is None, and the position engine
+    counts the quantity without inventing a cost. Idempotent on (chain,
+    tx_hash, wallet, token, side), so a redelivered webhook is not a second
+    trade.
+    """
+    try:
+        from data import repo as _repo
+        from data.models import Trade
+        usd = None
+        hit = enrich._cache.get("__sol__")
+        if hit and time.time() - hit[0] <= LEG_PRICE_MAX_AGE:
+            px = (hit[1] or {}).get("p") or 0.0
+            if px > 0 and leg.get("sol"):
+                usd = round(float(leg["sol"]) * float(px), 2)
+        _repo.ingest_trade(Trade(
+            chain="solana", tx_hash=leg["sig"], wallet=leg["wallet"],
+            token=leg["mint"], side=leg["side"], qty=leg.get("qty"), usd=usd,
+            quote_symbol="SOL", ts=int(leg.get("ts") or 0),
+            venue=leg.get("venue"), source="helius_webhook"))
+    except Exception as e:                                   # noqa: BLE001
+        print("[trade record]", type(e).__name__)
 
 
 def parse(tx: dict) -> list[dict]:
@@ -1431,6 +1475,8 @@ async def hook(req: Request):
                 await evaluate(leg)
             except Exception as e:              # never 500 back at Helius
                 print("[evaluate]", type(e).__name__, e)
+            # After the judge, which reads the SOL price the leg is valued at.
+            _record_leg(leg)
 
         # Watched tokens ride the same stream. Separate pass because the two ask
         # opposite questions: the tracker looks for wallets it already follows,
@@ -1749,7 +1795,24 @@ def _log_update(upd: dict, ok: bool, err, ms: int) -> None:
 # unconfigured deploy has no admin surface rather than an open one.
 try:
     from dashboard.api import router as _admin_router
+    from dashboard.api import record_latency as _record_latency
     app.include_router(_admin_router)
+
+    @app.middleware("http")
+    async def _admin_latency(request: Request, call_next):
+        """Part 58: dashboard API latency per route template."""
+        if not request.url.path.startswith("/admin/api/"):
+            return await call_next(request)
+        t0 = time.perf_counter()
+        response = await call_next(request)
+        route = request.scope.get("route")
+        template = getattr(route, "path", None) or "unmatched"
+        try:
+            _record_latency(template, (time.perf_counter() - t0) * 1000.0,
+                            response.status_code)
+        except Exception:                                    # noqa: BLE001
+            pass
+        return response
 except Exception as _e:                              # pragma: no cover
     print("[boot] admin API not mounted:", type(_e).__name__, str(_e)[:120])
 

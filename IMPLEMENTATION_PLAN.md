@@ -534,6 +534,17 @@ usage, System health, Database, Bot controls.
 It **must** call `service/` — the same layer Telegram calls. A dashboard with
 its own queries is the two-places-deciding-one-fact bug at architecture scale.
 
+**Status, 2026-09-15 (`.134`–`.138`): built, differently from this proposal.**
+Not server-rendered: a React + Vite app (`dashboard/web`, committed `dist/`)
+served by `app.py` at `/admin`, reading `/admin/api/*` (`dashboard/api.py`,
+bearer `ADMIN_API_TOKEN`, not `access.py`). The service-layer rule held: every
+route calls `services/` or `data/`, and no route calls a provider. The shell is
+one page registry (`lib/nav.ts`), one live-data store (`lib/refresh.tsx`) and
+URL state (`lib/urlstate.ts`); pages are listed in CLAUDE.md's dashboard table
+and each release's changes in `PRODUCTION_REPORT.md` §13g onward. Bot controls
+beyond wallet status, watchers, tracking and watch stop were deliberately not
+built: settings live in Telegram and a second copy would drift.
+
 ## 18. Proposed Claude architecture
 
 Greenfield; nothing exists today. Claude should sit **beside** the deterministic

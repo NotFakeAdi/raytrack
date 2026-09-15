@@ -337,9 +337,9 @@ every INSERT, then confirmed against a live store's row counts:
 | `alerts`, `alert_intel`, `alert_wallets` | `data.record.watch_alert` | yes |
 | `alert_performance` | the follow-up worker | yes |
 | `wallets`, `tokens` | upserted from alerts | yes |
-| `trades` | `repo.ingest_trade` | **buys only** — one per alerted buy that carried a USD value |
-| `positions` | folded from those buys | **never closes** — no sell is ever ingested |
-| `transactions` | `repo.record_transaction` | **no caller** |
+| `trades` | `repo.ingest_trade` | alerted buys; **and since 2026-09-15 (`.138`) every buy and sell a tracked wallet makes**, from the Helius webhook leg (`app._record_leg`), valued at a SOL price under 30 minutes old or left unpriced |
+| `positions` | folded from those trades | **closes for tracked wallets**; an untracked wallet still only ever has alerted buys |
+| `transactions` | `repo.record_transaction` | tracked wallets' signed transactions, from the webhook (`app._record_tx`) |
 | `transaction_events` | — | **no writer exists** |
 | `token_transfers` | `repo.record_transfer` | **no caller** |
 | `swaps` | `repo.record_swap` | **no caller** |
@@ -353,8 +353,10 @@ every INSERT, then confirmed against a live store's row counts:
   `transactions` is empty. Bot exclusion across the dashboard is therefore
   *inert*: it hides nothing, and nothing is being wrongly hidden either.
 * **Win rate, realised PnL, hold time and profit capture are structurally
-  unavailable**, not merely sparse. They all need a CLOSED position, a position
-  closes on a sell, and no sell is ever ingested.
+  unavailable for untracked wallets**, not merely sparse. They all need a CLOSED
+  position and a position closes on a sell. Tracked wallets' sells are ingested
+  from the webhook since `.138`, so for those wallets the figures fill in as
+  they trade; for every other wallet no sell is ever seen.
 * **Trading style mostly refuses**, because most of its rules read positions.
 * **First-ever claims are PARTIAL at best** — the earliest thing held is the
   first *alerted* buy, not the wallet's first trade.

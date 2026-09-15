@@ -18,6 +18,7 @@ tables exactly as they are, so a rollback to the previous release loses nothing
 at all -- the new store is purely a second place the same facts also live.
 """
 from __future__ import annotations
+from audit.redact import redact
 
 import os
 import sqlite3
@@ -211,7 +212,7 @@ def migrate(verbose: bool = False) -> dict:
             engine.execute(engine.ddl(sql), write=True)
             done["tables"] += 1
         except Exception as e:
-            done["errors"].append(f"{name}: {type(e).__name__}: {str(e)[:120]}")
+            done["errors"].append(f"{name}: {type(e).__name__}: {redact(e)[:120]}")
             if verbose:
                 print("[migrate]", name, e)
 
@@ -233,7 +234,7 @@ def migrate(verbose: bool = False) -> dict:
             engine.execute(sql, write=True)
             done["indexes"] += 1
         except Exception as e:
-            done["errors"].append(f"index: {type(e).__name__}: {str(e)[:120]}")
+            done["errors"].append(f"index: {type(e).__name__}: {redact(e)[:120]}")
 
     _stamp("schema_version", str(schema.SCHEMA_VERSION))
     _stamp("last_migration", str(engine.now()))

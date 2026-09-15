@@ -29,6 +29,7 @@ nothing here writes to its tables, and migrate.py COPIES out of it rather than
 changing it. The old bot keeps working if every line below is deleted.
 """
 from __future__ import annotations
+from audit.redact import redact
 
 import json
 import os
@@ -174,7 +175,7 @@ def connect():
             # alerted for months with no durable store at all and must keep
             # doing so if Postgres is unreachable.
             _failed = True
-            print("[data] could not open the store:", type(e).__name__, str(e)[:160])
+            print("[data] could not open the store:", type(e).__name__, redact(e)[:160])
             return None
         return _conn
 
@@ -248,12 +249,45 @@ def _rows(cur) -> list[dict]:
     return [dict(r) for r in got]          # sqlite3.Row supports dict()
 
 
+# Part 58: how much the store is asked, and how slowly. Process-wide
+# counters, no table: what the Health page needs is "is the database the slow
+# part right now", and a write per query to answer that would be the problem.
+QUERY_STATS: dict = {"reads": 0, "writes": 0, "ms": 0.0, "slow": 0,
+                     "since": time.time(), "slowest_ms": 0.0,
+                     "slowest_sql": None}
+SLOW_QUERY_MS = 250.0
+
+
+def _count(sql: str, started: float, *, write: bool) -> None:
+    ms = (time.perf_counter() - started) * 1000.0
+    QUERY_STATS["writes" if write else "reads"] += 1
+    QUERY_STATS["ms"] += ms
+    if ms >= SLOW_QUERY_MS:
+        QUERY_STATS["slow"] += 1
+    if ms > QUERY_STATS["slowest_ms"]:
+        # The statement's shape only -- never its parameters, which can be
+        # addresses, chat ids or anything a caller bound.
+        QUERY_STATS["slowest_ms"] = round(ms, 1)
+        QUERY_STATS["slowest_sql"] = " ".join(str(sql).split())[:160]
+
+
+def query_stats() -> dict:
+    s = dict(QUERY_STATS)
+    n = s["reads"] + s["writes"]
+    s["avg_ms"] = round(s["ms"] / n, 2) if n else None
+    s["ms"] = round(s["ms"], 1)
+    s["per_min"] = round(n / max(1.0, (time.time() - s["since"]) / 60.0), 1)
+    return s
+
+
 def execute(sql: str, params: tuple = (), *, write: bool = False) -> bool:
     """Run one statement. True when it ran, False when the store is down."""
     with cursor(write=write) as cur:
         if cur is None:
             return False
+        t0 = time.perf_counter()
         cur.execute(_q(sql), params)
+        _count(sql, t0, write=write)
         return True
 
 
@@ -286,8 +320,11 @@ def query(sql: str, params: tuple = ()) -> list[dict]:
     with cursor() as cur:
         if cur is None:
             return []
+        t0 = time.perf_counter()
         cur.execute(_q(sql), params)
-        return _rows(cur)
+        out = _rows(cur)
+        _count(sql, t0, write=False)
+        return out
 
 
 def one(sql: str, params: tuple = ()) -> dict | None:

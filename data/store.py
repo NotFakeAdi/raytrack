@@ -9,6 +9,7 @@ Every function here is best-effort. `ready()` is the only one that says whether
 the store is actually there, and the answer is allowed to be no.
 """
 from __future__ import annotations
+from audit.redact import redact
 
 from . import cache, engine, migrate, repo, usage        # noqa: F401  (re-exported)
 from .models import (Contract, ContractInteraction, FundingEvent,  # noqa: F401
@@ -34,9 +35,9 @@ def setup(verbose: bool = False, import_legacy: bool = False) -> dict:
         if import_legacy:
             _setup_result["legacy"] = migrate.import_legacy()
     except Exception as e:
-        _setup_result = {"errors": [f"{type(e).__name__}: {str(e)[:160]}"],
+        _setup_result = {"errors": [f"{type(e).__name__}: {redact(e)[:160]}"],
                          "backend": engine.backend()}
-        print("[data] setup failed:", type(e).__name__, str(e)[:160])
+        print("[data] setup failed:", type(e).__name__, redact(e)[:160])
     _setup_done = True
     return _setup_result
 

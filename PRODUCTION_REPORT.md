@@ -1583,6 +1583,8 @@ its node returned intermittent 429s. About eight minutes later (21:07 UTC,
 `.140` live) it was **40,724 blocks behind** -- the cursor gained 15,000 blocks
 while the head moved 4,664, a net ~1,300 blocks a minute, so on that rate it
 reaches the head in roughly half an hour. Base was 49 blocks behind, Ethereum 8.
+At 21:37 UTC Robinhood was **1,349 blocks (about two minutes) behind**, Base 70,
+with no pass errors; the waiting set had grown to 7,994.
 The 24-hour resolution split is still dominated by launches detected before
 `.139` (Robinhood mint feed: 927 HISTORY_TOO_DEEP against 19 resolved); a
 post-fix split is **NOT MEASURED** until that window rolls over. Catching up

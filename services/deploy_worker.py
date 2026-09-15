@@ -119,6 +119,7 @@ async def collect(client, *, now=None) -> dict:
 
     events: list[dict] = []
     pending_cursor: dict = {}
+    skipped_backlog: dict = {}
     for key in COLLECT_CHAINS:
         ch = chains.get(key)
         if not ch:
@@ -138,6 +139,8 @@ async def collect(client, *, now=None) -> dict:
             # a range whose rows never landed loses those blocks for good.
             if res.get("advance_to") is not None:
                 pending_cursor[key] = res["advance_to"]
+            if res.get("skipped_blocks"):
+                skipped_backlog[key] = res["skipped_blocks"]
             for e in got:
                 src = e.get("source") or "unknown"
                 out["by_source"][src] = out["by_source"].get(src, 0) + 1
@@ -211,6 +214,12 @@ async def collect(client, *, now=None) -> dict:
             out["errors"][f"{key}:cursor"] = "held; a row failed to store"
             continue
         deploy_mints.advance(key, block, note=f"{out['touched']} stored")
+    for key, skipped in skipped_backlog.items():
+        # Said out loud, on the pass that did it: a scan that jumped days of
+        # backlog is not the same as one that read them.
+        out["errors"][f"{key}:backlog"] = (
+            f"{skipped:,} blocks skipped: the scan was more than "
+            f"{deploy_mints.MAX_BACKLOG_SECONDS // 3600}h behind the head")
     return out
 
 

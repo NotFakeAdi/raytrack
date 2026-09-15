@@ -20819,7 +20819,7 @@ def test_a_mint_scan_window_refused_as_too_large_is_narrowed_not_retried_forever
         async def post(self, url, json=None, timeout=None):
             m, p = json["method"], json["params"]
             if m == "eth_blockNumber":
-                return R({"result": hex(10_000)})
+                return R({"result": hex(5_600)})
             lo, hi = int(p[0]["fromBlock"], 16), int(p[0]["toBlock"], 16)
             asked.append(hi - lo + 1)
             if hi - lo + 1 > 60:
@@ -20830,10 +20830,12 @@ def test_a_mint_scan_window_refused_as_too_large_is_narrowed_not_retried_forever
     deploy_mints.advance("base", 5_000)
     got = asyncio.run(deploy_mints.poll(Client(), chains.get("base")))
     check("the refused window is halved until the node answers",
-          asked, [240, 120, 60])
+          asked[:3], [240, 120, 60])
     check("and the pass succeeds", got["error"], None)
+    # Three chunks a pass on Base, each narrowed to 60: 5,001 to 5,180.
     check("the cursor advances only to what was read",
-          (got["from_block"], got["advance_to"]), (5_001, 5_060))
+          (got["from_block"], got["advance_to"]),
+          (5_001, 5_000 + 60 * deploy_mints.MAX_CHUNKS["base"]))
 
     asked.clear()
 
@@ -21135,6 +21137,104 @@ def test_a_tracked_wallets_sells_reach_the_trade_record_and_close_positions():
     check("the position closes on the sell",
           (pos["qty"], pos["closed_ts"] is not None), (0.0, True))
     check("with its realised result", pos["realised_usd"], 450.0)
+
+
+def test_the_mint_scan_keeps_up_with_the_chain_it_watches():
+    """Production 2026-09-16: Robinhood's scan was 3.9 million blocks behind
+    (240 blocks a pass on a chain making ~600 a minute), and Base's sat for
+    hours on three blocks holding 5,016 mints -- ten blocks answered HTTP 500
+    and the narrowing stopped at thirty. The scan now jumps a backlog older than
+    the freshness window and says so, reads several windows a pass, narrows to
+    a single block, and steps over one block only when the node refuses it for
+    SIZE."""
+    import asyncio
+    import os
+    import tempfile
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "keepup.db"))
+    from audit import chains
+    from services import deploy_mints as dm
+
+    class R:
+        def __init__(self, b):
+            self._b = b
+
+        def json(self):
+            return self._b
+
+    def client(head, answer):
+        asked = []
+
+        class C:
+            async def post(self, url, json=None, timeout=None):
+                if json["method"] == "eth_blockNumber":
+                    return R({"result": hex(head)})
+                if json["method"] == "eth_getCode":
+                    asked.append(("code", json["params"][1]))
+                    return R({"result": "0x"})
+                lo = int(json["params"][0]["fromBlock"], 16)
+                hi = int(json["params"][0]["toBlock"], 16)
+                asked.append((lo, hi))
+                return R(answer(lo, hi))
+        return C(), asked
+
+    rh = chains.get("robinhood")
+    backlog = dm.backlog_blocks(rh)
+    check("Robinhood's backlog cap is two hours of its own blocks",
+          backlog, int(2 * 3600 / 0.1))
+
+    # Four and a half days behind: jump, say how far, read windows forward.
+    head = 63_941_355
+    dm.advance("robinhood", 60_021_161)
+    c, asked = client(head, lambda lo, hi: {"result": []})
+    got = asyncio.run(dm.poll(c, rh))
+    reads = [a for a in asked if a[0] != "code"]
+    check("a scan days behind jumps to the backlog cap",
+          got["from_block"], head - backlog + 1)
+    check("and says how many blocks it skipped",
+          got["skipped_blocks"], head - backlog - 60_021_161)
+    check("it reads several windows in the pass",
+          len(reads), dm.MAX_CHUNKS["robinhood"])
+    check("each the chain's own width",
+          {hi - lo + 1 for lo, hi in reads}, {dm.MAX_BLOCKS["robinhood"]})
+    check("and the cursor lands on the last block read",
+          got["advance_to"], head - backlog + dm.MAX_BLOCKS["robinhood"]
+          * dm.MAX_CHUNKS["robinhood"])
+
+    # A single block refused for size is stepped over and named.
+    dm.advance("base", 1_000)
+
+    def heavy(lo, hi):
+        if lo <= 1_001 <= hi:
+            return {"error": {"code": -32020, "message": "backend response too large"}}
+        return {"result": []}
+    c, asked = client(1_100, heavy)
+    got = asyncio.run(dm.poll(c, chains.get("base")))
+    check("a block the node will not serve for size is skipped, not stuck on",
+          (got.get("skipped_block"), got["error"]), (1_001, None))
+    check("and the scan moves past it", got["advance_to"] > 1_001, True)
+
+    # A single block failing for any reason other than size is an error and
+    # nothing is skipped.
+    dm.advance("base", 2_000)
+
+    class C500:
+        async def post(self, url, json=None, timeout=None):
+            if json["method"] == "eth_blockNumber":
+                return R({"result": hex(2_100)})
+            raise RuntimeError("Server error '500 Internal Server Error'")
+    got = asyncio.run(dm.poll(C500(), chains.get("base")))
+    check("an outage is an error", bool(got["error"]), True)
+    check("and skips nothing", (got.get("skipped_block"), got.get("advance_to")),
+          (None, None))
+
+    # Proofs only where the node still has state.
+    evs = [{"token": "0x" + "a1" * 20, "block": head - 100, "mint_txs": 1, "mint_blocks": 1},
+           {"token": "0x" + "a2" * 20, "block": head - 50_000, "mint_txs": 1, "mint_blocks": 1}]
+    c, asked = client(head, lambda lo, hi: {"result": []})
+    asyncio.run(dm._prove_creations(c, rh.rpc, "robinhood", evs, head=head))
+    check("a mint past the node's state window is not asked about",
+          [e.get("creation_state") for e in evs], ["CREATION_CONFIRMED", None])
 
 
 def test_search_finds_a_deployment_nobody_alerted_on():

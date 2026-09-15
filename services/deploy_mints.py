@@ -95,14 +95,43 @@ COVERAGE = {
                        "which cannot be paged on any budget; pools only"},
 }
 
-# How many blocks one pass will ask for. Sized from the measurements above so
+# How many blocks one request asks for. Sized from the measurements above so
 # the answer stays inside what each RPC will serve in one response.
-MAX_BLOCKS = {"ethereum": 40, "base": 240, "robinhood": 240}
+#
+# Robinhood is 1,500, not the 240 it was. Its blocks are 0.1s (measured
+# 2026-09-15; the chain table said 2s), so it makes about 600 a minute and a
+# 240-block pass read 24 seconds of chain per minute of wall clock. Production
+# on 2026-09-16 had the scan 3.9 MILLION blocks -- four and a half days --
+# behind the head: every Robinhood "first mint" enriched that day was days
+# old, too old for the creation proof and past the mint search, and that is
+# where its 1,021 daily HISTORY_TOO_DEEP came from. 1,500 blocks answered in
+# about a second with ~100 tokens.
+MAX_BLOCKS = {"ethereum": 40, "base": 240, "robinhood": 1_500}
 DEFAULT_MAX_BLOCKS = 40
 
-# How many times one pass halves a window the node refused as too large.
-# Three halvings take Base's 240 blocks to 30, which has always answered.
-NARROW_ATTEMPTS = 3
+# How many requests one pass may make per chain while it is behind. One
+# window per pass cannot catch up on a chain that produces more blocks per
+# pass than one window holds.
+MAX_CHUNKS = {"ethereum": 3, "base": 3, "robinhood": 4}
+DEFAULT_MAX_CHUNKS = 2
+
+# How far behind the head the scan is allowed to be. Further than this and
+# the cursor jumps forward, SAYING how many blocks it skipped: a mint older
+# than the worker's two-hour freshness window is swept STALE the moment it is
+# stored, so reading days of backlog costs calls to produce rows nobody can
+# act on -- while the launches happening NOW wait behind them.
+MAX_BACKLOG_SECONDS = 2 * 3600
+
+# How many times one request halves a window the node refused. Eight takes a
+# 1,500-block window to a single block. Base was stuck on three blocks holding
+# 5,016 mint events: ten blocks answered HTTP 500, thirty "backend response
+# too large", and the three halvings this used to allow stopped at thirty.
+NARROW_ATTEMPTS = 8
+
+# The creation proof needs the node's state at the block before the mint,
+# which Robinhood keeps for 3,600-7,200 blocks. A mint older than this is not
+# asked about: the answer is an error, and the call is spent for nothing.
+PROOF_MAX_AGE_BLOCKS = 3_000
 
 # Never start further back than this on a cold cursor. A first run should
 # cover the recent past, not attempt the chain's history.
@@ -134,7 +163,7 @@ HISTORIC_STATE = frozenset({"robinhood"})
 # A bound on the proof calls one pass may spend per chain. A window holds a
 # handful of genuinely new tokens; the rest are established tokens already in
 # the store, which are not asked about again.
-MAX_CODE_PROOFS = 40
+MAX_CODE_PROOFS = 25
 
 # Proven at detection: how the verdict was reached, stored with the row.
 CREATION_VIA_CODE = "code_before_first_mint"
@@ -223,47 +252,47 @@ async def poll(client, chain) -> dict:
     start = cur.get("cursor_num")
     if not start or start > head:
         start = head - COLD_START_BLOCKS
-    # Bounded catch-up: after an outage this walks forward a window per pass
-    # rather than asking for the whole gap and being refused.
-    from_block = max(0, int(start) + 1)
-    to_block = min(head, from_block + width - 1)
-    if to_block < from_block:
+    start = int(start)
+
+    # Too far behind to be worth reading: jump, and say so.
+    backlog = backlog_blocks(ch)
+    if backlog and head - start > backlog:
+        out["skipped_blocks"] = head - backlog - start
+        start = head - backlog
+
+    from_block = max(0, start + 1)
+    if from_block > head:
         return out                          # nothing new since last pass
-    out["from_block"], out["to_block"] = from_block, to_block
+    out["from_block"] = from_block
 
-    # A range the node calls too large is narrowed and asked again, in this
-    # pass. Retrying the SAME range next pass -- which is what a refusal did --
-    # can never succeed when the refusal is about size: production on
-    # 2026-09-15 showed Base answering "backend response too large" for its
-    # 240-block window, and a cursor that only advances on success then asks
-    # for that window forever while every Base launch goes unseen. Only a
-    # size complaint narrows; any other failure keeps the old behaviour.
-    logs = None
-    for attempt in range(NARROW_ATTEMPTS + 1):
-        try:
-            logs = await _rpc(client, url, "eth_getLogs", [{
-                "fromBlock": hex(from_block), "toBlock": hex(to_block),
-                "topics": [TRANSFER_TOPIC, ZERO_TOPIC]}])
-            out["calls"] += 1
+    logs: list = []
+    read_to = None
+    for _chunk in range(MAX_CHUNKS.get(key, DEFAULT_MAX_CHUNKS)):
+        if from_block > head:
             break
-        except Exception as e:
-            out["calls"] += 1
-            text = str(e).lower()
-            too_big = ("too large" in text or "413" in text
-                       or "limit exceeded" in text or "-32020" in text)
-            if too_big and attempt < NARROW_ATTEMPTS and to_block > from_block:
-                to_block = from_block + max(1, (to_block - from_block + 1) // 2) - 1
-                out["narrowed"] = out.get("narrowed", 0) + 1
-                continue
-            # The cursor is NOT advanced. The range is retried next pass,
-            # which is what stops a bad minute becoming a permanent hole.
-            out["error"] = f"getLogs: {type(e).__name__}: {redact(e)[:90]}"
-            return out
-    out["to_block"] = to_block
+        got, to_block, err = await _read_window(
+            client, url, from_block, min(head, from_block + width - 1), out)
+        if err:
+            out["error"] = err
+            break
+        logs += got
+        read_to = to_block
+        from_block = to_block + 1
+    if read_to is None:
+        if out.get("skipped_blocks"):
+            # Keep the jump, so the next pass does not re-read days of
+            # backlog because this one's first read failed.
+            out["advance_to"] = start
+        # Otherwise nothing was read and the cursor is NOT advanced: the
+        # range is retried next pass, which is what stops a bad minute
+        # becoming a permanent hole in the record.
+        return out
+    out["to_block"] = read_to
 
-    out["events"] = _events(key, logs or [], to_block)
+    out["events"] = _events(key, logs, read_to)
     if key in HISTORIC_STATE and out["events"]:
-        out["calls"] += await _prove_creations(client, url, key, out["events"])
+        out["calls"] += await _prove_creations(client, url, key, out["events"],
+                                               head=head)
     # The cursor is NOT moved here. `advance` documents itself as being called
     # only after the range's rows are committed, and calling it from inside the
     # read broke that promise: `collect()` writes the rows AFTERWARDS, and
@@ -272,12 +301,61 @@ async def poll(client, chain) -> dict:
     # again -- a permanent hole in the record, produced by exactly the kind of
     # bad minute the cursor exists to survive. The caller advances once the
     # rows are in.
-    out["advance_to"] = to_block
+    out["advance_to"] = read_to
     return out
 
 
+def backlog_blocks(ch) -> int | None:
+    """MAX_BACKLOG_SECONDS in this chain's blocks, or None if its block time
+    is unknown."""
+    secs = getattr(ch, "block_seconds", None)
+    return int(MAX_BACKLOG_SECONDS / float(secs)) if secs else None
+
+
+def _size_refusal(text: str) -> bool:
+    """A node saying the range was too big -- as opposed to being down."""
+    t = text.lower()
+    return ("too large" in t or "413" in t or "limit exceeded" in t
+            or "-32020" in t or "response size" in t)
+
+
+async def _read_window(client, url: str, lo: int, hi: int, out: dict):
+    """One window of mint logs, narrowed until the node answers.
+
+    A size refusal, or an HTTP 500 (which Base returns for a range too heavy
+    to build), halves the window and asks again in the same pass. A single
+    block the node still refuses FOR SIZE is stepped over and named in
+    `out["skipped_block"]` -- the one permanent hole this scan accepts, bounded
+    to one block that holds thousands of mints, which is an airdrop and not a
+    launch. Any other failure is returned as an error and nothing is skipped.
+
+    Returns (logs, last_block_read, error).
+    """
+    for attempt in range(NARROW_ATTEMPTS + 1):
+        try:
+            logs = await _rpc(client, url, "eth_getLogs", [{
+                "fromBlock": hex(lo), "toBlock": hex(hi),
+                "topics": [TRANSFER_TOPIC, ZERO_TOPIC]}])
+            out["calls"] += 1
+            return (logs or []), hi, None
+        except Exception as e:
+            out["calls"] += 1
+            text = str(e)
+            size = _size_refusal(text)
+            heavy = size or "500" in text or "internal server error" in text.lower()
+            if heavy and hi > lo and attempt < NARROW_ATTEMPTS:
+                hi = lo + max(1, (hi - lo + 1) // 2) - 1
+                out["narrowed"] = out.get("narrowed", 0) + 1
+                continue
+            if size and hi == lo:
+                out["skipped_block"] = lo
+                return [], lo, None
+            return [], None, f"getLogs: {type(e).__name__}: {redact(e)[:90]}"
+    return [], None, "getLogs: the node refused every narrowing of this window"
+
+
 async def _prove_creations(client, url: str, key: str,
-                           events: list[dict]) -> int:
+                           events: list[dict], head: int | None = None) -> int:
     """Mark each new token CONFIRMED or REFUTED from the chain's own state.
 
     One `eth_getCode` at the block before the token's first mint in this
@@ -296,6 +374,9 @@ async def _prove_creations(client, url: str, key: str,
         if spent >= MAX_CODE_PROOFS:
             break
         if ev["token"] in known or not ev.get("block"):
+            continue
+        # Past the node's state window the answer is an error. Not asked.
+        if head is not None and int(ev["block"]) < head - PROOF_MAX_AGE_BLOCKS:
             continue
         # Supply scattered across several transactions AND several blocks is
         # swept as routine minting for free; no call is worth spending on it.

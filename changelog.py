@@ -16,6 +16,24 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.16.139",
+        "headline": "Base and Robinhood launch detection catch up to the present",
+        "fixed": [
+            "<b>Robinhood launches were being found days late.</b> The scan "
+            "that watches Robinhood for new tokens read a few seconds of the "
+            "chain each minute, so it had fallen four and a half days behind "
+            "— every Robinhood launch it reported was already old, which is "
+            "why so few of them could be traced to a deployer. It now reads "
+            "fast enough to keep up, and jumps straight to the last two hours "
+            "when it falls far behind.",
+            "<b>Base launch detection was stuck.</b> A single airdrop that "
+            "minted to five thousand wallets in three blocks was too large "
+            "for the node to return, and the scan kept asking for it. It now "
+            "narrows down to one block at a time and steps past anything the "
+            "node still refuses.",
+        ],
+    },
+    {
         "version": "2026.09.15.138",
         "headline": "Tracked wallets' sells are recorded, so their results can be measured",
         "fixed": [

@@ -54,6 +54,17 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
   // A drawer left open over the page it just navigated to is in the way.
   useEffect(() => setDrawer(false), [loc.pathname]);
 
+  // Escape closes it, like every other overlay here. On a phone the drawer
+  // covers the page, and a keyboard user has no veil to click.
+  useEffect(() => {
+    if (!drawer) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDrawer(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [drawer]);
+
   return (
     <div className={`shell density-${density} ${drawer ? "drawer-open" : ""}`}>
       <nav className="sidenav" aria-label="Main">

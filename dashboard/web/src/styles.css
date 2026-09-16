@@ -166,6 +166,11 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
 .panel .note { font-size: 11px; color: var(--muted); flex: 1 1 240px; }
 .panel-actions { margin-left: auto; display: flex; gap: 6px; align-items: center; }
 .grid { display: grid; gap: 12px; }
+/* A grid item's default `min-width: auto` is as wide as its content, so a
+   panel holding a wide table pushed the whole page sideways at phone width
+   instead of letting `.table-wrap` scroll inside it. Let every grid child
+   shrink; the scroll container inside it does the rest. */
+.grid > * { min-width: 0; }
 .grid.two { grid-template-columns: 1fr 1fr; }
 .grid.three { grid-template-columns: repeat(3, 1fr); }
 .grid.side { grid-template-columns: 1.6fr 1fr; }
@@ -208,7 +213,7 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
 
 /* ----------------------------------------------------------------- tables */
 
-.table-wrap { overflow-x: auto; }
+.table-wrap { overflow-x: auto; min-width: 0; }
 table { width: 100%; border-collapse: collapse; font-size: 12px; }
 th { text-align: left; color: var(--muted); font-weight: 600; font-size: 9.5px;
   text-transform: uppercase; letter-spacing: .8px; padding: 5px 10px 5px 0;
@@ -403,8 +408,12 @@ button.danger:hover { background: rgba(242,84,91,.1); border-color: var(--bad); 
 
 .timeline { list-style: none; margin: 0; padding: 0 0 0 14px;
   border-left: 1px solid var(--line); }
+/* Wraps: a row is a timestamp, a kind, a token and a couple of figures, and
+   a token address alone is wider than a phone. Without this the row pushed
+   every page holding a timeline sideways. */
 .timeline li { position: relative; padding: 5px 0 5px 12px; font-size: 11.5px;
-  display: flex; gap: 8px; align-items: center; }
+  display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.timeline li > * { min-width: 0; overflow-wrap: anywhere; }
 .timeline li::before { content: ""; position: absolute; left: -19px; top: 11px;
   width: 7px; height: 7px; border-radius: 50%; background: var(--faint);
   border: 2px solid var(--panel); }
@@ -683,9 +692,11 @@ table.compare tr.group td { padding-top: 12px; }
 /* The candidate cards are the answer to "why this wallet", which §32 asks to
    be one of the most prominent things on the page -- so they sit above the
    table rather than behind a click. */
-.discover-input { display: flex; gap: 8px; align-items: center; }
+/* Wraps rather than running off the side of a phone: the address field wants
+   220px and the row is narrower than that once the chain select is in it. */
+.discover-input { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .discover-input input {
-  flex: 1; min-width: 220px; background: var(--bg); border: 1px solid var(--line);
+  flex: 1 1 220px; min-width: 0; background: var(--bg); border: 1px solid var(--line);
   color: var(--text); border-radius: 6px; padding: 7px 10px; font-size: 13px;
   font-family: ui-monospace, monospace;
 }

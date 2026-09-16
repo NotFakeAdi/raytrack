@@ -1645,11 +1645,31 @@ at phone width in the bot's DM: /deployerstatus (and its Launchpads tab, which
 edits in place), /deployintel, /watchlist -- two short buttons a row, nothing
 clipped. The Helius webhook on the new key: active, 92 addresses.
 
+### Phone width, every page [test, seeded store]
+
+`.141`. All 23 navigation pages plus the token, wallet, alert and scan detail
+pages measured at 375px: the document is 375px wide on every one, so nothing
+scrolls sideways. Three pages did before, and the causes were three:
+
+- a grid item's default `min-width: auto` is as wide as its content, so a
+  panel holding a wide table grew the page instead of letting `.table-wrap`
+  scroll (API usage; `.grid > * { min-width: 0 }`);
+- Discovery's address field asked for 220px in a row narrower than that, and
+  the row did not wrap;
+- a wallet timeline row is a flex row holding a full token address, which is
+  wider than a phone, and it did not wrap either.
+
+Also checked at that width: the menu drawer (opens, and now closes on Escape
+as well as on the veil and on navigation), the command palette, and the
+quick-view drawer's `min(420px, 100vw)`.
+
 ### Still not verified
 
 **Postgres: NOT LIVE VERIFIED** (production runs SQLite). Per-route API
 latency and DB query counts are on the admin `/health`, which needs the admin
-token and was not read in production.
+token and was not read in production. Per-launchpad alert counts were not read
+from `/deployerstatus`; the 24h total across all chains was 1, which bounds
+every launchpad's count at 1.
 
 ---
 

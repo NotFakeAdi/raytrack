@@ -16,6 +16,25 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.16.141",
+        "headline": "The admin dashboard fits a phone",
+        "fixed": [
+            "<b>Three pages ran off the side of a phone screen.</b> API usage, "
+            "Discovery and any page with a wallet timeline pushed the whole "
+            "page sideways instead of letting the wide table scroll on its "
+            "own. Every page now fits a 375px screen, and wide tables scroll "
+            "where they sit.",
+            "<b>The address box on Discovery was half off the screen</b> on a "
+            "phone. It now drops onto its own line under the chain picker.",
+            "<b>Escape closes the menu</b> on a phone, like every other panel "
+            "in the dashboard.",
+        ],
+        "notes": [
+            "<b>No change to alerts, tracking or any command.</b> This is the "
+            "admin dashboard only.",
+        ],
+    },
+    {
         "version": "2026.09.16.140",
         "headline": "Lighter database load behind the dashboard and the launch queue",
         "notes": [

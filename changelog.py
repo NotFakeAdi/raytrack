@@ -16,7 +16,7 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
-        "version": "2026.09.16.143",
+        "version": "2026.09.16.144",
         "headline": "Table headings now sort the whole list, not just the page "
                     "you can see",
         "fixed": [

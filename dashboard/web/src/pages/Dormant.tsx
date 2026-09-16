@@ -17,6 +17,7 @@ import { SavedViews } from "../components/Workspace";
 import { ExportMenu, WalletActions } from "../components/WalletActions";
 import { download } from "../lib/api";
 import { filterParams } from "../lib/intel";
+import { ColumnChooser, useColumnChoice } from "../lib/columns";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
   Badge, Body, Chain, Freshly, Panel, Stat, TokenLink, WalletLink,
@@ -324,9 +325,17 @@ export default function Dormant() {
 
   const ANSWER = ["wallet", "token", "gap", "confidence", "buy_usd",
                   "signal_score", "peak_roi_pct", "observed_at", "actions"];
-  const shown = cols === "answer"
-    ? ANSWER.map((k) => columns.find((c) => c.key === k)!).filter(Boolean)
-    : columns;
+  // §7, composed with the answer/evidence preset rather than stacked on top of
+  // it: the preset is the BASELINE and a tick is an override, resolved by one
+  // function. Two controls that each filtered the list independently would be
+  // two things deciding what is on screen.
+  const choice = useColumnChoice<Column<Row>>(
+    "dormant",
+    columns,
+    (c) => (cols === "answer" ? ANSWER.includes(c.key) : true),
+    (c) => c.key === "wallet" || c.key === "actions",
+  );
+  const shown = choice.visible;
 
   return (
     <>
@@ -407,6 +416,7 @@ export default function Dormant() {
                 onClick={() => { setF({ ...empty }); setOffset(0); }}>
           Clear all
         </button>
+        <ColumnChooser choice={choice} />
         <SavedViews page="dormant" />
         <span className="spacer" />
         <label>Columns</label>

@@ -13,7 +13,9 @@
 import { useNavigate } from "react-router-dom";
 import { Column, DataTable, ScoreChip } from "../components/DataTable";
 import { WINDOWS, Window } from "../lib/intel";
+import { ColumnChooser, useColumnChoice } from "../lib/columns";
 import { REFRESH, useLive } from "../lib/refresh";
+import { SavedViews } from "../components/Workspace";
 import { useUrlState } from "../lib/urlstate";
 import {
   Badge, Body, Chain, Freshly, Panel, Tabs, WalletLink, ago, num, pct, usd,
@@ -170,7 +172,7 @@ export default function Rankings() {
   );
   const meta = live.data?.meta;
 
-  const columns: Column<Row>[] = [
+  const allColumns: Column<Row>[] = [
     { key: "rank", label: "#", cell: (_r, i) => <b>{i + 1}</b>, width: 40 },
     {
       key: "wallet",
@@ -222,6 +224,13 @@ export default function Rankings() {
       sort: (r) => r.last_seen,
     },
   ];
+
+  // §7. Rank, identity and the row's own controls stay: a ranking table whose
+  // rows cannot be identified or opened is not a shorter table.
+  const choice = useColumnChoice<Column<Row>>(
+    "rankings", allColumns, () => true,
+    (c) => c.key === "rank" || c.key === "wallet" || c.key === "actions",
+  );
 
   return (
     <>
@@ -279,6 +288,9 @@ export default function Rankings() {
             floor: {meta.min_sample} {meta.sample_unit}
           </Badge>
         )}
+              <span className="spacer" />
+        <ColumnChooser choice={choice} />
+        <SavedViews page="rankings" />
       </div>
 
       <Panel
@@ -297,7 +309,7 @@ export default function Rankings() {
           {(d) => (
             <DataTable
               rows={d.rows}
-              columns={columns}
+              columns={choice.visible}
               dense
               rowKey={(r) => `${r.chain}:${r.wallet}`}
               onRow={(r) => nav(`/admin/wallets/${r.chain}/${r.wallet}`)}

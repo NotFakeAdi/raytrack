@@ -60,6 +60,40 @@ function useDashboardRow(): { pipeline: Pipeline; stats: typeof liveStats;
   return { pipeline, stats: { ...liveStats }, resources };
 }
 
+
+/**
+ * One subsystem, one card.
+ *
+ * PARTIAL is deliberately not an error tone. A chain that cannot read wallet
+ * history is not broken — it is a chain whose provider does not serve that,
+ * and colouring it red would have an operator chasing a fault that does not
+ * exist. That is the same distinction `chain.missing_signals()` exists for.
+ */
+function ServiceCard({ name, status, why, detail }: {
+  name: string;
+  status: string;
+  why: string;
+  detail?: unknown;
+}) {
+  const tone =
+    status === "HEALTHY" ? "ok"
+      : status === "DEGRADED" ? "warn"
+        : status === "PARTIAL" || status === "UNSUPPORTED" ? "muted"
+          : "bad";
+  return (
+    <div className={`svc svc-${tone}`}>
+      <div className="svc-head">
+        <Dot tone={tone === "muted" ? "off" : tone} />
+        <b>{name}</b>
+        <Badge tone={tone === "muted" ? "muted" : tone}>{status}</Badge>
+      </div>
+      <p title={detail ? JSON.stringify(detail).slice(0, 500) : undefined}>
+        {why}
+      </p>
+    </div>
+  );
+}
+
 export default function Health() {
   const live = useLive<H>("/health", { interval: REFRESH.active });
   const dash = useDashboardRow();
@@ -84,50 +118,36 @@ export default function Health() {
       {pipelines && (
         <Panel
           title={`System health — ${live.data?.overall ?? "unknown"}`}
-          note="Each part of the system, and one sentence saying why. Hover a reason for the technical detail."
+          note="Each part of the system, and one sentence saying why. Every verdict is derived from a counter already on this response, so a card and the numbers below it cannot disagree."
         >
-          <Table
-            head={["", "Part", "State", "Why"]}
-            rows={pipelines.map((p) => [
-              <Dot
-                key="d"
-                tone={
-                  p.status === "HEALTHY"
-                    ? "ok"
-                    : p.status === "DEGRADED"
-                      ? "warn"
-                      : p.status === "UNSUPPORTED"
-                        ? "off"
-                        : "bad"
+          {/* §25: cards rather than a table. An operations page is read by
+              scanning for the one thing that is wrong, and a row of identical
+              table rows is the worst shape for that -- the eye has nothing to
+              catch on. A card carries its own state colour. */}
+          <div className="svc-grid">
+            {pipelines.map((p) => (
+              <ServiceCard key={p.name} name={p.name} status={p.status}
+                           why={p.why} detail={p.detail} />
+            ))}
+            {/* The chains are their own services and are NOT in `pipelines`,
+                which folds them all into one "Wallet history" row. A chain
+                that cannot read wallets at all is a different fact from an
+                explorer having a bad minute, and §25 asks for both. */}
+            {(live.data?.chains ?? []).map((c) => (
+              <ServiceCard
+                key={`chain:${c.key}`}
+                name={c.name || c.key}
+                status={c.missing_signals?.length ? "PARTIAL" : "HEALTHY"}
+                why={
+                  c.missing_signals?.length
+                    ? `cannot look for: ${c.missing_signals.join(", ")}`
+                    : `${c.capabilities.length} capabilities · watching ${c.watching}`
                 }
-              />,
-              <b key="n">{p.name}</b>,
-              <Badge
-                key="s"
-                tone={
-                  p.status === "HEALTHY"
-                    ? "ok"
-                    : p.status === "DEGRADED"
-                      ? "warn"
-                      : p.status === "UNSUPPORTED"
-                        ? "muted"
-                        : "bad"
-                }
-                title={
-                  p.status === "UNSUPPORTED"
-                    ? "Not a fault — this cannot be supported here."
-                    : undefined
-                }
-              >
-                {p.status}
-              </Badge>,
-              <span key="w" title={
-                p.detail ? JSON.stringify(p.detail).slice(0, 400) : undefined
-              }>
-                {p.why}
-              </span>,
-            ])}
-          />
+                detail={{ capabilities: c.capabilities,
+                          missing: c.missing_signals }}
+              />
+            ))}
+          </div>
         </Panel>
       )}
 

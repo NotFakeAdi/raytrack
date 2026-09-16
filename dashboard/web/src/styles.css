@@ -1102,3 +1102,40 @@ th.server-sorted.sorted { color: var(--fg); }
   font-size: 14px; line-height: 1; padding: 0 4px; flex: none;
 }
 .ws-item > button:hover { color: var(--bad); }
+
+/* A filter row that sits inside a panel rather than above a page. */
+.filters.compact {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin: 0 0 8px; padding: 0; border: none; background: none;
+}
+
+/* An alpha row the reader has not marked as seen (§20). A left edge rather
+   than a background: the row's own tones already carry meaning. */
+.feed-row.unread { border-left: 2px solid var(--accent); padding-left: 8px; }
+
+/* ---- service cards on Health (§25) ----------------------------------- */
+.svc-grid {
+  display: grid; gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(238px, 1fr));
+}
+.svc {
+  border: 1px solid var(--line); border-left-width: 3px; border-radius: 5px;
+  padding: 8px 10px; background: var(--panel-2, var(--panel));
+  min-width: 0;
+}
+.svc-head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+.svc-head b {
+  flex: 1 1 auto; font-size: 12px; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.svc p {
+  margin: 0; font-size: 11px; line-height: 1.45; color: var(--dim);
+  /* Long reasons are common here and must not stretch the grid. Three lines,
+     then the full text is on the title attribute. */
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.svc-ok { border-left-color: var(--ok); }
+.svc-warn { border-left-color: var(--warn); }
+.svc-bad { border-left-color: var(--bad); }
+.svc-muted { border-left-color: var(--line); }

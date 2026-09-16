@@ -17,6 +17,8 @@ import {
 } from "../lib/ui";
 import ChainOptions from "../components/ChainOptions";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
+import { useRefresh } from "../lib/refresh";
+import { useObserved, useReviewed } from "../lib/reviewed";
 import ClearFilters from "../components/ClearFilters";
 
 interface Event {
@@ -73,6 +75,13 @@ export default function Alpha() {
   const [span, setSpan] = useUrlNumber("span", 604800);
   const [chain, setChain] = useUrlState<string>("chain", "");
   const [kind, setKind] = useUrlState<string>("kind", "");
+  // §20: newest-first is the default because this is a feed, but "biggest
+  // buy" and "strongest signal" are the two questions a reader actually
+  // brings to it, and scrolling a week of rows to find them is not an answer.
+  const [sort, setSort] = useUrlState<"recent" | "signal" | "buy">(
+    "sort", "recent", ["recent", "signal", "buy"]);
+  const { paused, setPaused } = useRefresh();
+  const reviewed = useReviewed("alpha");
 
   const since = Math.floor(Date.now() / 1000) - span;
   const p = new URLSearchParams({ limit: "80", since_ts: String(since) });
@@ -111,7 +120,26 @@ export default function Alpha() {
             <option key={k} value={k}>{l}</option>
           ))}
         </select>
+        <label>Sort</label>
+        <select value={sort}
+                onChange={(e) => setSort(e.target.value as typeof sort)}>
+          <option value="recent">Newest first</option>
+          <option value="signal">Strongest signal</option>
+          <option value="buy">Biggest buy</option>
+        </select>
         <ClearFilters keys={FILTER_KEYS} />
+        <span className="spacer" />
+        {/* Pausing is the app-wide clock, not a second one for this page:
+            a feed that kept polling while the button said paused would be
+            the worst of both. */}
+        <button className={paused ? "chip on" : "chip"}
+                onClick={() => setPaused(!paused)}>
+          {paused ? "▶ Resume live" : "⏸ Pause live"}
+        </button>
+        <button className="chip" disabled={!reviewed.unread}
+                onClick={reviewed.markAll}>
+          Mark all reviewed{reviewed.unread ? ` · ${reviewed.unread}` : ""}
+        </button>
         {th && (
           <span className="note">
             Bar: signal ≥ {th.min_signal} · buy ≥ {usd(th.min_buy_usd)} · wallet
@@ -126,13 +154,55 @@ export default function Alpha() {
           empty="Nothing has cleared the bar in this window. That is a quiet market or a quiet watchlist — the Activity page shows whether anything else is moving."
         >
           {(d) => (
+            <FeedList
+              rows={d.rows.filter((e) => !kind || e.kind === kind)}
+              sort={sort}
+              reviewed={reviewed}
+              nav={nav}
+            />
+          )}
+        </Body>
+      </Panel>
+    </>
+  );
+}
+
+/**
+ * The rows themselves.
+ *
+ * Its own component so the unread watermark can be fed from a hook: `observe`
+ * must run against the rows actually on screen, and hooks cannot be called
+ * inside the render callback `Body` passes.
+ */
+function FeedList({ rows, sort, reviewed, nav }: {
+  rows: Event[];
+  sort: "recent" | "signal" | "buy";
+  reviewed: ReturnType<typeof useReviewed>;
+  nav: ReturnType<typeof useNavigate>;
+}) {
+  useObserved(reviewed, rows.map((e) => e.ts));
+  const ordered = [...rows].sort((a, b) => {
+    if (sort === "recent") return b.ts - a.ts;
+    // Absent sinks in both of the value sorts, the same rule the tables use:
+    // "we could not read it" is not a small number.
+    const pick = (e: Event) =>
+      sort === "signal" ? e.signal_score : e.buy_usd;
+    const x = pick(a);
+    const y = pick(b);
+    if (x == null && y == null) return b.ts - a.ts;
+    if (x == null) return 1;
+    if (y == null) return -1;
+    return y - x;
+  });
+
+  return (
             <ul className="feed">
-              {d.rows
-                .filter((e) => !kind || e.kind === kind)
+              {ordered
                 .map((e, i) => (
                   <li
                     key={i}
-                    className={`feed-row ${e.wallet ? "clickable" : ""}`}
+                    className={`feed-row ${e.wallet ? "clickable" : ""}`
+                      + (reviewed.isNew(e.ts) ? " unread" : "")}
                     onClick={
                       e.wallet && e.chain
                         ? () => nav(`/admin/wallets/${e.chain}/${e.wallet}`)
@@ -168,9 +238,5 @@ export default function Alpha() {
                   </li>
                 ))}
             </ul>
-          )}
-        </Body>
-      </Panel>
-    </>
   );
 }

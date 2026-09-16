@@ -16,6 +16,7 @@ import { useNavigate } from "react-router-dom";
 import { Column, DataTable, ScoreChip } from "../components/DataTable";
 import { ExportMenu, WalletActions } from "./WalletActions";
 import { exportToken } from "../lib/intel";
+import { ColumnChooser, useColumnChoice } from "../lib/columns";
 import { useLive } from "../lib/refresh";
 import { Badge, Body, Panel, Signal, WalletLink, ago, num, usd } from "../lib/ui";
 
@@ -100,7 +101,7 @@ export function TokenWallets({ chain, token }: { chain: string; token: string })
     return spec.sort ? kept.sort(spec.sort) : kept;
   }, [live.data, spec]);
 
-  const columns: Column<Row>[] = [
+  const allColumns: Column<Row>[] = [
     {
       key: "wallet",
       label: "Wallet",
@@ -213,6 +214,12 @@ export function TokenWallets({ chain, token }: { chain: string; token: string })
     },
   ];
 
+  // §7: 23 columns is a lot for a panel inside another page.
+  const choice = useColumnChoice<Column<Row>>(
+    "token-wallets", allColumns, () => true,
+    (c) => c.key === "wallet" || c.key === "actions",
+  );
+
   return (
     <Panel
       title="Wallet intelligence"
@@ -232,7 +239,12 @@ export function TokenWallets({ chain, token }: { chain: string; token: string })
           </button>
         ))}
       </div>
-      <p className="muted small">{spec.note}</p>
+      <div className="filters compact">
+        <p className="muted small" style={{ margin: 0, flex: "1 1 auto" }}>
+          {spec.note}
+        </p>
+        <ColumnChooser choice={choice} />
+      </div>
 
       <Body
         live={live}
@@ -242,7 +254,7 @@ export function TokenWallets({ chain, token }: { chain: string; token: string })
           rows.length ? (
             <DataTable
               rows={rows}
-              columns={columns}
+              columns={choice.visible}
               dense
               pageSize={25}
               rowKey={(r) => r.wallet}

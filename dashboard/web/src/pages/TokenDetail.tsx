@@ -4,6 +4,8 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { LineChart } from "../lib/charts";
 import { TrackingPanel, type TrackingState } from "../components/TrackingPanel";
 import { TokenWallets } from "../components/TokenWallets";
+import { PinButton } from "../components/Workspace";
+import { useVisit } from "../lib/workspace";
 import { useLive } from "../lib/refresh";
 import {
   Action,
@@ -222,6 +224,18 @@ export default function TokenDetail() {
                                     peak_roi_pct: number | null }[] }>(
     `/signals/recent?chain=${chain}&token=${token}&limit=5`, { interval: 120 });
 
+  // §30. Recorded from the page rather than from the click that opened it, so
+  // a token reached from a link, the palette or a pasted URL is remembered the
+  // same way. The symbol is only known once the payload lands, which is why
+  // this takes the loaded value and not the route parameter.
+  useVisit(
+    "token",
+    chain && token ? `/admin/tokens/${chain}/${token}` : null,
+    live.data?.identity?.symbol ?? (token ? short(token, 6, 4) : null),
+    live.data?.identity?.name ?? undefined,
+    chain,
+  );
+
   return (
     <Body live={live}>
       {(d) => {
@@ -259,6 +273,13 @@ export default function TokenDetail() {
                   <a href={explorer(d.chain, "token", d.token)!}
                      target="_blank" rel="noreferrer"><button>Explorer</button></a>
                 )}
+                <PinButton entity={{
+                  kind: "token",
+                  href: `/admin/tokens/${d.chain}/${d.token}`,
+                  label: d.identity.symbol ?? short(d.token, 6, 4),
+                  sub: d.identity.name ?? undefined,
+                  chain: d.chain,
+                }} />
               </div>
             </div>
 

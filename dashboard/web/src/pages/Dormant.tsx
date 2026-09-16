@@ -13,6 +13,7 @@
 
 import { useNavigate } from "react-router-dom";
 import { Column, DataTable, ScoreChip } from "../components/DataTable";
+import { SavedViews } from "../components/Workspace";
 import { ExportMenu, WalletActions } from "../components/WalletActions";
 import { download } from "../lib/api";
 import { filterParams } from "../lib/intel";
@@ -406,6 +407,7 @@ export default function Dormant() {
                 onClick={() => { setF({ ...empty }); setOffset(0); }}>
           Clear all
         </button>
+        <SavedViews page="dormant" />
         <span className="spacer" />
         <label>Columns</label>
         <select value={cols}

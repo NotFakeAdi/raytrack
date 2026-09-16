@@ -14,6 +14,7 @@
 
 import { useMemo, useState } from "react";
 import { useUrlState } from "../lib/urlstate";
+import { SavedViews } from "../components/Workspace";
 import { download } from "../lib/api";
 import { REFRESH, useLive } from "../lib/refresh";
 import { type Launchpads, lpStatus, strong } from "../lib/launchpads";
@@ -574,6 +575,8 @@ export default function Deployments() {
             {f.toUpperCase()}
           </button>
         ))}
+              <span className="spacer" />
+        <SavedViews page="deployments" />
       </div>
 
       {/* A DIV, not a <nav>. The stylesheet has a bare `nav { ... }` rule for

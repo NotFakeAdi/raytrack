@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLive } from "../lib/refresh";
+import { SavedViews } from "../components/Workspace";
 import {
   Badge, Body, Chain, DataState, Freshly, Panel, Table, TokenLink, ago, num, pct,
   usd,
@@ -103,6 +104,8 @@ export default function Tokens() {
           <option value="market">market</option>
           <option value="outcomes">alert outcomes</option>
         </select>
+              <span className="spacer" />
+        <SavedViews page="tokens" />
       </div>
 
       <Panel

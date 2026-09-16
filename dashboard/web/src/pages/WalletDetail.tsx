@@ -33,6 +33,8 @@ import {
   exportWallet,
 } from "../lib/intel";
 import { useLive } from "../lib/refresh";
+import { PinButton } from "../components/Workspace";
+import { useVisit } from "../lib/workspace";
 import {
   Action,
   Badge,
@@ -126,6 +128,14 @@ export default function WalletDetail() {
   const d = useLive<Dossier>(base, { interval: 90 });
   const legacy = useLive<Legacy>(`/wallets/${chain}/${address}`, { interval: 120 });
   const track = useLive<Tracking>(`${base}/tracking`, { interval: 60 });
+  // §30: remembered the moment the page is open, not when something is clicked.
+  useVisit(
+    "wallet",
+    chain && address ? `/admin/wallets/${chain}/${address}` : null,
+    address ? short(address, 6, 4) : null,
+    undefined,
+    chain,
+  );
   // §13 asks for the last five signals as their own row-per-signal table, and
   // it is not the timeline with a filter: the columns a reader wants here are
   // score-when-called against what-happened-after, side by side. The timeline
@@ -209,6 +219,12 @@ export default function WalletDetail() {
                 <Action label="Recompute profile" path="/jobs/refresh-profile"
                         body={{ chain: w.chain, wallet: w.address }}
                         onDone={() => legacy.reload()} />
+                <PinButton entity={{
+                  kind: "wallet",
+                  href: `/admin/wallets/${w.chain}/${w.address}`,
+                  label: short(w.address, 6, 4),
+                  chain: w.chain,
+                }} />
               </div>
             </div>
 

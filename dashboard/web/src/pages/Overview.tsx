@@ -23,6 +23,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { lpStatus, strong, type Launchpads } from "../lib/launchpads";
 import { REFRESH, useLive } from "../lib/refresh";
+import { PinnedAndRecent } from "../components/Workspace";
 import {
   Badge,
   Body,
@@ -107,6 +108,7 @@ function Act({ mode }: { mode: string | null | undefined }) {
 
 const DEFAULT_ORDER = [
   "alerts", "deployments", "launchpads", "wallets", "warnings", "alpha",
+  "workspace",
 ] as const;
 type WidgetId = (typeof DEFAULT_ORDER)[number];
 const TITLES: Record<WidgetId, string> = {
@@ -116,6 +118,7 @@ const TITLES: Record<WidgetId, string> = {
   wallets: "Top wallets to watch",
   warnings: "System warnings",
   alpha: "Alpha feed",
+  workspace: "Pinned and recent",
 };
 const LAYOUT_KEY = "raytrack.command.layout";
 
@@ -373,6 +376,15 @@ export default function Overview() {
             )
           }
         </Body>
+      </Panel>
+    ),
+
+    workspace: () => (
+      <Panel title={TITLES.workspace} actions={controls("workspace", null)}>
+        {/* §30. Reads nothing from the network: this is the operator's own
+            list, held in their browser, so it costs no request and cannot go
+            stale. */}
+        <PinnedAndRecent />
       </Panel>
     ),
 

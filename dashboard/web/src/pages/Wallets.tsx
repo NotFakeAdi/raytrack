@@ -16,6 +16,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Column, DataTable, ScoreChip } from "../components/DataTable";
+import { SavedViews } from "../components/Workspace";
 import { ExportMenu, WalletActions } from "../components/WalletActions";
 import { ApiError, api } from "../lib/api";
 import {
@@ -543,6 +544,7 @@ export default function Wallets() {
                     ["dense", "Dense"]] as [Density, string][]}
         />
         <ColumnChooser choice={choice} />
+        <SavedViews page="wallets" />
         <ExportMenu label="Download wallets" run={(fmt) => exportWallets(f, fmt)} />
       </div>
 

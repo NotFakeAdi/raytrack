@@ -1034,3 +1034,71 @@ details.pipeline-detail[open] > summary { margin-bottom: 12px; }
 /* A header the DATABASE orders reads slightly stronger than one that only
    orders the fetched page — the arrow means more, so it looks like it. */
 th.server-sorted.sorted { color: var(--fg); }
+
+/* ---- saved views, pinned, recent (§29, §30) -------------------------- */
+.ws-menu { position: relative; display: inline-block; }
+.ws-menu > .chip i { opacity: .65; font-style: normal; }
+.ws-views { min-width: 260px; }
+
+.ws-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 6px; border-radius: 4px; font-size: 12px;
+}
+.ws-row:hover { background: var(--hover); }
+.ws-row a { flex: 1 1 auto; color: var(--fg); text-decoration: none; }
+.ws-row a:hover { text-decoration: underline; }
+.ws-row button {
+  background: none; border: none; color: var(--dim); cursor: pointer;
+  font-size: 14px; line-height: 1; padding: 0 4px;
+}
+.ws-row button:hover { color: var(--bad); }
+
+.ws-save { display: flex; gap: 6px; padding: 8px 6px 4px; border-top: 1px solid var(--line); }
+/* Width on the text box only — a blanket input rule would stretch checkboxes. */
+.ws-save input:not([type="checkbox"]) {
+  flex: 1 1 auto; min-width: 0; font-size: 12px; padding: 4px 6px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 4px;
+  color: var(--fg);
+}
+.ws-save button {
+  font-size: 11px; padding: 3px 10px; border: 1px solid var(--line);
+  background: none; border-radius: 4px; color: var(--fg); cursor: pointer;
+}
+.ws-save button:disabled { opacity: .4; cursor: default; }
+
+.ws-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.ws-panels h3 {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 6px;
+  font-size: 11px; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--dim); font-weight: 600;
+}
+.ws-count {
+  font-size: 10px; padding: 1px 6px; border-radius: 8px;
+  background: var(--chip); color: var(--fg);
+}
+.ws-clear {
+  margin-left: auto; background: none; border: none; color: var(--dim);
+  font-size: 10px; cursor: pointer; text-transform: none; letter-spacing: 0;
+}
+.ws-clear:hover { color: var(--fg); }
+
+.ws-item { display: flex; align-items: center; gap: 6px; }
+.ws-item > a {
+  flex: 1 1 auto; display: flex; align-items: baseline; gap: 8px;
+  padding: 4px 6px; border-radius: 4px; text-decoration: none; color: var(--fg);
+  font-size: 12px; min-width: 0;
+}
+.ws-item > a:hover { background: var(--hover); }
+.ws-item b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-item i { color: var(--dim); font-style: normal; font-size: 11px;
+             overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-kind {
+  font-size: 9.5px; letter-spacing: .06em; text-transform: uppercase;
+  color: var(--dim); border: 1px solid var(--line); border-radius: 3px;
+  padding: 0 4px; flex: none;
+}
+.ws-item > button {
+  background: none; border: none; color: var(--dim); cursor: pointer;
+  font-size: 14px; line-height: 1; padding: 0 4px; flex: none;
+}
+.ws-item > button:hover { color: var(--bad); }

@@ -1,5 +1,6 @@
 import { Link, useNavigate } from "react-router-dom";
 import { StackedBars } from "../lib/charts";
+import { SavedViews } from "../components/Workspace";
 import { useLive } from "../lib/refresh";
 import {
   Body, Chain, Freshly, Panel, Sample, Signal, Stat, Table, Tabs, TokenLink,
@@ -119,6 +120,8 @@ export default function Alerts() {
           <option value="365">365</option>
         </select>
         <ClearFilters keys={FILTER_KEYS} />
+              <span className="spacer" />
+        <SavedViews page="alerts" />
       </div>
 
       <Panel title="Alerts per day">

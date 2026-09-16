@@ -30,6 +30,19 @@ RELEASES = [
             "<b>A column the database cannot sort no longer pretends it "
             "can.</b> Those headings still order what is on screen and say so, "
             "instead of looking identical to the ones that order everything.",
+            "<b>The token page shows every market cap it holds, each saying "
+            "which one it is.</b> One tile read «Market cap —» while the alert "
+            "timeline three panels below listed an entry cap of $1.84m on the "
+            "same screen — the tile read a snapshot series that stays empty "
+            "until an alert horizon is measured, so a token the bot had priced "
+            "twice looked like one nobody could price. Now: at watch, at first "
+            "alert, at last alert, peak sampled, at detection — each with its "
+            "liquidity and when it was taken. A moment that never happened is "
+            "left out rather than dashed, because a dash reads as a lookup "
+            "that failed.",
+            "<b>«Holders» now says why it is empty</b> instead of showing a "
+            "bare dash — and no longer claims Solana cannot read holders, "
+            "which it can.",
         ],
         "added": [
             "<b>A COLUMNS control on the wallet table.</b> Hide the columns "

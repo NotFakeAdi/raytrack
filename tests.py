@@ -15886,6 +15886,58 @@ def test_machinery_cannot_be_outvoted_by_a_good_record():
           False)
 
 
+def test_a_token_page_never_merges_four_different_market_caps():
+    """§11/§42: "Do not collapse these into one ambiguous 'Market cap'."
+
+    The token page printed one tile reading "Market cap —" while its own
+    alert timeline, three panels below on the same screen, listed an entry cap
+    of $1.84m. The tile read the stored SNAPSHOT series, which is empty until
+    an alert horizon is measured; the timeline read the alert's own trigger
+    cap, which is written the moment the alert fires. So a token the bot had
+    priced twice looked like a token nobody could price.
+
+    They are different questions and each is answered by the reading stored at
+    the moment it names. Nothing here is fetched: §40 forbids a dashboard GET
+    from reaching a provider, which is exactly why every entry carries the
+    time it was taken.
+    """
+    _fresh_store()
+    from data import repo
+    from services import query_service
+
+    alert_one = repo.record_alert(
+        "solana", "MCTok", "whale", chat_id=-1, trigger_mcap=1_840_060.0,
+        trigger_liquidity=285_987.0,
+        wallets=[{"wallet": "W1", "labels": ["whale"], "buy_usd": 500,
+                  "signal_score": 70}])
+    alert_two = repo.record_alert(
+        "solana", "MCTok", "dormant", chat_id=-1, trigger_mcap=1_762_494.0,
+        trigger_liquidity=198_992.0,
+        wallets=[{"wallet": "W2", "labels": ["dormant"], "buy_usd": 400,
+                  "signal_score": 60}])
+    check("both alerts were written", bool(alert_one and alert_two), True)
+
+    m = query_service.token_detail("solana", "MCTok")["market"]
+    check("the first alert's cap is kept as its own figure",
+          m["at_first_alert"]["mcap"], 1_840_060.0)
+    check("and so is the most recent one",
+          m["at_last_alert"]["mcap"], 1_762_494.0)
+    check("they are not the same reading", 
+          m["at_first_alert"]["mcap"] == m["at_last_alert"]["mcap"], False)
+    check("each says when it was taken",
+          bool(m["at_first_alert"]["at"] and m["at_last_alert"]["at"]), True)
+    check("and what it is a reading OF",
+          "first alert" in m["at_first_alert"]["source"], True)
+
+    # The half that was actually wrong: a moment that never happened is
+    # ABSENT, not a dash. A dash reads as a failed lookup.
+    check("a token nobody watched has no at-watch reading", m["at_watch"], None)
+    check("and no sampled peak until a horizon is measured",
+          m["peak_sampled"], None)
+    check("the page says out loud that nothing here was fetched live",
+          "never calls a market provider" in m["note"], True)
+
+
 def test_a_column_header_orders_the_whole_set_not_the_fetched_page():
     """§6/§44: "a ranking must actually mean best rows in the complete
     filtered dataset, not best among the first fetched rows".

@@ -688,6 +688,79 @@ def scan_detail(chat_id, chain: str, token: str) -> dict:
 # -------------------------------------------------------- one token, whole --
 
 @_safe({"ok": False})
+
+def _token_market(snapshots: list, alerts: list, live: dict,
+                  deployment: dict | None) -> dict:
+    """Every market cap and liquidity reading this token has, each SAYING
+    WHICH ONE IT IS and when it was taken.
+
+    §11: "Do not collapse these into one ambiguous 'Market cap'." The page
+    showed a single tile reading "—" while the alert timeline three panels
+    below it listed an entry cap of $1.84m on the same screen -- so the token
+    looked unpriced and unreadable while its own page was displaying a price.
+    They are different facts: what it is worth now, what it was worth when
+    somebody started watching, and what it was worth when the bot interrupted
+    a room. A page that merges them answers none of the three.
+
+    There is no live read here and there must not be: §40 forbids a dashboard
+    GET from reaching a provider, so "current" can only ever mean **the most
+    recent reading we stored, and when**. That is why every entry carries `at`
+    -- a forty-minute-old cap presented as today's is the same lie in a
+    quieter voice.
+    """
+    def entry(mcap, liq, at, source):
+        if mcap is None and liq is None:
+            return None
+        return {"mcap": mcap, "liquidity": liq, "at": at, "source": source}
+
+    latest = snapshots[-1] if snapshots else None       # oldest-first above
+    peak = max(
+        (s for s in snapshots if s.get("mcap_usd") is not None),
+        key=lambda s: s["mcap_usd"], default=None)
+
+    # Newest LAST in the alert list is not safe to assume: the query orders
+    # them newest first, and reading [0] as "oldest" was how an "at first
+    # alert" figure came to be the most recent one.
+    first_alert = alerts[-1] if alerts else None
+    last_alert = alerts[0] if alerts else None
+
+    # The cap the watch started from, per room. Rooms start at different
+    # moments, so there is no single "at watch" -- the earliest is the one
+    # that describes this token's watch rather than one chat's.
+    watched = (live or {}).get("watch") or {}
+    chats = [c for c in (watched.get("chats") or {}).values()
+             if isinstance(c, dict) and c.get("mcapAt") is not None]
+    at_watch = min(chats, key=lambda c: c.get("at") or 0) if chats else None
+
+    return {
+        "latest": entry((latest or {}).get("mcap_usd"),
+                        (latest or {}).get("liquidity_usd"),
+                        (latest or {}).get("ts"), "stored snapshot"),
+        "at_watch": entry(at_watch.get("mcapAt"), None, at_watch.get("at"),
+                          "when this token was first watched") if at_watch else None,
+        "at_first_alert": entry((first_alert or {}).get("trigger_mcap"),
+                                (first_alert or {}).get("trigger_liquidity"),
+                                (first_alert or {}).get("triggered_at"),
+                                "first alert on this token") if first_alert else None,
+        "at_last_alert": entry((last_alert or {}).get("trigger_mcap"),
+                               (last_alert or {}).get("trigger_liquidity"),
+                               (last_alert or {}).get("triggered_at"),
+                               "most recent alert") if last_alert else None,
+        "peak_sampled": entry((peak or {}).get("mcap_usd"),
+                              (peak or {}).get("liquidity_usd"),
+                              (peak or {}).get("ts"),
+                              "highest SAMPLED, not a continuous high") if peak else None,
+        "at_detection": entry((deployment or {}).get("fdv_usd"),
+                              (deployment or {}).get("liq_usd"),
+                              (deployment or {}).get("detected_at"),
+                              "when the launch was detected") if deployment else None,
+        # Said once, here, so neither front end has to remember it.
+        "note": ("Nothing on this page is read live — the dashboard never "
+                 "calls a market provider. Each figure is the reading that "
+                 "was stored at the moment it names."),
+    }
+
+
 def token_detail(chain: str, token: str, *, alert_limit: int = 60,
                  trade_limit: int = 40) -> dict:
     """Everything the token page opens with, in one call.
@@ -774,6 +847,8 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
             "SELECT COUNT(*) AS n FROM deployment_alerts WHERE deployment_id=?",
             (deployment["id"],), default=0)
 
+    market = _token_market(snapshots, alerts_rows, live, deployment)
+
     ch = chains.get(chain)
     known_as = token_labels([(chain, addr)]).get((chain, addr)) or {}
     return {
@@ -803,6 +878,7 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
         "wallets": wallets_rows,
         "trades": trades_rows,
         "snapshots": snapshots,
+        "market": market,
         "missing_signals": ch.missing_signals(),
         "capabilities": sorted(ch.capabilities),
         # Every room tracking this token, so the page can show the panel SS11

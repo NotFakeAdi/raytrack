@@ -35,6 +35,63 @@ import {
 // unmeasured, not flat. The table renders a dash for it rather than a zero.
 const HORIZONS = ["5m", "15m", "30m", "1h", "6h", "24h"];
 
+interface Reading {
+  mcap: number | null;
+  liquidity: number | null;
+  at: number | null;
+  source: string;
+}
+
+/**
+ * The market caps, side by side and never merged.
+ *
+ * Reading order is deliberate: the most recent stored reading first, then the
+ * moments that explain it. A tile is absent rather than dashed when that
+ * moment never happened — a token nobody watched has no "at watch", and
+ * printing "—" for it would suggest a reading that failed instead of an event
+ * that did not occur.
+ */
+function MarketRow({ market }: { market: Detail["market"] }) {
+  if (!market) return null;
+  const tiles: [string, Reading | null][] = [
+    ["Market cap now", market.latest],
+    ["At watch", market.at_watch],
+    ["At first alert", market.at_first_alert],
+    ["At last alert", market.at_last_alert],
+    ["Peak sampled", market.peak_sampled],
+    ["At detection", market.at_detection],
+  ];
+  const have = tiles.filter(([, r]) => r);
+  if (!have.length) {
+    return (
+      <div className="gap-note" style={{ marginBottom: 12 }}>
+        No market reading has been stored for this token yet. Nothing on this
+        page is fetched live, so there is nothing to show rather than nothing
+        to find.
+      </div>
+    );
+  }
+  return (
+    <>
+      <div className="stats" style={{ marginBottom: 4 }}>
+        {have.map(([label, r]) => (
+          <Stat
+            key={label}
+            label={label}
+            value={usd(r!.mcap)}
+            hint={[
+              r!.liquidity != null ? `${usd(r!.liquidity)} liquidity` : null,
+              r!.at ? `read ${ago(r!.at)} ago` : null,
+              r!.source,
+            ].filter(Boolean).join(" · ")}
+          />
+        ))}
+      </div>
+      <p className="col-note" style={{ marginBottom: 12 }}>{market.note}</p>
+    </>
+  );
+}
+
 interface Detail {
   ok: boolean; chain: string; token: string; reason?: string;
   identity: { symbol: string | null; name: string | null;
@@ -82,6 +139,17 @@ interface Detail {
   snapshots: { ts: number; price_usd: number | null; mcap_usd: number | null;
                liquidity_usd: number | null }[];
   missing_signals: string[];
+  capabilities?: string[];
+  /** Each market reading, saying WHICH one it is and when it was taken. */
+  market: {
+    latest: Reading | null;
+    at_watch: Reading | null;
+    at_first_alert: Reading | null;
+    at_last_alert: Reading | null;
+    peak_sampled: Reading | null;
+    at_detection: Reading | null;
+    note: string;
+  } | null;
   tracking: { id: number; chat_id: number; status: string; live: boolean;
               expires_at: number; expires_in: number; intervals: string[];
               events: string[]; thresholds: Record<string, number>;
@@ -158,7 +226,6 @@ export default function TokenDetail() {
     <Body live={live}>
       {(d) => {
         if (!d.ok) return <p className="error">{d.reason ?? "Not found."}</p>;
-        const latest = d.snapshots?.[d.snapshots.length - 1];
         return (
           <>
             <div className="detail-head">
@@ -197,16 +264,37 @@ export default function TokenDetail() {
 
             <div className="stats" style={{ marginBottom: 12 }}>
               <Stat label="Alerts" value={num(d.alert_count)} big />
-              <Stat label="Market cap" value={usd(latest?.mcap_usd ?? null)}
-                    hint={d.watch?.mcap_at_watch
-                      ? `${usd(d.watch.mcap_at_watch)} at watch` : undefined} />
-              <Stat label="Liquidity" value={usd(latest?.liquidity_usd ?? null)}
-                    hint={latest ? `read ${ago(latest.ts)} ago` : "no reading stored"} />
-              <Stat label="Holders" value={num(d.identity.holder_count)} />
+              <Stat label="Holders"
+                    value={num(d.identity.holder_count)}
+                    // §11: "If holders are unavailable: explain why." The
+                    // capability string is lower-case (`holders`); matching on
+                    // "HOLDERS" made every chain look incapable, so this said
+                    // "holders cannot be read on solana" about a chain whose
+                    // holder list the bot reads on demand. A capability check
+                    // that silently never matches is worse than none, because
+                    // it prints a confident wrong reason.
+                    hint={d.identity.holder_count == null
+                      ? (d.capabilities?.includes("holders")
+                          ? "no holder count stored — nothing has read it yet"
+                          : `holders cannot be read on ${d.chain}`)
+                      : undefined} />
               <Stat label="First seen"
                     value={d.identity.first_seen ? `${ago(d.identity.first_seen)} ago` : "—"} />
               <Stat label="Wallets seen" value={num(d.wallets?.length)} />
             </div>
+
+            {/*
+              §11: four different market caps, never merged into one tile.
+              The page used to print a single "Market cap —" while the alert
+              timeline below it listed an entry cap of $1.84m on the same
+              screen, which reads as a token nobody can price. They are
+              different questions — what it is worth now, what it was worth
+              when a room started watching, what it was worth when the bot
+              interrupted one — and the answer to each is the reading stored
+              at that moment. Nothing here is fetched: §40 forbids this page
+              from calling a provider, so every figure says when it was taken.
+            */}
+            <MarketRow market={d.market} />
 
             {d.missing_signals?.length > 0 && (
               <div className="gap-note">

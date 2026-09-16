@@ -261,7 +261,25 @@ async def _publish_commands() -> None:
                   type(e).__name__, e)
 
 
-app = FastAPI(lifespan=lifespan)
+# The interactive docs are OFF unless somebody turns them on.
+#
+# §45. FastAPI serves /docs, /redoc and /openapi.json unauthenticated by
+# default, and this app is public-facing: every admin route, its parameters
+# and its response schema were readable by anyone who could reach the host.
+# Nothing secret is in there, which is exactly why it was easy to miss -- the
+# value to an attacker is the map, and the only thing in front of the admin
+# API is one token that memory says is short and guessable.
+#
+# Kept behind a switch rather than deleted, because they are genuinely useful
+# locally and a developer who wants them should not have to patch the app.
+_DOCS = os.getenv("ENABLE_API_DOCS", "").lower() in ("1", "true", "yes")
+
+app = FastAPI(
+    lifespan=lifespan,
+    docs_url="/docs" if _DOCS else None,
+    redoc_url="/redoc" if _DOCS else None,
+    openapi_url="/openapi.json" if _DOCS else None,
+)
 
 
 def _record_tx(tx: dict) -> None:

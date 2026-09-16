@@ -16026,6 +16026,50 @@ def test_the_leaderboard_does_not_query_per_row():
           len(seen) <= 3, True)
 
 
+def test_the_api_does_not_publish_its_own_map():
+    """§45. FastAPI serves /docs, /redoc and /openapi.json unauthenticated by
+    default, and this app is public-facing -- so every admin route, its
+    parameters and its response schema were readable by anyone who could reach
+    the host.
+
+    Nothing secret was in there, which is exactly why it was easy to miss: the
+    value to an attacker is the MAP, and the only thing in front of the admin
+    API is one token that has been raised as short and guessable three times.
+
+    Asserts the running app rather than the constructor arguments, because the
+    thing that matters is what the port answers.
+    """
+    import importlib
+    import os as _os
+    from fastapi.testclient import TestClient
+
+    _fresh_store()
+    was = _os.environ.get("ENABLE_API_DOCS")
+    try:
+        _os.environ.pop("ENABLE_API_DOCS", None)
+        import app as appmod
+        importlib.reload(appmod)
+        c = TestClient(appmod.app)
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            check(f"{path} is not served by default", c.get(path).status_code, 404)
+
+        # Off is the default, not the only option: a developer who wants them
+        # should not have to patch the app.
+        _os.environ["ENABLE_API_DOCS"] = "1"
+        importlib.reload(appmod)
+        c = TestClient(appmod.app)
+        check("but they can be turned on deliberately",
+              c.get("/openapi.json").status_code, 200)
+    finally:
+        if was is None:
+            _os.environ.pop("ENABLE_API_DOCS", None)
+        else:
+            _os.environ["ENABLE_API_DOCS"] = was
+        # Restored, because every later test imports this module.
+        import app as appmod
+        importlib.reload(appmod)
+
+
 def test_a_ranking_downloads_as_the_rows_on_the_screen():
     """§17 asked for an export on the rankings page and there was no endpoint.
 

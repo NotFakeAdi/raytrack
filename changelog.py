@@ -43,6 +43,34 @@ RELEASES = [
             "<b>«Holders» now says why it is empty</b> instead of showing a "
             "bare dash — and no longer claims Solana cannot read holders, "
             "which it can.",
+            "<b>The API no longer publishes its own map.</b> The interactive "
+            "documentation pages listed every admin route and its parameters "
+            "to anyone who could reach the server, without asking for a "
+            "token. Nothing secret was in them — the value to an attacker is "
+            "the map. They are off unless deliberately switched on.",
+            "<b>A panel that fails offers «Retry»</b> and puts the raw error "
+            "behind «Technical details», instead of printing it into the "
+            "sentence. A panel that is loading shows a placeholder the shape "
+            "of what is coming, so arriving data no longer jumps the page.",
+        ],
+        "added": [
+            "<b>Saved views, pinned tokens and wallets, and a recently-viewed "
+            "list.</b> Set the filters you want and name them; they reopen "
+            "exactly as saved, and the link still works if you send it to "
+            "someone. Pinned and recent sit on the Command Centre.",
+            "<b>A COLUMNS control on every dense table</b> — wallets, "
+            "rankings, dormant sightings and a token's wallet panel.",
+            "<b>The alpha feed can be sorted, paused and marked as read</b>, "
+            "with unread rows marked so you can see what arrived since you "
+            "last looked.",
+            "<b>Rankings can be downloaded</b> as text, CSV or JSON — with "
+            "the sample floor written into the file, because a league table "
+            "without it is a list of names.",
+            "<b>Health shows each part of the system as its own card</b>, "
+            "including one per chain. BNB and Robinhood read as «partial» "
+            "rather than broken: they are not faulty, they are limited.",
+            "<b>Search results are grouped</b> by tokens, wallets, alerts and "
+            "the rest.",
         ],
         "added": [
             "<b>A COLUMNS control on the wallet table.</b> Hide the columns "

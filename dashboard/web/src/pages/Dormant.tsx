@@ -78,6 +78,9 @@ interface Payload {
   rows: Row[];
   total: number;
   order_by: string;
+  order_dir?: "asc" | "desc";
+  /** The order_by keys the DATABASE accepts, served with the rows. */
+  sortable?: string[];
   note: string;
   verified_from: number;
   summary: Summary;
@@ -106,6 +109,7 @@ const empty = {
   verified_only: false,
   exclude_bots: true,
   order_by: "confidence",
+  order_dir: "desc",
 };
 
 function Gap({ r }: { r: Row }) {
@@ -152,6 +156,14 @@ export default function Dormant() {
     setOffset(0);
     setF((old) => ({ ...old, [k]: v }));
   };
+  // Order and direction move together in ONE update. Two calls to `set` in
+  // the same tick would both compute from the params of the last render, and
+  // the second would land without the first -- the same-tick trap in
+  // CLAUDE.md, which is why `useUrlFilters` clears the offset itself.
+  const set2 = (by: string, dir: "asc" | "desc") => {
+    setOffset(0);
+    setF((old) => ({ ...old, order_by: by, order_dir: dir }));
+  };
 
   const columns: Column<Row>[] = [
     {
@@ -166,6 +178,7 @@ export default function Dormant() {
     },
     {
       key: "confidence",
+      orderKey: "confidence",
       label: "Dormancy",
       align: "right",
       hint: "The bot's own confidence AT ALERT TIME that the gap was real dormancy. Never recomputed.",
@@ -199,6 +212,7 @@ export default function Dormant() {
     },
     {
       key: "gap",
+      orderKey: "gap",
       label: "Gap",
       align: "right",
       hint: "Current quiet period. Hover for the wallet's own usual gap.",
@@ -207,6 +221,7 @@ export default function Dormant() {
     },
     {
       key: "ratio",
+      orderKey: "unusual",
       label: "vs median",
       align: "right",
       hint: "How unusual this gap is against the wallet's OWN history. This is the number that matters, not the raw duration.",
@@ -233,6 +248,7 @@ export default function Dormant() {
     },
     {
       key: "buy_usd",
+      orderKey: "buy",
       label: "Re-entry",
       align: "right",
       cell: (r) => usd(r.buy_usd),
@@ -247,6 +263,7 @@ export default function Dormant() {
     },
     {
       key: "signal_score",
+      orderKey: "signal",
       label: "Signal",
       align: "right",
       cell: (r) => <ScoreChip value={r.signal_score} />,
@@ -254,6 +271,7 @@ export default function Dormant() {
     },
     {
       key: "wallet_quality",
+      orderKey: "quality",
       label: "Quality",
       align: "right",
       cell: (r) => <ScoreChip value={r.wallet_quality} />,
@@ -268,6 +286,7 @@ export default function Dormant() {
     },
     {
       key: "peak_roi_pct",
+      orderKey: "performance",
       label: "Peak after",
       align: "right",
       hint: "What the token did after this alert — the outcome of believing it.",
@@ -278,6 +297,7 @@ export default function Dormant() {
     },
     {
       key: "wallet_worth",
+      orderKey: "worth",
       label: "Worth",
       align: "right",
       cell: (r) => usd(r.wallet_worth ?? r.worth_usd),
@@ -285,6 +305,7 @@ export default function Dormant() {
     },
     {
       key: "observed_at",
+      orderKey: "recent",
       label: "Seen",
       align: "right",
       cell: (r) => <span title={stamp(r.observed_at)}>{ago(r.observed_at)} ago</span>,
@@ -430,6 +451,12 @@ export default function Dormant() {
               dense
               rowKey={(r) => `${r.chain}:${r.wallet}:${r.alert_id}`}
               onRow={(r) => nav(`/admin/wallets/${r.chain}/${r.wallet}`)}
+              serverSort={{
+                by: String(f.order_by),
+                dir: f.order_dir === "asc" ? "asc" : "desc",
+                keys: d.sortable ?? [],
+                set: (by, dir) => set2(by, dir),
+              }}
               note="One row per sighting — the same wallet waking on three tokens is three findings."
             />
           )}

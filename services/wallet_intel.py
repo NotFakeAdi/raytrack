@@ -28,7 +28,7 @@ from data import engine, registry
 from data.models import norm_address
 from data.repo import safe
 from intel import discovery, style, trust
-from services import wallet_perf
+from services import ordering, wallet_perf
 
 
 def _now() -> int:
@@ -156,7 +156,7 @@ _JOINS = (
 
 @safe({"rows": [], "total": 0})
 def leaderboard(*, limit: int = 50, offset: int = 0, chain: str | None = None,
-                status: str | None = None, order_by: str = DEFAULT_ORDER,
+                status: str | None = None, order_by: str = DEFAULT_ORDER, order_dir: str = "desc",
                 min_observations: int | None = None,
                 min_tokens: int | None = None,
                 min_signal: float | None = None,
@@ -186,7 +186,7 @@ def leaderboard(*, limit: int = 50, offset: int = 0, chain: str | None = None,
          "max_bot": max_bot, "exclude_bots": exclude_bots,
          "since_ts": since_ts, "until_ts": until_ts, "quality": quality}
     clause, args = _filters(f)
-    order = ORDERS.get(order_by, ORDERS[DEFAULT_ORDER])
+    order = ordering.clause(ORDERS, order_by, DEFAULT_ORDER, order_dir)
 
     rows = engine.query(
         f"SELECT w.chain, w.address, w.worth_usd, w.worth_kind, "

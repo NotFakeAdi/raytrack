@@ -29,9 +29,10 @@ from fastapi.responses import Response
 from data import registry
 from data import deploy_store
 from services import deploy_export, deploy_settings
-from services import (coverage, dormant, query_service, tracking_service,
-                      wallet_discovery, wallet_export, wallet_intel,
-                      wallet_perf, wallet_tracking, watch_service)
+from services import (coverage, dormant, ordering, query_service,
+                      tracking_service, wallet_discovery, wallet_export,
+                      wallet_intel, wallet_perf, wallet_tracking,
+                      watch_service)
 
 router = APIRouter(prefix="/admin/api", tags=["admin"])
 
@@ -950,6 +951,7 @@ def tracking_health(hours: int = Query(1, ge=1, le=168),
 def intel_wallets(limit: int = Query(50, le=200), offset: int = 0,
                   chain: str | None = None, status: str | None = None,
                   order_by: str = Query("discovery"),
+                  order_dir: str = Query("desc"),
                   min_observations: int | None = None,
                   min_tokens: int | None = None,
                   min_signal: float | None = None,
@@ -980,13 +982,22 @@ def intel_wallets(limit: int = Query(50, le=200), offset: int = 0,
     if order_by not in wallet_intel.ORDERS:
         raise HTTPException(400, f"order_by must be one of "
                                  f"{sorted(wallet_intel.ORDERS)}")
-    return wallet_intel.leaderboard(
+    out = wallet_intel.leaderboard(
         limit=limit, offset=offset, chain=chain, status=status,
-        order_by=order_by, min_observations=min_observations,
+        order_by=order_by, order_dir=ordering.direction(order_dir),
+        min_observations=min_observations,
         min_tokens=min_tokens, min_signal=min_signal,
         min_discovery=min_discovery, max_bot=max_bot,
         exclude_bots=bool(exclude_bots), since_ts=since_ts, until_ts=until_ts,
         quality=quality, source=source, search=search)
+    # Which columns the DATABASE can order by, travelling with the rows.
+    # Without it the table has to keep its own copy of this list, and a column
+    # whose arrow sorts the fetched page while claiming to sort the set is the
+    # bug this whole parameter exists to remove.
+    out["sortable"] = ordering.keys(wallet_intel.ORDERS)
+    out["order_by"] = order_by
+    out["order_dir"] = ordering.direction(order_dir)
+    return out
 
 
 @router.get("/intel/wallets/{chain}/{address}")
@@ -1448,6 +1459,7 @@ def _dormant_filters(chain, token, wallet, min_confidence, min_gap_days,
 @router.get("/intel/dormant")
 def intel_dormant(limit: int = Query(100, le=500), offset: int = 0,
                   order_by: str = Query("confidence"),
+                  order_dir: str = Query("desc"),
                   chain: str | None = None, token: str | None = None,
                   wallet: str | None = None,
                   min_confidence: float | None = None,
@@ -1469,8 +1481,12 @@ def intel_dormant(limit: int = Query(100, le=500), offset: int = 0,
                          max_gap_days, min_signal, min_quality, min_buy_usd,
                          classification, verified_only, exclude_bots,
                          since_ts, until_ts)
-    out = dormant.listing(limit=limit, offset=offset, order_by=order_by, **f)
+    out = dormant.listing(limit=limit, offset=offset, order_by=order_by,
+                          order_dir=ordering.direction(order_dir), **f)
     out["summary"] = dormant.summary(**f)
+    out["sortable"] = ordering.keys(dormant.ORDERS)
+    out["order_by"] = order_by
+    out["order_dir"] = ordering.direction(order_dir)
     return out
 
 

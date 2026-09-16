@@ -16,6 +16,31 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.16.143",
+        "headline": "Table headings now sort the whole list, not just the page "
+                    "you can see",
+        "fixed": [
+            "<b>Clicking a column heading sorts every matching row.</b> It "
+            "used to reorder only the rows already on screen, while a "
+            "separate dropdown ordered the real list — so on a list of 300 "
+            "wallets shown 100 at a time, «top by worth» was the top of "
+            "whichever hundred had been loaded. Headings and the dropdown are "
+            "now the same control, clicking twice reverses the order, and the "
+            "table says underneath which of the two it did.",
+            "<b>A column the database cannot sort no longer pretends it "
+            "can.</b> Those headings still order what is on screen and say so, "
+            "instead of looking identical to the ones that order everything.",
+        ],
+        "added": [
+            "<b>A COLUMNS control on the wallet table.</b> Hide the columns "
+            "you do not use; the choice is remembered in your browser. "
+            "Compact/Normal/Dense still set the starting point, and Reset "
+            "hands it back to them.",
+            "<b>The sort now travels in the link.</b> Copying the address bar "
+            "reproduces the same ordering for whoever you send it to.",
+        ],
+    },
+    {
         "version": "2026.09.16.142",
         "headline": "Robinhood launches are being traced again",
         "notes": [

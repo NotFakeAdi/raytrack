@@ -41,6 +41,7 @@ from data import engine
 from data.models import norm_address
 from data.repo import safe
 from intel import dormancy
+from services import ordering
 
 DAY = 86400
 
@@ -149,7 +150,8 @@ def _where(f: dict) -> tuple[str, list]:
 
 @safe({"rows": [], "total": 0})
 def listing(*, limit: int = 100, offset: int = 0,
-            order_by: str = DEFAULT_ORDER, **filters) -> dict:
+            order_by: str = DEFAULT_ORDER, order_dir: str = "desc",
+            **filters) -> dict:
     """Dormant sightings, ranked, with the evidence on every row.
 
     One row per SIGHTING rather than per wallet: the same wallet waking on
@@ -158,7 +160,7 @@ def listing(*, limit: int = 100, offset: int = 0,
     """
     f = {k: filters.get(k) for k in FILTER_KEYS}
     clause, args = _where(f)
-    order = ORDERS.get(order_by, ORDERS[DEFAULT_ORDER])
+    order = ordering.clause(ORDERS, order_by, DEFAULT_ORDER, order_dir)
 
     rows = engine.query(
         f"SELECT o.chain, o.wallet, o.token, "

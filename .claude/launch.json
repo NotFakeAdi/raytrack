@@ -4,7 +4,9 @@
     {
       "name": "raytrack-admin",
       "runtimeExecutable": "python",
-      "runtimeArgs": ["-m", "uvicorn", "app:app", "--port", "8104"],
+      "runtimeArgs": [
+        "C:/Users/Aditya/AppData/Local/Temp/claude/C--Users-Aditya-OneDrive-Desktop-raytrack/902849a9-e0e4-4cd7-81b0-052744e91fcb/scratchpad/serve16.py"
+      ],
       "port": 8104
     }
   ]

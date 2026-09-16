@@ -15886,6 +15886,59 @@ def test_machinery_cannot_be_outvoted_by_a_good_record():
           False)
 
 
+def test_a_column_header_orders_the_whole_set_not_the_fetched_page():
+    """§6/§44: "a ranking must actually mean best rows in the complete
+    filtered dataset, not best among the first fetched rows".
+
+    The table sorted the rows it had in the browser while a separate dropdown
+    ordered the set, so the arrow on a column and the rows under it were
+    answering different questions -- and on a 300-wallet list paged at 100,
+    "top by worth" was the top of whichever hundred had been fetched. The
+    header now drives the SAME `order_by` the dropdown does, plus a direction,
+    and the endpoint says which keys the database will actually accept so a
+    column that cannot be ordered server-side never claims it was.
+    """
+    _fresh_store()
+    from data import engine, registry
+    from services import dormant, ordering, wallet_intel
+
+    # Written straight onto the row: this is a test about ORDER BY, and going
+    # through the roll-up would only prove the roll-up.
+    for i, worth in enumerate([50.0, 5000.0, 900.0, 70000.0, 12.0]):
+        registry.observe("solana", "Ord%d" % i, source="TEST")
+        engine.execute("UPDATE wallets SET worth_usd = ?, worth_kind = 'exact' "
+                       "WHERE chain = 'solana' AND address = ?", (worth, "Ord%d" % i))
+
+    asc = [r["worth_usd"] for r in wallet_intel.leaderboard(
+        limit=50, order_by="worth", order_dir="asc")["rows"]]
+    desc = [r["worth_usd"] for r in wallet_intel.leaderboard(
+        limit=50, order_by="worth", order_dir="desc")["rows"]]
+    check("descending really is the biggest first", desc[0], 70000.0)
+    check("and ascending is the smallest", asc[0], 12.0)
+    check("it is the same set, only turned round", sorted(asc), sorted(desc))
+    check("which is the whole point -- the page is not the dataset",
+          asc == list(reversed(desc)), True)
+
+    # The half that keeps the arrow honest.
+    check("the wallet list says what the database can order by",
+          "worth" in ordering.keys(wallet_intel.ORDERS), True)
+    check("and so does the dormant list",
+          "gap" in ordering.keys(dormant.ORDERS), True)
+    check("an address is NOT one of them, so its header sorts the page",
+          "address" in ordering.keys(wallet_intel.ORDERS), False)
+
+    # Nothing a caller can type reaches the SQL.
+    check("an unknown order key falls back to the listing's own default",
+          ordering.clause(wallet_intel.ORDERS, "'; DROP TABLE wallets --",
+                          "discovery"),
+          wallet_intel.ORDERS["discovery"])
+    check("and an unknown direction is descending",
+          ordering.direction("'; DROP TABLE wallets --"), "desc")
+    check("flipping the direction keeps NULLS LAST, so unknown still sinks",
+          ordering.clause(wallet_intel.ORDERS, "worth", "discovery", "asc"),
+          "w.worth_usd ASC NULLS LAST")
+
+
 def test_the_leaderboard_does_not_query_per_row():
     """§35: one profile query, one relationship query and one performance query
     per wallet is six hundred round trips at two hundred rows -- a page that

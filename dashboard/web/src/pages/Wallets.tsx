@@ -28,6 +28,7 @@ import {
   exportWallets,
   filterParams,
 } from "../lib/intel";
+import { ColumnChooser, useColumnChoice } from "../lib/columns";
 import { useLive } from "../lib/refresh";
 import { Link } from "react-router-dom";
 import {
@@ -107,6 +108,7 @@ const emptyFilters = {
   until_ts: "",
   exclude_bots: true,
   order_by: "discovery",
+  order_dir: "desc",
 };
 
 export default function Wallets() {
@@ -196,6 +198,7 @@ export default function Wallets() {
     },
     {
       key: "status",
+      orderKey: "status",
       label: "Status",
       hint: "OBSERVED is the default and is not stored — absence of a row means it.",
       cell: (w) => (
@@ -217,6 +220,7 @@ export default function Wallets() {
     },
     {
       key: "discovery_value",
+      orderKey: "discovery",
       label: "Discovery",
       align: "right",
       hint: "How much this wallet has been worth to US — not how good a trader it is.",
@@ -235,6 +239,7 @@ export default function Wallets() {
     },
     {
       key: "signals",
+      orderKey: "signals",
       label: "Signals",
       align: "right",
       cell: (w) => (
@@ -247,6 +252,7 @@ export default function Wallets() {
     },
     {
       key: "best_signal",
+      orderKey: "best_signal",
       label: "Best",
       align: "right",
       cell: (w) => <ScoreChip value={w.best_signal} />,
@@ -254,6 +260,7 @@ export default function Wallets() {
     },
     {
       key: "smart_money_score",
+      orderKey: "smart_money",
       label: "Smart $",
       align: "right",
       need: "normal",
@@ -262,6 +269,7 @@ export default function Wallets() {
     },
     {
       key: "bot_score",
+      orderKey: "bot",
       label: "Bot",
       align: "right",
       hint: "Automation. High is not bad — it means the buy says less about anyone's conviction.",
@@ -270,6 +278,7 @@ export default function Wallets() {
     },
     {
       key: "worth_usd",
+      orderKey: "worth",
       label: "Worth",
       align: "right",
       cell: (w) => (
@@ -279,6 +288,7 @@ export default function Wallets() {
     },
     {
       key: "observed_capital",
+      orderKey: "capital",
       label: "Observed $",
       align: "right",
       need: "normal",
@@ -288,6 +298,7 @@ export default function Wallets() {
     },
     {
       key: "last_observed_ts",
+      orderKey: "recent",
       label: "Last seen",
       align: "right",
       cell: (w) => (w.last_observed_ts ? `${ago(w.last_observed_ts)} ago` : "—"),
@@ -318,6 +329,7 @@ export default function Wallets() {
     },
     {
       key: "first_observed_ts",
+      orderKey: "discovered",
       label: "Found",
       align: "right",
       need: "dense",
@@ -339,8 +351,18 @@ export default function Wallets() {
     },
   ];
 
-  const columns: Column<WalletRow>[] = all.filter(
-    (c) => !c.need || shown(c.need));
+  // Density chooses the baseline; the COLUMNS control overrides it per column
+  // and remembers that for this browser. One resolved set, one place deciding.
+  const choice = useColumnChoice<Column<WalletRow> & { need?: Density }>(
+    "wallets",
+    all,
+    (c) => !c.need || shown(c.need),
+    // Identity and the row's own controls are not negotiable: a table whose
+    // rows cannot be identified or acted on is not a shorter table, it is a
+    // broken one.
+    (c) => c.key === "address" || c.key === "actions",
+  );
+  const columns: Column<WalletRow>[] = choice.visible;
   const total = live.data?.total ?? 0;
   const st = counts.data?.status ?? {};
 
@@ -520,6 +542,7 @@ export default function Wallets() {
           options={[["compact", "Compact"], ["normal", "Normal"],
                     ["dense", "Dense"]] as [Density, string][]}
         />
+        <ColumnChooser choice={choice} />
         <ExportMenu label="Download wallets" run={(fmt) => exportWallets(f, fmt)} />
       </div>
 
@@ -627,6 +650,17 @@ export default function Wallets() {
               selected={picked}
               onSelect={togglePick}
               onRow={(w) => nav(`/admin/wallets/${w.chain}/${w.address}`)}
+              serverSort={{
+                by: String(f.order_by),
+                dir: f.order_dir === "asc" ? "asc" : "desc",
+                keys: d.sortable ?? [],
+                // Through the same setter the dropdown uses, so the header and
+                // the filter bar cannot end up describing different orderings.
+                set: (by, dir) => {
+                  setOffset(0);
+                  setF((old) => ({ ...old, order_by: by, order_dir: dir }));
+                },
+              }}
               note="A dash is 'not enough evidence to judge' and sorts as absent, never as zero."
             />
           )}

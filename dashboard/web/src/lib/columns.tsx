@@ -1,0 +1,179 @@
+// Which columns a table shows, decided in ONE place.
+//
+// §7: "Add a COLUMNS control to dense tables. Allow the user to hide/show
+// optional columns. Do NOT make every table have 25 columns by default."
+//
+// The complication is that density already governs this. Compact/normal/dense
+// each earn a wider set, and bolting a second control on top would leave two
+// things deciding one fact -- the trap CLAUDE.md names, and the reason the
+// badge and the worth line disagreed for releases.
+//
+// So they are composed rather than stacked: density supplies the BASELINE, and
+// an explicit tick or untick is an OVERRIDE remembered per table. Visibility is
+// resolved by one function, `override ?? baseline`, and RESET drops the
+// overrides rather than picking some third answer. A table therefore always
+// has exactly one visible set and can always say why a column is in it.
+//
+// Per viewer, per browser: this is a display preference, so localStorage is the
+// right home and a failed read is not an error. Every accessor is wrapped --
+// a private window, cleared site data or a browser set to block storage throws
+// on access rather than returning empty, and a thrown preference must not take
+// the table down with it.
+
+import React, { useCallback, useMemo, useState } from "react";
+
+const PREFIX = "raytrack.columns.";
+
+function load(tableId: string): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(PREFIX + tableId);
+    const got = raw ? JSON.parse(raw) : null;
+    // A stored value from an older shape must not become a column set.
+    return got && typeof got === "object" && !Array.isArray(got) ? got : {};
+  } catch {
+    return {};
+  }
+}
+
+function save(tableId: string, value: Record<string, boolean>) {
+  try {
+    if (Object.keys(value).length) {
+      localStorage.setItem(PREFIX + tableId, JSON.stringify(value));
+    } else {
+      localStorage.removeItem(PREFIX + tableId);
+    }
+  } catch {
+    /* a preference that cannot be stored is still a preference this session */
+  }
+}
+
+export interface ColumnChoice<T> {
+  /** The columns to render, in their declared order. */
+  visible: T[];
+  /** Every column that may be turned off, for the chooser to list. */
+  choosable: { key: string; label: React.ReactNode; on: boolean; locked: boolean }[];
+  toggle: (key: string) => void;
+  reset: () => void;
+  /** True when the viewer has overridden the density baseline. */
+  custom: boolean;
+  hiddenCount: number;
+}
+
+/**
+ * @param tableId  stable per table — it is the storage key
+ * @param all      every column the table knows how to draw
+ * @param baseline whether density alone would show this column
+ * @param locked   columns that may never be hidden (identity, actions)
+ */
+export function useColumnChoice<T extends { key: string; label?: React.ReactNode }>(
+  tableId: string,
+  all: T[],
+  baseline: (col: T) => boolean,
+  locked: (col: T) => boolean = () => false,
+): ColumnChoice<T> {
+  const [over, setOver] = useState<Record<string, boolean>>(() => load(tableId));
+
+  const on = useCallback(
+    (col: T) => (locked(col) ? true : (over[col.key] ?? baseline(col))),
+    [over, baseline, locked],
+  );
+
+  const visible = useMemo(() => all.filter(on), [all, on]);
+
+  const choosable = useMemo(
+    () =>
+      all.map((c) => ({
+        key: c.key,
+        // A column headed by an icon or an empty string still needs a name
+        // in this list, or it is a tickbox for something unidentifiable.
+        label: typeof c.label === "string" && c.label.trim() ? c.label : c.key,
+        on: on(c),
+        locked: locked(c),
+      })),
+    [all, on, locked],
+  );
+
+  const toggle = useCallback(
+    (key: string) => {
+      setOver((prev) => {
+        const col = all.find((c) => c.key === key);
+        if (!col || locked(col)) return prev;
+        const next = { ...prev };
+        const now = prev[key] ?? baseline(col);
+        const wanted = !now;
+        // Returning a column to what density would do drops the override
+        // rather than storing a value that happens to agree — otherwise
+        // changing density later would not move a column somebody had
+        // "set" to the value it already had.
+        if (wanted === baseline(col)) delete next[key];
+        else next[key] = wanted;
+        save(tableId, next);
+        return next;
+      });
+    },
+    [all, baseline, locked, tableId],
+  );
+
+  const reset = useCallback(() => {
+    setOver({});
+    save(tableId, {});
+  }, [tableId]);
+
+  return {
+    visible,
+    choosable,
+    toggle,
+    reset,
+    custom: Object.keys(over).length > 0,
+    hiddenCount: all.length - visible.length,
+  };
+}
+
+/** The COLUMNS button and its list. */
+export function ColumnChooser<T>({ choice }: { choice: ColumnChoice<T> }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="col-chooser">
+      <button
+        type="button"
+        className={choice.custom ? "chip on" : "chip"}
+        onClick={() => setOpen((o) => !o)}
+        title="Choose which columns this table shows"
+      >
+        Columns
+        {choice.hiddenCount > 0 && <i> · {choice.hiddenCount} hidden</i>}
+      </button>
+      {open && (
+        <>
+          {/* Click anywhere else to close: a popover that only closes from its
+              own button is one people leave open over the data. */}
+          <div className="col-scrim" onClick={() => setOpen(false)} />
+          <div className="col-menu">
+            <div className="col-menu-head">
+              <span>Columns</span>
+              <button type="button" onClick={choice.reset} disabled={!choice.custom}>
+                Reset
+              </button>
+            </div>
+            {choice.choosable.map((c) => (
+              <label key={c.key} className={c.locked ? "col-row locked" : "col-row"}>
+                <input
+                  type="checkbox"
+                  checked={c.on}
+                  disabled={c.locked}
+                  onChange={() => choice.toggle(c.key)}
+                />
+                <span>{c.label}</span>
+                {c.locked && <i>always</i>}
+              </label>
+            ))}
+            <p className="col-note">
+              Density sets the starting point; a tick here overrides it for this
+              browser.
+            </p>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

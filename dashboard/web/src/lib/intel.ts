@@ -81,6 +81,9 @@ export interface Leaderboard {
   limit: number;
   offset: number;
   order_by: string;
+  order_dir?: "asc" | "desc";
+  /** The order_by keys the DATABASE accepts, served with the rows. */
+  sortable?: string[];
   filters: Record<string, unknown>;
   bot_note: string;
 }

@@ -24,6 +24,28 @@ export interface Column<T> {
   /** Shown in the header's title attribute — what this column actually means. */
   hint?: string;
   width?: number;
+  /**
+   * The backend `order_by` key this column maps to, when the DATABASE can
+   * order by it. Given one, the header stops sorting the fetched page and
+   * asks the server to order the whole set instead.
+   */
+  orderKey?: string;
+}
+
+/**
+ * Ordering done by the database rather than by this component.
+ *
+ * The page owns the state (it lives in the URL and is sent with the request);
+ * the table only renders the arrow and calls `set`. `keys` is the list the
+ * endpoint served — a column whose `orderKey` is not in it falls back to
+ * sorting the page, and says so, because an arrow that claims to order ten
+ * thousand rows while ordering fifty is worse than no arrow.
+ */
+export interface ServerSort {
+  by: string;
+  dir: "asc" | "desc";
+  keys: string[];
+  set: (by: string, dir: "asc" | "desc") => void;
 }
 
 export function DataTable<T>({
@@ -39,6 +61,7 @@ export function DataTable<T>({
   onSelect,
   rowKey,
   note,
+  serverSort,
 }: {
   rows: T[];
   columns: Column<T>[];
@@ -53,6 +76,7 @@ export function DataTable<T>({
   onSelect?: (key: string, on: boolean) => void;
   rowKey?: (row: T) => string;
   note?: string;
+  serverSort?: ServerSort;
 }) {
   const [sort, setSort] = useState<{ key: string; dir: "asc" | "desc" } | null>(
     initialSort ?? null,
@@ -93,7 +117,15 @@ export function DataTable<T>({
             <tr>
               {selectable && <th className="pick" />}
               {columns.map((c) => {
-                const active = sort?.key === c.key;
+                // A column the database can order by is driven by the query,
+                // whatever local sort the page also knows how to do.
+                const onServer =
+                  !!c.orderKey && !!serverSort?.keys?.includes(c.orderKey);
+                const active = onServer
+                  ? serverSort!.by === c.orderKey
+                  : sort?.key === c.key;
+                const dir = onServer ? serverSort!.dir : sort?.dir;
+                const clickable = onServer || !!c.sort;
                 return (
                   <th
                     key={c.key}
@@ -101,24 +133,34 @@ export function DataTable<T>({
                     style={c.width ? { width: c.width } : undefined}
                     className={[
                       c.align === "right" ? "right" : "",
-                      c.sort ? "sortable-th" : "",
-                      active ? `sorted ${sort!.dir}` : "",
+                      clickable ? "sortable-th" : "",
+                      onServer ? "server-sorted" : "",
+                      active ? `sorted ${dir}` : "",
                     ].join(" ")}
                     onClick={
-                      c.sort
+                      onServer
                         ? () =>
-                            setSort((s) =>
-                              s?.key === c.key
-                                ? { key: c.key, dir: s.dir === "asc" ? "desc" : "asc" }
-                                : { key: c.key, dir: "desc" },
+                            serverSort!.set(
+                              c.orderKey!,
+                              // Biggest first on a new column: that is what
+                              // every one of these lists is read for. A second
+                              // click on the same column turns it round.
+                              active && serverSort!.dir === "desc" ? "asc" : "desc",
                             )
-                        : undefined
+                        : c.sort
+                          ? () =>
+                              setSort((s) =>
+                                s?.key === c.key
+                                  ? { key: c.key, dir: s.dir === "asc" ? "desc" : "asc" }
+                                  : { key: c.key, dir: "desc" },
+                              )
+                          : undefined
                     }
                   >
                     {c.label}
-                    {c.sort && (
+                    {clickable && (
                       <i className="sort-mark">
-                        {active ? (sort!.dir === "asc" ? "▲" : "▼") : "⇅"}
+                        {active ? (dir === "asc" ? "▲" : "▼") : "⇅"}
                       </i>
                     )}
                   </th>
@@ -158,6 +200,16 @@ export function DataTable<T>({
 
       <div className="table-foot">
         {note && <span className="note">{note}</span>}
+        {/*
+          Two different claims, and printing the wrong one is the bug this
+          whole feature exists to fix. The server note may only appear when
+          the ordering really did come back from the database.
+        */}
+        {serverSort?.keys?.length ? (
+          <span className="note">
+            ordered by the database — every matching row, not just this page
+          </span>
+        ) : null}
         {sort && (
           <span className="note">
             sorted on this page only — the filter bar orders the whole set

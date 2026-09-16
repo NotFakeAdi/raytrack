@@ -16,6 +16,21 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.16.142",
+        "headline": "Robinhood launches are being traced again",
+        "notes": [
+            "<b>No code change in this release</b> — this is the measurement "
+            "of the last one. Over the past day, Robinhood launches traced "
+            "back to a deployer went from 7% to <b>68%</b>, and the scan that "
+            "watches the chain now sits about twenty seconds behind it "
+            "instead of four and a half days.",
+            "<b>What is still behind:</b> the enrichment queue. Launches "
+            "arrive at about 74 a minute and about 29 a minute get the full "
+            "check, so roughly a third of a day's launches go stale before "
+            "they are assessed. Alert thresholds are unchanged.",
+        ],
+    },
+    {
         "version": "2026.09.16.141",
         "headline": "The admin dashboard fits a phone",
         "fixed": [

@@ -1645,6 +1645,30 @@ at phone width in the bot's DM: /deployerstatus (and its Launchpads tab, which
 edits in place), /deployintel, /watchlist -- two short buttons a row, nothing
 clipped. The Helius webhook on the new key: active, 92 addresses.
 
+### What the fix did, measured 2026-09-16 05:22 UTC [live]
+
+Eight hours after `.140`, with the 24-hour window now mostly post-fix data.
+Robinhood's cursor sat **216 blocks (about 22 seconds) behind the head**, and
+the only pass error left was a rate-limited pool feed.
+
+| Chain, 24h | Launches | Resolved | Too deep |
+|---|---|---|---|
+| Ethereum | 630 | 626 (99.4%) | 3 |
+| Base | 2,129 | 2,076 (97.5%) | 52 |
+| BNB | 1,691 | 1,388 (82.1%) | 303 |
+| Solana | 5,127 | 3,959 (77.2%) | 650 |
+| **Robinhood** | 4,856 | **3,304 (68.0%)** | 1,191 (24.5%) |
+
+Robinhood was 86 of 1,270 (6.8%) resolved eight hours earlier, against 82.4%
+HISTORY_TOO_DEEP. All-time counts moved by 7,591 DEPLOYER_RESOLVED against 562
+HISTORY_TOO_DEEP over those hours -- about thirteen resolved for every one too
+deep, where the all-time ratio is 1.3:1.
+
+The queue is now the whole of the remaining problem: 39,509 detected in the
+day, 28.8% enriched, 31.4% stale, 9,260 waiting, 74 arriving a minute against
+29 enriched, wait p50 1h56m and p95 6h15m. Detection got five times faster;
+enrichment did not move.
+
 ### Phone width, every page [test, seeded store]
 
 `.141`. All 23 navigation pages plus the token, wallet, alert and scan detail

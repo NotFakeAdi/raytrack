@@ -16026,6 +16026,60 @@ def test_the_leaderboard_does_not_query_per_row():
           len(seen) <= 3, True)
 
 
+def test_a_ranking_downloads_as_the_rows_on_the_screen():
+    """§17 asked for an export on the rankings page and there was no endpoint.
+
+    It matters more here than on a plain list, because a ranking is only
+    meaningful alongside the floor that decided who appears in it. A league
+    table in a spreadsheet with no note saying "fewer than three sightings are
+    not ranked at all" is a list of names -- so the floor travels in the file's
+    own header, and a row nobody could judge writes an EMPTY cell rather than a
+    zero a spreadsheet would happily average.
+
+    Both routes call the same `wallet_perf.ranking`, so the file is the screen
+    rather than two functions that agree today.
+    """
+    import json as _json
+    _fresh_store()
+    from services import wallet_export, wallet_perf
+
+    bundle = wallet_perf.ranking("discovery", limit=10)
+    check("a ranking always carries its floor",
+          bool(bundle["meta"].get("floor_note")), True)
+
+    # A row that was judged, and one that was not.
+    bundle = {"meta": dict(bundle["meta"]),
+              "rows": [{"chain": "solana", "wallet": "Rank1", "value": 42.5,
+                        "sample": 7},
+                       {"chain": "solana", "wallet": "Rank2", "value": None,
+                        "sample": None}]}
+
+    txt = wallet_export.render("ranking", "txt", bundle)
+    check("txt renders", txt is not None, True)
+    body, media, name = txt
+    check("the floor is in the file, not just on the page",
+          "fewer than 3 sightings" in body, True)
+    check("the judged row carries its number", "42.5" in body, True)
+    check("and the unjudged one says so rather than showing nothing",
+          "not enough evidence" in body, True)
+    check("the filename says what it holds", "ranking-discovery" in name, True)
+
+    csv_out = wallet_export.render("ranking", "csv", bundle)
+    body, media, name = csv_out
+    lines = [ln for ln in body.splitlines() if ln.strip()]
+    check("csv has a header and both rows", len(lines), 3)
+    check("the header names the metric", lines[0].startswith("rank,chain,wallet,discovery"), True)
+    # The whole reason this is a separate renderer.
+    check("an unjudged wallet is an EMPTY cell, never a zero",
+          lines[2].endswith(",,"), True)
+    check("csv is served as csv", media.startswith("text/csv"), True)
+
+    js = wallet_export.render("ranking", "json", bundle)
+    check("json is valid", bool(_json.loads(js[0])), True)
+    check("an unsupported format is refused rather than guessed",
+          wallet_export.render("ranking", "exe", bundle), None)
+
+
 def test_a_token_export_survives_the_token_being_unwatched():
     """The export reads observations, never the watch. This is the file
     somebody wants precisely BECAUSE the watch is over."""

@@ -1322,6 +1322,36 @@ def intel_ranking(kind: str, chain: str | None = None,
                                exclude_bots=not include_bots)
 
 
+@router.get("/intel/rankings/{kind}/export")
+def intel_ranking_export(kind: str, fmt: str = Query("txt"),
+                         chain: str | None = None,
+                         limit: int = Query(200, le=500), window: str = "all",
+                         include_bots: int = 0,
+                         authorization: str | None = Header(default=None)):
+    """One ranking as a file (§17).
+
+    The same `wallet_perf.ranking` call the list route makes, with the same
+    arguments, so the rows in the file are the rows on the screen rather than
+    two functions that agree today. The floor travels in the file's own header
+    because a league table read without it is a list of names.
+    """
+    _auth(authorization)
+    if kind not in wallet_perf.RANKINGS:
+        raise HTTPException(404, f"no ranking {kind!r}; available "
+                                 f"{sorted(wallet_perf.RANKINGS)}")
+    if window not in wallet_perf.WINDOWS:
+        raise HTTPException(400, f"window must be one of "
+                                 f"{list(wallet_perf.WINDOWS)}")
+    bundle = wallet_perf.ranking(kind, chain=chain, limit=limit, window=window,
+                                 exclude_bots=not include_bots)
+    out = wallet_export.render("ranking", fmt, bundle)
+    if out is None:
+        raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
+    body, media, filename = out
+    return Response(content=body, media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"'})
+
+
 @router.post("/intel/compare")
 async def intel_compare(request: Request,
                         authorization: str | None = Header(default=None)):

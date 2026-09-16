@@ -21,6 +21,8 @@ import {
   Badge, Body, Chain, Freshly, Panel, Tabs, WalletLink, ago, num, pct, usd,
 } from "../lib/ui";
 import ClearFilters from "../components/ClearFilters";
+import { ExportMenu } from "../components/WalletActions";
+import { download } from "../lib/api";
 
 interface Row {
   chain: string;
@@ -290,6 +292,17 @@ export default function Rankings() {
         )}
               <span className="spacer" />
         <ColumnChooser choice={choice} />
+        <ExportMenu
+          label="Download ranking"
+          run={(fmt) => {
+            const p = new URLSearchParams({ fmt, window: win, limit: "200" });
+            if (chain) p.set("chain", chain);
+            if (bots) p.set("include_bots", "1");
+            // The same parameters the list is showing, so the file is the
+            // screen rather than a second opinion about it.
+            return download(`/intel/rankings/${kind}/export?${p}`);
+          }}
+        />
         <SavedViews page="rankings" />
       </div>
 

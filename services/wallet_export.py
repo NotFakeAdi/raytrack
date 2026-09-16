@@ -33,6 +33,12 @@ from data.models import norm_address
 from data.repo import safe
 from services import wallet_intel, wallet_perf
 
+# Named rather than written inline. Every file this module produces is built by
+# joining lines, and a literal escape is the one thing that does not survive
+# being edited through a shell heredoc here -- which has silently turned a
+# join into a syntax error more than once.
+LF = chr(10)
+
 # A hard ceiling on one file. Streaming would be better and is not the current
 # bottleneck; what matters is that a request for everything cannot read a
 # million rows into memory to serve one browser.
@@ -948,6 +954,55 @@ def dormant_csv(bundle: dict) -> str:
                 DORMANT_COLUMNS)
 
 
+def ranking_txt(bundle: dict) -> str:
+    """One ranking as a readable file.
+
+    The metric and its floor lead, because a ranking read without them is a
+    league table with no idea what it ranks or how much evidence a row needed
+    to appear -- and a thin-sample row sitting next to a proven one is exactly
+    what `MIN_SAMPLES` exists to keep apart.
+    """
+    m = bundle.get("meta") or {}
+    rows = bundle.get("rows") or []
+    head = f"window: {m.get('window') or 'all'}"
+    if m.get("chain"):
+        head += f" - chain: {m['chain']}"
+    if m.get("excludes_bots"):
+        head += " - bots excluded"
+    out = [f"RAYTRACK -- {m.get('title') or m.get('kind') or 'ranking'}",
+           head,
+           f"floor: {m.get('floor_note') or 'not stated'}",
+           f"rows: {len(rows)}",
+           f"generated: {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}",
+           ""]
+    for i, r in enumerate(rows, 1):
+        value = r.get("value")
+        out.append(f"{i:>3}. {r.get('wallet') or '?'}  [{r.get('chain') or '?'}]")
+        # "not enough evidence" rather than a blank or a zero: the whole point
+        # of the sample floor is that those are different answers.
+        out.append(f"     {m.get('title') or 'value'}: "
+                   + ("not enough evidence" if value is None else str(value)))
+        if r.get("sample") is not None:
+            out.append(f"     sample: {r['sample']}")
+        out.append("")
+    return LF.join(out)
+
+
+def ranking_csv(bundle: dict) -> str:
+    rows = bundle.get("rows") or []
+    m = bundle.get("meta") or {}
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator=LF)
+    w.writerow(["rank", "chain", "wallet", m.get("kind") or "value", "sample"])
+    for i, r in enumerate(rows, 1):
+        # Empty, never 0. A wallet with too little history to judge did not
+        # score nothing, and a spreadsheet will happily average a zero.
+        w.writerow([i, r.get("chain"), r.get("wallet"),
+                    "" if r.get("value") is None else r.get("value"),
+                    "" if r.get("sample") is None else r.get("sample")])
+    return buf.getvalue()
+
+
 # ---------------------------------------------------------------- facade
 
 FORMATS = ("txt", "csv", "json")
@@ -972,6 +1027,10 @@ def render(kind: str, fmt: str, bundle: dict) -> tuple[str, str, str] | None:
     elif kind == "dormant":
         stem = f"raytrack-dormant-wallets-{day}"
         body = {"txt": dormant_txt, "csv": dormant_csv,
+                "json": as_json}[fmt](bundle)
+    elif kind == "ranking":
+        stem = f"raytrack-ranking-{m.get('kind') or 'metric'}-{day}"
+        body = {"txt": ranking_txt, "csv": ranking_csv,
                 "json": as_json}[fmt](bundle)
     elif kind == "wallet":
         addr = m.get("wallet") or "wallet"

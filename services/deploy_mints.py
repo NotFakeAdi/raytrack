@@ -313,10 +313,19 @@ def backlog_blocks(ch) -> int | None:
 
 
 def _size_refusal(text: str) -> bool:
-    """A node saying the range was too big -- as opposed to being down."""
+    """A node saying the range was too big -- as opposed to being down.
+
+    Robinhood's node says it as "logs matched by query exceeds limit of
+    10000" (code -32000). That wording matched none of these, so a dense range
+    was treated as an outage: no narrowing, the pass ended on the error, and
+    the scan fell 59,161 blocks behind in a day (measured 2026-09-16, after
+    sitting 216 blocks behind that morning).
+    """
     t = text.lower()
     return ("too large" in t or "413" in t or "limit exceeded" in t
-            or "-32020" in t or "response size" in t)
+            or "-32020" in t or "response size" in t
+            or "exceeds limit" in t or "query exceeds" in t
+            or "too many logs" in t or "more than 10000" in t)
 
 
 async def _read_window(client, url: str, lo: int, hi: int, out: dict):

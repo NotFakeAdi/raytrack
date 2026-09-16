@@ -1057,16 +1057,22 @@ def _value_coverage(rows: list) -> dict:
     for r in rows:
         keys = [band(r)] + (["launchpad"] if r.get("protocol") else [])
         st = r.get("status")
+        # Stale FIRST, and "assessed" from `assessed_at`: the free sweep marks
+        # a stale row FILTERED, so reading the status called every launch the
+        # queue lost "assessed" -- production read 0 stale in every band on
+        # a day that was 32% stale.
+        stale = r.get("excluded") == "STALE"
+        assessed = bool(r.get("assessed_at")) and not stale
         for k in keys:
             b = out[k]
             b["detected"] += 1
-            if st in _ASSESSED:
-                b["assessed"] += 1
-            elif r.get("excluded") == "STALE":
+            if stale:
                 b["stale"] += 1
+            elif assessed:
+                b["assessed"] += 1
             elif st in (RAW, QUEUED, FAILED):
                 b["waiting"] += 1
-        if st in _ASSESSED:
+        if assessed:
             assessed_total += 1
     for b in out.values():
         done = b["assessed"] + b["stale"]

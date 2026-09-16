@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.16.146",
+        "headline": "Robinhood launch detection catches up again",
+        "fixed": [
+            "<b>Robinhood launches were being found late again.</b> Its "
+            "network started refusing busy stretches with a message the scan "
+            "did not recognise as \"ask for less\", so it stopped at the refusal "
+            "every time and fell about an hour and a half behind. It now "
+            "narrows the range and carries on, as it already did for Base.",
+        ],
+        "notes": [
+            "<b>No change to alert thresholds.</b> The dashboard's queue view "
+            "also now counts launches lost to staleness correctly — it had "
+            "been reporting them as checked.",
+        ],
+    },
+    {
         "version": "2026.09.16.145",
         "headline": "Buttons respect a locked room, and the dashboard gets deeper",
         "fixed": [

@@ -26021,11 +26021,14 @@ def test_queue_outcomes_measure_value_coverage_and_creation_precision():
     from data import deploy_store as dst
     rows = [
         {"status": "ENRICHED", "priority": 55, "protocol": "pump_fun", "excluded": None,
-         "chain": "solana", "source": "gt", "creation_state": None},
-        {"status": "RAW", "priority": 45, "protocol": None, "excluded": "STALE",
+         "chain": "solana", "source": "gt", "creation_state": None,
+         "assessed_at": 1789000000},
+        # The free sweep marks a stale row FILTERED: it is LOST, not assessed.
+        {"status": "FILTERED", "priority": 45, "protocol": None, "excluded": "STALE",
          "chain": "base", "source": "rpc_first_mint", "creation_state": "CREATION_CONFIRMED"},
         {"status": "FILTERED", "priority": 5, "protocol": None, "excluded": "ESTABLISHED_TOKEN",
-         "chain": "base", "source": "rpc_first_mint", "creation_state": "CREATION_REFUTED"},
+         "chain": "base", "source": "rpc_first_mint", "creation_state": "CREATION_REFUTED",
+         "assessed_at": 1789000100},
         {"status": "QUEUED", "priority": None, "protocol": None, "excluded": None,
          "chain": "base", "source": "rpc_first_mint", "creation_state": None},
     ]
@@ -26039,6 +26042,17 @@ def test_queue_outcomes_measure_value_coverage_and_creation_precision():
     check("proven new / proven existing / unproven",
           (c["confirmed"], c["refuted"], c["unproven"]), (1, 1, 1))
     check("established share", c["established_pct"], 33.3)
+
+
+def test_a_node_saying_the_log_query_is_too_big_is_a_size_refusal():
+    """Robinhood's node refuses a dense range with "logs matched by query
+    exceeds limit of 10000". Unrecognised, every pass ended on it and the
+    scan fell 59,161 blocks behind; recognised, the window narrows."""
+    from services import deploy_mints as dm
+    msg = ("getLogs: RuntimeError: {'code': -32000, 'message': 'logs matched "
+           "by query exceeds limit of 10000'}")
+    check("Robinhood's wording is a size refusal", dm._size_refusal(msg), True)
+    check("an outage still is not", dm._size_refusal("429 Too Many Requests"), False)
 
 
 def test_a_ranking_floor_can_be_raised_never_lowered():

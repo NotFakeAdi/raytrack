@@ -132,6 +132,10 @@ PARTIAL = "PARTIAL"                      # attributed, but only weakly
 NOT_DETECTED = "NOT_DETECTED"            # program KNOWN, checked, nothing seen
 UNVERIFIED = "UNVERIFIED"                # no program confirmed; cannot say
 UNSUPPORTED = "UNSUPPORTED"              # not attributable here at all, ever
+# Part 28. The feed that would have seen this platform was not answering, so
+# a quiet window proves nothing. Distinct from NOT_DETECTED, which is a
+# checked silence, and from UNVERIFIED, which is a gap in what we can prove.
+ERROR = "ERROR"
 
 # Kept as an alias so older callers and stored rows keep meaning what they
 # meant. `UNPROVEN` was this file's word for both of the two states above.

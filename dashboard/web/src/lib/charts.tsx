@@ -76,12 +76,16 @@ export function LineChart({
   format = (v: number) => v.toFixed(0),
   zeroLine = false,
   note,
+  markers = [],
 }: {
   points: Point[];
   height?: number;
   format?: (v: number) => string;
   zeroLine?: boolean;
   note?: string;
+  /** Vertical ticks at moments that really happened (an alert, a detection).
+   *  Only drawn inside the plotted range; nothing is interpolated. */
+  markers?: { x: number; label: string; kind?: string }[];
 }) {
   const real = points.filter((p) => p.y !== null) as { x: number; y: number }[];
   if (real.length < 2)
@@ -128,6 +132,12 @@ export function LineChart({
         )}
         {runs.map((d, i) => (
           <path key={i} d={d} fill="none" strokeWidth="1.8" className="series" />
+        ))}
+        {markers.filter((m) => m.x >= x0 && m.x <= x1).map((m, i) => (
+          <line key={`m${i}`} x1={px(m.x)} x2={px(m.x)} y1={pad.t} y2={H - pad.b}
+                className={`marker marker-${m.kind ?? "event"}`}>
+            <title>{m.label}</title>
+          </line>
         ))}
       </svg>
       <div className="chart-legend">

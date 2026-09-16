@@ -21,6 +21,8 @@ export interface Event {
   target: string | number;
   token?: string;
   wallet?: string;
+  /** Grouped provider errors: how many identical failures this row stands for. */
+  count?: number;
 }
 
 const ICON: Record<string, string> = {
@@ -70,14 +72,19 @@ export default function ActivityFeed({
   interval = 10,
   title = "Live activity",
   compact,
+  query = "",
 }: {
   limit?: number;
   interval?: number;
   title?: string;
   compact?: boolean;
+  /** Extra filters (`&chain=…&kinds=…`), already encoded. The page that owns
+   *  the filters passes the same string to its own read, so the two share
+   *  one request in the live store. */
+  query?: string;
 }) {
   const nav = useNavigate();
-  const live = useLive<{ events: Event[] }>(`/activity?limit=${limit}`, {
+  const live = useLive<{ events: Event[] }>(`/activity?limit=${limit}${query}`, {
     interval,
     isEmpty: (d) => !(d as { events: Event[] }).events?.length,
   });
@@ -94,7 +101,9 @@ export default function ActivityFeed({
       </header>
       <Body
         live={live}
-        empty="Nothing has happened in the last 24 hours. The bot records alerts, scans, watches and provider failures here as they occur."
+        empty={query
+          ? "Nothing matches these filters in this window. Nothing is broken — widen the time range or clear a filter."
+          : "Nothing has happened in the last 24 hours. The bot records alerts, scans, watches and provider failures here as they occur."}
       >
         {(d) => (
           <ol className={`feed ${compact ? "compact" : ""}`}>
@@ -111,6 +120,9 @@ export default function ActivityFeed({
                     {ICON[e.kind] ?? "•"}
                   </span>
                   <Badge tone={tone(e)}>{e.label}</Badge>
+                  {e.count != null && e.count > 1 && (
+                    <b className="warn" title="identical failures, grouped">× {e.count}</b>
+                  )}
                   {e.chain && <Chain chain={e.chain} />}
                   <span className="feed-title">{e.title}</span>
                   <span className="feed-detail">

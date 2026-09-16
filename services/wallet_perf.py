@@ -448,7 +448,8 @@ RANKINGS: dict[str, dict] = {
 
 @safe({"rows": [], "meta": {}})
 def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
-            window: str = DEFAULT_WINDOW, exclude_bots: bool = True) -> dict:
+            window: str = DEFAULT_WINDOW, exclude_bots: bool = True,
+            min_sample: int | None = None) -> dict:
     """One ranking, one GROUP BY, one floor enforced in SQL.
 
     `exclude_bots` defaults ON, per §7. A wallet with no bot score is NOT
@@ -461,6 +462,9 @@ def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
         return {"rows": [], "meta": {"error": f"unknown ranking {kind!r}",
                                      "available": sorted(RANKINGS)}}
     cut = _cutoff(window)
+    # Part 21: an operator may RAISE a ranking's floor, never lower it. The
+    # ranking's own minimum is what makes a place on the list mean anything.
+    floor = max(int(spec["min"]), int(min_sample or 0))
     args: list = []
     where = ["1=1"]
     if chain:
@@ -494,7 +498,7 @@ def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
             f"{' AND (b.score IS NULL OR b.score < 60)' if exclude_bots else ''} "
             f"GROUP BY p.chain, p.wallet HAVING COUNT(*) >= ? "
             f"ORDER BY SUM(p.realised_usd) DESC LIMIT ?",
-            tuple(pargs) + (spec["min"], limit)) or []
+            tuple(pargs) + (floor, limit)) or []
         for r in rows:
             r["win_rate"] = (round(100.0 * r["wins"] / r["closed"], 1)
                              if r["closed"] else None)
@@ -502,7 +506,7 @@ def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
                             if r.get("cost") else None)
             r["metric"] = r["realised"]
             r["sample"] = r["closed"]
-        return {"rows": rows, "meta": _meta(spec, kind, window, exclude_bots)}
+        return {"rows": rows, "meta": _meta(spec, kind, window, exclude_bots, floor)}
 
     if kind == "dca":
         pw = ["p.buys > 1"]
@@ -520,11 +524,11 @@ def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
             f"{' AND (b.score IS NULL OR b.score < 60)' if exclude_bots else ''} "
             f"GROUP BY p.chain, p.wallet HAVING COUNT(*) >= ? "
             f"ORDER BY COUNT(*) DESC, SUM(p.buys) DESC LIMIT ?",
-            tuple(pargs) + (spec["min"], limit)) or []
+            tuple(pargs) + (floor, limit)) or []
         for r in rows:
             r["metric"] = r["staged"]
             r["sample"] = r["staged"]
-        return {"rows": rows, "meta": _meta(spec, kind, window, exclude_bots)}
+        return {"rows": rows, "meta": _meta(spec, kind, window, exclude_bots, floor)}
 
     if kind == "dormant":
         rows = engine.query(
@@ -540,11 +544,11 @@ def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
             f"WHERE {w} AND i.dormancy_confidence IS NOT NULL{bot_where}"
             f"GROUP BY o.chain, o.wallet HAVING COUNT(*) >= ? "
             f"ORDER BY AVG(i.dormancy_confidence) DESC, COUNT(*) DESC LIMIT ?",
-            tuple(args) + (spec["min"], limit)) or []
+            tuple(args) + (floor, limit)) or []
         for r in rows:
             r["metric"] = r["confidence"]
             r["sample"] = r["signals"]
-        return {"rows": rows, "meta": _meta(spec, kind, window, exclude_bots)}
+        return {"rows": rows, "meta": _meta(spec, kind, window, exclude_bots, floor)}
 
     if kind == "fresh":
         rows = engine.query(
@@ -557,11 +561,11 @@ def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
             f"OR o.labels LIKE '%fresh%'){bot_where}"
             f"GROUP BY o.chain, o.wallet HAVING COUNT(*) >= ? "
             f"ORDER BY COUNT(*) DESC, AVG(o.signal_score) DESC LIMIT ?",
-            tuple(args) + (spec["min"], limit)) or []
+            tuple(args) + (floor, limit)) or []
         for r in rows:
             r["metric"] = r["signals"]
             r["sample"] = r["signals"]
-        return {"rows": rows, "meta": _meta(spec, kind, window, exclude_bots)}
+        return {"rows": rows, "meta": _meta(spec, kind, window, exclude_bots, floor)}
 
     if kind == "smart_money":
         cw = ["s.kind='smart_money'", "s.score IS NOT NULL"]
@@ -580,7 +584,7 @@ def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
             f"WHERE {' AND '.join(cw)}"
             f"{' AND (b.score IS NULL OR b.score < 60)' if exclude_bots else ''} "
             f"ORDER BY s.score DESC LIMIT ?", tuple(cargs) + (limit,)) or []
-        return {"rows": rows, "meta": _meta(spec, kind, window, exclude_bots)}
+        return {"rows": rows, "meta": _meta(spec, kind, window, exclude_bots, floor)}
 
     if kind == "discovery":
         cw = ["w.discovery_value IS NOT NULL"]
@@ -598,8 +602,8 @@ def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
             f"WHERE {' AND '.join(cw)} AND COALESCE(w.discovery_count,0) >= ?"
             f"{' AND (b.score IS NULL OR b.score < 60)' if exclude_bots else ''} "
             f"ORDER BY w.discovery_value DESC LIMIT ?",
-            tuple(cargs) + (spec["min"], limit)) or []
-        return {"rows": rows, "meta": _meta(spec, kind, window, exclude_bots)}
+            tuple(cargs) + (floor, limit)) or []
+        return {"rows": rows, "meta": _meta(spec, kind, window, exclude_bots, floor)}
 
     # The outcome-shaped rankings share one query and differ only in what they
     # rank on -- written once so a fix to the join reaches all four.
@@ -627,17 +631,20 @@ def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
         f"{bot_where}"
         f"GROUP BY o.chain, o.wallet HAVING COUNT(*) >= ? "
         f"ORDER BY metric DESC, COUNT(*) DESC LIMIT ?",
-        tuple(args) + (spec["min"], limit)) or []
-    return {"rows": rows, "meta": _meta(spec, kind, window, exclude_bots)}
+        tuple(args) + (floor, limit)) or []
+    return {"rows": rows, "meta": _meta(spec, kind, window, exclude_bots, floor)}
 
 
-def _meta(spec: dict, kind: str, window: str, exclude_bots: bool) -> dict:
+def _meta(spec: dict, kind: str, window: str, exclude_bots: bool,
+          floor: int | None = None) -> dict:
+    floor = int(floor if floor is not None else spec["min"])
     return {
         "kind": kind, "title": spec["title"], "note": spec["note"],
         "window": window,
-        "min_sample": spec["min"], "sample_unit": spec["unit"],
+        "min_sample": floor, "base_min_sample": spec["min"],
+        "sample_unit": spec["unit"],
         "excludes_bots": exclude_bots,
-        "floor_note": (f"Wallets with fewer than {spec['min']} "
+        "floor_note": (f"Wallets with fewer than {floor} "
                        f"{spec['unit']} are not ranked at all - a floor, not a "
                        f"filter applied afterwards."),
         "bot_note": ("Wallets scoring 60+ on automation are hidden. A wallet "

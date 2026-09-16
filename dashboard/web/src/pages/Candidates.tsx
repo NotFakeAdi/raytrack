@@ -10,8 +10,10 @@
 // the toggle for "everything considered" is one click away and the blockers
 // travel with each row.
 
-import { useState } from "react";
 import { useNavigate } from "react-router-dom";
+import ChainTabs from "../components/ChainTabs";
+import { usePeek } from "../components/QuickView";
+import { useUrlState } from "../lib/urlstate";
 import { ScoreChip } from "../components/DataTable";
 import { StatusControl } from "../components/WalletActions";
 import Lifecycle from "../components/Lifecycle";
@@ -42,13 +44,30 @@ interface Candidate {
   score_detail: { reason?: string; missing?: string[] } | null;
 }
 
+// Part 19. OBSERVED → SUGGESTED → CANDIDATE → APPROVED → WATCHER → TRACKED,
+// with the two ways out. Each tab's number is its own list counted by the
+// same rule on the server, so the counter and the cards can never disagree.
+const TABS: [string, string, string][] = [
+  ["suggested", "Suggested", "the evidence clears the bar; nobody has decided yet"],
+  ["all", "All considered", "every scored wallet not yet triaged, cleared or not"],
+  ["candidate", "Candidate", "a person marked it for review"],
+  ["approved", "Approved", "a person reviewed it and kept it"],
+  ["watcher", "Watcher", "approved for recurring checks"],
+  ["ignored", "Ignored", "a person set it aside"],
+  ["snoozed", "Snoozed", "set aside for now"],
+];
+
 export default function Candidates() {
-  const [all, setAll] = useState(false);
-  const live = useLive<{ rows: Candidate[] }>(
-    `/intel/candidates?limit=60&all=${all ? 1 : 0}`,
+  const [tab, setTab] = useUrlState<string>("tab", "suggested", TABS.map((t) => t[0]));
+  const [chain] = useUrlState<string>("chain", "");
+  const [, peek] = usePeek();
+  const live = useLive<{ rows: Candidate[]; counts: Record<string, number> }>(
+    `/intel/candidates?limit=60&tab=${tab}${chain ? `&chain=${chain}` : ""}`,
     { interval: 90, isEmpty: (d) => !(d as { rows: unknown[] }).rows?.length },
   );
   const nav = useNavigate();
+  const counts = live.data?.counts;
+  const all = tab === "all";
   const th = live.data?.rows?.[0]?.recommend?.thresholds;
 
   return (
@@ -64,11 +83,21 @@ export default function Candidates() {
 
       <Lifecycle here="CANDIDATE" />
 
+      <div className="tabs" role="tablist" aria-label="Lifecycle stage">
+        {TABS.map(([k, label, what]) => (
+          <button key={k} className={tab === k ? "active" : ""} title={what}
+                  onClick={() => setTab(k)}>
+            {label} <span className="muted">{counts?.[k] != null ? counts[k] : "—"}</span>
+          </button>
+        ))}
+        <span className="tabs-note muted small">
+          Tracked wallets are the bot's own list — see <a href="/admin/wallets">Wallets</a>.
+        </span>
+      </div>
+
       <div className="filters">
-        <label className="check">
-          <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />
-          Show everything considered, including what did not clear the bar
-        </label>
+        <ChainTabs />
+        <span className="note">{TABS.find((t) => t[0] === tab)?.[2]}</span>
         {th && (
           <span className="note">
             Bar: discovery ≥ {th.min_value} · ≥ {th.min_observations} sightings ·
@@ -82,7 +111,9 @@ export default function Candidates() {
         empty={
           all
             ? "No wallet has been scored yet. Discovery value needs three sightings and three graded outcomes, so the queue fills over days rather than minutes."
-            : "Nothing is being suggested right now. Tick the box above to see what was considered and why it did not clear the bar."
+            : tab === "suggested"
+              ? "Nothing is being suggested right now. Nothing is broken — open All considered to see what was scored and why it did not clear the bar."
+              : `No wallet is in this stage${chain ? ` on ${chain}` : ""}. A wallet only arrives here when a person moves it.`
         }
       >
         {(d) => (
@@ -165,6 +196,9 @@ export default function Candidates() {
                 <footer>
                   <button onClick={() => nav(`/admin/wallets/${c.chain}/${c.address}`)}>
                     Open dossier
+                  </button>
+                  <button className="ghost" onClick={() => peek("wallet", c.chain, c.address)}>
+                    Quick view
                   </button>
                   <StatusControl
                     chain={c.chain}

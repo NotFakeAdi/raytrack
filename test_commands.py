@@ -108,17 +108,38 @@ async def main():
     check("bad callback ignored safely",
           [m for m, _ in tg_calls] == ["answerCallbackQuery"], str(tg_calls))
     r = await run("/settings"); check("/settings shows knobs", "min_buy_sol" in r, r)
-    r = await run("/id");       check("/id returns chat id", str(GROUP) in r, r)
-    r = await run("/help");     check("/help lists commands", "/check" in r, r)
+    # Help is a panel of sections now, not a flat list of slash commands.
+    r = await run("/help")
+    check("/help opens the help panel", "Help" in r, r)
+    check("/help names the four jobs",
+          all(w in r for w in ("Tracking", "Auditing", "Watching", "Deployments")), r)
+
+    # Retired commands. /id, /tier and /mute were removed from the bot; they
+    # must stay silent rather than raise or reply with a half-working answer.
+    for gone in ("/id", "/tier DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263 B",
+                 "/mute 5", "/unmute"):
+        r = await run(gone)
+        check(f"retired {gone.split()[0]} stays silent", r == "", r)
 
     print("\nmutation + authorisation")
+    # add, remove and set act on the ROOM they are typed in (commands.py,
+    # ADMIN_ONLY): any member of an unlocked room manages that room's list and
+    # thresholds. What must hold is that a LOCKED room cannot, and that the
+    # owner-only commands stay owner-only.
     NEW = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"
-    r = await run(f"/add {NEW} A", uid=STRANGER)
-    check("stranger cannot /add", "not authorised" in r, r)
-    check("wallet not added", NEW not in store.all())
+    LOCKED = -1
+    r = await run(f"/add {NEW} A", uid=STRANGER, chat=LOCKED)
+    # The first message a locked room sends gets the greeting; later ones the
+    # shorter lock notice. Either way it is a refusal, never the command.
+    notice = lambda r: "locked" in r or "private bot" in r  # noqa: E731
+    check("a locked room cannot /add", notice(r) and "added" not in r, r)
+    check("wallet not added from a locked room", NEW not in store.all())
 
-    r = await run(f"/add {NEW} A")
-    check("admin can /add", "added as A-tier" in r, r)
+    r = await run("/newcode", uid=STRANGER)
+    check("owner-only command refused to a member", "not for you" in r, r)
+
+    r = await run(f"/add {NEW} A", uid=STRANGER)
+    check("a member of an unlocked room can /add to it", "added as A-tier" in r, r)
     check("store updated", store.get(NEW) is not None)
     check("persisted to disk",
           NEW in open(pathlib.Path(TMP) / "wallets.json", encoding="utf8").read())
@@ -126,36 +147,50 @@ async def main():
     r = await run(f"/add {NEW} A"); check("duplicate rejected", "already tracked" in r, r)
     r = await run("/add notanaddress"); check("bad address rejected", "usage" in r, r)
 
-    r = await run(f"/tier {NEW} B"); check("/tier moves tier", "moved to B-tier" in r, r)
-    check("tier really changed", store.get(NEW)["tier"] == "B")
+    r = await run(f"/remove {NEW}")
+    check("/remove unfollows it in this room", "no longer followed here" in r, r)
+    r = await run("/remove DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPBnot")
+    check("/remove of an address nobody tracks does not claim success",
+          "no longer followed here" not in r, r)
 
-    r = await run(f"/remove {NEW}"); check("/remove works", "removed" in r, r)
-    check("gone from store", store.get(NEW) is None)
-
-    print("\nsettings + mute")
-    r = await run("/set min_buy_sol 2.5")
-    check("/set updates value", "min_buy_sol = 2.5" in r, r)
+    print("\nsettings")
     import config
-    check("config live-updated", config.MIN_BUY_SOL == 2.5)
-    store.reload(); store.load_settings()
-    check("survives reload", config.MIN_BUY_SOL == 2.5)
+    before = config.MIN_BUY_SOL
+    r = await run("/set min_buy_sol 2.5")
+    check("/set updates this room's value", "is now <b>2.5</b> here" in r, r)
+    check("and does not rewrite the global default", config.MIN_BUY_SOL == before,
+          str(config.MIN_BUY_SOL))
+    r = await run("/settings")
+    check("/settings shows this chat's thresholds", "this chat" in r, r)
 
     r = await run("/set nonsense 5"); check("unknown key rejected", "unknown setting" in r, r)
     r = await run("/set min_buy_sol abc"); check("bad value rejected", "not a valid" in r, r)
 
-    r = await run("/mute 5"); check("/mute engages", "muted for 5" in r, r)
-    check("store.muted() > 0", store.muted() > 0)
-    import alerts
-    check("muted blocks alerts", not await alerts.send(None, "x", "m"))
-    r = await run("/unmute"); check("/unmute resumes", "resumed" in r, r)
-    check("store.muted() == 0", store.muted() == 0)
-
-    r = await run("/mute 5", uid=STRANGER); check("stranger cannot /mute", "not authorised" in r, r)
-
     print("\nchat scoping")
-    sent.clear()
-    await commands.handle(None, msg("/status", uid=STRANGER, chat=-1))
-    check("ignores unknown chat", not sent)
+    r = await run("/status", uid=STRANGER, chat=LOCKED)
+    check("a locked room gets a lock notice, not the command",
+          notice(r) and f"{a0 + b0}" not in r, r)
+    r = await run(f"/set min_buy_sol 9", uid=STRANGER, chat=LOCKED)
+    check("and cannot change settings", notice(r) and "is now" not in r, r)
+
+    # Buttons outlive access: a list button pressed in a locked room (an old
+    # message, or data sent by a custom client) is acknowledged and nothing
+    # else -- it must not page through the tracked wallets there.
+    tg_calls.clear(); sent.clear()
+    await commands.handle_callback(None, {
+        "id": "cbL", "data": "p|list|A|1",
+        "from": {"id": STRANGER},
+        "message": {"chat": {"id": LOCKED}, "message_id": 7}})
+    check("a callback in a locked room only acknowledges the press",
+          [m for m, _ in tg_calls] == ["answerCallbackQuery"] and not sent,
+          str(tg_calls))
+    tg_calls.clear()
+    await commands.handle_callback(None, {
+        "id": "cbO", "data": "p|list|A|1",
+        "from": {"id": ADMIN},
+        "message": {"chat": {"id": LOCKED}, "message_id": 7}})
+    check("the owner's press is not blocked by the room's lock",
+          "editMessageText" in [m for m, _ in tg_calls], str(tg_calls))
 
     print()
     if fails:
@@ -165,6 +200,9 @@ async def main():
     else:
         print("ALL COMMAND TESTS PASS")
     shutil.rmtree(TMP, ignore_errors=True)
+    return len(fails)
 
 
-asyncio.run(main())
+# The exit status is the verdict. This script used to print FAILURES and exit
+# 0, so a runner reading exit codes counted a failing suite as a passing one.
+raise SystemExit(1 if asyncio.run(main()) else 0)

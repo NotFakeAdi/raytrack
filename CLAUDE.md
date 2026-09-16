@@ -361,6 +361,13 @@ spelling and translated in `engine.py`; the type tokens (`PK_`, `JSON_`,
 `INT_`, `REAL_`, `BOOL_`, `TEXT_`) are uppercase and distinctive so a
 substitution cannot hit a column name.
 
+**`BOOL_` is `BOOLEAN` on Postgres and `INTEGER` on SQLite.** So `ok=0`,
+`rate_limited=1` and `SUM(cache_hit)` work on SQLite and raise on Postgres
+(`boolean = integer`, `sum(boolean)`), and so do integer parameters written
+into those columns. Write new SQL as `NOT ok`, `CASE WHEN rate_limited THEN 1
+ELSE 0 END`. Older queries in `data/usage.py` and elsewhere still use the
+integer spellings -- a static finding, not yet run against Postgres.
+
 Three rules the schema enforces, each of which was a bug once:
 
 - **Chain is part of identity.** Every unique constraint naming an address
@@ -717,6 +724,12 @@ cd dashboard/web && npm run build   # tsc -b && vite build
 | `src/components/WalletActions.tsx` | Every per-wallet control. §29: no decorative buttons |
 | `src/components/WalletTrackPanel.tsx` | The wallet tracking form, built from `/intel/tracking/vocabulary` |
 | `src/components/TokenWallets.tsx` | A token's observed wallets, twelve views over one batched fetch |
+| `src/components/QuickView.tsx` | Slide-over quick views for token, wallet, alert, deployment and launchpad. Mounted ONCE in `App.tsx`; any page opens one with `usePeek()` → `?peek=kind:chain:id`. Stored reads only |
+| `src/components/ChainTabs.tsx` | ALL · SOLANA · ETHEREUM · BASE · BNB · ROBINHOOD, from the backend's registry, bound to `chain` in the URL (or controlled) |
+| `src/components/ClearFilters.tsx` | Active filters as removable chips plus Clear all; each removal also drops `offset`/`page` |
+| `src/components/Pager.tsx` | "1–100 of 3,654" with first/previous/next/last, for endpoints that return `total` |
+| `src/pages/DeploymentDetail.tsx` | `/admin/deployments/:chain/:token`: evidence, the pipeline trail with the FIRST stopping reason, per-chat verdicts, cards (`/deployments/detail`) |
+| `src/pages/LaunchpadDetail.tsx` | `/admin/deployments/launchpads/:key`: state at 24h and 7d, how it is identified, recent launches |
 
 ### Verifying it
 
@@ -741,6 +754,17 @@ clears `offset`/`page` itself for exactly this reason — do not "tidy" that out
 that needs data gets a section on `/command`, not its own `useLive`. Two
 readers of the SAME path cost one request, so a component and its page should
 agree on the path and interval (see `Activity.tsx`).
+
+**A component that polls is a poll on the page that mounts it.**
+`ActivityFeed`, `TokenWallets` and `TrackingPanel` fetch for themselves, so
+mounting one on the Command Centre added a clock the `useLive` regex in
+`test_the_command_centre_is_one_request` could not see. The test now names
+them; home-page data goes on `/command`.
+
+**`isEmpty` on a live read replaces the page's own empty state.** `Body`
+renders its generic "Nothing recorded yet." for `state === "empty"` before the
+children run, so a page that explains its emptiness (Watchers: why 0, what to
+do, three buttons) must not pass `isEmpty`.
 
 **A text filter written to the URL per keystroke is a request per keystroke.**
 Keep the typed value local and write it after a pause (`Tokens.tsx`).
@@ -784,6 +808,16 @@ every later route test against that token. Set `os.environ["ADMIN_API_TOKEN"]`
 only. This cost a debugging round when the failure landed three test names away
 from the cause — tests run in sorted order, so the blast radius is "everything
 alphabetically after you".
+
+**Every script-style suite exits non-zero on failure.** `test_commands.py`
+and `test_cards.py` printed FAILURES and exited 0 until `.145`, so a runner
+reading exit codes counted them green. Keep the `raise SystemExit(...)` at the
+bottom of each.
+
+**Inserting a function above a decorated one moves the decorator.** Anchoring
+a new helper on `def target(` leaves `@safe(...)` above the NEW code; the file
+then fails to import and every dashboard route test fails at once. Anchor on
+the decorator line.
 
 ## Two test suites, and why `pytest` is safe now
 

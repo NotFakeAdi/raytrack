@@ -60,6 +60,10 @@ export function lpStatus(
       return { word: "NOT DETECTED", tone: "warn" };
     case "UNVERIFIED":
       return { word: "UNVERIFIED", tone: "muted" };
+    // The feed that would have seen it was not answering: silence proves
+    // nothing, and it must not read like a quiet launchpad.
+    case "ERROR":
+      return { word: "ERROR", tone: "bad" };
     default:
       return { word: p.state.replace(/_/g, " "), tone: "muted" };
   }

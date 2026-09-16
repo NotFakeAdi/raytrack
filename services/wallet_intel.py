@@ -326,32 +326,95 @@ def refresh_all_discovery(limit: int = 2000, stale_after: int = 3600) -> int:
     return n
 
 
+# Part 19: the lifecycle tabs, and the explicit status each one lists. The
+# counts beside the tabs come from the SAME definitions, so a tab can never
+# say 12 while its list shows 3.
+CANDIDATE_TABS = {"suggested": None, "all": None, "candidate": "CANDIDATE",
+                  "approved": "REVIEWED", "watcher": "WATCHER",
+                  "ignored": "IGNORED", "snoozed": "SNOOZED"}
+
+
+def _candidate_rows(limit: int, tab: str, chain: str | None,
+                    scan_all: bool = False) -> list:
+    status = CANDIDATE_TABS.get(tab)
+    where, args = [], []
+    if status:
+        # An explicit status is the list, whether or not discovery scored it.
+        where.append("s.status = ?")
+        args.append(status)
+    else:
+        where.append("w.discovery_value IS NOT NULL")
+        # Already triaged is not a suggestion. A wallet somebody ignored
+        # coming back on the queue every hour is how a queue becomes noise.
+        where.append("COALESCE(s.status,'OBSERVED') IN "
+                     + ("('OBSERVED','INTERESTING')" if tab == "suggested"
+                        else "('OBSERVED','INTERESTING','CANDIDATE')"))
+    if chain:
+        where.append("w.chain = ?")
+        args.append(chain)
+    sql = ("SELECT w.chain, w.address, w.discovery_value, w.discovery_detail, "
+           "w.discovery_count, w.unique_tokens, w.best_signal, w.avg_signal, "
+           "w.worth_usd, w.last_observed_ts, "
+           "COALESCE(s.status,'OBSERVED') AS status "
+           "FROM wallets w "
+           "LEFT JOIN wallet_status s ON s.chain=w.chain AND s.wallet=w.address "
+           f"WHERE {' AND '.join(where)} "
+           "ORDER BY CASE WHEN w.discovery_value IS NULL THEN 1 ELSE 0 END, "
+           "w.discovery_value DESC")
+    if scan_all:
+        return engine.query(sql, tuple(args)) or []
+    return engine.query(sql + " LIMIT ?", (*args, limit)) or []
+
+
+@safe({})
+def candidate_counts(chain: str | None = None) -> dict:
+    """How many wallets each lifecycle tab lists, by the tab's own rule."""
+    out: dict = {}
+    # Suggested needs the stored recommendation, which lives in JSON: decoded
+    # here, over only the scored wallets nobody has triaged -- the same rows
+    # and the same test the Suggested list applies.
+    considered = _candidate_rows(0, "all", chain, scan_all=True)
+    out["all"] = len(considered)
+    out["suggested"] = sum(
+        1 for r in considered
+        if r.get("status") in ("OBSERVED", "INTERESTING")
+        and ((engine.decode(r.get("discovery_detail")) or {})
+             .get("recommend") or {}).get("recommended"))
+    where, args = "", ()
+    if chain:
+        where, args = " WHERE chain = ?", (chain,)
+    by_status = {r["status"]: r["n"] for r in (engine.query(
+        f"SELECT status, COUNT(*) AS n FROM wallet_status{where} GROUP BY status",
+        args) or [])}
+    for tab, status in CANDIDATE_TABS.items():
+        if status:
+            out[tab] = by_status.get(status, 0)
+    return out
+
+
 @safe([])
-def candidates(limit: int = 50, include_recommended_only: bool = True) -> list:
+def candidates(limit: int = 50, include_recommended_only: bool = True,
+               tab: str | None = None, chain: str | None = None) -> list:
     """Wallets worth a person's attention, with the evidence on each.
 
     Recommendation only. Nothing here promotes anything — §41 of the brief is
     explicit that the system recommends and a person approves, and a queue
     that empties itself is a queue nobody reviews.
+
+    `tab` selects a lifecycle stage (Part 19); without one this is the legacy
+    Suggested / everything-considered pair.
     """
-    rows = engine.query(
-        "SELECT w.chain, w.address, w.discovery_value, w.discovery_detail, "
-        "w.discovery_count, w.unique_tokens, w.best_signal, w.avg_signal, "
-        "w.worth_usd, w.last_observed_ts, "
-        "COALESCE(s.status,'OBSERVED') AS status "
-        "FROM wallets w "
-        "LEFT JOIN wallet_status s ON s.chain=w.chain AND s.wallet=w.address "
-        "WHERE w.discovery_value IS NOT NULL "
-        # Already triaged is not a candidate. A wallet somebody ignored coming
-        # back on the queue every hour is how a queue becomes noise.
-        "AND COALESCE(s.status,'OBSERVED') IN ('OBSERVED','INTERESTING','CANDIDATE') "
-        "ORDER BY w.discovery_value DESC LIMIT ?", (limit * 3,)) or []
+    tab = tab if tab in CANDIDATE_TABS else (
+        "suggested" if include_recommended_only else "all")
+    only_recommended = tab == "suggested"
+    rows = _candidate_rows(limit * 3 if only_recommended else limit, tab, chain,
+                           scan_all=only_recommended)
 
     out = []
     for r in rows:
         detail = engine.decode(r.get("discovery_detail")) or {}
         rec = detail.get("recommend") or {}
-        if include_recommended_only and not rec.get("recommended"):
+        if only_recommended and not rec.get("recommended"):
             continue
         r["recommend"] = rec
         r["score_detail"] = detail.get("score")
@@ -658,93 +721,135 @@ ALPHA_MIN_BUY_USD = 25_000.0
 ALPHA_MIN_WORTH_USD = 100_000.0
 
 
+ALPHA_KINDS = ("HIGH_SCORE_SIGNAL", "LARGE_POSITION", "WHALE_EVENT",
+               "NEW_CANDIDATE", "PROMOTION", "RELATIONSHIP")
+
+
 @safe([])
 def alpha(limit: int = 40, since_ts: int | None = None,
-          chain: str | None = None) -> list:
+          chain: str | None = None, kind: str | None = None,
+          min_signal: float | None = None,
+          min_worth: float | None = None) -> list:
     """The high-value events, and only those.
 
     One query per event kind, each with its own bar, merged and sorted. A
     single query with an OR of five conditions would be shorter and would make
     the bars impossible to read or change independently -- and these bars are
     the entire product decision.
+
+    Filters narrow the READ, never the rows after it: `chain` applies to every
+    kind (it used to reach only the three observation kinds, so a Solana-only
+    feed still listed Base candidates and promotions), `kind` skips the other
+    queries entirely, and the two floors can only RAISE a bar. A floor on a
+    value an event does not carry excludes the event rather than treating the
+    missing value as zero.
     """
     cut = since_ts or (_now() - 7 * 86400)
-    args_base: list = [cut]
-    chain_clause = ""
+    want = (lambda k: kind in (None, "", k))
+    sig_floor = max(ALPHA_MIN_SIGNAL, float(min_signal)) if min_signal else None
+    obs_extra, obs_args = "", []
     if chain:
-        chain_clause = " AND o.chain = ?"
-        args_base.append(chain)
+        obs_extra += " AND o.chain = ?"
+        obs_args.append(chain)
+    if min_signal:
+        obs_extra += " AND o.signal_score IS NOT NULL AND o.signal_score >= ?"
+        obs_args.append(float(min_signal))
+    if min_worth:
+        obs_extra += " AND o.worth_usd IS NOT NULL AND o.worth_usd >= ?"
+        obs_args.append(float(min_worth))
+    obs_cols = ("SELECT o.chain, o.wallet, o.token, o.symbol, o.observed_at, "
+                "o.alert_type, o.signal_score, o.buy_usd, o.worth_usd, o.alert_id "
+                "FROM wallet_observations o ")
 
     out: list = []
 
     # 1. A strong signal, whatever kind it was.
-    for r in engine.query(
-            f"SELECT o.chain, o.wallet, o.token, o.symbol, o.observed_at, "
-            f"o.alert_type, o.signal_score, o.buy_usd, o.worth_usd, o.alert_id "
-            f"FROM wallet_observations o "
-            f"WHERE o.observed_at >= ?{chain_clause} AND o.signal_score >= ? "
-            f"ORDER BY o.observed_at DESC LIMIT ?",
-            tuple(args_base) + (ALPHA_MIN_SIGNAL, limit)) or []:
-        out.append({**r, "kind": "HIGH_SCORE_SIGNAL", "ts": r["observed_at"],
-                    "why": f"signal {r['signal_score']:.0f} on "
-                           f"{r.get('alert_type') or 'an alert'}"})
+    if want("HIGH_SCORE_SIGNAL"):
+        for r in engine.query(
+                obs_cols + f"WHERE o.observed_at >= ?{obs_extra} "
+                f"AND o.signal_score >= ? ORDER BY o.observed_at DESC LIMIT ?",
+                (cut, *obs_args, sig_floor or ALPHA_MIN_SIGNAL, limit)) or []:
+            out.append({**r, "kind": "HIGH_SCORE_SIGNAL", "ts": r["observed_at"],
+                        "why": f"signal {r['signal_score']:.0f} on "
+                               f"{r.get('alert_type') or 'an alert'}"})
 
     # 2. A large buy, whatever the score said.
-    for r in engine.query(
-            f"SELECT o.chain, o.wallet, o.token, o.symbol, o.observed_at, "
-            f"o.alert_type, o.signal_score, o.buy_usd, o.worth_usd, o.alert_id "
-            f"FROM wallet_observations o "
-            f"WHERE o.observed_at >= ?{chain_clause} AND o.buy_usd >= ? "
-            f"ORDER BY o.observed_at DESC LIMIT ?",
-            tuple(args_base) + (ALPHA_MIN_BUY_USD, limit)) or []:
-        out.append({**r, "kind": "LARGE_POSITION", "ts": r["observed_at"],
-                    "why": f"bought ${r['buy_usd']:,.0f}"})
+    if want("LARGE_POSITION"):
+        for r in engine.query(
+                obs_cols + f"WHERE o.observed_at >= ?{obs_extra} "
+                f"AND o.buy_usd >= ? ORDER BY o.observed_at DESC LIMIT ?",
+                (cut, *obs_args, ALPHA_MIN_BUY_USD, limit)) or []:
+            out.append({**r, "kind": "LARGE_POSITION", "ts": r["observed_at"],
+                        "why": f"bought ${r['buy_usd']:,.0f}"})
 
     # 3. A wallet worth watching turning up at all.
-    for r in engine.query(
-            f"SELECT o.chain, o.wallet, o.token, o.symbol, o.observed_at, "
-            f"o.alert_type, o.signal_score, o.buy_usd, o.worth_usd, o.alert_id "
-            f"FROM wallet_observations o "
-            f"WHERE o.observed_at >= ?{chain_clause} AND o.worth_usd >= ? "
-            f"ORDER BY o.observed_at DESC LIMIT ?",
-            tuple(args_base) + (ALPHA_MIN_WORTH_USD, limit)) or []:
-        out.append({**r, "kind": "WHALE_EVENT", "ts": r["observed_at"],
-                    "why": f"wallet holding {r['worth_usd']:,.0f} entered"})
+    if want("WHALE_EVENT"):
+        for r in engine.query(
+                obs_cols + f"WHERE o.observed_at >= ?{obs_extra} "
+                f"AND o.worth_usd >= ? ORDER BY o.observed_at DESC LIMIT ?",
+                (cut, *obs_args,
+                 max(ALPHA_MIN_WORTH_USD, float(min_worth or 0)), limit)) or []:
+            out.append({**r, "kind": "WHALE_EVENT", "ts": r["observed_at"],
+                        "why": f"wallet holding {r['worth_usd']:,.0f} entered"})
+
+    # Kinds 4-6 carry no alert-time signal. A signal floor therefore excludes
+    # them rather than letting them through unscored.
+    no_signal_kinds = not min_signal
 
     # 4. A wallet the system newly suggests. The queue moving IS news.
-    for r in engine.query(
-            "SELECT w.chain, w.address AS wallet, w.discovery_value, "
-            "w.discovery_computed_at AS ts, w.discovery_count, w.unique_tokens "
-            "FROM wallets w LEFT JOIN wallet_status s "
-            "ON s.chain=w.chain AND s.wallet=w.address "
-            "WHERE w.discovery_computed_at >= ? AND w.discovery_value >= ? "
-            "AND COALESCE(s.status,'OBSERVED') IN ('OBSERVED','INTERESTING') "
-            "ORDER BY w.discovery_value DESC LIMIT ?",
-            (cut, discovery.CANDIDATE_MIN_VALUE, limit)) or []:
-        out.append({**r, "kind": "NEW_CANDIDATE",
-                    "why": f"discovery value {r['discovery_value']:.0f} over "
-                           f"{r['discovery_count']} sightings"})
+    if want("NEW_CANDIDATE") and no_signal_kinds:
+        extra, args = "", [cut, discovery.CANDIDATE_MIN_VALUE]
+        if chain:
+            extra += " AND w.chain = ?"
+            args.insert(1, chain)
+        if min_worth:
+            extra += " AND w.worth_usd IS NOT NULL AND w.worth_usd >= ?"
+            args.insert(len(args) - 1, float(min_worth))
+        for r in engine.query(
+                "SELECT w.chain, w.address AS wallet, w.discovery_value, "
+                "w.discovery_computed_at AS ts, w.discovery_count, w.unique_tokens, "
+                "w.worth_usd "
+                "FROM wallets w LEFT JOIN wallet_status s "
+                "ON s.chain=w.chain AND s.wallet=w.address "
+                f"WHERE w.discovery_computed_at >= ?{extra} "
+                "AND w.discovery_value >= ? "
+                "AND COALESCE(s.status,'OBSERVED') IN ('OBSERVED','INTERESTING') "
+                "ORDER BY w.discovery_value DESC LIMIT ?",
+                (*args, limit)) or []:
+            out.append({**r, "kind": "NEW_CANDIDATE",
+                        "why": f"discovery value {r['discovery_value']:.0f} over "
+                               f"{r['discovery_count']} sightings"})
 
     # 5. A person moved a wallet. The audit trail is part of the feed because
     #    a queue nobody is working is a different problem from a quiet market.
-    for r in engine.query(
-            "SELECT chain, wallet, to_status AS status, changed_at AS ts, "
-            "changed_by, reason FROM wallet_status_events WHERE changed_at >= ? "
-            "AND to_status IN ('CANDIDATE','WATCHER','INTERESTING') "
-            "ORDER BY changed_at DESC LIMIT ?", (cut, limit)) or []:
-        out.append({**r, "kind": "PROMOTION",
-                    "why": f"moved to {r['status']}"
-                           + (f" - {r['reason']}" if r.get("reason") else "")})
+    if want("PROMOTION") and no_signal_kinds and not min_worth:
+        extra, args = "", [cut]
+        if chain:
+            extra = " AND chain = ?"
+            args.append(chain)
+        for r in engine.query(
+                "SELECT chain, wallet, to_status AS status, changed_at AS ts, "
+                f"changed_by, reason FROM wallet_status_events WHERE changed_at >= ?{extra} "
+                "AND to_status IN ('CANDIDATE','WATCHER','INTERESTING') "
+                "ORDER BY changed_at DESC LIMIT ?", (*args, limit)) or []:
+            out.append({**r, "kind": "PROMOTION",
+                        "why": f"moved to {r['status']}"
+                               + (f" - {r['reason']}" if r.get("reason") else "")})
 
     # 6. A relationship worth knowing about. Weak ones are noise by definition.
-    for r in engine.query(
-            "SELECT chain, wallet_a AS wallet, wallet_b, kind AS relation, "
-            "score, confidence, updated_at AS ts FROM wallet_relationships "
-            "WHERE updated_at >= ? AND confidence IN ('likely','strong') "
-            "ORDER BY updated_at DESC LIMIT ?", (cut, limit)) or []:
-        out.append({**r, "kind": "RELATIONSHIP",
-                    "why": f"{r['relation'].replace('_', ' ')} "
-                           f"({r['confidence']})"})
+    if want("RELATIONSHIP") and no_signal_kinds and not min_worth:
+        extra, args = "", [cut]
+        if chain:
+            extra = " AND chain = ?"
+            args.append(chain)
+        for r in engine.query(
+                "SELECT chain, wallet_a AS wallet, wallet_b, kind AS relation, "
+                "score, confidence, updated_at AS ts FROM wallet_relationships "
+                f"WHERE updated_at >= ?{extra} AND confidence IN ('likely','strong') "
+                "ORDER BY updated_at DESC LIMIT ?", (*args, limit)) or []:
+            out.append({**r, "kind": "RELATIONSHIP",
+                        "why": f"{r['relation'].replace('_', ' ')} "
+                               f"({r['confidence']})"})
 
     # The same sighting can clear several bars -- a $200k buy at signal 88 is
     # all three of the first rules. Keyed on the EVENT rather than on the rule,

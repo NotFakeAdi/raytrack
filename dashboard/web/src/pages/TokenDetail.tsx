@@ -1,17 +1,20 @@
 // One token: what it is, why RayTrack watched it, what fired, and what came of it.
 
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { LineChart } from "../lib/charts";
 import { TrackingPanel, type TrackingState } from "../components/TrackingPanel";
 import { TokenWallets } from "../components/TokenWallets";
 import { PinButton } from "../components/Workspace";
 import { useVisit } from "../lib/workspace";
 import { useLive } from "../lib/refresh";
+import { usePeek } from "../components/QuickView";
+import { useUrlState } from "../lib/urlstate";
 import {
   Action,
   Badge,
   Body,
   Chain,
+  DataState,
   Copy,
   Countdown,
   Field,
@@ -42,6 +45,10 @@ interface Reading {
   liquidity: number | null;
   at: number | null;
   source: string;
+  /** "fdv" when the figure is fully diluted value rather than market cap. */
+  measure?: "market_cap" | "fdv";
+  /** Only on the latest reading: LIVE, STALE or NOT_MEASURED. */
+  freshness?: string;
 }
 
 /**
@@ -55,16 +62,19 @@ interface Reading {
  */
 function MarketRow({ market }: { market: Detail["market"] }) {
   if (!market) return null;
-  const tiles: [string, Reading | null][] = [
-    ["Market cap now", market.latest],
+  const moments: [string, Reading | null][] = [
+    ["Latest", market.latest],
     ["At watch", market.at_watch],
     ["At first alert", market.at_first_alert],
     ["At last alert", market.at_last_alert],
     ["Peak sampled", market.peak_sampled],
     ["At detection", market.at_detection],
   ];
-  const have = tiles.filter(([, r]) => r);
-  if (!have.length) {
+  const caps = moments.filter(([, r]) => r && r.mcap != null);
+  // Liquidity is its own row: a cap and a pool depth are two facts, and the
+  // hint under a cap tile was the only place a liquidity reading appeared.
+  const liqs = moments.filter(([, r]) => r && r.liquidity != null);
+  if (!caps.length && !liqs.length) {
     return (
       <div className="gap-note" style={{ marginBottom: 12 }}>
         No market reading has been stored for this token yet. Nothing on this
@@ -73,23 +83,44 @@ function MarketRow({ market }: { market: Detail["market"] }) {
       </div>
     );
   }
+  const when = (r: Reading) =>
+    [r.at ? `read ${ago(r.at)} ago` : "time not recorded", r.source]
+      .filter(Boolean).join(" · ");
+  const fresh = (r: Reading | null) =>
+    r?.freshness ? (
+      <Badge tone={r.freshness === "LIVE" ? "ok" : r.freshness === "STALE" ? "warn" : "muted"}>
+        {r.freshness.replace("_", " ")}
+      </Badge>
+    ) : null;
   return (
     <>
-      <div className="stats" style={{ marginBottom: 4 }}>
-        {have.map(([label, r]) => (
-          <Stat
-            key={label}
-            label={label}
-            value={usd(r!.mcap)}
-            hint={[
-              r!.liquidity != null ? `${usd(r!.liquidity)} liquidity` : null,
-              r!.at ? `read ${ago(r!.at)} ago` : null,
-              r!.source,
-            ].filter(Boolean).join(" · ")}
-          />
-        ))}
-      </div>
-      <p className="col-note" style={{ marginBottom: 12 }}>{market.note}</p>
+      {caps.length > 0 && (
+        <div className="stats" style={{ marginBottom: 4 }}>
+          {caps.map(([label, r]) => (
+            <Stat
+              key={`mc-${label}`}
+              label={r!.measure === "fdv" ? `FDV ${label.toLowerCase()}` : `Market cap ${label.toLowerCase()}`}
+              value={<>{usd(r!.mcap)} {label === "Latest" && fresh(r)}</>}
+              hint={when(r!)}
+            />
+          ))}
+        </div>
+      )}
+      {liqs.length > 0 && (
+        <div className="stats" style={{ marginBottom: 4 }}>
+          {liqs.map(([label, r]) => (
+            <Stat
+              key={`liq-${label}`}
+              label={`Liquidity ${label.toLowerCase()}`}
+              value={<>{usd(r!.liquidity)} {label === "Latest" && fresh(r)}</>}
+              hint={when(r!)}
+            />
+          ))}
+        </div>
+      )}
+      <p className="col-note" style={{ marginBottom: 12 }}>
+        {market.note} Liquidity at watch is not recorded by a watch, so it has no tile.
+      </p>
     </>
   );
 }
@@ -116,6 +147,17 @@ interface Detail {
     risk_level: string | null; risk_flags: string[];
     actionability: string | null; actionability_why: string | null;
     alerts_sent: number;
+    /** Flattened validation, or null when nothing was ever validated. */
+    validation_view: {
+      state: string | null; state_meaning: string; buy: string; sell: string;
+      round_trip_pct: number | null; venue: string | null;
+      liquidity_usd: number | null; authority_model: string | null;
+      mint_authority: string; freeze_authority: string;
+      verified_source: boolean | null; proxy: boolean | null;
+      lp_status: string; lp_unknown: boolean; top10_pct: number | null;
+      pooled_pct: number | null; risk_level: string | null;
+      warnings: string[]; not_checked: string[];
+    } | null;
   } | null;
   watch: { symbol: string | null; until: number; rooms: number | null;
            alerts: number; mcap_at_watch: number | null;
@@ -137,7 +179,7 @@ interface Detail {
              worth_usd: number | null; alert_type: string;
              triggered_at: number; alert_id: number }[];
   trades: { tx_hash: string; wallet: string; side: string; usd: number | null;
-            price_usd: number | null; ts: number }[];
+            price_usd: number | null; ts: number; venue: string | null }[];
   snapshots: { ts: number; price_usd: number | null; mcap_usd: number | null;
                liquidity_usd: number | null }[];
   missing_signals: string[];
@@ -151,6 +193,15 @@ interface Detail {
     peak_sampled: Reading | null;
     at_detection: Reading | null;
     note: string;
+  } | null;
+  /** Concentration from the newest stored scan; null when never scanned. */
+  holders: {
+    scanned_at: number; source: string; holder_count: number | null;
+    scanned: number | null; top1_pct: number | null; top5_pct: number | null;
+    top10_pct: number | null; notable: number | null;
+    whales: number; fresh: number; dormant: number;
+    rows: { owner: string; usd: number | null; pct: number | null;
+            worth: number | null; labels: string[]; trades: number | null }[];
   } | null;
   tracking: { id: number; chat_id: number; status: string; live: boolean;
               expires_at: number; expires_in: number; intervals: string[];
@@ -214,9 +265,58 @@ function DeploymentPanel({ d, chain }: { d: NonNullable<Detail["deployment"]>;
   );
 }
 
+/** Part 14/31: routes, authorities, LP and concentration. Unknown is said. */
+function RiskPanel({ d }: { d: NonNullable<Detail["deployment"]> }) {
+  const v = d.validation_view;
+  const word = (s: string | null | undefined) =>
+    !s || s === "unknown" ? <DataState state="unknown" note="Not readable when this token was validated." />
+      : <span>{s.replace(/_/g, " ").toLowerCase()}</span>;
+  if (!v) {
+    return (
+      <Panel title="Risk and tradeability">
+        <p className="muted">
+          This launch was never validated, so routes, authorities, LP and
+          concentration are all <b>unknown</b> — not passed.
+        </p>
+      </Panel>
+    );
+  }
+  return (
+    <Panel title="Risk and tradeability"
+           note="A verified route is not a guaranteed fill, and an unknown LP is not an unlocked one.">
+      <div className="grid two">
+        <div>
+          <Field label="Tradeability" value={<span title={v.state_meaning}>{word(v.state)}</span>} />
+          <Field label="Buy route" value={word(v.buy)} />
+          <Field label="Sell route" value={word(v.sell)} />
+          <Field label="Round trip" value={v.round_trip_pct != null ? pct(v.round_trip_pct) : word(null)} />
+          <Field label="Venue" value={v.venue ?? word(null)} />
+          <Field label="Liquidity (validated)" value={v.liquidity_usd != null ? usd(v.liquidity_usd) : word(null)} />
+        </div>
+        <div>
+          <Field label="Mint authority" value={word(v.mint_authority)} />
+          <Field label="Freeze authority" value={word(v.freeze_authority)} />
+          <Field label="LP" value={v.lp_unknown ? word(null) : word(v.lp_status)} />
+          <Field label="Top 10 holders" value={v.top10_pct != null ? `${v.top10_pct.toFixed(1)}%` : word(null)} />
+          <Field label="In pools" value={v.pooled_pct != null ? `${v.pooled_pct.toFixed(1)}%` : word(null)} />
+          <Field label="Source verified" value={v.verified_source == null ? word(null) : v.verified_source ? "yes" : "no"} />
+        </div>
+      </div>
+      <Field label="Risk" value={word(v.risk_level)} />
+      <Field label="Warnings" value={v.warnings.length ? v.warnings.join(" · ") : "none recorded"} />
+      <Field label="Not checked" value={v.not_checked.length ? v.not_checked.join(", ") : "nothing — every check produced a verdict"} />
+    </Panel>
+  );
+}
+
+const RANGES: [string, number | null][] = [
+  ["1H", 3600], ["6H", 21600], ["24H", 86400], ["7D", 604800], ["ALL", null],
+];
+
 export default function TokenDetail() {
-  const nav = useNavigate();
   const { chain, token } = useParams();
+  const [, peek] = usePeek();
+  const [range, setRange] = useUrlState<string>("range", "ALL", RANGES.map((r) => r[0]));
   const live = useLive<Detail>(`/tokens/${chain}/${token}`, { interval: 30 });
   const hist = useLive<{ signals: { id: number; symbol: string | null;
                                     alert_type: string; triggered_at: number;
@@ -299,8 +399,17 @@ export default function TokenDetail() {
                           ? "no holder count stored — nothing has read it yet"
                           : `holders cannot be read on ${d.chain}`)
                       : undefined} />
-              <Stat label="First seen"
-                    value={d.identity.first_seen ? `${ago(d.identity.first_seen)} ago` : "—"} />
+              <Stat label="Age"
+                    value={d.deployment?.deployed_at ? `${ago(d.deployment.deployed_at)}`
+                      : d.identity.first_seen ? `${ago(d.identity.first_seen)}+` : "—"}
+                    hint={d.deployment?.deployed_at ? "since deployment"
+                      : d.identity.first_seen ? "since first seen by RayTrack — the token may be older"
+                        : "no deployment or first sighting recorded"} />
+              <Stat label="Tracking"
+                    value={(d.tracking ?? []).some((t) => t.live)
+                      ? <Badge tone="ok">{(d.tracking ?? []).filter((t) => t.live).length} room(s)</Badge>
+                      : <span className="muted">none</span>}
+                    hint="recurring checks on this token" />
               <Stat label="Wallets seen" value={num(d.wallets?.length)} />
             </div>
 
@@ -326,6 +435,7 @@ export default function TokenDetail() {
             )}
 
             {d.deployment && <DeploymentPanel d={d.deployment} chain={d.chain} />}
+            {d.deployment && <RiskPanel d={d.deployment} />}
 
             <TrackingPanel
               chain={d.chain}
@@ -337,14 +447,52 @@ export default function TokenDetail() {
 
             <div className="grid side">
               <Panel title="Market cap since we started sampling"
-                     note={d.note}>
-                <LineChart
-                  points={(d.snapshots ?? []).map((s) => ({
-                    x: s.ts, y: s.mcap_usd,
-                  }))}
-                  format={(v) => usd(v)}
-                  note="No market snapshots stored for this token yet. They are written as alert horizons are measured."
-                />
+                     note={d.note}
+                     actions={
+                       <span className="tabs">
+                         {RANGES.map(([k]) => (
+                           <button key={k} className={range === k ? "active" : ""}
+                                   onClick={() => setRange(k)}>{k}</button>
+                         ))}
+                       </span>
+                     }>
+                {(() => {
+                  // Stored snapshots only, cut to the range: no continuous
+                  // OHLC is invented between readings, and a marker is drawn
+                  // only where a real timestamp exists.
+                  const span = RANGES.find(([k]) => k === range)?.[1];
+                  const now = Math.floor(Date.now() / 1000);
+                  const inRange = (ts: number) => span == null || ts >= now - span;
+                  const markers = [
+                    ...(d.deployment?.detected_at && inRange(d.deployment.detected_at)
+                      ? [{ x: d.deployment.detected_at, label: "deployment detected", kind: "deploy" }] : []),
+                    ...(d.alerts ?? []).filter((a) => inRange(a.triggered_at)).map((a) => ({
+                      x: a.triggered_at, label: `${a.alert_type.replace(/_/g, " ")} alert`,
+                      kind: a.alert_type.includes("dormant") ? "dormant"
+                        : a.alert_type.includes("whale") ? "whale" : "fresh",
+                    })),
+                  ];
+                  return (
+                    <>
+                      <LineChart
+                        points={(d.snapshots ?? []).filter((s) => inRange(s.ts)).map((s) => ({
+                          x: s.ts, y: s.mcap_usd,
+                        }))}
+                        format={(v) => usd(v)}
+                        markers={markers}
+                        note={`No market snapshots stored in this range. They are written as alert horizons are measured.`}
+                      />
+                      {markers.length > 0 && (
+                        <p className="chart-key small muted">
+                          <i className="key key-deploy" /> deployment{" "}
+                          <i className="key key-whale" /> whale{" "}
+                          <i className="key key-dormant" /> dormant{" "}
+                          <i className="key key-fresh" /> fresh — hover a line for its moment
+                        </p>
+                      )}
+                    </>
+                  );
+                })()}
               </Panel>
 
               <Panel title="Last 5 signals"
@@ -375,7 +523,7 @@ export default function TokenDetail() {
                        ...HORIZONS, "Peak"]}
                 // Router navigation, not window.location: a full reload
                 // dropped the in-app history the Back link walks.
-                onRow={(i) => nav(`/admin/alerts/${d.alerts[i].id}`)}
+                onRow={(i) => peek("alert", d.chain, String(d.alerts[i].id))}
                 rows={(d.alerts ?? []).map((a) => [
                   stamp(a.triggered_at),
                   <Signal kind={a.alert_type} />,
@@ -419,6 +567,46 @@ export default function TokenDetail() {
               />
             </Panel>
 
+            <Panel title="Holders"
+                   note={d.holders
+                     ? `From the ${d.holders.source}, ${ago(d.holders.scanned_at)} ago — concentration moves, so its age matters.`
+                     : undefined}>
+              {d.holders ? (
+                <>
+                  <div className="stats" style={{ marginBottom: 8 }}>
+                    <Stat label="Holders" value={num(d.holders.holder_count)} />
+                    <Stat label="Top holder" value={d.holders.top1_pct != null ? `${d.holders.top1_pct.toFixed(1)}%` : "—"} />
+                    <Stat label="Top 5" value={d.holders.top5_pct != null ? `${d.holders.top5_pct.toFixed(1)}%` : "—"}
+                          hint="needs five holder shares read" />
+                    <Stat label="Top 10" value={d.holders.top10_pct != null ? `${d.holders.top10_pct.toFixed(1)}%` : "—"}
+                          hint="needs ten holder shares read" />
+                    <Stat label="Observed wallets" value={num(d.wallets?.length)} hint="named on this token's alerts" />
+                    <Stat label="Whales · fresh · dormant"
+                          value={`${num(d.holders.whales)} · ${num(d.holders.fresh)} · ${num(d.holders.dormant)}`}
+                          hint="by the labels the scan gave each holder" />
+                  </div>
+                  <Table
+                    dense
+                    head={["Wallet", "Value", "% supply", "Wallet worth", "Labels"]}
+                    onRow={(i) => peek("wallet", d.chain, d.holders!.rows[i].owner)}
+                    rows={d.holders.rows.slice(0, 25).map((h) => [
+                      <WalletLink chain={d.chain} address={h.owner} />,
+                      usd(h.usd),
+                      h.pct != null ? `${h.pct.toFixed(2)}%` : <span className="muted">—</span>,
+                      usd(h.worth),
+                      (h.labels ?? []).length ? h.labels.join(", ") : <span className="muted">none</span>,
+                    ])}
+                    empty="The scan stored no holder rows."
+                  />
+                </>
+              ) : (
+                <p className="muted">
+                  Never scanned, so holder shares are <b>not measured</b>. A <code>/scan</code> of
+                  this token in Telegram stores them; nothing here fetches them.
+                </p>
+              )}
+            </Panel>
+
             <TokenWallets chain={d.chain} token={d.token} />
 
             <div className="grid two">
@@ -442,12 +630,14 @@ export default function TokenDetail() {
                      note="What the watcher actually recorded — not a full chain history.">
                 <Table
                   dense
-                  head={["When", "Wallet", "Side", "USD"]}
+                  head={["When", "Wallet", "Side", "USD", "Price", "Venue"]}
                   rows={(d.trades ?? []).map((t) => [
                     `${ago(t.ts)} ago`,
                     <WalletLink chain={d.chain} address={t.wallet} />,
                     <span className={t.side === "buy" ? "ok" : "bad"}>{t.side}</span>,
                     usd(t.usd),
+                    t.price_usd != null ? `$${t.price_usd.toPrecision(3)}` : <span className="muted">—</span>,
+                    t.venue ?? <span className="muted">—</span>,
                   ])}
                   empty="No trades recorded for this token."
                 />

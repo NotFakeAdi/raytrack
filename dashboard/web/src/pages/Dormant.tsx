@@ -11,8 +11,11 @@
 // rather than quietly dropped, because "we checked and it was not dormant" is
 // a finding and an empty row is not.
 
-import { useNavigate } from "react-router-dom";
 import { Column, DataTable, ScoreChip } from "../components/DataTable";
+import ChainTabs from "../components/ChainTabs";
+import Pager from "../components/Pager";
+import ClearFilters from "../components/ClearFilters";
+import { usePeek } from "../components/QuickView";
 import { SavedViews } from "../components/Workspace";
 import { ExportMenu, WalletActions } from "../components/WalletActions";
 import { download } from "../lib/api";
@@ -23,8 +26,17 @@ import {
   Badge, Body, Chain, Freshly, Panel, Stat, TokenLink, WalletLink,
   ago, num, pct, stamp, usd,
 } from "../lib/ui";
-import ChainOptions from "../components/ChainOptions";
 import { useUrlFilters, useUrlNumber, useUrlState } from "../lib/urlstate";
+
+// Part 18's presets. Each writes a filter the SERVER applies: a gap preset is
+// `min_gap_days`, a confidence preset is `verified_only` or `min_confidence`.
+const GAPS: [string, string][] = [["", "ANY"], ["7", "7D+"], ["30", "30D+"],
+  ["90", "90D+"], ["180", "180D+"], ["365", "1Y+"]];
+/** HIGH is a stricter floor than VERIFIED, and says its number. */
+const HIGH_CONFIDENCE = "90";
+const PAGE = 150;
+const FILTER_KEYS = ["chain", "min_confidence", "min_gap_days", "min_signal",
+                     "min_buy_usd", "classification", "verified_only"] as const;
 
 interface Row {
   chain: string;
@@ -138,7 +150,7 @@ function Gap({ r }: { r: Row }) {
 }
 
 export default function Dormant() {
-  const nav = useNavigate();
+  const [, peek] = usePeek();
   const [f, setF] = useUrlFilters(empty);
   const [offset, setOffset] = useUrlNumber("offset", 0);
   // Part 27. The default answers three questions -- who woke up, how long
@@ -147,7 +159,7 @@ export default function Dormant() {
   const [cols, setCols] = useUrlState<"answer" | "evidence">(
     "cols", "answer", ["answer", "evidence"]);
 
-  const query = { ...f, limit: 150, offset };
+  const query = { ...f, limit: PAGE, offset };
   const live = useLive<Payload>(`/intel/dormant?${filterParams(query)}`, {
     interval: REFRESH.slow,
     isEmpty: (d) => !(d as Payload).rows?.length,
@@ -365,11 +377,28 @@ export default function Dormant() {
       </div>
 
       <div className="filters wrap">
-        <label>Chain</label>
-        <select value={f.chain} onChange={(e) => set("chain", e.target.value)}>
-          <option value="">all</option>
-          <ChainOptions />
-        </select>
+        <ChainTabs value={String(f.chain)} onChange={(v) => set("chain", v)} />
+        <label>Gap</label>
+        <div className="tabs" role="tablist" aria-label="Gap">
+          {GAPS.map(([v, l]) => (
+            <button key={l} className={String(f.min_gap_days) === v ? "active" : ""}
+                    onClick={() => set("min_gap_days", v)}>{l}</button>
+          ))}
+        </div>
+        <label>Confidence</label>
+        <div className="tabs" role="tablist" aria-label="Confidence">
+          <button className={!f.verified_only && !f.min_confidence ? "active" : ""}
+                  onClick={() => setF((o) => ({ ...o, verified_only: false, min_confidence: "" }))}>ANY</button>
+          <button className={f.verified_only && String(f.min_confidence) !== HIGH_CONFIDENCE ? "active" : ""}
+                  title={`the scorer rated the gap ${s?.verified_from ?? 75}+`}
+                  onClick={() => setF((o) => ({ ...o, verified_only: true, min_confidence: "" }))}>VERIFIED</button>
+          <button className={String(f.min_confidence) === HIGH_CONFIDENCE ? "active" : ""}
+                  title={`confidence ${HIGH_CONFIDENCE}+`}
+                  onClick={() => setF((o) => ({ ...o, verified_only: true, min_confidence: HIGH_CONFIDENCE }))}>HIGH</button>
+        </div>
+        <ClearFilters keys={FILTER_KEYS} labels={{ min_gap_days: "gap ≥ days",
+          min_confidence: "confidence ≥", min_signal: "signal ≥", min_buy_usd: "re-entry ≥ $",
+          verified_only: "verified" }} />
         <label>Sort</label>
         <select value={f.order_by} onChange={(e) => set("order_by", e.target.value)}>
           {ORDERS.map(([k, l]) => (
@@ -384,12 +413,7 @@ export default function Dormant() {
             <option key={k} value={k}>{k.replace(/_/g, " ")}</option>
           ))}
         </select>
-        <label className="check"
-               title={`Only gaps the scorer rated ${s?.verified_from ?? 75}+ — never a filter on age alone.`}>
-          <input type="checkbox" checked={f.verified_only}
-                 onChange={(e) => set("verified_only", e.target.checked)} />
-          Verified only
-        </label>
+
         <label className="check">
           <input type="checkbox" checked={!f.exclude_bots}
                  onChange={(e) => set("exclude_bots", !e.target.checked)} />
@@ -439,18 +463,8 @@ export default function Dormant() {
       <Panel
         title={`${num(live.data?.total)} dormant sightings match`}
         note={live.data?.note}
-        actions={
-          <span className="pager">
-            <button disabled={offset === 0}
-                    onClick={() => setOffset(Math.max(0, offset - 150))}>←</button>
-            <span>
-              {live.data?.total ? offset + 1 : 0}–
-              {Math.min(offset + 150, live.data?.total ?? 0)}
-            </span>
-            <button disabled={offset + 150 >= (live.data?.total ?? 0)}
-                    onClick={() => setOffset(offset + 150)}>→</button>
-          </span>
-        }
+        actions={<Pager offset={offset} limit={PAGE}
+                        total={live.data?.total ?? null} onOffset={setOffset} />}
       >
         <Body
           live={live}
@@ -462,7 +476,7 @@ export default function Dormant() {
               columns={shown}
               dense
               rowKey={(r) => `${r.chain}:${r.wallet}:${r.alert_id}`}
-              onRow={(r) => nav(`/admin/wallets/${r.chain}/${r.wallet}`)}
+              onRow={(r) => peek("wallet", r.chain, r.wallet)}
               serverSort={{
                 by: String(f.order_by),
                 dir: f.order_dir === "asc" ? "asc" : "desc",

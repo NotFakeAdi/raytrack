@@ -18,6 +18,8 @@ import {
   Body, Freshly, Panel, Sample, Signal, Stat, Table, Tabs, num, pct,
 } from "../lib/ui";
 import { useUrlState } from "../lib/urlstate";
+import ChainTabs from "../components/ChainTabs";
+import ClearFilters from "../components/ClearFilters";
 
 const HORIZONS = ["5m", "15m", "30m", "1h", "6h", "24h"] as const;
 type H = (typeof HORIZONS)[number];
@@ -50,7 +52,14 @@ export default function Performance() {
   const [view, setView] = useUrlState<string>("view", "");
   const full = view === "full";
 
-  const b = useLive<Buckets>(`/performance/score?horizon=${horizon}&days=90`,
+  const [chain] = useUrlState<string>("chain", "");
+  const [kind, setKind] = useUrlState<string>("type", "");
+  const types = useLive<{ types: { type: string; n: number }[] }>(
+    "/alerts/types", { interval: 600 });
+  const bq = new URLSearchParams({ horizon, days: "90" });
+  if (chain) bq.set("chain", chain);
+  if (kind) bq.set("alert_type", kind);
+  const b = useLive<Buckets>(`/performance/score?${bq}`,
                              { interval: REFRESH.historical });
   // The matrix is only needed for the breakdown; closed, it costs nothing.
   const m = useLive<Matrix>("/performance?days=90",
@@ -65,6 +74,18 @@ export default function Performance() {
         <Freshly state={b.state} updatedAt={b.updatedAt} error={b.error} />
       </div>
 
+      <div className="filters wrap">
+        <ChainTabs />
+        <label>Alert type</label>
+        <select value={kind} onChange={(e) => setKind(e.target.value)}>
+          <option value="">all</option>
+          {(types.data?.types ?? []).map((t) => (
+            <option key={t.type} value={t.type}>{t.type.replace(/_/g, " + ")}</option>
+          ))}
+        </select>
+        <ClearFilters keys={["chain", "type"]} />
+      </div>
+
       <Panel
         title={`Signal score vs outcome · ${horizon}`}
         actions={
@@ -75,12 +96,13 @@ export default function Performance() {
           {(d) => (
             <>
               <Table
-                head={["Score band", "Sample", "Median", "Positive", "2x",
+                head={["Score band", "Sample", "Median", "Average", "Positive", "2x",
                        "5x", "10x", "Best", "Worst"]}
                 rows={(d.buckets ?? []).map((r) => [
                   r.band,
                   <Sample n={r.samples} meaningful={r.meaningful} />,
                   roi(r.median_roi),
+                  roi(r.avg_roi),
                   rate(r.positive_rate),
                   rate(r.x2_rate),
                   rate(r.x5_rate),
@@ -89,12 +111,35 @@ export default function Performance() {
                   roi(r.worst),
                 ])}
               />
-              {!(d.buckets ?? []).some((r) => r.meaningful) && (
+              {!(d.buckets ?? []).some((r) => r.meaningful) ? (
                 <p className="empty">
                   Not enough measured alerts in any band at {horizon} to draw a
                   conclusion. Rates below the minimum sample are shown, and
-                  marked, rather than hidden.
+                  marked, rather than hidden — and nothing is charted from them.
                 </p>
+              ) : (
+                // Only bands with a meaningful sample are drawn: a bar from
+                // three alerts would be the most persuasive shape on the page.
+                <div className="grid two" style={{ marginTop: 10 }}>
+                  <div>
+                    <h4 className="small muted">Median outcome by score band</h4>
+                    <HBars
+                      rows={(d.buckets ?? []).filter((r) => r.meaningful).map((r) => ({
+                        label: r.band, value: r.median_roi ?? null, hint: `n=${r.samples}`,
+                      }))}
+                      format={(v) => pct(v)}
+                    />
+                  </div>
+                  <div>
+                    <h4 className="small muted">Positive rate by score band</h4>
+                    <HBars
+                      rows={(d.buckets ?? []).filter((r) => r.meaningful).map((r) => ({
+                        label: r.band, value: r.positive_rate ?? null, hint: `n=${r.samples}`,
+                      }))}
+                      format={(v) => `${v.toFixed(0)}%`}
+                    />
+                  </div>
+                </div>
               )}
               {d.note && <p className="note small">{d.note}</p>}
             </>

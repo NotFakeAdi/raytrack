@@ -303,6 +303,17 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
     await tg(client, "answerCallbackQuery", callback_query_id=cq.get("id"))
     if not chat_id:
         return
+    # Buttons outlive access. A keyboard sent while a room was unlocked keeps
+    # working after its access is taken back or lockdown closes it -- and a
+    # custom client can send any callback data for a message it can see. So a
+    # press counts only where a typed command would: in an allowed room, or
+    # from the owner (whose own callbacks check `is_admin` below). Anything
+    # else is acknowledged, so the spinner stops, and does nothing -- a
+    # tracking button in a locked room no longer starts spending provider
+    # calls, and a list button no longer pages through tracked wallets.
+    if (not access.is_allowed(chat_id)
+            and not access.is_admin((cq.get("from") or {}).get("id"))):
+        return
     # Who pressed it, for the buttons that take something away from a whole
     # room. A press is anonymous otherwise, and "somebody cleared the
     # watchlist" is not an answer anyone can act on.

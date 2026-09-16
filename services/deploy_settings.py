@@ -221,6 +221,22 @@ def vocabulary() -> dict:
         # registry, never copied, so the dashboard and the Telegram menu offer
         # the same list and a retired platform cannot reappear in either.
         "protocols": [_protocol_vocab(k) for k in _protocol_keys()],
+        # Part 26: the values the list filters accept, read from the modules
+        # that WRITE them, so a filter can never offer a word no row carries.
+        "filter_values": _filter_values(),
+    }
+
+
+def _filter_values() -> dict:
+    from intel import actionability, deploy_risk, token_validation as tv
+    return {
+        "tradeability": [{"key": k, "meaning": v}
+                         for k, v in tv.TRADEABILITY_MEANING.items()],
+        "risk": [deploy_risk.LOW, deploy_risk.MEDIUM, deploy_risk.HIGH,
+                 deploy_risk.CRITICAL, deploy_risk.UNKNOWN_LEVEL],
+        "actionability": [actionability.ACTIONABLE,
+                          actionability.INTELLIGENCE_ONLY,
+                          actionability.BLOCKED],
     }
 
 

@@ -17,6 +17,7 @@ import { sidebarGroups } from "./lib/nav";
 import { RefreshProvider } from "./lib/refresh";
 import Breadcrumbs, { useNavMemory } from "./components/Breadcrumbs";
 import CommandPalette from "./components/CommandPalette";
+import QuickView from "./components/QuickView";
 import ErrorBoundary from "./components/ErrorBoundary";
 import EventCentre from "./components/EventCentre";
 import SearchBox from "./components/SearchBox";
@@ -146,6 +147,9 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
         </main>
       </div>
       <CommandPalette />
+      {/* One drawer for the whole app: any page opens any kind with
+          `?peek=kind:chain:id`, and Back closes it. */}
+      <QuickView />
     </div>
   );
 }

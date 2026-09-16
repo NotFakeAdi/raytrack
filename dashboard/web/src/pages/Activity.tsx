@@ -8,7 +8,20 @@
 
 import { useLive } from "../lib/refresh";
 import ActivityFeed from "../components/ActivityFeed";
+import ChainTabs from "../components/ChainTabs";
+import ClearFilters from "../components/ClearFilters";
+import { useUrlState } from "../lib/urlstate";
 import { Badge, Panel, Table, ago, num } from "../lib/ui";
+
+const KINDS: [string, string][] = [
+  ["alert", "wallet alerts"], ["signal", "watch signals"],
+  ["watch_started,watch_stopped", "watches"], ["scan", "scans"],
+  ["command", "commands"], ["provider_error", "provider errors"],
+];
+const PROVIDERS = ["helius", "rpc", "gmgn", "dexscreener", "geckoterminal",
+                   "jupiter", "blockscout", "telegram"];
+const HOURS = ["1", "6", "24", "72", "168"];
+const FILTER_KEYS = ["chain", "kinds", "provider", "severity", "hours"] as const;
 
 interface Failure {
   source: string;
@@ -30,8 +43,22 @@ const FEED_LIMIT = 120;
 const FEED_EVERY = 6;
 
 export default function Activity() {
+  // Part 25: every filter narrows the server's read. The feed and this page
+  // pass the same query string, so they are still one request.
+  const [chain] = useUrlState<string>("chain", "");
+  const [kinds, setKinds] = useUrlState<string>("kinds", "");
+  const [provider, setProvider] = useUrlState<string>("provider", "");
+  const [severity, setSeverity] = useUrlState<string>("severity", "");
+  const [hours, setHours] = useUrlState<string>("hours", "24", HOURS);
+  const p = new URLSearchParams();
+  if (chain) p.set("chain", chain);
+  if (kinds) p.set("kinds", kinds);
+  if (provider) p.set("provider", provider);
+  if (severity) p.set("severity", severity);
+  if (hours !== "24") p.set("hours", hours);
+  const query = p.toString() ? `&${p}` : "";
   const live = useLive<{ provider_failures?: Failure[] }>(
-    `/activity?limit=${FEED_LIMIT}`,
+    `/activity?limit=${FEED_LIMIT}${query}`,
     { interval: FEED_EVERY },
   );
   const failures = live.data?.provider_failures ?? [];
@@ -41,8 +68,35 @@ export default function Activity() {
       <div className="page-head">
         <h1>Activity</h1>
         <span className="sub">
-          what the bot has done in the last 24 hours
+          what the bot has done — events worth knowing about, not a log
         </span>
+      </div>
+
+      <div className="filters wrap">
+        <ChainTabs />
+        <label>Event</label>
+        <select value={kinds} onChange={(e) => setKinds(e.target.value)}>
+          <option value="">everything</option>
+          {KINDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+        </select>
+        <label>Provider</label>
+        <select value={provider} onChange={(e) => setProvider(e.target.value)}>
+          <option value="">any</option>
+          {PROVIDERS.map((v) => <option key={v} value={v}>{v}</option>)}
+        </select>
+        <label>Severity</label>
+        <select value={severity} onChange={(e) => setSeverity(e.target.value)}>
+          <option value="">all events</option>
+          <option value="problems">problems only</option>
+        </select>
+        <div className="tabs" role="tablist" aria-label="Time">
+          {HOURS.map((h) => (
+            <button key={h} className={hours === h ? "active" : ""} onClick={() => setHours(h)}>
+              {Number(h) >= 24 ? `${Number(h) / 24}D` : `${h}H`}
+            </button>
+          ))}
+        </div>
+        <ClearFilters keys={FILTER_KEYS} />
       </div>
 
       {failures.length > 0 && (
@@ -69,7 +123,8 @@ export default function Activity() {
         </Panel>
       )}
 
-      <ActivityFeed limit={FEED_LIMIT} interval={FEED_EVERY} title="All events" />
+      <ActivityFeed limit={FEED_LIMIT} interval={FEED_EVERY} title="Events"
+                    query={query} />
     </>
   );
 }

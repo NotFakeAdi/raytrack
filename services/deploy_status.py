@@ -86,9 +86,25 @@ def _protocols(surv: dict) -> dict:
     out["labels_read"] = labels_read
     out["unmatched_labels"] = {k: v for k, v in labels.items()
                                if not launchpads.recognises(k)}
+    # Is the feed that would have seen these platforms answering at all? A
+    # Solana pool feed that recorded nothing for half an hour is an outage,
+    # and every launchpad on it reading NOT_DETECTED would present that
+    # outage as a quiet market -- the thing Part 28 says must never happen.
+    feed_lag: dict = {}
+    for ch, row in (surv.get("chains") or {}).items():
+        feed_lag[ch] = row.get("detection_lag")
     for p in launchpads.ALL:
         got = seen_p.get(p["key"]) or {}
         n = got.get("detected") or 0
+        chain_key = p.get("chain") or "solana"
+        lag = feed_lag.get(chain_key)
+        # Stale feed: down for every platform on it. No detection at all in
+        # the window: down for a platform we would otherwise call a checked
+        # silence (NOT_DETECTED) -- a platform named only by a provider label
+        # already reads UNVERIFIED there, which says the same thing.
+        feed_down = (not n and p["protocol_type"] != launchpads.AGGREGATOR
+                     and ((lag is not None and lag > STALLED_AFTER)
+                          or (lag is None and bool(p["programs"]))))
         # §4. The distinction that matters, and the one this got wrong: a
         # protocol whose program we KNOW, checked, and saw nothing from is
         # NOT_DETECTED -- a fact about the platform. A protocol whose program
@@ -98,6 +114,13 @@ def _protocols(surv: dict) -> dict:
         if p["protocol_type"] == launchpads.AGGREGATOR:
             state = launchpads.UNSUPPORTED
             why = "routes rather than creates; never an origin"
+        elif feed_down:
+            state = launchpads.ERROR
+            why = (("the %s feed recorded nothing in this window" % chain_key)
+                   if lag is None else
+                   ("the %s feed's newest detection is %d minutes old"
+                    % (chain_key, lag // 60)))
+            why += " — silence here proves nothing about the platform"
         elif n:
             best = max((got.get("by_confidence") or {}),
                        key=lambda k: launchpads.CONFIDENCE_RANK.get(k, 0),
@@ -139,6 +162,7 @@ def _protocols(surv: dict) -> dict:
                     launchpads.PARTIAL: "🟡",
                     launchpads.NOT_DETECTED: "🟡",
                     launchpads.UNVERIFIED: "⚪",
+                    launchpads.ERROR: "🔴",
                     launchpads.UNSUPPORTED: "⚪"}.get(state, "⚪"),
             "detected": n, "alerts": got.get("alerted") or 0,
             # §B: how sure, per platform -- the best tier seen this window.
@@ -198,6 +222,7 @@ def snapshot(window: int = WINDOW, now: int | None = None) -> dict:
     # --- per chain ------------------------------------------------------
     from services import deploy_mints
     per_chain = surv.get("chains") or {}
+    waiting_by_chain = deploy_store.queue_by_chain(now=now) or {}
     for c in chains.ALL:
         seen = per_chain.get(c.key) or {}
         cov = (deploy_mints.COVERAGE or {}).get(c.key) or {}
@@ -217,6 +242,11 @@ def snapshot(window: int = WINDOW, now: int | None = None) -> dict:
             "attributed": seen.get("attributed") or 0,
             "detection_lag": lag,
             "per_min": round((seen.get("detected") or 0) / max(1, window / 60), 1),
+            # Part 27: enrichment per chain, and the queue it leaves behind.
+            "enriched_per_min": round((seen.get("enriched") or 0)
+                                      / max(1, window / 60), 1),
+            "waiting": (waiting_by_chain.get(c.key) or {}).get("waiting", 0),
+            "enrichment_lag": (waiting_by_chain.get(c.key) or {}).get("oldest_age"),
         })
 
     # --- per protocol ---------------------------------------------------
@@ -275,6 +305,10 @@ def snapshot(window: int = WINDOW, now: int | None = None) -> dict:
         out["providers"]["dexscreener_cooldown"] = market.dex_health()
     except Exception as e:                                   # noqa: BLE001
         out["providers"] = {"error": f"{type(e).__name__}"}
+
+    # Is ALERTING working, as distinct from "did anything alert": a card
+    # Telegram refused is a delivery failure, and a quiet hour is not.
+    out["send_failures"] = deploy_store.send_failures(since)
 
     # --- the last thing that actually alerted ---------------------------
     try:

@@ -10,11 +10,13 @@
 // automation score is still listed, because unscored is not the same as clean —
 // and the note under each ranking says so rather than leaving it implied.
 
-import { useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { Column, DataTable, ScoreChip } from "../components/DataTable";
+import ChainTabs from "../components/ChainTabs";
+import { usePeek } from "../components/QuickView";
 import { WINDOWS, Window } from "../lib/intel";
 import { ColumnChooser, useColumnChoice } from "../lib/columns";
-import { REFRESH, useLive } from "../lib/refresh";
+import { useLive } from "../lib/refresh";
 import { SavedViews } from "../components/Workspace";
 import { useUrlState } from "../lib/urlstate";
 import {
@@ -144,26 +146,27 @@ function extras(kind: string): Column<Row>[] {
   ];
 }
 
-const FILTER_KEYS = ["window", "chain", "bots"] as const;
+const FILTER_KEYS = ["window", "chain", "bots", "floor"] as const;
+/** Floors an operator can RAISE a ranking to. The ranking's own is the minimum. */
+const FLOORS = ["", "5", "10", "20", "50"];
 
 export default function Rankings() {
-  const nav = useNavigate();
+  const [, peek] = usePeek();
   // The ranking, window, chain and bot toggle are the view -- in the URL, so
   // a refresh or a pasted link opens the same list.
   const [kind, setKind] = useUrlState<string>("ranking", "discovery");
   const [win, setWin] = useUrlState<Window>("window", "all", WINDOWS);
-  const [chain, setChain] = useUrlState<string>("chain", "");
+  const [chain] = useUrlState<string>("chain", "");
+  // Part 21: a sample floor the SERVER enforces in its HAVING clause. It can
+  // raise the ranking's own minimum, never lower it.
+  const [floor, setFloor] = useUrlState<string>("floor", "", FLOORS);
   const [botsFlag, setBotsFlag] = useUrlState<string>("bots", "");
   const bots = botsFlag === "1";
   const setBots = (v: boolean) => setBotsFlag(v ? "1" : "");
-  // Every supported chain, from the backend's own registry. Three were
-  // hardcoded here, so BNB and Robinhood wallets could not be ranked at all.
-  const vocab = useLive<{ chains: { key: string; name: string }[] }>(
-    "/deployments/vocabulary", { interval: REFRESH.fixed });
-
   const p = new URLSearchParams({ limit: "40", window: win,
                                   include_bots: bots ? "1" : "0" });
   if (chain) p.set("chain", chain);
+  if (floor) p.set("min_sample", floor);
   const groups = useLive<{
     groups: { group: string; why: string;
               rankings: { kind: string; title: string }[] }[];
@@ -273,18 +276,17 @@ export default function Rankings() {
         <label>Window</label>
         <Tabs value={win} onChange={setWin}
               options={WINDOWS.map((k) => [k, k.toUpperCase()] as [Window, string])} />
-        <label>Chain</label>
-        <select value={chain} onChange={(e) => setChain(e.target.value)}>
-          <option value="">all</option>
-          {(vocab.data?.chains ?? []).map((c) => (
-            <option key={c.key} value={c.key}>{c.key}</option>
-          ))}
+        <ChainTabs />
+        <label title="Raise the minimum sample a wallet needs to be ranked">Floor</label>
+        <select value={floor} onChange={(e) => setFloor(e.target.value)}>
+          <option value="">ranking's own</option>
+          {FLOORS.filter(Boolean).map((v) => <option key={v} value={v}>≥ {v}</option>)}
         </select>
         <label className="check" title={meta?.bot_note}>
           <input type="checkbox" checked={bots} onChange={(e) => setBots(e.target.checked)} />
           Show bots
         </label>
-        <ClearFilters keys={FILTER_KEYS} />
+        <ClearFilters keys={FILTER_KEYS} labels={{ floor: "floor ≥", bots: "with bots" }} />
         {meta && (
           <Badge tone="info" title={meta.floor_note}>
             floor: {meta.min_sample} {meta.sample_unit}
@@ -320,13 +322,26 @@ export default function Rankings() {
           empty="No wallet clears this ranking's floor yet. That is a statement about how much history exists, not about the wallets."
         >
           {(d) => (
-            <DataTable
-              rows={d.rows}
-              columns={choice.visible}
-              dense
-              rowKey={(r) => `${r.chain}:${r.wallet}`}
-              onRow={(r) => nav(`/admin/wallets/${r.chain}/${r.wallet}`)}
-            />
+            <>
+              {/* There is deliberately no overall "best wallet" across
+                  rankings: each list answers one question at its own floor. */}
+              {d.rows.length >= 2 && (
+                <div className="page-actions">
+                  <Link to={`/admin/compare?w=${d.rows.slice(0, 5)
+                    .map((r) => `${r.chain}:${r.wallet}`).join(",")}`}>
+                    <button className="ghost">Compare the top {Math.min(5, d.rows.length)}</button>
+                  </Link>
+                </div>
+              )}
+              <DataTable
+                rows={d.rows}
+                columns={choice.visible}
+                dense
+                rowKey={(r) => `${r.chain}:${r.wallet}`}
+                onRow={(r) => peek("wallet", r.chain, r.wallet)}
+                note="Ordered by the ranking's metric in the database; the top rows shown are the top of the whole filtered set."
+              />
+            </>
           )}
         </Body>
       </Panel>

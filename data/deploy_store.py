@@ -773,6 +773,39 @@ def funnel_counts(since: int | None = None) -> dict:
 
 
 @safe({})
+def queue_by_chain(now: int | None = None) -> dict:
+    """Waiting rows and the oldest wait, per chain. One grouped read.
+
+    Part 27: "is enrichment behind?" is a per-chain question -- Robinhood's
+    backlog says nothing about Base's -- and the whole-queue number hid which
+    chain the wait belonged to.
+    """
+    now = int(now or _now())
+    out: dict = {}
+    for r in engine.query(
+            "SELECT chain, COUNT(*) AS n, MIN(detected_at) AS oldest "
+            "FROM deployments WHERE (status IN ('RAW','QUEUED','FAILED') "
+            "OR status IS NULL) GROUP BY chain") or []:
+        out[r["chain"]] = {"waiting": int(r["n"] or 0),
+                           "oldest_age": (now - int(r["oldest"]))
+                           if r.get("oldest") else None}
+    return out
+
+
+@safe(None)
+def send_failures(since: int) -> int | None:
+    """Deployment cards Telegram refused in the window.
+
+    The same delivery test `delivered_for` uses: a row without a message id
+    was attempted and not delivered. None when it cannot be read -- never a
+    zero that would claim alerting is healthy.
+    """
+    return int(engine.scalar(
+        "SELECT COUNT(*) AS n FROM deployment_alerts "
+        "WHERE sent_at >= ? AND message_id IS NULL", (int(since),)) or 0)
+
+
+@safe({})
 def surveillance(since: int | None = None, now: int | None = None) -> dict:
     """What the DETECTOR has actually seen, per chain and per protocol.
 
@@ -994,6 +1027,94 @@ def _percentile(sorted_vals: list, q: float):
     return int(sorted_vals[i])
 
 
+# Part 61's bands, on the stored triage score (intel/deploy_priority). HIGH
+# needs more than freshness and a pool -- a known, rich, dormant or funded
+# deployer -- which is what the queue exists to reach first.
+VALUE_HIGH = 40.0
+VALUE_MEDIUM = 20.0
+_ASSESSED = ("ENRICHED", "ALERTED", "FILTERED")
+
+
+def _value_coverage(rows: list) -> dict:
+    """Did the valuable launches get assessed before they went stale?
+
+    Part 61: the target is not "enrich everything" but "reach what matters".
+    Per priority band -- and separately for launches a launchpad was
+    attributed to -- how many were assessed, how many were lost to STALE, how
+    many still wait, and what share of all assessment work went to the LOW
+    band. A row with no priority score is counted as unscored, never as low.
+    """
+    def band(r):
+        pr = r.get("priority")
+        if pr is None:
+            return "unscored"
+        pr = float(pr)
+        return "high" if pr >= VALUE_HIGH else "medium" if pr >= VALUE_MEDIUM else "low"
+
+    out: dict = {b: {"detected": 0, "assessed": 0, "stale": 0, "waiting": 0}
+                 for b in ("high", "medium", "low", "unscored", "launchpad")}
+    assessed_total = 0
+    for r in rows:
+        keys = [band(r)] + (["launchpad"] if r.get("protocol") else [])
+        st = r.get("status")
+        for k in keys:
+            b = out[k]
+            b["detected"] += 1
+            if st in _ASSESSED:
+                b["assessed"] += 1
+            elif r.get("excluded") == "STALE":
+                b["stale"] += 1
+            elif st in (RAW, QUEUED, FAILED):
+                b["waiting"] += 1
+        if st in _ASSESSED:
+            assessed_total += 1
+    for b in out.values():
+        done = b["assessed"] + b["stale"]
+        # Of the ones whose fate is decided, how many were reached in time.
+        b["assessed_before_stale_pct"] = (round(100.0 * b["assessed"] / done, 1)
+                                          if done else None)
+    out["low_share_of_work_pct"] = (round(100.0 * out["low"]["assessed"]
+                                          / assessed_total, 1)
+                                    if assessed_total else None)
+    out["bands"] = {"high": f">= {VALUE_HIGH:g}", "medium": f">= {VALUE_MEDIUM:g}",
+                    "low": f"< {VALUE_MEDIUM:g}"}
+    return out
+
+
+def _creation_precision(rows: list) -> dict:
+    """Part 35: of the mints the chain-wide scan called launches, how many were.
+
+    Per chain, for the creation feed only (`rpc_first_mint`): proven new
+    (CREATION_CONFIRMED), proven existing (CREATION_REFUTED), not proven either
+    way, and dropped as an established token. A routine mint of an old token
+    is not a deployment, and this is the number that says how often the scan
+    mistakes one for the other before anything is spent on it.
+    """
+    out: dict = {}
+    for r in rows:
+        if r.get("source") != "rpc_first_mint":
+            continue
+        c = out.setdefault(r.get("chain") or "?", {
+            "mints": 0, "confirmed": 0, "refuted": 0, "unproven": 0,
+            "established": 0})
+        c["mints"] += 1
+        state = (r.get("creation_state") or "").upper()
+        if state == "CREATION_CONFIRMED":
+            c["confirmed"] += 1
+        elif state == "CREATION_REFUTED":
+            c["refuted"] += 1
+        else:
+            c["unproven"] += 1
+        if r.get("excluded") == "ESTABLISHED_TOKEN":
+            c["established"] += 1
+    for c in out.values():
+        n = c["mints"] or 1
+        c["confirmed_pct"] = round(100.0 * c["confirmed"] / n, 1)
+        c["refuted_pct"] = round(100.0 * c["refuted"] / n, 1)
+        c["established_pct"] = round(100.0 * c["established"] / n, 1)
+    return out
+
+
 @safe({})
 def queue_outcomes(now: int | None = None, *, fresh: bool = False) -> dict:
     """What happened to the last day's detections, and how long they waited.
@@ -1016,7 +1137,9 @@ def queue_outcomes(now: int | None = None, *, fresh: bool = False) -> dict:
     since = now - RESOLUTION_WINDOW
     rows = engine.query(
         "SELECT COALESCE(status,'RAW') AS status, excluded, detected_at, "
-        "assessed_at FROM deployments WHERE detected_at >= ? AND detected_at <= ?",
+        "assessed_at, priority, protocol, chain, source, creation_state "
+        "FROM deployments "
+        "WHERE detected_at >= ? AND detected_at <= ?",
         (since, now)) or []
     total = len(rows)
     by_status: dict = {}
@@ -1054,6 +1177,8 @@ def queue_outcomes(now: int | None = None, *, fresh: bool = False) -> dict:
         "enrich_wait_p95": _percentile(waits, 0.95),
         "waiting_age_p50": _percentile(ages, 0.50),
         "waiting_age_p95": _percentile(ages, 0.95),
+        "value_coverage": _value_coverage(rows),
+        "creation_precision": _creation_precision(rows),
     }
     _outcome_cache.update(at=now, value=value)
     return value
@@ -1406,11 +1531,15 @@ def alert_rows_for(deployment_ids: list) -> dict:
     return out
 
 
-@safe([])
-def recent(*, since: int | None = None, chain: str | None = None,
-           excluded: bool | None = None, limit: int = 100,
-           order: str = "detected_at") -> list[dict]:
-    """The dashboard's list, with the §40 window filters."""
+def _recent_where(*, since=None, chain=None, excluded=None, protocol=None,
+                  tradeability=None, risk=None, actionability=None,
+                  trigger=None, min_score=None, status=None, q=None):
+    """The WHERE clause every deployments list and its count share.
+
+    One builder, so a page's rows and the "of N" beside them are always the
+    same filter -- a count computed from a second, drifted copy is how a pager
+    ends up claiming rows that no page will ever show.
+    """
     where, params = ["1=1"], []
     if since:
         where.append("detected_at >= ?")
@@ -1422,15 +1551,85 @@ def recent(*, since: int | None = None, chain: str | None = None,
         where.append("excluded IS NOT NULL")
     elif excluded is False:
         where.append("excluded IS NULL")
-    # Whitelisted rather than interpolated: this reaches the dashboard's sort
-    # control, and a column name arriving from a query string is a place an
-    # injection would otherwise live.
-    col = {"detected_at": "detected_at", "deployed_at": "deployed_at",
-           "fdv": "fdv_usd", "liq": "liq_usd"}.get(order, "detected_at")
-    params.append(int(limit))
+    if protocol:
+        if protocol == "none":
+            where.append("protocol IS NULL")
+        else:
+            where.append("protocol = ?")
+            params.append(protocol)
+    if tradeability:
+        if tradeability == "NOT_CHECKED":
+            where.append("tradeability IS NULL")
+        else:
+            where.append("tradeability = ?")
+            params.append(tradeability)
+    if risk:
+        if risk == "NOT_CHECKED":
+            where.append("risk_level IS NULL")
+        else:
+            where.append("risk_level = ?")
+            params.append(risk)
+    if actionability:
+        if actionability == "NOT_DECIDED":
+            where.append("actionability IS NULL")
+        else:
+            where.append("actionability = ?")
+            params.append(actionability)
+    if trigger:
+        where.append("trigger_name = ?")
+        params.append(trigger)
+    if min_score is not None:
+        # A row with no score is not a low score; it is excluded by a floor,
+        # which is what the operator asked for, and it is not counted as 0.
+        where.append("score IS NOT NULL AND score >= ?")
+        params.append(float(min_score))
+    if status:
+        where.append("COALESCE(status,'RAW') = ?")
+        params.append(status)
+    if q:
+        text = q.strip()
+        where.append("(token = ? OR token = ? OR symbol = ? OR symbol = ? "
+                     "OR deployer = ? OR deployer = ?)")
+        params += [text, text.lower(), text, text.upper(), text, text.lower()]
+    return " AND ".join(where), params
+
+
+# Whitelisted rather than interpolated: these reach the dashboard's sort
+# control, and a column name arriving from a query string is a place an
+# injection would otherwise live.
+RECENT_ORDERS = {"detected_at": "detected_at", "deployed_at": "deployed_at",
+                 "fdv": "fdv_usd", "liq": "liq_usd", "score": "score",
+                 "worth": "deployer_worth"}
+
+
+@safe([])
+def recent(*, since: int | None = None, chain: str | None = None,
+           excluded: bool | None = None, limit: int = 100,
+           order: str = "detected_at", direction: str = "desc",
+           offset: int = 0, **filters) -> list[dict]:
+    """The dashboard's list, with the §40 window filters and Part 26's."""
+    where, params = _recent_where(since=since, chain=chain, excluded=excluded,
+                                  **filters)
+    col = RECENT_ORDERS.get(order, "detected_at")
+    way = "ASC" if str(direction).lower() == "asc" else "DESC"
+    # Absent values sink whichever way the column is ordered: an unscored
+    # launch is not the lowest-scored one, and must not top an ascending sort.
+    params += [int(limit), max(0, int(offset))]
     return engine.query(
-        f"SELECT * FROM deployments WHERE {' AND '.join(where)} "
-        f"ORDER BY {col} DESC LIMIT ?", tuple(params))
+        f"SELECT * FROM deployments WHERE {where} "
+        f"ORDER BY CASE WHEN {col} IS NULL THEN 1 ELSE 0 END, {col} {way}, id DESC "
+        f"LIMIT ? OFFSET ?", tuple(params))
+
+
+@safe(None)
+def recent_count(*, since: int | None = None, chain: str | None = None,
+                 excluded: bool | None = None, **filters) -> int | None:
+    """How many rows `recent` would page through. None if it cannot count."""
+    where, params = _recent_where(since=since, chain=chain, excluded=excluded,
+                                  **filters)
+    return int(engine.scalar(
+        f"SELECT COUNT(*) AS n FROM deployments WHERE {where}",
+        tuple(params)) or 0)
 
 
 @safe([])

@@ -1,4 +1,4 @@
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { StackedBars } from "../lib/charts";
 import { SavedViews } from "../components/Workspace";
 import { useLive } from "../lib/refresh";
@@ -6,8 +6,10 @@ import {
   Body, Chain, Freshly, Panel, Sample, Signal, Stat, Table, Tabs, TokenLink,
   WalletLink, ago, num, pct, usd,
 } from "../lib/ui";
-import ChainOptions from "../components/ChainOptions";
-import { useUrlState } from "../lib/urlstate";
+import ChainTabs from "../components/ChainTabs";
+import { usePeek } from "../components/QuickView";
+import Pager from "../components/Pager";
+import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import ClearFilters from "../components/ClearFilters";
 
 const HORIZONS = ["5m", "15m", "30m", "1h", "6h", "24h"] as const;
@@ -31,23 +33,37 @@ interface Sig {
   x10_rate: number; best: number; worst: number;
 }
 
-const FILTER_KEYS = ["chain", "type", "outcome", "days"] as const;
+const FILTER_KEYS = ["chain", "type", "outcome", "range", "q"] as const;
+const PAGE = 80;
+/** Part 23's time ranges, as hours. "all" sends no bound. */
+const RANGES: [string, number | null][] = [
+  ["1h", 1], ["6h", 6], ["24h", 24], ["7d", 168], ["30d", 720], ["all", null],
+];
 
 export default function Alerts() {
-  const nav = useNavigate();
+  const [, peek] = usePeek();
   const [horizon, setHorizon] = useUrlState<H>("horizon", "24h", HORIZONS);
-  const [chain, setChain] = useUrlState<string>("chain", "");
+  const [chain] = useUrlState<string>("chain", "");
   const [kind, setKind] = useUrlState<string>("type", "");
   const [outcome, setOutcome] = useUrlState<string>("outcome", "");
-  const [days, setDays] = useUrlState<string>("days", "30");
+  const [range, setRange] = useUrlState<string>("range", "30d",
+                                                 RANGES.map(([k]) => k));
+  // A token CA, from a quick view's "Alerts" action or typed here.
+  const [tokenQ] = useUrlState<string>("q", "");
+  const [offset, setOffset] = useUrlNumber("offset", 0);
 
-  const q = new URLSearchParams({ limit: "80" });
+  const q = new URLSearchParams({ limit: String(PAGE) });
   if (chain) q.set("chain", chain);
   if (kind) q.set("alert_type", kind);
   if (outcome) q.set("outcome", outcome);
-  if (days) q.set("days", days);
+  const hours = RANGES.find(([k]) => k === range)?.[1];
+  if (hours) q.set("hours", String(hours));
+  if (tokenQ.trim()) q.set("token", tokenQ.trim());
+  if (offset) q.set("offset", String(offset));
 
-  const alerts = useLive<{ alerts: Alert[] }>(`/alerts?${q}`, {
+  const types = useLive<{ types: { type: string; n: number }[] }>(
+    "/alerts/types", { interval: 600 });
+  const alerts = useLive<{ alerts: Alert[]; total: number | null }>(`/alerts?${q}`, {
     interval: 20,
     isEmpty: (d) => !(d as { alerts: Alert[] }).alerts?.length,
   });
@@ -73,16 +89,17 @@ export default function Alerts() {
       </div>
 
       <div className="stats" style={{ marginBottom: 12 }}>
-        <Stat label="In view" value={num(rows.length)} big />
-        <Stat label="Scored" value={num(scored.length)}
+        <Stat label="Matching" value={num(alerts.data?.total ?? null)} big
+              hint={`${num(rows.length)} on this page`} />
+        <Stat label="Scored (this page)" value={num(scored.length)}
               hint={scored.length < rows.length
                 ? `${rows.length - scored.length} fired before scoring` : undefined} />
-        <Stat label="Median signal"
+        <Stat label="Median signal (this page)"
               value={scored.length
                 ? scored.map((r) => r.intel!.signal_score!)
                     .sort((a, b) => a - b)[Math.floor(scored.length / 2)].toFixed(0)
                 : "—"} />
-        <Stat label="Measured positive"
+        <Stat label="Measured positive (this page)"
               value={(() => {
                 const m = rows.filter((r) => r.peak_roi_pct != null);
                 return m.length ? `${Math.round(100 * m.filter((r) => r.peak_roi_pct! > 0).length / m.length)}%` : "—";
@@ -91,19 +108,18 @@ export default function Alerts() {
       </div>
 
       <div className="filters">
-        <label>Chain</label>
-        <select value={chain} onChange={(e) => setChain(e.target.value)}>
-          <option value="">all</option>
-          <ChainOptions />
-        </select>
+        <ChainTabs />
         <label>Type</label>
+        {/* The types the store holds, with counts. DCA, buy, sell and cluster
+            are not wallet-alert types this pipeline writes; offering them
+            would be a filter that can only return nothing. */}
         <select value={kind} onChange={(e) => setKind(e.target.value)}>
           <option value="">all</option>
-          <option value="dormant_whale">dormant_whale</option>
-          <option value="dormant_fresh">dormant_fresh</option>
-          <option value="dormant">dormant</option>
-          <option value="fresh">fresh</option>
-          <option value="whale">whale</option>
+          {(types.data?.types ?? []).map((t) => (
+            <option key={t.type} value={t.type}>
+              {t.type.replace(/_/g, " + ")} ({num(t.n)})
+            </option>
+          ))}
         </select>
         <label>Outcome</label>
         <select value={outcome} onChange={(e) => setOutcome(e.target.value)}>
@@ -112,14 +128,13 @@ export default function Alerts() {
           <option value="negative">negative</option>
           <option value="unmeasured">unmeasured</option>
         </select>
-        <label>Days</label>
-        <select value={days} onChange={(e) => setDays(e.target.value)}>
-          <option value="1">1</option>
-          <option value="7">7</option>
-          <option value="30">30</option>
-          <option value="365">365</option>
-        </select>
-        <ClearFilters keys={FILTER_KEYS} />
+        <div className="tabs" role="tablist" aria-label="Time">
+          {RANGES.map(([k]) => (
+            <button key={k} className={range === k ? "active" : ""}
+                    onClick={() => setRange(k)}>{k.toUpperCase()}</button>
+          ))}
+        </div>
+        <ClearFilters keys={FILTER_KEYS} labels={{ q: "token" }} />
               <span className="spacer" />
         <SavedViews page="alerts" />
       </div>
@@ -169,7 +184,9 @@ export default function Alerts() {
       </Panel>
 
       <Panel title="Recent alerts"
-             note="Click a row for the full reasoning and outcome.">
+             note="Click a row for a quick view; Open in it for the full reasoning and outcome."
+             actions={<Pager offset={offset} limit={PAGE}
+                             total={alerts.data?.total ?? null} onOffset={setOffset} />}>
         <Body live={alerts} empty="No alert matches these filters.">
           {(d) => (
             // Part 24: time, token, chain, type, wallet, signal, outcome.
@@ -178,7 +195,7 @@ export default function Alerts() {
             <Table
               head={["When", "Token", "Chain", "Type", "Wallet", "Signal",
                      "Entry mc", `Outcome ${horizon}`, "Peak"]}
-              onRow={(i) => nav(`/admin/alerts/${d.alerts[i].id}`)}
+              onRow={(i) => peek("alert", d.alerts[i].chain, String(d.alerts[i].id))}
               rows={d.alerts.map((a) => {
                 const v = a.performance?.[horizon];
                 return [

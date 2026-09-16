@@ -16,6 +16,30 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.16.145",
+        "headline": "Buttons respect a locked room, and the dashboard gets deeper",
+        "fixed": [
+            "<b>Buttons in a locked room now do nothing.</b> A keyboard sent "
+            "while a room had access kept working after access was taken "
+            "back, or during lockdown — including buttons that start "
+            "tracking. A press now only counts where a typed command would.",
+            "<b>The deployment card says FDV, not MC.</b> The launch feed "
+            "reports fully diluted value, which for a new token can sit well "
+            "above its market cap. It was labelled as a market cap.",
+            "<b>/deployerstatus says which chain is behind.</b> The Chains "
+            "page now shows each chain's enrichment rate, how many launches "
+            "wait there and for how long, and the status card counts any "
+            "deployment card Telegram refused.",
+        ],
+        "notes": [
+            "<b>No change to alert thresholds, tracking or any command's "
+            "results.</b> The rest is the admin dashboard: deployment and "
+            "launchpad pages that show where a launch stopped, quick views, "
+            "chain tabs and filters on every major list, and a watched "
+            "token's page no longer loses its market caps.",
+        ],
+    },
+    {
         "version": "2026.09.16.144",
         "headline": "Table headings now sort the whole list, not just the page "
                     "you can see",

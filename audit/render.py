@@ -3886,8 +3886,10 @@ def deploy_alert(a: dict) -> str:
     L.append(f"\U0001fa99 <b>${esc(sym)}</b>" if sym
              else "\U0001fa99 <b>New deployment</b>")
     facts = []
+    # FDV, and labelled as FDV: the launch feed reports fully diluted value,
+    # which for a fresh launch can sit far above its circulating market cap.
     if ev.get("fdv_usd"):
-        facts.append(f"MC: {money(ev['fdv_usd'])}")
+        facts.append(f"FDV: {money(ev['fdv_usd'])}")
     if ev.get("liq_usd"):
         facts.append(f"LIQ: {money(ev['liq_usd'])}")
     facts.append(f"AGE: {_age_words(ev.get('age_seconds'))}")
@@ -4131,6 +4133,7 @@ _LP_STATE = {
     "NOT_DETECTED": "none this hour",
     "UNVERIFIED": "can't tell — nothing to read",
     "UNSUPPORTED": "not a launch platform",
+    "ERROR": "feed not answering — can't tell",
 }
 
 
@@ -4189,6 +4192,9 @@ def deployer_status(snap: dict, page: str = "home",
     L += ["", "🔔 <b>ALERTING</b>"]
     if t:
         L.append(f"alerted <b>{_count(t.get('alerted'))}</b> in the last hour")
+    if s.get("send_failures"):
+        L.append(f"⚠️ <b>{_count(s['send_failures'])}</b> card(s) Telegram "
+                 f"refused this hour")
     la = s.get("last_alert")
     if la:
         L.append(f"<i>Last alert: ${esc(la.get('symbol') or '?')} · "
@@ -4217,6 +4223,10 @@ def deployer_status(snap: dict, page: str = "home",
                 L.append(f"<i>resolved {_count(c['resolved'])} · "
                          f"enriched {_count(c['enriched'])} · "
                          f"alerted {_count(c['alerted'])}</i>")
+                if c.get("waiting") is not None:
+                    L.append(f"<i>{c.get('enriched_per_min', 0)}/min enriched · "
+                             f"{_count(c['waiting'])} waiting · lag "
+                             f"{esc(_lag_words(c.get('enrichment_lag')))}</i>")
 
     if page == "home" or page == "launchpads":
         L += ["", RULE, "<b>LAUNCHPADS</b>"]

@@ -23,6 +23,8 @@ interface Pipeline {
 interface Health {
   overall?: string;
   pipelines?: Pipeline[];
+  /** Conditions the server judged worth a bell: queue, launchpads, sends. */
+  events?: { id: string; tone: "bad" | "warn"; title: string; why: string; to: string }[];
   store?: { connected: boolean; backend?: string };
   db_error?: string | null;
 }
@@ -68,6 +70,7 @@ function derive(h: Health | null): Event[] {
                why: h.db_error ?? "The store has no working connection.",
                to: "/admin/database" });
   }
+  for (const e of h.events ?? []) out.push(e);
   for (const p of h.pipelines ?? []) {
     if (p.status !== "DEGRADED" && p.status !== "BLOCKED") continue;
     out.push({

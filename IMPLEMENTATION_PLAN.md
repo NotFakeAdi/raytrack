@@ -545,6 +545,13 @@ and each release's changes in `PRODUCTION_REPORT.md` §13g onward. Bot controls
 beyond wallet status, watchers, tracking and watch stop were deliberately not
 built: settings live in Telegram and a second copy would drift.
 
+**`.145` (brief 3):** one quick-view drawer for five entity kinds, deployment
+and launchpad detail pages, chain tabs / filter chips / a real pager on the
+major lists with server-side totals, Part 26 filters on Deployment Intel,
+lifecycle tabs whose counts match their rows, value-coverage and creation
+precision on the queue view, and a callback gate in the bot. See
+`PRODUCTION_REPORT.md` §13i.
+
 ## 18. Proposed Claude architecture
 
 Greenfield; nothing exists today. Claude should sit **beside** the deterministic

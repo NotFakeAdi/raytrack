@@ -102,6 +102,8 @@ async def main():
     for x in fails:
         print("  -", x)
     shutil.rmtree(TMP, ignore_errors=True)
+    return len(fails)
 
 
-asyncio.run(main())
+# The exit status is the verdict: this printed FAILURES and exited 0.
+raise SystemExit(1 if asyncio.run(main()) else 0)

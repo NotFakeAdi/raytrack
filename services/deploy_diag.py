@@ -120,62 +120,16 @@ def explain(limit: int = 100, chain: str | None = None) -> dict:
     per_chat: dict = {}
     unassessed = 0
     for row in rows:
-        a = _rebuild(row, alerts_by_id.get(row.get("id")))
-        if not a.get("_assessed"):
+        item, assessed = _explain_row(row, alerts_by_id.get(row.get("id")),
+                                      chats, delivered, now)
+        if not assessed:
             unassessed += 1
-        # The stamped verdict is the one the worker actually reached, with the
-        # live assessment in front of it. Recomputing it from the row can only
-        # be a worse copy, so it is the fallback for rows written before the
-        # assessment columns existed.
-        code = row.get("disposition")
-        why = row.get("disposition_why") or ""
-        if not code:
-            code, why = disposition.candidate(a, enabled_chats=len(chats))
-        codes.append(code)
-
-        chat_view = []
-        for c in chats:
-            # The chat's OWN trigger, not the one stamped under `_widest` --
-            # the same §4 conflation the worker fixes, and a diagnostic that
-            # disagreed with the worker would be worse than none.
-            trig = deploy_intel.trigger_for(a, c["settings"])
-            dup = bool(trig) and (row["id"], c["chat_id"], trig) in delivered
-            verdict, cwhy = disposition.for_chat(a, c["settings"],
-                                                 already_sent=dup,
-                                                 trigger=trig)
-            chat_view.append({"chat_id": c["chat_id"], "verdict": verdict,
-                              "why": cwhy})
-            key = str(c["chat_id"])
+        codes.append(item["disposition"])
+        for cv in item["chats"]:
+            key = str(cv["chat_id"])
             per_chat.setdefault(key, {})
-            per_chat[key][verdict] = per_chat[key].get(verdict, 0) + 1
-
-        out.append({
-            "id": row["id"], "chain": row.get("chain"),
-            "token": row.get("token"), "symbol": row.get("symbol"),
-            "source": row.get("first_source") or row.get("source"),
-            "kind": row.get("kind"),
-            "status": row.get("status"), "stage": row.get("stage"),
-            "deployer": row.get("deployer"),
-            "deployer_role": row.get("deployer_role"),
-            "deployer_quality": row.get("quality"),
-            "liq_usd": row.get("liq_usd"),
-            "priority": row.get("priority"),
-            "effective_priority": round(
-                deploy_store.effective_priority(row, now), 1),
-            "age_seconds": (now - int(row["detected_at"])
-                            if row.get("detected_at") else None),
-            "attempts": row.get("attempts"),
-            "last_error": row.get("last_error"),
-            "score": (a["score"] or {}).get("value"),
-            "trigger": a.get("trigger"),
-            "worth": a.get("worth"),
-            "funding_usd": (a.get("funding") or {}).get("usd"),
-            "dormancy_days": (a.get("history") or {}).get("gap_days"),
-            "excluded": row.get("excluded"),
-            "disposition": code,
-            "why": why,
-            "chats": chat_view,
-        })
+            per_chat[key][cv["verdict"]] = per_chat[key].get(cv["verdict"], 0) + 1
+        out.append(item)
 
     return {"rows": out,
             "summary": {**disposition.tally(codes),
@@ -191,6 +145,220 @@ def explain(limit: int = 100, chain: str | None = None) -> dict:
                      "nothing was re-enriched. Candidates still waiting in the "
                      "queue have no assessment to explain -- see the queue "
                      "metrics for those.")}
+
+
+def _explain_row(row: dict, alert: dict | None, chats: list, delivered: set,
+                 now: int) -> tuple[dict, bool]:
+    """One candidate: its stamped verdict and what each chat would decide.
+
+    Shared by the page-of-rows view and the single deployment detail, so the
+    two can never describe the same deployment differently.
+    """
+    a = _rebuild(row, alert)
+    # The stamped verdict is the one the worker actually reached, with the
+    # live assessment in front of it. Recomputing it from the row can only
+    # be a worse copy, so it is the fallback for rows written before the
+    # assessment columns existed.
+    code = row.get("disposition")
+    why = row.get("disposition_why") or ""
+    if not code:
+        code, why = disposition.candidate(a, enabled_chats=len(chats))
+
+    chat_view = []
+    for c in chats:
+        # The chat's OWN trigger, not the one stamped under `_widest` --
+        # the same §4 conflation the worker fixes, and a diagnostic that
+        # disagreed with the worker would be worse than none.
+        trig = deploy_intel.trigger_for(a, c["settings"])
+        dup = bool(trig) and (row["id"], c["chat_id"], trig) in delivered
+        verdict, cwhy = disposition.for_chat(a, c["settings"],
+                                             already_sent=dup,
+                                             trigger=trig)
+        chat_view.append({"chat_id": c["chat_id"], "verdict": verdict,
+                          "why": cwhy})
+
+    item = {
+        "id": row["id"], "chain": row.get("chain"),
+        "token": row.get("token"), "symbol": row.get("symbol"),
+        "source": row.get("first_source") or row.get("source"),
+        "kind": row.get("kind"),
+        "status": row.get("status"), "stage": row.get("stage"),
+        "deployer": row.get("deployer"),
+        "deployer_role": row.get("deployer_role"),
+        "deployer_quality": row.get("quality"),
+        "liq_usd": row.get("liq_usd"),
+        "priority": row.get("priority"),
+        "effective_priority": round(
+            deploy_store.effective_priority(row, now), 1),
+        "age_seconds": (now - int(row["detected_at"])
+                        if row.get("detected_at") else None),
+        "attempts": row.get("attempts"),
+        "last_error": row.get("last_error"),
+        "score": (a["score"] or {}).get("value"),
+        "trigger": a.get("trigger"),
+        "worth": a.get("worth"),
+        "funding_usd": (a.get("funding") or {}).get("usd"),
+        "dormancy_days": (a.get("history") or {}).get("gap_days"),
+        "excluded": row.get("excluded"),
+        "disposition": code,
+        "why": why,
+        "chats": chat_view,
+    }
+    return item, bool(a.get("_assessed"))
+
+
+# The pipeline, in order, with the stored fact that says each step happened.
+# Part 32. Read off the row -- nothing is recomputed -- so a stage is DONE only
+# when something was written for it, and a step the row has no record of is
+# NOT REACHED rather than assumed.
+PIPELINE = [
+    ("DETECT", "a feed saw this token"),
+    ("STORE", "the event was written"),
+    ("CLASSIFY", "cheap checks: established token, stale, refuted creation"),
+    ("DEPLOYER", "who deployed it"),
+    ("ENRICH", "wealth, funding and history were read"),
+    ("TRADEABILITY", "a route was looked for"),
+    ("RISK", "authorities and contract state were read"),
+    ("TRIGGER", "a trigger describes it"),
+    ("ACTIONABILITY", "something to act on, not only to record"),
+    ("TELEGRAM", "a card was delivered"),
+]
+_MEANING = dict(PIPELINE)
+
+
+def pipeline_trail(row: dict, alerts_sent: int = 0) -> tuple[list, dict | None]:
+    """Each stage DONE / STOPPED / UNKNOWN / PENDING / NOT_REACHED, and the
+    first place it did not go on.
+
+    PENDING is the queue -- a row still waiting has not been refused anything.
+    A provider that could not answer is UNKNOWN with its reason, never a
+    STOPPED: a coverage gap is not a rejection.
+    """
+    from intel import deploy_resolution as _rs
+    status = (row.get("status") or "RAW").upper()
+    excluded = (row.get("excluded") or "").upper()
+    waiting = status in ("RAW", "QUEUED")
+    enriched = (status in ("ENRICHED", "FILTERED", "ALERTED")
+                or (row.get("stage") or 1) >= 3)
+    trail: list = []
+    halted = [False]
+
+    def add(name, state, detail=""):
+        if halted[0]:
+            state, detail = "NOT_REACHED", ""
+        trail.append({"stage": name, "state": state, "detail": detail or "",
+                      "meaning": _MEANING[name]})
+        if state in ("STOPPED", "UNKNOWN", "PENDING"):
+            halted[0] = True
+
+    add("DETECT", "DONE",
+        f"{row.get('source') or 'feed'} · {(row.get('kind') or 'event').replace('_', ' ')}")
+    add("STORE", "DONE")
+    refuted = (row.get("creation_state") or "").upper() == "CREATION_REFUTED"
+    if excluded == "ESTABLISHED_TOKEN" or refuted:
+        add("CLASSIFY", "STOPPED", row.get("exclude_detail") or (
+            "the contract existed before this event: not a new launch"
+            if refuted else "an established token, not a new launch"))
+    elif excluded == "STALE" and not enriched:
+        add("CLASSIFY", "STOPPED", row.get("exclude_detail")
+            or "went stale waiting for enrichment")
+    else:
+        add("CLASSIFY", "DONE")
+    res = row.get("resolution")
+    if row.get("deployer"):
+        add("DEPLOYER", "DONE", f"via {row.get('deployer_via') or 'resolution'}")
+    elif waiting:
+        add("DEPLOYER", "PENDING", "still in the enrichment queue")
+    elif res and not _rs.evaluable(res):
+        add("DEPLOYER", "UNKNOWN",
+            f"{_rs.label(res)} — a coverage gap, not a rejection")
+    else:
+        add("DEPLOYER", "STOPPED", _rs.label(res) if res else "no deployer recorded")
+    if enriched:
+        add("ENRICH", "DONE")
+    elif waiting:
+        add("ENRICH", "PENDING", "still in the enrichment queue")
+    else:
+        add("ENRICH", "STOPPED", row.get("last_error") or status.lower())
+    trad = (row.get("tradeability") or "").upper()
+    if not trad:
+        add("TRADEABILITY", "UNKNOWN", "not recorded")
+    elif trad == "NOT_TRADEABLE" or excluded == "NOT_TRADEABLE":
+        add("TRADEABILITY", "STOPPED", "no tradeable route")
+    else:
+        add("TRADEABILITY", "DONE", trad.replace("_", " ").lower())
+    risk = row.get("risk_level")
+    add("RISK", "DONE" if risk else "UNKNOWN", risk or "not recorded")
+    trig = row.get("trigger_name")
+    add("TRIGGER", "DONE" if trig else "STOPPED",
+        trig or "no trigger describes it")
+    act = (row.get("actionability") or "").upper()
+    if act == "ACTIONABLE":
+        add("ACTIONABILITY", "DONE", row.get("actionability_why") or "")
+    elif act:
+        why = row.get("actionability_why") or ""
+        add("ACTIONABILITY", "STOPPED",
+            act.replace("_", " ").lower() + (f" — {why}" if why else ""))
+    else:
+        add("ACTIONABILITY", "UNKNOWN", "not recorded")
+    if alerts_sent:
+        add("TELEGRAM", "DONE",
+            f"{alerts_sent} card{'s' if alerts_sent != 1 else ''} delivered")
+    else:
+        add("TELEGRAM", "STOPPED",
+            row.get("disposition_why") or row.get("disposition") or "not sent")
+    first = next((t for t in trail
+                  if t["state"] in ("STOPPED", "UNKNOWN", "PENDING")), None)
+    return trail, first
+
+
+@safe({"ok": False, "reason": "could not read this deployment"})
+def explain_one(chain: str, token: str) -> dict:
+    """One deployment, end to end: evidence, the pipeline, and every chat.
+
+    The deployment detail page. Stored rows only; sends nothing, enriches
+    nothing -- the same promise as `explain`.
+    """
+    from data.models import norm_address
+    now = int(time.time())
+    addr = norm_address(chain, token)
+    row = engine.one("SELECT * FROM deployments WHERE chain=? AND token=?",
+                     (chain, addr))
+    if not row:
+        return {"ok": False,
+                "reason": "detection has no record of this token"}
+    chats = deploy_settings.enabled_chats()
+    alerts = engine.query(
+        "SELECT id, chat_id, trigger, sent_at, message_id FROM "
+        "deployment_alerts WHERE deployment_id=? ORDER BY sent_at DESC",
+        (row["id"],)) or []
+    delivered = deploy_store.delivered_for([row["id"]])
+    item, assessed = _explain_row(
+        row, (deploy_store.alert_rows_for([row["id"]]) or {}).get(row["id"]),
+        chats, delivered, now)
+    sent = sum(1 for a in alerts if a.get("message_id") is not None)
+    trail, first = pipeline_trail(row, alerts_sent=sent)
+    evidence = {k: row.get(k) for k in (
+        "detected_at", "deployed_at", "source", "kind", "pool", "deploy_tx",
+        "protocol", "protocol_confidence", "protocol_method", "deployer",
+        "deployer_via", "quality", "deployer_role", "resolution",
+        "resolution_detail", "creation_state", "fdv_usd", "liq_usd",
+        "deployer_worth", "funding_usd", "dormancy_days", "score",
+        "score_band", "trigger_name", "tradeability", "risk_level",
+        "actionability", "actionability_why", "disposition",
+        "disposition_why", "funnel_stage", "funnel_detail", "excluded",
+        "exclude_detail", "attempts", "last_error", "name")}
+    evidence["risk_flags"] = engine.decode(row.get("risk_flags")) or []
+    return {"ok": True, **item, "assessed": assessed, "evidence": evidence,
+            "pipeline": trail, "first_stop": first,
+            # Delivered or refused, never the Telegram message id itself.
+            "alerts": [{"id": a["id"], "chat_id": a["chat_id"],
+                        "trigger": a.get("trigger"), "sent_at": a.get("sent_at"),
+                        "delivered": a.get("message_id") is not None}
+                       for a in alerts],
+            "enabled_chats": len(chats),
+            "note": ("Replayed from the stored row. Nothing was sent and "
+                     "nothing was re-enriched to draw this page.")}
 
 
 @safe({})

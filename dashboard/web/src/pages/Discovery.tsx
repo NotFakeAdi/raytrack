@@ -402,7 +402,12 @@ export default function Discovery() {
               folded in. Older runs have neither, and fall back rather than
               rendering a confident zero. */}
           <div className="stats" style={{ marginBottom: 12 }}>
-            <Stat label="Analysed" value={num(run.analysed)} big
+            {/* Part 15: how many holders the scan read, before any were
+                analysed -- the denominator every other number sits on. */}
+            <Stat label="Holders read"
+                  value={run.stages?.stage1_holders != null ? num(run.stages.stage1_holders) : "—"}
+                  hint="holders the scan returned for this contract; older runs did not record it" />
+            <Stat label="Wallets analysed" value={num(run.analysed)} big
                   hint="every wallet this run looked at" />
             {run.usable != null ? (
               <>
@@ -413,7 +418,7 @@ export default function Discovery() {
                       hint="not rejected — there is simply too little record to judge them yet" />
               </>
             ) : (
-              <Stat label="Qualified" value={num(run.qualified)}
+              <Stat label="Not excluded (older run)" value={num(run.qualified)}
                     hint="run predates the usable / needs-evidence split, so this is the old combined count" />
             )}
             <Stat label="Excluded" value={num(run.excluded)}
@@ -584,7 +589,7 @@ export default function Discovery() {
         note="every run is kept — a newer one never replaces an older one"
       >
         <Table
-          head={["Run", "Token", "Chain", "When", "Analysed", "Qualified",
+          head={["Run", "Token", "Chain", "When", "Analysed", "Usable (+ needs evidence)",
                  "Excluded", "Status", ""]}
           rows={history.map((r) => [
             `#${r.id}`,

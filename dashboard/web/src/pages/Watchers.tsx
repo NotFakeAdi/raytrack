@@ -5,8 +5,10 @@
 // this and stopped" is an answer worth keeping, and hiding it would leave the
 // page telling the same story a DELETE would have.
 
-import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
+import ChainTabs from "../components/ChainTabs";
+import { usePeek } from "../components/QuickView";
+import { useUrlState } from "../lib/urlstate";
 import { Column, DataTable } from "../components/DataTable";
 import { WatcherControl } from "../components/WalletActions";
 import Lifecycle from "../components/Lifecycle";
@@ -42,11 +44,15 @@ interface Health {
 const STATES = ["active", "paused", "expired", "removed"];
 
 export default function Watchers() {
-  const [status, setStatus] = useState("active");
-  const nav = useNavigate();
+  // Tab and chain in the URL: Back from a wallet reopens the same list.
+  const [status, setStatus] = useUrlState<string>("status", "active", STATES);
+  const [chain] = useUrlState<string>("chain", "");
+  const [, peek] = usePeek();
   const live = useLive<{ rows: Watcher[] }>(
-    `/intel/watchers?status=${status}`,
-    { interval: 60, isEmpty: (d) => !(d as { rows: unknown[] }).rows?.length },
+    `/intel/watchers?status=${status}${chain ? `&chain=${chain}` : ""}`,
+    // No isEmpty: an empty list is rendered by the page itself, which says
+    // why it is empty and what to do -- Body's generic line would replace it.
+    { interval: 60 },
   );
   const health = useLive<Health>("/intel/tracking/health", { interval: REFRESH.slow });
 
@@ -136,6 +142,19 @@ export default function Watchers() {
       sort: (w) => w.last_checked_ts,
     },
     {
+      key: "next_check_ts",
+      label: "Next check",
+      align: "right",
+      cell: (w) =>
+        w.status !== "active" ? <span className="muted">—</span>
+          : w.next_check_ts
+            ? (w.next_check_ts * 1000 < Date.now()
+                ? <span className="warn">overdue {ago(w.next_check_ts)}</span>
+                : `in ${ago(2 * Math.floor(Date.now() / 1000) - w.next_check_ts)}`)
+            : <span className="muted">not scheduled</span>,
+      sort: (w) => w.next_check_ts,
+    },
+    {
       key: "added_at",
       label: "Since",
       align: "right",
@@ -172,45 +191,64 @@ export default function Watchers() {
       </div>
 
       <div className="stats" style={{ marginBottom: 12 }}>
-        <Stat label="Active" value={num(health.data?.active ?? 0)} big />
-        <Stat label="Paused" value={num(health.data?.paused ?? 0)} />
-        <Stat label="Stopped" value={num((health.data?.removed ?? 0) + (health.data?.expired ?? 0))}
+        {/* Unknown until the health read arrives: a dash, never a 0 that
+            reads as "nothing is being watched". */}
+        <Stat label="Active" value={num(health.data ? (health.data.active ?? 0) : null)} big />
+        <Stat label="Paused" value={num(health.data ? (health.data.paused ?? 0) : null)} />
+        <Stat label="Expired" value={num(health.data ? (health.data.expired ?? 0) : null)} />
+        <Stat label="Removed" value={num(health.data ? (health.data.removed ?? 0) : null)}
               hint="rows kept — removing never deletes history" />
-        <Stat label="Overdue > 1h" value={num(health.data?.overdue_1h ?? 0)}
-              tone={(health.data?.overdue_1h ?? 0) > 0 ? "warn" : "ok"}
+        <Stat label="Overdue > 1h" value={num(health.data?.overdue_1h ?? null)}
+              tone={(health.data?.overdue_1h ?? 0) > 0 ? "warn" : undefined}
               hint="checks the worker has not got to" />
-        <Stat label="Provider calls" value="0"
-              tone="ok" hint="wallet checks read stored rows only" />
+        {/* From the tracking health rather than printed here. Wallet checks
+            read stored rows only, so the service reports 0 by construction --
+            said by the backend that knows it, not assumed by the page. */}
+        <Stat label="Provider calls" value={num(health.data?.provider_calls ?? null)}
+              hint="wallet checks read stored rows only" />
       </div>
 
       <Lifecycle here="WATCHER" />
 
       <div className="filters">
-        <label>Show</label>
-        {STATES.map((s) => (
-          <button key={s} className={status === s ? "active" : ""} onClick={() => setStatus(s)}>
-            {s}
-          </button>
-        ))}
+        <div className="tabs" role="tablist" aria-label="Watcher state">
+          {STATES.map((s) => (
+            <button key={s} className={status === s ? "active" : ""} onClick={() => setStatus(s)}>
+              {s.toUpperCase()}
+            </button>
+          ))}
+        </div>
+        <ChainTabs />
         <span className="note">{health.data?.note}</span>
       </div>
 
       <Panel title={`Watchers · ${status}`}>
-        <Body
-          live={live}
-          empty={
-            status === "active"
-              ? "Nothing is being watched. Promote a wallet from its dossier or from the candidate queue."
-              : `No watcher is ${status}.`
-          }
-        >
-          {(d) => (
+        <Body live={live}>
+          {(d) => !d.rows.length ? (
+            status === "active" ? (
+              <div className="empty-explained">
+                <p><b>No active watchers{chain ? ` on ${chain}` : ""}.</b> Nothing is broken.</p>
+                <p className="muted">
+                  A watcher is a wallet a person approved for recurring checks. Being
+                  observed by the scanner, or tracked by the bot's webhook, does not
+                  make a wallet a watcher — those are separate lists.
+                </p>
+                <div className="page-actions">
+                  <Link to="/admin/candidates"><button>View candidates</button></Link>
+                  <Link to="/admin/wallets?status=WATCHER"><button className="ghost">View tracked</button></Link>
+                  <Link to="/admin/wallets"><button className="ghost">Add a watcher from Wallets</button></Link>
+                </div>
+              </div>
+            ) : (
+              <p className="empty">No watcher is {status}{chain ? ` on ${chain}` : ""}. Nothing was deleted to make this empty — stopping a watcher only changes its state.</p>
+            )
+          ) : (
             <DataTable
               rows={d.rows}
               columns={columns}
               dense
               rowKey={(w) => `${w.chain}:${w.wallet}`}
-              onRow={(w) => nav(`/admin/wallets/${w.chain}/${w.wallet}`)}
+              onRow={(w) => peek("wallet", w.chain, w.wallet)}
             />
           )}
         </Body>

@@ -24,6 +24,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { lpStatus, strong, type Launchpads } from "../lib/launchpads";
 import { REFRESH, useLive } from "../lib/refresh";
 import { PinnedAndRecent } from "../components/Workspace";
+import { eventHref, type Event as FeedEvent } from "../components/ActivityFeed";
 import {
   Badge,
   Body,
@@ -79,6 +80,18 @@ interface Cmd {
   tracking: { active: number; due_now: number; checks: number };
   /** Null when the launchpad read failed; absent from an older server. */
   launchpads?: Launchpads | null;
+  queue?: {
+    waiting: number | null; arrivals_per_min: number | null;
+    throughput_per_min: number | null; oldest_waiting_age: number | null;
+    freshness_window_seconds: number | null;
+    outcomes_24h: { detected: number | null; enriched_pct: number | null;
+                    stale_pct: number | null; enrich_wait_p50: number | null;
+                    enrich_wait_p95: number | null };
+  } | null;
+  providers?: Record<string, { calls: number | null; failures: number | null;
+                               rate_limited: number | null; avg_ms: number | null }> | null;
+  /** Null when the feed could not be read; absent from an older server. */
+  activity?: FeedEvent[] | null;
   warnings: Warning[];
   overall: "HEALTHY" | "DEGRADED" | "BLOCKED";
   hours: number;
@@ -107,15 +120,18 @@ function Act({ mode }: { mode: string | null | undefined }) {
 // ----------------------------------------------------------------- layout --
 
 const DEFAULT_ORDER = [
-  "alerts", "deployments", "launchpads", "wallets", "warnings", "alpha",
-  "workspace",
+  "alerts", "deployments", "launchpads", "wallets", "queue", "providers",
+  "warnings", "activity", "alpha", "workspace",
 ] as const;
 type WidgetId = (typeof DEFAULT_ORDER)[number];
 const TITLES: Record<WidgetId, string> = {
   alerts: "Live alerts",
   deployments: "Interesting deployments",
   launchpads: "Launchpad activity",
-  wallets: "Top wallets to watch",
+  wallets: "Wallet candidates",
+  queue: "Queue health",
+  providers: "Provider health",
+  activity: "Recent activity",
   warnings: "System warnings",
   alpha: "Alpha feed",
   workspace: "Pinned and recent",
@@ -379,6 +395,101 @@ export default function Overview() {
       </Panel>
     ),
 
+    queue: () => (
+      <Panel title={TITLES.queue} live={live}
+             actions={controls("queue", <Link to="/admin/deployments?tab=unresolved">queue →</Link>)}>
+        <Body live={live}>
+          {(o) => {
+            const q = o.queue;
+            if (!q) return <p className="muted">The enrichment worker has not reported yet — <DataState state="not_measured" />.</p>;
+            const a = q.arrivals_per_min, t = q.throughput_per_min;
+            const behind = a != null && t != null && a > t;
+            return (
+              <div className="stats">
+                <Stat label="Waiting" value={num(q.waiting)}
+                      tone={behind ? "warn" : undefined} />
+                <Stat label="In / out per min"
+                      value={`${a != null ? a.toFixed(0) : "—"} / ${t != null ? t.toFixed(0) : "—"}`}
+                      tone={behind ? "warn" : "ok"}
+                      hint={behind ? "arriving faster than enriched" : "keeping up"} />
+                <Stat label="Oldest waiting"
+                      value={q.oldest_waiting_age != null ? `${Math.round(q.oldest_waiting_age / 60)}m` : "—"}
+                      hint={q.freshness_window_seconds ? `stale after ${Math.round(q.freshness_window_seconds / 60)}m` : undefined} />
+                <Stat label="Stale (24h)"
+                      value={q.outcomes_24h?.stale_pct != null ? `${q.outcomes_24h.stale_pct}%` : "—"}
+                      tone={(q.outcomes_24h?.stale_pct ?? 0) > 20 ? "warn" : undefined}
+                      hint={q.outcomes_24h?.enriched_pct != null ? `${q.outcomes_24h.enriched_pct}% enriched` : undefined} />
+              </div>
+            );
+          }}
+        </Body>
+      </Panel>
+    ),
+
+    providers: () => (
+      <Panel title={TITLES.providers} live={live}
+             note={editing ? undefined : "Last hour, from calls already made — nothing here probes a provider."}
+             actions={controls("providers", <Link to="/admin/api">usage →</Link>)}>
+        <Body live={live}>
+          {(o) => !o.providers ? (
+            <p className="muted">Usage could not be read — <DataState state="unavailable" />.</p>
+          ) : !Object.keys(o.providers).length ? (
+            <p className="muted">No provider was called in the last hour.</p>
+          ) : (
+            <Table
+              dense
+              head={["Provider", "Calls", "Failed", "429", "State"]}
+              onRow={() => nav("/admin/api")}
+              rows={Object.entries(o.providers)
+                .sort((x, y) => (y[1].calls ?? 0) - (x[1].calls ?? 0))
+                .map(([name, p]) => {
+                  const calls = p.calls ?? 0;
+                  const bad = calls ? (p.failures ?? 0) / calls : 0;
+                  const word = (p.rate_limited ?? 0) > 0 ? "RATE LIMITED"
+                    : bad > 0.5 ? "FAILING" : bad > 0.1 ? "DEGRADED" : "OK";
+                  return [
+                    <b key="n">{name}</b>, num(p.calls), num(p.failures), num(p.rate_limited),
+                    <Badge key="s" tone={word === "OK" ? "ok" : word === "FAILING" ? "bad" : "warn"}>{word}</Badge>,
+                  ];
+                })}
+            />
+          )}
+        </Body>
+      </Panel>
+    ),
+
+    activity: () => (
+      <Panel title={TITLES.activity} live={live}
+             actions={controls("activity", <Link to="/admin/activity">all →</Link>)}>
+        <Body live={live}>
+          {(o) => o.activity == null ? (
+            <p className="muted">The event feed could not be read — <DataState state="unavailable" />.</p>
+          ) : !o.activity.length ? (
+            <p className="empty">Nothing has happened in the last 24 hours.</p>
+          ) : (
+            <ul className="feed compact">
+              {o.activity.map((e, i) => {
+                const to = eventHref(e);
+                return (
+                  <li key={`${e.kind}-${e.ts}-${i}`}
+                      className={`feed-row ${to ? "clickable" : ""}`}
+                      onClick={to ? () => nav(to) : undefined}>
+                    <span className="f-when">{ago(e.ts)} ago</span>
+                    <Badge tone={e.kind === "provider_error" ? "bad" : e.ok === false ? "warn" : "muted"}>
+                      {e.label}
+                    </Badge>
+                    {e.chain && <Chain chain={e.chain} />}
+                    <span className="f-why">{e.title}</span>
+                    {e.count != null && e.count > 1 && <b className="warn">× {e.count}</b>}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </Body>
+      </Panel>
+    ),
+
     workspace: () => (
       <Panel title={TITLES.workspace} actions={controls("workspace", null)}>
         {/* §30. Reads nothing from the network: this is the operator's own
@@ -494,11 +605,16 @@ export default function Overview() {
         )}
       </Body>
 
-      {visible.map((id) => (
-        <div key={id} className={editing ? "widget editing" : "widget"}>
-          {widgets[id]()}
-        </div>
-      ))}
+      {/* Part 10: an adaptive grid. One widget per full-width row left most
+          of a desktop screen empty; these fill two or three columns as the
+          width allows and stack on a phone. */}
+      <div className="widget-grid">
+        {visible.map((id) => (
+          <div key={id} className={`${editing ? "widget editing" : "widget"} w-${id}`}>
+            {widgets[id]()}
+          </div>
+        ))}
+      </div>
 
       {visible.length === 0 && (
         <p className="empty">

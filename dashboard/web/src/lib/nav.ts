@@ -112,6 +112,12 @@ const DETAILS: DetailDef[] = [
     title: (m) => `Token ${shortAddr(decodeURIComponent(m[2]))}` },
   { pattern: /^wallets\/([^/]+)\/([^/]+)$/, parent: "wallets",
     title: (m) => `Wallet ${shortAddr(decodeURIComponent(m[2]))}` },
+  // Launchpad before deployment: "launchpads/pump_fun" would otherwise match
+  // the chain/token pattern and title itself "Deployment pump_fun".
+  { pattern: /^deployments\/launchpads\/([^/]+)$/, parent: "deployments",
+    title: (m) => `Launchpad ${decodeURIComponent(m[1])}` },
+  { pattern: /^deployments\/([^/]+)\/([^/]+)$/, parent: "deployments",
+    title: (m) => `Deployment ${shortAddr(decodeURIComponent(m[2]))}` },
   { pattern: /^alerts\/(\d+)$/, parent: "alerts",
     title: (m) => `Alert #${m[1]}` },
   { pattern: /^users\/(-?\d+)$/, parent: "users",

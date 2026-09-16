@@ -1182,3 +1182,60 @@ th.server-sorted.sorted { color: var(--fg); }
   color: var(--dim); overflow-x: auto; white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* ---- Part 6-8: chain tabs, filter chips, pager --------------------------- */
+.chain-tabs button { font-size: 10.5px; letter-spacing: .6px; padding: 3px 9px; }
+.filter-chips { display: inline-flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.filter-chip { font-size: 10px; letter-spacing: .5px; padding: 2px 8px;
+  border-radius: 20px; border: 1px solid var(--accent); color: var(--text);
+  background: rgba(255,255,255,.03); }
+.filter-chip i { font-style: normal; color: var(--muted); margin-left: 3px; }
+.filter-chip:hover i { color: var(--bad); }
+.pager { display: inline-flex; gap: 4px; align-items: center; }
+.pager button { padding: 2px 8px; }
+.pager-text { font-size: 11px; color: var(--muted); padding: 0 4px;
+  font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* ---- quick views, deployment pipeline, page actions ---------------------- */
+.linkish { background: none; border: 0; padding: 0; color: inherit; cursor: pointer;
+  text-align: left; font: inherit; }
+.linkish:hover b, .linkish:hover { color: var(--accent); }
+.peek-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.button-link { display: inline-flex; align-items: center; padding: 3px 9px;
+  border: 1px solid var(--line); border-radius: 6px; font-size: 12px; }
+.page-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.lead-line { margin: 0 0 10px; font-size: 13px; }
+ol.pipeline { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+ol.pipeline li { display: grid; grid-template-columns: 104px 120px minmax(0, 1fr);
+  gap: 8px; align-items: center; padding: 3px 0; border-bottom: 1px dashed var(--line); }
+ol.pipeline li:last-child { border-bottom: 0; }
+ol.pipeline li.pipe-not_reached { opacity: .55; }
+@media (max-width: 700px) {
+  ol.pipeline li { grid-template-columns: 96px minmax(0, 1fr); }
+  ol.pipeline li > span:last-child { grid-column: 1 / -1; }
+}
+.stale-value { opacity: .6; }
+.empty-explained { padding: 10px 2px; display: grid; gap: 6px; }
+.empty-explained p { margin: 0; }
+.tabs-note { align-self: center; margin-left: 8px; }
+/* chart markers: moments that really happened, never interpolated */
+.chart svg line.marker { stroke-width: 1; stroke-dasharray: 2 3; opacity: .7; }
+.marker-deploy, .key-deploy { stroke: var(--accent); background: var(--accent); }
+.marker-whale, .key-whale { stroke: #5b9dff; background: #5b9dff; }
+.marker-dormant, .key-dormant { stroke: #f0b90b; background: #f0b90b; }
+.marker-fresh, .key-fresh { stroke: #35d07f; background: #35d07f; }
+.chart-key .key { display: inline-block; width: 10px; height: 3px; vertical-align: middle; margin: 0 3px 0 8px; }
+
+/* ---- Part 10: command centre grid ---------------------------------------- */
+.widget-grid { display: grid; gap: 12px; align-items: start;
+  /* dense: a full-width widget must not leave the half-row before it empty */
+  grid-auto-flow: row dense;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 460px), 1fr)); }
+.widget-grid > .widget { min-width: 0; }
+.widget-grid > .widget > .panel, .widget-grid > .widget .feed-panel { margin-bottom: 0; }
+/* The two tables that carry the most columns take a full row when there is room. */
+@media (min-width: 1400px) {
+  .widget-grid > .w-deployments, .widget-grid > .w-launchpads { grid-column: span 2; }
+}
+.widget-ctl-row { display: flex; justify-content: flex-end; margin-bottom: 4px; }
+.sub-head { font-size: 11px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); margin: 12px 0 6px; }

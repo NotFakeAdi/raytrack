@@ -86,7 +86,8 @@ def overview(hours: int = 24) -> dict:
 def alerts(limit: int = 50, chain: str | None = None,
            alert_type: str | None = None, token: str | None = None,
            days: int | None = None, since: int | None = None,
-           until: int | None = None, outcome: str | None = None) -> dict:
+           until: int | None = None, outcome: str | None = None,
+           offset: int = 0, hours: int | None = None) -> dict:
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
     where, args = ["1=1"], []
@@ -102,6 +103,9 @@ def alerts(limit: int = 50, chain: str | None = None,
     if days:
         where.append("triggered_at>=?")
         args.append(int(time.time()) - days * 86400)
+    if hours:
+        where.append("triggered_at>=?")
+        args.append(int(time.time()) - int(hours) * 3600)
     if since:
         where.append("triggered_at>=?")
         args.append(int(since))
@@ -123,7 +127,13 @@ def alerts(limit: int = 50, chain: str | None = None,
         f"dormant_count, freshie_count, whale_count, smart_money_count, "
         f"ath_price, peak_roi_pct, max_drawdown_pct "
         f"FROM alerts WHERE {' AND '.join(where)} "
-        f"ORDER BY triggered_at DESC LIMIT ?", (*args, limit))
+        f"ORDER BY triggered_at DESC, id DESC LIMIT ? OFFSET ?",
+        (*args, limit, max(0, int(offset))))
+    # The same filter, counted: "1-80 of 4,210" is about the matching set,
+    # and a pager that only knew the page could not offer Last.
+    total = engine.scalar(
+        f"SELECT COUNT(*) AS n FROM alerts WHERE {' AND '.join(where)}",
+        tuple(args), default=None)
     ids = [r["id"] for r in rows]
     perf = _performance_map(ids)
     # The alert-time scores. The Alerts page has always read `intel`, and this
@@ -136,7 +146,24 @@ def alerts(limit: int = 50, chain: str | None = None,
         r["performance"] = perf.get(r["id"], {})
         r["intel"] = intel_map.get(r["id"])
         r["lead_wallet"] = lead.get(r["id"])
-    return {"ok": True, "alerts": rows}
+    return {"ok": True, "alerts": rows, "total": total, "limit": limit,
+            "offset": offset}
+
+
+@_safe({"ok": False, "types": []})
+def alert_types() -> dict:
+    """The alert types that actually exist in the store, with counts.
+
+    Part 23 lists DCA, BUY, SELL and CLUSTER as types. The wallet-alert
+    pipeline does not write those -- offering them as filters would be a
+    control that can only ever return nothing -- so the page offers what the
+    table holds and says so.
+    """
+    if not _ready():
+        return {"ok": False, "types": []}
+    return {"ok": True, "types": engine.query(
+        "SELECT alert_type AS type, COUNT(*) AS n FROM alerts "
+        "GROUP BY alert_type ORDER BY n DESC") or []}
 
 
 def _lead_wallets(alert_ids: list[int]) -> dict[int, dict]:
@@ -245,7 +272,7 @@ TOKEN_ORDERS = {
 def token_performance(limit: int = 50, chain: str | None = None,
                       alert_type: str | None = None, order_by: str = "latest",
                       min_alerts: int = 1, days: int | None = None,
-                      q: str | None = None) -> dict:
+                      q: str | None = None, offset: int = 0) -> dict:
     """Every watched contract, with what happened after its alerts.
 
     Filtered and sorted server side. A dashboard that fetches 2,000 rows and
@@ -277,10 +304,19 @@ def token_performance(limit: int = 50, chain: str | None = None,
         f"SUM(a.dormant_count) AS dormant, SUM(a.freshie_count) AS freshie, "
         f"SUM(a.whale_count) AS whale, MAX(a.peak_roi_pct) AS peak_roi, "
         f"MIN(a.max_drawdown_pct) AS drawdown, "
-        f"MAX(a.trigger_mcap) AS best_mcap, MIN(a.trigger_mcap) AS first_mcap "
+        # `MIN(trigger_mcap)` was returned as `first_mcap`: the LOWEST cap at
+        # any alert, labelled as the cap at the first one. Nothing read it yet,
+        # which is the only reason it had not misinformed anybody. Named for
+        # what it is now.
+        f"MAX(a.trigger_mcap) AS best_mcap, MIN(a.trigger_mcap) AS lowest_mcap "
         f"FROM alerts a {clause} GROUP BY a.chain, a.token "
-        f"HAVING COUNT(*)>=? ORDER BY {order} LIMIT ?",
-        (*args, min_alerts, limit))
+        f"HAVING COUNT(*)>=? ORDER BY {order}, a.chain, a.token LIMIT ? OFFSET ?",
+        (*args, min_alerts, limit, max(0, int(offset))))
+    # The same grouping, counted, so the pager can say "of N" about the set.
+    total = engine.scalar(
+        f"SELECT COUNT(*) AS n FROM (SELECT a.chain, a.token FROM alerts a "
+        f"{clause} GROUP BY a.chain, a.token HAVING COUNT(*)>=?) x",
+        (*args, min_alerts), default=None)
 
     # Which of these are running right now, so a row can be marked live
     # without a call per token.
@@ -310,21 +346,40 @@ def token_performance(limit: int = 50, chain: str | None = None,
             for c, t in chunk:
                 flat += [c, t]
             for t in engine.query(
-                    f"SELECT chain, address, name FROM tokens "
+                    f"SELECT chain, address, name, holder_count FROM tokens "
                     f"WHERE (chain, address) IN ({marks})", tuple(flat)) or []:
-                names[(t["chain"], t["address"])] = t.get("name")
+                names[(t["chain"], t["address"])] = t
     except Exception:                                        # noqa: BLE001
         snaps, names = {}, {}
+    now = time.time()
     for r in rows:
-        s = snaps.get((r["chain"], r["token"])) or {}
-        r["name"] = names.get((r["chain"], r["token"]))
+        s = dict(snaps.get((r["chain"], r["token"])) or {})
+        # The bot's own newer reading wins, as on the token page and the
+        # watchboard -- one rule for "latest", so the three never disagree.
+        cached = _cached_market(r["token"])
+        if cached and (cached.get("ts") or 0) >= (s.get("ts") or 0):
+            s = {"ts": cached["ts"],
+                 "mcap_usd": (cached.get("mcap_usd") if cached.get("mcap_usd") is not None
+                              else cached.get("fdv_usd")),
+                 "liquidity_usd": cached.get("liquidity_usd"),
+                 "volume24h": cached.get("volume24h")}
+        t = names.get((r["chain"], r["token"])) or {}
+        r["name"] = t.get("name")
+        # Holders as the token row stored them; None when never read, which
+        # the page shows as not measured rather than as zero holders.
+        r["holder_count"] = t.get("holder_count")
         r["mcap_usd"] = s.get("mcap_usd")
         r["liquidity_usd"] = s.get("liquidity_usd")
         r["volume24h"] = s.get("volume24h")
         r["market_ts"] = s.get("ts")
-        r["last_activity"] = max([t for t in (r.get("last_alert"), s.get("ts"))
-                                  if t], default=None)
-    return {"ok": True, "tokens": rows, "orders": sorted(TOKEN_ORDERS)}
+        age = (now - s["ts"]) if s.get("ts") else None
+        r["market_freshness"] = ("NOT_MEASURED" if age is None
+                                 else "LIVE" if age <= MARKET_LIVE_SECONDS
+                                 else "STALE")
+        r["last_activity"] = max([x for x in (r.get("last_alert"), s.get("ts"))
+                                  if x], default=None)
+    return {"ok": True, "tokens": rows, "orders": sorted(TOKEN_ORDERS),
+            "total": total, "limit": limit, "offset": offset}
 
 
 # ------------------------------------------------------- users / scans ----
@@ -584,7 +639,9 @@ def _intel_map(alert_ids: list[int]) -> dict[int, dict]:
 
 
 @_safe({"ok": False, "buckets": []})
-def score_vs_outcome(horizon: str = "24h", days: int = 90) -> dict:
+def score_vs_outcome(horizon: str = "24h", days: int = 90,
+                     chain: str | None = None,
+                     alert_type: str | None = None) -> dict:
     """Did a high signal score actually do better? Measured, never assumed.
 
     §19 and §20. The score is an ordering somebody chose weights for; whether
@@ -597,14 +654,23 @@ def score_vs_outcome(horizon: str = "24h", days: int = 90) -> dict:
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
     cutoff = int(time.time()) - days * 86400
+    # Part 22: chain and alert type narrow the join itself, so every band's
+    # sample is the filtered sample -- not the whole book with a label on it.
+    extra, args = "", [horizon, cutoff]
+    if chain:
+        extra += " AND a.chain=?"
+        args.append(chain)
+    if alert_type:
+        extra += " AND a.alert_type=?"
+        args.append(alert_type)
     try:
         rows = engine.query(
             "SELECT i.signal_score AS score, p.pct_change AS pct "
             "FROM alert_intel i JOIN alerts a ON a.id=i.alert_id "
             "JOIN alert_performance p ON p.alert_id=i.alert_id "
             "WHERE p.horizon=? AND p.status='ok' AND p.pct_change IS NOT NULL "
-            "AND i.signal_score IS NOT NULL AND a.triggered_at>=?",
-            (horizon, cutoff))
+            f"AND i.signal_score IS NOT NULL AND a.triggered_at>=?{extra}",
+            tuple(args))
     except Exception as e:
         return {"ok": False, "reason": f"{type(e).__name__}: {redact(e)[:100]}"}
 
@@ -617,6 +683,7 @@ def score_vs_outcome(horizon: str = "24h", days: int = 90) -> dict:
                 if lo <= float(r["score"]) < hi]
         out.append({"band": name, "low": lo, **_rates(pcts)})
     return {"ok": True, "horizon": horizon, "days": days, "buckets": out,
+            "chain": chain, "alert_type": alert_type,
             "measured": len(rows),
             "meaningful_sample": MEANINGFUL_SAMPLE,
             "note": "Signal Score is an ordering, not a probability. This is "
@@ -687,10 +754,40 @@ def scan_detail(chat_id, chain: str, token: str) -> dict:
 
 # -------------------------------------------------------- one token, whole --
 
-@_safe({"ok": False})
+# A stored market reading counts as LIVE for this long; older is STALE. The
+# same cadence the watchboard uses, so the two pages never disagree about
+# whether one reading is current.
+MARKET_LIVE_SECONDS = 600
 
+
+def _cached_market(*keys: str) -> dict | None:
+    """The reading the bot's own sweeps last took, from the in-process cache.
+
+    Never fetches. The watchboard already preferred this over the stored
+    snapshot when it was newer, while the token page read snapshots only --
+    so the same token showed a market cap on one page and "no reading" on the
+    other. One rule now, read here.
+    """
+    try:
+        from audit import market as _market
+    except Exception:
+        return None
+    for k in keys:
+        hit = _market._cache.get(k) if k else None
+        if hit and isinstance(hit[1], dict):
+            row = hit[1]
+            return {"ts": int(hit[0]), "mcap_usd": row.get("marketCap"),
+                    "fdv_usd": row.get("fdv"),
+                    "liquidity_usd": row.get("liquidityUsd"),
+                    "price_usd": row.get("priceUsd"),
+                    "volume24h": row.get("volume24h")}
+    return None
+
+
+@_safe({"ok": False})
 def _token_market(snapshots: list, alerts: list, live: dict,
-                  deployment: dict | None) -> dict:
+                  deployment: dict | None, cached: dict | None = None,
+                  now: float | None = None) -> dict:
     """Every market cap and liquidity reading this token has, each SAYING
     WHICH ONE IT IS and when it was taken.
 
@@ -708,12 +805,28 @@ def _token_market(snapshots: list, alerts: list, live: dict,
     -- a forty-minute-old cap presented as today's is the same lie in a
     quieter voice.
     """
-    def entry(mcap, liq, at, source):
+    def entry(mcap, liq, at, source, measure="market_cap"):
         if mcap is None and liq is None:
             return None
-        return {"mcap": mcap, "liquidity": liq, "at": at, "source": source}
+        return {"mcap": mcap, "liquidity": liq, "at": at, "source": source,
+                "measure": measure}
 
     latest = snapshots[-1] if snapshots else None       # oldest-first above
+    latest_source = "stored snapshot"
+    # The bot's own cached reading wins when it is newer. It carries its own
+    # time, so "latest" is never older than what the watchboard shows.
+    if cached and (cached.get("mcap_usd") is not None
+                   or cached.get("fdv_usd") is not None
+                   or cached.get("liquidity_usd") is not None):
+        if not latest or (cached.get("ts") or 0) >= (latest.get("ts") or 0):
+            latest = {"ts": cached.get("ts"),
+                      "mcap_usd": (cached.get("mcap_usd")
+                                   if cached.get("mcap_usd") is not None
+                                   else cached.get("fdv_usd")),
+                      "liquidity_usd": cached.get("liquidity_usd")}
+            latest_source = ("last reading the bot took"
+                             if cached.get("mcap_usd") is not None
+                             else "last reading the bot took (FDV; no market cap reported)")
     peak = max(
         (s for s in snapshots if s.get("mcap_usd") is not None),
         key=lambda s: s["mcap_usd"], default=None)
@@ -727,15 +840,36 @@ def _token_market(snapshots: list, alerts: list, live: dict,
     # The cap the watch started from, per room. Rooms start at different
     # moments, so there is no single "at watch" -- the earliest is the one
     # that describes this token's watch rather than one chat's.
+    #
+    # Read from `seats`, which is what watch_service.one() actually returns:
+    # its `chats` is a LIST of chat ids. This used to call `.values()` on that
+    # list, so every token somebody was watching -- the ones an operator opens
+    # this page for -- came back with no market section at all, only an
+    # AttributeError where the caps should be. Liquidity at watch is not
+    # recorded by the watch, so it stays absent rather than borrowed.
     watched = (live or {}).get("watch") or {}
-    chats = [c for c in (watched.get("chats") or {}).values()
-             if isinstance(c, dict) and c.get("mcapAt") is not None]
-    at_watch = min(chats, key=lambda c: c.get("at") or 0) if chats else None
+    seats = [s for s in (watched.get("seats") or [])
+             if isinstance(s, dict) and s.get("mcap_at_watch") is not None]
+    if seats:
+        first = min(seats, key=lambda s: s.get("started") or 0)
+        at_watch = {"mcapAt": first["mcap_at_watch"], "at": first.get("started")}
+    elif watched.get("mcap_at_watch") is not None:
+        at_watch = {"mcapAt": watched["mcap_at_watch"], "at": watched.get("started")}
+    else:
+        at_watch = None
 
+    now = time.time() if now is None else now
+    latest_entry = entry((latest or {}).get("mcap_usd"),
+                         (latest or {}).get("liquidity_usd"),
+                         (latest or {}).get("ts"), latest_source)
+    if latest_entry:
+        age = (now - latest_entry["at"]) if latest_entry.get("at") else None
+        latest_entry["age"] = int(age) if age is not None else None
+        latest_entry["freshness"] = ("NOT_MEASURED" if age is None
+                                     else "LIVE" if age <= MARKET_LIVE_SECONDS
+                                     else "STALE")
     return {
-        "latest": entry((latest or {}).get("mcap_usd"),
-                        (latest or {}).get("liquidity_usd"),
-                        (latest or {}).get("ts"), "stored snapshot"),
+        "latest": latest_entry,
         "at_watch": entry(at_watch.get("mcapAt"), None, at_watch.get("at"),
                           "when this token was first watched") if at_watch else None,
         "at_first_alert": entry((first_alert or {}).get("trigger_mcap"),
@@ -750,14 +884,64 @@ def _token_market(snapshots: list, alerts: list, live: dict,
                               (peak or {}).get("liquidity_usd"),
                               (peak or {}).get("ts"),
                               "highest SAMPLED, not a continuous high") if peak else None,
+        # FDV, not market cap: the launch feed reports fully diluted value,
+        # and a fresh launch's FDV can sit far above its circulating cap. It
+        # was labelled as a market cap.
         "at_detection": entry((deployment or {}).get("fdv_usd"),
                               (deployment or {}).get("liq_usd"),
                               (deployment or {}).get("detected_at"),
-                              "when the launch was detected") if deployment else None,
+                              "the launch feed, when the launch was detected",
+                              measure="fdv") if deployment else None,
         # Said once, here, so neither front end has to remember it.
         "note": ("Nothing on this page is read live — the dashboard never "
                  "calls a market provider. Each figure is the reading that "
                  "was stored at the moment it names."),
+    }
+
+
+@_safe(None)
+def _holders_view(chain: str, addr: str) -> dict | None:
+    """Holder concentration from the newest stored scan of this token.
+
+    Part 14. A scan stores each holder's share of circulating supply; nothing
+    else on the token page had it, so "top 10 hold 62%" was unreadable even
+    though the bot had measured it. Any room's scan will do -- concentration
+    is a fact about the token, not about who asked -- and the scan's own time
+    travels with it, because a concentration from last week is not today's.
+    None when the token was never scanned: absent, not zero.
+    """
+    row = engine.one(
+        "SELECT ts, holder_count, scanned, notable, notable_pct, holders, "
+        "summary FROM scan_snapshots WHERE chain=? AND token=? "
+        "ORDER BY ts DESC LIMIT 1", (chain, addr))
+    if not row:
+        return None
+    holders = [h for h in (engine.decode(row.get("holders")) or [])
+               if isinstance(h, dict)]
+    shares = sorted((float(h["pct"]) for h in holders
+                     if isinstance(h.get("pct"), (int, float))), reverse=True)
+
+    def top(n):
+        # Only when at least n shares were read: a "top 10" summed from four
+        # holders is a smaller number wearing a bigger name.
+        return round(sum(shares[:n]), 2) if len(shares) >= n else None
+
+    def labelled(word):
+        return sum(1 for h in holders
+                   if any(word in str(lb).lower() for lb in (h.get("labels") or [])))
+
+    summary = engine.decode(row.get("summary")) or {}
+    return {
+        "scanned_at": row.get("ts"),
+        "source": "newest stored scan",
+        "holder_count": row.get("holder_count"),
+        "scanned": row.get("scanned"),
+        "top1_pct": top(1), "top5_pct": top(5), "top10_pct": top(10),
+        "top_n_pct": summary.get("topNPct"),
+        "notable": row.get("notable"), "notable_pct": row.get("notable_pct"),
+        "whales": labelled("whale"), "fresh": labelled("fresh"),
+        "dormant": labelled("dormant"),
+        "rows": sorted(holders, key=lambda h: -(h.get("pct") or 0))[:50],
     }
 
 
@@ -839,15 +1023,30 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
         "deployer_role, resolution, resolution_detail, creation_state, "
         "disposition, disposition_why, score, score_band, trigger_name, "
         "deployer_worth, funding_usd, dormancy_days, tradeability, risk_level, "
-        "risk_flags, actionability, actionability_why, liq_usd, fdv_usd "
+        "risk_flags, actionability, actionability_why, liq_usd, fdv_usd, "
+        "validation "
         "FROM deployments WHERE chain=? AND token=?", (chain, addr))
     if deployment:
         deployment["risk_flags"] = engine.decode(deployment.get("risk_flags")) or []
+        # Part 14/31: the route, authority, LP and concentration facts the
+        # validator stored, flattened by the same function the Telegram card
+        # uses. Every field it could not read stays "unknown" -- the page
+        # must never print a pass it was not given.
+        raw_validation = engine.decode(deployment.pop("validation", None))
+        try:
+            from intel import token_validation as _tv
+            deployment["validation_view"] = _tv.card_view(
+                raw_validation, {"risk_level": deployment.get("risk_level"),
+                                 "warnings": deployment["risk_flags"]})
+        except Exception:                                    # noqa: BLE001
+            deployment["validation_view"] = None
         deployment["alerts_sent"] = engine.scalar(
             "SELECT COUNT(*) AS n FROM deployment_alerts WHERE deployment_id=?",
             (deployment["id"],), default=0)
 
-    market = _token_market(snapshots, alerts_rows, live, deployment)
+    market = _token_market(snapshots, alerts_rows, live, deployment,
+                           cached=_cached_market(addr, token))
+    holders = _holders_view(chain, addr)
 
     ch = chains.get(chain)
     known_as = token_labels([(chain, addr)]).get((chain, addr)) or {}
@@ -879,6 +1078,7 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
         "trades": trades_rows,
         "snapshots": snapshots,
         "market": market,
+        "holders": holders,
         "missing_signals": ch.missing_signals(),
         "capabilities": sorted(ch.capabilities),
         # Every room tracking this token, so the page can show the panel SS11
@@ -1208,87 +1408,139 @@ ACTIVITY_LINKS = {
 }
 
 
+ACTIVITY_KINDS = ("alert", "signal", "watch_started", "watch_stopped", "scan",
+                  "command", "provider_error")
+
+
 @_safe({"ok": False, "events": []})
-def live_activity(limit: int = 40, since: int | None = None) -> dict:
+def live_activity(limit: int = 40, since: int | None = None,
+                  chain: str | None = None, kinds: str | None = None,
+                  provider: str | None = None,
+                  severity: str | None = None) -> dict:
     """One merged feed of everything that just happened.
 
     Six small indexed reads merged in Python rather than a SQL UNION: the
     columns differ per table and a UNION would need six casts that behave
     differently on the two backends, which is a lot of risk for a list.
+
+    Part 25. Filters narrow each read (`chain`, `kinds` -- a comma list --
+    `provider`, and `severity=problems` for failures only), and a read a
+    filter rules out is not made at all. Provider errors are GROUPED here, by
+    provider, category and status, with a count and a first and latest time:
+    a rate-limited hour used to arrive as dozens of identical rows that buried
+    every event worth reading.
     """
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
     cutoff = since or (int(time.time()) - 86400)
     per = max(5, min(limit, 60))
+    wanted = ({k.strip() for k in kinds.split(",") if k.strip()}
+              if kinds else set(ACTIVITY_KINDS))
+    problems = (severity or "").lower() == "problems"
+    if provider:
+        # A provider filter is a question about providers.
+        wanted &= {"provider_error"}
+    ch_sql, ch_args = ("", ())
+    if chain:
+        ch_sql, ch_args = " AND chain=?", (chain,)
     out: list[dict] = []
 
-    for a in engine.query(
-            "SELECT id, chain, token, symbol, alert_type, triggered_at AS ts, "
-            "wallets_involved, dormant_count, freshie_count, whale_count, "
-            "trigger_mcap FROM alerts WHERE triggered_at>=? "
-            "ORDER BY triggered_at DESC LIMIT ?", (cutoff, per)):
-        out.append({"kind": "alert", "ts": a["ts"], "chain": a["chain"],
-                    "title": a["symbol"] or a["token"][:10],
-                    "label": a["alert_type"],
-                    "detail": f"{a['dormant_count']}D / {a['freshie_count']}F "
-                              f"/ {a['whale_count']}W",
-                    "usd": a["trigger_mcap"], "target": a["id"],
-                    "token": a["token"]})
+    if "alert" in wanted and not problems:
+        for a in engine.query(
+                "SELECT id, chain, token, symbol, alert_type, triggered_at AS ts, "
+                "wallets_involved, dormant_count, freshie_count, whale_count, "
+                f"trigger_mcap FROM alerts WHERE triggered_at>=?{ch_sql} "
+                "ORDER BY triggered_at DESC LIMIT ?", (cutoff, *ch_args, per)):
+            out.append({"kind": "alert", "ts": a["ts"], "chain": a["chain"],
+                        "title": a["symbol"] or a["token"][:10],
+                        "label": a["alert_type"],
+                        "detail": f"{a['dormant_count']}D / {a['freshie_count']}F "
+                                  f"/ {a['whale_count']}W",
+                        "usd": a["trigger_mcap"], "target": a["id"],
+                        "token": a["token"]})
 
-    for w in engine.query(
-            "SELECT chain, token, wallet, kind, buy_usd, ts FROM watch_events "
-            "WHERE ts>=? ORDER BY ts DESC LIMIT ?", (cutoff, per)):
-        out.append({"kind": "signal", "ts": w["ts"], "chain": w["chain"],
-                    "title": w["token"][:10], "label": w["kind"],
-                    "detail": w["wallet"][:10] + "…", "usd": w["buy_usd"],
-                    "target": w["token"], "token": w["token"],
-                    "wallet": w["wallet"]})
+    if "signal" in wanted and not problems:
+        for w in engine.query(
+                "SELECT chain, token, wallet, kind, buy_usd, ts FROM watch_events "
+                f"WHERE ts>=?{ch_sql} ORDER BY ts DESC LIMIT ?",
+                (cutoff, *ch_args, per)):
+            out.append({"kind": "signal", "ts": w["ts"], "chain": w["chain"],
+                        "title": w["token"][:10], "label": w["kind"],
+                        "detail": w["wallet"][:10] + "…", "usd": w["buy_usd"],
+                        "target": w["token"], "token": w["token"],
+                        "wallet": w["wallet"]})
 
-    for t in engine.query(
-            "SELECT chain, token, symbol, chat_id, started_ts, ended_ts, "
-            "active FROM watch_targets WHERE started_ts>=? OR ended_ts>=? "
-            "ORDER BY started_ts DESC LIMIT ?", (cutoff, cutoff, per)):
-        if t["started_ts"] and t["started_ts"] >= cutoff:
-            out.append({"kind": "watch_started", "ts": t["started_ts"],
-                        "chain": t["chain"],
-                        "title": t["symbol"] or t["token"][:10],
-                        "label": "watch started", "detail": f"chat {t['chat_id']}",
-                        "target": t["token"], "token": t["token"]})
-        if t["ended_ts"] and t["ended_ts"] >= cutoff:
-            out.append({"kind": "watch_stopped", "ts": t["ended_ts"],
-                        "chain": t["chain"],
-                        "title": t["symbol"] or t["token"][:10],
-                        "label": "watch stopped", "detail": f"chat {t['chat_id']}",
-                        "target": t["token"], "token": t["token"]})
+    if wanted & {"watch_started", "watch_stopped"} and not problems:
+        for t in engine.query(
+                "SELECT chain, token, symbol, chat_id, started_ts, ended_ts, "
+                f"active FROM watch_targets WHERE (started_ts>=? OR ended_ts>=?){ch_sql} "
+                "ORDER BY started_ts DESC LIMIT ?", (cutoff, cutoff, *ch_args, per)):
+            if ("watch_started" in wanted and t["started_ts"]
+                    and t["started_ts"] >= cutoff):
+                out.append({"kind": "watch_started", "ts": t["started_ts"],
+                            "chain": t["chain"],
+                            "title": t["symbol"] or t["token"][:10],
+                            "label": "watch started", "detail": f"chat {t['chat_id']}",
+                            "target": t["token"], "token": t["token"]})
+            if ("watch_stopped" in wanted and t["ended_ts"]
+                    and t["ended_ts"] >= cutoff):
+                out.append({"kind": "watch_stopped", "ts": t["ended_ts"],
+                            "chain": t["chain"],
+                            "title": t["symbol"] or t["token"][:10],
+                            "label": "watch stopped", "detail": f"chat {t['chat_id']}",
+                            "target": t["token"], "token": t["token"]})
 
-    for s in engine.query(
-            "SELECT chain, token, telegram_id, holders_read, ok, error, ts "
-            "FROM scans WHERE ts>=? ORDER BY ts DESC LIMIT ?", (cutoff, per)):
-        out.append({"kind": "scan", "ts": s["ts"], "chain": s["chain"],
-                    "title": s["token"][:10], "label": "scan",
-                    "detail": (s["error"] or f"{s['holders_read'] or 0} holders")
-                    if not s["ok"] else f"{s['holders_read'] or 0} holders",
-                    "ok": bool(s["ok"]), "target": s["token"],
-                    "token": s["token"]})
+    if "scan" in wanted:
+        # Portable spelling: BOOL_ is INTEGER on SQLite and BOOLEAN on
+        # Postgres, and `ok=0` is an error on the second.
+        extra = " AND NOT ok" if problems else ""
+        for s_ in engine.query(
+                "SELECT chain, token, telegram_id, holders_read, ok, error, ts "
+                f"FROM scans WHERE ts>=?{ch_sql}{extra} ORDER BY ts DESC LIMIT ?",
+                (cutoff, *ch_args, per)):
+            out.append({"kind": "scan", "ts": s_["ts"], "chain": s_["chain"],
+                        "title": s_["token"][:10], "label": "scan",
+                        "detail": (s_["error"] or f"{s_['holders_read'] or 0} holders")
+                        if not s_["ok"] else f"{s_['holders_read'] or 0} holders",
+                        "ok": bool(s_["ok"]), "target": s_["token"],
+                        "token": s_["token"]})
 
-    for c in engine.query(
-            "SELECT telegram_id, command, chain, entity, ok, ts FROM commands "
-            "WHERE ts>=? ORDER BY ts DESC LIMIT ?", (cutoff, per)):
-        out.append({"kind": "command", "ts": c["ts"], "chain": c["chain"],
-                    "title": f"/{c['command']}", "label": "command",
-                    "detail": (c["entity"] or "")[:14] or "—",
-                    "ok": bool(c["ok"]), "target": c["telegram_id"]})
+    if "command" in wanted:
+        extra = " AND NOT ok" if problems else ""
+        for c in engine.query(
+                "SELECT telegram_id, command, chain, entity, ok, ts FROM commands "
+                f"WHERE ts>=?{ch_sql}{extra} ORDER BY ts DESC LIMIT ?",
+                (cutoff, *ch_args, per)):
+            out.append({"kind": "command", "ts": c["ts"], "chain": c["chain"],
+                        "title": f"/{c['command']}", "label": "command",
+                        "detail": (c["entity"] or "")[:14] or "—",
+                        "ok": bool(c["ok"]), "target": c["telegram_id"]})
 
-    for e in engine.query(
-            "SELECT source, category, chain, status, ts FROM api_usage "
-            "WHERE ts>=? AND ok=0 ORDER BY ts DESC LIMIT ?", (cutoff, per)):
-        out.append({"kind": "provider_error", "ts": e["ts"], "chain": e["chain"],
-                    "title": e["source"], "label": "provider error",
-                    "detail": f"{e['category']} · {e['status'] or 'failed'}",
-                    "ok": False, "target": e["source"]})
+    if "provider_error" in wanted:
+        pv_sql, pv_args = ("", ())
+        if provider:
+            pv_sql, pv_args = " AND source=?", (provider,)
+        for e in engine.query(
+                "SELECT source, category, status, COUNT(*) AS n, "
+                "MIN(ts) AS first_ts, MAX(ts) AS ts, "
+                "SUM(CASE WHEN rate_limited THEN 1 ELSE 0 END) AS limited "
+                f"FROM api_usage WHERE ts>=? AND NOT ok{ch_sql}{pv_sql} "
+                "GROUP BY source, category, status ORDER BY MAX(ts) DESC LIMIT ?",
+                (cutoff, *ch_args, *pv_args, per)):
+            n = int(e["n"] or 0)
+            word = ("RATE LIMITED" if (e.get("limited") or 0) >= max(1, n) / 2
+                    else "failed")
+            out.append({"kind": "provider_error", "ts": e["ts"],
+                        "chain": chain, "title": e["source"],
+                        "label": "provider error",
+                        "detail": f"{e['category']} · {e['status'] or word}"
+                                  + (f" × {n}" if n > 1 else ""),
+                        "count": n, "first_ts": e["first_ts"],
+                        "ok": False, "target": e["source"]})
 
     out.sort(key=lambda e: -(e.get("ts") or 0))
     return {"ok": True, "events": out[:limit], "links": ACTIVITY_LINKS,
+            "kinds": list(ACTIVITY_KINDS),
             "server_time": int(time.time())}
 
 

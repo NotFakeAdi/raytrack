@@ -398,12 +398,18 @@ def get_watcher(chain: str, wallet: str) -> dict | None:
 
 
 @safe([])
-def watchers(status: str | None = "active", limit: int = 500) -> list:
+def watchers(status: str | None = "active", limit: int = 500,
+             chain: str | None = None) -> list:
     sql = "SELECT * FROM wallet_watchers"
-    args: list = []
+    where, args = [], []
     if status:
-        sql += " WHERE status=?"
+        where.append("status=?")
         args.append(status)
+    if chain:
+        where.append("chain=?")
+        args.append(chain)
+    if where:
+        sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY added_at DESC LIMIT ?"
     args.append(limit)
     return engine.query(sql, tuple(args)) or []

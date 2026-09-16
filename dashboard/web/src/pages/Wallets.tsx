@@ -36,8 +36,26 @@ import {
   Badge, Body, Chain, Freshly, Panel, Stat, Table, Tabs, WalletLink, ago,
   num, pct, usd,
 } from "../lib/ui";
-import ChainOptions from "../components/ChainOptions";
+import ChainTabs from "../components/ChainTabs";
+import ClearFilters from "../components/ClearFilters";
+import Pager from "../components/Pager";
+import { usePeek } from "../components/QuickView";
 import { useUrlFilters, useUrlNumber } from "../lib/urlstate";
+
+// Part 16's behaviours. Each is a RANKING -- a server-side ordering with its
+// own sample floor -- so a behaviour opens that ranking rather than pretending
+// to be a column filter on this table, which the store does not hold.
+const BEHAVIOURS: [string, string][] = [
+  ["dormant", "DORMANT"], ["early", "EARLY"], ["smart_money", "SMART MONEY"],
+  ["profit_takers", "PROFIT TAKER"], ["dca", "DCA"], ["fresh", "FRESH"],
+];
+const STATUS_TABS: [string, string][] = [
+  ["", "ALL"], ["OBSERVED", "OBSERVED"], ["INTERESTING", "INTERESTING"],
+  ["CANDIDATE", "CANDIDATE"], ["REVIEWED", "APPROVED"], ["WATCHER", "WATCHER"],
+  ["IGNORED", "IGNORED"], ["SNOOZED", "SNOOZED"],
+];
+const FILTER_KEYS = ["chain", "status", "source", "search", "min_observations",
+  "min_tokens", "min_signal", "min_discovery", "max_bot", "quality"] as const;
 
 const PAGE = 100;
 
@@ -114,6 +132,7 @@ const emptyFilters = {
 
 export default function Wallets() {
   const nav = useNavigate();
+  const [, peek] = usePeek();
   // Filters and page in the URL; see useUrlFilters for why a filter change
   // clears the offset by itself.
   const [f, setF] = useUrlFilters(emptyFilters);
@@ -379,11 +398,11 @@ export default function Wallets() {
       <div className="stats" style={{ marginBottom: 12 }}>
         <Stat label="Observed wallets" value={num(counts.data?.wallets)} big
               hint={`${num(counts.data?.discovered_24h)} found in the last 24h`} />
-        <Stat label="Candidates" value={num(st.CANDIDATE ?? 0)}
+        <Stat label="Candidates" value={num(counts.data ? (st.CANDIDATE ?? 0) : null)}
               to="/admin/candidates" hint="suggested, awaiting your call" />
         <Stat label="Watchers" value={num(counts.data?.watchers)}
               to="/admin/watchers" hint="under ongoing watch" />
-        <Stat label="Interesting" value={num(st.INTERESTING ?? 0)}
+        <Stat label="Interesting" value={num(counts.data ? (st.INTERESTING ?? 0) : null)}
               hint="flagged by a person" />
         <Stat label="Scored" value={num(counts.data?.scored)}
               hint="have a discovery value — needs 3 sightings" />
@@ -426,20 +445,31 @@ export default function Wallets() {
           value={f.search}
           onChange={(e) => set("search", e.target.value)}
         />
-        <label>Chain</label>
-        <select value={f.chain} onChange={(e) => set("chain", e.target.value)}>
-          <option value="">all</option>
-          <ChainOptions />
-        </select>
-        <label>Status</label>
-        <select value={f.status} onChange={(e) => set("status", e.target.value)}>
-          <option value="">any</option>
-          {STATUSES.map((s) => (
-            <option key={s} value={s}>
-              {s.toLowerCase()}
-            </option>
+        <ChainTabs value={String(f.chain)} onChange={(v) => set("chain", v)} />
+      </div>
+
+      <div className="filters wrap">
+        <div className="tabs" role="tablist" aria-label="Status">
+          {STATUS_TABS.filter(([k]) => !k || (STATUSES as readonly string[]).includes(k))
+            .map(([k, l]) => (
+              <button key={l} className={String(f.status) === k ? "active" : ""}
+                      onClick={() => set("status", k)}>{l}</button>
+            ))}
+        </div>
+        <label>Behaviour</label>
+        <span className="tabs">
+          {BEHAVIOURS.map(([k, l]) => (
+            <Link key={k} to={`/admin/rankings?ranking=${k}${f.chain ? `&chain=${f.chain}` : ""}`}
+                  className="button-link" title="opens the ranking for this behaviour, floor enforced">
+              {l}
+            </Link>
           ))}
-        </select>
+          <button className={!f.exclude_bots && f.order_by === "bot" ? "active" : ""}
+                  title="show automated wallets, most automated first"
+                  onClick={() => setF((o) => ({ ...o, exclude_bots: false, order_by: "bot", order_dir: "desc" }))}>
+            AUTOMATED
+          </button>
+        </span>
         <label>Found via</label>
         <select value={f.source} onChange={(e) => set("source", e.target.value)}>
           <option value="">any</option>
@@ -512,13 +542,16 @@ export default function Wallets() {
           value={f.max_bot}
           onChange={(e) => set("max_bot", e.target.value)}
         />
-        <label>Data</label>
+        <label title="How much of the record behind a wallet's scores could be read">Data quality</label>
         <select value={f.quality} onChange={(e) => set("quality", e.target.value)}>
           <option value="">any</option>
-          <option value="ok">ok</option>
+          <option value="ok">sufficient</option>
           <option value="partial">partial</option>
-          <option value="thin">thin</option>
+          <option value="thin">insufficient</option>
         </select>
+        <ClearFilters keys={FILTER_KEYS} labels={{ min_observations: "signals ≥",
+          min_tokens: "tokens ≥", min_signal: "best signal ≥", min_discovery: "discovery ≥",
+          max_bot: "bot ≤", quality: "data", source: "found via", search: "search" }} />
         <button
           className="ghost tiny"
           onClick={() => {
@@ -618,25 +651,8 @@ export default function Wallets() {
       <Panel
         title={`${num(total)} wallets match`}
         note={live.data?.bot_note}
-        actions={
-          <span className="pager">
-            <button
-              disabled={offset === 0}
-              onClick={() => setOffset(Math.max(0, offset - PAGE))}
-            >
-              ←
-            </button>
-            <span>
-              {total ? offset + 1 : 0}–{Math.min(offset + PAGE, total)}
-            </span>
-            <button
-              disabled={offset + PAGE >= total}
-              onClick={() => setOffset(offset + PAGE)}
-            >
-              →
-            </button>
-          </span>
-        }
+        actions={<Pager offset={offset} limit={PAGE}
+                        total={live.data ? total : null} onOffset={setOffset} />}
       >
         <Body
           live={live}
@@ -651,7 +667,7 @@ export default function Wallets() {
               selectable
               selected={picked}
               onSelect={togglePick}
-              onRow={(w) => nav(`/admin/wallets/${w.chain}/${w.address}`)}
+              onRow={(w) => peek("wallet", w.chain, w.address)}
               serverSort={{
                 by: String(f.order_by),
                 dir: f.order_dir === "asc" ? "asc" : "desc",

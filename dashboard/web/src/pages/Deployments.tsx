@@ -13,12 +13,15 @@
 // the tracking panel already follow.
 
 import { useMemo, useState } from "react";
-import { useUrlState } from "../lib/urlstate";
+import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import { SavedViews } from "../components/Workspace";
+import ChainTabs from "../components/ChainTabs";
+import ClearFilters from "../components/ClearFilters";
+import Pager from "../components/Pager";
 import { download } from "../lib/api";
 import { REFRESH, useLive } from "../lib/refresh";
 import { type Launchpads, lpStatus, strong } from "../lib/launchpads";
-import QuickView, { usePeek } from "../components/QuickView";
+import { usePeek } from "../components/QuickView";
 import {
   Badge,
   Chain,
@@ -42,6 +45,12 @@ interface ChainOpt {
   creation_note: string | null;
 }
 interface Vocab {
+  protocols?: { key: string; name: string }[];
+  filter_values?: {
+    tradeability: { key: string; meaning: string }[];
+    risk: string[];
+    actionability: string[];
+  };
   triggers: { key: string; name: string }[];
   filters: { key: string; name: string }[];
   thresholds: { key: string; name: string; default: number }[];
@@ -316,6 +325,12 @@ interface Rules {
 
 type Tab = "alerts" | "feed" | "launchpads" | "unresolved" | "deployers";
 
+/** Rows per page on Detected and Unresolved. The pager counts the rest. */
+const FEED_PAGE = 100;
+/** Every filter a chip can show and Clear all removes. */
+const FILTER_KEYS = ["chain", "trigger", "protocol", "tradeability", "risk",
+                     "actionability", "min_score"] as const;
+
 const TABS: { key: Tab; label: string }[] = [
   { key: "alerts", label: "Alerts" },
   { key: "feed", label: "Detected" },
@@ -366,6 +381,17 @@ interface QueueView {
       established_pct: number | null; stale_pct: number | null;
       enrich_wait_p50: number | null; enrich_wait_p95: number | null;
       waiting_age_p50: number | null; waiting_age_p95: number | null;
+      /** Part 61: did the valuable launches get assessed before going stale? */
+      value_coverage?: Record<string, {
+        detected: number; assessed: number; stale: number; waiting: number;
+        assessed_before_stale_pct: number | null;
+      }> & { low_share_of_work_pct?: number | null; bands?: Record<string, string> };
+      /** Part 35: how often a chain-wide mint really was a new token. */
+      creation_precision?: Record<string, {
+        mints: number; confirmed: number; refuted: number; unproven: number;
+        established: number; confirmed_pct: number; refuted_pct: number;
+        established_pct: number;
+      }>;
     };
   };
 }
@@ -388,6 +414,14 @@ export default function Deployments() {
   const [window_, setWindow] = useUrlState("window", "24h", WINDOWS);
   const [chain, setChain] = useUrlState<string>("chain", "");
   const [trigger, setTrigger] = useUrlState<string>("trigger", "");
+  // Part 26: the Detected and Unresolved lists filter in the DATABASE on
+  // these, and the pager counts the same filter.
+  const [protocol, setProtocol] = useUrlState<string>("protocol", "");
+  const [tradeability, setTradeability] = useUrlState<string>("tradeability", "");
+  const [risk, setRisk] = useUrlState<string>("risk", "");
+  const [actionability, setActionability] = useUrlState<string>("actionability", "");
+  const [minScore, setMinScore] = useUrlState<string>("min_score", "");
+  const [offset, setOffset] = useUrlNumber("offset", 0);
   const [, peek] = usePeek();
   // §1: details COLLAPSED by default. The panel's job is to answer the
   // question in seven lines; the full policy is one click away.
@@ -444,12 +478,18 @@ export default function Deployments() {
     skip: tab !== "unresolved",
   });
 
-  const feedQ = new URLSearchParams({ window: window_, limit: "200" });
+  const feedQ = new URLSearchParams({ window: window_, limit: String(FEED_PAGE) });
   if (tab !== "launchpads") {
     if (chain) feedQ.set("chain", chain);
     feedQ.set("excluded", tab === "unresolved" ? "true" : "false");
+    if (protocol) feedQ.set("protocol", protocol);
+    if (tradeability) feedQ.set("tradeability", tradeability);
+    if (risk) feedQ.set("risk", risk);
+    if (actionability) feedQ.set("actionability", actionability);
+    if (minScore) feedQ.set("min_score", minScore);
+    if (offset) feedQ.set("offset", String(offset));
   }
-  const feedLive = useLive<{ deployments: Deployment[] }>(
+  const feedLive = useLive<{ deployments: Deployment[]; total: number | null }>(
     `/deployments?${feedQ}`,
     {
       interval: REFRESH.active,
@@ -494,7 +534,6 @@ export default function Deployments() {
 
   return (
     <div className="page">
-      <QuickView />
       <header className="page-head">
         <h1>Deployment Intelligence</h1>
         <p className="sub">
@@ -528,18 +567,60 @@ export default function Deployments() {
             ))}
           </select>
         </label>
-        {tab !== "alerts" && tab !== "deployers" && tab !== "launchpads" && (
-          <label>
-            Chain
-            <select value={chain} onChange={(e) => setChain(e.target.value)}>
-              <option value="">All</option>
-              {(vocab?.chains ?? []).map((c) => (
-                <option key={c.key} value={c.key}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </label>
+        {(tab === "feed" || tab === "unresolved" || tab === "deployers") && (
+          <ChainTabs value={chain} onChange={setChain} />
+        )}
+        {(tab === "feed" || tab === "unresolved") && (
+          <>
+            <label>
+              Launchpad
+              <select value={protocol} onChange={(e) => setProtocol(e.target.value)}>
+                <option value="">All</option>
+                <option value="none">none attributed</option>
+                {(vocab?.protocols ?? []).map((p) => (
+                  <option key={p.key} value={p.key}>{p.name}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Tradeability
+              <select value={tradeability} onChange={(e) => setTradeability(e.target.value)}>
+                <option value="">All</option>
+                {(vocab?.filter_values?.tradeability ?? []).map((t) => (
+                  <option key={t.key} value={t.key} title={t.meaning}>
+                    {t.key.replace(/_/g, " ").toLowerCase()}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Risk
+              <select value={risk} onChange={(e) => setRisk(e.target.value)}>
+                <option value="">All</option>
+                <option value="NOT_CHECKED">not checked</option>
+                {(vocab?.filter_values?.risk ?? []).map((r) => (
+                  <option key={r} value={r}>{r.toLowerCase()}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Actionability
+              <select value={actionability} onChange={(e) => setActionability(e.target.value)}>
+                <option value="">All</option>
+                <option value="NOT_DECIDED">not decided</option>
+                {(vocab?.filter_values?.actionability ?? []).map((a) => (
+                  <option key={a} value={a}>{a.replace(/_/g, " ").toLowerCase()}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Signal ≥
+              <select value={minScore} onChange={(e) => setMinScore(e.target.value)}>
+                <option value="">any</option>
+                {["40", "55", "70", "85"].map((v) => <option key={v} value={v}>{v}</option>)}
+              </select>
+            </label>
+          </>
         )}
         {tab === "alerts" && (
           <label>
@@ -554,6 +635,7 @@ export default function Deployments() {
             </select>
           </label>
         )}
+        <ClearFilters keys={FILTER_KEYS} labels={{ min_score: "signal ≥" }} />
         <button onClick={() => void load()} disabled={busy}>
           {busy ? "Loading…" : "Refresh"}
         </button>
@@ -807,7 +889,7 @@ export default function Deployments() {
                 {a.fdv_usd || a.liq_usd ? (
                   <i className="muted small">
                     {" "}
-                    {a.fdv_usd ? `MC ${usd(a.fdv_usd)}` : ""}
+                    {a.fdv_usd ? `FDV ${usd(a.fdv_usd)}` : ""}
                     {a.fdv_usd && a.liq_usd ? " · " : ""}
                     {a.liq_usd ? `LIQ ${usd(a.liq_usd)}` : ""}
                   </i>
@@ -908,6 +990,52 @@ export default function Deployments() {
               <Stat label="Established token" value={pctOf(o?.established_pct)}
                     hint="a routine mint, not a launch" />
             </div>
+            {o?.value_coverage && (
+              <>
+                <h3 className="sub-head">Are the valuable launches reached in time?</h3>
+                <Table
+                  dense
+                  head={["Priority band", "Detected", "Assessed", "Lost to stale",
+                         "Still waiting", "Reached in time"]}
+                  rows={(["high", "medium", "low", "unscored", "launchpad"] as const)
+                    .filter((k) => o.value_coverage?.[k])
+                    .map((k) => {
+                      const b = o.value_coverage![k] as {
+                        detected: number; assessed: number; stale: number;
+                        waiting: number; assessed_before_stale_pct: number | null };
+                      return [
+                        <b key="b">{k === "launchpad" ? "launchpad attributed" : k}
+                          {o.value_coverage?.bands?.[k] ? <span className="muted small"> {o.value_coverage.bands[k]}</span> : null}</b>,
+                        num(b.detected), num(b.assessed),
+                        b.stale ? <span key="s" className={k === "high" ? "bad" : "warn"}>{num(b.stale)}</span> : "0",
+                        num(b.waiting),
+                        b.assessed_before_stale_pct == null ? "—" : `${b.assessed_before_stale_pct}%`,
+                      ];
+                    })}
+                />
+                {o.value_coverage.low_share_of_work_pct != null && (
+                  <p className="note">
+                    {o.value_coverage.low_share_of_work_pct}% of assessment work went to LOW-priority launches.
+                  </p>
+                )}
+              </>
+            )}
+            {o?.creation_precision && Object.keys(o.creation_precision).length > 0 && (
+              <>
+                <h3 className="sub-head">Creation precision — chain-wide mint scan</h3>
+                <Table
+                  dense
+                  head={["Chain", "Mints", "Proven new", "Proven existing", "Unproven", "Established"]}
+                  rows={Object.entries(o.creation_precision).map(([c, v]) => [
+                    <Chain key="c" chain={c} />, num(v.mints),
+                    `${num(v.confirmed)} (${v.confirmed_pct}%)`,
+                    `${num(v.refuted)} (${v.refuted_pct}%)`,
+                    num(v.unproven),
+                    `${num(v.established)} (${v.established_pct}%)`,
+                  ])}
+                />
+              </>
+            )}
             {byChain.size > 0 && (
               <Table
                 dense
@@ -946,6 +1074,10 @@ export default function Deployments() {
       {(tab === "feed" || tab === "unresolved") && (
         <Panel
           title={tab === "feed" ? "Everything detected" : "Unresolved"}
+          actions={
+            <Pager offset={offset} limit={FEED_PAGE}
+                   total={feedLive.data?.total ?? null} onOffset={setOffset} />
+          }
           note={
             tab === "feed"
               ? "Every new deployment the chain-wide feed saw, alerted or not — this is the record first-ever and dormancy verdicts are built from."
@@ -963,7 +1095,7 @@ export default function Deployments() {
               "Detected",
               "Token",
               "Event",
-              "MC",
+              "FDV",
               "Liq",
               "Deployer",
               tab === "unresolved"
@@ -971,7 +1103,7 @@ export default function Deployments() {
                 : "Resolution",
               "Alert",
             ]}
-            onRow={(i) => peek("token", feed[i].chain, feed[i].token)}
+            onRow={(i) => peek("deployment", feed[i].chain, feed[i].token)}
             rows={feed.map((d) => [
               ago(d.detected_at),
               <span key="t">
@@ -1137,7 +1269,10 @@ export default function Deployments() {
                 const st = lpStatus(p, lpLive.state === "error");
                 return [
                   <span key="n">
-                    <b>{p.name}</b>
+                    <button className="linkish" onClick={() => peek("launchpad", "solana", p.key)}
+                            title="Quick view">
+                      <b>{p.name}</b>
+                    </button>
                     {via && (
                       <>
                         <br />

@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import { useLive } from "../lib/refresh";
+import ChainTabs from "../components/ChainTabs";
+import Pager from "../components/Pager";
+import { usePeek } from "../components/QuickView";
 import { SavedViews } from "../components/Workspace";
 import {
   Badge, Body, Chain, DataState, Freshly, Panel, Table, TokenLink, ago, num, pct,
   usd,
 } from "../lib/ui";
-import { useUrlState } from "../lib/urlstate";
+import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import ClearFilters from "../components/ClearFilters";
 
 interface T {
@@ -14,6 +16,10 @@ interface T {
   alerts: number; first_alert: number; last_alert: number; dormant: number;
   freshie: number; whale: number; peak_roi: number | null;
   drawdown: number | null; best_mcap: number | null; watching: boolean;
+  /** Holders as stored on the token row; null when never read. */
+  holder_count: number | null;
+  /** LIVE / STALE / NOT_MEASURED for the market reading. */
+  market_freshness: string;
   /** From the newest stored market reading; null when none was ever taken. */
   mcap_usd: number | null; liquidity_usd: number | null;
   volume24h: number | null; market_ts: number | null;
@@ -23,16 +29,24 @@ interface T {
 const FILTER_KEYS = ["chain", "sort", "min_alerts", "q"] as const;
 const VIEWS = ["market", "outcomes"] as const;
 
+const PAGE = 100;
+
 /** A stored reading, or an honest "not measured" -- never a zero. */
-function Reading({ v, ts }: { v: number | null; ts: number | null }) {
+function Reading({ v, ts, fresh }: { v: number | null; ts: number | null; fresh?: string }) {
   if (v == null) return <DataState state="not_measured" />;
-  return <span title={ts ? `read ${ago(ts)} ago` : undefined}>{usd(v)}</span>;
+  return (
+    <span title={ts ? `read ${ago(ts)} ago` : undefined}
+          className={fresh === "STALE" ? "stale-value" : undefined}>
+      {usd(v)}
+    </span>
+  );
 }
 
 export default function Tokens() {
-  const nav = useNavigate();
+  const [, peek] = usePeek();
   // In the URL: a refresh, a copied link and Back reopen the same list.
-  const [chain, setChain] = useUrlState<string>("chain", "");
+  const [chain] = useUrlState<string>("chain", "");
+  const [offset, setOffset] = useUrlNumber("offset", 0);
   const [order, setOrder] = useUrlState<string>("sort", "latest");
   const [minAlerts, setMinAlerts] = useUrlState<string>("min_alerts", "1");
   const [q, setQ] = useUrlState<string>("q", "");
@@ -47,13 +61,12 @@ export default function Tokens() {
     return () => window.clearTimeout(t);
   }, [typed, q, setQ]);
 
-  const p = new URLSearchParams({ limit: "120", order_by: order,
+  const p = new URLSearchParams({ limit: String(PAGE), order_by: order,
                                   min_alerts: minAlerts });
   if (chain) p.set("chain", chain);
   if (q.trim()) p.set("q", q.trim());
-  const vocab = useLive<{ chains: { key: string; name: string }[] }>(
-    "/deployments/vocabulary", { interval: 600 });
-  const live = useLive<{ tokens: T[] }>(`/tokens?${p}`, {
+  if (offset) p.set("offset", String(offset));
+  const live = useLive<{ tokens: T[]; total: number | null }>(`/tokens?${p}`, {
     interval: 45,
     isEmpty: (d) => !(d as { tokens: T[] }).tokens?.length,
   });
@@ -68,18 +81,8 @@ export default function Tokens() {
       </div>
 
       <div className="filters">
-        <label>Chain</label>
-        {/* §22: every supported chain, read from the scanner's own registry.
-            Three of the five were hardcoded here, so BNB and Robinhood could
-            not be filtered to at all -- and an operator reading an empty
-            Solana-Base-Ethereum list had no way to tell "no BNB tokens" from
-            "BNB is not offered". Missing is not zero. */}
-        <select value={chain} onChange={(e) => setChain(e.target.value)}>
-          <option value="">all</option>
-          {(vocab.data?.chains ?? []).map((c) => (
-            <option key={c.key} value={c.key}>{c.key}</option>
-          ))}
-        </select>
+        {/* §22: every supported chain, read from the scanner's own registry. */}
+        <ChainTabs />
         <label>Sort</label>
         <select value={order} onChange={(e) => setOrder(e.target.value)}>
           <option value="latest">most recent alert</option>
@@ -96,7 +99,7 @@ export default function Tokens() {
         </select>
         <input placeholder="symbol or contract" value={typed}
                onChange={(e) => setTyped(e.target.value)} />
-        <ClearFilters keys={FILTER_KEYS} />
+        <ClearFilters keys={FILTER_KEYS} labels={{ min_alerts: "min alerts", q: "search" }} />
         <span className="spacer" />
         <label>Columns</label>
         <select value={view}
@@ -110,8 +113,10 @@ export default function Tokens() {
 
       <Panel
         title="Alerted contracts"
+        actions={<Pager offset={offset} limit={PAGE}
+                        total={live.data?.total ?? null} onOffset={setOffset} />}
         note={view === "market"
-          ? "Market figures are the newest stored reading for each token; hover one for its age. Opening this page fetches nothing."
+          ? "Market figures are the newest reading the bot holds for each token (dimmed when stale); hover one for its age. Opening this page fetches nothing. A row opens a quick view."
           : "Peak and drawdown are extremes of what was SAMPLED at the six horizons, not continuous highs."}
       >
         <Body live={live} empty="No token matches these filters.">
@@ -119,20 +124,21 @@ export default function Tokens() {
             <Table
               head={view === "market"
                 ? ["Token", "Name", "Chain", "MC", "Liquidity", "Volume 24h",
-                   "Alerts", "Watch", "Last activity"]
+                   "Holders", "Alerts", "Watch", "Last activity"]
                 : ["Token", "Chain", "", "Alerts", "Dormant", "Freshie",
                    "Whale", "First", "Last", "Peak ROI", "Drawdown"]}
-              onRow={(i) =>
-                nav(`/admin/tokens/${d.tokens[i].chain}/${d.tokens[i].token}`)}
+              onRow={(i) => peek("token", d.tokens[i].chain, d.tokens[i].token)}
               rows={d.tokens.map((t) => view === "market"
                 ? [
                     <TokenLink chain={t.chain} token={t.token} symbol={t.symbol} />,
                     t.name ? <span className="small">{t.name}</span>
                       : <span className="muted">—</span>,
                     <Chain chain={t.chain} />,
-                    <Reading v={t.mcap_usd} ts={t.market_ts} />,
-                    <Reading v={t.liquidity_usd} ts={t.market_ts} />,
-                    <Reading v={t.volume24h} ts={t.market_ts} />,
+                    <Reading v={t.mcap_usd} ts={t.market_ts} fresh={t.market_freshness} />,
+                    <Reading v={t.liquidity_usd} ts={t.market_ts} fresh={t.market_freshness} />,
+                    <Reading v={t.volume24h} ts={t.market_ts} fresh={t.market_freshness} />,
+                    t.holder_count != null ? num(t.holder_count)
+                      : <DataState state="not_measured" note="Holders were never read for this token." />,
                     <b>{num(t.alerts)}</b>,
                     t.watching ? <Badge tone="ok">watching</Badge>
                       : <span className="muted">—</span>,

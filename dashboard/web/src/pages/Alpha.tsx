@@ -9,13 +9,14 @@
 //
 // The Activity page is still the firehose. This is the opposite of it.
 
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { useLive } from "../lib/refresh";
 import {
   Badge, Body, Chain, Freshly, Panel, Signal, TokenLink, WalletLink,
   ago, stamp, usd,
 } from "../lib/ui";
-import ChainOptions from "../components/ChainOptions";
+import ChainTabs from "../components/ChainTabs";
+import { usePeek } from "../components/QuickView";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import { useRefresh } from "../lib/refresh";
 import { useObserved, useReviewed } from "../lib/reviewed";
@@ -68,13 +69,18 @@ const SPANS: [string, number][] = [
   ["30d", 2592000],
 ];
 
-const FILTER_KEYS = ["span", "chain", "kind"] as const;
+const FILTER_KEYS = ["span", "chain", "kind", "min_signal", "min_worth"] as const;
 
 export default function Alpha() {
-  const nav = useNavigate();
+  const [, peek] = usePeek();
   const [span, setSpan] = useUrlNumber("span", 604800);
-  const [chain, setChain] = useUrlState<string>("chain", "");
+  const [chain] = useUrlState<string>("chain", "");
   const [kind, setKind] = useUrlState<string>("kind", "");
+  // Part 24: floors that can only RAISE the feed's bar, applied by the
+  // database read -- an event with no score or no worth is excluded by a
+  // floor, never treated as zero.
+  const [minSignal, setMinSignal] = useUrlState<string>("min_signal", "");
+  const [minWorth, setMinWorth] = useUrlState<string>("min_worth", "");
   // §20: newest-first is the default because this is a feed, but "biggest
   // buy" and "strongest signal" are the two questions a reader actually
   // brings to it, and scrolling a week of rows to find them is not an answer.
@@ -86,6 +92,9 @@ export default function Alpha() {
   const since = Math.floor(Date.now() / 1000) - span;
   const p = new URLSearchParams({ limit: "80", since_ts: String(since) });
   if (chain) p.set("chain", chain);
+  if (kind) p.set("kind", kind);
+  if (minSignal) p.set("min_signal", minSignal);
+  if (minWorth) p.set("min_worth", minWorth);
   const live = useLive<{ rows: Event[]; thresholds: Record<string, number> }>(
     `/intel/alpha?${p}`,
     { interval: 45, isEmpty: (d) => !(d as { rows: unknown[] }).rows?.length },
@@ -108,17 +117,24 @@ export default function Alpha() {
             {l}
           </button>
         ))}
-        <label>Chain</label>
-        <select value={chain} onChange={(e) => setChain(e.target.value)}>
-          <option value="">all</option>
-          <ChainOptions />
-        </select>
+        <ChainTabs />
         <label>Kind</label>
         <select value={kind} onChange={(e) => setKind(e.target.value)}>
           <option value="">everything</option>
           {Object.entries(LABEL).map(([k, l]) => (
             <option key={k} value={k}>{l}</option>
           ))}
+        </select>
+        <label>Signal ≥</label>
+        <select value={minSignal} onChange={(e) => setMinSignal(e.target.value)}>
+          <option value="">feed bar</option>
+          {["75", "80", "85", "90"].map((v) => <option key={v} value={v}>{v}</option>)}
+        </select>
+        <label>Wallet worth ≥</label>
+        <select value={minWorth} onChange={(e) => setMinWorth(e.target.value)}>
+          <option value="">any</option>
+          {[["100000", "$100k"], ["500000", "$500k"], ["1000000", "$1m"], ["10000000", "$10m"]]
+            .map(([v, l]) => <option key={v} value={v}>{l}</option>)}
         </select>
         <label>Sort</label>
         <select value={sort}
@@ -127,7 +143,8 @@ export default function Alpha() {
           <option value="signal">Strongest signal</option>
           <option value="buy">Biggest buy</option>
         </select>
-        <ClearFilters keys={FILTER_KEYS} />
+        <ClearFilters keys={FILTER_KEYS}
+                      labels={{ min_signal: "signal ≥", min_worth: "worth ≥" }} />
         <span className="spacer" />
         {/* Pausing is the app-wide clock, not a second one for this page:
             a feed that kept polling while the button said paused would be
@@ -155,10 +172,10 @@ export default function Alpha() {
         >
           {(d) => (
             <FeedList
-              rows={d.rows.filter((e) => !kind || e.kind === kind)}
+              rows={d.rows}
               sort={sort}
               reviewed={reviewed}
-              nav={nav}
+              peek={peek}
             />
           )}
         </Body>
@@ -174,11 +191,11 @@ export default function Alpha() {
  * must run against the rows actually on screen, and hooks cannot be called
  * inside the render callback `Body` passes.
  */
-function FeedList({ rows, sort, reviewed, nav }: {
+function FeedList({ rows, sort, reviewed, peek }: {
   rows: Event[];
   sort: "recent" | "signal" | "buy";
   reviewed: ReturnType<typeof useReviewed>;
-  nav: ReturnType<typeof useNavigate>;
+  peek: ReturnType<typeof usePeek>[1];
 }) {
   useObserved(reviewed, rows.map((e) => e.ts));
   const ordered = [...rows].sort((a, b) => {
@@ -203,10 +220,20 @@ function FeedList({ rows, sort, reviewed, nav }: {
                     key={i}
                     className={`feed-row ${e.wallet ? "clickable" : ""}`
                       + (reviewed.isNew(e.ts) ? " unread" : "")}
+                    // A row opens a quick view and the feed stays put: the
+                    // alert when the event IS one, otherwise the wallet.
                     onClick={
-                      e.wallet && e.chain
-                        ? () => nav(`/admin/wallets/${e.chain}/${e.wallet}`)
-                        : undefined
+                      e.chain && e.alert_id
+                        ? (ev) => {
+                            if ((ev.target as HTMLElement).closest("a,button")) return;
+                            peek("alert", e.chain!, String(e.alert_id));
+                          }
+                        : e.wallet && e.chain
+                          ? (ev) => {
+                              if ((ev.target as HTMLElement).closest("a,button")) return;
+                              peek("wallet", e.chain!, e.wallet!);
+                            }
+                          : undefined
                     }
                   >
                     <span className="f-when" title={stamp(e.ts)}>
@@ -223,6 +250,11 @@ function FeedList({ rows, sort, reviewed, nav }: {
                       <TokenLink chain={e.chain} token={e.token} symbol={e.symbol} />
                     )}
                     {e.alert_type && <Signal kind={e.alert_type} />}
+                    {e.signal_score != null && (
+                      <b className={e.signal_score >= 70 ? "ok" : ""} title="signal at the alert">
+                        {e.signal_score.toFixed(0)}
+                      </b>
+                    )}
                     <span className="f-why">{e.why}</span>
                     {(e.also ?? []).map((a) => (
                       <span key={a} className="muted small">

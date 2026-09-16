@@ -220,12 +220,46 @@ def _command_centre(hours: int):
 
     # §3's SYSTEM WARNINGS. Derived from the same pipeline states /health
     # reads, so the home page cannot say healthy while Health says blocked.
+    worker_state = {}
+    try:
+        worker_state = deploy_worker.health() or {}
+    except Exception:                                        # noqa: BLE001
+        worker_state = {}
+    # Part 10's Queue health and Provider health widgets, carried on this one
+    # cached response rather than two more polls from the home page.
+    q = worker_state.get("queue") or {}
+    out["queue"] = {
+        "waiting": q.get("waiting"),
+        "arrivals_per_min": q.get("arrivals_per_min"),
+        "throughput_per_min": q.get("throughput_per_min"),
+        "oldest_waiting_age": q.get("oldest_waiting_age"),
+        "freshness_window_seconds": q.get("freshness_window_seconds"),
+        "outcomes_24h": {k: (q.get("outcomes_24h") or {}).get(k) for k in (
+            "detected", "enriched_pct", "stale_pct", "enrich_wait_p50",
+            "enrich_wait_p95")},
+    } if q else None
+    # Recent activity rides here too: a widget with its own poll is a new
+    # clock on the page most likely to be left open all day.
+    try:
+        out["activity"] = (query_service.live_activity(limit=12) or {}).get("events") or []
+    except Exception:                                        # noqa: BLE001
+        out["activity"] = None
+    try:
+        from data import usage as _usage
+        srcs = (_usage.summary(hours=1) or {}).get("sources") or {}
+        out["providers"] = {name: {"calls": v.get("calls"),
+                                   "failures": v.get("failures"),
+                                   "rate_limited": v.get("rate_limited"),
+                                   "avg_ms": v.get("avg_ms")}
+                            for name, v in srcs.items() if isinstance(v, dict)}
+    except Exception:                                        # noqa: BLE001
+        out["providers"] = None
     try:
         pipelines = coverage.pipelines({
             "store": datastore.health(), "market": market.health(),
             "explorers": evm.explorer_health(),
             "market_cooldown": market.dex_health(),
-            "deployintel": deploy_worker.health(),
+            "deployintel": worker_state,
         })
     except Exception as e:                                   # noqa: BLE001
         pipelines = [{"name": "Health check", "status": "DEGRADED",
@@ -322,14 +356,24 @@ WATCH_LIVE_SECONDS = 600
 def alerts(limit: int = Query(50, le=200), chain: str | None = None,
            alert_type: str | None = None, token: str | None = None,
            days: int | None = Query(None, ge=1, le=3650),
+           hours: int | None = Query(None, ge=1, le=87600),
            outcome: str | None = None,
+           offset: int = Query(0, ge=0),
            authorization: str | None = Header(default=None)):
     _auth(authorization)
     out = query_service.alerts(limit=limit, chain=chain,
                                alert_type=alert_type, token=token,
-                               days=days, outcome=outcome)
+                               days=days, hours=hours, outcome=outcome,
+                               offset=offset)
     query_service.fill_symbols((out or {}).get("alerts") or [])
     return out
+
+
+@router.get("/alerts/types")
+def alert_types(authorization: str | None = Header(default=None)):
+    """The alert types the store actually holds, for the type filter."""
+    _auth(authorization)
+    return query_service.alert_types()
 
 
 @router.get("/alerts/series")
@@ -364,10 +408,12 @@ def performance(days: int = Query(90, ge=1, le=3650),
 @router.get("/performance/score")
 def score_performance(horizon: str = Query("24h"),
                       days: int = Query(90, ge=1, le=3650),
+                      chain: str | None = None, alert_type: str | None = None,
                       authorization: str | None = Header(default=None)):
     """Whether a high Signal Score actually performed better. Measured."""
     _auth(authorization)
-    return query_service.score_vs_outcome(horizon=horizon, days=days)
+    return query_service.score_vs_outcome(horizon=horizon, days=days,
+                                          chain=chain, alert_type=alert_type)
 
 
 @router.get("/intelligence")
@@ -380,9 +426,16 @@ def intelligence(limit: int = Query(15, ge=1, le=50),
 @router.get("/activity")
 def activity(limit: int = Query(40, ge=1, le=150),
              since: int | None = None,
+             hours: int | None = Query(None, ge=1, le=168),
+             chain: str | None = None, kinds: str | None = None,
+             provider: str | None = None, severity: str | None = None,
              authorization: str | None = Header(default=None)):
     _auth(authorization)
-    out = query_service.live_activity(limit=limit, since=since)
+    if hours and not since:
+        since = int(time.time()) - int(hours) * 3600
+    out = query_service.live_activity(limit=limit, since=since, chain=chain,
+                                      kinds=kinds, provider=provider,
+                                      severity=severity)
     # §18. Repeated provider refusals collapsed into one line each, so a
     # rate-limited hour does not bury everything an operator needs to see
     # under forty identical rows.
@@ -417,12 +470,12 @@ def search(q: str = Query(""), limit: int = Query(12, ge=1, le=40),
 def tokens(limit: int = Query(50, le=200), chain: str | None = None,
            alert_type: str | None = None, order_by: str = Query("latest"),
            min_alerts: int = Query(1, ge=1), days: int | None = None,
-           q: str | None = None,
+           q: str | None = None, offset: int = Query(0, ge=0),
            authorization: str | None = Header(default=None)):
     _auth(authorization)
     return query_service.token_performance(
         limit=limit, chain=chain, alert_type=alert_type, order_by=order_by,
-        min_alerts=min_alerts, days=days, q=q)
+        min_alerts=min_alerts, days=days, q=q, offset=offset)
 
 
 @router.get("/tokens/{chain}/{token}")
@@ -610,6 +663,9 @@ def health(authorization: str | None = Header(default=None)):
         db_queries = None
     return {
         "ok": True,
+        # Part 48: the conditions the notification bell rings for, beyond a
+        # degraded pipeline. Cached, because the bell polls this route.
+        "events": _cached(("health-events",), 60, lambda: _operator_events(providers)),
         # Part 58: the store's load and this API's own latency, per route.
         "db_queries": db_queries,
         "api_latency": latency_snapshot(),
@@ -636,6 +692,61 @@ def health(authorization: str | None = Header(default=None)):
         "uptime_seconds": int(time.time() - _BOOTED),
         "server_time": int(time.time()),
     }
+
+
+def _operator_events(providers: dict | None) -> list[dict]:
+    """Things an operator should hear about, each with a stable id.
+
+    Deliberately few, and each a CONDITION rather than a stream: a queue that
+    is losing launches to staleness, a launchpad feed that stopped answering,
+    a deployment card that went out, Telegram refusing sends. One 429 is
+    weather; these are not.
+    """
+    out: list[dict] = []
+    now = int(time.time())
+    try:
+        from data import deploy_store as dstore
+        q = dstore.queue_health() or {}
+        oldest = q.get("oldest_waiting_age")
+        window = q.get("freshness_window_seconds")
+        if oldest and window and oldest >= 0.9 * window:
+            out.append({"id": "queue:critical", "tone": "bad",
+                        "title": "Enrichment queue losing launches",
+                        "why": (f"oldest waiting {oldest // 60}m against a "
+                                f"{window // 60}m freshness window — "
+                                f"{q.get('waiting')} waiting"),
+                        "to": "/admin/deployments?tab=unresolved"})
+    except Exception:                                        # noqa: BLE001
+        pass
+    try:
+        from services import deploy_status
+        for p in (deploy_status.launchpads_view(window=3600) or {}).get("protocols") or []:
+            if p.get("state") == "ERROR":
+                out.append({"id": f"launchpad:error:{p['key']}", "tone": "warn",
+                            "title": f"{p['name']}: feed not answering",
+                            "why": p.get("why") or "",
+                            "to": f"/admin/deployments/launchpads/{p['key']}"})
+    except Exception:                                        # noqa: BLE001
+        pass
+    try:
+        from data import deploy_store as dstore
+        last = (dstore.recent_alerts(since=now - 900, limit=1) or [None])[0]
+        if last:
+            out.append({"id": f"deploy:alert:{last.get('id')}", "tone": "warn",
+                        "title": f"Deployment alert sent: ${last.get('symbol') or '?'}",
+                        "why": f"{last.get('trigger') or 'trigger'} on {last.get('chain')}",
+                        "to": f"/admin/deployments/{last.get('chain')}/{last.get('token')}"})
+    except Exception:                                        # noqa: BLE001
+        pass
+    tg = (providers or {}).get("telegram") if isinstance(providers, dict) else None
+    if isinstance(tg, dict) and (tg.get("calls") or 0) >= 5:
+        failed = tg.get("failures") or 0
+        if failed / max(1, tg["calls"]) > 0.2:
+            out.append({"id": "telegram:failing", "tone": "bad",
+                        "title": "Telegram refusing sends",
+                        "why": f"{failed} of {tg['calls']} calls failed in the last hour",
+                        "to": "/admin/api"})
+    return out
 
 
 @router.get("/database")
@@ -1028,23 +1139,31 @@ def intel_wallet_discovery(chain: str, address: str,
 
 @router.get("/intel/candidates")
 def intel_candidates(limit: int = Query(50, le=200), all: int = 0,
+                     tab: str | None = None, chain: str | None = None,
                      authorization: str | None = Header(default=None)):
     """Wallets the system suggests looking at, with the evidence on each.
 
     A suggestion only. Nothing here promotes anything -- the system
     recommends and a person approves, which is §41 and is also why the
     blockers travel with every row that did not make it.
+
+    Part 19: `tab` picks a lifecycle stage, and `counts` are the same stage
+    definitions counted -- the numbers on the tabs and the rows under them
+    cannot disagree.
     """
     _auth(authorization)
     return {"rows": wallet_intel.candidates(
-        limit=limit, include_recommended_only=not all)}
+                limit=limit, include_recommended_only=not all, tab=tab,
+                chain=chain),
+            "counts": wallet_intel.candidate_counts(chain=chain),
+            "tabs": list(wallet_intel.CANDIDATE_TABS)}
 
 
 @router.get("/intel/watchers")
-def intel_watchers(status: str | None = "active",
+def intel_watchers(status: str | None = "active", chain: str | None = None,
                    authorization: str | None = Header(default=None)):
     _auth(authorization)
-    return {"rows": registry.watchers(status=status)}
+    return {"rows": registry.watchers(status=status, chain=chain)}
 
 
 @router.get("/intel/health")
@@ -1309,6 +1428,7 @@ def intel_rankings_index(authorization: str | None = Header(default=None)):
 def intel_ranking(kind: str, chain: str | None = None,
                   limit: int = Query(25, le=200), window: str = "all",
                   include_bots: int = 0,
+                  min_sample: int | None = Query(None, ge=1, le=1000),
                   authorization: str | None = Header(default=None)):
     """One ranking. Bots are excluded unless asked for -- §7."""
     _auth(authorization)
@@ -1319,7 +1439,8 @@ def intel_ranking(kind: str, chain: str | None = None,
         raise HTTPException(400, f"window must be one of "
                                  f"{list(wallet_perf.WINDOWS)}")
     return wallet_perf.ranking(kind, chain=chain, limit=limit, window=window,
-                               exclude_bots=not include_bots)
+                               exclude_bots=not include_bots,
+                               min_sample=min_sample)
 
 
 @router.get("/intel/rankings/{kind}/export")
@@ -1370,12 +1491,20 @@ async def intel_compare(request: Request,
 
 @router.get("/intel/alpha")
 def intel_alpha(limit: int = Query(40, le=200), chain: str | None = None,
-                since_ts: int | None = None,
+                since_ts: int | None = None, kind: str | None = None,
+                min_signal: float | None = Query(None, ge=0, le=100),
+                min_worth: float | None = Query(None, ge=0),
                 authorization: str | None = Header(default=None)):
-    """The high-value feed. Thresholds, not a recency sort -- §33."""
+    """The high-value feed. Thresholds, not a recency sort -- §33.
+
+    Part 24's filters narrow the database read; a floor can only raise a bar.
+    """
     _auth(authorization)
     return {"rows": query_service.fill_symbols(
-                wallet_intel.alpha(limit=limit, chain=chain, since_ts=since_ts)),
+                wallet_intel.alpha(limit=limit, chain=chain, since_ts=since_ts,
+                                   kind=kind, min_signal=min_signal,
+                                   min_worth=min_worth)),
+            "kinds": list(wallet_intel.ALPHA_KINDS),
             "thresholds": {"min_signal": wallet_intel.ALPHA_MIN_SIGNAL,
                            "min_buy_usd": wallet_intel.ALPHA_MIN_BUY_USD,
                            "min_worth_usd": wallet_intel.ALPHA_MIN_WORTH_USD}}
@@ -1826,22 +1955,43 @@ async def deployments_save(chat_id: int, request: Request,
 def deployments_list(window: str = Query("24h"), chain: str | None = None,
                      excluded: bool | None = None,
                      order: str = Query("detected_at"),
+                     direction: str = Query("desc"),
                      limit: int = Query(100, le=500),
+                     offset: int = Query(0, ge=0),
+                     protocol: str | None = None,
+                     tradeability: str | None = None,
+                     risk: str | None = None,
+                     actionability: str | None = None,
+                     trigger: str | None = None,
+                     min_score: float | None = None,
+                     status: str | None = None,
+                     q: str | None = None,
                      authorization: str | None = Header(default=None)):
     """§40's window filters over every deployment seen, alerted or not.
 
     Including the excluded ones, because §18 stores rather than deletes them
     and "why did nothing fire on this launch" is a question only answerable
-    from the rows that were dismissed.
+    from the rows that were dismissed. Part 26's filters -- protocol,
+    tradeability, risk, actionability, trigger, signal floor -- all narrow the
+    DATABASE read, and `total` is the same filter counted, so the pager can
+    say "1-100 of 4,210" about the whole set rather than the page.
     """
     _auth(authorization)
     since = _deploy_since(window)
+    filters = dict(protocol=protocol, tradeability=tradeability, risk=risk,
+                   actionability=actionability, trigger=trigger,
+                   min_score=min_score, status=status, q=q)
     rows = deploy_store.recent(since=since, chain=chain, excluded=excluded,
-                               order=order, limit=limit)
+                               order=order, direction=direction, limit=limit,
+                               offset=offset, **filters)
     query_service.fill_symbols(rows)
     return {"window": window, "since": since,
             "deployments": [_with_validation(r) for r in rows],
-            "count": len(rows)}
+            "count": len(rows),
+            "total": deploy_store.recent_count(since=since, chain=chain,
+                                               excluded=excluded, **filters),
+            "limit": limit, "offset": offset,
+            "orders": sorted(deploy_store.RECENT_ORDERS)}
 
 
 def _with_validation(row: dict) -> dict:
@@ -1966,6 +2116,48 @@ def deployments_launchpads(window: str = Query("24h"),
             "labels_read": got.get("labels_read") or 0}
 
 
+@router.get("/deployments/launchpads/{key}")
+def deployments_launchpad(key: str,
+                          authorization: str | None = Header(default=None)):
+    """Part 26/57: one launchpad -- evidence model, state, recent launches.
+
+    The state rows come from the same `launchpads_view` the tab and
+    `/deployerstatus` read, at two windows, so the three can never disagree.
+    Stored rows only; retired protocols are not served here.
+    """
+    _auth(authorization)
+    from intel import launchpads
+    from services import deploy_status
+    p = launchpads.get(key, include_retired=False)
+    if not p:
+        return {"ok": False, "reason": "not an active launchpad"}
+    views = {}
+    for label, secs in (("24h", 86400), ("7d", 604800)):
+        got = deploy_status.launchpads_view(window=secs) or {}
+        views[label] = next((r for r in got.get("protocols") or []
+                             if r.get("key") == key), None)
+    rows = deploy_store.recent(since=int(time.time()) - 604800,
+                               protocol=key, limit=50)
+    query_service.fill_symbols(rows)
+    return {
+        "ok": True, "key": key, "name": p.get("display_name"),
+        "chain": p.get("chain"), "type": p.get("protocol_type"),
+        "attribution": p.get("attribution_capability"),
+        "detection": p.get("detection_capability"),
+        "issues_through": p.get("issues_through"),
+        # How many programs identify it, never the programs' addresses as a
+        # claim beyond what the registry measured; `samples` says how many
+        # launches confirmed them.
+        "programs": list(p.get("programs") or []),
+        "samples": p.get("samples") or 0,
+        "notes": p.get("notes"),
+        "windows": views,
+        "recent": [_with_validation(r) for r in rows],
+        "note": ("Attribution is from the creation program or a provider "
+                 "label, never from a token's name, symbol or website."),
+    }
+
+
 @router.get("/deployments/rules")
 def deployments_rules(chat_id: int | None = None,
                       authorization: str | None = Header(default=None)):
@@ -2038,6 +2230,19 @@ def deployments_funnel(window: str = Query("24h"),
                      for code in _rs.MEANING}
     out["window"] = window
     return out
+
+
+@router.get("/deployments/detail/{chain}/{token}")
+def deployments_detail(chain: str, token: str,
+                       authorization: str | None = Header(default=None)):
+    """Part 26/60: one deployment -- evidence, pipeline, per-chat verdicts.
+
+    Where it stopped, in the pipeline's own order, from the stored row. Sends
+    nothing and calls no provider, like every other dashboard GET.
+    """
+    _auth(authorization)
+    from services import deploy_diag
+    return deploy_diag.explain_one(chain, token)
 
 
 @router.get("/deployments/rich")

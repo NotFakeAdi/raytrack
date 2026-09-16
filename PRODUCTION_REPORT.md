@@ -1697,6 +1697,54 @@ every launchpad's count at 1.
 
 ---
 
+## 13i. Brief 3: data correctness, filters, detail pages, callback gate, 2026-09-16 [test] [local]
+
+`.145`. Base was `.144` (another session's server-side column sort, saved
+views, pinned/recent, grouped search, loading/error states).
+
+### Bugs found and fixed
+
+| Severity | Bug | Root cause | Fix | Verified |
+|---|---|---|---|---|
+| High | Every WATCHED token's page lost its whole market section | `_token_market` called `.values()` on `watch.chats`, which `watch_service.one()` returns as a list | read `seats`; earliest room's cap | test |
+| High | Buttons kept working in locked rooms and during lockdown (incl. tracking, which spends provider calls; list pages, which show tracked wallets). A custom client can also send any callback data | `handle_callback` never checked `access.is_allowed` | acknowledge-only unless allowed room or owner | test_commands |
+| Medium | Same token priced on the watchboard, unpriced on its page | token page read snapshots only; watchboard preferred the fresher in-process reading | one `_cached_market` rule, with LIVE/STALE | test |
+| Medium | Launch-feed FDV labelled market cap on the token page, the deployments table and the Telegram card | label | `measure: fdv`, "FDV" everywhere | test |
+| Medium | Alpha feed's chain filter reached 3 of 6 event kinds | `chain_clause` only on observation queries | chain, kind and floors on every query | test |
+| Medium | A stalled Solana feed made every launchpad read NOT_DETECTED ("nothing launched") | no feed-health input | ERROR state when the feed is stalled or silent | test |
+| Medium | Activity listed repeated provider errors row by row | ungrouped read | grouped by provider/category/status with a count | test |
+| Medium | `test_commands.py` and `test_cards.py` exited 0 with failures; 17 command checks were stale | no exit status; tests written for the admin-only `/add`, `/id`, `/tier`, `/mute` | rewritten to the room-scoped design; `SystemExit(1)` | 44/44 |
+| Low | Watchers' "Provider calls" was a literal 0 in the page; zero statuses showed "—" | hardcoded; missing keys read as unknown | from tracking health; real zeros once loaded | QA |
+| Low | Token list `first_mcap` was `MIN(trigger_mcap)` | wrong aggregate (unused) | renamed `lowest_mcap` | code |
+| Low | Command Centre widgets one per row, half the screen empty | flat list | dense adaptive grid | QA |
+
+### What is new
+
+Deployment detail (pipeline trail, first stop, per-chat verdicts), launchpad
+detail, quick views for alert / deployment / launchpad with contextual actions,
+chain tabs, filter chips and a first/last pager with server totals on Tokens,
+Alerts, Deployments, Dormant and Wallets; Part 26 filters (launchpad,
+tradeability, risk, actionability, signal floor); Candidates lifecycle tabs
+with matching counts; Watchers tabs, next check and an explained empty state;
+Dormant gap/confidence presets; Rankings sample floor (raise only) and
+compare-top-5; Performance by chain and alert type with meaningful-sample
+charts; token page holders (from the newest stored scan), risk/tradeability
+panel with explicit unknowns, chart ranges with real-timestamp markers, trade
+price/venue; Command Centre queue, provider and activity widgets on `/command`;
+bell events for a queue losing launches, a launchpad feed in ERROR, a
+deployment card sent, Telegram refusing sends; `/deployerstatus` per-chain
+enrichment rate, queue and lag, and refused sends; queue `value_coverage` by
+priority band and `creation_precision` for the mint scan.
+
+### Not done
+
+Postgres NOT LIVE VERIFIED (no instance; static finding: boolean/integer SQL in
+older usage queries). `/walletcheck` still shows no stored RayTrack record --
+`audit/` may not import services, so it needs a caller-side hook. Production
+dashboard not opened (admin token).
+
+---
+
 ## 14. Future improvements
 
 1. Write `transactions` rows so automation scoring works in production (§12.2).

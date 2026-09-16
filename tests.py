@@ -8268,6 +8268,11 @@ def test_the_command_centre_is_one_request():
     src = io.open("dashboard/web/src/pages/Overview.tsx", encoding="utf-8").read()
     calls = re.findall(r'useLive<[^>]*>\(\s*"([^"]+)"', src)
     check("the command centre polls at most two endpoints", len(calls) <= 2, True)
+    # A component that polls for itself is a poll the regex above cannot see.
+    # These fetch on their own clock, so the home page must not mount them.
+    for polling in ("<ActivityFeed", "<TokenWallets", "<TrackingPanel"):
+        check(f"no self-polling {polling[1:]} on the command centre",
+              polling in src, False)
     check("and one of them is the aggregate",
           any(c.startswith("/command") for c in calls), True)
 
@@ -20450,8 +20455,16 @@ def test_the_tokens_page_offers_every_supported_chain():
     src = _io.open("dashboard/web/src/pages/Tokens.tsx", encoding="utf-8").read()
     check("the chain list is not hardcoded",
           '<option value="solana">' in src, False)
+    # Read directly, or through the shared ChainTabs control -- which must
+    # itself read the vocabulary rather than carry a list of its own.
+    tabs = _io.open("dashboard/web/src/components/ChainTabs.tsx",
+                    encoding="utf-8").read()
     check("it comes from the vocabulary endpoint",
-          "/deployments/vocabulary" in src, True)
+          "/deployments/vocabulary" in src
+          or ("ChainTabs" in src and "/deployments/vocabulary" in tabs), True)
+    check("and the shared control only falls back to all five, never fewer",
+          all(c in tabs for c in ('"solana"', '"ethereum"', '"base"', '"bnb"',
+                                  '"robinhood"')), True)
 
     from services import deploy_settings
     keys = {c["key"] for c in deploy_settings.vocabulary()["chains"]}
@@ -25775,6 +25788,303 @@ def _dailyreport_room_checks(run, room, dm, commands):
     check("and it is reached only when another chat was named",
           "if named_other:" in routing and "_privately(" in routing, True)
     check("while this room's report goes to reply()", "reply(client, chat_id" in routing, True)
+
+
+# =============================================================================
+# Brief 3 (.145): data correctness, filters, pipeline trail, queue value.
+# =============================================================================
+
+def test_a_watched_token_keeps_its_market_section():
+    """Part 1. `_token_market` read the watch's `chats` as a dict, but
+    watch_service.one() returns `chats` as a LIST of chat ids and puts the
+    per-room start caps in `seats`. So every WATCHED token -- the ones an
+    operator opens this page for -- lost its whole market section to an
+    AttributeError. The earliest room's cap is the at-watch reading."""
+    from services import query_service as q
+    live = {"ok": True, "watch": {
+        "chats": [-100, -200], "started": 1789000000,
+        "seats": [{"chat_id": -200, "started": 1789000500, "mcap_at_watch": 3_000_000.0},
+                  {"chat_id": -100, "started": 1789000000, "mcap_at_watch": 712_000.0}],
+        "mcap_at_watch": 712_000.0}}
+    m = q._token_market([], [], live, None)
+    check("the market section is not an error", "reason" in m, False)
+    check("at-watch is the earliest room's cap", m["at_watch"]["mcap"], 712_000.0)
+    check("with that room's start time", m["at_watch"]["at"], 1789000000)
+    check("liquidity at watch is absent, not borrowed",
+          m["at_watch"]["liquidity"], None)
+
+
+def test_the_latest_market_reading_is_the_freshest_the_bot_holds():
+    """Part 1. The watchboard preferred the bot's cached reading when newer;
+    the token page read snapshots only, so one token was priced on one page
+    and unpriced on the other. One rule now, and it carries freshness."""
+    import time as _t
+    from services import query_service as q
+    now = _t.time()
+    snaps = [{"ts": int(now) - 7200, "mcap_usd": 1_000_000.0, "liquidity_usd": 50_000.0}]
+    cached = {"ts": int(now) - 60, "mcap_usd": 1_400_000.0, "fdv_usd": None,
+              "liquidity_usd": 64_000.0}
+    m = q._token_market(snaps, [], {}, None, cached=cached, now=now)
+    check("the newer cached reading wins", m["latest"]["mcap"], 1_400_000.0)
+    check("and says it is live", m["latest"]["freshness"], "LIVE")
+    m = q._token_market(snaps, [], {}, None, cached=None, now=now)
+    check("a two-hour-old snapshot is STALE", m["latest"]["freshness"], "STALE")
+    m = q._token_market([], [], {}, None, cached=None, now=now)
+    check("no reading at all is absent, not zero", m["latest"], None)
+
+
+def test_the_detection_reading_is_labelled_fdv_not_market_cap():
+    """Part 1. The launch feed reports FDV. The token page called it a market
+    cap, the deployment table's column said MC, and so did the Telegram card."""
+    import io as _io
+    from audit import render
+    from services import query_service as q
+    m = q._token_market([], [], {}, {"fdv_usd": 516.0, "liq_usd": 60.0,
+                                     "detected_at": 1789000000})
+    check("the detection reading says it is FDV", m["at_detection"]["measure"], "fdv")
+    src = _io.open("dashboard/web/src/pages/Deployments.tsx", encoding="utf-8").read()
+    check("the deployments table no longer heads it MC", '"MC",' in src, False)
+    card = render.deploy_alert({"event": {"symbol": "X", "fdv_usd": 250_000.0,
+                                          "liq_usd": 9_000.0, "age_seconds": 60,
+                                          "chain": "solana", "token": "T"},
+                                "trigger": "first_deploy"})
+    check("and the Telegram card says FDV", ("FDV:" in card, "MC:" in card), (True, False))
+
+
+def test_the_deployments_list_filters_in_the_database_and_counts_the_set():
+    """Part 26/8. Protocol, tradeability, risk, actionability and a signal
+    floor narrow the read, and `recent_count` is the same filter counted, so
+    the pager's "of N" is about the whole set rather than the page."""
+    import time as _t
+    from data import deploy_store as dst
+    _dep_reset()
+    now = int(_t.time())
+    for i in range(6):
+        dst.record_deployment(
+            {"chain": "solana", "token": f"So1Flt{i:02d}" + "z" * 30,
+             "symbol": f"F{i}", "kind": "pool_created", "source": "t",
+             "detected_at": now - 60 - i},
+            None, stage=1,
+            protocol={"protocol": "pump_fun" if i < 4 else "bonk_fun",
+                      "confidence": "verified", "method": "creation_program",
+                      "evidence": "x"})
+    rows = dst.recent(since=now - 3600, protocol="pump_fun", limit=2)
+    check("a page of the filtered set", len(rows), 2)
+    check("the count is the whole filtered set",
+          dst.recent_count(since=now - 3600, protocol="pump_fun"), 4)
+    check("offset reaches the rest",
+          len(dst.recent(since=now - 3600, protocol="pump_fun", limit=2, offset=2)), 2)
+    check("a signal floor excludes unscored rows rather than treating them as 0",
+          dst.recent_count(since=now - 3600, min_score=10), 0)
+    check("an unrecognised order key falls back rather than injecting",
+          len(dst.recent(since=now - 3600, order="1; DROP TABLE deployments")), 6)
+
+
+def test_a_stalled_feed_is_an_error_not_a_quiet_launchpad():
+    """Part 28. A launchpad whose program we know and which saw nothing reads
+    NOT_DETECTED -- unless the feed that would have seen it was not answering,
+    in which case silence proves nothing and the state is ERROR."""
+    import time as _t
+    from data import deploy_store as dst
+    from intel import launchpads as lp
+    from services import deploy_status
+    _dep_reset()
+    now = int(_t.time())
+    # The Solana feed's newest detection is two hours old.
+    dst.record_deployment(
+        {"chain": "solana", "token": "So1Old" + "q" * 34, "kind": "pool_created",
+         "source": "t", "detected_at": now - 7200}, None, stage=1)
+    by = {p["key"]: p for p in deploy_status.launchpads_view(window=3 * 3600, now=now)["protocols"]}
+    check("a known program on a stalled feed reads ERROR", by["boop_fun"]["state"], lp.ERROR)
+    check("and says silence proves nothing", "proves nothing" in by["boop_fun"]["why"], True)
+    dst.record_deployment(
+        {"chain": "solana", "token": "So1New" + "q" * 34, "kind": "pool_created",
+         "source": "t", "detected_at": now - 30}, None, stage=1)
+    by = {p["key"]: p for p in deploy_status.launchpads_view(window=3 * 3600, now=now)["protocols"]}
+    check("with the feed answering it is a checked silence again",
+          by["boop_fun"]["state"], lp.NOT_DETECTED)
+
+
+def test_a_deployment_says_where_it_stopped_in_pipeline_order():
+    """Part 32/60. The first stopping reason, read off the stored row. A row
+    still queued is PENDING, a coverage gap is UNKNOWN -- never a rejection --
+    and nothing after the first stop is claimed as reached."""
+    from services import deploy_diag
+    trail, first = deploy_diag.pipeline_trail(
+        {"status": "FILTERED", "stage": 3, "source": "gt", "kind": "pool_created",
+         "deployer": "D", "deployer_via": "helius", "tradeability": "BUYABLE_ONLY",
+         "risk_level": "MEDIUM", "trigger_name": None, "disposition": "NO_TRIGGER"})
+    check("stopped at the trigger", (first["stage"], first["state"]), ("TRIGGER", "STOPPED"))
+    check("later stages are not reached",
+          [t["state"] for t in trail if t["stage"] in ("ACTIONABILITY", "TELEGRAM")],
+          ["NOT_REACHED", "NOT_REACHED"])
+    _, first = deploy_diag.pipeline_trail({"status": "QUEUED", "stage": 1, "source": "m"})
+    check("a queued row is pending, not refused", (first["stage"], first["state"]),
+          ("DEPLOYER", "PENDING"))
+    _, first = deploy_diag.pipeline_trail({"status": "ENRICHED", "stage": 3,
+                                           "resolution": "HISTORY_TOO_DEEP"})
+    check("a coverage gap is UNKNOWN, not STOPPED", first["state"], "UNKNOWN")
+    _, first = deploy_diag.pipeline_trail({"status": "FILTERED", "stage": 1,
+                                           "creation_state": "CREATION_REFUTED"})
+    check("a refuted creation stops at the cheap classification",
+          (first["stage"], first["state"]), ("CLASSIFY", "STOPPED"))
+
+
+def test_the_alpha_feed_chain_filter_applies_to_every_kind():
+    """Part 24. `chain` reached only the three observation kinds, so a
+    Solana-only feed still listed Base promotions and candidates."""
+    import time as _t
+    from data import engine, registry
+    from services import wallet_intel
+    _fresh_store()
+    now = int(_t.time())
+    registry.observe("base", "0x" + "ab" * 20, source="TEST")
+    engine.execute(
+        "INSERT INTO wallet_status_events(chain, wallet, from_status, to_status, "
+        "changed_at, changed_by, reason) VALUES(?,?,?,?,?,?,?)",
+        ("base", "0x" + "ab" * 20, "OBSERVED", "CANDIDATE", now - 10, "t", "r"))
+    rows = wallet_intel.alpha(since_ts=now - 3600, chain="solana")
+    check("a Solana feed carries no Base promotion",
+          [r for r in rows if r.get("chain") == "base"], [])
+    rows = wallet_intel.alpha(since_ts=now - 3600, chain="base", kind="PROMOTION")
+    check("the Base promotion is there when asked for",
+          [r["kind"] for r in rows], ["PROMOTION"])
+    rows = wallet_intel.alpha(since_ts=now - 3600, min_signal=80)
+    check("a signal floor excludes kinds that carry no signal",
+          [r for r in rows if r["kind"] == "PROMOTION"], [])
+
+
+def test_repeated_provider_errors_arrive_as_one_row_with_a_count():
+    """Part 25. A rate-limited hour was dozens of identical activity rows."""
+    import time as _t
+    from data import engine
+    from services import query_service as q
+    _fresh_store()
+    now = int(_t.time())
+    for i in range(37):
+        engine.execute(
+            "INSERT INTO api_usage(source, category, chain, cache_hit, ok, status, "
+            "retries, rate_limited, ts) VALUES(?,?,?,?,?,?,?,?,?)",
+            ("dexscreener", "pairs", None, 0, 0, "429", 0, 1, now - i))
+    out = q.live_activity(limit=40, since=now - 3600)
+    errs = [e for e in out["events"] if e["kind"] == "provider_error"]
+    check("one row for the whole run", len(errs), 1)
+    check("carrying the count", errs[0]["count"], 37)
+    check("a kinds filter excludes it", [e for e in q.live_activity(
+        limit=40, since=now - 3600, kinds="alert")["events"]
+        if e["kind"] == "provider_error"], [])
+
+
+def test_the_alerts_list_counts_the_filtered_set():
+    """Part 8/23: "1-80 of N" needs N, over the same filter as the rows."""
+    from data import repo
+    from services import query_service as q
+    _fresh_store()
+    for i in range(5):
+        repo.record_alert("solana", f"AlTok{i}", "whale", chat_id=-1,
+                          trigger_mcap=1_000.0 * (i + 1),
+                          wallets=[{"wallet": f"W{i}", "labels": ["whale"],
+                                    "buy_usd": 100}])
+    out = q.alerts(limit=2, chain="solana")
+    check("a page of two", len(out["alerts"]), 2)
+    check("of five", out["total"], 5)
+    check("the second page is the next two",
+          len(q.alerts(limit=2, chain="solana", offset=2)["alerts"]), 2)
+    check("the types filter lists what the store holds",
+          [t["type"] for t in q.alert_types()["types"]], ["whale"])
+
+
+def test_candidate_tab_counts_describe_the_rows_under_them():
+    """Part 19: the counter and the list must use the same rule."""
+    from data import engine, registry
+    from services import wallet_intel
+    _fresh_store()
+    for i, rec in enumerate([True, True, False]):
+        addr = f"So1Cand{i}" + "c" * 33
+        registry.observe("solana", addr, source="TEST")
+        engine.execute(
+            "UPDATE wallets SET discovery_value=?, discovery_detail=? "
+            "WHERE chain=? AND address=?",
+            (80.0 - i, engine.encode({"recommend": {"recommended": rec}}),
+             "solana", addr))
+    counts = wallet_intel.candidate_counts()
+    check("suggested counts only the recommended",
+          counts["suggested"], len(wallet_intel.candidates(tab="suggested")))
+    check("all considered counts every scored untriaged wallet",
+          counts["all"], len(wallet_intel.candidates(tab="all")))
+    check("and they differ here, as they should", (counts["suggested"], counts["all"]), (2, 3))
+
+
+def test_queue_outcomes_measure_value_coverage_and_creation_precision():
+    """Part 61/35. Whether the valuable launches were reached before going
+    stale, and how often a chain-wide mint really was a new token."""
+    from data import deploy_store as dst
+    rows = [
+        {"status": "ENRICHED", "priority": 55, "protocol": "pump_fun", "excluded": None,
+         "chain": "solana", "source": "gt", "creation_state": None},
+        {"status": "RAW", "priority": 45, "protocol": None, "excluded": "STALE",
+         "chain": "base", "source": "rpc_first_mint", "creation_state": "CREATION_CONFIRMED"},
+        {"status": "FILTERED", "priority": 5, "protocol": None, "excluded": "ESTABLISHED_TOKEN",
+         "chain": "base", "source": "rpc_first_mint", "creation_state": "CREATION_REFUTED"},
+        {"status": "QUEUED", "priority": None, "protocol": None, "excluded": None,
+         "chain": "base", "source": "rpc_first_mint", "creation_state": None},
+    ]
+    v = dst._value_coverage(rows)
+    check("high band: one reached, one lost", (v["high"]["assessed"], v["high"]["stale"]), (1, 1))
+    check("reached in time is a share of decided fates", v["high"]["assessed_before_stale_pct"], 50.0)
+    check("an unscored row is not counted as low", v["unscored"]["detected"], 1)
+    check("launchpad-attributed launches are their own slice", v["launchpad"]["assessed"], 1)
+    c = dst._creation_precision(rows)["base"]
+    check("mints counted from the creation feed only", c["mints"], 3)
+    check("proven new / proven existing / unproven",
+          (c["confirmed"], c["refuted"], c["unproven"]), (1, 1, 1))
+    check("established share", c["established_pct"], 33.3)
+
+
+def test_a_ranking_floor_can_be_raised_never_lowered():
+    """Part 21: the sample floor is enforced in SQL; an operator may raise it."""
+    from services import wallet_perf
+    _fresh_store()
+    base = wallet_perf.ranking("consistent")["meta"]["min_sample"]
+    check("raising the floor is reported", wallet_perf.ranking(
+        "consistent", min_sample=base + 10)["meta"]["min_sample"], base + 10)
+    check("a lower request keeps the ranking's own floor", wallet_perf.ranking(
+        "consistent", min_sample=1)["meta"]["min_sample"], base)
+
+
+def test_deployer_status_reports_per_chain_queue_and_refused_sends():
+    """Part 27. Enrichment lag is per chain, and "is alerting working" is a
+    delivery question -- a refused card is counted, a quiet hour is not."""
+    import time as _t
+    from data import deploy_store as dst, engine
+    _dep_reset()
+    now = int(_t.time())
+    did = dst.record_deployment(
+        {"chain": "base", "token": "0x" + "cd" * 20, "kind": "token_creation",
+         "source": "rpc_first_mint", "detected_at": now - 600}, None, stage=1)
+    q = dst.queue_by_chain(now=now)
+    check("a waiting Base row is Base's queue", q["base"]["waiting"], 1)
+    check("with its own lag", q["base"]["oldest_age"] >= 600, True)
+    engine.execute("INSERT INTO deployment_alerts(deployment_id, chain, token, chat_id, "
+                   "trigger, sent_at, message_id) VALUES(?,?,?,?,?,?,?)",
+                   (did, "base", "0x" + "cd" * 20, -1, "first_deploy", now - 5, None))
+    check("a refused send is counted", dst.send_failures(now - 3600), 1)
+
+
+def test_the_dashboard_shell_mounts_one_quick_view_and_the_new_detail_routes():
+    """Part 3/5. One drawer for the whole app, and the deployment and
+    launchpad detail pages are routed and titled, launchpad matched first."""
+    import io as _io
+    app = _io.open("dashboard/web/src/App.tsx", encoding="utf-8").read()
+    main = _io.open("dashboard/web/src/main.tsx", encoding="utf-8").read()
+    nav = _io.open("dashboard/web/src/lib/nav.ts", encoding="utf-8").read()
+    dep = _io.open("dashboard/web/src/pages/Deployments.tsx", encoding="utf-8").read()
+    check("the drawer is mounted in the shell", "<QuickView />" in app, True)
+    check("and not a second time on a page", "<QuickView />" in dep, False)
+    check("deployment detail is routed", '"deployments/:chain/:token"' in main, True)
+    check("launchpad detail is routed", '"deployments/launchpads/:key"' in main, True)
+    check("the launchpad pattern is matched before the deployment one",
+          nav.index("deployments\\/launchpads") < nav.index("deployments\\/([^/]+)\\/([^/]+)"), True)
 
 
 if __name__ == "__main__":

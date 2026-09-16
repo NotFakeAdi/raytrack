@@ -20,6 +20,15 @@ interface Hit {
   chat_id?: number | string | null;
 }
 
+const KIND_TITLE: Record<string, string> = {
+  token: "Tokens",
+  wallet: "Wallets",
+  user: "Users",
+  alert: "Alerts",
+  scan: "Scans",
+  deployment: "Deployments",
+};
+
 // Exported: the command palette routes the same hits the same way.
 export function hitHref(h: Hit): string {
   switch (h.kind) {
@@ -128,18 +137,33 @@ export default function SearchBox() {
       {busy && <span className="search-busy">…</span>}
       {open && (
         <div className="search-drop">
+          {/*
+            §28: grouped by kind rather than one flat list. The keyboard still
+            walks the FLAT order — `hits` stays the source of truth for the
+            cursor and the headings are drawn between its runs — so grouping
+            cannot put arrow-key navigation out of step with what is on screen.
+            That is why this renders from indices into `hits` rather than from
+            a regrouped copy.
+          */}
           {hits.map((h, i) => (
-            <button
-              key={`${h.kind}-${h.chain}-${h.id}`}
-              className={i === cursor ? "hit on" : "hit"}
-              onMouseEnter={() => setCursor(i)}
-              onClick={() => go(h)}
-            >
-              <span className={`hit-kind ${h.kind}`}>{h.kind}</span>
-              <span className="hit-label">{h.label}</span>
-              <span className="hit-sub">{h.sub}</span>
-              {h.chain && <span className="hit-chain">{h.chain}</span>}
-            </button>
+            <div key={`${h.kind}-${h.chain}-${h.id}`}>
+              {(i === 0 || hits[i - 1].kind !== h.kind) && (
+                <div className="hit-group">
+                  {KIND_TITLE[h.kind] ?? h.kind}
+                  <i>{hits.filter((x) => x.kind === h.kind).length}</i>
+                </div>
+              )}
+              <button
+                className={i === cursor ? "hit on" : "hit"}
+                onMouseEnter={() => setCursor(i)}
+                onClick={() => go(h)}
+              >
+                <span className={`hit-kind ${h.kind}`}>{h.kind}</span>
+                <span className="hit-label">{h.label}</span>
+                <span className="hit-sub">{h.sub}</span>
+                {h.chain && <span className="hit-chain">{h.chain}</span>}
+              </button>
+            </div>
           ))}
           {!hits.length && (
             // A search that found nothing SAYS nothing was found. An empty

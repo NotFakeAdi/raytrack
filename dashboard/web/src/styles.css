@@ -1139,3 +1139,16 @@ th.server-sorted.sorted { color: var(--fg); }
 .svc-warn { border-left-color: var(--warn); }
 .svc-bad { border-left-color: var(--bad); }
 .svc-muted { border-left-color: var(--line); }
+
+/* Search results, grouped by kind (§28). */
+.hit-group {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 10px 3px; font-size: 10px; letter-spacing: .08em;
+  text-transform: uppercase; color: var(--dim);
+  border-top: 1px solid var(--line);
+}
+.search-drop > div:first-child .hit-group { border-top: none; }
+.hit-group i {
+  font-style: normal; font-size: 9.5px; padding: 0 5px;
+  border: 1px solid var(--line); border-radius: 8px;
+}

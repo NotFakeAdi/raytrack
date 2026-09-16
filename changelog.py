@@ -48,6 +48,11 @@ RELEASES = [
             "to anyone who could reach the server, without asking for a "
             "token. Nothing secret was in them — the value to an attacker is "
             "the map. They are off unless deliberately switched on.",
+            "<b>Telegram no longer reads as 14% broken.</b> Tapping a button "
+            "twice answers «message is not modified» — nothing failed, the "
+            "message already says what the edit would have made it say — and "
+            "that was being counted as a failed send. API usage showed 45 "
+            "failures in 321 calls, almost all of them taps.",
             "<b>A panel that fails offers «Retry»</b> and puts the raw error "
             "behind «Technical details», instead of printing it into the "
             "sentence. A panel that is loading shows a placeholder the shape "

@@ -16026,6 +16026,72 @@ def test_the_leaderboard_does_not_query_per_row():
           len(seen) <= 3, True)
 
 
+def test_a_re_tap_is_not_a_telegram_failure():
+    """§26/§39. API usage reported Telegram at 45 failures in 321 calls on
+    production -- a 14% fault rate, made almost entirely of people tapping a
+    button twice.
+
+    A re-tap on an unchanged message answers 400 "message is not modified".
+    Nothing failed: the message already says what the edit would have made it
+    say. `tg()` has always known this -- it deliberately keeps the log quiet
+    for that kind -- but the meter was called BEFORE the classification and
+    flagged every non-ok body as a failure.
+
+    A health number that counts an expected no-op as a fault is worse than no
+    number: it sends somebody hunting a problem that is not there, and it
+    buries the real failures in the noise. The 400 is still the recorded
+    status; it is the `ok` flag that was wrong.
+    """
+    import asyncio
+    import commands as cmds
+
+    seen = []
+    real_meter = cmds._meter_tg
+    cmds._meter_tg = lambda method, **kw: seen.append((method, kw.get("ok")))
+
+    class FakeResponse:
+        def __init__(self, status, body):
+            self.status_code = status
+            self._body = body
+
+        def json(self):
+            return self._body
+
+    class FakeClient:
+        def __init__(self, status, body):
+            self.status, self.body = status, body
+
+        async def post(self, *a, **k):
+            return FakeResponse(self.status, self.body)
+
+    try:
+        asyncio.run(cmds.tg(
+            FakeClient(400, {"ok": False,
+                             "description": "Bad Request: message is not "
+                                            "modified"}),
+            "editMessageText", chat_id=1, message_id=2, text="same"))
+        check("a re-tap is metered", len(seen), 1)
+        check("and it is NOT counted as a failure", seen[0][1], True)
+
+        seen.clear()
+        asyncio.run(cmds.tg(
+            FakeClient(403, {"ok": False,
+                             "description": "Forbidden: bot was blocked by "
+                                            "the user"}),
+            "sendMessage", chat_id=1, text="hi"))
+        check("a real refusal still counts as one", seen[0][1], False)
+
+        seen.clear()
+        asyncio.run(cmds.tg(FakeClient(200, {"ok": True, "result": {}}),
+                            "sendMessage", chat_id=1, text="hi"))
+        check("and a send that worked counts as a success", seen[0][1], True)
+    finally:
+        # Restored: a leaked double here runs for every test sorting after it,
+        # which is how a whole suite came to be exercising a stub once.
+        cmds._meter_tg = real_meter
+    check("the meter is put back", cmds._meter_tg is real_meter, True)
+
+
 def test_the_api_does_not_publish_its_own_map():
     """§45. FastAPI serves /docs, /redoc and /openapi.json unauthenticated by
     default, and this app is public-facing -- so every admin route, its

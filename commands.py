@@ -151,9 +151,23 @@ async def tg(client: httpx.AsyncClient, method: str, **payload):
     if body.get("ok"):
         _meter_tg(method, ok=True, t0=t0, status=r.status_code)
         return body
-    _meter_tg(method, ok=False, t0=t0, status=r.status_code,
-              rate_limited=r.status_code == 429)
     kind = _classify(r.status_code, body.get("description") or "")
+    # Classified BEFORE it is metered, because one of these outcomes is not a
+    # failure and was being counted as one.
+    #
+    # A re-tap on an unchanged message answers 400 "message is not modified".
+    # Nothing failed: the message already says what the edit was going to make
+    # it say. The log line below has always known that -- it deliberately stays
+    # quiet for this kind -- but the meter did not, so API usage reported
+    # Telegram at **45 failures in 321 calls** on production, a 14% fault rate
+    # made almost entirely of taps. A health number that counts an expected
+    # no-op as a fault is worse than no number: it sends somebody looking for
+    # a problem that is not there, and it hides the real ones in the noise.
+    #
+    # Still metered, and the 400 is still the recorded status -- it is the
+    # `ok` flag that is wrong, not the row.
+    _meter_tg(method, ok=kind == TG_NOT_MODIFIED, t0=t0, status=r.status_code,
+              rate_limited=r.status_code == 429)
     body.setdefault("ok", False)
     body["kind"] = kind
     body.setdefault("error_code", r.status_code)

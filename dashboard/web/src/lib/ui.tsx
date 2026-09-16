@@ -383,16 +383,44 @@ export function Body<T>({
   live,
   children,
   empty,
+  rows = 4,
 }: {
-  live: { data: T | null; error: string | null; state: Freshness };
+  live: {
+    data: T | null;
+    error: string | null;
+    state: Freshness;
+    reload?: () => void;
+  };
   children: (data: T) => React.ReactNode;
   empty?: string;
+  /** Roughly how tall this panel will be, so the placeholder is not a lie. */
+  rows?: number;
 }) {
   if (live.data === null)
     return live.error ? (
-      <p className="error">Could not load: {live.error}</p>
+      // §35: every error gets a retry, and the raw text goes BEHIND a
+      // disclosure rather than into the sentence. "Could not load:
+      // HTTPError 502 <html>…" is a stack trace shown to somebody who wanted
+      // to know whether to wait or to go and fix something.
+      <div className="load-error">
+        <p>Could not load this panel.</p>
+        {live.reload && (
+          <button className="ghost tiny" onClick={live.reload}>Retry</button>
+        )}
+        <details>
+          <summary>Technical details</summary>
+          <code>{live.error}</code>
+        </details>
+      </div>
     ) : (
-      <p className="empty skeleton">Loading…</p>
+      // A shaped placeholder rather than the word "Loading". It reserves the
+      // height the content will take, so a panel does not jump the page when
+      // it arrives, and it reads as "this is coming" instead of as a state.
+      <div className="skel" aria-busy="true" aria-label="Loading">
+        {Array.from({ length: Math.max(1, rows) }).map((_, i) => (
+          <span key={i} className="skel-row" style={{ width: `${92 - i * 11}%` }} />
+        ))}
+      </div>
     );
   if (live.state === "empty")
     return <p className="empty">{empty ?? "Nothing recorded yet."}</p>;

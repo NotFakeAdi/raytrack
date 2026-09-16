@@ -1152,3 +1152,33 @@ th.server-sorted.sorted { color: var(--fg); }
   font-style: normal; font-size: 9.5px; padding: 0 5px;
   border: 1px solid var(--line); border-radius: 8px;
 }
+
+/* ---- loading and error states (§34, §35) ----------------------------- */
+.skel { display: flex; flex-direction: column; gap: 8px; padding: 6px 0; }
+.skel-row {
+  height: 11px; border-radius: 3px;
+  background: linear-gradient(90deg, var(--line) 25%, var(--hover) 37%, var(--line) 63%);
+  background-size: 400% 100%;
+  animation: skel-shimmer 1.4s ease-in-out infinite;
+}
+@keyframes skel-shimmer {
+  0% { background-position: 100% 50%; }
+  100% { background-position: 0 50%; }
+}
+/* Respect a viewer who asked for no motion; the shape still reserves height. */
+@media (prefers-reduced-motion: reduce) {
+  .skel-row { animation: none; background: var(--line); }
+}
+
+.load-error { padding: 8px 0; font-size: 12px; }
+.load-error p { margin: 0 0 6px; color: var(--bad); }
+.load-error details { margin-top: 6px; }
+.load-error summary {
+  cursor: pointer; color: var(--dim); font-size: 11px; list-style: revert;
+}
+.load-error code {
+  display: block; margin-top: 4px; padding: 6px 8px; font-size: 11px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 4px;
+  color: var(--dim); overflow-x: auto; white-space: pre-wrap;
+  word-break: break-word;
+}

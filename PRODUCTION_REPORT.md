@@ -1787,6 +1787,26 @@ for a supported launchpad venue and 8 for a proven creation (Part 33).
 No route got meaningfully slower. The deployments list is the heaviest
 payload (about 1.9 KB a row).
 
+### Verified in production after deploy (2026-09-17, `.147`) [live]
+
+- Public `/health`: no `-100…` chat id anywhere; the diagnosis breakdown reads
+  `room 1`, `room 2`.
+- API usage: GeckoTerminal went from 7 calls/day to 13 within minutes of the
+  deploy, so the new-pools poll is now counted.
+- Bot DM: `/walletcheck` on a tracked wallet shows **IN RAYTRACK -- Status
+  OBSERVED · tracked · tier A**; Record and Wallet page buttons edit in place
+  and the section survives paging; Record says "rate-limited" rather than
+  "no record" when GMGN refuses.
+- Bot DM: `/deployerstatus` → Launchpads → tap Boop.fun shows "muted" and
+  "Unmute all (1)"; tapping again returns "Nothing muted". Deploy alerts are
+  off in the DM, so the toggle changed nothing that sends.
+
+`.148` removes three unreferenced helpers found by a reference scan of
+`commands.py`, `audit/`, `services/` and `dashboard/api.py`, one of them a
+fail-open `_is_admin` (True for everyone when no admin ids are set).
+`wallet_intel.refresh_trust` is also unreferenced but is a real scoring job
+nothing schedules yet -- kept and noted, not deleted.
+
 ### Still not done
 
 Postgres NOT LIVE VERIFIED; reading the SQL, the first boot on Postgres is

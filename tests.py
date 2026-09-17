@@ -26425,6 +26425,19 @@ def test_the_tokens_list_says_when_fdv_stands_in_for_market_cap():
         q._cached_market = real
 
 
+def test_no_fail_open_admin_check_survives_in_commands():
+    """Part 53. `commands._is_admin` returned True for EVERYONE when no admin
+    ids were configured, and nothing called it -- `access.is_admin` is the
+    rule. A dead helper with a fail-open answer is one import away from being
+    used, so it is gone, with two other unreferenced helpers."""
+    import commands
+    from audit import command as audit_cmd
+    from dashboard import api as dapi
+    check("no fail-open admin helper in commands", hasattr(commands, "_is_admin"), False)
+    check("the unused queue_depth is gone", hasattr(audit_cmd, "queue_depth"), False)
+    check("the unused _dep dependency is gone", hasattr(dapi, "_dep"), False)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

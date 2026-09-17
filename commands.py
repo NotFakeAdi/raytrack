@@ -230,10 +230,6 @@ async def sync_webhook(client: httpx.AsyncClient) -> str:
         return f"webhook sync error: {type(e).__name__}"
 
 
-def _is_admin(uid: int) -> bool:
-    return not ADMIN_IDS or uid in ADMIN_IDS
-
-
 PAGE = 12          # full addresses are long; keep under Telegram's 4096 cap
 
 

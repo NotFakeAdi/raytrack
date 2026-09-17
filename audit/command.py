@@ -106,10 +106,6 @@ def get_scan(sid: str) -> dict | None:
     return entry["result"] if entry else None
 
 
-def queue_depth() -> int:
-    return _waiting + (1 if _running_for is not None else 0)
-
-
 def notable(result: dict) -> list[dict]:
     return [h for h in result["holders"] if h["notable"]]
 

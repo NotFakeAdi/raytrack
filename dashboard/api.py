@@ -77,10 +77,6 @@ def _auth(authorization: str | None) -> None:
         raise HTTPException(status_code=401, detail="unauthorised")
 
 
-def _dep(authorization: str | None = Header(default=None)) -> None:
-    _auth(authorization)
-
-
 # Part 58: how long each dashboard route takes, measured by app.py's
 # middleware. Keyed by the route TEMPLATE (`/tokens/{chain}/{token}`), so an
 # address in a path is never a key -- and bounded, so it cannot grow.

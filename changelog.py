@@ -16,6 +16,19 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.17.148",
+        "headline": "Housekeeping: unused code removed",
+        "fixed": [
+            "<b>An unused permission check is gone.</b> It would have treated "
+            "everyone as an owner if the owner list were ever empty. Nothing "
+            "used it, so nothing changes today, but it can no longer be "
+            "picked up by mistake.",
+        ],
+        "notes": [
+            "<b>No change to commands, alerts or thresholds.</b>",
+        ],
+    },
+    {
         "version": "2026.09.17.147",
         "headline": "/walletcheck shows what RayTrack already knows",
         "fixed": [

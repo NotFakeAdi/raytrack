@@ -33,7 +33,7 @@ import { ColumnChooser, useColumnChoice } from "../lib/columns";
 import { useLive } from "../lib/refresh";
 import { Link } from "react-router-dom";
 import {
-  Badge, Body, Chain, Freshly, Panel, Stat, Table, Tabs, WalletLink, ago,
+  Badge, Body, Chain, Freshly, Panel, Stat, Table, WalletLink, ago,
   num, pct, usd,
 } from "../lib/ui";
 import ChainTabs from "../components/ChainTabs";
@@ -41,21 +41,24 @@ import ClearFilters from "../components/ClearFilters";
 import Pager from "../components/Pager";
 import { usePeek } from "../components/QuickView";
 import { useUrlFilters, useUrlNumber } from "../lib/urlstate";
+import { Segmented } from "../components/Segmented";
 
 // Part 16's behaviours. Each is a RANKING -- a server-side ordering with its
 // own sample floor -- so a behaviour opens that ranking rather than pretending
 // to be a column filter on this table, which the store does not hold.
 const BEHAVIOURS: [string, string][] = [
-  ["dormant", "DORMANT"], ["early", "EARLY"], ["smart_money", "SMART MONEY"],
-  ["profit_takers", "PROFIT TAKER"], ["dca", "DCA"], ["fresh", "FRESH"],
+  ["dormant", "DORMANT"], ["early", "EARLY"], ["dca", "DCA"],
+  ["profit_takers", "PROFIT TAKER"], ["smart_money", "SMART MONEY"], ["fresh", "FRESH"],
 ];
 const STATUS_TABS: [string, string][] = [
-  ["", "ALL"], ["OBSERVED", "OBSERVED"], ["INTERESTING", "INTERESTING"],
-  ["CANDIDATE", "CANDIDATE"], ["REVIEWED", "APPROVED"], ["WATCHER", "WATCHER"],
-  ["IGNORED", "IGNORED"], ["SNOOZED", "SNOOZED"],
+  ["", "All"], ["OBSERVED", "Observed"], ["INTERESTING", "Interesting"],
+  ["CANDIDATE", "Candidate"], ["REVIEWED", "Approved"], ["WATCHER", "Watcher"],
+  ["TRACKED", "Tracked"], ["IGNORED", "Ignored"], ["SNOOZED", "Snoozed"],
 ];
-const FILTER_KEYS = ["chain", "status", "source", "search", "min_observations",
-  "min_tokens", "min_signal", "min_discovery", "max_bot", "quality"] as const;
+/** Part 19's WHALE: the same $100k floor the alert judge uses (audit/classify). */
+const WHALE_USD = "100000";
+const FILTER_KEYS = ["chain", "status", "tracked", "source", "search", "min_observations",
+  "min_tokens", "min_signal", "min_discovery", "max_bot", "quality", "min_worth"] as const;
 
 const PAGE = 100;
 
@@ -123,6 +126,8 @@ const emptyFilters = {
   min_discovery: "",
   max_bot: "",
   quality: "",
+  min_worth: "",
+  tracked: false,
   since_ts: "",
   until_ts: "",
   exclude_bots: true,
@@ -390,195 +395,175 @@ export default function Wallets() {
     <>
       <div className="page-head">
         <h1>Wallets</h1>
-        <span className="sub">every wallet RayTrack has discovered, kept forever</span>
+        <span className="sub">Every wallet RayTrack has discovered, kept forever — ranked, filtered and actionable.</span>
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
       </div>
 
-      <div className="stats" style={{ marginBottom: 12 }}>
-        <Stat label="Observed wallets" value={num(counts.data?.wallets)} big
+      <div className="stats">
+        <Stat label="Observed" value={num(counts.data?.wallets)} big
               hint={`${num(counts.data?.discovered_24h)} found in the last 24h`} />
-        <Stat label="Candidates" value={num(counts.data ? (st.CANDIDATE ?? 0) : null)}
+        <Stat label="Candidates" big value={num(counts.data ? (st.CANDIDATE ?? 0) : null)}
               to="/admin/candidates" hint="suggested, awaiting your call" />
-        <Stat label="Watchers" value={num(counts.data?.watchers)}
+        <Stat label="Watchers" big value={num(counts.data?.watchers)}
               to="/admin/watchers" hint="under ongoing watch" />
-        <Stat label="Interesting" value={num(counts.data ? (st.INTERESTING ?? 0) : null)}
-              hint="flagged by a person" />
-        <Stat label="Scored" value={num(counts.data?.scored)}
+        <Stat label="Interesting" big value={num(counts.data ? (st.INTERESTING ?? 0) : null)}
+              to="/admin/wallets?status=INTERESTING" hint="flagged by a person" />
+        <Stat label="Scored" big value={num(counts.data?.scored)}
               hint="have a discovery value — needs 3 sightings" />
-        <Stat label="Machines" value={num(counts.data?.bots)}
-              hint="scored 60+ on automation, hidden by default" />
+        <Stat label="Machines" big value={num(counts.data?.bots)}
+              hint="60+ on automation, hidden by default" />
       </div>
 
-      <div className="grid three">
-        <RankStrip title="Top discoveries" kind="discovery"
+      {/* Part 19's grouped sections: four questions, four short lists. Each
+          is its own ranking with its own floor, and links to the full one. */}
+      <div className="section-head"><h2>Highlights</h2><span className="spacer" />
+        <Link to="/admin/rankings">all rankings →</Link></div>
+      <div className="grid four">
+        <RankStrip title="Top discovery" kind="discovery"
                    note="Worth to us, not trading skill."
                    format={(v) => <ScoreChip value={v} />} />
-        <RankStrip title="Best dormant re-entries" kind="dormant"
+        <RankStrip title="Best early buyers" kind="early"
+                   note="Median peak AFTER we saw them enter."
+                   format={(v) => (v == null ? <span className="muted">—</span>
+                     : <b className="ok">{pct(v)}</b>)} />
+        <RankStrip title="Dormant re-entry" kind="dormant"
                    note="The bot's own confidence at the time."
                    format={(v) => <ScoreChip value={v} />} />
-        <RankStrip title="Best profit takers" kind="profit_takers"
+        <RankStrip title="Profit takers" kind="profit_takers"
                    note="Realised only, over positions that closed."
                    format={(v) => (
                      <b className={(v ?? 0) >= 0 ? "ok" : "bad"}>{usd(v)}</b>
                    )} />
       </div>
 
-      <div className="grid three">
-        <RankStrip title="Best smart money" kind="smart_money"
-                   note="From the independent score, not from PnL alone."
-                   format={(v) => <ScoreChip value={v} />} />
-        <RankStrip title="Most consistent" kind="consistent"
-                   note="Share of graded signals that went positive."
-                   format={(v) => (v == null ? <span className="muted">—</span>
-                     : <b>{v.toFixed(0)}%</b>)} />
-        <RankStrip title="Best early buyers" kind="early"
-                   note="Median peak AFTER we saw them enter."
-                   format={(v) => (v == null ? <span className="muted">—</span>
-                     : <b className="ok">{pct(v)}</b>)} />
-      </div>
-
-      <div className="filters wrap">
-        <label>Search</label>
-        <input
-          placeholder="address contains…"
-          value={f.search}
-          onChange={(e) => set("search", e.target.value)}
-        />
-        <ChainTabs value={String(f.chain)} onChange={(v) => set("chain", v)} />
-      </div>
-
-      <div className="filters wrap">
-        <div className="tabs" role="tablist" aria-label="Status">
-          {STATUS_TABS.filter(([k]) => !k || (STATUSES as readonly string[]).includes(k))
-            .map(([k, l]) => (
-              <button key={l} className={String(f.status) === k ? "active" : ""}
-                      onClick={() => set("status", k)}>{l}</button>
-            ))}
-        </div>
-        <label>Behaviour</label>
-        <span className="tabs">
-          {BEHAVIOURS.map(([k, l]) => (
-            <Link key={k} to={`/admin/rankings?ranking=${k}${f.chain ? `&chain=${f.chain}` : ""}`}
-                  className="button-link" title="opens the ranking for this behaviour, floor enforced">
-              {l}
-            </Link>
-          ))}
-          <button className={!f.exclude_bots && f.order_by === "bot" ? "active" : ""}
-                  title="show automated wallets, most automated first"
-                  onClick={() => setF((o) => ({ ...o, exclude_bots: false, order_by: "bot", order_dir: "desc" }))}>
-            AUTOMATED
-          </button>
-        </span>
-        <label>Found via</label>
-        <select value={f.source} onChange={(e) => set("source", e.target.value)}>
-          <option value="">any</option>
-          {SOURCES.map((s) => (
-            <option key={s} value={s}>
-              {s.toLowerCase()}
-            </option>
-          ))}
-        </select>
-        <label>Sort</label>
-        <select value={f.order_by} onChange={(e) => set("order_by", e.target.value)}>
-          {ORDERS.map(([k, l]) => (
-            <option key={k} value={k}>
-              {l}
-            </option>
-          ))}
-        </select>
-      </div>
-
-      <div className="filters wrap">
-        <label title="Minimum times we have seen it">Min signals</label>
-        <input
-          type="number"
-          min={0}
-          style={{ width: 70 }}
-          value={f.min_observations}
-          onChange={(e) => set("min_observations", e.target.value)}
-        />
-        <label>Min tokens</label>
-        <input
-          type="number"
-          min={0}
-          style={{ width: 70 }}
-          value={f.min_tokens}
-          onChange={(e) => set("min_tokens", e.target.value)}
-        />
-        <label>Min best signal</label>
-        <input
-          type="number"
-          min={0}
-          max={100}
-          style={{ width: 70 }}
-          value={f.min_signal}
-          onChange={(e) => set("min_signal", e.target.value)}
-        />
-        <label>Min discovery</label>
-        <input
-          type="number"
-          min={0}
-          max={100}
-          style={{ width: 70 }}
-          value={f.min_discovery}
-          onChange={(e) => set("min_discovery", e.target.value)}
-        />
-        <label className="check" title={live.data?.bot_note}>
+      <div className="section-head" style={{ marginTop: 18 }}><h2>Wallet database</h2></div>
+      <div className="filters">
+        <div className="filter-row">
+          <ChainTabs value={String(f.chain)} onChange={(v) => set("chain", v)} />
           <input
-            type="checkbox"
-            checked={!f.exclude_bots}
-            onChange={(e) => set("exclude_bots", !e.target.checked)}
+            placeholder="Address contains…"
+            aria-label="Search wallets"
+            value={f.search}
+            onChange={(e) => set("search", e.target.value)}
+            style={{ minWidth: 220 }}
           />
-          Show bots
-        </label>
-        <label>Max bot</label>
-        <input
-          type="number"
-          min={0}
-          max={100}
-          style={{ width: 70 }}
-          title="Hide anything scoring above this on automation. Blank uses the default of 60."
-          value={f.max_bot}
-          onChange={(e) => set("max_bot", e.target.value)}
-        />
-        <label title="How much of the record behind a wallet's scores could be read">Data quality</label>
-        <select value={f.quality} onChange={(e) => set("quality", e.target.value)}>
-          <option value="">any</option>
-          <option value="ok">sufficient</option>
-          <option value="partial">partial</option>
-          <option value="thin">insufficient</option>
-        </select>
-        <ClearFilters keys={FILTER_KEYS} labels={{ min_observations: "signals ≥",
-          min_tokens: "tokens ≥", min_signal: "best signal ≥", min_discovery: "discovery ≥",
-          max_bot: "bot ≤", quality: "data", source: "found via", search: "search" }} />
-        <button
-          className="ghost tiny"
-          onClick={() => {
-            setF({ ...emptyFilters });
-            setOffset(0);
-          }}
-        >
-          Clear all
-        </button>
-        <span className="spacer" />
-        <label>View</label>
-        <Tabs
-          value={density}
-          onChange={(v: Density) => {
-            setDensity(v);
-            try {
-              localStorage.setItem(DENSITY_KEY, v);
-            } catch {
-              /* private mode; the choice just does not persist */
-            }
-          }}
-          options={[["compact", "Compact"], ["normal", "Normal"],
-                    ["dense", "Dense"]] as [Density, string][]}
-        />
-        <ColumnChooser choice={choice} />
-        <SavedViews page="wallets" />
-        <ExportMenu label="Download wallets" run={(fmt) => exportWallets(f, fmt)} />
+          <span className="spacer" />
+          <SavedViews page="wallets" />
+          <ExportMenu label="Export" run={(fmt) => exportWallets(f, fmt)} />
+        </div>
+        <div className="filter-row">
+          <Segmented label="Status"
+                     value={f.tracked ? "TRACKED" : String(f.status)}
+                     onChange={(k) => setF((o) => ({ ...o, status: k === "TRACKED" ? "" : k,
+                                                    tracked: k === "TRACKED" }))}
+                     options={STATUS_TABS.filter(([k]) => !k || k === "TRACKED"
+                       || (STATUSES as readonly string[]).includes(k))} />
+        </div>
+        <div className="filter-row">
+          <span className="filter-group">
+            <label>Behaviour</label>
+            <span className="tabs">
+              {BEHAVIOURS.map(([k, l]) => (
+                <Link key={k} to={`/admin/rankings?ranking=${k}${f.chain ? `&chain=${f.chain}` : ""}`}
+                      className="button-link" style={{ height: 28, border: 0, background: "none" }}
+                      title="Opens the ranking for this behaviour, with its sample floor enforced">
+                  {l}
+                </Link>
+              ))}
+              <button className={f.min_worth === WHALE_USD ? "active" : ""}
+                      title="Wallets with a stored worth of $100k or more — the whale floor the alert judge uses"
+                      onClick={() => set("min_worth", f.min_worth === WHALE_USD ? "" : WHALE_USD)}>
+                WHALE
+              </button>
+              <button className={!f.exclude_bots && f.order_by === "bot" ? "active" : ""}
+                      title="Show automated wallets, most automated first"
+                      onClick={() => setF((o) => ({ ...o, exclude_bots: false, order_by: "bot", order_dir: "desc" }))}>
+                AUTOMATED
+              </button>
+            </span>
+          </span>
+          <Segmented label="Data quality" value={String(f.quality)}
+                     onChange={(v) => set("quality", v)}
+                     title="How much of the record behind a wallet's scores could be read"
+                     options={[["", "Any"], ["ok", "Verified"], ["partial", "Partial"],
+                               ["thin", "Insufficient"]]} />
+        </div>
+        <div className="filter-row">
+          <span className="filter-group">
+            <label>Found via</label>
+            <select value={f.source} onChange={(e) => set("source", e.target.value)}>
+              <option value="">any</option>
+              {SOURCES.map((x) => (
+                <option key={x} value={x}>{x.toLowerCase()}</option>
+              ))}
+            </select>
+          </span>
+          <span className="filter-group">
+            <label>Sort</label>
+            <select value={f.order_by} onChange={(e) => set("order_by", e.target.value)}>
+              {ORDERS.map(([k, l]) => (
+                <option key={k} value={k}>{l}</option>
+              ))}
+            </select>
+          </span>
+          <span className="filter-group">
+            <label title="Minimum times we have seen it">Signals ≥</label>
+            <input type="number" min={0} style={{ width: 64 }} value={f.min_observations}
+                   onChange={(e) => set("min_observations", e.target.value)} />
+          </span>
+          <span className="filter-group">
+            <label>Tokens ≥</label>
+            <input type="number" min={0} style={{ width: 64 }} value={f.min_tokens}
+                   onChange={(e) => set("min_tokens", e.target.value)} />
+          </span>
+          <span className="filter-group">
+            <label>Best signal ≥</label>
+            <input type="number" min={0} max={100} style={{ width: 64 }} value={f.min_signal}
+                   onChange={(e) => set("min_signal", e.target.value)} />
+          </span>
+          <span className="filter-group">
+            <label>Discovery ≥</label>
+            <input type="number" min={0} max={100} style={{ width: 64 }} value={f.min_discovery}
+                   onChange={(e) => set("min_discovery", e.target.value)} />
+          </span>
+          <label className="check" title={live.data?.bot_note}>
+            <input type="checkbox" checked={!f.exclude_bots}
+                   onChange={(e) => set("exclude_bots", !e.target.checked)} />
+            Show bots
+          </label>
+          <span className="filter-group">
+            <label>Bot ≤</label>
+            <input type="number" min={0} max={100} style={{ width: 64 }}
+                   title="Hide anything scoring above this on automation. Blank uses the default of 60."
+                   value={f.max_bot} onChange={(e) => set("max_bot", e.target.value)} />
+          </span>
+        </div>
+        <div className="filter-row">
+          <ClearFilters keys={FILTER_KEYS} labels={{ min_observations: "signals ≥",
+            min_tokens: "tokens ≥", min_signal: "best signal ≥", min_discovery: "discovery ≥",
+            max_bot: "bot ≤", quality: "data", source: "found via", search: "search",
+            min_worth: "whale ≥ $100k" }} />
+          <button className="ghost tiny" onClick={() => { setF({ ...emptyFilters }); setOffset(0); }}>
+            Reset every filter
+          </button>
+          <span className="spacer" />
+          <Segmented
+            label="View"
+            value={density}
+            onChange={(v) => {
+              const d = v as Density;
+              setDensity(d);
+              try {
+                localStorage.setItem(DENSITY_KEY, d);
+              } catch {
+                /* private mode; the choice just does not persist */
+              }
+            }}
+            options={[["compact", "Compact"], ["normal", "Normal"], ["dense", "Dense"]]}
+          />
+          <ColumnChooser choice={choice} />
+        </div>
       </div>
 
       {picked.size > 0 && (

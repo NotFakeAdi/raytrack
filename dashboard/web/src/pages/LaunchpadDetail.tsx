@@ -6,6 +6,7 @@
 // a token's name, symbol or website -- and the page says which one applies.
 
 import { Link, useParams } from "react-router-dom";
+import { useCrumbName } from "../components/Breadcrumbs";
 import { REFRESH, useLive } from "../lib/refresh";
 import { PinButton } from "../components/Workspace";
 import { LAUNCHPAD_TONE, usePeek, type LaunchpadWindow } from "../components/QuickView";
@@ -59,6 +60,7 @@ export default function LaunchpadDetail() {
   const { key = "" } = useParams();
   const [, peek] = usePeek();
   const live = useLive<Detail>(`/deployments/launchpads/${key}`, { interval: REFRESH.steady });
+  useCrumbName(`/admin/deployments/launchpads/${key}`, live.data?.name ?? null);
   const d = live.data;
   useVisit("launchpad", `/admin/deployments/launchpads/${key}`, d?.name ?? null,
            "launchpad", d?.chain);

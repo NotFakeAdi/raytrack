@@ -175,7 +175,15 @@ export function DataTable<T>({
                 <tr
                   key={key}
                   className={onRow ? "clickable" : ""}
-                  onClick={onRow ? () => onRow(r, i) : undefined}
+                  // A click on a link, button or checkbox INSIDE the row
+                  // belongs to that control -- the same guard ui.Table has.
+                  // Without it, following a token link in a clickable row
+                  // also fired the row and opened a quick view over it.
+                  onClick={onRow ? (e) => {
+                    if ((e.target as HTMLElement).closest("a,button,input,select,label,summary"))
+                      return;
+                    onRow(r, i);
+                  } : undefined}
                 >
                   {selectable && (
                     <td className="pick" onClick={(e) => e.stopPropagation()}>

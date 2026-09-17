@@ -3,8 +3,8 @@ import { StackedBars } from "../lib/charts";
 import { SavedViews } from "../components/Workspace";
 import { useLive } from "../lib/refresh";
 import {
-  Body, Chain, Freshly, Panel, Sample, Signal, Stat, Table, Tabs, TokenLink,
-  WalletLink, ago, num, pct, usd,
+  Body, Chain, Freshly, Metric, Panel, Sample, Signal, Stat, Table, Tabs, TokenLink,
+  WalletLink, ago, pct, usd,
 } from "../lib/ui";
 import ChainTabs from "../components/ChainTabs";
 import { usePeek } from "../components/QuickView";
@@ -12,6 +12,7 @@ import Pager from "../components/Pager";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import ClearFilters from "../components/ClearFilters";
 import { ColumnChooser, useColumnChoice } from "../lib/columns";
+import { Segmented } from "../components/Segmented";
 
 const HORIZONS = ["5m", "15m", "30m", "1h", "6h", "24h"] as const;
 type H = (typeof HORIZONS)[number];
@@ -46,6 +47,7 @@ const ALERT_COLS = [
 const ALL_ON = () => true;
 const TOKEN_LOCKED = (c: { key: string }) => c.key === "token";
 const PAGE = 80;
+const NOT_WRITTEN = "Not a wallet-alert type this pipeline writes — this filter could only ever return nothing.";
 /** Part 23's time ranges, as hours. "all" sends no bound. */
 const RANGES: [string, number | null][] = [
   ["1h", 1], ["6h", 6], ["24h", 24], ["7d", 168], ["30d", 720], ["all", null],
@@ -66,7 +68,7 @@ export default function Alerts() {
 
   const q = new URLSearchParams({ limit: String(PAGE) });
   if (chain) q.set("chain", chain);
-  if (kind) q.set("alert_type", kind);
+  if (kind) q.set("kind", kind);
   if (outcome) q.set("outcome", outcome);
   const hours = RANGES.find(([k]) => k === range)?.[1];
   if (hours) q.set("hours", String(hours));
@@ -75,7 +77,9 @@ export default function Alerts() {
 
   const types = useLive<{ types: { type: string; n: number }[] }>(
     "/alerts/types", { interval: 600 });
-  const alerts = useLive<{ alerts: Alert[]; total: number | null }>(`/alerts?${q}`, {
+  const alerts = useLive<{ alerts: Alert[]; total: number | null;
+                           summary?: { total: number | null; today: number; measured: number;
+                                       positive: number; unmeasured: number | null } | null }>(`/alerts?${q}`, {
     interval: 20,
     isEmpty: (d) => !(d as { alerts: Alert[] }).alerts?.length,
   });
@@ -84,121 +88,84 @@ export default function Alerts() {
   const series = useLive<{ series: { day: number; kind: string; n: number }[] }>(
     "/alerts/series?days=21", { interval: 300 });
 
-  const rows = alerts.data?.alerts ?? [];
-  const scored = rows.filter((r) => r.intel?.signal_score != null);
+  const sm = alerts.data?.summary;
+  // A KPI link keeps the chain and type in view and changes one thing.
+  const keep = (extra: Record<string, string>) => {
+    const k = new URLSearchParams();
+    if (chain) k.set("chain", chain);
+    if (kind) k.set("type", kind);
+    for (const [a, b] of Object.entries(extra)) k.set(a, b);
+    return k.toString();
+  };
 
   return (
     <>
       <div className="page-head">
-        <h1>Wallet alerts</h1>
+        <h1>Wallet Alerts</h1>
         <span className="sub">
-          buys by tracked and watched wallets — deployment alerts are in{" "}
-          <Link to="/admin/deployments">Deployment intel</Link>
+          Buys by tracked and watched wallets, with what happened after. Deployment
+          alerts live in <Link to="/admin/deployments">Deployment Intel</Link>.
         </span>
         <span className="spacer" />
         <Freshly state={alerts.state} updatedAt={alerts.updatedAt}
                  error={alerts.error} />
       </div>
 
-      <div className="stats" style={{ marginBottom: 12 }}>
-        <Stat label="Matching" value={num(alerts.data?.total ?? null)} big
-              hint={`${num(rows.length)} on this page`} />
-        <Stat label="Scored (this page)" value={num(scored.length)}
-              hint={scored.length < rows.length
-                ? `${rows.length - scored.length} fired before scoring` : undefined} />
-        <Stat label="Median signal (this page)"
-              value={scored.length
-                ? scored.map((r) => r.intel!.signal_score!)
-                    .sort((a, b) => a - b)[Math.floor(scored.length / 2)].toFixed(0)
-                : "—"} />
-        <Stat label="Measured positive (this page)"
-              value={(() => {
-                const m = rows.filter((r) => r.peak_roi_pct != null);
-                return m.length ? `${Math.round(100 * m.filter((r) => r.peak_roi_pct! > 0).length / m.length)}%` : "—";
-              })()}
-              hint={`${rows.filter((r) => r.peak_roi_pct != null).length} measured`} />
+
+      <div className="stats">
+        <Stat label="Total" big value={<Metric value={sm?.total} />}
+              hint={chain || kind ? "for this chain and type" : "every wallet alert"} />
+        <Stat label="Today" big value={<Metric value={sm?.today} />}
+              to={`/admin/alerts?${keep({ range: "24h" })}`} hint="last 24 hours" />
+        <Stat label="Measured" big value={<Metric value={sm?.measured} />}
+              hint="an outcome was sampled" />
+        <Stat label="Positive" big tone="ok" value={<Metric value={sm?.positive} />}
+              to={`/admin/alerts?${keep({ outcome: "positive" })}`}
+              hint={sm && sm.measured ? `${Math.round(100 * sm.positive / sm.measured)}% of measured` : "of measured"} />
+        <Stat label="Unmeasured" big tone="muted" value={<Metric value={sm?.unmeasured} />}
+              to={`/admin/alerts?${keep({ outcome: "unmeasured" })}`}
+              hint="not a loss — nothing sampled yet" />
       </div>
 
       <div className="filters">
-        <ChainTabs />
-        <label>Type</label>
-        {/* The types the store holds, with counts. DCA, buy, sell and cluster
-            are not wallet-alert types this pipeline writes; offering them
-            would be a filter that can only return nothing. */}
-        <select value={kind} onChange={(e) => setKind(e.target.value)}>
-          <option value="">all</option>
-          {(types.data?.types ?? []).map((t) => (
-            <option key={t.type} value={t.type}>
-              {t.type.replace(/_/g, " + ")} ({num(t.n)})
-            </option>
-          ))}
-        </select>
-        <label>Outcome</label>
-        <select value={outcome} onChange={(e) => setOutcome(e.target.value)}>
-          <option value="">any</option>
-          <option value="positive">positive</option>
-          <option value="negative">negative</option>
-          <option value="unmeasured">unmeasured</option>
-        </select>
-        <div className="tabs" role="tablist" aria-label="Time">
-          {RANGES.map(([k]) => (
-            <button key={k} className={range === k ? "active" : ""}
-                    onClick={() => setRange(k)}>{k.toUpperCase()}</button>
-          ))}
+        <div className="filter-row">
+          <ChainTabs />
+          <span className="spacer" />
+          <ColumnChooser choice={alertCols} />
+          <SavedViews page="alerts" />
         </div>
-        <ClearFilters keys={FILTER_KEYS} labels={{ q: "token" }} />
-              <span className="spacer" />
-        <SavedViews page="alerts" />
+        <div className="filter-row">
+          {/* Part 18. DCA, buy, sell and cluster are named by the brief but
+              are not wallet-alert types this pipeline writes; they are shown
+              disabled, with the reason, rather than as filters that can only
+              ever return nothing. */}
+          <Segmented label="Type" value={kind} onChange={setKind}
+                     options={[["", "All"], ["dormant", "Dormant"], ["fresh", "Fresh"],
+                               ["whale", "Whale"], ["dormant_whale", "Dormant + Whale"],
+                               ...(types.data?.types ?? []).some((t) => t.type === "dormant_fresh")
+                                 ? [["dormant_fresh", "Dormant + Fresh"] as [string, string]] : [],
+                               ...(types.data?.types ?? []).some((t) => t.type === "smart_money")
+                                 ? [["smart_money", "Smart money"] as [string, string]] : [],
+                               ["dca", "DCA", NOT_WRITTEN], ["buy", "Buy", NOT_WRITTEN],
+                               ["sell", "Sell", NOT_WRITTEN], ["cluster", "Cluster", NOT_WRITTEN]]} />
+        </div>
+        <div className="filter-row">
+          <Segmented label="Outcome" value={outcome} onChange={setOutcome}
+                     options={[["", "All"], ["positive", "Positive"], ["negative", "Negative"],
+                               ["unmeasured", "Unmeasured"]]} />
+          <Segmented label="Time" value={range} onChange={setRange}
+                     options={RANGES.map(([k]) => [k, k.toUpperCase()] as [string, string])} />
+          <ClearFilters keys={FILTER_KEYS} labels={{ q: "token" }} />
+        </div>
       </div>
-
-      <Panel title="Alerts per day">
-        <Body live={series} empty="No alerts in this window.">
-          {(s) => {
-            const byDay = new Map<number, Record<string, number>>();
-            for (const r of s.series ?? []) {
-              const v = byDay.get(r.day) ?? {};
-              v[r.kind] = r.n;
-              byDay.set(r.day, v);
-            }
-            const keys = [...new Set((s.series ?? []).map((r) => r.kind))];
-            return (
-              <StackedBars
-                buckets={[...byDay.entries()].sort((a, b) => a[0] - b[0])
-                  .map(([x, values]) => ({ x, values }))}
-                keys={keys}
-                label={(x) => new Date(x * 1000).toLocaleDateString()}
-              />
-            );
-          }}
-        </Body>
-      </Panel>
-
-      <Panel title="Signal performance" note={signals.data?.note}>
-        <Tabs value={horizon} onChange={setHorizon} options={HORIZONS} />
-        <Body live={signals} empty="No alert has been measured at this horizon.">
-          {(s) => (
-            <Table
-              head={["Signal", "Sample", "Median", "Average", "Positive",
-                     "2x", "5x", "10x", "Best", "Worst"]}
-              rows={(s.signals ?? []).map((r) => [
-                <Signal kind={r.signal} />,
-                <Sample n={r.samples} meaningful={r.meaningful} />,
-                pct(r.median_roi), pct(r.avg_roi),
-                `${r.positive_rate.toFixed(0)}%`,
-                `${r.x2_rate.toFixed(0)}%`,
-                `${r.x5_rate.toFixed(0)}%`,
-                `${r.x10_rate.toFixed(0)}%`,
-                pct(r.best), pct(r.worst),
-              ])}
-            />
-          )}
-        </Body>
-      </Panel>
 
       <Panel title="Recent alerts"
              note="Click a row for a quick view; Open in it for the full reasoning and outcome."
+             live={alerts}
              actions={<>
-               <ColumnChooser choice={alertCols} />
+               <Segmented label="Outcome at" value={horizon}
+                          onChange={(v) => setHorizon(v as H)}
+                          options={HORIZONS.map((h) => [h, h] as [string, string])} />
                <Pager offset={offset} limit={PAGE}
                       total={alerts.data?.total ?? null} onOffset={setOffset} />
              </>}>
@@ -247,6 +214,52 @@ export default function Alerts() {
           )}
         </Body>
       </Panel>
+      <div className="grid two">
+        <Panel title="Alerts per day">
+        <Body live={series} empty="No alerts in this window.">
+          {(s) => {
+            const byDay = new Map<number, Record<string, number>>();
+            for (const r of s.series ?? []) {
+              const v = byDay.get(r.day) ?? {};
+              v[r.kind] = r.n;
+              byDay.set(r.day, v);
+            }
+            const keys = [...new Set((s.series ?? []).map((r) => r.kind))];
+            return (
+              <StackedBars
+                buckets={[...byDay.entries()].sort((a, b) => a[0] - b[0])
+                  .map(([x, values]) => ({ x, values }))}
+                keys={keys}
+                label={(x) => new Date(x * 1000).toLocaleDateString()}
+              />
+            );
+          }}
+        </Body>
+      </Panel>
+
+        <Panel title="Signal performance" note={signals.data?.note}>
+        <Tabs value={horizon} onChange={setHorizon} options={HORIZONS} />
+        <Body live={signals} empty="No alert has been measured at this horizon.">
+          {(s) => (
+            <Table
+              head={["Signal", "Sample", "Median", "Average", "Positive",
+                     "2x", "5x", "10x", "Best", "Worst"]}
+              rows={(s.signals ?? []).map((r) => [
+                <Signal kind={r.signal} />,
+                <Sample n={r.samples} meaningful={r.meaningful} />,
+                pct(r.median_roi), pct(r.avg_roi),
+                `${r.positive_rate.toFixed(0)}%`,
+                `${r.x2_rate.toFixed(0)}%`,
+                `${r.x5_rate.toFixed(0)}%`,
+                `${r.x10_rate.toFixed(0)}%`,
+                pct(r.best), pct(r.worst),
+              ])}
+            />
+          )}
+        </Body>
+      </Panel>
+
+      </div>
     </>
   );
 }

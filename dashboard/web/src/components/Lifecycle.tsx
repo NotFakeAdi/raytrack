@@ -15,11 +15,14 @@ interface Counts {
   tracked: number | null;
 }
 
+// Part 23: OBSERVED → SUGGESTED → CANDIDATE → APPROVED → WATCHER → TRACKED.
 const STAGES: { key: string; label: string; to: string; what: string }[] = [
   { key: "OBSERVED", label: "Observed", to: "/admin/wallets",
     what: "seen on an alert or a scan; nothing decided" },
-  { key: "CANDIDATE", label: "Candidate", to: "/admin/candidates",
-    what: "suggested by the evidence, waiting for a person" },
+  { key: "SUGGESTED", label: "Suggested", to: "/admin/candidates?tab=suggested",
+    what: "the evidence clears the bar; nobody has decided yet" },
+  { key: "CANDIDATE", label: "Candidate", to: "/admin/candidates?tab=candidate",
+    what: "a person marked it for review" },
   { key: "REVIEWED", label: "Approved", to: "/admin/wallets?status=REVIEWED",
     what: "a person looked and kept it" },
   { key: "WATCHER", label: "Watcher", to: "/admin/watchers",
@@ -28,13 +31,20 @@ const STAGES: { key: string; label: string; to: string; what: string }[] = [
     what: "followed by the Telegram bot; its buys alert the rooms" },
 ];
 
-export default function Lifecycle({ here }: { here: string }) {
+/**
+ * `suggested` is passed by a page that already holds it (Candidates reads it
+ * with its tab counts). It is not on `/intel/counts` because working it out
+ * decodes every scored wallet's recommendation, and that endpoint is read by
+ * the Command Centre every fifteen seconds. Without it the stage is a link.
+ */
+export default function Lifecycle({ here, suggested }: { here: string; suggested?: number | null }) {
   const live = useLive<Counts>("/intel/counts", { interval: REFRESH.slow });
   const c = live.data;
   const value = (k: string) =>
     // A status nobody holds is absent from the counts: a real zero once they
     // have loaded. The dash is kept for "not loaded" and an unreadable store.
     !c ? undefined
+      : k === "SUGGESTED" ? suggested
       : k === "TRACKED" ? c.tracked
         : k === "WATCHER" ? c.watchers
           : (c.status?.[k] ?? 0);
@@ -45,7 +55,8 @@ export default function Lifecycle({ here }: { here: string }) {
           {i > 0 && <span className="lifecycle-arrow" aria-hidden>→</span>}
           <Link to={s.to} title={s.what}
                 className={s.key === here ? "lifecycle-step on" : "lifecycle-step"}>
-            <b>{value(s.key) == null ? "—" : num(value(s.key) as number)}</b>
+            <b>{s.key === "SUGGESTED" && suggested === undefined ? "→"
+              : value(s.key) == null ? "—" : num(value(s.key) as number)}</b>
             <span>{s.label}</span>
           </Link>
         </span>

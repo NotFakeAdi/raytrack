@@ -62,6 +62,9 @@ export function hitHref(h: Hit): string {
 
 export type SearchHit = Hit;
 
+const IS_MAC = typeof navigator !== "undefined" &&
+  /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+
 export default function SearchBox() {
   const [q, setQ] = useState("");
   const [hits, setHits] = useState<Hit[]>([]);
@@ -126,7 +129,8 @@ export default function SearchBox() {
     <div className="search" ref={box}>
       <input
         value={q}
-        placeholder="Search a contract, wallet, tx, @user or alert id…"
+        placeholder="Search token, symbol, CA, wallet, deployment, alert…"
+        aria-label="Search"
         onChange={(e) => setQ(e.target.value)}
         onFocus={() => hits.length && setOpen(true)}
         onKeyDown={(e) => {
@@ -138,6 +142,12 @@ export default function SearchBox() {
         }}
       />
       {busy && <span className="search-busy">…</span>}
+      {/* The palette's shortcut, where the eye already is. A Mac says ⌘. */}
+      <button type="button" className="search-kbd" aria-label="Open the command palette"
+              title="Jump to a page or find anything"
+              onClick={() => window.dispatchEvent(new Event("raytrack:palette"))}>
+        <kbd>{IS_MAC ? "⌘" : "Ctrl"}</kbd><kbd>K</kbd>
+      </button>
       {open && (
         <div className="search-drop">
           {/*

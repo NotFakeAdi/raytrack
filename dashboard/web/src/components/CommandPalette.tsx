@@ -11,6 +11,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
+import { Icon } from "../lib/icons";
 import { PAGES } from "../lib/nav";
 import { hitHref, type SearchHit as Hit } from "./SearchBox";
 
@@ -61,6 +62,7 @@ export default function CommandPalette() {
   const [hits, setHits] = useState<Hit[]>([]);
   const [busy, setBusy] = useState(false);
   const [cursor, setCursor] = useState(0);
+  const [hint, setHint] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const nav = useNavigate();
 
@@ -68,12 +70,18 @@ export default function CommandPalette() {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        setHint(null);
         setOpen((o) => !o);
       } else if (e.key === "Escape") {
         setOpen(false);
       }
     };
-    const onOpen = () => setOpen(true);
+    // A quick action can open the palette with a narrower prompt ("paste a
+    // token"), carried on the event rather than a second component.
+    const onOpen = (e: Event) => {
+      setHint((e as CustomEvent<{ hint?: string }>).detail?.hint ?? null);
+      setOpen(true);
+    };
     window.addEventListener("keydown", onKey);
     window.addEventListener("raytrack:palette", onOpen);
     return () => {
@@ -124,13 +132,20 @@ export default function CommandPalette() {
     const text = q.trim().toLowerCase();
     const pages = (text ? ALL_PAGES.filter((i) => matches(i, text)) : ALL_PAGES)
       .slice(0, text ? 8 : 12);
+    // Grouped by kind (Part 7) whatever order the server answered in: the
+    // headings are drawn at each change of group, so an interleaved list
+    // would print "Tokens" twice.
+    const rank = (k: string) => {
+      const i = Object.values(KIND_GROUP).indexOf(k);
+      return i < 0 ? 99 : i;
+    };
     const entities = hits.map((h) => ({
       key: `e:${h.kind}:${h.chain}:${h.id}`,
       group: KIND_GROUP[h.kind] ?? "Results",
       label: h.label,
       sub: [h.chain, h.sub].filter(Boolean).join(" · "),
       to: hitHref(h),
-    }));
+    })).sort((a, b) => rank(a.group) - rank(b.group));
     return [...entities, ...pages];
   }, [q, hits]);
 
@@ -154,11 +169,12 @@ export default function CommandPalette() {
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="palette-input">
-          <span className="muted">⌕</span>
+          <Icon name="search" size={18} className="muted" />
           <input
             ref={input}
             value={q}
-            placeholder="Jump to a page, or paste a token, wallet, symbol…"
+            placeholder={hint ?? "Jump to a page, or paste a token, wallet, symbol, deployment…"}
+            aria-label="Command palette search"
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "ArrowDown") {

@@ -8,6 +8,7 @@
 // NOT REACHED or UNKNOWN, never assumed DONE.
 
 import { Link, useParams } from "react-router-dom";
+import { useCrumbName } from "../components/Breadcrumbs";
 import { REFRESH, useLive } from "../lib/refresh";
 import { PinButton } from "../components/Workspace";
 import { STAGE_TONE, usePeek, type Stage } from "../components/QuickView";
@@ -47,6 +48,7 @@ export default function DeploymentDetail() {
   const live = useLive<Detail>(`/deployments/detail/${chain}/${token}`,
                                { interval: REFRESH.steady });
   const d = live.data;
+  useCrumbName(`/admin/deployments/${chain}/${token}`, d?.symbol ? `$${d.symbol}` : null);
   useVisit("deployment", `/admin/deployments/${chain}/${token}`,
            d?.symbol ? `$${d.symbol}` : short(token, 6, 4), "deployment", chain);
 

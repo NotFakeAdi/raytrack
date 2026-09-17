@@ -184,7 +184,7 @@ export default function Watchers() {
       <div className="page-head">
         <h1>Watchers</h1>
         <span className="sub">
-          approved monitoring — a wallet is here because a person put it here
+          Approved monitoring — a wallet is here because a person put it here.
         </span>
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
@@ -227,16 +227,20 @@ export default function Watchers() {
           {(d) => !d.rows.length ? (
             status === "active" ? (
               <div className="empty-explained">
-                <p><b>No active watchers{chain ? ` on ${chain}` : ""}.</b> Nothing is broken.</p>
+                <span className="empty-title">0 active approved watchers{chain ? ` on ${chain}` : ""}</span>
+                <p><b>Nothing is broken.</b> No wallets have been approved for active watcher monitoring.</p>
                 <p className="muted">
                   A watcher is a wallet a person approved for recurring checks. Being
                   observed by the scanner, or tracked by the bot's webhook, does not
                   make a wallet a watcher — those are separate lists.
                 </p>
                 <div className="page-actions">
-                  <Link to="/admin/candidates"><button>View candidates</button></Link>
-                  <Link to="/admin/candidates?tab=tracked"><button className="ghost">View tracked</button></Link>
-                  <Link to="/admin/wallets"><button className="ghost">Add a watcher from Wallets</button></Link>
+                  <Link className="button-link primary" to="/admin/candidates">View candidates</Link>
+                  <Link className="button-link" to="/admin/candidates?tab=tracked">View tracked</Link>
+                  <Link className="button-link" to="/admin/wallets?status=REVIEWED"
+                        title="Approved wallets — Add under Monitor on a wallet makes it a watcher">
+                    Add watcher
+                  </Link>
                 </div>
               </div>
             ) : (

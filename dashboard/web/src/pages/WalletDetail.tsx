@@ -33,6 +33,9 @@ import {
   exportWallet,
 } from "../lib/intel";
 import { useLive } from "../lib/refresh";
+import { useUrlState } from "../lib/urlstate";
+import { useCrumbName } from "../components/Breadcrumbs";
+import { Segmented } from "../components/Segmented";
 import { PinButton } from "../components/Workspace";
 import { useVisit } from "../lib/workspace";
 import {
@@ -113,6 +116,12 @@ function Stage({ status, watcher, tracked }: {
   );
 }
 
+const WALLET_TABS: [string, string][] = [
+  ["overview", "Overview"], ["performance", "Performance"], ["positions", "Positions"],
+  ["activity", "Activity"], ["deployments", "Deployments"], ["alerts", "Alerts"],
+  ["funding", "Funding"], ["relationships", "Relationships"],
+];
+
 const SHOWN = ["smart_money", "trader", "bot", "whale", "kol_like", "sniper",
                "machine", "arbitrage", "investor", "market_maker"];
 
@@ -156,6 +165,8 @@ export default function WalletDetail() {
     score: number; band: string; gaps: string[]; note: string;
   }>(`${base}/coverage`, { interval: 180 });
   const [win, setWin] = useState<Window>("all");
+  const [tab, setTab] = useUrlState<string>("tab", "overview", WALLET_TABS.map((t) => t[0]));
+  useCrumbName(`/admin/wallets/${chain}/${address}`, address ? short(address, 6, 4) : null);
   const [tlKind, setTlKind] = useState("");
 
   const reloadAll = () => {
@@ -179,6 +190,7 @@ export default function WalletDetail() {
         const perf: Perf | undefined = w.windows?.[win];
         const rec = w.discovery?.recommend;
         const status = w.status?.status ?? "OBSERVED";
+        const deployments = ((w as unknown as { deployments?: unknown[] }).deployments ?? []);
         const watcher = w.watcher as { status?: string } | null;
 
         return (
@@ -208,14 +220,29 @@ export default function WalletDetail() {
                 </div>
               </div>
               <div className="detail-actions">
-                {explorer(w.chain, "addr", w.address) && (
-                  <a href={explorer(w.chain, "addr", w.address)!} target="_blank"
-                     rel="noreferrer">
-                    <button>Explorer</button>
-                  </a>
-                )}
-                <ExportMenu label="Export wallet"
+                <StatusControl chain={w.chain} address={w.address}
+                               current={status} onDone={reloadAll} compact />
+                <span className="status-control" title="Ongoing watcher monitoring">
+                  <span className="export-label">monitor</span>
+                  <WatcherControl chain={w.chain} address={w.address}
+                                  status={watcher?.status} onDone={reloadAll} />
+                </span>
+                <button onClick={() => {
+                  setTab("overview");
+                  window.setTimeout(() => document.getElementById("track")
+                    ?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+                }}>Track</button>
+                <Link className="button-link" to={`/admin/compare?w=${w.chain}:${w.address}`}
+                      title="Open Compare with this wallet; add one to four more there">
+                  Compare
+                </Link>
+                <Copy value={w.address} label="copy" />
+                <ExportMenu label="Export"
                             run={(f) => exportWallet(w.chain, w.address, f)} />
+                {explorer(w.chain, "addr", w.address) && (
+                  <a className="button-link" href={explorer(w.chain, "addr", w.address)!}
+                     target="_blank" rel="noreferrer">Explorer ↗</a>
+                )}
                 <Action label="Recompute profile" path="/jobs/refresh-profile"
                         body={{ chain: w.chain, wallet: w.address }}
                         onDone={() => legacy.reload()} />
@@ -259,7 +286,7 @@ export default function WalletDetail() {
               <Stat label="Automation"
                     value={<ScoreChip value={scoreOf("bot")} good={101} poor={-1} />}
                     hint="high is not bad — it means the buy says less about conviction" />
-              <Stat label="Worth" value={usd(legacy.data?.stored?.worth_usd ?? null)}
+              <Stat label="Wealth" value={usd(legacy.data?.stored?.worth_usd ?? null)}
                     hint={legacy.data?.stored?.worth_kind ?? "unknown basis"} />
               <Stat label="Observed capital"
                     value={usd((w.registry?.observed_capital as number) ?? null)}
@@ -275,6 +302,16 @@ export default function WalletDetail() {
                       ?? p?.data_quality?.level ?? "unknown"} — see the panel below`} />
             </div>
 
+            <div className="filters" style={{ padding: "6px 8px" }}>
+              <Segmented value={tab} onChange={setTab}
+                         options={WALLET_TABS.map(([k, label]) => [k,
+                           k === "deployments" ? `${label} · ${num(deployments.length)}`
+                             : k === "positions" ? `${label} · ${num(legacy.data?.positions?.length ?? 0)}`
+                             : label])} />
+            </div>
+
+            {tab === "overview" && (
+              <>
             {rec && (
               <div className={rec.recommended ? "rec-note yes" : "rec-note"}>
                 <b>
@@ -294,31 +331,100 @@ export default function WalletDetail() {
               </div>
             )}
 
-            {((w as unknown as { deployments?: unknown[] }).deployments ?? []).length > 0 && (
-              <Panel title="Tokens this wallet deployed"
-                     note="From the deployment record. Signal, tradeability and risk are separate verdicts.">
+            <Panel title="Status and watcher"
+                   note="Every move is stored with who made it and why.">
+              <StatusControl chain={w.chain} address={w.address}
+                             current={status} onDone={reloadAll} />
+              <div style={{ marginTop: 8 }}>
+                <b className="small">Watcher: </b>
+                <WatcherControl chain={w.chain} address={w.address}
+                                status={watcher?.status} onDone={reloadAll} />
+              </div>
+              {(w.status_history ?? []).length > 0 && (
                 <Table
                   dense
-                  head={["Token", "Launchpad", "Deployed", "Outcome", "Signal",
-                         "Tradeability", "Risk"]}
-                  rows={((w as unknown as { deployments: {
-                    token: string; symbol: string | null; protocol: string | null;
-                    detected_at: number; deployed_at: number | null;
-                    disposition: string | null; score: number | null;
-                    tradeability: string | null; risk_level: string | null;
-                  }[] }).deployments).map((x) => [
-                    <TokenLink chain={w.chain} token={x.token} symbol={x.symbol} />,
-                    x.protocol ?? <span className="muted">—</span>,
-                    `${ago(x.deployed_at ?? x.detected_at)} ago`,
-                    x.disposition ?? <span className="muted">—</span>,
-                    x.score != null ? x.score.toFixed(0) : <span className="muted">—</span>,
-                    (x.tradeability ?? "not checked").replace(/_/g, " ").toLowerCase(),
-                    x.risk_level ?? <span className="muted">not checked</span>,
+                  head={["When", "Move", "Who", "Why"]}
+                  rows={w.status_history.map((h) => [
+                    stamp(h.changed_at),
+                    h.from_status ? `${h.from_status} → ${h.to_status}` : h.to_status,
+                    h.changed_by ?? "—",
+                    h.reason ?? <span className="muted">not given</span>,
                   ])}
                 />
-              </Panel>
-            )}
+              )}
+            </Panel>
 
+            <div id="track">
+              <WalletTrackPanel chain={w.chain} address={w.address}
+                                state={track.data} onChanged={reloadAll} />
+            </div>
+
+            <div className="grid side">
+              <Panel title="Why we know this wallet"
+                     note="One row per token that taught us something. This is what survives a token being unwatched.">
+                <Table
+                  head={["Token", "Found as", "Sightings", "Best signal", "First", "Last"]}
+                  rows={(w.trail ?? []).map((t) => [
+                    <TokenLink chain={w.chain} token={t.token} symbol={t.symbol} />,
+                    <Signal kind={t.alert_type ?? t.source} />,
+                    num(t.sightings),
+                    <ScoreChip value={t.best_signal} />,
+                    `${ago(t.first_seen)} ago`,
+                    `${ago(t.last_seen)} ago`,
+                  ])}
+                  empty="Nothing recorded — this wallet has never been on an alert or a scan."
+                />
+              </Panel>
+
+              <div>
+                <Panel title="Behaviour scores"
+                       note="A dash means not enough evidence to judge — never a score of zero.">
+                  {p?.scores || Object.keys(stored).length ? (
+                    SHOWN.map((k) => (
+                      <Meter key={k} label={k.replace(/_/g, " ")}
+                             value={scoreOf(k)}
+                             hint={p?.scores?.[k]?.confidence
+                               ?? (stored[k] ? "stored" : undefined)} />
+                    ))
+                  ) : (
+                    <p className="empty">
+                      No profile yet ({legacy.data?.profile_state ?? "unknown"}).
+                      Scores appear once there is enough recorded history to judge.
+                    </p>
+                  )}
+                </Panel>
+
+                <Panel title="Trading style" note={w.style?.note}>
+                  {(w.style?.styles ?? []).map((s) => (
+                    <div key={s.label} className="style-row">
+                      <b>{s.label}</b>
+                      <Badge tone={s.confidence === "high" ? "ok" : "muted"}>
+                        {s.confidence}
+                      </Badge>
+                      <ul>
+                        {s.evidence.map((e) => <li key={e}>{e}</li>)}
+                      </ul>
+                    </div>
+                  ))}
+                  {!(w.style?.styles ?? []).length && (
+                    <p className="empty">
+                      No style could be decided from what is recorded.
+                    </p>
+                  )}
+                  {(w.style?.unavailable ?? []).length > 0 && (
+                    <details className="gap-note">
+                      <summary>
+                        What could not be decided ({w.style.unavailable.length})
+                      </summary>
+                      <ul>
+                        {w.style.unavailable.map((u) => <li key={u}>{u}</li>)}
+                      </ul>
+                    </details>
+                  )}
+                </Panel>
+              
+              </div>
+            </div>
             {/* Methodology, one click away rather than the first screen. */}
             <details className="pipeline-detail">
               <summary>Evidence and methodology — what we actually hold about this wallet</summary>
@@ -356,32 +462,11 @@ export default function WalletDetail() {
             </Panel>
             </details>
 
-            <Panel title="Status and watcher"
-                   note="Every move is stored with who made it and why.">
-              <StatusControl chain={w.chain} address={w.address}
-                             current={status} onDone={reloadAll} />
-              <div style={{ marginTop: 8 }}>
-                <b className="small">Watcher: </b>
-                <WatcherControl chain={w.chain} address={w.address}
-                                status={watcher?.status} onDone={reloadAll} />
-              </div>
-              {(w.status_history ?? []).length > 0 && (
-                <Table
-                  dense
-                  head={["When", "Move", "Who", "Why"]}
-                  rows={w.status_history.map((h) => [
-                    stamp(h.changed_at),
-                    h.from_status ? `${h.from_status} → ${h.to_status}` : h.to_status,
-                    h.changed_by ?? "—",
-                    h.reason ?? <span className="muted">not given</span>,
-                  ])}
-                />
-              )}
-            </Panel>
+              </>
+            )}
 
-            <WalletTrackPanel chain={w.chain} address={w.address}
-                              state={track.data} onChanged={reloadAll} />
-
+            {tab === "performance" && (
+              <>
             {/* ------------------------------------------------- performance */}
             <Panel
               title="Performance"
@@ -475,7 +560,184 @@ export default function WalletDetail() {
                 />
               </Panel>
 
-              <Panel title="Origin"
+              <Panel title="Realised PnL over time"
+                     note="Unpriced trades are skipped, never counted as zero.">
+                <LineChart
+                  points={(legacy.data?.pnl_series ?? []).map((s) => ({ x: s.ts, y: s.cum_usd }))}
+                  format={(v) => usd(v)}
+                  zeroLine
+                  note="No priced trades recorded for this wallet yet."
+                />
+              </Panel>
+
+            </div>
+              </>
+            )}
+
+            {tab === "positions" && (
+              <>
+              <Panel title="Positions">
+                <Table
+                  dense
+                  head={["Token", "Cost", "Realised", "Buys", "Sells", "Updated"]}
+                  rows={(legacy.data?.positions ?? []).map((q) => [
+                    <TokenLink chain={w.chain} token={q.token} symbol={q.symbol} />,
+                    usd(q.cost_usd),
+                    <span className={q.realised_usd >= 0 ? "ok" : "bad"}>
+                      {usd(q.realised_usd)}
+                    </span>,
+                    num(q.buys), num(q.sells),
+                    q.updated_ts ? `${ago(q.updated_ts)} ago` : "—",
+                  ])}
+                  empty="No positions derived for this wallet."
+                />
+              </Panel>
+
+              </>
+            )}
+
+            {tab === "activity" && (
+              <>
+            <Panel
+              title="Timeline"
+              note="Meaningful events only — this is not a transaction log."
+              actions={
+                <select value={tlKind} onChange={(e) => setTlKind(e.target.value)}>
+                  <option value="">every kind</option>
+                  {["ALERT", "OBSERVATION", "BUY", "SELL", "POSITION_OPENED",
+                    "POSITION_CLOSED", "STATUS", "RELATIONSHIP"].map((k) => (
+                    <option key={k} value={k}>{k.toLowerCase().replace(/_/g, " ")}</option>
+                  ))}
+                </select>
+              }
+            >
+              <ul className="timeline">
+                {(w.timeline ?? [])
+                  .filter((e: TimelineEvent) => !tlKind || e.kind === tlKind)
+                  .slice(0, 60)
+                  .map((e, i) => (
+                    <li key={i} className={e.kind.toLowerCase()}>
+                      <span className="t-when">{stamp(e.ts)}</span>
+                      <span className="t-kind">{e.kind.replace(/_/g, " ").toLowerCase()}</span>
+                      {e.token && (
+                        <TokenLink chain={w.chain} token={e.token} symbol={e.symbol} />
+                      )}
+                      <span className="muted">{e.detail}</span>
+                      {e.signal_score != null && (
+                        <span className="ok">signal {e.signal_score.toFixed(0)}</span>
+                      )}
+                      {e.usd != null && <span>{usd(e.usd)}</span>}
+                      {e.alert_id ? (
+                        <Link to={`/admin/alerts/${e.alert_id}`}>open alert</Link>
+                      ) : null}
+                    </li>
+                  ))}
+                {!(w.timeline ?? []).length && (
+                  <li className="empty">Nothing recorded for this wallet yet.</li>
+                )}
+              </ul>
+            </Panel>
+              </>
+            )}
+
+            {tab === "deployments" && (deployments.length ? (
+              <>
+            {((w as unknown as { deployments?: unknown[] }).deployments ?? []).length > 0 && (
+              <Panel title="Tokens this wallet deployed"
+                     note="From the deployment record. Signal, tradeability and risk are separate verdicts.">
+                <Table
+                  dense
+                  head={["Token", "Launchpad", "Deployed", "Outcome", "Signal",
+                         "Tradeability", "Risk"]}
+                  rows={((w as unknown as { deployments: {
+                    token: string; symbol: string | null; protocol: string | null;
+                    detected_at: number; deployed_at: number | null;
+                    disposition: string | null; score: number | null;
+                    tradeability: string | null; risk_level: string | null;
+                  }[] }).deployments).map((x) => [
+                    <TokenLink chain={w.chain} token={x.token} symbol={x.symbol} />,
+                    x.protocol ?? <span className="muted">—</span>,
+                    `${ago(x.deployed_at ?? x.detected_at)} ago`,
+                    x.disposition ?? <span className="muted">—</span>,
+                    x.score != null ? x.score.toFixed(0) : <span className="muted">—</span>,
+                    (x.tradeability ?? "not checked").replace(/_/g, " ").toLowerCase(),
+                    x.risk_level ?? <span className="muted">not checked</span>,
+                  ])}
+                />
+              </Panel>
+            )}
+
+              </>
+            ) : (
+              <div className="empty-explained">
+                <span className="empty-title">No deployments recorded for this wallet</span>
+                <p className="muted">The deployment detector has never resolved this wallet as the deployer of a token. That is a statement about what RayTrack saw launch, not a claim that the wallet never deployed anything.</p>
+                <p><Link className="button-link" to="/admin/deployments?tab=deployers">Browse deployers</Link></p>
+              </div>
+            ))}
+
+            {tab === "alerts" && (
+              <>
+                <Panel title="Last 5 signals"
+                       note="Score when we called it, against what the market did after.">
+                  <Body live={last5} empty="This wallet has not appeared on an alert.">
+                    {(h) => (
+                      <Table
+                        dense
+                        head={["When", "Token", "Type", "Score", "Buy sig", "Peak"]}
+                        rows={(h.signals ?? []).map((sig) => [
+                          <Link to={`/admin/alerts/${sig.id}`}>
+                            {ago(sig.triggered_at)} ago
+                          </Link>,
+                          <TokenLink chain={w.chain} token={sig.token}
+                                     symbol={sig.symbol} />,
+                          <Signal kind={sig.alert_type} />,
+                          <ScoreChip value={sig.signal_score} />,
+                          sig.buy_significance != null
+                            ? sig.buy_significance.toFixed(0)
+                            : <span className="muted">—</span>,
+                          sig.peak_roi_pct != null
+                            ? <span className={sig.peak_roi_pct >= 0 ? "ok" : "bad"}>
+                                {pct(sig.peak_roi_pct)}
+                              </span>
+                            : <span className="muted">pending</span>,
+                        ])}
+                      />
+                    )}
+                  </Body>
+                </Panel>
+
+                <p><button onClick={() => setTab("activity")}>
+                  Every alert and sighting is on the Activity tab →</button></p>
+              </>
+            )}
+
+            {tab === "funding" && (
+              <div className="grid two">
+              <Panel title="Funding"
+                     note="A shared exchange funder is not evidence of anything.">
+                <Table
+                  dense
+                  head={["Direction", "Counterparty", "USD", "When"]}
+                  rows={[
+                    ...(legacy.data?.funding?.in ?? []).map((x) => [
+                      <Badge tone="info">in</Badge>,
+                      <span>
+                        <WalletLink chain={w.chain} address={x.src} />
+                        {x.is_exchange ? <Badge tone="muted">exchange</Badge> : null}
+                      </span>,
+                      usd(x.usd), x.ts ? `${ago(x.ts)} ago` : "—",
+                    ]),
+                    ...(legacy.data?.funding?.out ?? []).map((x) => [
+                      <Badge tone="muted">out</Badge>,
+                      <WalletLink chain={w.chain} address={x.dst} />,
+                      usd(x.usd), x.ts ? `${ago(x.ts)} ago` : "—",
+                    ]),
+                  ]}
+                  empty="No funding edges recorded."
+                />
+              </Panel>
+                          <Panel title="Origin"
                      note={w.origin?.note}
                      actions={
                        <Badge tone={ORIGIN_TONE[w.origin?.confidence ?? "UNKNOWN"]}>
@@ -521,115 +783,11 @@ export default function WalletDetail() {
                   ]}
                 />
               </Panel>
-            </div>
-
-            {/* ------------------------------------------------ how we know */}
-            <div className="grid side">
-              <Panel title="Why we know this wallet"
-                     note="One row per token that taught us something. This is what survives a token being unwatched.">
-                <Table
-                  head={["Token", "Found as", "Sightings", "Best signal", "First", "Last"]}
-                  rows={(w.trail ?? []).map((t) => [
-                    <TokenLink chain={w.chain} token={t.token} symbol={t.symbol} />,
-                    <Signal kind={t.alert_type ?? t.source} />,
-                    num(t.sightings),
-                    <ScoreChip value={t.best_signal} />,
-                    `${ago(t.first_seen)} ago`,
-                    `${ago(t.last_seen)} ago`,
-                  ])}
-                  empty="Nothing recorded — this wallet has never been on an alert or a scan."
-                />
-              </Panel>
-
-              <div>
-                <Panel title="Last 5 signals"
-                       note="Score when we called it, against what the market did after.">
-                  <Body live={last5} empty="This wallet has not appeared on an alert.">
-                    {(h) => (
-                      <Table
-                        dense
-                        head={["When", "Token", "Type", "Score", "Buy sig", "Peak"]}
-                        rows={(h.signals ?? []).map((sig) => [
-                          <Link to={`/admin/alerts/${sig.id}`}>
-                            {ago(sig.triggered_at)} ago
-                          </Link>,
-                          <TokenLink chain={w.chain} token={sig.token}
-                                     symbol={sig.symbol} />,
-                          <Signal kind={sig.alert_type} />,
-                          <ScoreChip value={sig.signal_score} />,
-                          sig.buy_significance != null
-                            ? sig.buy_significance.toFixed(0)
-                            : <span className="muted">—</span>,
-                          sig.peak_roi_pct != null
-                            ? <span className={sig.peak_roi_pct >= 0 ? "ok" : "bad"}>
-                                {pct(sig.peak_roi_pct)}
-                              </span>
-                            : <span className="muted">pending</span>,
-                        ])}
-                      />
-                    )}
-                  </Body>
-                </Panel>
-
-                <Panel title="Behaviour scores"
-                       note="A dash means not enough evidence to judge — never a score of zero.">
-                  {p?.scores || Object.keys(stored).length ? (
-                    SHOWN.map((k) => (
-                      <Meter key={k} label={k.replace(/_/g, " ")}
-                             value={scoreOf(k)}
-                             hint={p?.scores?.[k]?.confidence
-                               ?? (stored[k] ? "stored" : undefined)} />
-                    ))
-                  ) : (
-                    <p className="empty">
-                      No profile yet ({legacy.data?.profile_state ?? "unknown"}).
-                      Scores appear once there is enough recorded history to judge.
-                    </p>
-                  )}
-                </Panel>
-
-                <Panel title="Trading style" note={w.style?.note}>
-                  {(w.style?.styles ?? []).map((s) => (
-                    <div key={s.label} className="style-row">
-                      <b>{s.label}</b>
-                      <Badge tone={s.confidence === "high" ? "ok" : "muted"}>
-                        {s.confidence}
-                      </Badge>
-                      <ul>
-                        {s.evidence.map((e) => <li key={e}>{e}</li>)}
-                      </ul>
-                    </div>
-                  ))}
-                  {!(w.style?.styles ?? []).length && (
-                    <p className="empty">
-                      No style could be decided from what is recorded.
-                    </p>
-                  )}
-                  {(w.style?.unavailable ?? []).length > 0 && (
-                    <details className="gap-note">
-                      <summary>
-                        What could not be decided ({w.style.unavailable.length})
-                      </summary>
-                      <ul>
-                        {w.style.unavailable.map((u) => <li key={u}>{u}</li>)}
-                      </ul>
-                    </details>
-                  )}
-                </Panel>
               </div>
-            </div>
+            )}
 
-            <div className="grid two">
-              <Panel title="Realised PnL over time"
-                     note="Unpriced trades are skipped, never counted as zero.">
-                <LineChart
-                  points={(legacy.data?.pnl_series ?? []).map((s) => ({ x: s.ts, y: s.cum_usd }))}
-                  format={(v) => usd(v)}
-                  zeroLine
-                  note="No priced trades recorded for this wallet yet."
-                />
-              </Panel>
-
+            {tab === "relationships" && (
+              <>
               <Panel title="Connections"
                      note="Exchange routes are excluded. A shared exchange relates millions of wallets and is not evidence of anything.">
                 <Table
@@ -647,90 +805,8 @@ export default function WalletDetail() {
                   empty="No non-exchange relationship recorded. Common ownership is never claimed."
                 />
               </Panel>
-            </div>
-
-            <div className="grid two">
-              <Panel title="Positions">
-                <Table
-                  dense
-                  head={["Token", "Cost", "Realised", "Buys", "Sells", "Updated"]}
-                  rows={(legacy.data?.positions ?? []).map((q) => [
-                    <TokenLink chain={w.chain} token={q.token} symbol={q.symbol} />,
-                    usd(q.cost_usd),
-                    <span className={q.realised_usd >= 0 ? "ok" : "bad"}>
-                      {usd(q.realised_usd)}
-                    </span>,
-                    num(q.buys), num(q.sells),
-                    q.updated_ts ? `${ago(q.updated_ts)} ago` : "—",
-                  ])}
-                  empty="No positions derived for this wallet."
-                />
-              </Panel>
-
-              <Panel title="Funding"
-                     note="A shared exchange funder is not evidence of anything.">
-                <Table
-                  dense
-                  head={["Direction", "Counterparty", "USD", "When"]}
-                  rows={[
-                    ...(legacy.data?.funding?.in ?? []).map((x) => [
-                      <Badge tone="info">in</Badge>,
-                      <span>
-                        <WalletLink chain={w.chain} address={x.src} />
-                        {x.is_exchange ? <Badge tone="muted">exchange</Badge> : null}
-                      </span>,
-                      usd(x.usd), x.ts ? `${ago(x.ts)} ago` : "—",
-                    ]),
-                    ...(legacy.data?.funding?.out ?? []).map((x) => [
-                      <Badge tone="muted">out</Badge>,
-                      <WalletLink chain={w.chain} address={x.dst} />,
-                      usd(x.usd), x.ts ? `${ago(x.ts)} ago` : "—",
-                    ]),
-                  ]}
-                  empty="No funding edges recorded."
-                />
-              </Panel>
-            </div>
-
-            <Panel
-              title="Timeline"
-              note="Meaningful events only — this is not a transaction log."
-              actions={
-                <select value={tlKind} onChange={(e) => setTlKind(e.target.value)}>
-                  <option value="">every kind</option>
-                  {["ALERT", "OBSERVATION", "BUY", "SELL", "POSITION_OPENED",
-                    "POSITION_CLOSED", "STATUS", "RELATIONSHIP"].map((k) => (
-                    <option key={k} value={k}>{k.toLowerCase().replace(/_/g, " ")}</option>
-                  ))}
-                </select>
-              }
-            >
-              <ul className="timeline">
-                {(w.timeline ?? [])
-                  .filter((e: TimelineEvent) => !tlKind || e.kind === tlKind)
-                  .slice(0, 60)
-                  .map((e, i) => (
-                    <li key={i} className={e.kind.toLowerCase()}>
-                      <span className="t-when">{stamp(e.ts)}</span>
-                      <span className="t-kind">{e.kind.replace(/_/g, " ").toLowerCase()}</span>
-                      {e.token && (
-                        <TokenLink chain={w.chain} token={e.token} symbol={e.symbol} />
-                      )}
-                      <span className="muted">{e.detail}</span>
-                      {e.signal_score != null && (
-                        <span className="ok">signal {e.signal_score.toFixed(0)}</span>
-                      )}
-                      {e.usd != null && <span>{usd(e.usd)}</span>}
-                      {e.alert_id ? (
-                        <Link to={`/admin/alerts/${e.alert_id}`}>open alert</Link>
-                      ) : null}
-                    </li>
-                  ))}
-                {!(w.timeline ?? []).length && (
-                  <li className="empty">Nothing recorded for this wallet yet.</li>
-                )}
-              </ul>
-            </Panel>
+                          </>
+            )}
           </>
         );
       }}

@@ -193,8 +193,14 @@ def _command_centre(hours: int):
     # §3's deployment row, which the Command Centre did not have at all --
     # the most active pipeline in the system was invisible from the page an
     # operator opens first.
+    recent = dstore.recent_alerts_grouped(since=since, limit=6) or []
+    try:
+        query_service.fill_symbols(recent)
+        _with_verdicts(recent)
+    except Exception:                                        # noqa: BLE001
+        pass
     out["deployments"] = {
-        "recent": dstore.recent_alerts_grouped(since=since, limit=6),
+        "recent": recent,
         "funnel": dstore.funnel(since=since),
         "deployers": dstore.deployer_summary_stats(since=since),
     }
@@ -268,7 +274,66 @@ def _command_centre(hours: int):
     out["tracking"] = tracking_service.health(hours=hours)
     out["uptime_seconds"] = int(time.time() - _BOOTED)
     out["hours"] = hours
+    try:
+        out["trends"] = _command_trends(hours)
+    except Exception:                                        # noqa: BLE001
+        out["trends"] = None
     return out
+
+
+def _command_trends(hours: int, now: int | None = None) -> dict:
+    """This window against the one before it, plus a bucketed series.
+
+    Part 14: a hero number with no direction cannot say whether 75 new
+    deployments is a busy day or a dead one. Every read is a range on an
+    indexed timestamp -- `ix_alerts_ts`, `ix_deploy_detected`,
+    `ix_obs_recent`, `ix_deployalert_sent` -- so the whole block is a handful
+    of index scans on a response that is cached for fifteen seconds.
+
+    A count that could not be read is None, never 0: a trend computed
+    against a failed read is a fabricated collapse.
+    """
+    from data import engine as _engine
+    now = int(now or time.time())
+    span = hours * 3600
+    cur0, prev0 = now - span, now - 2 * span
+    buckets = 24 if hours <= 48 else 30
+    width = max(60, span // buckets)
+
+    def pair(sql: str) -> dict:
+        cur = _engine.scalar(sql, (cur0, now), default=None)
+        prev = _engine.scalar(sql, (prev0, cur0), default=None)
+        return {"current": cur, "previous": prev}
+
+    def series(table: str, col: str) -> list | None:
+        rows = _engine.query(
+            f"SELECT ({col} - ?) / ? AS b, COUNT(*) AS n FROM {table} "
+            f"WHERE {col}>=? AND {col}<? GROUP BY ({col} - ?) / ?",
+            (cur0, width, cur0, now, cur0, width))
+        if rows is None:
+            return None
+        out = [0] * buckets
+        for r in rows:
+            b = int(r.get("b") or 0)
+            if 0 <= b < buckets:
+                out[b] += int(r.get("n") or 0)
+        return out
+
+    return {
+        "hours": hours,
+        "bucket_seconds": width,
+        "alerts": {**pair("SELECT COUNT(*) AS n FROM alerts "
+                          "WHERE triggered_at>=? AND triggered_at<?"),
+                   "series": series("alerts", "triggered_at")},
+        "deployments": {**pair("SELECT COUNT(*) AS n FROM deployments "
+                               "WHERE detected_at>=? AND detected_at<?"),
+                        "series": series("deployments", "detected_at")},
+        "deployment_alerts": pair("SELECT COUNT(*) AS n FROM deployment_alerts "
+                                  "WHERE sent_at>=? AND sent_at<?"),
+        "wallets_seen": pair("SELECT COUNT(DISTINCT wallet) AS n FROM "
+                             "wallet_observations WHERE observed_at>=? "
+                             "AND observed_at<?"),
+    }
 
 
 @router.get("/users")
@@ -355,12 +420,13 @@ def alerts(limit: int = Query(50, le=200), chain: str | None = None,
            hours: int | None = Query(None, ge=1, le=87600),
            outcome: str | None = None,
            offset: int = Query(0, ge=0),
+           kind: str | None = None,
            authorization: str | None = Header(default=None)):
     _auth(authorization)
     out = query_service.alerts(limit=limit, chain=chain,
                                alert_type=alert_type, token=token,
                                days=days, hours=hours, outcome=outcome,
-                               offset=offset)
+                               offset=offset, kind=kind)
     query_service.fill_symbols((out or {}).get("alerts") or [])
     return out
 
@@ -467,11 +533,14 @@ def tokens(limit: int = Query(50, le=200), chain: str | None = None,
            alert_type: str | None = None, order_by: str = Query("latest"),
            min_alerts: int = Query(1, ge=1), days: int | None = None,
            q: str | None = None, offset: int = Query(0, ge=0),
+           watch: str | None = None, activity: str | None = None,
+           tradeability: str | None = None,
            authorization: str | None = Header(default=None)):
     _auth(authorization)
     return query_service.token_performance(
         limit=limit, chain=chain, alert_type=alert_type, order_by=order_by,
-        min_alerts=min_alerts, days=days, q=q, offset=offset)
+        min_alerts=min_alerts, days=days, q=q, offset=offset,
+        watch=watch, activity=activity, tradeability=tradeability)
 
 
 @router.get("/tokens/{chain}/{token}")
@@ -752,6 +821,35 @@ def database(authorization: str | None = Header(default=None)):
 
 
 # ------------------------------------------------------------- controls --
+
+@router.get("/rooms")
+def rooms(authorization: str | None = Header(default=None)):
+    """The group rooms the bot serves, for actions that need one.
+
+    The dashboard has no chat of its own, and `/watches/start` needs one --
+    so a Watch button either picks a real room or cannot work. Offered from
+    the access list and the configured alert rooms rather than typed: a chat
+    id keyed in wrongly is somebody else's group getting the alerts. Direct
+    messages are left out; a watch is a room's.
+    """
+    _auth(authorization)
+    import access
+    from config import CHAT_IDS
+    out: dict = {}
+    try:
+        for r in access.chats():
+            if r.get("type") == "private":
+                continue
+            out[str(r.get("id"))] = {"id": str(r.get("id")),
+                                     "title": r.get("title") or None,
+                                     "last_seen": r.get("lastSeen")}
+    except Exception:                                        # noqa: BLE001
+        pass
+    for c in CHAT_IDS or []:
+        out.setdefault(str(c), {"id": str(c), "title": None, "last_seen": None})
+    rows = sorted(out.values(), key=lambda r: -(r.get("last_seen") or 0))
+    return {"rooms": rows, "count": len(rows)}
+
 
 @router.post("/watches/start")
 async def start_watch(request: Request,
@@ -1069,6 +1167,7 @@ def intel_wallets(limit: int = Query(50, le=200), offset: int = 0,
                   until_ts: int | None = None,
                   quality: str | None = None,
                   source: str | None = None, search: str | None = None,
+                  min_worth: float | None = None, tracked: int = 0,
                   authorization: str | None = Header(default=None)):
     """The wallet leaderboard, filtered.
 
@@ -1096,7 +1195,8 @@ def intel_wallets(limit: int = Query(50, le=200), offset: int = 0,
         min_tokens=min_tokens, min_signal=min_signal,
         min_discovery=min_discovery, max_bot=max_bot,
         exclude_bots=bool(exclude_bots), since_ts=since_ts, until_ts=until_ts,
-        quality=quality, source=source, search=search)
+        quality=quality, source=source, search=search,
+        min_worth=min_worth, tracked=bool(tracked))
     # Which columns the DATABASE can order by, travelling with the rows.
     # Without it the table has to keep its own copy of this list, and a column
     # whose arrow sorts the fetched page while claiming to sort the set is the
@@ -1311,6 +1411,7 @@ def intel_export(fmt: str = Query("txt"), chain: str | None = None,
                  order_by: str = Query("discovery"),
                  since_ts: int | None = None, until_ts: int | None = None,
                  limit: int = Query(5000, le=5000),
+                 min_worth: float | None = None, tracked: int = 0,
                  authorization: str | None = Header(default=None)):
     """Export the observed wallet database, filtered exactly like the list.
 
@@ -1325,7 +1426,8 @@ def intel_export(fmt: str = Query("txt"), chain: str | None = None,
         min_observations=min_observations, min_tokens=min_tokens,
         min_signal=min_signal, min_discovery=min_discovery, max_bot=max_bot,
         exclude_bots=bool(exclude_bots), quality=quality, order_by=order_by,
-        since_ts=since_ts, until_ts=until_ts, limit=limit))
+        since_ts=since_ts, until_ts=until_ts, limit=limit,
+        min_worth=min_worth, tracked=bool(tracked) or None))
     if out is None:
         raise HTTPException(400, f"fmt must be one of {wallet_export.FORMATS}")
     body, media, filename = out
@@ -1962,6 +2064,7 @@ def deployments_list(window: str = Query("24h"), chain: str | None = None,
                      min_score: float | None = None,
                      status: str | None = None,
                      q: str | None = None,
+                     max_age: int | None = Query(None, ge=60),
                      authorization: str | None = Header(default=None)):
     """§40's window filters over every deployment seen, alerted or not.
 
@@ -1976,7 +2079,7 @@ def deployments_list(window: str = Query("24h"), chain: str | None = None,
     since = _deploy_since(window)
     filters = dict(protocol=protocol, tradeability=tradeability, risk=risk,
                    actionability=actionability, trigger=trigger,
-                   min_score=min_score, status=status, q=q)
+                   min_score=min_score, status=status, q=q, max_age=max_age)
     rows = deploy_store.recent(since=since, chain=chain, excluded=excluded,
                                order=order, direction=direction, limit=limit,
                                offset=offset, **filters)
@@ -2062,21 +2165,47 @@ def deployments_stages(window: str = Query("24h"),
 @router.get("/deployments/alerts")
 def deployments_alerts(window: str = Query("24h"), trigger: str | None = None,
                        limit: int = Query(100, le=500),
+                       chain: str | None = None,
+                       protocol: str | None = None,
+                       tradeability: str | None = None,
+                       risk: str | None = None,
+                       actionability: str | None = None,
+                       min_score: float | None = None,
+                       max_age: int | None = Query(None, ge=60),
                        authorization: str | None = Header(default=None)):
-    """§28's Recent Alerts, and the source of the four dedicated views."""
+    """§28's Recent Alerts, and the source of the four dedicated views.
+
+    Part 29: the alerts table takes the same filters as Detected, applied to
+    the DEPLOYMENT through the same `_recent_where` -- it took the window and
+    trigger only, so choosing Solana on the Alerts tab changed nothing.
+    """
     _auth(authorization)
     since = _deploy_since(window)
     # §15: one row per (deployment, trigger). Two chats receiving one finding
     # is one alert delivered twice, not two alerts, and the flat table made it
     # look like duplicate deployments.
-    rows = deploy_store.recent_alerts_grouped(since=since, trigger=trigger,
-                                              limit=limit)
+    rows = deploy_store.recent_alerts_grouped(
+        since=since, trigger=trigger, limit=limit, chain=chain,
+        protocol=protocol, tradeability=tradeability, risk=risk,
+        actionability=actionability, min_score=min_score, max_age=max_age)
     query_service.fill_symbols(rows)
     # §19: the ALERTS table shows tradeability and risk beside the signal, so
     # a reader can see at a glance that a 98 sat on an unsellable token.
     #
     # One query for the page. This was one per row, so `limit=500` meant 500
     # queries on a route the Deployment Intel tab loads on every open.
+    _with_verdicts(rows)
+    return {"window": window, "alerts": rows, "count": len(rows)}
+
+
+def _with_verdicts(rows: list) -> list:
+    """Tradeability, risk and actionability onto deployment alert rows.
+
+    One query for the page. It was one per row, so `limit=500` meant 500
+    queries. Shared with the Command Centre, whose deployment widget printed
+    NOT MEASURED in its verdict column for every row because its rows came
+    from the same store read and never had this step.
+    """
     from data import engine
     verdicts = deploy_store.verdicts_for(
         [r.get("deployment_id") for r in rows])
@@ -2088,7 +2217,7 @@ def deployments_alerts(window: str = Query("24h"), trigger: str | None = None,
         r["funnel_stage"] = dep.get("funnel_stage")
         r["actionability"] = dep.get("actionability") or "NOT_CHECKED"
         r["actionability_why"] = dep.get("actionability_why")
-    return {"window": window, "alerts": rows, "count": len(rows)}
+    return rows
 
 
 @router.get("/deployments/launchpads")
@@ -2295,6 +2424,7 @@ def deployments_export(fmt: str = Query("txt"), window: str = Query("7d"),
                        risk: str | None = None,
                        actionability: str | None = None,
                        min_score: float | None = None,
+                       max_age: int | None = Query(None, ge=60),
                        limit: int = Query(2000, le=5000),
                        authorization: str | None = Header(default=None)):
     """§45. The export matches the filter -- a download that quietly returned
@@ -2310,7 +2440,7 @@ def deployments_export(fmt: str = Query("txt"), window: str = Query("7d"),
                                 limit=limit, chain=chain, protocol=protocol,
                                 tradeability=tradeability, risk=risk,
                                 actionability=actionability,
-                                min_score=min_score)
+                                min_score=min_score, max_age=max_age)
     out = deploy_export.render(fmt, rows)
     if out is None:
         raise HTTPException(400, f"fmt must be one of {deploy_export.FORMATS}")

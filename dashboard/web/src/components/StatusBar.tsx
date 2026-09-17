@@ -11,6 +11,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAgeSeconds, useLive, useRefresh } from "../lib/refresh";
 import { Dot } from "../lib/ui";
+import { Icon } from "../lib/icons";
 
 interface Health {
   ok: boolean;
@@ -54,10 +55,13 @@ export default function StatusBar() {
     (p) => p.status === "DEGRADED" || p.status === "BLOCKED",
   );
 
+  const utc = now.toISOString().slice(11, 19);
+  const local = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
   return (
     <div className="statusbar">
       <Link
-        className={`status-item health-pill ${tone}`}
+        className={`status-item status-pill health-pill ${tone}`}
         to="/admin/health"
         title={
           unreachable
@@ -78,12 +82,12 @@ export default function StatusBar() {
         )}
       </Link>
 
-      <Link className="status-item hide-narrow" to="/admin/live" title="Active watches">
+      <Link className="status-item status-pill hide-mid" to="/admin/live" title="Active watches">
         <b>{d?.watches?.active ?? "—"}</b>&nbsp;watching
       </Link>
 
       <Link
-        className="status-item hide-narrow"
+        className="status-item status-pill hide-mid"
         to="/admin/database"
         title={`schema v${d?.store?.schema_version ?? "?"}`}
       >
@@ -92,17 +96,12 @@ export default function StatusBar() {
         {d?.db_latency_ms != null && <em className="muted"> {d.db_latency_ms}ms</em>}
       </Link>
 
-      <span className="status-sep" />
+      <span className="status-sep hide-narrow" />
 
-      <span
-        className="status-item mono muted hide-narrow"
-        title="Time since the most recent successful refresh of anything on screen"
-      >
-        {paused ? "paused" : age === null ? "—" : `↻ ${age}s`}
-      </span>
-
-      <span className="status-item mono hide-narrow" title="Local time">
-        {now.toLocaleTimeString()}
+      <span className="status-item clock hide-narrow"
+            title={`Local ${now.toLocaleString()} · ${paused ? "auto-refresh paused" : age === null ? "nothing refreshed yet" : `last refresh ${age}s ago`}`}>
+        <b>{utc} UTC</b>
+        <span>{local} local · {paused ? "paused" : age === null ? "—" : `↻ ${age}s`}</span>
       </span>
 
       <div className="refresh-controls">
@@ -110,21 +109,25 @@ export default function StatusBar() {
           className={paused ? "warn-btn" : "live-btn"}
           onClick={() => setPaused(!paused)}
           title={paused ? "Resume auto-refresh" : "Pause auto-refresh"}
+          aria-pressed={paused}
         >
-          {paused ? "▶ PAUSED" : "● LIVE"}
+          {paused ? <><Icon name="play" size={13} /> PAUSED</>
+                  : <><span className="dot ok pulse" /> LIVE</>}
         </button>
         <select
-          className="hide-narrow"
+          className="hide-mid"
           value={speed}
           onChange={(e) => setSpeed(Number(e.target.value))}
           title="Multiplier on every panel's refresh interval"
+          aria-label="Refresh speed"
         >
           <option value={0.5}>fast</option>
           <option value={1}>normal</option>
           <option value={3}>slow</option>
         </select>
-        <button onClick={refreshNow} title="Refresh everything on screen now">
-          ⟳
+        <button className="icon-btn" onClick={refreshNow}
+                title="Refresh everything on screen now" aria-label="Refresh now">
+          <Icon name="refresh" size={15} />
         </button>
       </div>
     </div>

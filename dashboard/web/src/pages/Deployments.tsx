@@ -22,16 +22,22 @@ import { download } from "../lib/api";
 import { REFRESH, useLive } from "../lib/refresh";
 import { type Launchpads, lpStatus, strong } from "../lib/launchpads";
 import { usePeek } from "../components/QuickView";
+import { Segmented } from "../components/Segmented";
+import { Actionable, RiskCell, Tradeable } from "../lib/verdicts";
+import { Link } from "react-router-dom";
 import {
   Badge,
   Chain,
   Copy,
+  Freshly,
   Panel,
   Stat,
   Table,
+  WalletLink,
   ago,
   num,
   short,
+  stamp,
   usd,
 } from "../lib/ui";
 
@@ -90,99 +96,6 @@ interface Deployment {
   actionability?: string;
   actionability_why?: string | null;
 }
-/** §19/§29. One vocabulary for tradeability, everywhere it is shown.
- *
- * NOT_CHECKED renders as its own state rather than as a blank cell: an empty
- * cell reads as a pass, and the whole point of this column is that unknown is
- * not pass. */
-const TRADEABLE_TONE: Record<string, "ok" | "warn" | "bad" | "muted"> = {
-  BUYABLE_SELLABLE_VERIFIED: "ok",
-  BUYABLE_ONLY: "warn",
-  SELLABILITY_UNKNOWN: "warn",
-  BUYABILITY_UNKNOWN: "warn",
-  NO_ACTIONABLE_ROUTE: "bad",
-  NO_POOL: "bad",
-  TOO_ILLIQUID: "bad",
-  PROVIDER_UNAVAILABLE: "muted",
-  UNSUPPORTED: "muted",
-  NOT_CHECKED: "muted",
-};
-
-const TRADEABLE_WORDS: Record<string, string> = {
-  BUYABLE_SELLABLE_VERIFIED: "a route was quoted in both directions",
-  BUYABLE_ONLY: "a buy routes; the sell leg was refused",
-  SELLABILITY_UNKNOWN: "a buy routes; the sell could not be established",
-  BUYABILITY_UNKNOWN: "the buy leg could not be established",
-  NO_ACTIONABLE_ROUTE: "the venue reports this token cannot be traded",
-  NO_POOL: "no pool yet, so there is nothing to route through",
-  TOO_ILLIQUID: "the pool is too thin for a quote to mean anything",
-  PROVIDER_UNAVAILABLE: "the quote provider could not be reached",
-  UNSUPPORTED: "no quote path exists for this chain — not a fault",
-  NOT_CHECKED: "not checked",
-};
-
-function Tradeable({ state }: { state?: string }) {
-  const k = state ?? "NOT_CHECKED";
-  const label =
-    k === "BUYABLE_SELLABLE_VERIFIED" ? "verified"
-      : k === "BUYABLE_ONLY" ? "buy only"
-      : k === "NO_ACTIONABLE_ROUTE" ? "no route"
-      : k === "UNSUPPORTED" ? "n/a here"
-      : k === "NOT_CHECKED" ? "not checked"
-      : k.toLowerCase().replace(/_/g, " ");
-  return (
-    <Badge tone={TRADEABLE_TONE[k] ?? "muted"} title={TRADEABLE_WORDS[k] ?? k}>
-      {label}
-    </Badge>
-  );
-}
-
-const RISK_TONE: Record<string, "ok" | "warn" | "bad" | "muted"> = {
-  LOW: "ok", MEDIUM: "warn", HIGH: "warn", CRITICAL: "bad",
-  UNKNOWN: "muted", NOT_CHECKED: "muted",
-};
-
-function RiskCell({ level, flags }: { level?: string; flags?: string[] }) {
-  const k = level ?? "NOT_CHECKED";
-  const hint = (flags ?? []).length
-    ? (flags ?? []).join(", ")
-    : k === "UNKNOWN"
-      ? "checks could not be completed — this is a coverage gap, not a verdict"
-      : "nothing flagged";
-  return (
-    <Badge tone={RISK_TONE[k] ?? "muted"} title={hint}>
-      {k.toLowerCase()}
-    </Badge>
-  );
-}
-
-
-/** §5. What RayTrack is telling you to DO — not what it found. Deliberately
- *  no green tone for INTELLIGENCE_ONLY: §9 forbids success styling for
- *  anything unverified. */
-const ACT_TONE: Record<string, "ok" | "warn" | "bad" | "muted"> = {
-  ACTIONABLE: "ok",
-  INTELLIGENCE_ONLY: "muted",
-  BLOCKED: "bad",
-  NOT_CHECKED: "muted",
-};
-const ACT_WORDS: Record<string, string> = {
-  ACTIONABLE: "a route was verified and the risk policy passed",
-  INTELLIGENCE_ONLY: "worth recording, not something to act on",
-  BLOCKED: "a confirmed condition or your policy refused it",
-  NOT_CHECKED: "not evaluated",
-};
-
-function Actionable({ mode, why }: { mode?: string; why?: string | null }) {
-  const k = mode ?? "NOT_CHECKED";
-  return (
-    <Badge tone={ACT_TONE[k] ?? "muted"} title={why || ACT_WORDS[k] || k}>
-      {k === "INTELLIGENCE_ONLY" ? "intel only" : k.toLowerCase()}
-    </Badge>
-  );
-}
-
-
 interface Alert {
   actionability?: string;
   actionability_why?: string | null;
@@ -267,6 +180,9 @@ interface Funnel {
 }
 
 const WINDOWS = ["1h", "6h", "24h", "7d", "30d", "all"];
+const WINDOW_HOURS: Record<string, number> = {
+  "1h": 1, "6h": 6, "24h": 24, "7d": 168, "30d": 720, all: 720,
+};
 
 /** §31. Everything below is DERIVED server-side from the live settings and
  *  the same trigger/threshold mapping the pipeline decides with, so the page
@@ -329,7 +245,10 @@ type Tab = "alerts" | "feed" | "launchpads" | "unresolved" | "deployers";
 const FEED_PAGE = 100;
 /** Every filter a chip can show and Clear all removes. */
 const FILTER_KEYS = ["chain", "trigger", "protocol", "tradeability", "risk",
-                     "actionability", "min_score"] as const;
+                     "actionability", "min_score", "max_age"] as const;
+/** Part 29's AGE, in seconds: how young the token is. */
+const AGES: [string, string][] = [["", "Any age"], ["3600", "< 1h"],
+  ["21600", "< 6h"], ["86400", "< 24h"], ["604800", "< 7d"]];
 
 const TABS: { key: Tab; label: string }[] = [
   { key: "alerts", label: "Alerts" },
@@ -447,8 +366,18 @@ export default function Deployments() {
     skip: tab !== "alerts",
   });
 
+  const [maxAge, setMaxAge] = useUrlState<string>("max_age", "");
   const alertsQ = new URLSearchParams({ window: window_ });
-  if (trigger && tab === "alerts") alertsQ.set("trigger", trigger);
+  if (tab === "alerts") {
+    if (trigger) alertsQ.set("trigger", trigger);
+    if (chain) alertsQ.set("chain", chain);
+    if (protocol) alertsQ.set("protocol", protocol);
+    if (tradeability) alertsQ.set("tradeability", tradeability);
+    if (risk) alertsQ.set("risk", risk);
+    if (actionability) alertsQ.set("actionability", actionability);
+    if (minScore) alertsQ.set("min_score", minScore);
+    if (maxAge) alertsQ.set("max_age", maxAge);
+  }
   const alertsLive = useLive<{ alerts: Alert[] }>(
     `/deployments/alerts?${alertsQ}`,
     { interval: REFRESH.active, skip: tab !== "alerts" && tab !== "launchpads" },
@@ -487,6 +416,7 @@ export default function Deployments() {
     if (risk) feedQ.set("risk", risk);
     if (actionability) feedQ.set("actionability", actionability);
     if (minScore) feedQ.set("min_score", minScore);
+    if (maxAge) feedQ.set("max_age", maxAge);
     if (offset) feedQ.set("offset", String(offset));
   }
   const feedLive = useLive<{ deployments: Deployment[]; total: number | null }>(
@@ -535,12 +465,39 @@ export default function Deployments() {
   return (
     <div className="page">
       <header className="page-head">
-        <h1>Deployment Intelligence</h1>
+        <h1>Deployment Intel</h1>
         <p className="sub">
           New deployments across every supported chain, the wallet behind each
-          one, and what we could and could not establish about it.
+          one, and what could and could not be established about it. Detection,
+          enrichment and alerting are separate stages.
         </p>
+        <span className="spacer" />
+        <Freshly state={tabLive.state} updatedAt={tabLive.updatedAt} error={tabLive.error} />
+        <SavedViews page="deployments" />
       </header>
+
+      {/* The page's own navigation, first: which question is this screen
+          answering. A DIV, not a <nav> -- a bare `nav` rule once styled a
+          second <nav> as the sidebar. */}
+      <div className="filters" style={{ padding: "6px 8px" }}>
+        <div className="tabs" role="tablist" aria-label="Deployment Intel views">
+          {TABS.map((t) => (
+            <button
+              key={t.key}
+              role="tab"
+              aria-selected={tab === t.key}
+              className={tab === t.key ? "active" : ""}
+              onClick={() => setTab(t.key)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+        <span className="spacer" />
+        <button onClick={() => void load()} disabled={busy}>
+          {busy ? "Loading…" : "Refresh"}
+        </button>
+      </div>
 
       {err && <p className="error">{err}</p>}
 
@@ -548,7 +505,7 @@ export default function Deployments() {
           further down: two chains can see a deployment and never read the
           wallet that made it. */}
       {blindChains.length > 0 && (
-        <p className="note">
+        <p className="note muted small" style={{ margin: "0 0 12px" }}>
           {blindChains.map((c) => c.name).join(" and ")}:{" "}
           deployments are visible, but wallet wealth and history are not
           readable there — no explorer exists for them. Rows from those chains
@@ -557,23 +514,49 @@ export default function Deployments() {
       )}
 
       <div className="filters">
-        <label>
-          Window
-          <select value={window_} onChange={(e) => setWindow(e.target.value)}>
-            {WINDOWS.map((w) => (
-              <option key={w} value={w}>
-                {w}
-              </option>
+        <div className="filter-row">
+          <Segmented label="Time" value={window_} onChange={setWindow}
+                     options={WINDOWS.map((w) => [w, w.toUpperCase()] as [string, string])} />
+          {tab !== "launchpads" && (
+            <>
+              <label>Chain</label>
+              <ChainTabs value={chain} onChange={setChain} />
+            </>
+          )}
+          <span className="spacer" />
+          {/* The export matches the filter. A download that quietly returned
+              everything while the page showed a filtered view is a file that
+              does not say what the reader thinks it says. */}
+          <span className="export-menu">
+            <span className="export-label">Export</span>
+            {(["txt", "csv", "json"] as const).map((f) => (
+              <button
+                key={f}
+                className="ghost tiny"
+                onClick={() =>
+                  void download(
+                    // Part 52: every filter on this page, not only the window and
+                    // trigger -- a Solana, ACTIONABLE-only view used to download
+                    // every chain's alerts.
+                    `/deployments/export?${new URLSearchParams(
+                      Object.entries({
+                        fmt: f, window: window_, trigger, chain, protocol,
+                        tradeability, risk, actionability, min_score: minScore,
+                        max_age: maxAge,
+                      }).filter(([, v]) => v !== "" && v != null) as [string, string][],
+                    )}`,
+                  )
+                }
+              >
+                {f}
+              </button>
             ))}
-          </select>
-        </label>
-        {(tab === "feed" || tab === "unresolved" || tab === "deployers") && (
-          <ChainTabs value={chain} onChange={setChain} />
-        )}
-        {(tab === "feed" || tab === "unresolved") && (
-          <>
-            <label>
-              Launchpad
+          </span>
+        </div>
+        {(tab === "alerts" || tab === "feed" || tab === "unresolved") && (
+          <div className="filter-row">
+            <span className="filter-group">
+              <label>Launchpad</label>
               <select value={protocol} onChange={(e) => setProtocol(e.target.value)}>
                 <option value="">All</option>
                 <option value="none">none attributed</option>
@@ -581,9 +564,32 @@ export default function Deployments() {
                   <option key={p.key} value={p.key}>{p.name}</option>
                 ))}
               </select>
-            </label>
-            <label>
-              Tradeability
+            </span>
+            {tab === "alerts" && (
+              <span className="filter-group">
+                <label>Trigger</label>
+                <select value={trigger} onChange={(e) => setTrigger(e.target.value)}>
+                  <option value="">All</option>
+                  {(vocab?.triggers ?? []).map((t) => (
+                    <option key={t.key} value={t.key}>{t.name}</option>
+                  ))}
+                </select>
+              </span>
+            )}
+            <Segmented label="Signal" value={minScore} onChange={setMinScore}
+                       options={[["", "Any"], ["40", "40+"], ["55", "55+"], ["70", "70+"], ["85", "85+"]]} />
+            <Segmented label="Age" value={maxAge} onChange={setMaxAge} options={AGES} />
+          </div>
+        )}
+        {(tab === "alerts" || tab === "feed" || tab === "unresolved") && (
+          <div className="filter-row">
+            <Segmented label="Actionability" value={actionability} onChange={setActionability}
+                       options={[["", "All"],
+                         ...(vocab?.filter_values?.actionability ?? []).map((a) =>
+                           [a, a === "INTELLIGENCE_ONLY" ? "Intel only" : a.charAt(0) + a.slice(1).toLowerCase()] as [string, string]),
+                         ["NOT_DECIDED", "Not decided"]]} />
+            <span className="filter-group">
+              <label>Tradeability</label>
               <select value={tradeability} onChange={(e) => setTradeability(e.target.value)}>
                 <option value="">All</option>
                 {(vocab?.filter_values?.tradeability ?? []).map((t) => (
@@ -592,101 +598,139 @@ export default function Deployments() {
                   </option>
                 ))}
               </select>
-            </label>
-            <label>
-              Risk
-              <select value={risk} onChange={(e) => setRisk(e.target.value)}>
-                <option value="">All</option>
-                <option value="NOT_CHECKED">not checked</option>
-                {(vocab?.filter_values?.risk ?? []).map((r) => (
-                  <option key={r} value={r}>{r.toLowerCase()}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Actionability
-              <select value={actionability} onChange={(e) => setActionability(e.target.value)}>
-                <option value="">All</option>
-                <option value="NOT_DECIDED">not decided</option>
-                {(vocab?.filter_values?.actionability ?? []).map((a) => (
-                  <option key={a} value={a}>{a.replace(/_/g, " ").toLowerCase()}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Signal ≥
-              <select value={minScore} onChange={(e) => setMinScore(e.target.value)}>
-                <option value="">any</option>
-                {["40", "55", "70", "85"].map((v) => <option key={v} value={v}>{v}</option>)}
-              </select>
-            </label>
-          </>
+            </span>
+            <Segmented label="Risk" value={risk} onChange={setRisk}
+                       options={[["", "All"],
+                         ...(vocab?.filter_values?.risk ?? []).map((r) =>
+                           [r, r.charAt(0) + r.slice(1).toLowerCase()] as [string, string]),
+                         ["NOT_CHECKED", "Not checked"]]} />
+            <ClearFilters keys={FILTER_KEYS} labels={{ min_score: "signal ≥", max_age: "age < s" }} />
+          </div>
         )}
-        {tab === "alerts" && (
-          <label>
-            Trigger
-            <select value={trigger} onChange={(e) => setTrigger(e.target.value)}>
-              <option value="">All</option>
-              {(vocab?.triggers ?? []).map((t) => (
-                <option key={t.key} value={t.key}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        <ClearFilters keys={FILTER_KEYS} labels={{ min_score: "signal ≥" }} />
-        <button onClick={() => void load()} disabled={busy}>
-          {busy ? "Loading…" : "Refresh"}
-        </button>
-        <span className="spacer" />
-        {/* The export matches the filter. A download that quietly returned
-            everything while the page showed a filtered view is a file that
-            does not say what the reader thinks it says. */}
-        {(["txt", "csv", "json"] as const).map((f) => (
-          <button
-            key={f}
-            className="ghost"
-            onClick={() =>
-              void download(
-                // Part 52: every filter on this page, not only the window and
-                // trigger -- a Solana, ACTIONABLE-only view used to download
-                // every chain's alerts.
-                `/deployments/export?${new URLSearchParams(
-                  Object.entries({
-                    fmt: f, window: window_, trigger, chain, protocol,
-                    tradeability, risk, actionability, min_score: minScore,
-                  }).filter(([, v]) => v !== "" && v != null) as [string, string][],
-                )}`,
-              )
-            }
-          >
-            {f.toUpperCase()}
-          </button>
-        ))}
-              <span className="spacer" />
-        <SavedViews page="deployments" />
       </div>
 
-      {/* A DIV, not a <nav>. The stylesheet has a bare `nav { ... }` rule for
-          the sidebar — column direction, 100vh, a right border, sticky — and a
-          second <nav> on the page inherited all of it, so these four buttons
-          rendered as a full-width stack instead of a tab strip. Nothing
-          errored and tsc was perfectly happy; it only showed up in a
-          screenshot. The active class is `active`, which is what
-          `.tabs button.active` actually styles — `on` matched no rule, so the
-          selected tab was not highlighted either. */}
-      <div className="tabs">
-        {TABS.map((t) => (
-          <button
-            key={t.key}
-            className={tab === t.key ? "active" : ""}
-            onClick={() => setTab(t.key)}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
+      {tab === "alerts" && (
+        <Panel
+          title="Deployment alerts"
+          note="What cleared a configured trigger and was sent to Telegram."
+        >
+          <Table
+            empty="No deployment alerts in this window."
+            head={[
+              "Time",
+              "Token",
+              "Launchpad",
+              "Trigger",
+              "Signal",
+              "Tradeability",
+              "Risk",
+              "Deployer",
+              "Wealth",
+              "Actionability",
+              "Sent to",
+              "Funder",
+              "Why",
+            ]}
+            onRow={(i) => peek("deployment", alerts[i].chain, alerts[i].token)}
+            rows={alerts.map((a) => [
+              <span key="w" title={stamp(a.sent_at)}>{ago(a.sent_at)} ago</span>,
+              <span key="t">
+                <Chain chain={a.chain} /> ${a.symbol ?? "?"}{" "}
+                {a.name ? <i className="muted">{a.name}</i> : null}{" "}
+                <Copy value={a.token} />
+                {a.fdv_usd || a.liq_usd ? (
+                  <i className="muted small">
+                    {" "}
+                    {a.fdv_usd ? `FDV ${usd(a.fdv_usd)}` : ""}
+                    {a.fdv_usd && a.liq_usd ? " · " : ""}
+                    {a.liq_usd ? `LIQ ${usd(a.liq_usd)}` : ""}
+                  </i>
+                ) : null}
+              </span>,
+              <span key="lp">{a.protocol
+                ? <Link to={`/admin/deployments/launchpads/${a.protocol}`}>
+                    {(vocab?.protocols ?? []).find((p) => p.key === a.protocol)?.name ?? a.protocol}
+                  </Link>
+                : <i className="muted">none attributed</i>}</span>,
+              <Badge key="g" tone="info">
+                {triggerName(a.trigger)}
+              </Badge>,
+              a.score === null ? (
+                "—"
+              ) : (
+                <span key="s">
+                  <b>{num(a.score)}</b> {a.band ?? ""}
+                </span>
+              ),
+              /* §11: the signal says how interesting the DEPLOYER is. These
+                 say whether the token can be traded, what is wrong with it,
+                 and what to do -- beside it, so a 98 over an unsellable
+                 token is visible at a glance rather than by opening a row. */
+              <Tradeable key="tr" state={a.tradeability_state} />,
+              <RiskCell key="rk" level={a.risk_level} flags={a.risk_flags} />,
+              a.deployer ? (
+                <span key="d">
+                  <WalletLink chain={a.chain} address={a.deployer} /> <Copy value={a.deployer} />
+                </span>
+              ) : (
+                "—"
+              ),
+              usd(a.deployer_worth),
+              <Actionable key="ac" mode={a.actionability}
+                          why={a.actionability_why} />,
+              /* §15: two chats receiving one finding is one alert delivered
+                 twice, which the flat table rendered as two deployments. */
+              <span key="ch" title={(a.deliveries ?? [])
+                .map((d) => `${d.chat_id}${d.delivered ? "" : " (failed)"}`)
+                .join(", ")}>
+                {a.chats && a.chats > 1
+                  ? `${a.delivered ?? 0}/${a.chats} chats`
+                  : a.delivered === 0
+                    ? <i className="bad">not delivered</i>
+                    : "1 chat"}
+              </span>,
+              a.funder ? (
+                <span key="f">
+                  {short(a.funder)} <Copy value={a.funder} />
+                  {a.funding_usd ? ` · ${usd(a.funding_usd)}` : ""}
+                </span>
+              ) : (
+                "—"
+              ),
+              <span key="w" className="why">
+                {(a.evidence?.why ?? []).slice(0, 2).join(" · ") || "—"}
+                {a.evidence?.missing?.length ? (
+                  <i className="muted">
+                    {" "}
+                    (not checked: {a.evidence.missing.join(", ")})
+                  </i>
+                ) : null}
+              </span>,
+            ])}
+          />
+        </Panel>
+      )}
+
+      {/* §13. "No alert" is not an answer; "stopped at X" is. Ordered, so
+          the drop-off between two adjacent stages is readable without
+          knowing what either one means. */}
+      {tab === "alerts" && stages && stages.total > 0 && (
+        <Panel title="Where deployments stop" note={stages.note}>
+          <Table
+            dense
+            head={["Stage", "What it means", "Reached", "Stopped here", "%"]}
+            rows={stages.stages.map((st) => [
+              <b key="s">{st.stage.toLowerCase().replace(/_/g, " ")}</b>,
+              <i key="m" className="muted">{st.meaning}</i>,
+              num(st.reached),
+              st.stopped_here
+                ? <span key="x" className="bad">{num(st.stopped_here)}</span>
+                : <span key="x" className="muted">0</span>,
+              st.pct_of_total != null ? `${st.pct_of_total}%` : "—",
+            ])}
+          />
+        </Panel>
+      )}
 
       {/* §31/§4A. The first thing on the page, because it is the first
           question: "what exactly causes RayTrack to send me one of these?"
@@ -694,6 +738,8 @@ export default function Deployments() {
           trigger/threshold mapping — change a threshold and the wording
           changes with it. */}
       {tab === "alerts" && rules && (
+        <details className="pipeline-detail">
+          <summary>When will I get an alert? — the rules, thresholds and policy in force</summary>
         <Panel
           title="When will I get an alert?"
           note={rules.headline}
@@ -843,122 +889,7 @@ export default function Deployments() {
             </>
           )}
         </Panel>
-      )}
-
-      {/* §13. "No alert" is not an answer; "stopped at X" is. Ordered, so
-          the drop-off between two adjacent stages is readable without
-          knowing what either one means. */}
-      {tab === "alerts" && stages && stages.total > 0 && (
-        <Panel title="Where deployments stop" note={stages.note}>
-          <Table
-            dense
-            head={["Stage", "What it means", "Reached", "Stopped here", "%"]}
-            rows={stages.stages.map((st) => [
-              <b key="s">{st.stage.toLowerCase().replace(/_/g, " ")}</b>,
-              <i key="m" className="muted">{st.meaning}</i>,
-              num(st.reached),
-              st.stopped_here
-                ? <span key="x" className="bad">{num(st.stopped_here)}</span>
-                : <span key="x" className="muted">0</span>,
-              st.pct_of_total != null ? `${st.pct_of_total}%` : "—",
-            ])}
-          />
-        </Panel>
-      )}
-
-      {tab === "alerts" && (
-        <Panel
-          title="Deployment alerts"
-          note="What cleared a configured trigger and was sent to Telegram."
-        >
-          <Table
-            empty="No deployment alerts in this window."
-            head={[
-              "When",
-              "Token",
-              "Trigger",
-              "Signal",
-              "Alert",
-              "Tradeable",
-              "Risk",
-              "Sent to",
-              "Deployer",
-              "Worth",
-              "Funder",
-              "Why",
-            ]}
-            rows={alerts.map((a) => [
-              ago(a.sent_at),
-              <span key="t">
-                <Chain chain={a.chain} /> ${a.symbol ?? "?"}{" "}
-                {a.name ? <i className="muted">{a.name}</i> : null}{" "}
-                <Copy value={a.token} />
-                {a.fdv_usd || a.liq_usd ? (
-                  <i className="muted small">
-                    {" "}
-                    {a.fdv_usd ? `FDV ${usd(a.fdv_usd)}` : ""}
-                    {a.fdv_usd && a.liq_usd ? " · " : ""}
-                    {a.liq_usd ? `LIQ ${usd(a.liq_usd)}` : ""}
-                  </i>
-                ) : null}
-              </span>,
-              <Badge key="g" tone="info">
-                {triggerName(a.trigger)}
-              </Badge>,
-              a.score === null ? (
-                "—"
-              ) : (
-                <span key="s">
-                  <b>{num(a.score)}</b> {a.band ?? ""}
-                </span>
-              ),
-              /* §11: the signal says how interesting the DEPLOYER is. These
-                 two say whether the token can be traded and what is wrong
-                 with it, and they sit beside it so a 98 over an unsellable
-                 token is visible at a glance rather than by opening a row. */
-              <Actionable key="ac" mode={a.actionability}
-                          why={a.actionability_why} />,
-              <Tradeable key="tr" state={a.tradeability_state} />,
-              <RiskCell key="rk" level={a.risk_level} flags={a.risk_flags} />,
-              /* §15: two chats receiving one finding is one alert delivered
-                 twice, which the flat table rendered as two deployments. */
-              <span key="ch" title={(a.deliveries ?? [])
-                .map((d) => `${d.chat_id}${d.delivered ? "" : " (failed)"}`)
-                .join(", ")}>
-                {a.chats && a.chats > 1
-                  ? `${a.delivered ?? 0}/${a.chats} chats`
-                  : a.delivered === 0
-                    ? <i className="bad">not delivered</i>
-                    : "1 chat"}
-              </span>,
-              a.deployer ? (
-                <span key="d">
-                  {short(a.deployer)} <Copy value={a.deployer} />
-                </span>
-              ) : (
-                "—"
-              ),
-              usd(a.deployer_worth),
-              a.funder ? (
-                <span key="f">
-                  {short(a.funder)} <Copy value={a.funder} />
-                  {a.funding_usd ? ` · ${usd(a.funding_usd)}` : ""}
-                </span>
-              ) : (
-                "—"
-              ),
-              <span key="w" className="why">
-                {(a.evidence?.why ?? []).slice(0, 2).join(" · ") || "—"}
-                {a.evidence?.missing?.length ? (
-                  <i className="muted">
-                    {" "}
-                    (not checked: {a.evidence.missing.join(", ")})
-                  </i>
-                ) : null}
-              </span>,
-            ])}
-          />
-        </Panel>
+        </details>
       )}
 
       {tab === "unresolved" && queueLive.data?.queue && (() => {
@@ -1260,12 +1191,15 @@ export default function Deployments() {
               empty="No launchpad data for this window."
               head={[
                 "Launchpad",
+                "Chain",
                 "Status",
                 "Launches",
+                "Per hour",
                 "Attributed",
                 "Alerts",
                 "Last seen",
                 "Confidence",
+                "",
               ]}
               rows={(launchpads?.protocols ?? []).map((p) => {
                 const via = p.issues_through
@@ -1287,10 +1221,15 @@ export default function Deployments() {
                       </>
                     )}
                   </span>,
+                  <Chain key="c" chain="solana" />,
                   <Badge key="s" tone={st.tone} title={p.why}>
                     {st.word}
                   </Badge>,
                   num(p.detected),
+                  // Launches an hour over the window picked above. "all"
+                  // reads the last thirty days, so it divides by those.
+                  (p.detected / (WINDOW_HOURS[window_] ?? 24)).toFixed(
+                    p.detected / (WINDOW_HOURS[window_] ?? 24) >= 10 ? 0 : 1),
                   p.detected ? (
                     <span key="a">
                       {num(strong(p))}
@@ -1311,6 +1250,9 @@ export default function Deployments() {
                       none
                     </i>
                   ),
+                  <Link key="o" className="button-link" to={`/admin/deployments/launchpads/${p.key}`}>
+                    Open
+                  </Link>,
                 ];
               })}
             />

@@ -22036,9 +22036,18 @@ def test_a_card_never_says_not_checked_without_saying_why():
 
 
 def test_the_dashboard_gives_no_unverified_state_a_success_tone():
-    """SS6. Green styling on an unknown is the same lie as a passing check."""
+    """SS6. Green styling on an unknown is the same lie as a passing check.
+
+    The table lives in lib/verdicts.tsx since Tokens and the Command Centre
+    started showing the same badge; Deployments must import it rather than
+    keep a copy that could disagree."""
     import io as _io
-    src = _io.open("dashboard/web/src/pages/Deployments.tsx",
+    page = _io.open("dashboard/web/src/pages/Deployments.tsx",
+                    encoding="utf-8").read()
+    check("deployments reads the shared vocabulary",
+          ("from \"../lib/verdicts\"" in page, "TRADEABLE_TONE" in page),
+          (True, False))
+    src = _io.open("dashboard/web/src/lib/verdicts.tsx",
                    encoding="utf-8").read()
     block = src[src.index("const TRADEABLE_TONE"):src.index("const TRADEABLE_WORDS")]
     for state in ("SELLABILITY_UNKNOWN", "BUYABILITY_UNKNOWN",
@@ -26437,6 +26446,481 @@ def test_no_fail_open_admin_check_survives_in_commands():
     check("the unused queue_depth is gone", hasattr(audit_cmd, "queue_depth"), False)
     check("the unused _dep dependency is gone", hasattr(dapi, "_dep"), False)
 
+
+# =============================================================================
+# .149: the master finalization pass -- dashboard rebuild, Postgres run.
+# =============================================================================
+
+def _restores_admin_env(fn):
+    """Put ADMIN_API_TOKEN back as it was. `_admin_client` sets it, and a
+    token left in the environment authenticates every later route test and
+    breaks `test_the_admin_api_fails_closed` -- tests run in sorted order, so
+    the damage lands several names away from the cause."""
+    import functools
+    import os
+
+    @functools.wraps(fn)
+    def run(*a, **k):
+        before = os.environ.get("ADMIN_API_TOKEN")
+        try:
+            return fn(*a, **k)
+        finally:
+            if before is None:
+                os.environ.pop("ADMIN_API_TOKEN", None)
+            else:
+                os.environ["ADMIN_API_TOKEN"] = before
+    return run
+
+
+def _admin_client(db_name):
+    """A fresh store and a dashboard client authenticated for it."""
+    import os
+    import tempfile
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), db_name))
+    _ds.setup()
+    os.environ["ADMIN_API_TOKEN"] = "finalize-token"
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from dashboard import api as dapi
+    # Cached responses outlive the store they were built from; a Command
+    # Centre answer from the previous test's database is not this one's.
+    dapi._RESPONSE_CACHE.clear()
+    app = FastAPI()
+    app.include_router(dapi.router)
+    return TestClient(app), {"Authorization": "Bearer finalize-token"}
+
+
+def test_postgres_placeholders_ignore_quoted_question_marks_and_escape_percent():
+    """Found by running the dashboard against a real Postgres 16. The `?` ->
+    `%s` translation was a bare regex, so `COALESCE(source,'?')` became a
+    second placeholder with no parameter (Health's resolution breakdown
+    failed), and `LIKE '%fresh%'` was read by psycopg as a malformed
+    placeholder (the Fresh ranking failed)."""
+    from data import engine
+    check("a placeholder is translated",
+          engine.to_pyformat("SELECT * FROM t WHERE a=? AND b=?"),
+          "SELECT * FROM t WHERE a=%s AND b=%s")
+    check("a question mark inside a literal is not",
+          engine.to_pyformat("SELECT COALESCE(source,'?') FROM t WHERE a=?"),
+          "SELECT COALESCE(source,'?') FROM t WHERE a=%s")
+    check("a literal percent is doubled, in quotes or not",
+          engine.to_pyformat("SELECT a % 4 FROM t WHERE x LIKE '%fresh%' AND y=?"),
+          "SELECT a %% 4 FROM t WHERE x LIKE '%%fresh%%' AND y=%s")
+    check("an escaped quote keeps the literal open",
+          engine.to_pyformat("SELECT 'it''s ?' , ?"), "SELECT 'it''s ?' , %s")
+
+
+def test_postgres_boolean_columns_are_integers_like_sqlite():
+    """Measured on Postgres 16: with BOOL_ as BOOLEAN, `DEFAULT 1` is a type
+    error, so eight tables were never created (api_usage, watch_targets,
+    deployintel_settings among them), and the integer spelling most queries
+    use (`ok=0`, `SUM(cache_hit)`) raised. SMALLINT matches the data SQLite
+    production already holds."""
+    import inspect
+    from data import engine, schema
+    ddl = engine.ddl(schema.TABLES["api_usage"], "postgres")
+    check("a boolean column is SMALLINT on postgres", "cache_hit    SMALLINT" in ddl, True)
+    check("and nothing renders as BOOLEAN", "BOOLEAN" in ddl, False)
+    check("its default is still an integer", "DEFAULT 0" in ddl, True)
+    src = inspect.getsource(engine)
+    check("python bools are bound as integers on postgres",
+          "register_dumper(bool" in src and "_bools_as_ints(_conn)" in src, True)
+    from services import query_service
+    qs = inspect.getsource(query_service)
+    check("no boolean-only spelling is left in the activity reads",
+          ("NOT ok" in qs.replace("`NOT ok`", ""), "WHEN rate_limited THEN" in qs),
+          (False, False))
+
+
+def test_sqlite_has_greatest_and_least_with_postgres_semantics():
+    """The two-argument MAX/MIN is SQLite-only; Postgres raised on every
+    wallet sighting's registry upsert. The SQL says GREATEST/LEAST now, and
+    SQLite is taught both -- ignoring NULLs as Postgres does."""
+    import os
+    import tempfile
+    from data import engine, store as _ds, registry
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "greatest.db"))
+    _ds.setup()
+    check("greatest ignores a null", engine.scalar("SELECT GREATEST(NULL, 3, 7) AS n"), 7)
+    check("least ignores a null", engine.scalar("SELECT LEAST(5, NULL, 2) AS n"), 2)
+    check("all null is null", engine.scalar("SELECT GREATEST(NULL, NULL) AS n"), None)
+    registry._touch_registry("solana", "WalGreatest", 100)
+    registry._touch_registry("solana", "WalGreatest", 200)
+    check("a newer sighting moves last_seen forward",
+          engine.scalar("SELECT last_seen AS n FROM wallets WHERE address='WalGreatest'"), 200)
+    registry._touch_registry("solana", "WalGreatest", 150)
+    check("and an older one does not move it back",
+          engine.scalar("SELECT last_seen AS n FROM wallets WHERE address='WalGreatest'"), 200)
+    registry._touch_registry("solana", "WalGreatest", 50)
+    check("while an earlier one moves the first observation back",
+          engine.scalar("SELECT first_observed_ts AS n FROM wallets WHERE address='WalGreatest'"), 50)
+    import inspect
+    from data import deploy_store
+    check("the registry upsert spells it portably",
+          "GREATEST(wallets.last_seen" in inspect.getsource(registry), True)
+    check("and so does the queue release",
+          "attempts=GREATEST(COALESCE(attempts,1)-1,0)" in inspect.getsource(deploy_store), True)
+    check("no two-argument MAX over a column pair is left",
+          bool(__import__("re").search(r"\bMAX\([a-z_]+\.[a-z_]+\s*,",
+                                       inspect.getsource(registry))), False)
+
+
+@_restores_admin_env
+def test_the_command_centre_hero_carries_trends_against_the_previous_window():
+    """Part 14: a value, a direction, an age and a way in. The direction is
+    this window against the one before it, from indexed range counts."""
+    import time
+    from data import engine, repo
+    from dashboard import api as dapi
+    client, auth = _admin_client("trends.db")
+    now = int(time.time())
+    for ago_s in (600, 1200, 90000):
+        aid = repo.record_alert("solana", f"Tok{ago_s}", "whale", symbol="T")
+        engine.execute("UPDATE alerts SET triggered_at=? WHERE id=?", (now - ago_s, aid), write=True)
+    t = dapi._command_trends(24, now=now)
+    check("alerts this window", t["alerts"]["current"], 2)
+    check("alerts the window before", t["alerts"]["previous"], 1)
+    check("a series of 24 buckets", len(t["alerts"]["series"]), 24)
+    check("that adds up to the window", sum(t["alerts"]["series"]), 2)
+    check("deployments are counted the same way", t["deployments"]["current"], 0)
+    body = client.get("/admin/api/command?hours=24", headers=auth).json()
+    check("the route carries them", "trends" in body and body["trends"] is not None, True)
+    check("the alerts index exists",
+          "ix_alerts_ts ON alerts(triggered_at)" in " ".join(
+              __import__("data.schema", fromlist=["x"]).INDEXES), True)
+
+
+@_restores_admin_env
+def test_command_centre_deployments_carry_their_verdicts():
+    """The home page's deployment widget printed NOT MEASURED in its verdict
+    column for every row: its rows came from the store read and never had
+    the tradeability/risk/actionability step the Deployment Intel tab runs."""
+    import time
+    from data import deploy_store as dst
+    client, auth = _admin_client("cmd-verdicts.db")
+    now = int(time.time())
+    did = dst.record_deployment({"chain": "solana", "token": "VerdictTok" + "x" * 30,
+                                 "kind": "pool_created", "source": "t",
+                                 "detected_at": now - 60, "liq_usd": 9000.0},
+                                {"deployer": "Dep" + "y" * 38, "quality": "high",
+                                 "resolution": "DEPLOYER_RESOLVED"}, stage=3)
+    dst.record_validation(did, {"tradeability": {"state": "BUYABLE_SELLABLE_VERIFIED"}},
+                          {"risk_level": "LOW", "risk_flags": []})
+    dst.record_actionability(did, "ACTIONABLE", "OK", "test")
+    dst.record_alert(did, chain="solana", token="VerdictTok" + "x" * 30,
+                     chat_id=-1, trigger="rich_deploy", score=80.0, message_id=1)
+    row = client.get("/admin/api/command?hours=24", headers=auth).json()["deployments"]["recent"][0]
+    check("tradeability is on the row", row.get("tradeability_state"), "BUYABLE_SELLABLE_VERIFIED")
+    check("risk is on the row", row.get("risk_level"), "LOW")
+    check("actionability is on the row", row.get("actionability"), "ACTIONABLE")
+
+
+@_restores_admin_env
+def test_tokens_filter_by_watch_activity_and_tradeability_in_the_database():
+    """Part 16. State, activity and tradeability narrow the read, the pager
+    counts the same filter, and the four numbers are about the chain."""
+    import time
+    from data import deploy_store as dst, engine, repo
+    from services import query_service as q, watch_service
+    client, auth = _admin_client("tokens-filters.db")
+    now = int(time.time())
+    for tok, age, chain in (("NewTok", 600, "solana"), ("OldTok", 5 * 86400, "solana"),
+                            ("BaseTok", 600, "base")):
+        aid = repo.record_alert(chain, tok, "fresh", symbol=tok)
+        engine.execute("UPDATE alerts SET triggered_at=? WHERE id=?", (now - age, aid), write=True)
+    dst.record_deployment({"chain": "solana", "token": "NewTok", "kind": "pool_created",
+                           "source": "t", "detected_at": now - 700},
+                          {"deployer": "DepNew", "quality": "high",
+                           "resolution": "DEPLOYER_RESOLVED"}, stage=3,
+                          protocol={"protocol": "pump_fun", "confidence": "verified",
+                                    "method": "creation_program", "evidence": "x"})
+    did = engine.scalar("SELECT id FROM deployments WHERE token='NewTok'")
+    dst.record_validation(did, {"tradeability": {"state": "BUYABLE_SELLABLE_VERIFIED"}},
+                          {"risk_level": "LOW"})
+    real = watch_service.listing
+    watch_service.listing = lambda chat_id=None: {"watches": [{"mint": "OldTok", "chain": "solana"}]}
+    try:
+        def toks(**kw):
+            r = q.token_performance(limit=50, **kw)
+            return sorted(t["token"] for t in r["tokens"]), r["total"]
+        check("watching", toks(watch="watching"), (["OldTok"], 1))
+        check("unwatched", toks(watch="unwatched"), (["BaseTok", "NewTok"], 2))
+        check("active in the last day", toks(activity="active"), (["BaseTok", "NewTok"], 2))
+        check("verified tradeability", toks(tradeability="verified"), (["NewTok"], 1))
+        check("unknown is everything else, launches never seen included",
+              toks(tradeability="unknown"), (["BaseTok", "OldTok"], 2))
+        r = q.token_performance(limit=50, chain="solana")
+        check("the summary is about the chain in view",
+              (r["summary"]["total"], r["summary"]["active_24h"], r["summary"]["watching"]),
+              (2, 1, 1))
+        new = next(t for t in r["tokens"] if t["token"] == "NewTok")
+        check("the deployment's launchpad and deployer ride along",
+              (new["launchpad"], new["deployer"], new["tradeability_state"]),
+              ("pump_fun", "DepNew", "BUYABLE_SELLABLE_VERIFIED"))
+        old = next(t for t in r["tokens"] if t["token"] == "OldTok")
+        check("a token never seen launching says so, not a verdict",
+              (old["launchpad"], old["tradeability_state"]), (None, None))
+        body = client.get("/admin/api/tokens?order_by=holders&watch=watching", headers=auth).json()
+        check("the route takes the filters", body["total"], 1)
+    finally:
+        watch_service.listing = real
+
+
+@_restores_admin_env
+def test_wallet_alerts_type_is_the_buyer_category_and_the_summary_ignores_outcome():
+    """Part 18. DORMANT means an alert with a dormant buyer (DORMANT + WHALE
+    included); the five numbers do not collapse when an outcome is picked."""
+    from data import engine, repo
+    from services import query_service as q
+    _admin_client("alert-kinds.db")
+    a1 = repo.record_alert("solana", "T1", "dormant", wallets=[
+        {"wallet": "W1", "labels": ["dormant_10d"]}])
+    a2 = repo.record_alert("solana", "T2", "dormant_whale", wallets=[
+        {"wallet": "W2", "labels": ["dormant_10d", "whale"]}])
+    repo.record_alert("solana", "T3", "fresh", wallets=[{"wallet": "W3", "labels": ["fresh"]}])
+    engine.execute("UPDATE alerts SET peak_roi_pct=50 WHERE id=?", (a1,), write=True)
+    engine.execute("UPDATE alerts SET peak_roi_pct=-10 WHERE id=?", (a2,), write=True)
+    check("dormant includes dormant + whale", q.alerts(kind="dormant")["total"], 2)
+    check("the combination is still its own type", q.alerts(kind="dormant_whale")["total"], 1)
+    s = q.alerts(outcome="positive")["summary"]
+    check("the summary ignores the outcome filter",
+          (s["total"], s["measured"], s["positive"], s["unmeasured"], s["today"]),
+          (3, 2, 1, 1, 3))
+
+
+@_restores_admin_env
+def test_wallets_filter_by_whale_worth_and_the_tracked_list_and_export_matches():
+    """Part 19's WHALE and TRACKED, both applied in SQL, both carried by the
+    export through FILTER_KEYS -- the list and the file cannot disagree."""
+    from data import engine, repo
+    from services import wallet_export, wallet_intel
+    import store as tracked_store
+    _admin_client("wallet-filters.db")
+    for addr, worth in (("RichWal", 250_000.0), ("PoorWal", 900.0), ("NoWorth", None)):
+        repo.record_alert("solana", "TokW", "whale", wallets=[
+            {"wallet": addr, "labels": ["whale"], "worth_usd": worth}])
+        repo.upsert_wallet("solana", addr, worth_usd=worth)
+    check("the filters are export filters",
+          {"min_worth", "tracked"} <= set(wallet_intel.FILTER_KEYS), True)
+    rows = wallet_intel.leaderboard(min_worth=100_000)["rows"]
+    check("whale keeps only a stored worth over the floor",
+          [r["address"] for r in rows], ["RichWal"])
+    real = tracked_store.all
+    tracked_store.all = lambda: {"PoorWal"}
+    try:
+        rows = wallet_intel.leaderboard(tracked=True)["rows"]
+        check("tracked is the webhook list", [r["address"] for r in rows], ["PoorWal"])
+        got = wallet_export.gather_wallets(tracked=True, min_worth=None)
+        check("and the export applies it",
+              ([r["address"] for r in got["rows"]], got["meta"]["total_matching"]),
+              (["PoorWal"], 1))
+    finally:
+        tracked_store.all = real
+
+
+@_restores_admin_env
+def test_deployment_alerts_take_the_page_filters_and_an_age():
+    """Part 29. The Alerts tab took the window and trigger only, so picking
+    Solana there changed nothing. It takes the deployment filters now, plus
+    an age limit that Detected and the export share."""
+    import time
+    from data import deploy_store as dst
+    client, auth = _admin_client("dep-alert-filters.db")
+    now = int(time.time())
+    for chain, tok, age in (("solana", "SolYoung" + "a" * 30, 600),
+                            ("base", "0x" + "b" * 40, 600),
+                            ("solana", "SolOld" + "c" * 32, 3 * 86400)):
+        did = dst.record_deployment({"chain": chain, "token": tok, "kind": "pool_created",
+                                     "source": "t", "detected_at": now - 300,
+                                     "deployed_at": now - age},
+                                    {"deployer": "D" + tok[:10], "resolution": "DEPLOYER_RESOLVED"},
+                                    stage=3)
+        dst.record_alert(did, chain=chain, token=tok, chat_id=-1, trigger="rich_deploy",
+                         score=70.0, message_id=1)
+    def toks(q):
+        return sorted(a["token"][:6] for a in client.get(
+            f"/admin/api/deployments/alerts?window=7d{q}", headers=auth).json()["alerts"])
+    check("every chain", len(toks("")), 3)
+    check("solana only", toks("&chain=solana"), ["SolOld", "SolYou"])
+    check("young only", toks("&max_age=3600"), ["0xbbbb", "SolYou"])
+    check("detected takes the age too", client.get(
+        "/admin/api/deployments?window=7d&max_age=3600", headers=auth).json()["total"], 2)
+
+
+@_restores_admin_env
+def test_rooms_lists_groups_for_the_watch_button_and_never_dms():
+    """The dashboard's Watch action needs a real room; the list is the access
+    file's groups plus the configured alert rooms, behind the admin token."""
+    import access
+    from dashboard import api as dapi
+    client, auth = _admin_client("rooms.db")
+    real = access.chats
+    access.chats = lambda: [{"id": "-100777", "type": "supergroup", "title": "Group A"},
+                            {"id": "555", "type": "private", "who": "someone"}]
+    try:
+        check("refused without the token", client.get("/admin/api/rooms").status_code, 401)
+        ids = [r["id"] for r in client.get("/admin/api/rooms", headers=auth).json()["rooms"]]
+        check("the group is offered", "-100777" in ids, True)
+        check("a direct message is not", "555" in ids, False)
+    finally:
+        access.chats = real
+    check("the route authenticates", "_auth(authorization)" in __import__("inspect").getsource(dapi.rooms), True)
+
+
+def test_a_launchpad_launch_outranks_a_liquidity_only_pool_but_not_a_known_wallet():
+    """Production, 2026-09-17: launchpad launches were assessed before going
+    stale 40.2% of the time (9,035 of 16,935 went stale) while high and
+    medium bands sat at 100% and 91.7%. A fresh launchpad launch lost to any
+    deep unattributed pool. WHO must still outrank WHAT."""
+    from intel import deploy_priority as dp
+    launch = dp.score({"liq_usd": 800, "age_seconds": 60, "launchpad": "pump_fun"})
+    deep = dp.score({"liq_usd": 500_000, "age_seconds": 60})
+    rich = dp.score({"deployer_worth": 3_000_000, "age_seconds": 60})
+    dormant = dp.score({"prior_deploys": 3, "days_since_last_deploy": 90, "age_seconds": 60})
+    check("a fresh launchpad launch beats a deep unattributed pool",
+          launch.score > deep.score, True)
+    check("a very rich deployer still beats it", rich.score > launch.score, True)
+    check("so does a dormant repeat deployer", dormant.score > launch.score, True)
+
+
+def test_the_dashboard_shell_goes_home_from_the_mark_and_backs_out_of_a_detail():
+    """Parts 3, 4 and 5. The RayTrack mark is a router link home with an
+    accessible name; Launchpads has its own sidebar entry and route; Back is
+    a button, and a tab click on a detail page must not become a Back step."""
+    import io as _io
+    import re
+    app = _io.open("dashboard/web/src/App.tsx", encoding="utf-8").read()
+    main = _io.open("dashboard/web/src/main.tsx", encoding="utf-8").read()
+    nav = _io.open("dashboard/web/src/lib/nav.ts", encoding="utf-8").read()
+    crumbs = _io.open("dashboard/web/src/components/Breadcrumbs.tsx", encoding="utf-8").read()
+    urls = _io.open("dashboard/web/src/lib/urlstate.ts", encoding="utf-8").read()
+    check("the mark links home through the router",
+          bool(re.search(r'<Link to="/admin/" className="brand" aria-label="RayTrack Command Centre"', app)), True)
+    check("the not-found page does not reload the app", '<a href="/admin/">' in main, False)
+    check("launchpads is a route", 'path: "launchpads"' in main, True)
+    check("and a tab of deployment intel in the registry",
+          'tabOf: { path: "deployments", tab: "launchpads" }' in nav, True)
+    check("the six groups are the brief's",
+          all(g in nav for g in ('"Home"', '"Deployments"', '"Market"', '"Wallets"',
+                                 '"Analytics"', '"System"')), True)
+    check("back is a button with a destination", 'className="back-btn"' in crumbs, True)
+    check("the stack compares paths, not full urls", "pathOf(top) === pathOf(here)" in crumbs, True)
+    check("the trail starts at home", "crumb-home" in crumbs, True)
+    check("a chain change drops the offset", 'next.delete("offset")' in urls, True)
+    check("but a quick view does not", '"peek"' in urls.split("KEEPS_PAGE")[1], True)
+
+
+def test_every_segmented_filter_and_chain_tab_is_on_the_pages_the_brief_names():
+    """Part 11: chain tabs on every cross-chain page, and type/status/outcome
+    as first-class controls rather than dropdowns."""
+    import io as _io
+    pages = {p: _io.open(f"dashboard/web/src/pages/{p}.tsx", encoding="utf-8").read()
+             for p in ("Tokens", "Alerts", "Wallets", "Dormant", "Candidates", "Watchers",
+                       "Rankings", "Alpha", "Performance", "Activity", "Deployments")}
+    for name, src in pages.items():
+        check(f"{name} has chain tabs", "<ChainTabs" in src, True)
+    check("tokens: state, activity and tradeability",
+          all(k in pages["Tokens"] for k in ('urlKey="watch"', 'urlKey="activity"',
+                                            'urlKey="tradeability"')), True)
+    check("alerts: type with the unwritten kinds shown disabled",
+          all(k in pages["Alerts"] for k in ('["dca", "DCA", NOT_WRITTEN]',
+                                            '["cluster", "Cluster", NOT_WRITTEN]')), True)
+    check("wallets: tracked and whale",
+          '["TRACKED", "Tracked"]' in pages["Wallets"] and "WHALE_USD" in pages["Wallets"], True)
+    check("deployments: an age filter", 'label="Age"' in pages["Deployments"], True)
+
+
+
+@_restores_admin_env
+def test_search_finds_a_symbol_from_its_first_letters_and_ignores_wildcards():
+    """Part 7. "zc" found nothing though ZCAT was alerted on; and "%%" typed
+    into the box matched every deployment of the week, because the text went
+    into a LIKE unescaped."""
+    import time
+    from data import deploy_store as dst, repo
+    from services import query_service as q
+    _admin_client("search-prefix.db")
+    repo.upsert_token("solana", "ZcatMint" + "z" * 30, symbol="ZCAT", name="Zombie Cat")
+    dst.record_deployment({"chain": "solana", "token": "Dep" + "d" * 40, "kind": "pool_created",
+                           "source": "t", "detected_at": int(time.time()) - 60, "symbol": "LPX"}, None)
+    labels = [r["label"] for r in q.search("zc")["results"]]
+    check("a prefix finds the token", "ZCAT" in labels, True)
+    check("wildcards alone find nothing", q.search("%%")["results"], [])
+    check("an underscore is not a wildcard either", q.search("__")["results"], [])
+
+
+def test_the_watchlist_reads_the_bots_own_recent_market_read_before_a_provider():
+    """Part 35. After the durable snapshot, the watch sweep's in-process
+    reading (`market._cache`) answers a row before DexScreener is asked.
+    Driven through the real handler; every provider entry point is counted."""
+    import asyncio
+    import os
+    import tempfile
+    import time as _t
+    import commands
+    from audit import market, watch
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "wl-cache.db"))
+    mints = ["CacheFresh" + "a" * 32, "CacheOld" + "b" * 34, "NoRead" + "c" * 36]
+    rows = [{"mint": m, "chain": "solana", "symbol": m[:4], "until": _t.time() + 600,
+             "chats": {}} for m in mints]
+    calls = {"dex": [], "gecko": 0, "jup": 0}
+    real = (watch.watching, market.get_market, market.gecko_caps,
+            market.jupiter_markets, commands.reply)
+    sent = []
+
+    async def dex(client, mint, attempt=0):
+        calls["dex"].append(mint)
+        return {"marketCap": 1.0}
+
+    async def gecko(client, mints_, on=None):
+        calls["gecko"] += 1
+        return {}
+
+    async def jup(client, mints_):
+        calls["jup"] += 1
+        return {}
+
+    async def reply(client, chat_id, text, mid=None, markup=None, **kw):
+        sent.append(text)
+
+    market._cache[mints[0]] = (_t.time() - 120, {"marketCap": 555_000.0})
+    market._cache[mints[1]] = (_t.time() - 3600, {"marketCap": 9.0})
+    watch.watching = lambda chat_id: [dict(r) for r in rows]
+    market.get_market, market.gecko_caps, market.jupiter_markets = dex, gecko, jup
+    commands.reply = reply
+    try:
+        asyncio.run(commands._watch_command(None, "watchlist", [], {"id": -42},
+                                            1, 1))
+    finally:
+        (watch.watching, market.get_market, market.gecko_caps,
+         market.jupiter_markets, commands.reply) = real
+        for m in mints:
+            market._cache.pop(m, None)
+    check("the list was answered", len(sent), 1)
+    check("a fresh cached read cost no DexScreener call", mints[0] in calls["dex"], False)
+    check("an hour-old cached read is not treated as current", mints[1] in calls["dex"], True)
+    check("a token nobody read goes to the provider", mints[2] in calls["dex"], True)
+
+
+def test_deployerstatus_says_how_many_launches_were_attributed_per_launchpad():
+    """Part 31: per launchpad, status, launches, ATTRIBUTED, alerts, last seen
+    and confidence. Attributed was missing; a venue match is not proof."""
+    import re
+    from audit import render
+    snap = {"now": 1, "window": 3600, "chains": [], "totals": {}, "queue": {},
+            "protocols": [{"key": "pump_fun", "name": "Pump.fun", "state": "VERIFIED",
+                           "dot": "🟢", "detected": 17, "alerts": 2,
+                           "by_confidence": {"verified": 9, "provider": 5, "weak": 3},
+                           "last_seen_age": 600},
+                          {"key": "bags_fm", "name": "Bags.fm", "state": "NOT_DETECTED",
+                           "dot": "⚪", "detected": 0, "alerts": 0, "last_seen_age": None}]}
+    card = re.sub(r"<[^>]+>", "", render.deployer_status(snap, "launchpads"))
+    check("seen and alerts on the line", "Pump.fun · 17 seen · 2 alerts" in card, True)
+    check("attributed is the proven share", "14 of 17 attributed" in card, True)
+    check("a platform with nothing seen claims no attribution",
+          "0 of 0 attributed" in card, False)
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

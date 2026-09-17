@@ -19,6 +19,12 @@ still true, and which one just reset?**
 > "Postgres, statically" below. Claims added in this pass carry a tag:
 > [CODE] read in source, [TEST] asserted offline, [LIVE] read from
 > production, [LIMITATION] known and not fixed.
+>
+> **2026-09-17, `.149`:** Postgres was run for the first time -- a local
+> Postgres 16.15 (UTF-8), not production [LOCAL]. It failed exactly where
+> the static read below predicted, and in three places it did not predict.
+> All four are fixed; see "Postgres, measured". Production still runs
+> SQLite, now at **schema 23** (one new index, `ix_alerts_ts`).
 
 There are two databases and that is deliberate — `db.py` (legacy SQLite) and
 `data/` (Postgres when `DATABASE_URL` is set, SQLite otherwise). They are not
@@ -596,14 +602,44 @@ the page and the file share one builder again [TEST].
 
 ## Postgres, statically (added 2026-09-17)
 
-Never run against a real instance [LIMITATION]. What reading the SQL shows
-[CODE]: `BOOL_` becomes `BOOLEAN` on Postgres, and the schema writes
-`BOOL_ NOT NULL DEFAULT 0/1`, the writers insert `1`/`0`, and queries compare
-`ok=0`, `COALESCE(is_exchange,0)=0` and `SUM(cache_hit)`. Postgres rejects an
-integer default on a boolean column and has no implicit int-to-bool
-assignment cast, so the first boot against `DATABASE_URL` is expected to fail
-at schema creation. The fix has to be made and run against a real server --
-changing the type map blind would trade one unverified path for another.
+The static read [CODE] was: `BOOL_` becomes `BOOLEAN` on Postgres while the
+schema writes `DEFAULT 0/1`, writers insert `1`/`0` and queries compare
+`ok=0` and `SUM(cache_hit)`, so the first boot against `DATABASE_URL` should
+fail at schema creation. It did -- see below.
+
+## Postgres, measured (added 2026-09-17, `.149`)
+
+Run against a throwaway Postgres 16.15 cluster (UTF-8) on the development
+machine [LOCAL]. **Not production:** Railway has no `DATABASE_URL` set and
+`/health` still reports `store.backend: sqlite` [LIVE].
+
+| Found | Where | Effect before the fix | Fix |
+|---|---|---|---|
+| `BOOL_ ... DEFAULT 1` on BOOLEAN | 8 tables | `chains`, `watch_targets`, `alert_followups`, `discovery_wallets`, `api_usage`, `funding_edges`, `wallet_watchers`, `deployintel_settings` never created; their 9 indexes failed | `BOOL_` is `SMALLINT` on Postgres, matching SQLite's integers and the ~30 queries written that way; Python bools bind as 0/1 (`engine._bools_as_ints`) |
+| Literal `'?'` in SQL | `deploy_store.resolution_breakdown` (`COALESCE(source,'?')`) | "2 placeholders but 1 parameter" -- Health and the queue view lost the resolution split | `engine.to_pyformat` is quote-aware |
+| Literal `%` in SQL | `wallet_perf` Fresh ranking (`LIKE '%fresh%'`) | psycopg read it as a placeholder | every literal `%` is doubled |
+| Two-argument `MAX`/`MIN` | `registry._touch_registry`, `deploy_store.release` | every wallet sighting's registry upsert failed; a parked candidate could not be released | `GREATEST`/`LEAST`, registered on SQLite with Postgres's NULL-ignoring meaning |
+
+Verified after the fixes, on Postgres and again on SQLite [LOCAL]:
+
+- `store.setup()`: 53 tables, 65 indexes, no errors.
+- The QA seed through the real write paths (`record.watch_alert`,
+  `deploy_store.record_*`, `repo.*`, scans, tracking, watchers).
+- All **101** admin GET routes, plus filter variants: no error (the only
+  non-200s are the 422s for routes that require a query parameter).
+- **45** write paths through the admin API and the worker-side store
+  functions (status moves, watcher add/pause, token and wallet tracking,
+  deploy settings, bulk status, usage record/flush, followups, daily-report
+  claim/send, deployment claim/retire/release/sweep, queue health and
+  outcomes, surveillance, funnel): 45/45 clean on both backends.
+- Durable cache put/get/sweep, mint-scan cursors, scan diffs,
+  `tracking_service.enable`.
+- `migrate.import_legacy()` from a populated legacy file: 20 trades, 3 tokens,
+  3 alerts; idempotent on the second run.
+
+**Postgres is LOCALLY VERIFIED, not LIVE VERIFIED.** Nothing here measured
+Postgres latency at production volume, connection loss mid-pass, or the
+single-connection lock under Railway load [LIMITATION].
 
 ## Still open
 

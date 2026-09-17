@@ -14,10 +14,14 @@
 // table — the top of the page answers "did this find anything", and the
 // evidence panel answers "why this wallet" without a click.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ApiError, api } from "../lib/api";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
+import { useSearchParams } from "react-router-dom";
+import { Segmented } from "../components/Segmented";
+import { WalletActions } from "../components/WalletActions";
+import { usePeek } from "../components/QuickView";
 import {
   Badge,
   Chain,
@@ -168,6 +172,24 @@ function PnlHere({ w }: { w: DWallet }) {
   );
 }
 
+/** The run's rows as the screen shows them, as CSV. Built from what the page
+ *  already holds -- no new request, nothing the table did not display. */
+function exportRun(id: number, rows: DWallet[]) {
+  const cols = ["rank", "chain", "wallet", "label", "discovery_score", "alpha_quality",
+                "early_entry", "trust_score", "bot_score", "sample_size",
+                "excluded", "exclusion_code"] as const;
+  const esc = (v: unknown) => {
+    const t = v == null ? "" : String(v);
+    return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+  };
+  const csv = [cols.join(","), ...rows.map((r) => cols.map((c) => esc(r[c])).join(","))].join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  a.download = `raytrack-discovery-run-${id}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
 function secs(s: number | null | undefined): string {
   if (s === null || s === undefined) return "—";
   if (s < 90) return `${Math.round(s)}s`;
@@ -178,9 +200,19 @@ function secs(s: number | null | undefined): string {
 
 export default function Discovery() {
   const nav = useNavigate();
+  const [, peek] = usePeek();
   const [vocab, setVocab] = useState<Vocab | null>(null);
-  const [chain, setChain] = useState("solana");
-  const [ca, setCa] = useState("");
+  // A link can hand this page a token to analyse (a token page's "Run a
+  // holder scan") and ask for the box to be focused (the Command Centre's
+  // quick action). Prefilled, never auto-run: a run reads a provider, and
+  // only a click should spend that.
+  const [params] = useSearchParams();
+  const [chain, setChain] = useState(params.get("chain") || "solana");
+  const [ca, setCa] = useState(params.get("token") ?? "");
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (params.get("focus") || params.get("token")) input.current?.focus();
+  }, [params]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -209,7 +241,9 @@ export default function Discovery() {
       .then((v) => {
         setVocab(v);
         const first = v.chains.find((c) => c.can_discover);
-        if (first) setChain(first.key);
+        const asked = v.chains.find((c) => c.key === params.get("chain") && c.can_discover);
+        if (asked) setChain(asked.key);
+        else if (first) setChain(first.key);
       })
       .catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
     api
@@ -298,9 +332,10 @@ export default function Discovery() {
   return (
     <>
       <div className="page-head">
-        <h1>Wallet discovery</h1>
+        <h1>Discovery</h1>
         <span className="sub">
-          find profitable, repeatable wallets that enter early — web only
+          Read a token's holders and rank the wallets worth following — profitable,
+          repeatable, early. Insufficient data is never called qualified.
         </span>
       </div>
 
@@ -322,18 +357,21 @@ export default function Discovery() {
             ))}
           </select>
           <input
+            ref={input}
             value={ca}
-            placeholder="Paste token contract address"
+            aria-label="Token contract address"
+            placeholder="Paste a token contract address to read its holders and rank the wallets"
             onChange={(e) => setCa(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") discover();
             }}
           />
           <button
+            className="primary"
             onClick={discover}
             disabled={busy || !ca.trim() || !selected?.can_discover}
           >
-            {busy ? "discovering…" : "Discover wallets"}
+            {busy ? "scanning holders…" : "Run holder scan"}
           </button>
         </div>
 
@@ -451,37 +489,37 @@ export default function Discovery() {
                       </Badge>
                     </div>
                     <div className="cand-scores">
-                      <span>
-                        Alpha <b><Score v={w.alpha_quality} /></b>
-                      </span>
-                      <span>
-                        Early <b><Score v={w.early_entry} /></b>
-                      </span>
-                      <span>
-                        Trust <b><Score v={w.trust_score} /></b>
-                      </span>
-                      <span>
-                        Bot <b><Score v={w.bot_score} /></b>
-                      </span>
-                      <span>
-                        Sample <b>{num(w.sample_size)}</b>
-                      </span>
+                      <span><em>Discovery</em><b><Score v={w.discovery_score ?? w.alpha_quality} /></b></span>
+                      <span><em>Early</em><b><Score v={w.early_entry} /></b></span>
+                      <span><em>Trust</em><b><Score v={w.trust_score} /></b></span>
+                      <span><em>Automation</em><b><Score v={w.bot_score} /></b></span>
+                      <span><em>Sample</em><b>{num(w.sample_size)}</b></span>
+                      <span><em>Tokens</em><b>{num(w.token_metrics?.scan?.gmgn_tokens ?? null)}</b></span>
+                      <span><em>Wealth</em><b>{usd(w.token_metrics?.scan?.worth_usd ?? null)}</b></span>
                     </div>
-                    <ul className="cand-why">
+                    <h4 className="sub-head" style={{ margin: "8px 0 4px" }}>Why</h4>
+                    <ul className="cand-why" style={{ display: "block" }}>
                       {(w.evidence?.alpha ?? []).slice(0, 5).map((e, i) => (
                         <li key={i}>✓ {e}</li>
                       ))}
+                      {!(w.evidence?.alpha ?? []).length && <li className="muted">no reasons recorded</li>}
                     </ul>
                     {/* Cautions are shown, not hidden. A capped score with no
                         visible reason is a number somebody acts on. */}
                     {(w.evidence?.cautions ?? []).map((c, i) => (
                       <div className="cand-caution" key={i}>! {c}</div>
                     ))}
-                    {(w.evidence?.missing ?? []).length > 0 && (
-                      <div className="small muted">
-                        Missing evidence: {(w.evidence?.missing ?? []).join(", ")}
-                      </div>
-                    )}
+                    <h4 className="sub-head" style={{ margin: "8px 0 4px" }}>Missing evidence</h4>
+                    <div className="small muted">
+                      {(w.evidence?.missing ?? []).length
+                        ? (w.evidence?.missing ?? []).join(", ")
+                        : "nothing named — every input this score reads was present"}
+                    </div>
+                    <div style={{ marginTop: 10, paddingTop: 8, borderTop: "1px solid var(--line-soft)" }}>
+                      <WalletActions chain={w.chain} address={w.wallet}
+                                     compare={{ on: false, toggle: () => nav(
+                                       `/admin/compare?w=${top.map((x) => `${x.chain}:${x.wallet}`).join(",")}`) }} />
+                    </div>
                   </div>
                 ))}
               </div>
@@ -495,17 +533,12 @@ export default function Discovery() {
               : `${total} excluded — a filter rejected these`}
             actions={
               <>
-                <button
-                  className={scope === "qualified" ? "active" : "ghost"}
-                  onClick={() => setScope("qualified")}
-                >
-                  Kept
-                </button>
-                <button
-                  className={scope === "excluded" ? "active" : "ghost"}
-                  onClick={() => setScope("excluded")}
-                >
-                  Excluded
+                <Segmented value={scope}
+                           onChange={(v) => setScope(v as "qualified" | "excluded")}
+                           options={[["qualified", "Kept"], ["excluded", "Excluded"]]} />
+                <button onClick={() => exportRun(run.id, rows)} disabled={!rows.length}
+                        title="The rows on screen, as CSV">
+                  Export {num(rows.length)}
                 </button>
                 <select value={order} onChange={(e) => setOrder(e.target.value)}>
                   {(vocab?.sorts ?? []).map((s) => (
@@ -543,7 +576,8 @@ export default function Discovery() {
               <Table
                 head={["#", "Wallet", "Label", "Position", "Worth", "PnL here",
                        "Track record", "Alpha", "Early", "Trust", "Bot",
-                       "Seen", "Entry"]}
+                       "Seen", "Entry", "Actions"]}
+                onRow={(i) => peek("wallet", rows[i].chain, rows[i].wallet)}
                 rows={rows.map((w) => [
                   w.rank ?? "—",
                   <WalletLink chain={w.chain} address={w.wallet} />,
@@ -566,6 +600,7 @@ export default function Discovery() {
                   <Score v={w.bot_score} />,
                   num(w.sample_size),
                   secs(w.early?.timing?.median_sec ?? null),
+                  <WalletActions chain={w.chain} address={w.wallet} />,
                 ])}
               />
             ) : (

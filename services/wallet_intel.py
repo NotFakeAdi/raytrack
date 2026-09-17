@@ -70,7 +70,8 @@ BOT_HIDDEN_FROM = 60.0
 # classic way an export quietly stops matching the page.
 FILTER_KEYS = ("chain", "status", "source", "search", "min_observations",
                "min_tokens", "min_signal", "min_discovery", "max_bot",
-               "exclude_bots", "since_ts", "until_ts", "quality")
+               "exclude_bots", "since_ts", "until_ts", "quality",
+               "min_worth", "tracked")
 
 
 def _filters(f: dict) -> tuple[str, list]:
@@ -108,6 +109,27 @@ def _filters(f: dict) -> tuple[str, list]:
     if f.get("search"):
         where.append("w.address LIKE ?")
         args.append(f"%{f['search']}%")
+    if f.get("min_worth") is not None:
+        # Part 19's WHALE: a stored worth at or over the floor. A wallet whose
+        # worth was never read is left out rather than counted as poor --
+        # this is a filter FOR whales, and unknown is not one.
+        where.append("w.worth_usd >= ?")
+        args.append(f["min_worth"])
+    if f.get("tracked"):
+        # TRACKED lives in the webhook list (`store.py`), not in
+        # wallet_status, so it is an address set rather than a status value.
+        # The same list Candidates' Tracked tab reads.
+        try:
+            import store as _tracked
+            addrs = sorted(_tracked.all())
+        except Exception:                                    # noqa: BLE001
+            addrs = []
+        if addrs:
+            marks = ",".join("?" for _ in addrs)
+            where.append(f"w.chain = 'solana' AND w.address IN ({marks})")
+            args += addrs
+        else:
+            where.append("1=0")
     if f.get("status"):
         if f["status"] == "OBSERVED":
             # The default is absence, so "observed" means "no row, or a row
@@ -167,7 +189,9 @@ def leaderboard(*, limit: int = 50, offset: int = 0, chain: str | None = None,
                 until_ts: int | None = None,
                 quality: str | None = None,
                 source: str | None = None,
-                search: str | None = None) -> dict:
+                search: str | None = None,
+                min_worth: float | None = None,
+                tracked: bool = False) -> dict:
     """The ranked wallet list, in one query plus one count.
 
     Joined to `wallet_status` rather than subqueried per row, and LEFT joined
@@ -184,7 +208,8 @@ def leaderboard(*, limit: int = 50, offset: int = 0, chain: str | None = None,
          "min_observations": min_observations, "min_tokens": min_tokens,
          "min_signal": min_signal, "min_discovery": min_discovery,
          "max_bot": max_bot, "exclude_bots": exclude_bots,
-         "since_ts": since_ts, "until_ts": until_ts, "quality": quality}
+         "since_ts": since_ts, "until_ts": until_ts, "quality": quality,
+         "min_worth": min_worth, "tracked": tracked}
     clause, args = _filters(f)
     order = ordering.clause(ORDERS, order_by, DEFAULT_ORDER, order_dir)
 

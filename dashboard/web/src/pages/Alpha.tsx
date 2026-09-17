@@ -18,6 +18,7 @@ import {
 import ChainTabs from "../components/ChainTabs";
 import { usePeek } from "../components/QuickView";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
+import { Segmented } from "../components/Segmented";
 import { useRefresh } from "../lib/refresh";
 import { useObserved, useReviewed } from "../lib/reviewed";
 import ClearFilters from "../components/ClearFilters";
@@ -104,64 +105,55 @@ export default function Alpha() {
   return (
     <>
       <div className="page-head">
-        <h1>Alpha feed</h1>
-        <span className="sub">only the events worth interrupting for</span>
+        <h1>Alpha</h1>
+        <span className="sub">The high-value feed — only the events worth interrupting for. The operator stream is on Activity.</span>
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
       </div>
 
-      <div className="filters wrap">
-        <label>Since</label>
-        {SPANS.map(([l, s]) => (
-          <button key={l} className={span === s ? "active" : ""} onClick={() => setSpan(s)}>
-            {l}
-          </button>
-        ))}
+      <div className="filters">
+       <div className="filter-row">
+        <Segmented label="Time" value={String(span)}
+                   onChange={(v) => setSpan(Number(v))}
+                   options={SPANS.map(([l, sec]) => [String(sec), l.toUpperCase()] as [string, string])} />
+        <label>Chain</label>
         <ChainTabs />
-        <label>Kind</label>
-        <select value={kind} onChange={(e) => setKind(e.target.value)}>
-          <option value="">everything</option>
-          {Object.entries(LABEL).map(([k, l]) => (
-            <option key={k} value={k}>{l}</option>
-          ))}
-        </select>
-        <label>Signal ≥</label>
-        <select value={minSignal} onChange={(e) => setMinSignal(e.target.value)}>
-          <option value="">feed bar</option>
-          {["75", "80", "85", "90"].map((v) => <option key={v} value={v}>{v}</option>)}
-        </select>
-        <label>Wallet worth ≥</label>
-        <select value={minWorth} onChange={(e) => setMinWorth(e.target.value)}>
-          <option value="">any</option>
-          {[["100000", "$100k"], ["500000", "$500k"], ["1000000", "$1m"], ["10000000", "$10m"]]
-            .map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-        </select>
-        <label>Sort</label>
-        <select value={sort}
-                onChange={(e) => setSort(e.target.value as typeof sort)}>
-          <option value="recent">Newest first</option>
-          <option value="signal">Strongest signal</option>
-          <option value="buy">Biggest buy</option>
-        </select>
-        <ClearFilters keys={FILTER_KEYS}
-                      labels={{ min_signal: "signal ≥", min_worth: "worth ≥" }} />
         <span className="spacer" />
         {/* Pausing is the app-wide clock, not a second one for this page:
             a feed that kept polling while the button said paused would be
             the worst of both. */}
-        <button className={paused ? "chip on" : "chip"}
-                onClick={() => setPaused(!paused)}>
+        <button className={paused ? "warn" : ""} onClick={() => setPaused(!paused)}
+                aria-pressed={paused}>
           {paused ? "▶ Resume live" : "⏸ Pause live"}
         </button>
-        <button className="chip" disabled={!reviewed.unread}
-                onClick={reviewed.markAll}>
+        <button disabled={!reviewed.unread} onClick={reviewed.markAll}>
           Mark all reviewed{reviewed.unread ? ` · ${reviewed.unread}` : ""}
         </button>
+       </div>
+       <div className="filter-row">
+        <Segmented label="Type" value={kind} onChange={setKind}
+                   options={[["", "All"], ...Object.entries(LABEL)
+                     .map(([k, l]) => [k, l] as [string, string])]} />
+       </div>
+       <div className="filter-row">
+        <Segmented label="Min signal" value={minSignal} onChange={setMinSignal}
+                   options={[["", "Feed bar"], ["75", "75+"], ["80", "80+"], ["85", "85+"], ["90", "90+"]]} />
+        <Segmented label="Wallet wealth" value={minWorth} onChange={setMinWorth}
+                   options={[["", "Any"], ["100000", "$100k+"], ["500000", "$500k+"],
+                             ["1000000", "$1m+"], ["10000000", "$10m+"]]} />
+        <Segmented label="Sort" value={sort}
+                   onChange={(v) => setSort(v as typeof sort)}
+                   options={[["recent", "Newest"], ["signal", "Strongest"], ["buy", "Biggest buy"]]} />
+        <ClearFilters keys={FILTER_KEYS}
+                      labels={{ min_signal: "signal ≥", min_worth: "worth ≥" }} />
+       </div>
         {th && (
-          <span className="note">
-            Bar: signal ≥ {th.min_signal} · buy ≥ {usd(th.min_buy_usd)} · wallet
-            worth ≥ {usd(th.min_worth_usd)}. Anything quieter is on Activity.
-          </span>
+          <div className="filter-row">
+            <span className="note">
+              Bar: signal ≥ {th.min_signal} · buy ≥ {usd(th.min_buy_usd)} · wallet
+              worth ≥ {usd(th.min_worth_usd)}. Anything quieter is on Activity.
+            </span>
+          </div>
         )}
       </div>
 

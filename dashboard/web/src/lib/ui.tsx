@@ -195,16 +195,34 @@ export function Panel({
   actions?: React.ReactNode;
   live?: { state: Freshness; updatedAt: number | null; error?: string | null };
 }) {
+  // Part 2: data first, methodology one hover away. A short note is context
+  // and stays in the header; a long one is an explanation and becomes an info
+  // tip, so a panel header is a title and its state rather than a paragraph.
+  const long = !!note && note.length > NOTE_INLINE_MAX;
   return (
     <section className="panel">
       <header>
         <h2>{title}</h2>
+        {note && long && <NoteTip text={note} />}
         {live && <Freshly {...live} />}
-        {note && <span className="note">{note}</span>}
+        {note && !long && <span className="note">{note}</span>}
         {actions && <span className="panel-actions">{actions}</span>}
       </header>
       {children}
     </section>
+  );
+}
+
+const NOTE_INLINE_MAX = 72;
+
+/** An ⓘ that shows its text on hover or keyboard focus. */
+export function NoteTip({ text }: { text: React.ReactNode }) {
+  return (
+    <i className="note-tip" tabIndex={0} role="note"
+       aria-label={typeof text === "string" ? text : "About this panel"}>
+      i
+      <span className="note-pop">{text}</span>
+    </i>
   );
 }
 

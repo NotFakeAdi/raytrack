@@ -87,7 +87,8 @@ def alerts(limit: int = 50, chain: str | None = None,
            alert_type: str | None = None, token: str | None = None,
            days: int | None = None, since: int | None = None,
            until: int | None = None, outcome: str | None = None,
-           offset: int = 0, hours: int | None = None) -> dict:
+           offset: int = 0, hours: int | None = None,
+           kind: str | None = None) -> dict:
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
     where, args = ["1=1"], []
@@ -97,9 +98,22 @@ def alerts(limit: int = 50, chain: str | None = None,
     if alert_type:
         where.append("alert_type=?")
         args.append(alert_type)
+    # Part 18's TYPE filter. DORMANT means "an alert with a dormant buyer",
+    # which includes DORMANT + WHALE; the combinations are their own exact
+    # types. Read off the per-category counts `record_alert` derives from the
+    # labels, so the filter and the row cannot disagree.
+    if kind in ALERT_KIND_COUNT:
+        where.append(f"{ALERT_KIND_COUNT[kind]}>0")
+    elif kind:
+        where.append("alert_type=?")
+        args.append(kind)
     if token:
         where.append("token=?")
         args.append(token.lower() if token.startswith("0x") else token)
+    # The summary is about the same chain / type / token, before the time and
+    # outcome filters narrow it -- otherwise picking POSITIVE would make
+    # "Unmeasured" read zero, which is the filter talking, not the data.
+    summary = _alert_summary(" AND ".join(where), tuple(args))
     if days:
         where.append("triggered_at>=?")
         args.append(int(time.time()) - days * 86400)
@@ -147,7 +161,30 @@ def alerts(limit: int = 50, chain: str | None = None,
         r["intel"] = intel_map.get(r["id"])
         r["lead_wallet"] = lead.get(r["id"])
     return {"ok": True, "alerts": rows, "total": total, "limit": limit,
-            "offset": offset}
+            "offset": offset, "summary": summary}
+
+
+ALERT_KIND_COUNT = {"dormant": "dormant_count", "fresh": "freshie_count",
+                    "whale": "whale_count", "smart_money": "smart_money_count"}
+
+
+def _alert_summary(where: str, args: tuple) -> dict | None:
+    """Total / today / measured / positive / unmeasured, in one read."""
+    try:
+        row = engine.one(
+            f"SELECT COUNT(*) AS total, "
+            f"SUM(CASE WHEN triggered_at>=? THEN 1 ELSE 0 END) AS today, "
+            f"SUM(CASE WHEN peak_roi_pct IS NOT NULL THEN 1 ELSE 0 END) AS measured, "
+            f"SUM(CASE WHEN peak_roi_pct>0 THEN 1 ELSE 0 END) AS positive "
+            f"FROM alerts WHERE {where}",
+            (int(time.time()) - 86400, *args)) or {}
+    except Exception:                                        # noqa: BLE001
+        return None
+    total = row.get("total")
+    measured = row.get("measured") or 0
+    return {"total": total, "today": row.get("today") or 0,
+            "measured": measured, "positive": row.get("positive") or 0,
+            "unmeasured": (total - measured) if total is not None else None}
 
 
 @_safe({"ok": False, "types": []})
@@ -261,18 +298,34 @@ def signal_performance(horizon: str = "24h") -> dict:
 # waiting to happen, and an allowlist costs one dict.
 TOKEN_ORDERS = {
     "latest": "last_alert DESC",
+    "oldest_activity": "last_alert ASC",
     "alerts": "alerts DESC",
+    "fewest_alerts": "alerts ASC",
     "peak": "peak_roi DESC",
     "drawdown": "drawdown ASC",
     "first": "first_alert DESC",
+    "symbol": "symbol ASC",
+    "symbol_desc": "symbol DESC",
+    "chain": "a.chain ASC",
+    "holders": "holders DESC",
+    "holders_asc": "holders ASC",
 }
+
+# Part 16's tradeability words, from the ten stored states. VERIFIED is the one
+# state that proved both legs; BLOCKED is the one that proved there is no
+# route. Everything else -- including a token with no deployment row at all
+# -- is UNKNOWN, because none of it is a pass.
+TOKEN_TRADEABILITY = {"verified": ("BUYABLE_SELLABLE_VERIFIED",),
+                      "blocked": ("NO_ACTIONABLE_ROUTE",)}
 
 
 @_safe({"ok": False, "tokens": []})
 def token_performance(limit: int = 50, chain: str | None = None,
                       alert_type: str | None = None, order_by: str = "latest",
                       min_alerts: int = 1, days: int | None = None,
-                      q: str | None = None, offset: int = 0) -> dict:
+                      q: str | None = None, offset: int = 0,
+                      watch: str | None = None, activity: str | None = None,
+                      tradeability: str | None = None) -> dict:
     """Every watched contract, with what happened after its alerts.
 
     Filtered and sorted server side. A dashboard that fetches 2,000 rows and
@@ -296,7 +349,50 @@ def token_performance(limit: int = 50, chain: str | None = None,
         where.append("(a.token=? OR a.symbol=? OR a.symbol=?)")
         args += [text.lower() if text.startswith("0x") else text,
                  text, text.upper()]
+    # Which tokens are being watched right now. Read once: it is both the
+    # WATCHING filter and the badge on every row, and the registry is an
+    # in-process dict, so this is free.
+    try:
+        from . import watch_service
+        live_rows = watch_service.listing()["watches"]
+        live = {w["mint"] for w in live_rows}
+        live_by_chain = {}
+        for w in live_rows:
+            live_by_chain[w.get("chain")] = live_by_chain.get(w.get("chain"), 0) + 1
+    except Exception:
+        live, live_by_chain = set(), {}
+    if watch in ("watching", "unwatched"):
+        if not live:
+            if watch == "watching":
+                where.append("1=0")
+        else:
+            marks = ",".join("?" for _ in live)
+            where.append(f"a.token {'IN' if watch == 'watching' else 'NOT IN'} ({marks})")
+            args += sorted(live)
+    trade = (tradeability or "").lower()
+    if trade in TOKEN_TRADEABILITY:
+        marks = ",".join("?" for _ in TOKEN_TRADEABILITY[trade])
+        where.append(f"EXISTS (SELECT 1 FROM deployments d WHERE d.chain=a.chain "
+                     f"AND d.token=a.token AND d.tradeability IN ({marks}))")
+        args += list(TOKEN_TRADEABILITY[trade])
+    elif trade == "unknown":
+        proven = [x for v in TOKEN_TRADEABILITY.values() for x in v]
+        marks = ",".join("?" for _ in proven)
+        where.append(f"NOT EXISTS (SELECT 1 FROM deployments d WHERE d.chain=a.chain "
+                     f"AND d.token=a.token AND d.tradeability IN ({marks}))")
+        args += proven
+    now_i = int(time.time())
+    having, having_args = ["COUNT(*)>=?"], [min_alerts]
+    # NEW: first alerted in the last day. ACTIVE: alerted in the last day. The
+    # page's universe is every alerted token, which is what ALERTED means.
+    if activity == "new":
+        having.append("MIN(a.triggered_at)>=?")
+        having_args.append(now_i - 86400)
+    elif activity == "active":
+        having.append("MAX(a.triggered_at)>=?")
+        having_args.append(now_i - 86400)
     clause = ("WHERE " + " AND ".join(where)) if where else ""
+    having_sql = " AND ".join(having)
     order = TOKEN_ORDERS.get(order_by, TOKEN_ORDERS["latest"])
     rows = engine.query(
         f"SELECT a.chain, a.token, MAX(a.symbol) AS symbol, COUNT(*) AS alerts, "
@@ -308,23 +404,20 @@ def token_performance(limit: int = 50, chain: str | None = None,
         # any alert, labelled as the cap at the first one. Nothing read it yet,
         # which is the only reason it had not misinformed anybody. Named for
         # what it is now.
-        f"MAX(a.trigger_mcap) AS best_mcap, MIN(a.trigger_mcap) AS lowest_mcap "
-        f"FROM alerts a {clause} GROUP BY a.chain, a.token "
-        f"HAVING COUNT(*)>=? ORDER BY {order}, a.chain, a.token LIMIT ? OFFSET ?",
-        (*args, min_alerts, limit, max(0, int(offset))))
+        f"MAX(a.trigger_mcap) AS best_mcap, MIN(a.trigger_mcap) AS lowest_mcap, "
+        # Holders from the token row, so a Holders sort orders the whole set
+        # in the database rather than the hundred rows on screen.
+        f"MAX(t.holder_count) AS holders "
+        f"FROM alerts a LEFT JOIN tokens t ON t.chain=a.chain AND t.address=a.token "
+        f"{clause} GROUP BY a.chain, a.token "
+        f"HAVING {having_sql} ORDER BY {order}, a.chain, a.token LIMIT ? OFFSET ?",
+        (*args, *having_args, limit, max(0, int(offset))))
     # The same grouping, counted, so the pager can say "of N" about the set.
     total = engine.scalar(
         f"SELECT COUNT(*) AS n FROM (SELECT a.chain, a.token FROM alerts a "
-        f"{clause} GROUP BY a.chain, a.token HAVING COUNT(*)>=?) x",
-        (*args, min_alerts), default=None)
+        f"{clause} GROUP BY a.chain, a.token HAVING {having_sql}) x",
+        (*args, *having_args), default=None)
 
-    # Which of these are running right now, so a row can be marked live
-    # without a call per token.
-    try:
-        from . import watch_service
-        live = {w["mint"] for w in watch_service.listing()["watches"]}
-    except Exception:
-        live = set()
     for r in rows:
         r["watching"] = r["token"] in live
 
@@ -385,8 +478,86 @@ def token_performance(limit: int = 50, chain: str | None = None,
                                  else "STALE")
         r["last_activity"] = max([x for x in (r.get("last_alert"), s.get("ts"))
                                   if x], default=None)
+    _token_extras(rows)
     return {"ok": True, "tokens": rows, "orders": sorted(TOKEN_ORDERS),
-            "total": total, "limit": limit, "offset": offset}
+            "total": total, "limit": limit, "offset": offset,
+            "summary": _token_summary(chain, live_by_chain, now_i)}
+
+
+def _token_summary(chain: str | None, live_by_chain: dict, now: int) -> dict:
+    """Part 16's four numbers, for the chain in view and nothing else.
+
+    Each is one indexed read. None -- never 0 -- when a read fails, so a
+    broken count cannot pass for a quiet day.
+    """
+    cond, args = ("WHERE chain=?", [chain]) if chain else ("", [])
+    day = now - 86400
+    and_ = "AND" if cond else "WHERE"
+    return {
+        "total": engine.scalar(
+            f"SELECT COUNT(*) AS n FROM (SELECT chain, token FROM alerts {cond} "
+            f"GROUP BY chain, token) x", tuple(args), default=None),
+        "active_24h": engine.scalar(
+            f"SELECT COUNT(*) AS n FROM (SELECT chain, token FROM alerts {cond} "
+            f"{and_} triggered_at>=? GROUP BY chain, token) x",
+            (*args, day), default=None),
+        "watching": (live_by_chain.get(chain, 0) if chain
+                     else sum(live_by_chain.values())),
+        "alerts_24h": engine.scalar(
+            f"SELECT COUNT(*) AS n FROM alerts {cond} {and_} triggered_at>=?",
+            (*args, day), default=None),
+    }
+
+
+def _token_extras(rows: list) -> None:
+    """Deployer, launchpad, verdicts, best signal and wallet count per token.
+
+    Part 16's optional columns. Three batched reads for the page -- the
+    deployment row, the best stored signal, the distinct wallets observed --
+    never one per row and never a provider. A token the bot never saw
+    launch has no deployment row, so those fields stay None and the page
+    says NOT MEASURED rather than inventing a verdict.
+    """
+    if not rows:
+        return
+    pairs = [(r["chain"], r["token"]) for r in rows]
+    deps: dict = {}
+    sig: dict = {}
+    seen: dict = {}
+    for i in range(0, len(pairs), 200):
+        chunk = pairs[i:i + 200]
+        marks = ",".join("(?,?)" for _ in chunk)
+        flat: list = [x for p in chunk for x in p]
+        try:
+            for d in engine.query(
+                    f"SELECT chain, token, deployer, protocol, protocol_confidence, "
+                    f"tradeability, risk_level, actionability, score "
+                    f"FROM deployments WHERE (chain, token) IN ({marks})",
+                    tuple(flat)) or []:
+                deps[(d["chain"], d["token"])] = d
+            for d in engine.query(
+                    f"SELECT a.chain, a.token, MAX(i.signal_score) AS best "
+                    f"FROM alerts a JOIN alert_intel i ON i.alert_id=a.id "
+                    f"WHERE (a.chain, a.token) IN ({marks}) "
+                    f"GROUP BY a.chain, a.token", tuple(flat)) or []:
+                sig[(d["chain"], d["token"])] = d.get("best")
+            for d in engine.query(
+                    f"SELECT chain, token, COUNT(DISTINCT wallet) AS n "
+                    f"FROM wallet_observations WHERE (chain, token) IN ({marks}) "
+                    f"GROUP BY chain, token", tuple(flat)) or []:
+                seen[(d["chain"], d["token"])] = d.get("n")
+        except Exception:                                    # noqa: BLE001
+            continue
+    for r in rows:
+        k = (r["chain"], r["token"])
+        d = deps.get(k) or {}
+        r["deployer"] = d.get("deployer")
+        r["launchpad"] = d.get("protocol")
+        r["launchpad_confidence"] = d.get("protocol_confidence")
+        r["tradeability_state"] = d.get("tradeability") if d else None
+        r["risk_level"] = d.get("risk_level") if d else None
+        r["best_signal"] = sig.get(k)
+        r["wallet_count"] = seen.get(k)
 
 
 # ------------------------------------------------------- users / scans ----
@@ -1498,9 +1669,10 @@ def live_activity(limit: int = 40, since: int | None = None,
                             "target": t["token"], "token": t["token"]})
 
     if "scan" in wanted:
-        # Portable spelling: BOOL_ is INTEGER on SQLite and BOOLEAN on
-        # Postgres, and `ok=0` is an error on the second.
-        extra = " AND NOT ok" if problems else ""
+        # BOOL_ is an integer on both backends (SMALLINT on Postgres since
+        # .149), so the integer spelling is the portable one. `NOT ok` on a
+        # smallint is a Postgres type error.
+        extra = " AND ok=0" if problems else ""
         for s_ in engine.query(
                 "SELECT chain, token, telegram_id, holders_read, ok, error, ts "
                 f"FROM scans WHERE ts>=?{ch_sql}{extra} ORDER BY ts DESC LIMIT ?",
@@ -1513,7 +1685,7 @@ def live_activity(limit: int = 40, since: int | None = None,
                         "token": s_["token"]})
 
     if "command" in wanted:
-        extra = " AND NOT ok" if problems else ""
+        extra = " AND ok=0" if problems else ""
         for c in engine.query(
                 "SELECT telegram_id, command, chain, entity, ok, ts FROM commands "
                 f"WHERE ts>=?{ch_sql}{extra} ORDER BY ts DESC LIMIT ?",
@@ -1530,8 +1702,8 @@ def live_activity(limit: int = 40, since: int | None = None,
         for e in engine.query(
                 "SELECT source, category, status, COUNT(*) AS n, "
                 "MIN(ts) AS first_ts, MAX(ts) AS ts, "
-                "SUM(CASE WHEN rate_limited THEN 1 ELSE 0 END) AS limited "
-                f"FROM api_usage WHERE ts>=? AND NOT ok{ch_sql}{pv_sql} "
+                "SUM(CASE WHEN rate_limited=1 THEN 1 ELSE 0 END) AS limited "
+                f"FROM api_usage WHERE ts>=? AND ok=0{ch_sql}{pv_sql} "
                 "GROUP BY source, category, status ORDER BY MAX(ts) DESC LIMIT ?",
                 (cutoff, *ch_args, *pv_args, per)):
             n = int(e["n"] or 0)
@@ -1833,6 +2005,21 @@ def search(q: str, limit: int = 12) -> dict:
                 "symbol=? OR symbol=? LIMIT ?", (text, text.upper(), limit)):
             add("token", r["chain"], r["address"], r["symbol"],
                 r["name"] or "token")
+        # Part 7: a symbol can be found from its first letters ("zc" ->
+        # ZCAT). Prefix only, on `tokens` -- the alerted and scanned set,
+        # hundreds of rows -- never on `deployments`, which is hundreds of
+        # thousands. Exact hits stay first; LIKE wildcards in the typed text
+        # are removed so "%" cannot turn a prefix into a scan-everything.
+        stem = text.replace("%", "").replace("_", "").upper()
+        if len(stem) >= 2 and len(out) < limit:
+            have = {(o["chain"], o["id"]) for o in out}
+            for r in engine.query(
+                    "SELECT chain, address, symbol, name FROM tokens WHERE "
+                    "UPPER(symbol) LIKE ? ORDER BY LENGTH(symbol), symbol LIMIT ?",
+                    (stem + "%", limit)):
+                if (r["chain"], r["address"]) not in have:
+                    add("token", r["chain"], r["address"], r["symbol"],
+                        r["name"] or "token")
         uname = text.lstrip("@")
         for r in engine.query(
                 "SELECT telegram_id, username, command_count FROM users WHERE "
@@ -1932,14 +2119,17 @@ def search(q: str, limit: int = 12) -> dict:
         # Deployments page offers. Unbounded, a symbol nothing matches read
         # the whole table. Anything older is still found by its address above,
         # and alerted tokens of any age by the `tokens` lookup.
-        if len(text) >= 2 and not looks_evm and not looks_sol:
+        # LIKE wildcards typed into the box are removed: "%%" matched every
+        # deployment of the week.
+        dstem = low.replace("%", "").replace("_", "")
+        if len(dstem) >= 2 and not looks_evm and not looks_sol:
             import time as _time
             for r in engine.query(
                     "SELECT id, chain, token, symbol, status FROM deployments "
                     "WHERE detected_at >= ? AND symbol IS NOT NULL "
                     "AND LOWER(symbol) LIKE ? "
                     "ORDER BY detected_at DESC LIMIT 6",
-                    (int(_time.time()) - 7 * 86400, low + "%")) or []:
+                    (int(_time.time()) - 7 * 86400, dstem + "%")) or []:
                 add("deployment", r["chain"], r["token"], f"${r['symbol']}",
                     f"deployment · {str(r.get('status') or 'seen').lower()}")
     except Exception:                                        # noqa: BLE001

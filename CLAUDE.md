@@ -1,8 +1,10 @@
 # RayTrack / Phooka — working notes
 
-A Telegram bot (@phookabot) that watches Solana and Base tokens and alerts on
-three kinds of buyer, audits tokens and wallets on demand, and tracks a set of
-known wallets continuously. Python + FastAPI, deployed on Railway from `main`.
+A Telegram bot (@phookabot) that watches tokens on Solana, Ethereum, Base,
+BNB Chain and Robinhood Chain -- those five and no others -- alerts on three
+kinds of buyer, audits tokens and wallets on demand, watches new deployments
+chain-wide, and tracks a set of known wallets continuously. Python + FastAPI,
+deployed on Railway from `main`, with an admin dashboard under `/admin`.
 
 Read this before changing anything. Most of it is here because getting it wrong
 once cost a release.
@@ -276,7 +278,11 @@ different index from the one the cards read first.
 **Solana** is complete: watch, scan, price, holders, walletcheck, tracking,
 positions, charts, GMGN trading records.
 
-**BNB is not supported and is not a config away.** Blockscout runs no BNB
+**BNB and Robinhood run at the watch-and-price tier** (buys, prices,
+metadata, deployments) and cannot offer dormant, fresh or a priced whale
+check -- `chains.py` says so per capability and the cards print the gap.
+The paragraph below is the 2026-09-07 record of why a FULL BNB tier is not a
+config away. Blockscout runs no BNB
 instance — `bsc.`, `bnb.` and `binance.blockscout.com` all answered 404 on
 2026-09-07 — and BscScan needs an API key, which is the thing the Base work
 exists to avoid. A BNB row would be a chain whose wallets cannot be read: no
@@ -361,12 +367,26 @@ spelling and translated in `engine.py`; the type tokens (`PK_`, `JSON_`,
 `INT_`, `REAL_`, `BOOL_`, `TEXT_`) are uppercase and distinctive so a
 substitution cannot hit a column name.
 
-**`BOOL_` is `BOOLEAN` on Postgres and `INTEGER` on SQLite.** So `ok=0`,
-`rate_limited=1` and `SUM(cache_hit)` work on SQLite and raise on Postgres
-(`boolean = integer`, `sum(boolean)`), and so do integer parameters written
-into those columns. Write new SQL as `NOT ok`, `CASE WHEN rate_limited THEN 1
-ELSE 0 END`. Older queries in `data/usage.py` and elsewhere still use the
-integer spellings -- a static finding, not yet run against Postgres.
+**`BOOL_` is an integer on BOTH backends** -- `SMALLINT` on Postgres,
+`INTEGER` on SQLite -- since `.149`. It was `BOOLEAN` on Postgres, and the
+first real Postgres run (2026-09-17, local Postgres 16) showed what that
+cost: `DEFAULT 1` on a boolean is a type error, so eight tables were never
+created, and the ~30 queries written `ok=0`, `SUM(cache_hit)`, `active=1`
+all raised. Write boolean columns the integer way: `ok=0`, `rate_limited=1`,
+`SUM(cache_hit)`. `NOT ok` is now the WRONG spelling (a Postgres error on a
+smallint). Python `True`/`False` bind as 1/0 on Postgres
+(`engine._bools_as_ints`).
+
+**Three more things only a real Postgres showed.** `engine.to_pyformat` turns
+`?` into `%s` quote-aware and doubles every literal `%` -- a bare regex had
+made `COALESCE(source,'?')` a second placeholder and `LIKE '%fresh%'` a
+malformed one. And SQLite's two-argument `MAX(a, b)` does not exist on
+Postgres: write `GREATEST`/`LEAST`, which `engine` registers on SQLite with
+Postgres's NULL-ignoring meaning. To re-check Postgres, install one into a
+scratch conda env (`conda create -p <dir> -c conda-forge postgresql=16`),
+`initdb -E UTF8` (the default can be SQL_ASCII, which makes psycopg return
+bytes), and point `DATABASE_URL` at it; SOURCE_OF_TRUTH.md "Postgres,
+measured" lists what was run.
 
 Three rules the schema enforces, each of which was a bug once:
 
@@ -730,6 +750,20 @@ cd dashboard/web && npm run build   # tsc -b && vite build
 | `src/components/Pager.tsx` | "1–100 of 3,654" with first/previous/next/last, for endpoints that return `total` |
 | `src/pages/DeploymentDetail.tsx` | `/admin/deployments/:chain/:token`: evidence, the pipeline trail with the FIRST stopping reason, per-chat verdicts, cards (`/deployments/detail`) |
 | `src/pages/LaunchpadDetail.tsx` | `/admin/deployments/launchpads/:key`: state at 24h and 7d, how it is identified, recent launches |
+| `src/lib/icons.tsx` | The stroke icon set and the RayTrack mark. Nav icons are named here, not typed as glyphs |
+| `src/lib/verdicts.tsx` | `Tradeable` / `RiskCell` / `Actionable` and their tone tables. Every page showing a verdict imports these |
+| `src/components/Kpi.tsx` | The Command Centre instrument: value, `TrendChip` against the previous window, `Spark`, age, link |
+| `src/components/Segmented.tsx` | A labelled segmented filter; `UrlSegmented` binds one to a URL key. Options can be disabled with a reason |
+| `src/components/WatchButton.tsx` | Start a watch from a token page, in a room from `/rooms` (never a typed chat id) |
+
+The shell (`App.tsx`, 2026-09-17 redesign): the RayTrack mark is a router
+`Link` home with `aria-label="RayTrack Command Centre"`; the sidebar is six
+groups (Home, Deployments, Market, Wallets, Analytics, System) and collapses
+to an icon rail; `PageNav` (in `Breadcrumbs.tsx`) renders the Home-first
+trail and, on a detail page, a real **Back** button. A registry entry with
+`tabOf` (Launchpads) is a tab of another page: its route redirects, and
+`isActive` lights it instead of the owning page. A detail page names itself
+in the trail with `useCrumbName`.
 
 ### Verifying it
 
@@ -741,6 +775,17 @@ way and none of them would have failed `tsc`:
 python <scratch>/seed.py            # a store with wallets, alerts, positions
 DATA_DB_PATH=... ADMIN_API_TOKEN=... uvicorn app:app --port 8099
 ```
+
+On macOS, a server started by the desktop app's preview runner from a repo
+under `~/Desktop` can hang forever in `os.listdir` -- a folder-privacy prompt
+nobody sees. Serve an rsynced copy from the scratchpad instead, and stub the
+provider-touching workers (`followup_worker`, `deployintel_worker` and the
+boot tasks) so local QA makes no provider call. Under viewport emulation the
+screenshot tool mis-captures scrolled pages and coordinate clicks land on the
+wrong element: use a tall viewport for screenshots and DOM `.click()` for
+interaction checks. A `javascript_tool` script that times out keeps running
+in the page -- a navigation loop left behind will keep changing the page
+under the next check.
 
 ## Frontend traps
 
@@ -793,6 +838,29 @@ wallet showed 77 in the list and "not judged" on its own page. A detail page
 that contradicts the list it was opened from is worse than one that omits the
 number.
 
+**A media-query override loses to a later base rule of equal specificity.**
+The phone rules for `.hero` and `.quick` sat in the big `@media` block near
+the top of `styles.css`, and the base `.hero` rule further down won, so the
+phone layout silently kept one card per row. Put an override after the rule
+it overrides.
+
+**Size the Command Centre by the content, not the viewport.** `main` is a
+container (`container: page / inline-size`) because the sidebar collapses; a
+viewport query cannot know how much room it left. Containment makes `main` a
+containing block for `position: fixed` children -- the column-chooser scrim
+covers `main`, not the top bar, which is fine; a new full-screen overlay must
+be mounted outside `main` (as QuickView and the palette are).
+
+**A query-string change is not a Back step.** The in-app stack compares
+PATHS (`advance` in `Breadcrumbs.tsx`): a tab, a filter or a quick view
+replaces the top entry. Comparing full URLs made Back on a token page whose
+tabs had been clicked walk through the same token five times.
+
+**Only filters reset the page.** `useUrlState` drops `offset` and `page` for
+every key except `KEEPS_PAGE` (peek, view, horizon). It used to drop only
+`page`, so changing chain on row 101 asked the new chain for row 101; and a
+quick view must not throw the list back to row 1.
+
 **A plain `<a href>` cannot download from an authenticated route.** The admin
 token lives in sessionStorage and is sent as a bearer header — there is no
 cookie — so a link opens the URL with no credential and the server correctly
@@ -808,6 +876,12 @@ every later route test against that token. Set `os.environ["ADMIN_API_TOKEN"]`
 only. This cost a debugging round when the failure landed three test names away
 from the cause — tests run in sorted order, so the blast radius is "everything
 alphabetically after you".
+
+**A test that sets `ADMIN_API_TOKEN` must put it back.** `_admin_client`
+(tests.py, `.149`) sets it; `@_restores_admin_env` restores it. Left set, it
+broke `test_the_admin_api_fails_closed` several names later. The dashboard's
+`_RESPONSE_CACHE` also outlives a store: clear it when a test swaps
+databases, or `/command` answers from the previous test's rows.
 
 **Every script-style suite exits non-zero on failure.** `test_commands.py`
 and `test_cards.py` printed FAILURES and exited 0 until `.145`, so a runner

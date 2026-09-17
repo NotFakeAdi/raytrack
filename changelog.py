@@ -16,6 +16,28 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.17.149",
+        "headline": "Launchpad launches are checked first, and /watchlist asks less",
+        "fixed": [
+            "<b>New launchpad launches are checked sooner.</b> More than half "
+            "of them were going stale before anyone looked. A launch on a "
+            "supported launchpad now moves ahead of a large pool nobody "
+            "recognises. A known wealthy or long-quiet deployer still comes "
+            "first.",
+            "<b>/deployerstatus shows how many launches were attributed.</b> "
+            "On the Launchpads tab, each platform now says how many of its "
+            "launches were proven to be from that platform.",
+            "<b>/watchlist makes fewer outside requests.</b> A token the bot "
+            "priced in the last ten minutes is shown from that reading, with "
+            "its age, before any price service is asked.",
+        ],
+        "notes": [
+            "<b>No change to alert thresholds or to what triggers an "
+            "alert.</b> The admin dashboard was also redesigned, which does "
+            "not change anything in Telegram.",
+        ],
+    },
+    {
         "version": "2026.09.17.148",
         "headline": "Housekeeping: unused code removed",
         "fixed": [

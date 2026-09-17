@@ -1,16 +1,31 @@
+// Tokens: every contract the bot has alerted on, as market intelligence.
+//
+// Part 16. The page was an alert tally with a market column bolted on. It is
+// now read top-down: four numbers for the chain in view, then the filters an
+// operator actually narrows by (chain, watch state, activity, tradeability),
+// then the table -- whose headers order the WHOLE filtered set in the
+// database, not the hundred rows on screen.
+//
+// Everything is a stored read. Opening this page calls no provider: market
+// figures are the newest reading the bot already holds, and each one carries
+// its age.
+
 import { useEffect, useState } from "react";
 import { useLive } from "../lib/refresh";
 import ChainTabs from "../components/ChainTabs";
 import Pager from "../components/Pager";
 import { usePeek } from "../components/QuickView";
 import { SavedViews } from "../components/Workspace";
+import { DataTable, type Column } from "../components/DataTable";
+import UrlSegmented from "../components/Segmented";
 import {
-  Badge, Body, Chain, DataState, Freshly, Panel, Table, TokenLink, ago, num, pct,
-  usd,
+  Badge, Body, Chain, DataState, Freshly, Metric, Panel, Stat, TokenLink,
+  WalletLink, ago, num, pct, usd,
 } from "../lib/ui";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import ClearFilters from "../components/ClearFilters";
 import { ColumnChooser, useColumnChoice } from "../lib/columns";
+import { RiskCell, Tradeable } from "../lib/verdicts";
 
 interface T {
   chain: string; token: string; symbol: string | null; name: string | null;
@@ -27,45 +42,68 @@ interface T {
   mcap_measure?: "mcap" | "fdv" | null;
   volume24h: number | null; market_ts: number | null;
   last_activity: number | null;
+  /** From the deployment row, when the bot saw this token launch. */
+  deployer?: string | null; launchpad?: string | null;
+  launchpad_confidence?: string | null;
+  tradeability_state?: string | null; risk_level?: string | null;
+  best_signal?: number | null; wallet_count?: number | null;
+}
+interface Summary {
+  total: number | null; active_24h: number | null;
+  watching: number | null; alerts_24h: number | null;
 }
 
-const FILTER_KEYS = ["chain", "sort", "min_alerts", "q"] as const;
-/** Part 9: the market view's columns, each of which can be hidden. The token
- *  itself is the row's identity and is never hidden. */
-const MARKET_COLS = [
-  { key: "token", label: "Token" }, { key: "name", label: "Name" },
-  { key: "chain", label: "Chain" }, { key: "mcap", label: "MC" },
-  { key: "liquidity", label: "Liquidity" }, { key: "volume", label: "Volume 24h" },
-  { key: "holders", label: "Holders" }, { key: "alerts", label: "Alerts" },
-  { key: "watch", label: "Watch" }, { key: "last", label: "Last activity" },
-];
-const ALL_ON = () => true;
-const TOKEN_LOCKED = (c: { key: string }) => c.key === "token";
-const VIEWS = ["market", "outcomes"] as const;
+const FILTER_KEYS = ["chain", "watch", "activity", "tradeability", "min_alerts", "q"] as const;
 
+/** Column key → the backend `order_by` for each direction it supports. */
+const ORDER_OF: Record<string, Partial<Record<"asc" | "desc", string>>> = {
+  token: { asc: "symbol", desc: "symbol_desc" },
+  chain: { asc: "chain" },
+  alerts: { desc: "alerts", asc: "fewest_alerts" },
+  last: { desc: "latest", asc: "oldest_activity" },
+  holders: { desc: "holders", asc: "holders_asc" },
+  first: { desc: "first" },
+  peak: { desc: "peak" },
+  drawdown: { asc: "drawdown" },
+};
+function toServer(order: string): { by: string; dir: "asc" | "desc" } {
+  for (const [col, dirs] of Object.entries(ORDER_OF)) {
+    for (const [dir, key] of Object.entries(dirs)) {
+      if (key === order) return { by: col, dir: dir as "asc" | "desc" };
+    }
+  }
+  return { by: "last", dir: "desc" };
+}
+
+const OPTIONAL = new Set(["deployer", "launchpad", "wallets", "signal", "risk",
+                          "tradeability", "peak", "first"]);
 const PAGE = 100;
 
 /** A stored reading, or an honest "not measured" -- never a zero. */
 function Reading({ v, ts, fresh }: { v: number | null; ts: number | null; fresh?: string }) {
   if (v == null) return <DataState state="not_measured" />;
   return (
-    <span title={ts ? `read ${ago(ts)} ago` : undefined}
+    <span title={ts ? `read ${ago(ts)} ago${fresh === "STALE" ? " — stale" : ""}` : undefined}
           className={fresh === "STALE" ? "stale-value" : undefined}>
       {usd(v)}
     </span>
   );
 }
 
+const lpName = (k: string | null | undefined) =>
+  k ? k.replace(/_fun$/, ".fun").replace(/_fm$/, ".fm").replace(/_/g, " ") : null;
+
 export default function Tokens() {
   const [, peek] = usePeek();
   // In the URL: a refresh, a copied link and Back reopen the same list.
   const [chain] = useUrlState<string>("chain", "");
+  const [watch] = useUrlState<string>("watch", "");
+  const [activity] = useUrlState<string>("activity", "");
+  const [trade] = useUrlState<string>("tradeability", "");
   const [offset, setOffset] = useUrlNumber("offset", 0);
   const [order, setOrder] = useUrlState<string>("sort", "latest");
   const [minAlerts, setMinAlerts] = useUrlState<string>("min_alerts", "1");
   const [q, setQ] = useUrlState<string>("q", "");
-  const [view, setView] = useUrlState<(typeof VIEWS)[number]>("view", "market", VIEWS);
-  const marketCols = useColumnChoice("tokens-market", MARKET_COLS, ALL_ON, TOKEN_LOCKED);
   // Typed into a local box and written to the URL once typing pauses. Written
   // per keystroke, every letter of a contract address was a new request.
   const [typed, setTyped] = useState(q);
@@ -79,105 +117,158 @@ export default function Tokens() {
   const p = new URLSearchParams({ limit: String(PAGE), order_by: order,
                                   min_alerts: minAlerts });
   if (chain) p.set("chain", chain);
+  if (watch) p.set("watch", watch);
+  if (activity) p.set("activity", activity);
+  if (trade) p.set("tradeability", trade);
   if (q.trim()) p.set("q", q.trim());
   if (offset) p.set("offset", String(offset));
-  const live = useLive<{ tokens: T[]; total: number | null }>(`/tokens?${p}`, {
+  const live = useLive<{ tokens: T[]; total: number | null; summary?: Summary;
+                         orders?: string[] }>(`/tokens?${p}`, {
     interval: 45,
     isEmpty: (d) => !(d as { tokens: T[] }).tokens?.length,
   });
+  const sm = live.data?.summary;
+
+  const columns: Column<T>[] = [
+    { key: "token", label: "Token", orderKey: "token",
+      cell: (t) => <TokenLink chain={t.chain} token={t.token} symbol={t.symbol} /> },
+    { key: "name", label: "Name",
+      cell: (t) => t.name ? <span className="dim">{t.name}</span> : <span className="muted">—</span> },
+    { key: "chain", label: "Chain", orderKey: "chain", cell: (t) => <Chain chain={t.chain} /> },
+    { key: "mcap", label: "Current MC", align: "right",
+      hint: "The newest stored reading; hover for its age. Not sortable in the database: it lives in the snapshot store, not on the alert rows.",
+      sort: (t) => t.mcap_usd,
+      cell: (t) => (
+        <span>
+          <Reading v={t.mcap_usd} ts={t.market_ts} fresh={t.market_freshness} />
+          {t.mcap_measure === "fdv" && (
+            <span className="muted small"
+                  title="No market cap was reported for this reading; this is fully diluted value."> FDV</span>
+          )}
+        </span>
+      ) },
+    { key: "liquidity", label: "Liquidity", align: "right", sort: (t) => t.liquidity_usd,
+      cell: (t) => <Reading v={t.liquidity_usd} ts={t.market_ts} fresh={t.market_freshness} /> },
+    { key: "volume", label: "Volume 24h", align: "right", sort: (t) => t.volume24h,
+      cell: (t) => <Reading v={t.volume24h} ts={t.market_ts} fresh={t.market_freshness} /> },
+    { key: "holders", label: "Holders", align: "right", orderKey: "holders",
+      cell: (t) => t.holder_count != null ? num(t.holder_count)
+        : <DataState state="not_measured" note="Holders were never read for this token." /> },
+    { key: "alerts", label: "Alerts", align: "right", orderKey: "alerts",
+      cell: (t) => (
+        <b title={`dormant ${t.dormant} · fresh ${t.freshie} · whale ${t.whale}`}>{num(t.alerts)}</b>
+      ) },
+    { key: "watch", label: "Watch",
+      cell: (t) => t.watching ? <Badge tone="ok">watching</Badge> : <span className="muted">—</span> },
+    { key: "last", label: "Last activity", orderKey: "last",
+      cell: (t) => t.last_activity ? `${ago(t.last_activity)} ago` : "—" },
+    // Optional: off until asked for.
+    { key: "deployer", label: "Deployer",
+      cell: (t) => t.deployer ? <WalletLink chain={t.chain} address={t.deployer} />
+        : <DataState state="not_measured" note="The bot did not see this token launch, so no deployer was resolved." /> },
+    { key: "launchpad", label: "Launchpad",
+      cell: (t) => t.launchpad
+        ? <Badge tone={t.launchpad_confidence === "verified" ? "info" : "muted"}
+                 title={`attribution: ${t.launchpad_confidence ?? "unknown"}`}>{lpName(t.launchpad)}</Badge>
+        : <span className="muted">—</span> },
+    { key: "wallets", label: "Wallets", align: "right", sort: (t) => t.wallet_count,
+      hint: "Distinct wallets the bot has observed on this token",
+      cell: (t) => <Metric value={t.wallet_count} missing="not_measured" /> },
+    { key: "signal", label: "Best signal", align: "right", sort: (t) => t.best_signal,
+      cell: (t) => <Metric value={t.best_signal} missing="not_measured" format={(v) => v.toFixed(0)} /> },
+    { key: "tradeability", label: "Tradeability",
+      cell: (t) => <Tradeable state={t.tradeability_state} /> },
+    { key: "risk", label: "Risk", cell: (t) => <RiskCell level={t.risk_level} /> },
+    { key: "first", label: "First alert", orderKey: "first",
+      cell: (t) => `${ago(t.first_alert)} ago` },
+    { key: "peak", label: "Peak ROI", align: "right", orderKey: "peak",
+      hint: "The highest SAMPLED return after an alert, not a continuous high",
+      cell: (t) => t.peak_roi != null ? <span className={t.peak_roi >= 0 ? "ok" : "bad"}>{pct(t.peak_roi)}</span>
+        : <span className="muted">pending</span> },
+  ];
+  const choice = useColumnChoice("tokens-v2", columns,
+                                 (c) => !OPTIONAL.has(c.key),
+                                 (c) => c.key === "token");
+  const server = toServer(order);
 
   return (
     <>
       <div className="page-head">
         <h1>Tokens</h1>
-        <span className="sub">every contract this bot has alerted on</span>
+        <span className="sub">Every contract the bot has alerted on — market, holders, watch state and verdicts, from stored readings.</span>
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
+        <SavedViews page="tokens" />
+      </div>
+
+      <div className="stats">
+        <Stat label="Total tokens" big value={<Metric value={sm?.total} />}
+              hint={chain ? `on ${chain}` : "every chain"} />
+        <Stat label="Active · 24h" big to="/admin/tokens?activity=active"
+              value={<Metric value={sm?.active_24h} />} hint="alerted in the last day" />
+        <Stat label="Watching" big to="/admin/tokens?watch=watching"
+              value={<Metric value={sm?.watching} />} hint="live watches right now" />
+        <Stat label="Alerts · 24h" big to="/admin/alerts?range=24h"
+              value={<Metric value={sm?.alerts_24h} />} hint="fired on these tokens" />
       </div>
 
       <div className="filters">
-        {/* §22: every supported chain, read from the scanner's own registry. */}
-        <ChainTabs />
-        <label>Sort</label>
-        <select value={order} onChange={(e) => setOrder(e.target.value)}>
-          <option value="latest">most recent alert</option>
-          <option value="alerts">most alerts</option>
-          <option value="peak">best peak ROI</option>
-          <option value="drawdown">worst drawdown</option>
-          <option value="first">first seen</option>
-        </select>
-        <label>Min alerts</label>
-        <select value={minAlerts} onChange={(e) => setMinAlerts(e.target.value)}>
-          <option value="1">1</option>
-          <option value="2">2</option>
-          <option value="5">5</option>
-        </select>
-        <input placeholder="symbol or contract" value={typed}
-               onChange={(e) => setTyped(e.target.value)} />
-        <ClearFilters keys={FILTER_KEYS} labels={{ min_alerts: "min alerts", q: "search" }} />
-        <span className="spacer" />
-        <label>View</label>
-        <select value={view}
-                onChange={(e) => setView(e.target.value as (typeof VIEWS)[number])}>
-          <option value="market">market</option>
-          <option value="outcomes">alert outcomes</option>
-        </select>
-        {view === "market" && <ColumnChooser choice={marketCols} />}
-              <span className="spacer" />
-        <SavedViews page="tokens" />
+        <div className="filter-row">
+          {/* §22: every supported chain, read from the scanner's own registry. */}
+          <ChainTabs />
+          <input placeholder="Symbol or contract…" value={typed} aria-label="Search tokens"
+                 onChange={(e) => setTyped(e.target.value)} style={{ minWidth: 220 }} />
+          <span className="spacer" />
+          <ColumnChooser choice={choice} />
+        </div>
+        <div className="filter-row">
+          <UrlSegmented urlKey="watch" label="State"
+                        options={[["", "All"], ["watching", "Watching"], ["unwatched", "Unwatched"]]} />
+          <UrlSegmented urlKey="activity" label="Activity"
+                        title="New: first alerted in the last 24h. Active: alerted in the last 24h. Alerted: every token here."
+                        options={[["", "Alerted"], ["new", "New"], ["active", "Active"]]} />
+          <UrlSegmented urlKey="tradeability" label="Tradeability"
+                        title="Verified: a route was quoted both ways. Blocked: the venue says there is no route. Unknown: everything else, including tokens the bot never saw launch."
+                        options={[["", "All"], ["verified", "Verified"], ["unknown", "Unknown"], ["blocked", "Blocked"]]} />
+          <span className="filter-group">
+            <label>Min alerts</label>
+            <select value={minAlerts} onChange={(e) => setMinAlerts(e.target.value)}>
+              <option value="1">1+</option>
+              <option value="2">2+</option>
+              <option value="5">5+</option>
+            </select>
+          </span>
+          <ClearFilters keys={FILTER_KEYS}
+                        labels={{ min_alerts: "min alerts", q: "search", watch: "state" }} />
+        </div>
       </div>
 
       <Panel
         title="Alerted contracts"
+        live={live}
         actions={<Pager offset={offset} limit={PAGE}
                         total={live.data?.total ?? null} onOffset={setOffset} />}
-        note={view === "market"
-          ? "Market figures are the newest reading the bot holds for each token (dimmed when stale); hover one for its age. Opening this page fetches nothing. A row opens a quick view."
-          : "Peak and drawdown are extremes of what was SAMPLED at the six horizons, not continuous highs."}
+        note="Market figures are the newest reading the bot holds for each token, dimmed when stale — hover one for its age. Opening this page fetches nothing from a provider. Headers with ⇅ order every matching token in the database; MC, liquidity and volume order this page only. A row opens a quick view."
       >
         <Body live={live} empty="No token matches these filters.">
           {(d) => (
-            <Table
-              head={view === "market"
-                ? marketCols.visible.map((c) => c.label)
-                : ["Token", "Chain", "", "Alerts", "Dormant", "Freshie",
-                   "Whale", "First", "Last", "Peak ROI", "Drawdown"]}
-              onRow={(i) => peek("token", d.tokens[i].chain, d.tokens[i].token)}
-              rows={d.tokens.map((t) => view === "market"
-                ? marketCols.visible.map((c) => ({
-                    token: <TokenLink chain={t.chain} token={t.token} symbol={t.symbol} />,
-                    name: t.name ? <span className="small">{t.name}</span>
-                      : <span className="muted">—</span>,
-                    chain: <Chain chain={t.chain} />,
-                    mcap: <span>
-                      <Reading v={t.mcap_usd} ts={t.market_ts} fresh={t.market_freshness} />
-                      {t.mcap_measure === "fdv" && (
-                        <span className="muted small"
-                              title="No market cap was reported for this reading; this is fully diluted value."> FDV</span>
-                      )}
-                    </span>,
-                    liquidity: <Reading v={t.liquidity_usd} ts={t.market_ts} fresh={t.market_freshness} />,
-                    volume: <Reading v={t.volume24h} ts={t.market_ts} fresh={t.market_freshness} />,
-                    holders: t.holder_count != null ? num(t.holder_count)
-                      : <DataState state="not_measured" note="Holders were never read for this token." />,
-                    alerts: <b>{num(t.alerts)}</b>,
-                    watch: t.watching ? <Badge tone="ok">watching</Badge>
-                      : <span className="muted">—</span>,
-                    last: t.last_activity ? `${ago(t.last_activity)} ago` : "—",
-                  } as Record<string, React.ReactNode>)[c.key])
-                : [
-                    <TokenLink chain={t.chain} token={t.token} symbol={t.symbol} />,
-                    <Chain chain={t.chain} />,
-                    t.watching ? <Badge tone="ok">live</Badge> : "",
-                    <b>{num(t.alerts)}</b>,
-                    num(t.dormant), num(t.freshie), num(t.whale),
-                    `${ago(t.first_alert)} ago`,
-                    `${ago(t.last_alert)} ago`,
-                    t.peak_roi != null ? <span className="ok">{pct(t.peak_roi)}</span>
-                      : <span className="muted">pending</span>,
-                    t.drawdown != null ? <span className="bad">{pct(t.drawdown)}</span>
-                      : <span className="muted">—</span>,
-                  ])}
+            <DataTable
+              rows={d.tokens}
+              columns={choice.visible}
+              rowKey={(t) => `${t.chain}:${t.token}`}
+              onRow={(t) => peek("token", t.chain, t.token)}
+              serverSort={{
+                by: server.by,
+                dir: server.dir,
+                // A column is database-sorted only in the directions the
+                // endpoint has a key for; the other click is a no-op rather
+                // than a lie.
+                keys: Object.keys(ORDER_OF),
+                set: (by, dir) => {
+                  const key = ORDER_OF[by]?.[dir] ?? ORDER_OF[by]?.desc ?? ORDER_OF[by]?.asc;
+                  if (key) setOrder(key);
+                },
+              }}
             />
           )}
         </Body>

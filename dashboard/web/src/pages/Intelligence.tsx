@@ -56,7 +56,7 @@ export default function Intelligence() {
   return (
     <>
       <div className="page-head">
-        <h1>Intelligence</h1>
+        <h1>Behaviour</h1>
         <span className="sub">who the bot knows, and how well</span>
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />

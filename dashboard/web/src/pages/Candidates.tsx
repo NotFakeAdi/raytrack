@@ -10,7 +10,10 @@
 // the toggle for "everything considered" is one click away and the blockers
 // travel with each row.
 
+import { useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { ApiError } from "../lib/api";
+import { setStatus, type Status } from "../lib/intel";
 import ChainTabs from "../components/ChainTabs";
 import { usePeek } from "../components/QuickView";
 import { useUrlState } from "../lib/urlstate";
@@ -51,8 +54,8 @@ interface Candidate {
  *  says how much of it is on screen rather than silently stopping here. */
 const SHOWN = 60;
 const TABS: [string, string, string][] = [
+  ["all", "All", "every scored wallet not yet triaged, cleared the bar or not"],
   ["suggested", "Suggested", "the evidence clears the bar; nobody has decided yet"],
-  ["all", "All considered", "every scored wallet not yet triaged, cleared or not"],
   ["candidate", "Candidate", "a person marked it for review"],
   ["approved", "Approved", "a person reviewed it and kept it"],
   ["watcher", "Watcher", "approved for recurring checks"],
@@ -60,6 +63,46 @@ const TABS: [string, string, string][] = [
   ["ignored", "Ignored", "a person set it aside"],
   ["snoozed", "Snoozed", "set aside for now"],
 ];
+
+// One step along the lifecycle, named for where it goes. The full set of
+// moves (with a reason box) is still beside it; this is the one a reviewer
+// makes most, as a single obvious button.
+const NEXT: Record<string, Status> = {
+  OBSERVED: "CANDIDATE", INTERESTING: "CANDIDATE", CANDIDATE: "REVIEWED",
+  REVIEWED: "WATCHER",
+};
+const NEXT_WORD: Record<string, string> = {
+  CANDIDATE: "Promote to candidate", REVIEWED: "Approve", WATCHER: "Make watcher",
+};
+
+function Promote({ chain, address, status, onDone }: {
+  chain: string; address: string; status: string; onDone: () => void;
+}) {
+  const [state, setState] = useState<"idle" | "busy" | "fail">("idle");
+  const [msg, setMsg] = useState("");
+  const to = NEXT[status];
+  if (!to) return null;
+  return (
+    <>
+      <button className="primary" disabled={state === "busy"}
+              title={`Move this wallet to ${to.toLowerCase()}. Stored with who and when.`}
+              onClick={async () => {
+                setState("busy");
+                try {
+                  await setStatus(chain, address, { status: to, reason: "promoted from the review queue" });
+                  setState("idle");
+                  onDone();
+                } catch (e) {
+                  setState("fail");
+                  setMsg(e instanceof ApiError ? e.message : String(e));
+                }
+              }}>
+        {state === "busy" ? "…" : NEXT_WORD[to]}
+      </button>
+      {state === "fail" && <span className="action failed">{msg.slice(0, 48)}</span>}
+    </>
+  );
+}
 
 export default function Candidates() {
   const [tab, setTab] = useUrlState<string>("tab", "suggested", TABS.map((t) => t[0]));
@@ -85,21 +128,25 @@ export default function Candidates() {
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
       </div>
 
-      <Lifecycle here="CANDIDATE" />
+      <Lifecycle here={tab === "suggested" ? "SUGGESTED" : tab === "approved" ? "REVIEWED"
+                       : tab === "watcher" ? "WATCHER" : tab === "tracked" ? "TRACKED" : "CANDIDATE"}
+                 suggested={counts?.suggested ?? null} />
 
-      <div className="tabs" role="tablist" aria-label="Lifecycle stage">
-        {TABS.map(([k, label, what]) => (
-          <button key={k} className={tab === k ? "active" : ""} title={what}
-                  onClick={() => setTab(k)}>
-            {label} <span className="muted">{counts?.[k] != null ? counts[k] : "—"}</span>
-          </button>
-        ))}
+      <div className="filters">
+       <div className="filter-row">
+        <div className="tabs" role="tablist" aria-label="Lifecycle stage">
+          {TABS.map(([k, label, what]) => (
+            <button key={k} className={tab === k ? "active" : ""} title={what}
+                    onClick={() => setTab(k)}>
+              {label} <span className="muted">{counts?.[k] != null ? counts[k] : "—"}</span>
+            </button>
+          ))}
+        </div>
         <span className="tabs-note muted small">
           Tracked is the bot's own webhook list, not a registry stage.
         </span>
-      </div>
-
-      <div className="filters">
+       </div>
+       <div className="filter-row">
         <ChainTabs />
         <span className="note">{TABS.find((t) => t[0] === tab)?.[2]}</span>
         {counts?.[tab] != null && live.data?.rows && counts[tab] > live.data.rows.length && (
@@ -113,6 +160,7 @@ export default function Candidates() {
             ≥ {th.min_tokens} tokens · automation ≤ {th.max_bot}
           </span>
         )}
+       </div>
       </div>
 
       <Body
@@ -206,6 +254,8 @@ export default function Candidates() {
                 </div>
 
                 <footer>
+                  <Promote chain={c.chain} address={c.address} status={c.status}
+                           onDone={live.reload} />
                   <button onClick={() => nav(`/admin/wallets/${c.chain}/${c.address}`)}>
                     Open dossier
                   </button>

@@ -4283,6 +4283,13 @@ def deployer_status(snap: dict, page: str = "home",
                 # nothing has attributed says so rather than showing green.
                 # One short line -- the long reason is on the dashboard.
                 bits = [_LP_STATE.get(p["state"]) or p["state"]]
+                # Part 31: how many of the launches were PROVEN to be this
+                # platform (creation program or provider label), beside how
+                # many were seen -- a venue match alone is not attribution.
+                conf = p.get("by_confidence") or {}
+                proven = int(conf.get("verified") or 0) + int(conf.get("provider") or 0)
+                if p.get("detected"):
+                    bits.append(f"{_count(proven)} of {_count(p['detected'])} attributed")
                 if p.get("last_seen_age") is not None:
                     bits.append(f"last {_lag_words(p['last_seen_age'])} ago")
                 L.append(f"<i>{esc(' · '.join(bits))}</i>")

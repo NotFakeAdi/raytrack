@@ -52,7 +52,16 @@ WEIGHTS = {
     # above an unattributed pool and an unproven mint, which is where the
     # budget went. Measured 2026-09-16: 33.6% of launchpad launches were
     # assessed before going stale.
-    "launchpad": 8,          # the venue belongs to a supported launchpad
+    #
+    # Raised 8 -> 16 on 2026-09-17. At 8, production's 24h value coverage
+    # read 40.2% for launchpad launches (6,086 assessed, 9,035 stale of
+    # 16,935) against 100% and 91.7% for the high and medium bands: a fresh
+    # launchpad launch (8 + freshness 10) lost to any deep unattributed pool
+    # (liquidity 15 + freshness 10). 16 puts it above a liquidity-only pool
+    # and still below a known rich (30) or dormant (20 + 12 known) deployer,
+    # so WHO still outranks WHAT. ~12 launchpad launches a minute against
+    # ~32 enriched a minute is room for all of them.
+    "launchpad": 16,         # the venue belongs to a supported launchpad
     "creation_confirmed": 8, # the mint scan proved this was a creation
 }
 

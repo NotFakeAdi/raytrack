@@ -12,6 +12,10 @@
 import { useCallback } from "react";
 import { useSearchParams } from "react-router-dom";
 
+// Keys that change what is SHOWN about the same rows, not which rows. Opening
+// a quick view (`peek`) on row 140 must not throw the list back to row 1.
+const KEEPS_PAGE = new Set(["page", "offset", "peek", "view", "horizon"]);
+
 export function useUrlState<T extends string>(
   key: string,
   fallback: T,
@@ -32,8 +36,14 @@ export function useUrlState<T extends string>(
           if (v === fallback || v === "") next.delete(key);
           else next.set(key, v);
           // A new filter invalidates the page number that was valid for the
-          // old one; carrying it would open on an empty page 4.
-          if (key !== "page") next.delete("page");
+          // old one; carrying it would open on an empty page 4. Both
+          // spellings: the lists with a server total page by `offset`, and
+          // this deleted only `page` -- so switching SOLANA → BNB on row 101
+          // asked BNB for row 101 and showed an empty table.
+          if (!KEEPS_PAGE.has(key)) {
+            next.delete("page");
+            next.delete("offset");
+          }
           return next;
         },
         { replace: true },

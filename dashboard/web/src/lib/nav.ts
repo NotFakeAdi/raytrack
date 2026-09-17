@@ -1,86 +1,104 @@
 // Every page, once.
 //
-// The sidebar, the breadcrumbs, the Back link and the command palette all read
-// this list. They used to be three separate ideas of what the app contains --
-// a GROUPS table in App.tsx and nothing at all for the other two -- which is
-// how a page ends up in the navigation but unreachable from search, or titled
-// one thing in the sidebar and another in its own header.
+// The sidebar, the breadcrumbs, the Back button and the command palette all
+// read this list. They used to be three separate ideas of what the app
+// contains -- a GROUPS table in App.tsx and nothing at all for the other two --
+// which is how a page ends up in the navigation but unreachable from search,
+// or titled one thing in the sidebar and another in its own header.
+//
+// Grouped by the question an operator arrives with (Part 4): what launched,
+// what the market is doing, which wallets matter, does any of it work, and is
+// the system healthy. Activity moved to System: it is the operator stream, and
+// Alpha -- the curated feed -- is what belongs next to the analytics.
+
+import type { IconName } from "./icons";
 
 export interface PageDef {
   /** Route under /admin; "" is the command centre. */
   path: string;
   title: string;
-  icon: string;
+  icon: IconName;
   group: string;
   /** Extra words the palette should match on. */
   keywords?: string[];
   /** Tab keys this page reads from `?tab=`, with their labels. */
   tabs?: Record<string, string>;
+  /**
+   * An entry that is really a tab of another page (Launchpads is the
+   * Deployment Intel page on `?tab=launchpads`). Its own route redirects
+   * there; the sidebar marks it active from the tab, and marks the owning
+   * page inactive, so two entries are never lit at once.
+   */
+  tabOf?: { path: string; tab: string };
 }
 
 export const GROUP_ORDER = [
-  "Command",
+  "Home",
   "Deployments",
-  "Tokens",
+  "Market",
   "Wallets",
   "Analytics",
   "System",
 ] as const;
 
 export const PAGES: PageDef[] = [
-  { path: "", title: "Command centre", icon: "◎", group: "Command",
-    keywords: ["home", "overview", "dashboard"] },
-  { path: "alpha", title: "Alpha feed", icon: "✦", group: "Command",
-    keywords: ["events", "interesting"] },
-  { path: "activity", title: "Activity", icon: "≡", group: "Command",
-    keywords: ["log", "events", "stream"] },
+  { path: "", title: "Command Centre", icon: "home", group: "Home",
+    keywords: ["home", "overview", "dashboard", "command"] },
 
-  { path: "deployments", title: "Deployment intel", icon: "◆",
+  { path: "deployments", title: "Deployment Intel", icon: "radar",
     group: "Deployments",
-    keywords: ["deploy", "launch", "deployer", "launchpad"],
+    keywords: ["deploy", "launch", "deployer", "unresolved", "detected"],
     tabs: { alerts: "Alerts", feed: "Detected", launchpads: "Launchpads",
             deployers: "Deployers", unresolved: "Unresolved" } },
+  { path: "launchpads", title: "Launchpads", icon: "rocket", group: "Deployments",
+    keywords: ["launchpad", "pump", "bonk", "stonk", "bags", "boop", "meteora",
+               "jupiter studio"],
+    tabOf: { path: "deployments", tab: "launchpads" } },
 
-  { path: "live", title: "Watchboard", icon: "◆", group: "Tokens",
-    keywords: ["watch", "watches", "market"] },
-  { path: "tokens", title: "Tokens", icon: "◇", group: "Tokens",
-    keywords: ["token", "contract", "ca"] },
-  { path: "alerts", title: "Wallet alerts", icon: "!", group: "Tokens",
-    keywords: ["alert", "buy", "cluster"] },
-  { path: "scans", title: "Scans", icon: "⌕", group: "Tokens",
+  { path: "tokens", title: "Tokens", icon: "coins", group: "Market",
+    keywords: ["token", "contract", "ca", "market cap"] },
+  { path: "live", title: "Watchboard", icon: "eye", group: "Market",
+    keywords: ["watch", "watches", "market", "watchlist"] },
+  { path: "alerts", title: "Wallet Alerts", icon: "bell", group: "Market",
+    keywords: ["alert", "buy", "dormant", "fresh", "whale"] },
+  { path: "scans", title: "Scans", icon: "scan", group: "Market",
     keywords: ["scan", "holders"] },
-  { path: "watches", title: "Watches", icon: "◌", group: "Tokens",
+  { path: "watches", title: "Watches", icon: "eye", group: "Market",
     keywords: ["watch", "tracking", "subscriptions"] },
 
-  { path: "discovery", title: "Discovery", icon: "◎", group: "Wallets",
-    keywords: ["find", "analyse"] },
-  { path: "wallets", title: "Wallets", icon: "◈", group: "Wallets",
+  { path: "discovery", title: "Discovery", icon: "compass", group: "Wallets",
+    keywords: ["find", "analyse", "holders", "run scan"] },
+  { path: "wallets", title: "Wallets", icon: "wallet", group: "Wallets",
     keywords: ["wallet", "address"] },
-  { path: "dormant", title: "Dormant", icon: "◐", group: "Wallets",
-    keywords: ["woke", "sleeper", "gap"] },
-  { path: "candidates", title: "Candidates", icon: "△", group: "Wallets",
-    keywords: ["suggested", "approve"] },
-  { path: "watchers", title: "Watchers", icon: "◉", group: "Wallets",
+  { path: "dormant", title: "Dormant", icon: "moon", group: "Wallets",
+    keywords: ["woke", "sleeper", "gap", "re-entry"] },
+  { path: "candidates", title: "Candidates", icon: "usercheck", group: "Wallets",
+    keywords: ["suggested", "approve", "promote", "lifecycle"] },
+  { path: "watchers", title: "Watchers", icon: "binoculars", group: "Wallets",
     keywords: ["monitoring", "approved"] },
-  { path: "rankings", title: "Rankings", icon: "↑", group: "Wallets",
+  { path: "rankings", title: "Rankings", icon: "trophy", group: "Wallets",
     keywords: ["top", "best", "leaderboard"] },
-  { path: "compare", title: "Compare", icon: "║", group: "Wallets",
+  { path: "compare", title: "Compare", icon: "columns", group: "Wallets",
     keywords: ["versus", "side by side"] },
 
-  { path: "performance", title: "Performance", icon: "▲", group: "Analytics",
-    keywords: ["roi", "outcome", "signal"] },
-  { path: "intelligence", title: "Behaviour", icon: "❉", group: "Analytics",
-    keywords: ["bot", "automation", "intelligence"] },
+  { path: "alpha", title: "Alpha", icon: "sparkles", group: "Analytics",
+    keywords: ["alpha feed", "events", "interesting", "high value"] },
+  { path: "performance", title: "Performance", icon: "chart", group: "Analytics",
+    keywords: ["roi", "outcome", "signal", "horizon"] },
+  { path: "intelligence", title: "Behaviour", icon: "cpu", group: "Analytics",
+    keywords: ["bot", "automation", "intelligence", "style"] },
 
-  { path: "health", title: "Health", icon: "♥", group: "System",
+  { path: "activity", title: "Activity", icon: "pulse", group: "System",
+    keywords: ["log", "events", "stream", "operator"] },
+  { path: "health", title: "Health", icon: "heart", group: "System",
     keywords: ["status", "pipeline", "degraded"] },
-  { path: "api", title: "API usage", icon: "⇄", group: "System",
+  { path: "api", title: "API Usage", icon: "plug", group: "System",
     keywords: ["provider", "calls", "cost", "429"] },
-  { path: "coverage", title: "Coverage", icon: "▩", group: "System",
+  { path: "coverage", title: "Coverage", icon: "layers", group: "System",
     keywords: ["chains", "capabilities", "support"] },
-  { path: "database", title: "Database", icon: "▤", group: "System",
-    keywords: ["store", "tables", "rows"] },
-  { path: "users", title: "Users", icon: "◍", group: "System",
+  { path: "database", title: "Database", icon: "database", group: "System",
+    keywords: ["store", "tables", "rows", "postgres", "sqlite"] },
+  { path: "users", title: "Users", icon: "users", group: "System",
     keywords: ["telegram", "people", "chats"] },
 ];
 
@@ -96,11 +114,36 @@ export function sidebarGroups(): { title: string; pages: PageDef[] }[] {
 
 export const pageByPath = (path: string) => PAGES.find((p) => p.path === path);
 
+/** Where a sidebar entry links: a tab entry links straight to its tab. */
+export function linkOf(p: PageDef): string {
+  return p.tabOf ? `/admin/${p.tabOf.path}?tab=${p.tabOf.tab}` : `/admin/${p.path}`;
+}
+
+/** Is this entry the one the operator is on? Tabs and details included. */
+export function isActive(p: PageDef, pathname: string, search: string): boolean {
+  const place = describe(pathname, search);
+  if (!place.page) return false;
+  const tab = new URLSearchParams(search).get("tab");
+  if (p.tabOf) {
+    return place.page.path === p.tabOf.path &&
+      (tab === p.tabOf.tab || place.viaTab === p.tabOf.tab);
+  }
+  if (place.page.path !== p.path) return false;
+  // The owning page stands down while one of its tab entries is lit.
+  const claimed = PAGES.some((o) => o.tabOf?.path === p.path &&
+    (o.tabOf.tab === tab || o.tabOf.tab === place.viaTab));
+  return !claimed;
+}
+
 // ------------------------------------------------------------- details ----
 
 interface DetailDef {
   pattern: RegExp;
   parent: string;
+  /** The parent's tab this detail belongs under, for the trail. */
+  viaTab?: string;
+  /** The kind of thing, as a crumb: "Wallet", "Launchpad". */
+  kind: string;
   title: (m: RegExpMatchArray, search: URLSearchParams) => string;
 }
 
@@ -108,30 +151,40 @@ const shortAddr = (a: string) =>
   a.length > 14 ? `${a.slice(0, 6)}…${a.slice(-4)}` : a;
 
 const DETAILS: DetailDef[] = [
-  { pattern: /^tokens\/([^/]+)\/([^/]+)$/, parent: "tokens",
-    title: (m) => `Token ${shortAddr(decodeURIComponent(m[2]))}` },
-  { pattern: /^wallets\/([^/]+)\/([^/]+)$/, parent: "wallets",
-    title: (m) => `Wallet ${shortAddr(decodeURIComponent(m[2]))}` },
+  { pattern: /^tokens\/([^/]+)\/([^/]+)$/, parent: "tokens", kind: "Token",
+    title: (m) => shortAddr(decodeURIComponent(m[2])) },
+  { pattern: /^wallets\/([^/]+)\/([^/]+)$/, parent: "wallets", kind: "Wallet",
+    title: (m) => shortAddr(decodeURIComponent(m[2])) },
   // Launchpad before deployment: "launchpads/pump_fun" would otherwise match
   // the chain/token pattern and title itself "Deployment pump_fun".
   { pattern: /^deployments\/launchpads\/([^/]+)$/, parent: "deployments",
-    title: (m) => `Launchpad ${decodeURIComponent(m[1])}` },
+    viaTab: "launchpads", kind: "Launchpad",
+    title: (m) => decodeURIComponent(m[1]) },
   { pattern: /^deployments\/([^/]+)\/([^/]+)$/, parent: "deployments",
-    title: (m) => `Deployment ${shortAddr(decodeURIComponent(m[2]))}` },
-  { pattern: /^alerts\/(\d+)$/, parent: "alerts",
-    title: (m) => `Alert #${m[1]}` },
-  { pattern: /^users\/(-?\d+)$/, parent: "users",
-    title: (m) => `User ${m[1]}` },
-  { pattern: /^scans\/detail$/, parent: "scans",
-    title: (_m, s) => (s.get("token") ? `Scan ${shortAddr(s.get("token")!)}` : "Scan") },
+    kind: "Deployment", title: (m) => shortAddr(decodeURIComponent(m[2])) },
+  { pattern: /^alerts\/(\d+)$/, parent: "alerts", kind: "Alert",
+    title: (m) => `#${m[1]}` },
+  { pattern: /^users\/(-?\d+)$/, parent: "users", kind: "User",
+    title: (m) => m[1] },
+  { pattern: /^scans\/detail$/, parent: "scans", kind: "Scan",
+    title: (_m, s) => (s.get("token") ? shortAddr(s.get("token")!) : "detail") },
 ];
 
 export interface Place {
   page: PageDef | null;
-  /** Set when this location is a detail view under `page`. */
+  /** Set when this location is a detail view under `page`: "Wallet 7xKX…". */
   detail: string | null;
+  /** The detail's kind and id separately, for the trail. */
+  detailKind: string | null;
+  detailId: string | null;
+  /** The label of the `?tab=` in force, if the page names it. */
   tab: string | null;
+  /** The parent tab a detail sits under (launchpads for a launchpad). */
+  viaTab: string | null;
 }
+
+const NOWHERE: Place = { page: null, detail: null, detailKind: null,
+                         detailId: null, tab: null, viaTab: null };
 
 /** What the location IS, in words: the page, its tab, its detail. */
 export function describe(pathname: string, search = ""): Place {
@@ -140,13 +193,19 @@ export function describe(pathname: string, search = ""): Place {
   const top = pageByPath(rel);
   if (top) {
     const t = params.get("tab");
-    return { page: top, detail: null, tab: t && top.tabs?.[t] ? top.tabs[t] : null };
+    return { ...NOWHERE, page: top,
+             tab: t && top.tabs?.[t] ? top.tabs[t] : null };
   }
   for (const d of DETAILS) {
     const m = rel.match(d.pattern);
-    if (m) return { page: pageByPath(d.parent) ?? null, detail: d.title(m, params), tab: null };
+    if (m) {
+      const id = d.title(m, params);
+      return { ...NOWHERE, page: pageByPath(d.parent) ?? null,
+               detail: `${d.kind} ${id}`, detailKind: d.kind, detailId: id,
+               viaTab: d.viaTab ?? null };
+    }
   }
-  return { page: null, detail: null, tab: null };
+  return NOWHERE;
 }
 
 export const href = (p: PageDef) => `/admin/${p.path}`;

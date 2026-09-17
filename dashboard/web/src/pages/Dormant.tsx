@@ -13,6 +13,7 @@
 
 import { Column, DataTable, ScoreChip } from "../components/DataTable";
 import ChainTabs from "../components/ChainTabs";
+import { Segmented } from "../components/Segmented";
 import Pager from "../components/Pager";
 import ClearFilters from "../components/ClearFilters";
 import { usePeek } from "../components/QuickView";
@@ -352,9 +353,10 @@ export default function Dormant() {
   return (
     <>
       <div className="page-head">
-        <h1>Dormant wallets</h1>
+        <h1>Dormant</h1>
         <span className="sub">
-          every gap RayTrack has judged, with the evidence it judged on
+          Wallets that woke after a long silence — every gap RayTrack judged, how
+          sure it was, what they spent, and what happened next.
         </span>
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
@@ -376,8 +378,22 @@ export default function Dormant() {
               hint="what these wallets spent waking up" />
       </div>
 
-      <div className="filters wrap">
+      <div className="filters">
+       <div className="filter-row">
         <ChainTabs value={String(f.chain)} onChange={(v) => set("chain", v)} />
+        <span className="spacer" />
+        <SavedViews page="dormant" />
+        <ExportMenu
+          label="Export"
+          run={(fmt) => {
+            const p = filterParams({ ...f, fmt });
+            p.delete("limit");
+            p.delete("offset");
+            return download(`/intel/dormant/export?${p}`);
+          }}
+        />
+       </div>
+       <div className="filter-row">
         <label>Gap</label>
         <div className="tabs" role="tablist" aria-label="Gap">
           {GAPS.map(([v, l]) => (
@@ -396,6 +412,8 @@ export default function Dormant() {
                   title={`confidence ${HIGH_CONFIDENCE}+`}
                   onClick={() => setF((o) => ({ ...o, verified_only: true, min_confidence: HIGH_CONFIDENCE }))}>HIGH</button>
         </div>
+       </div>
+       <div className="filter-row">
         <ClearFilters keys={FILTER_KEYS} labels={{ min_gap_days: "gap ≥ days",
           min_confidence: "confidence ≥", min_signal: "signal ≥", min_buy_usd: "re-entry ≥ $",
           verified_only: "verified" }} />
@@ -419,9 +437,8 @@ export default function Dormant() {
                  onChange={(e) => set("exclude_bots", !e.target.checked)} />
           Show bots
         </label>
-      </div>
-
-      <div className="filters wrap">
+       </div>
+       <div className="filter-row">
         <label>Min confidence</label>
         <input type="number" min={0} max={100} style={{ width: 70 }}
                value={f.min_confidence}
@@ -440,24 +457,12 @@ export default function Dormant() {
                 onClick={() => { setF({ ...empty }); setOffset(0); }}>
           Clear all
         </button>
-        <ColumnChooser choice={choice} />
-        <SavedViews page="dormant" />
         <span className="spacer" />
-        <label>Columns</label>
-        <select value={cols}
-                onChange={(e) => setCols(e.target.value as "answer" | "evidence")}>
-          <option value="answer">who woke up</option>
-          <option value="evidence">all evidence</option>
-        </select>
-        <ExportMenu
-          label="Download these"
-          run={(fmt) => {
-            const p = filterParams({ ...f, fmt });
-            p.delete("limit");
-            p.delete("offset");
-            return download(`/intel/dormant/export?${p}`);
-          }}
-        />
+        <Segmented label="Show" value={cols}
+                   onChange={(v) => setCols(v as "answer" | "evidence")}
+                   options={[["answer", "Who woke up"], ["evidence", "All evidence"]]} />
+        <ColumnChooser choice={choice} />
+       </div>
       </div>
 
       <Panel

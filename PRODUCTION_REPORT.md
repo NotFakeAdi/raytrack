@@ -3,7 +3,9 @@
 Final state after Phases 1–5. Written 2026-09-08 against `2026.09.08.71`.
 **Updated 2026-09-11** for the release-candidate audit (`2026.09.11.122`):
 §13d records what it verified, fixed and left open. Earlier sections keep
-the figures of the date they name.
+the figures of the date they name. **§13k (2026-09-17, `.149`)** is the
+master finalization pass: the dashboard redesign, the first real Postgres
+run, and the launchpad queue weight.
 
 Every capability claim below was probed live rather than read off the code.
 `validate_chains.py` reproduces the probes; the numbers in §2 and §10 came from
@@ -1817,6 +1819,168 @@ coverage has to be read from production after a day.
 
 ---
 
+## 13k. Master finalization: dashboard redesign, Postgres run, launchpad triage, 2026-09-17 [local] [test] [live]
+
+`.149`. Base was `.148` (`bcd2b8b`). Tags: [CODE] read in source, [TEST]
+asserted by `tests.py`, [LOCAL] run on the development machine against a
+seeded store or a local Postgres, [LIVE] read from production `/health`,
+[LIMITATION] known and not fixed.
+
+### What changed in the dashboard [LOCAL] [TEST]
+
+The visible product, not only its plumbing. Verified by running the real app
+(workers stubbed, no provider calls) against a seeded store and driving the
+browser at 375, 768, 1280, 1440 and 1920 px.
+
+- **Design system.** Navy field with a blue-to-teal brand beam; panels with a
+  header band and lit edge; 13.5px base type and 10.5-11px labels (were
+  9-9.5px); separate KPI cards instead of hairline cells; segmented controls
+  for every tab row; one stroke icon set (`lib/icons.tsx`) replacing unicode
+  glyphs, three of which were the same diamond.
+- **Shell.** The RayTrack mark is a router link home (`aria-label="RayTrack
+  Command Centre"`, no reload -- checked: one navigation entry after the
+  click). Six sidebar groups per Part 4, collapsible to an icon rail; a
+  drawer under 900px. Top bar: search with the ⌘K/Ctrl K hint, health pill,
+  watching count, store, UTC and local clock with the last-refresh age, LIVE /
+  PAUSED, speed, refresh, bell, admin menu (density, sign out).
+- **Back and breadcrumbs.** A real "← Back to <list>" button above every
+  detail page, separate from a Home-first trail ("Home / Tokens / Token /
+  $ZCAT"). Checked: Wallets, Wallet Alerts, Detected, Launchpads each
+  return to the filtered list they were opened from; a launchpad opened cold
+  returns to the Launchpads tab; browser Back/Forward still work.
+- **Command Centre.** Six instruments (value, trend against the previous
+  window, sparkline, age, link) from one extra block on `/command`
+  (`_command_trends`: indexed range counts, cached with the response); eight
+  quick actions; the widget grid. Still two polls (`/command`, `/alerts`)
+  [TEST].
+- **Tokens.** Total / Active 24h / Watching / Alerts 24h; State, Activity and
+  Tradeability filters applied in SQL; optional deployer, launchpad, wallet
+  count, best signal, tradeability, risk, first alert, peak columns (three
+  batched reads); header sorting of the whole set for token, chain, holders,
+  alerts, last activity, first alert, peak, drawdown [TEST].
+- **Token detail.** Fixed tiles: current MC, MC at watch, at first alert, at
+  last alert, detection MC (FDV where that is what was read), peak sampled;
+  current liquidity, at watch (NOT MEASURED -- a watch records the cap, not
+  the pool), at alert, at detection -- each with its timestamp. Tabs:
+  Overview, Holders, Trades, Alerts, Deployment, Risk. Actions: Watch (room
+  picker, `/rooms`), Stop watch, Track, Alerts, Compare wallets, Copy CA,
+  Explorer, Pin.
+- **Wallet Alerts.** Total / Today / Measured / Positive / Unmeasured from the
+  server, over chain and type but not outcome [TEST]. Type is the buyer
+  category (DORMANT includes DORMANT + WHALE); DCA, BUY, SELL and CLUSTER are
+  shown disabled with the reason -- the pipeline does not write them.
+- **Wallets.** Status tabs incl. TRACKED (the webhook list); WHALE ($100k
+  stored worth, the judge's floor) and AUTOMATED behaviours; Data quality
+  segmented; four highlight rankings; both new filters reach the export
+  [TEST]. **Wallet detail** is eight tabs with Candidate / Watcher / Track /
+  Compare / Copy / Export / Explorer in the header.
+- **Discovery, Dormant, Candidates, Watchers, Rankings, Alpha, Performance,
+  Activity** keep their data and get first-class filter rows. Discovery
+  takes `?chain&token&focus` (the "Run holder scan" action and a token's
+  empty Holders tab link to it), shows WHY and MISSING EVIDENCE on every
+  card, and has row actions and a CSV of the rows shown. Candidates gets a
+  Promote button and SUGGESTED in the lifecycle strip. Rankings get wealth
+  and row actions.
+- **Deployment Intel.** The tabs lead; the Alerts table is first on its tab
+  (rules and "where deployments stop" follow, rules collapsed); the Alerts
+  tab takes chain, launchpad, trigger, signal, age, actionability,
+  tradeability and risk -- it took window and trigger only [TEST]. New Age
+  filter shared with Detected and the export. Launchpads adds chain, per
+  hour and an Open link.
+
+Phone width: all 36 routes (27 pages and tabs, 8 detail pages, the not-found
+page) measured at 375px, document width 375 on every one [LOCAL].
+
+### Bugs found and fixed
+
+| Severity | Bug | Root cause | Fix | Verified |
+|---|---|---|---|---|
+| High | On Postgres, 8 tables were never created (api_usage, watch_targets, deployintel_settings, ...) | `BOOLEAN` column with `DEFAULT 1` | `BOOL_` = SMALLINT, bools bound as 0/1 | local PG + test |
+| High | On Postgres, every wallet sighting's registry upsert failed | SQLite-only two-argument `MAX()` | `GREATEST`/`LEAST`, registered on SQLite | local PG + test |
+| Medium | On Postgres, Health's resolution split and the Fresh ranking failed | `'?'` and `'%'` literals read as placeholders | quote-aware `to_pyformat` | local PG + test |
+| Medium | Launchpad launches assessed before going stale only 40.2% of the time | launchpad weight 8 lost to any deep unattributed pool | weight 16 (still below rich/dormant deployers) | test; production effect to be read after a day |
+| Medium | Command Centre deployment widget showed NOT MEASURED verdicts for every row | its rows skipped the verdict fill | `_with_verdicts` shared with the Deployments route | test |
+| Medium | Deployment Intel's Alerts tab ignored every filter but window/trigger | route took two parameters | full deployment filter set | test |
+| Medium | Back on a detail page walked through its own tabs | stack compared full URLs | stack compares paths | local + test |
+| Low | Changing chain on page 2+ asked the new chain for the old offset | `useUrlState` dropped `page` only | drops `offset` too, except display-only keys | test |
+| Low | A clickable DataTable row also fired when its token link was clicked | no inner-control guard | same guard as `ui.Table` | local |
+| Low | Search: "zc" found nothing; "%%" matched every deployment of the week | exact symbol only; LIKE wildcards passed through | symbol prefix on `tokens`; wildcards stripped | test |
+| Low | `/watchlist` asked DexScreener for tokens the sweep had priced minutes earlier | in-process cache not consulted | cache step after the snapshot, same 10-minute bar | handler test, mutation-checked |
+| Low | `/deployerstatus` Launchpads tab had no attributed count | not rendered | "N of M attributed" | test |
+| Low | Several stylesheet rules read undefined variables (`--hover`, `--fg`, `--chip`) | never defined | defined | local |
+| Low | 404 page reloaded the app | `<a href>` | router `Link` | test |
+
+### Postgres [LOCAL]
+
+First run ever, against Postgres 16.15 on the development machine. After the
+fixes above: 53 tables and 65 indexes with no errors; all 101 admin GET
+routes and 45 write paths clean on both Postgres and SQLite; durable cache,
+cursors, scan diffs, tracking and the legacy import (idempotent) all work.
+Details in SOURCE_OF_TRUTH.md, "Postgres, measured". **Not live verified**:
+production has no `DATABASE_URL` [LIMITATION].
+
+### Production, read 2026-09-17 ~10:30 UTC on `.148` [LIVE]
+
+Public `/health` only; the admin API (per-feature cost, route latency) needs
+the admin token, which this pass did not have [LIMITATION].
+
+Queue, last 24h (`queue.outcomes_24h`):
+
+| | 09-16 (§13h) | 09-17 |
+|---|---|---|
+| Detected | 39,509 | 50,745 |
+| Enriched | 28.8% | 46.5% (23,592) |
+| Stale | 31.4% | 21.3% |
+| Wait p50 / p95 | 1h56m / 6h15m | 1h57m / 11h11m |
+| Waiting now | 9,260 | 10,302 (growing 30.8/min: 63.0 in, 32.2 out) |
+
+Value coverage (assessed before stale): high 100% (11), medium 91.7% (984),
+low 72.9% (49,750), **launchpad 40.2%** (16,935: 6,086 assessed, 9,035
+stale). Creation precision: Robinhood 69.1% confirmed, Base 57.0%,
+Ethereum 18.2% (57.8% refuted). The launchpad figure is what `.149`'s weight
+change targets; its effect must be read from the same field a day after
+deploy [LIMITATION].
+
+Alert funnel (all-time funnel stages): DETECTED 178,334 → DEPLOYER_RESOLVED
+52,152 → INTELLIGENCE_READY 33,672 → SENT 2. Last 100 examined: AWAITING_POOL
+46, INSUFFICIENT_EVIDENCE 25, NOT_TRADEABLE 12, NO_TRIGGER 7,
+ESTABLISHED_TOKEN 5, NO_DEPLOYER 4, WOULD_ALERT 1. Room 1 additionally
+excludes 54 by chain and 31 by launchpad -- its own settings. No threshold
+was loosened.
+
+Providers since boot (`state.api`): Helius 14,106 calls (44 cache hits, 121
+failures, 0 rate limited, 213 ms); RPC 13,720 (616 rate limited); Blockscout
+11,954 (328 rate limited); DexScreener 3,698 (1,682 cache hits = 45%, 152
+rate limited); Jupiter 2,632 (59 failures); GeckoTerminal 2,087 (284 rate
+limited = 13.6%); Telegram 422 (79 failures = 18.7%); GMGN 214 (16 cache
+hits). Solana deployer resolution used the full 300-call Helius hour; RPC
+entered cooldown 287 times, the market cooldown 67 times (131 calls
+skipped). The durable cache reported 0 hits in 235 lookups since boot --
+those are the lookups the in-process cache already missed, dominated by
+wallets seen for the first time, not evidence the layer is broken.
+
+### Tests [TEST]
+
+`tests.py` ALL PASS (6,366+ checks before the last additions; final count in
+the commit), `pytest` 12 passed / 1 skipped, `test_commands.py` 45 PASS,
+`test_cards.py` ALL PASS, `test_discord.py` pass. `test_parse.py` and
+`test_policy.py` need a live Helius key and make live calls by design; not
+run [LIMITATION]. Frontend `tsc -b` and `vite build` clean.
+
+### Still not done
+
+- Postgres in production (no instance).
+- Trust is not a Wallets column: nothing stores it (`refresh_trust` is not
+  scheduled), and computing it per row is the N+1 the list exists to avoid.
+- Per-feature provider cost and route latency from production (admin token).
+- DCA / BUY / SELL / CLUSTER wallet-alert types: not written by the pipeline.
+- The launchpad weight's effect on production coverage.
+- Webhooks accept unauthenticated posts when their secret is unset; both
+  secrets are set in production (`config.helius_auth`,
+  `config.telegram_secret` true, `missing: []`).
+
+---
+
 ## 14. Future improvements
 
 1. Write `transactions` rows so automation scoring works in production (§12.2).
@@ -1830,7 +1994,9 @@ coverage has to be read from production after a day.
    the brief and the user's standing constraint both rule out.
 2. Fix `test_policy.py`'s double; restore cluster coverage.
 3. Provision Postgres, set `DATABASE_URL`, run `migrate.import_legacy()` once,
-   then measure the API-call drop with the `api_usage` table.
+   then measure the API-call drop with the `api_usage` table. **2026-09-17:**
+   the code now runs cleanly on a local Postgres 16 (§13k); only the
+   production instance and its measurement remain.
 4. Secondary RPC/explorer per chain, chosen by the capability table.
 5. Wire `intel/` profiles into `/walletcheck`.
 6. Build and serve the dashboard bundle from FastAPI.

@@ -11,6 +11,7 @@ import ActivityFeed from "../components/ActivityFeed";
 import ChainTabs from "../components/ChainTabs";
 import ClearFilters from "../components/ClearFilters";
 import { useUrlState } from "../lib/urlstate";
+import { Segmented } from "../components/Segmented";
 import { Badge, Panel, Table, ago, num } from "../lib/ui";
 
 const KINDS: [string, string][] = [
@@ -68,35 +69,29 @@ export default function Activity() {
       <div className="page-head">
         <h1>Activity</h1>
         <span className="sub">
-          what the bot has done — events worth knowing about, not a log
+          The operator stream: what the bot did, with repeated provider errors
+          grouped. The curated high-value feed is Alpha.
         </span>
       </div>
 
-      <div className="filters wrap">
+      <div className="filters">
+       <div className="filter-row">
+        <label>Chain</label>
         <ChainTabs />
-        <label>Event</label>
-        <select value={kinds} onChange={(e) => setKinds(e.target.value)}>
-          <option value="">everything</option>
-          {KINDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-        </select>
-        <label>Provider</label>
-        <select value={provider} onChange={(e) => setProvider(e.target.value)}>
-          <option value="">any</option>
-          {PROVIDERS.map((v) => <option key={v} value={v}>{v}</option>)}
-        </select>
-        <label>Severity</label>
-        <select value={severity} onChange={(e) => setSeverity(e.target.value)}>
-          <option value="">all events</option>
-          <option value="problems">problems only</option>
-        </select>
-        <div className="tabs" role="tablist" aria-label="Time">
-          {HOURS.map((h) => (
-            <button key={h} className={hours === h ? "active" : ""} onClick={() => setHours(h)}>
-              {Number(h) >= 24 ? `${Number(h) / 24}D` : `${h}H`}
-            </button>
-          ))}
-        </div>
+        <Segmented label="Time" value={hours} onChange={setHours}
+                   options={HOURS.map((h) => [h, Number(h) >= 24 ? `${Number(h) / 24}D` : `${h}H`] as [string, string])} />
+        <Segmented label="Severity" value={severity} onChange={setSeverity}
+                   options={[["", "All events"], ["problems", "Problems only"]]} />
+       </div>
+       <div className="filter-row">
+        <Segmented label="Event" value={kinds} onChange={setKinds}
+                   options={[["", "Everything"], ...KINDS.map(([k, l]) => [k, l] as [string, string])]} />
+       </div>
+       <div className="filter-row">
+        <Segmented label="Provider" value={provider} onChange={setProvider}
+                   options={[["", "Any"], ...PROVIDERS.map((v) => [v, v] as [string, string])]} />
         <ClearFilters keys={FILTER_KEYS} />
+       </div>
       </div>
 
       {failures.length > 0 && (

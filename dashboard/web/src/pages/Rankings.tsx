@@ -23,7 +23,7 @@ import {
   Badge, Body, Chain, Freshly, Panel, Tabs, WalletLink, ago, num, pct, usd,
 } from "../lib/ui";
 import ClearFilters from "../components/ClearFilters";
-import { ExportMenu } from "../components/WalletActions";
+import { ExportMenu, WalletActions } from "../components/WalletActions";
 import { download } from "../lib/api";
 
 interface Row {
@@ -222,11 +222,24 @@ export default function Rankings() {
     },
     ...extras(kind),
     {
+      key: "wealth",
+      label: "Wealth",
+      align: "right",
+      hint: "The wallet's stored worth. Not read by every ranking — a dash is 'not stored here', never zero.",
+      cell: (r) => usd(r.worth_usd ?? null),
+      sort: (r) => r.worth_usd,
+    },
+    {
       key: "last_seen",
       label: "Last seen",
       align: "right",
       cell: (r) => (r.last_seen ? `${ago(r.last_seen)} ago` : "—"),
       sort: (r) => r.last_seen,
+    },
+    {
+      key: "actions",
+      label: "",
+      cell: (r) => <WalletActions chain={r.chain} address={r.wallet} />,
     },
   ];
 
@@ -242,7 +255,8 @@ export default function Rankings() {
       <div className="page-head">
         <h1>Rankings</h1>
         <span className="sub">
-          four questions, and the rankings that answer each
+          Quality, entry, behaviour and discovery — each ranking answers one question
+          at its own sample floor. There is no overall winner.
         </span>
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
@@ -273,11 +287,15 @@ export default function Rankings() {
       </div>
 
       <div className="filters">
+       <div className="filter-row">
         <label>Window</label>
         <Tabs value={win} onChange={setWin}
               options={WINDOWS.map((k) => [k, k.toUpperCase()] as [Window, string])} />
+        <label>Chain</label>
         <ChainTabs />
-        <label title="Raise the minimum sample a wallet needs to be ranked">Floor</label>
+       </div>
+       <div className="filter-row">
+        <label title="Raise the minimum sample a wallet needs to be ranked">Sample floor</label>
         <select value={floor} onChange={(e) => setFloor(e.target.value)}>
           <option value="">ranking's own</option>
           {FLOORS.filter(Boolean).map((v) => <option key={v} value={v}>≥ {v}</option>)}
@@ -306,6 +324,7 @@ export default function Rankings() {
           }}
         />
         <SavedViews page="rankings" />
+       </div>
       </div>
 
       <Panel
@@ -327,9 +346,9 @@ export default function Rankings() {
                   rankings: each list answers one question at its own floor. */}
               {d.rows.length >= 2 && (
                 <div className="page-actions">
-                  <Link to={`/admin/compare?w=${d.rows.slice(0, 5)
+                  <Link className="button-link" to={`/admin/compare?w=${d.rows.slice(0, 5)
                     .map((r) => `${r.chain}:${r.wallet}`).join(",")}`}>
-                    <button className="ghost">Compare the top {Math.min(5, d.rows.length)}</button>
+                    Compare the top {Math.min(5, d.rows.length)}
                   </Link>
                 </div>
               )}

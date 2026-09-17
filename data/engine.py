@@ -76,10 +76,20 @@ def is_postgres() -> bool:
 # Written once in SQLite's spelling, translated on the way to Postgres. The
 # tokens are uppercase and distinctive so a substitution cannot hit a column
 # name: there is no column called PK_ or JSON_.
+#
+# BOOL_ is SMALLINT on Postgres, not BOOLEAN. Measured 2026-09-17 against a
+# real Postgres 16: with BOOLEAN, eight tables never got created at all
+# (`DEFAULT 1` on a boolean column is a type error -- api_usage,
+# watch_targets and deployintel_settings among them), and the thirty-odd
+# queries written in SQLite's integer spelling (`ok=0`, `SUM(cache_hit)`,
+# `active=1`, an INSERT of `1 if ok else 0`) all raise. Production runs
+# SQLite, where these columns ARE integers, so an integer column on Postgres
+# is the reading that matches the data the bot already has. Python bools are
+# bound as 0/1 below for the same reason.
 _TYPES = {
     "postgres": {"PK_": "BIGSERIAL PRIMARY KEY", "JSON_": "JSONB",
                  "REAL_": "DOUBLE PRECISION", "INT_": "BIGINT",
-                 "BOOL_": "BOOLEAN", "TEXT_": "TEXT"},
+                 "BOOL_": "SMALLINT", "TEXT_": "TEXT"},
     "sqlite": {"PK_": "INTEGER PRIMARY KEY AUTOINCREMENT", "JSON_": "TEXT",
                "REAL_": "REAL", "INT_": "INTEGER",
                "BOOL_": "INTEGER", "TEXT_": "TEXT"},
@@ -97,15 +107,35 @@ def ddl(sql: str, for_backend: str | None = None) -> str:
 _PLACEHOLDER = re.compile(r"\?")
 
 
-def _q(sql: str) -> str:
-    """`?` -> `%s` for psycopg.
+def to_pyformat(sql: str) -> str:
+    """SQLite's `?` placeholders as psycopg's `%s`, quote-aware.
 
-    Only safe because every statement in this package writes its parameters as
-    placeholders and never inlines a literal string containing a question mark.
-    That is a rule about how the SQL here is written, so it is asserted in the
-    test suite rather than left as an assumption.
+    It used to be a bare `?` -> `%s` substitution, safe only while no
+    statement held a `?` or a `%` of its own. Two did, and both were found by
+    running the dashboard against a real Postgres (2026-09-17):
+    `COALESCE(source,'?')` became a second placeholder with no parameter, and
+    `LIKE '%fresh%'` was read by psycopg as a malformed one. So: a `?` inside
+    a quoted literal is left alone, and every literal `%` -- in or out of
+    quotes -- is doubled, which is how psycopg spells a percent sign.
     """
-    return _PLACEHOLDER.sub("%s", sql) if is_postgres() else sql
+    out = []
+    quoted = False
+    for ch in sql:
+        if ch == "'":
+            quoted = not quoted          # '' inside a literal toggles twice
+            out.append(ch)
+        elif ch == "%":
+            out.append("%%")
+        elif ch == "?" and not quoted:
+            out.append("%s")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _q(sql: str) -> str:
+    """The statement as the backend in use wants it."""
+    return to_pyformat(sql) if is_postgres() else sql
 
 
 def encode(value) -> str | None:
@@ -156,11 +186,13 @@ def connect():
                 _conn = psycopg.connect(DATABASE_URL, autocommit=False,
                                         row_factory=dict_row,
                                         connect_timeout=10)
+                _bools_as_ints(_conn)
                 _backend = "postgres"
             else:
                 _conn = sqlite3.connect(SQLITE_PATH, timeout=15,
                                         check_same_thread=False)
                 _conn.row_factory = sqlite3.Row
+                _portable_functions(_conn)
                 for pragma in ("PRAGMA journal_mode=WAL",
                                "PRAGMA synchronous=NORMAL",
                                "PRAGMA foreign_keys=ON"):
@@ -178,6 +210,54 @@ def connect():
             print("[data] could not open the store:", type(e).__name__, redact(e)[:160])
             return None
         return _conn
+
+
+def _greatest(*args):
+    vals = [a for a in args if a is not None]
+    return max(vals) if vals else None
+
+
+def _least(*args):
+    vals = [a for a in args if a is not None]
+    return min(vals) if vals else None
+
+
+def _portable_functions(conn) -> None:
+    """GREATEST and LEAST on SQLite, with Postgres's meaning.
+
+    SQL here was written with SQLite's two-argument MAX/MIN, which Postgres
+    does not have. Writing GREATEST/LEAST instead needs SQLite to know them;
+    NULLs are ignored, as Postgres ignores them, so a column that was never
+    set does not pin the result to NULL.
+    """
+    for name, fn in (("GREATEST", _greatest), ("LEAST", _least)):
+        try:
+            conn.create_function(name, -1, fn, deterministic=True)
+        except (TypeError, sqlite3.NotSupportedError):
+            conn.create_function(name, -1, fn)
+
+
+def _bools_as_ints(conn) -> None:
+    """Bind Python True/False as 1/0, text and binary alike.
+
+    BOOL_ columns are SMALLINT here (see `_TYPES`), and Postgres has no
+    implicit cast from boolean to smallint, so a writer passing `True` --
+    `tx_count_exact`, `verified`, `enabled` -- would raise on insert. SQLite
+    stores the same values as 1/0, which is what this makes Postgres do.
+    """
+    import struct
+    from psycopg.types.numeric import Int2BinaryDumper, Int2Dumper
+
+    class _BoolText(Int2Dumper):
+        def dump(self, obj):
+            return b"1" if obj else b"0"
+
+    class _BoolBinary(Int2BinaryDumper):
+        def dump(self, obj):
+            return struct.pack("!h", 1 if obj else 0)
+
+    conn.adapters.register_dumper(bool, _BoolText)
+    conn.adapters.register_dumper(bool, _BoolBinary)
 
 
 def close() -> None:

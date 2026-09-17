@@ -936,7 +936,7 @@ def release(deployment_id: int) -> bool:
     anything already judged.
     """
     return engine.execute(
-        "UPDATE deployments SET status=?, attempts=MAX(COALESCE(attempts,1)-1,0) "
+        "UPDATE deployments SET status=?, attempts=GREATEST(COALESCE(attempts,1)-1,0) "
         "WHERE id=? AND COALESCE(status,'RAW')=?",
         (RAW, int(deployment_id), QUEUED), write=True)
 
@@ -1539,7 +1539,8 @@ def alert_rows_for(deployment_ids: list) -> dict:
 
 def _recent_where(*, since=None, chain=None, excluded=None, protocol=None,
                   tradeability=None, risk=None, actionability=None,
-                  trigger=None, min_score=None, status=None, q=None):
+                  trigger=None, min_score=None, status=None, q=None,
+                  max_age=None):
     """The WHERE clause every deployments list and its count share.
 
     One builder, so a page's rows and the "of N" beside them are always the
@@ -1592,6 +1593,12 @@ def _recent_where(*, since=None, chain=None, excluded=None, protocol=None,
     if status:
         where.append("COALESCE(status,'RAW') = ?")
         params.append(status)
+    if max_age:
+        # Part 29's AGE: how young the TOKEN is, from its deployment time
+        # where known and its detection otherwise -- a launch the mint scan
+        # saw before its pool is dated from the mint, not the pool.
+        where.append("COALESCE(deployed_at, detected_at) >= ?")
+        params.append(int(time.time()) - int(max_age))
     if q:
         text = q.strip()
         where.append("(token = ? OR token = ? OR symbol = ? OR symbol = ? "
@@ -1664,7 +1671,7 @@ def recent_alerts(*, since: int | None = None, trigger: str | None = None,
     params.append(int(limit))
     rows = engine.query(
         f"SELECT a.*, d.symbol, d.name, d.fdv_usd, d.liq_usd, d.deployed_at, "
-        f"d.source, d.deployer_via, d.factory "
+        f"d.source, d.deployer_via, d.factory, d.protocol, d.protocol_confidence "
         f"FROM deployment_alerts a "
         f"JOIN deployments d ON d.id = a.deployment_id "
         f"WHERE {' AND '.join(where)} ORDER BY a.sent_at DESC LIMIT ?",
@@ -1677,7 +1684,7 @@ def recent_alerts(*, since: int | None = None, trigger: str | None = None,
 @safe([])
 def recent_alerts_grouped(*, since: int | None = None,
                           trigger: str | None = None,
-                          limit: int = 100) -> list[dict]:
+                          limit: int = 100, **filters) -> list[dict]:
     """The same alerts, one row per (deployment, trigger). §15.
 
     The table showed `FLY first-ever deploy` twice and `ROCK first-ever
@@ -1691,7 +1698,8 @@ def recent_alerts_grouped(*, since: int | None = None,
     `deliveries` keeps each chat and its message id, so the detail view can
     still show who actually received what and whether it landed.
     """
-    rows = recent_alerts(since=since, trigger=trigger, limit=limit * 4) or []
+    rows = recent_alerts(since=since, trigger=trigger, limit=limit * 4,
+                         **filters) or []
     out: dict = {}
     for r in rows:
         key = (r.get("deployment_id"), r.get("trigger"))

@@ -18,6 +18,7 @@ import {
   Body, Freshly, Panel, Sample, Signal, Stat, Table, Tabs, num, pct,
 } from "../lib/ui";
 import { useUrlState } from "../lib/urlstate";
+import { Segmented } from "../components/Segmented";
 import ChainTabs from "../components/ChainTabs";
 import ClearFilters from "../components/ClearFilters";
 
@@ -69,21 +70,24 @@ export default function Performance() {
     <>
       <div className="page-head">
         <h1>Performance</h1>
-        <span className="sub">does a stronger signal do better?</span>
+        <span className="sub">Does a stronger signal actually perform better? Small samples are marked and never charted.</span>
         <span className="spacer" />
         <Freshly state={b.state} updatedAt={b.updatedAt} error={b.error} />
       </div>
 
-      <div className="filters wrap">
+      <div className="filters">
+       <div className="filter-row">
+        <label>Chain</label>
         <ChainTabs />
-        <label>Alert type</label>
-        <select value={kind} onChange={(e) => setKind(e.target.value)}>
-          <option value="">all</option>
-          {(types.data?.types ?? []).map((t) => (
-            <option key={t.type} value={t.type}>{t.type.replace(/_/g, " + ")}</option>
-          ))}
-        </select>
+        <Segmented label="Horizon" value={horizon} onChange={(v) => setHorizon(v as H)}
+                   options={HORIZONS.map((h) => [h, h] as [string, string])} />
+       </div>
+       <div className="filter-row">
+        <Segmented label="Alert type" value={kind} onChange={setKind}
+                   options={[["", "All"], ...(types.data?.types ?? []).map((t) =>
+                     [t.type, `${t.type.replace(/_/g, " + ")} · ${t.n}`] as [string, string])]} />
         <ClearFilters keys={["chain", "type"]} />
+       </div>
       </div>
 
       <Panel

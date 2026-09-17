@@ -44,7 +44,7 @@ export default function ApiUsage() {
   return (
     <>
       <div className="page-head">
-        <h1>API usage</h1>
+        <h1>API Usage</h1>
         <span className="sub">what is costing me — last 24 hours</span>
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />

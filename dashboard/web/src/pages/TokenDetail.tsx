@@ -9,6 +9,10 @@ import { useVisit } from "../lib/workspace";
 import { useLive } from "../lib/refresh";
 import { usePeek } from "../components/QuickView";
 import { useUrlState } from "../lib/urlstate";
+import { useCrumbName } from "../components/Breadcrumbs";
+import { Segmented } from "../components/Segmented";
+import WatchButton from "../components/WatchButton";
+import { Actionable, RiskCell, Tradeable } from "../lib/verdicts";
 import {
   Action,
   Badge,
@@ -18,6 +22,7 @@ import {
   Copy,
   Countdown,
   Field,
+  Metric,
   Missing,
   Panel,
   Sample,
@@ -54,37 +59,18 @@ interface Reading {
 /**
  * The market caps, side by side and never merged.
  *
- * Reading order is deliberate: the most recent stored reading first, then the
- * moments that explain it. A tile is absent rather than dashed when that
- * moment never happened — a token nobody watched has no "at watch", and
- * printing "—" for it would suggest a reading that failed instead of an event
- * that did not occur.
+ * Part 17 fixes the tiles: current, at watch, at first alert, at last alert,
+ * at detection, peak sampled -- always in that order, so an operator learns
+ * where each one lives. A moment that never happened says so ("never
+ * watched") instead of vanishing, and a moment that happened without a
+ * reading says NOT MEASURED. Neither is a dash, and neither is a zero.
  */
-function MarketRow({ market }: { market: Detail["market"] }) {
-  if (!market) return null;
-  const moments: [string, Reading | null][] = [
-    ["Latest", market.latest],
-    ["At watch", market.at_watch],
-    ["At first alert", market.at_first_alert],
-    ["At last alert", market.at_last_alert],
-    ["Peak sampled", market.peak_sampled],
-    ["At detection", market.at_detection],
-  ];
-  const caps = moments.filter(([, r]) => r && r.mcap != null);
-  // Liquidity is its own row: a cap and a pool depth are two facts, and the
-  // hint under a cap tile was the only place a liquidity reading appeared.
-  const liqs = moments.filter(([, r]) => r && r.liquidity != null);
-  if (!caps.length && !liqs.length) {
-    return (
-      <div className="gap-note" style={{ marginBottom: 12 }}>
-        No market reading has been stored for this token yet. Nothing on this
-        page is fetched live, so there is nothing to show rather than nothing
-        to find.
-      </div>
-    );
-  }
+function MarketRow({ market, watched, alerted, detected }: {
+  market: Detail["market"]; watched: boolean; alerted: boolean; detected: boolean;
+}) {
+  const m = market;
   const when = (r: Reading) =>
-    [r.at ? `read ${ago(r.at)} ago` : "time not recorded", r.source]
+    [r.at ? `${ago(r.at)} ago · ${stamp(r.at)}` : "time not recorded", r.source]
       .filter(Boolean).join(" · ");
   const fresh = (r: Reading | null) =>
     r?.freshness ? (
@@ -92,35 +78,42 @@ function MarketRow({ market }: { market: Detail["market"] }) {
         {r.freshness.replace("_", " ")}
       </Badge>
     ) : null;
+  // [label, reading, did the moment happen, why absent]
+  const caps: [string, Reading | null | undefined, boolean, string][] = [
+    ["Current MC", m?.latest, true, "no market reading has been stored"],
+    ["MC at watch", m?.at_watch, watched, "never watched"],
+    ["MC at first alert", m?.at_first_alert, alerted, "no alert yet"],
+    ["MC at last alert", m?.at_last_alert, alerted, "no alert yet"],
+    ["Detection MC", m?.at_detection, detected, "launch not detected by RayTrack"],
+    ["Peak sampled MC", m?.peak_sampled, alerted, "nothing sampled after an alert"],
+  ];
+  const liqs: [string, Reading | null | undefined, boolean, string][] = [
+    ["Current liquidity", m?.latest, true, "no market reading has been stored"],
+    ["Liquidity at watch", null, watched,
+     "a watch records the cap it started at, not the pool depth"],
+    ["Liquidity at alert", m?.at_first_alert, alerted, "no alert yet"],
+    ["Liquidity at detection", m?.at_detection, detected, "launch not detected by RayTrack"],
+  ];
+  const tile = ([label, r, happened, why]: [string, Reading | null | undefined, boolean, string],
+                field: "mcap" | "liquidity", i: number) => {
+    const v = r?.[field];
+    const fdv = field === "mcap" && r?.measure === "fdv";
+    return (
+      <Stat key={`${field}-${i}`}
+            label={fdv ? label.replace("MC", "FDV") : label}
+            value={v != null
+              ? <>{usd(v)} {i === 0 && fresh(r ?? null)}</>
+              : happened
+                ? <DataState state="not_measured" note={why} />
+                : <span className="stat-word muted small">{why}</span>}
+            hint={v != null && r ? when(r) : undefined} />
+    );
+  };
   return (
     <>
-      {caps.length > 0 && (
-        <div className="stats" style={{ marginBottom: 4 }}>
-          {caps.map(([label, r]) => (
-            <Stat
-              key={`mc-${label}`}
-              label={r!.measure === "fdv" ? `FDV ${label.toLowerCase()}` : `Market cap ${label.toLowerCase()}`}
-              value={<>{usd(r!.mcap)} {label === "Latest" && fresh(r)}</>}
-              hint={when(r!)}
-            />
-          ))}
-        </div>
-      )}
-      {liqs.length > 0 && (
-        <div className="stats" style={{ marginBottom: 4 }}>
-          {liqs.map(([label, r]) => (
-            <Stat
-              key={`liq-${label}`}
-              label={`Liquidity ${label.toLowerCase()}`}
-              value={<>{usd(r!.liquidity)} {label === "Latest" && fresh(r)}</>}
-              hint={when(r!)}
-            />
-          ))}
-        </div>
-      )}
-      <p className="col-note" style={{ marginBottom: 12 }}>
-        {market.note} Liquidity at watch is not recorded by a watch, so it has no tile.
-      </p>
+      <div className="stats">{caps.map((c, i) => tile(c, "mcap", i))}</div>
+      <div className="stats">{liqs.map((c, i) => tile(c, "liquidity", i))}</div>
+      {m?.note && <p className="col-note" style={{ margin: "-6px 0 14px" }}>{m.note}</p>}
     </>
   );
 }
@@ -212,35 +205,29 @@ interface Detail {
 }
 
 /** The deployment, as four separate verdicts. Never one merged "safety". */
-function DeploymentPanel({ d, chain }: { d: NonNullable<Detail["deployment"]>;
-                                        chain: string }) {
-  const tone = (v: string | null, good: string[], bad: string[]) =>
-    v == null ? "muted" : good.includes(v) ? "ok" : bad.includes(v) ? "bad" : "warn";
+function DeploymentPanel({ d, chain, token }: { d: NonNullable<Detail["deployment"]>;
+                                               chain: string; token: string }) {
   return (
     <Panel
       title="Deployment"
       note="What detection recorded. Signal says how interesting the deployer is; tradeability, risk and actionability are separate questions and are never averaged into one."
-      actions={<Link to={`/admin/deployments?tab=feed&chain=${chain}`}>deployment intel →</Link>}
+      actions={<Link to={`/admin/deployments/${chain}/${token}`}>deployment detail →</Link>}
     >
       <div className="stats" style={{ marginBottom: 10 }}>
         <Stat label="Launchpad"
-              value={d.protocol ?? <span className="muted">not attributed</span>}
+              value={d.protocol ? <Link to={`/admin/deployments/launchpads/${d.protocol}`}>{d.protocol}</Link>
+                : <span className="muted">not attributed</span>}
               hint={d.protocol_confidence ? `${d.protocol_confidence.toLowerCase()} evidence` : undefined} />
         <Stat label="Signal"
               value={d.score != null ? d.score.toFixed(0) : "—"}
               hint={d.score_band ?? d.trigger_name ?? undefined} />
-        <Stat label="Tradeability"
-              value={<Badge tone={tone(d.tradeability, ["BUYABLE_SELLABLE_VERIFIED"],
-                                       ["NOT_TRADEABLE", "SELL_BLOCKED"])}>
-                       {(d.tradeability ?? "NOT CHECKED").replace(/_/g, " ")}</Badge>} />
-        <Stat label="Risk"
-              value={<Badge tone={tone(d.risk_level, ["LOW"], ["HIGH", "CRITICAL"])}>
-                       {d.risk_level ?? "NOT CHECKED"}</Badge>} />
+        <Stat label="Tradeability" value={<Tradeable state={d.tradeability} />} />
+        <Stat label="Risk" value={<RiskCell level={d.risk_level} flags={d.risk_flags} />} />
         <Stat label="Actionability"
-              value={<Badge tone={tone(d.actionability, ["ACTIONABLE"], ["BLOCKED"])}>
-                       {(d.actionability ?? "NOT DECIDED").replace(/_/g, " ")}</Badge>}
+              value={<Actionable mode={d.actionability} why={d.actionability_why} />}
               hint={d.actionability_why ?? undefined} />
         <Stat label="Deployment alerts" value={num(d.alerts_sent)} />
+        <Stat label="Deployer wealth" value={<Metric value={d.deployer_worth} format={usd} missing="not_measured" />} />
       </div>
       <Field label="Deployer" value={d.deployer
         ? <WalletLink chain={chain} address={d.deployer} />
@@ -249,7 +236,6 @@ function DeploymentPanel({ d, chain }: { d: NonNullable<Detail["deployment"]>;
         <Field label="How it was found"
                value={`${d.deployer_via ?? "—"} · ${d.quality ?? "unrated"}`} />
       )}
-      <Field label="Deployer worth" value={usd(d.deployer_worth)} />
       <Field label="Funding" value={usd(d.funding_usd)} />
       <Field label="Dormancy" value={d.dormancy_days != null ? `${d.dormancy_days.toFixed(1)} days` : "—"} />
       <Field label="Seen" value={`${ago(d.detected_at)} ago via ${d.source}`} />
@@ -309,6 +295,11 @@ function RiskPanel({ d }: { d: NonNullable<Detail["deployment"]> }) {
   );
 }
 
+const TABS: [string, string][] = [
+  ["overview", "Overview"], ["holders", "Holders"], ["trades", "Trades"],
+  ["alerts", "Alerts"], ["deployment", "Deployment"], ["risk", "Risk"],
+];
+
 const RANGES: [string, number | null][] = [
   ["1H", 3600], ["6H", 21600], ["24H", 86400], ["7D", 604800], ["ALL", null],
 ];
@@ -336,95 +327,97 @@ export default function TokenDetail() {
     chain,
   );
 
+  const [tab, setTab] = useUrlState<string>("tab", "overview", TABS.map((t) => t[0]));
+  useCrumbName(`/admin/tokens/${chain}/${token}`,
+                live.data?.identity?.symbol ? `$${live.data.identity.symbol}` : null);
+
   return (
     <Body live={live}>
       {(d) => {
         if (!d.ok) return <p className="error">{d.reason ?? "Not found."}</p>;
+        const sym = d.identity.symbol;
+        const age = d.deployment?.deployed_at
+          ? { v: ago(d.deployment.deployed_at), why: "since deployment" }
+          : d.identity.first_seen
+            ? { v: `${ago(d.identity.first_seen)}+`, why: "since first seen — the token may be older" }
+            : null;
+        // Part 53: compare the wallets that matter on this token -- its
+        // biggest stored holders, else the wallets its alerts named.
+        const compareSet = [
+          ...(d.holders?.rows ?? []).map((h) => h.owner),
+          ...(d.wallets ?? []).map((w) => w.wallet),
+        ].filter((w, i, all) => all.indexOf(w) === i).slice(0, 5);
         return (
           <>
             <div className="detail-head">
-              <div>
-                <h1>{d.identity.symbol ?? short(d.token, 8, 6)}</h1>
+              <div style={{ minWidth: 0 }}>
+                <h1>{sym ? `$${sym}` : short(d.token, 8, 6)}
+                  {d.identity.name && <span className="sub">{d.identity.name}</span>}
+                </h1>
                 <div className="addr">
                   <Chain chain={d.chain} />
-                  {d.identity.name && <span>{d.identity.name}</span>}
-                  <code>{d.token}</code>
-                  <Copy value={d.token} />
+                  {age && <Badge tone="muted" title={age.why}>age {age.v}</Badge>}
+                  {d.watch ? <Badge tone="ok">watching</Badge>
+                    : <Badge tone="muted">{d.watch_reason ?? "not watched"}</Badge>}
+                  {d.watch && <Countdown until={d.watch.until} />}
+                  <code title="Contract address">{d.token}</code>
+                  <Copy value={d.token} label="copy CA" />
                 </div>
               </div>
               <div className="detail-actions">
                 {d.watch ? (
-                  <>
-                    <Badge tone="ok">watching</Badge>
-                    <Countdown until={d.watch.until} />
-                    <Action
-                      label="Stop watch"
-                      danger
-                      path="/watches/stop"
-                      body={{ mint: d.token, scope: "all", confirm: true }}
-                      confirm={`This ends the watch in ${d.watch.rooms ?? "all"} room(s), including rooms you are not in.`}
-                      onDone={live.reload}
-                    />
-                  </>
+                  <Action
+                    label="Stop watch"
+                    danger
+                    path="/watches/stop"
+                    body={{ mint: d.token, scope: "all", confirm: true }}
+                    confirm={`This ends the watch in ${d.watch.rooms ?? "all"} room(s), including rooms you are not in.`}
+                    onDone={live.reload}
+                  />
                 ) : (
-                  <Badge tone="muted">{d.watch_reason ?? "not watched"}</Badge>
+                  <WatchButton mint={d.token} onDone={live.reload} />
+                )}
+                <button onClick={() => {
+                  setTab("overview");
+                  window.setTimeout(() => document.getElementById("tracking")
+                    ?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+                }}>Track</button>
+                <Link className="button-link" to={`/admin/alerts?q=${encodeURIComponent(d.token)}&range=all`}>
+                  Alerts · {num(d.alert_count)}
+                </Link>
+                {compareSet.length >= 2 ? (
+                  <Link className="button-link"
+                        title="Compare the biggest stored holders, or the wallets its alerts named"
+                        to={`/admin/compare?w=${compareSet.map((w) => `${d.chain}:${w}`).join(",")}`}>
+                    Compare wallets
+                  </Link>
+                ) : (
+                  <button disabled title="Fewer than two wallets are stored for this token">Compare wallets</button>
                 )}
                 {explorer(d.chain, "token", d.token) && (
-                  <a href={explorer(d.chain, "token", d.token)!}
-                     target="_blank" rel="noreferrer"><button>Explorer</button></a>
+                  <a className="button-link" href={explorer(d.chain, "token", d.token)!}
+                     target="_blank" rel="noreferrer">Explorer ↗</a>
                 )}
                 <PinButton entity={{
                   kind: "token",
                   href: `/admin/tokens/${d.chain}/${d.token}`,
-                  label: d.identity.symbol ?? short(d.token, 6, 4),
+                  label: sym ?? short(d.token, 6, 4),
                   sub: d.identity.name ?? undefined,
                   chain: d.chain,
                 }} />
               </div>
             </div>
 
-            <div className="stats" style={{ marginBottom: 12 }}>
-              <Stat label="Alerts" value={num(d.alert_count)} big />
-              <Stat label="Holders"
-                    value={num(d.identity.holder_count)}
-                    // §11: "If holders are unavailable: explain why." The
-                    // capability string is lower-case (`holders`); matching on
-                    // "HOLDERS" made every chain look incapable, so this said
-                    // "holders cannot be read on solana" about a chain whose
-                    // holder list the bot reads on demand. A capability check
-                    // that silently never matches is worse than none, because
-                    // it prints a confident wrong reason.
-                    hint={d.identity.holder_count == null
-                      ? (d.capabilities?.includes("holders")
-                          ? "no holder count stored — nothing has read it yet"
-                          : `holders cannot be read on ${d.chain}`)
-                      : undefined} />
-              <Stat label="Age"
-                    value={d.deployment?.deployed_at ? `${ago(d.deployment.deployed_at)}`
-                      : d.identity.first_seen ? `${ago(d.identity.first_seen)}+` : "—"}
-                    hint={d.deployment?.deployed_at ? "since deployment"
-                      : d.identity.first_seen ? "since first seen by RayTrack — the token may be older"
-                        : "no deployment or first sighting recorded"} />
-              <Stat label="Tracking"
-                    value={(d.tracking ?? []).some((t) => t.live)
-                      ? <Badge tone="ok">{(d.tracking ?? []).filter((t) => t.live).length} room(s)</Badge>
-                      : <span className="muted">none</span>}
-                    hint="recurring checks on this token" />
-              <Stat label="Wallets seen" value={num(d.wallets?.length)} />
-            </div>
-
             {/*
-              §11: four different market caps, never merged into one tile.
-              The page used to print a single "Market cap —" while the alert
-              timeline below it listed an entry cap of $1.84m on the same
-              screen, which reads as a token nobody can price. They are
+              §11: the market caps, never merged into one tile. They are
               different questions — what it is worth now, what it was worth
-              when a room started watching, what it was worth when the bot
-              interrupted one — and the answer to each is the reading stored
-              at that moment. Nothing here is fetched: §40 forbids this page
-              from calling a provider, so every figure says when it was taken.
+              when a room started watching, when the bot interrupted one —
+              and the answer to each is the reading stored at that moment.
+              Nothing here is fetched: this page never calls a provider, so
+              every figure says when it was taken.
             */}
-            <MarketRow market={d.market} />
+            <MarketRow market={d.market} watched={!!d.market?.at_watch || !!d.watch}
+                       alerted={d.alert_count > 0} detected={!!d.deployment} />
 
             {d.missing_signals?.length > 0 && (
               <div className="gap-note">
@@ -434,230 +427,326 @@ export default function TokenDetail() {
               </div>
             )}
 
-            {d.deployment && <DeploymentPanel d={d.deployment} chain={d.chain} />}
-            {d.deployment && <RiskPanel d={d.deployment} />}
+            <div className="filters" style={{ padding: "6px 8px" }}>
+              <Segmented value={tab} onChange={setTab}
+                         options={TABS.map(([k, label]) => [k,
+                           k === "alerts" ? `${label} · ${num(d.alert_count)}`
+                             : k === "trades" ? `${label} · ${num(d.trades?.length ?? 0)}`
+                             : k === "deployment" && !d.deployment ? `${label} · none` : label])} />
+            </div>
 
-            <TrackingPanel
-              chain={d.chain}
-              token={d.token}
-              symbol={d.identity.symbol}
-              rooms={trackingRooms(d)}
-              onChanged={live.reload}
-            />
+            {tab === "overview" && (
+              <>
+                <div className="stats">
+                  <Stat label="Alerts" value={num(d.alert_count)} big
+                        to={`/admin/alerts?q=${encodeURIComponent(d.token)}&range=all`} />
+                  <Stat label="Holders"
+                        value={num(d.identity.holder_count)}
+                        // §11: "If holders are unavailable: explain why." The
+                        // capability string is lower-case (`holders`); matching
+                        // on "HOLDERS" made every chain look incapable.
+                        hint={d.identity.holder_count == null
+                          ? (d.capabilities?.includes("holders")
+                              ? "no holder count stored — nothing has read it yet"
+                              : `holders cannot be read on ${d.chain}`)
+                          : undefined} />
+                  <Stat label="Age" value={age?.v ?? "—"}
+                        hint={age?.why ?? "no deployment or first sighting recorded"} />
+                  <Stat label="Tracking"
+                        value={(d.tracking ?? []).some((t) => t.live)
+                          ? <Badge tone="ok">{(d.tracking ?? []).filter((t) => t.live).length} room(s)</Badge>
+                          : <span className="muted">none</span>}
+                        hint="recurring checks on this token" />
+                  <Stat label="Wallets seen" value={num(d.wallets?.length)} />
+                </div>
+                <div className="grid side">
+                  <Panel title="Market cap since sampling began"
+                         note={d.note}
+                         actions={
+                           <Segmented value={range} onChange={setRange}
+                                      options={RANGES.map(([k]) => [k, k] as [string, string])} />
+                         }>
+                    {(() => {
+                      // Stored snapshots only, cut to the range: no continuous
+                      // OHLC is invented between readings, and a marker is
+                      // drawn only where a real timestamp exists.
+                      const span = RANGES.find(([k]) => k === range)?.[1];
+                      const now = Math.floor(Date.now() / 1000);
+                      const inRange = (ts: number) => span == null || ts >= now - span;
+                      const markers = [
+                        ...(d.deployment?.detected_at && inRange(d.deployment.detected_at)
+                          ? [{ x: d.deployment.detected_at, label: "deployment detected", kind: "deploy" }] : []),
+                        ...(d.alerts ?? []).filter((a) => inRange(a.triggered_at)).map((a) => ({
+                          x: a.triggered_at, label: `${a.alert_type.replace(/_/g, " ")} alert`,
+                          kind: a.alert_type.includes("dormant") ? "dormant"
+                            : a.alert_type.includes("whale") ? "whale" : "fresh",
+                        })),
+                      ];
+                      return (
+                        <>
+                          <LineChart
+                            points={(d.snapshots ?? []).filter((x) => inRange(x.ts)).map((x) => ({
+                              x: x.ts, y: x.mcap_usd,
+                            }))}
+                            format={(v) => usd(v)}
+                            markers={markers}
+                            note={`No market snapshots stored in this range. They are written as alert horizons are measured.`}
+                          />
+                          {markers.length > 0 && (
+                            <p className="chart-key small muted">
+                              <i className="key key-deploy" /> deployment{" "}
+                              <i className="key key-whale" /> whale{" "}
+                              <i className="key key-dormant" /> dormant{" "}
+                              <i className="key key-fresh" /> fresh — hover a line for its moment
+                            </p>
+                          )}
+                        </>
+                      );
+                    })()}
+                  </Panel>
 
-            <div className="grid side">
-              <Panel title="Market cap since we started sampling"
-                     note={d.note}
-                     actions={
-                       <span className="tabs">
-                         {RANGES.map(([k]) => (
-                           <button key={k} className={range === k ? "active" : ""}
-                                   onClick={() => setRange(k)}>{k}</button>
-                         ))}
-                       </span>
-                     }>
-                {(() => {
-                  // Stored snapshots only, cut to the range: no continuous
-                  // OHLC is invented between readings, and a marker is drawn
-                  // only where a real timestamp exists.
-                  const span = RANGES.find(([k]) => k === range)?.[1];
-                  const now = Math.floor(Date.now() / 1000);
-                  const inRange = (ts: number) => span == null || ts >= now - span;
-                  const markers = [
-                    ...(d.deployment?.detected_at && inRange(d.deployment.detected_at)
-                      ? [{ x: d.deployment.detected_at, label: "deployment detected", kind: "deploy" }] : []),
-                    ...(d.alerts ?? []).filter((a) => inRange(a.triggered_at)).map((a) => ({
-                      x: a.triggered_at, label: `${a.alert_type.replace(/_/g, " ")} alert`,
-                      kind: a.alert_type.includes("dormant") ? "dormant"
-                        : a.alert_type.includes("whale") ? "whale" : "fresh",
-                    })),
-                  ];
-                  return (
-                    <>
-                      <LineChart
-                        points={(d.snapshots ?? []).filter((s) => inRange(s.ts)).map((s) => ({
-                          x: s.ts, y: s.mcap_usd,
-                        }))}
-                        format={(v) => usd(v)}
-                        markers={markers}
-                        note={`No market snapshots stored in this range. They are written as alert horizons are measured.`}
-                      />
-                      {markers.length > 0 && (
-                        <p className="chart-key small muted">
-                          <i className="key key-deploy" /> deployment{" "}
-                          <i className="key key-whale" /> whale{" "}
-                          <i className="key key-dormant" /> dormant{" "}
-                          <i className="key key-fresh" /> fresh — hover a line for its moment
-                        </p>
+                  <Panel title="Recent signals" note="Score when called, result after.">
+                    <Body live={hist} empty="No signals recorded.">
+                      {(h) => (
+                        <Table
+                          dense
+                          head={["When", "Type", "Score", "Peak"]}
+                          onRow={(i) => peek("alert", d.chain, String(h.signals[i].id))}
+                          rows={(h.signals ?? []).map((x) => [
+                            `${ago(x.triggered_at)} ago`,
+                            <Signal kind={x.alert_type} />,
+                            x.signal_score != null ? x.signal_score.toFixed(0)
+                              : <span className="muted">—</span>,
+                            x.peak_roi_pct != null ? pct(x.peak_roi_pct)
+                              : <span className="muted">pending</span>,
+                          ])}
+                        />
                       )}
-                    </>
-                  );
-                })()}
-              </Panel>
-
-              <Panel title="Last 5 signals"
-                     note="Score when called, result after.">
-                <Body live={hist} empty="No signals recorded.">
-                  {(h) => (
-                    <Table
-                      dense
-                      head={["When", "Type", "Score", "Peak"]}
-                      rows={(h.signals ?? []).map((s) => [
-                        <Link to={`/admin/alerts/${s.id}`}>{ago(s.triggered_at)} ago</Link>,
-                        <Signal kind={s.alert_type} />,
-                        s.signal_score != null ? s.signal_score.toFixed(0)
-                          : <span className="muted">—</span>,
-                        s.peak_roi_pct != null ? pct(s.peak_roi_pct)
-                          : <span className="muted">pending</span>,
-                      ])}
-                    />
-                  )}
-                </Body>
-              </Panel>
-            </div>
-
-            <Panel title="Alert timeline"
-                   note="Every alert on this contract, newest first. Click one for its full reasoning.">
-              <Table
-                head={["When", "Type", "Signal", "Buy sig", "D/F/W", "Entry mc",
-                       ...HORIZONS, "Peak"]}
-                // Router navigation, not window.location: a full reload
-                // dropped the in-app history the Back link walks.
-                onRow={(i) => peek("alert", d.chain, String(d.alerts[i].id))}
-                rows={(d.alerts ?? []).map((a) => [
-                  stamp(a.triggered_at),
-                  <Signal kind={a.alert_type} />,
-                  a.intel?.signal_score != null
-                    ? <b>{a.intel.signal_score.toFixed(0)}</b>
-                    : <span className="muted">—</span>,
-                  a.intel?.buy_significance != null
-                    ? a.intel.buy_significance.toFixed(0)
-                    : <span className="muted">—</span>,
-                  `${a.dormant_count}/${a.freshie_count}/${a.whale_count}`,
-                  usd(a.trigger_mcap),
-                  ...HORIZONS.map((h) => {
-                    const v = a.performance?.[h];
-                    return v == null ? <span className="muted">—</span>
-                      : <span className={v >= 0 ? "ok" : "bad"}>{pct(v)}</span>;
-                  }),
-                  a.peak_roi_pct != null ? pct(a.peak_roi_pct)
-                    : <span className="muted">pending</span>,
-                ])}
-                empty="No alert has fired on this token."
-              />
-            </Panel>
-
-            <Panel title="Signal quality on this token"
-                   note="Rates over MEASURED alerts only. A horizon nobody could read is excluded, not counted as flat.">
-              <Table
-                head={["Signal", "Horizon", "Sample", "Median", "Positive", "2x", "5x", "10x"]}
-                rows={Object.entries(d.signal_quality ?? {}).flatMap(([kind, hz]) =>
-                  Object.entries(hz).map(([h, r]) => [
-                    <Signal kind={kind} />,
-                    h,
-                    <Sample n={r.samples} meaningful={r.meaningful} />,
-                    r.median_roi != null ? pct(r.median_roi) : "—",
-                    r.positive_rate != null ? `${r.positive_rate.toFixed(0)}%` : "—",
-                    r.x2_rate != null ? `${r.x2_rate.toFixed(0)}%` : "—",
-                    r.x5_rate != null ? `${r.x5_rate.toFixed(0)}%` : "—",
-                    r.x10_rate != null ? `${r.x10_rate.toFixed(0)}%` : "—",
-                  ]),
-                )}
-                empty="No alert on this token has been measured at any horizon yet."
-              />
-            </Panel>
-
-            <Panel title="Holders"
-                   note={d.holders
-                     ? `From the ${d.holders.source}, ${ago(d.holders.scanned_at)} ago — concentration moves, so its age matters.`
-                     : undefined}>
-              {d.holders ? (
-                <>
-                  <div className="stats" style={{ marginBottom: 8 }}>
-                    <Stat label="Holders" value={num(d.holders.holder_count)} />
-                    <Stat label="Top holder" value={d.holders.top1_pct != null ? `${d.holders.top1_pct.toFixed(1)}%` : "—"} />
-                    <Stat label="Top 5" value={d.holders.top5_pct != null ? `${d.holders.top5_pct.toFixed(1)}%` : "—"}
-                          hint="needs five holder shares read" />
-                    <Stat label="Top 10" value={d.holders.top10_pct != null ? `${d.holders.top10_pct.toFixed(1)}%` : "—"}
-                          hint="needs ten holder shares read" />
-                    <Stat label="Observed wallets" value={num(d.wallets?.length)} hint="named on this token's alerts" />
-                    <Stat label="Whales · fresh · dormant"
-                          value={`${num(d.holders.whales)} · ${num(d.holders.fresh)} · ${num(d.holders.dormant)}`}
-                          hint="by the labels the scan gave each holder" />
+                    </Body>
+                  </Panel>
+                </div>
+                {d.deployment && (
+                  <div className="stats">
+                    <Stat label="Launchpad" value={d.deployment.protocol ?? "not attributed"}
+                          to={d.deployment.protocol
+                            ? `/admin/deployments/launchpads/${d.deployment.protocol}` : undefined} />
+                    <Stat label="Deployment signal" value={<Metric value={d.deployment.score} format={(v) => v.toFixed(0)} />} />
+                    <Stat label="Tradeability" value={<Tradeable state={d.deployment.tradeability} />} />
+                    <Stat label="Risk" value={<RiskCell level={d.deployment.risk_level} flags={d.deployment.risk_flags} />} />
+                    <Stat label="Actionability" value={<Actionable mode={d.deployment.actionability} why={d.deployment.actionability_why} />} />
                   </div>
-                  <Table
-                    dense
-                    head={["Wallet", "Value", "% supply", "Wallet worth", "Labels"]}
-                    onRow={(i) => peek("wallet", d.chain, d.holders!.rows[i].owner)}
-                    rows={d.holders.rows.slice(0, 25).map((h) => [
-                      <WalletLink chain={d.chain} address={h.owner} />,
-                      usd(h.usd),
-                      h.pct != null ? `${h.pct.toFixed(2)}%` : <span className="muted">—</span>,
-                      usd(h.worth),
-                      (h.labels ?? []).length ? h.labels.join(", ") : <span className="muted">none</span>,
-                    ])}
-                    empty="The scan stored no holder rows."
+                )}
+                <div id="tracking">
+                  <TrackingPanel
+                    chain={d.chain}
+                    token={d.token}
+                    symbol={d.identity.symbol}
+                    rooms={trackingRooms(d)}
+                    onChanged={live.reload}
                   />
-                </>
-              ) : (
-                <p className="muted">
-                  Never scanned, so holder shares are <b>not measured</b>. A <code>/scan</code> of
-                  this token in Telegram stores them; nothing here fetches them.
-                </p>
-              )}
-            </Panel>
+                </div>
+              </>
+            )}
 
-            <TokenWallets chain={d.chain} token={d.token} />
+            {tab === "holders" && (
+              <>
+                <Panel title="Holders"
+                       note={d.holders
+                         ? `From the ${d.holders.source}, ${ago(d.holders.scanned_at)} ago — concentration moves, so its age matters.`
+                         : undefined}>
+                  {d.holders ? (
+                    <>
+                      <div className="stats">
+                        <Stat label="Holders" value={num(d.holders.holder_count)} />
+                        <Stat label="Top holder" value={d.holders.top1_pct != null ? `${d.holders.top1_pct.toFixed(1)}%` : "—"} />
+                        <Stat label="Top 5" value={d.holders.top5_pct != null ? `${d.holders.top5_pct.toFixed(1)}%` : "—"}
+                              hint="needs five holder shares read" />
+                        <Stat label="Top 10" value={d.holders.top10_pct != null ? `${d.holders.top10_pct.toFixed(1)}%` : "—"}
+                              hint="needs ten holder shares read" />
+                        <Stat label="Observed wallets" value={num(d.wallets?.length)} hint="named on this token's alerts" />
+                        <Stat label="Whales" value={num(d.holders.whales)} hint="by the scan's labels" />
+                        <Stat label="Fresh" value={num(d.holders.fresh)} />
+                        <Stat label="Dormant" value={num(d.holders.dormant)} />
+                      </div>
+                      <Table
+                        head={["Wallet", "Value", "% supply", "Wallet worth", "Labels", "Actions"]}
+                        onRow={(i) => peek("wallet", d.chain, d.holders!.rows[i].owner)}
+                        rows={d.holders.rows.slice(0, 50).map((h) => [
+                          <WalletLink chain={d.chain} address={h.owner} />,
+                          usd(h.usd),
+                          h.pct != null ? `${h.pct.toFixed(2)}%` : <span className="muted">—</span>,
+                          usd(h.worth),
+                          (h.labels ?? []).length
+                            ? <span className="row-actions" style={{ opacity: 1 }}>
+                                {h.labels.map((l) => <Signal key={l} kind={l} />)}</span>
+                            : <span className="muted">none</span>,
+                          <span className="row-actions">
+                            <Link className="button-link" to={`/admin/wallets/${d.chain}/${h.owner}`}>Open</Link>
+                            <Copy value={h.owner} />
+                            {explorer(d.chain, "addr", h.owner) && (
+                              <a href={explorer(d.chain, "addr", h.owner)!} target="_blank"
+                                 rel="noreferrer">explorer ↗</a>
+                            )}
+                          </span>,
+                        ])}
+                        empty="The scan stored no holder rows."
+                      />
+                    </>
+                  ) : (
+                    <div className="empty-explained">
+                      <span className="empty-title">Holders not measured yet</span>
+                      <p className="muted">
+                        Nothing has scanned this token, so holder shares are <b>not measured</b> —
+                        not zero. A <code>/scan</code> in Telegram, or a Discovery run here, stores them.
+                      </p>
+                      <p><Link className="button-link" to={`/admin/discovery?chain=${d.chain}&token=${d.token}`}>
+                        Run a holder scan in Discovery</Link></p>
+                    </div>
+                  )}
+                </Panel>
+                <TokenWallets chain={d.chain} token={d.token} />
+              </>
+            )}
 
-            <div className="grid two">
-              <Panel title="Wallets on the alerts themselves"
-                     note="What each alert named, in order. The panel above is the permanent record across every sighting.">
+            {tab === "trades" && (
+              <Panel title="Trades"
+                     note="What the watcher actually recorded — buys on watched pools and every leg a tracked wallet made. Not a full chain history.">
                 <Table
-                  dense
-                  head={["Wallet", "Signal", "Bought", "Worth", "When"]}
-                  rows={(d.wallets ?? []).slice(0, 25).map((w) => [
-                    <WalletLink chain={d.chain} address={w.wallet} />,
-                    <Signal kind={w.alert_type} />,
-                    usd(w.buy_usd),
-                    usd(w.worth_usd),
-                    `${ago(w.triggered_at)} ago`,
-                  ])}
-                  empty="No wallet has been recorded on an alert for this token."
-                />
-              </Panel>
-
-              <Panel title="Recent trades"
-                     note="What the watcher actually recorded — not a full chain history.">
-                <Table
-                  dense
-                  head={["When", "Wallet", "Side", "USD", "Price", "Venue"]}
+                  head={["When", "Side", "Wallet", "Value", "Price", "Venue", "Tx"]}
+                  onRow={(i) => peek("wallet", d.chain, d.trades[i].wallet)}
                   rows={(d.trades ?? []).map((t) => [
-                    `${ago(t.ts)} ago`,
+                    <span title={stamp(t.ts)}>{ago(t.ts)} ago</span>,
+                    <Badge tone={t.side === "buy" ? "ok" : "bad"}>{t.side.toUpperCase()}</Badge>,
                     <WalletLink chain={d.chain} address={t.wallet} />,
-                    <span className={t.side === "buy" ? "ok" : "bad"}>{t.side}</span>,
                     usd(t.usd),
-                    t.price_usd != null ? `$${t.price_usd.toPrecision(3)}` : <span className="muted">—</span>,
-                    t.venue ?? <span className="muted">—</span>,
+                    t.price_usd != null ? `$${t.price_usd.toPrecision(3)}` : <DataState state="not_measured" />,
+                    t.venue ?? <DataState state="unknown" />,
+                    explorer(d.chain, "tx", t.tx_hash)
+                      ? <a href={explorer(d.chain, "tx", t.tx_hash)!} target="_blank" rel="noreferrer"
+                           className="mono">{short(t.tx_hash, 6, 4)} ↗</a>
+                      : <span className="mono">{short(t.tx_hash, 6, 4)}</span>,
                   ])}
-                  empty="No trades recorded for this token."
+                  empty="No trades recorded for this token. Trades are recorded for watched pools and tracked wallets only."
                 />
-              </Panel>
-            </div>
-
-            {d.contract && (
-              <Panel title="Contract">
-                <Field label="Source verified"
-                       value={d.contract.verified == null ? "not read"
-                         : d.contract.verified ? "yes" : "no"} />
-                <Field label="Proxy"
-                       value={d.contract.proxy == null ? "not read"
-                         : d.contract.proxy ? "yes" : "no"} />
-                <Field label="Deployer" value={d.contract.deployer
-                  ? short(d.contract.deployer, 8, 6) : "—"} />
               </Panel>
             )}
 
-            {d.watch && <Missing signals={d.watch.missing_signals} />}
+            {tab === "alerts" && (
+              <>
+                <Panel title="Alert timeline"
+                       note="Every alert on this contract, newest first. Click one for a quick view with its full reasoning.">
+                  <Table
+                    head={["When", "Type", "Signal", "Buy sig", "D/F/W", "Entry MC",
+                           ...HORIZONS, "Peak"]}
+                    onRow={(i) => peek("alert", d.chain, String(d.alerts[i].id))}
+                    rows={(d.alerts ?? []).map((a) => [
+                      stamp(a.triggered_at),
+                      <Signal kind={a.alert_type} />,
+                      a.intel?.signal_score != null
+                        ? <b>{a.intel.signal_score.toFixed(0)}</b>
+                        : <span className="muted">—</span>,
+                      a.intel?.buy_significance != null
+                        ? a.intel.buy_significance.toFixed(0)
+                        : <span className="muted">—</span>,
+                      `${a.dormant_count}/${a.freshie_count}/${a.whale_count}`,
+                      usd(a.trigger_mcap),
+                      ...HORIZONS.map((h) => {
+                        const v = a.performance?.[h];
+                        return v == null ? <span className="muted">—</span>
+                          : <span className={v >= 0 ? "ok" : "bad"}>{pct(v)}</span>;
+                      }),
+                      a.peak_roi_pct != null ? pct(a.peak_roi_pct)
+                        : <span className="muted">pending</span>,
+                    ])}
+                    empty="No alert has fired on this token."
+                  />
+                </Panel>
+                <div className="grid two">
+                  <Panel title="Wallets named on alerts"
+                         note="What each alert named, in order. The Holders tab has the permanent record across every sighting.">
+                    <Table
+                      dense
+                      head={["Wallet", "Signal", "Bought", "Worth", "When"]}
+                      onRow={(i) => peek("wallet", d.chain, d.wallets[i].wallet)}
+                      rows={(d.wallets ?? []).slice(0, 25).map((w) => [
+                        <WalletLink chain={d.chain} address={w.wallet} />,
+                        <Signal kind={w.alert_type} />,
+                        usd(w.buy_usd),
+                        usd(w.worth_usd),
+                        `${ago(w.triggered_at)} ago`,
+                      ])}
+                      empty="No wallet has been recorded on an alert for this token."
+                    />
+                  </Panel>
+                  <Panel title="Signal quality on this token"
+                         note="Rates over MEASURED alerts only. A horizon nobody could read is excluded, not counted as flat.">
+                    <Table
+                      dense
+                      head={["Signal", "Horizon", "Sample", "Median", "Positive", "2x", "5x", "10x"]}
+                      rows={Object.entries(d.signal_quality ?? {}).flatMap(([kind, hz]) =>
+                        Object.entries(hz).map(([h, r]) => [
+                          <Signal kind={kind} />,
+                          h,
+                          <Sample n={r.samples} meaningful={r.meaningful} />,
+                          r.median_roi != null ? pct(r.median_roi) : "—",
+                          r.positive_rate != null ? `${r.positive_rate.toFixed(0)}%` : "—",
+                          r.x2_rate != null ? `${r.x2_rate.toFixed(0)}%` : "—",
+                          r.x5_rate != null ? `${r.x5_rate.toFixed(0)}%` : "—",
+                          r.x10_rate != null ? `${r.x10_rate.toFixed(0)}%` : "—",
+                        ]),
+                      )}
+                      empty="No alert on this token has been measured at any horizon yet."
+                    />
+                  </Panel>
+                </div>
+              </>
+            )}
+
+            {tab === "deployment" && (d.deployment
+              ? <DeploymentPanel d={d.deployment} chain={d.chain} token={d.token} />
+              : (
+                <div className="empty-explained">
+                  <span className="empty-title">No deployment record</span>
+                  <p className="muted">
+                    RayTrack's detector did not see this token launch — it may predate
+                    detection, or launch on a venue the feeds do not cover. Nothing is broken;
+                    there is simply no launch evidence to show. Deployer, launchpad and
+                    deployment signal are therefore <b>not measured</b>.
+                  </p>
+                  <p><Link className="button-link" to="/admin/deployments?tab=feed">Open Deployment Intel</Link></p>
+                </div>
+              ))}
+
+            {tab === "risk" && (
+              <>
+                {d.deployment ? <RiskPanel d={d.deployment} /> : (
+                  <Panel title="Risk and tradeability">
+                    <p className="muted">
+                      This token was never validated, so tradeability, routes, liquidity, LP,
+                      mint and freeze authority and concentration are all <b>unknown</b> — not
+                      passed. RayTrack never calls a token safe.
+                    </p>
+                    {d.holders?.top10_pct != null && (
+                      <Field label="Top 10 holders (from the last scan)"
+                             value={`${d.holders.top10_pct.toFixed(1)}%`} />
+                    )}
+                  </Panel>
+                )}
+                {d.contract && (
+                  <Panel title="Contract">
+                    <Field label="Source verified"
+                           value={d.contract.verified == null ? <DataState state="unknown" />
+                             : d.contract.verified ? "yes" : "no"} />
+                    <Field label="Proxy"
+                           value={d.contract.proxy == null ? <DataState state="unknown" />
+                             : d.contract.proxy ? "yes" : "no"} />
+                    <Field label="Deployer" value={d.contract.deployer
+                      ? <WalletLink chain={d.chain} address={d.contract.deployer} /> : "—"} />
+                  </Panel>
+                )}
+                {d.watch && <Missing signals={d.watch.missing_signals} />}
+              </>
+            )}
           </>
         );
       }}

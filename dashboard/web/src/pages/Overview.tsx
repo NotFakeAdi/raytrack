@@ -21,6 +21,9 @@
 
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import Kpi, { type Trend } from "../components/Kpi";
+import { Icon, type IconName } from "../lib/icons";
+import { Actionable, RiskCell, Tradeable } from "../lib/verdicts";
 import { lpStatus, strong, type Launchpads } from "../lib/launchpads";
 import { REFRESH, useLive } from "../lib/refresh";
 import { PinnedAndRecent } from "../components/Workspace";
@@ -42,7 +45,6 @@ import {
   num,
   usd,
 } from "../lib/ui";
-import { Term } from "../lib/glossary";
 
 interface AlertRow {
   id: number; chain: string; token: string; symbol: string | null;
@@ -95,7 +97,29 @@ interface Cmd {
   warnings: Warning[];
   overall: "HEALTHY" | "DEGRADED" | "BLOCKED";
   hours: number;
+  /** This window against the previous one; null when it could not be read. */
+  trends?: {
+    alerts: Trend & { series: number[] | null };
+    deployments: Trend & { series: number[] | null };
+    deployment_alerts: Trend;
+    wallets_seen: Trend;
+  } | null;
 }
+
+/** Part 15: the things an operator opens this page to do. Every one works:
+ *  a route that exists, or the palette opened with a narrower prompt. */
+const QUICK: { label: string; sub: string; icon: IconName; to?: string; hint?: string }[] = [
+  { label: "Search token", sub: "CA, symbol or name", icon: "search",
+    hint: "Paste a token contract, or type a symbol or name…" },
+  { label: "Search wallet", sub: "address or label", icon: "wallet",
+    hint: "Paste a wallet address…" },
+  { label: "Deployments", sub: "deployment intel", icon: "radar", to: "/admin/deployments" },
+  { label: "Wallet alerts", sub: "what fired", icon: "bell", to: "/admin/alerts" },
+  { label: "Launchpads", sub: "per platform", icon: "rocket", to: "/admin/deployments?tab=launchpads" },
+  { label: "Watchboard", sub: "live watches", icon: "eye", to: "/admin/live" },
+  { label: "Discover wallets", sub: "from a token's holders", icon: "compass", to: "/admin/discovery" },
+  { label: "Run holder scan", sub: "reads holders, ranks wallets", icon: "scan", to: "/admin/discovery?focus=1" },
+];
 
 function uptime(s: number): string {
   if (s < 3600) return `${Math.floor(s / 60)}m`;
@@ -103,32 +127,18 @@ function uptime(s: number): string {
   return `${Math.floor(s / 86400)}d`;
 }
 
-/** ACTIONABLE / INTELLIGENCE_ONLY / BLOCKED, in one glance.
- *
- *  Only the verified state gets a success tone. An intelligence-only row is
- *  not a smaller version of an actionable one, and colouring it like one is
- *  how a 98 over an unsellable token came to look like a trade. */
-function Act({ mode }: { mode: string | null | undefined }) {
-  const m = (mode ?? "NOT_CHECKED").toUpperCase();
-  if (m === "ACTIONABLE") return <Badge tone="ok">ACTIONABLE</Badge>;
-  if (m === "BLOCKED") return <Badge tone="bad">BLOCKED</Badge>;
-  if (m === "INTELLIGENCE_ONLY")
-    return <Badge tone="muted" title="Worth recording. Not something to act on.">INTEL ONLY</Badge>;
-  return <DataState state="not_measured" />;
-}
-
 // ----------------------------------------------------------------- layout --
 
 const DEFAULT_ORDER = [
-  "alerts", "deployments", "launchpads", "wallets", "queue", "providers",
-  "warnings", "activity", "alpha", "workspace",
+  "alerts", "wallets", "deployments", "launchpads", "queue", "providers",
+  "activity", "warnings", "alpha", "workspace",
 ] as const;
 type WidgetId = (typeof DEFAULT_ORDER)[number];
 const TITLES: Record<WidgetId, string> = {
   alerts: "Live alerts",
-  deployments: "Interesting deployments",
+  deployments: "New deployments",
   launchpads: "Launchpad activity",
-  wallets: "Wallet candidates",
+  wallets: "Wallet opportunities",
   queue: "Queue health",
   providers: "Provider health",
   activity: "Recent activity",
@@ -257,7 +267,7 @@ export default function Overview() {
               <Table
                 dense
                 head={["When", "Token", "Chain", "Trigger", "Signal",
-                       "Deployer", "Worth", "Verdict"]}
+                       "Tradeability", "Risk", "Deployer", "Wealth", "Action"]}
                 // The token page, which exists. This used to open
                 // /deployments?token=..., a filter the page never read, so
                 // the click landed on an unfiltered table.
@@ -269,13 +279,15 @@ export default function Overview() {
                   <Chain chain={r.chain} />,
                   <span className="small">{r.trigger?.replace(/_/g, " ")}</span>,
                   <Metric value={r.score} format={(v) => v.toFixed(0)} />,
+                  <Tradeable state={r.tradeability_state} />,
+                  <RiskCell level={r.risk_level} />,
                   r.deployer
                     ? <WalletLink chain={r.chain} address={r.deployer} />
                     : <DataState state="unknown" />,
                   r.deployer_worth == null
                     ? <DataState state="unknown" />
                     : usd(r.deployer_worth),
-                  <Act mode={r.actionability} />,
+                  <Actionable mode={r.actionability} />,
                 ])}
               />
             ) : (
@@ -534,11 +546,15 @@ export default function Overview() {
     ),
   };
 
+  const t = d?.trends;
+  const openPalette = (hint?: string) =>
+    window.dispatchEvent(new CustomEvent("raytrack:palette", { detail: { hint } }));
+
   return (
     <>
       <div className="page-head">
-        <h1>Command centre</h1>
-        <span className="sub">what happened, what to look at, what is wrong</span>
+        <h1>Command Centre</h1>
+        <span className="sub">What happened, what to look at, and whether anything is wrong — last {d?.hours ?? 24}h.</span>
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
         <button className={editing ? "primary" : ""}
@@ -571,39 +587,60 @@ export default function Overview() {
         </div>
       )}
 
-      <Body live={live}>
-        {(o) => (
-          <div className="stats" style={{ marginBottom: 14 }}>
-            <Stat label="Active watches" big to="/admin/live"
-                  value={<Metric value={o.watches?.active} missing="unknown" />}
-                  hint={Object.entries(o.watches?.by_chain ?? {})
-                    .map(([k, v]) => `${k} ${v}`).join(" · ") || "none running"} />
-            <Stat label="Alerts today" big to="/admin/alerts"
-                  value={<Metric value={o.alerts_window} />}
-                  hint={`${num(o.alerts_total)} all time`} />
-            <Stat label="New deployments" big to="/admin/deployments?tab=feed"
-                  value={<Metric value={dep?.funnel?.detected} />}
-                  hint={`${num(dep?.deployers?.alerted)} alerted · ${num(dep?.deployers?.unique_deployers)} deployers`} />
-            <Stat label={<Term name="Discovery Value">Interesting wallets</Term>}
-                  big to="/admin/candidates"
-                  value={<Metric value={o.candidates?.length} />}
-                  hint={`${num(o.counts?.discovered_24h)} seen in 24h`} />
-            <Stat label={<Term name="Tracking" />} big to="/admin/watches"
-                  value={<Metric value={o.tracking?.active} />}
-                  hint={`${num(o.tracking?.due_now)} due now`} />
-            <Stat label="System" big to="/admin/health"
-                  tone={o.overall === "HEALTHY" ? "ok"
-                        : o.overall === "BLOCKED" ? "bad" : "warn"}
-                  value={<span className="stat-word">
-                           {o.overall === "HEALTHY" ? "healthy"
-                            : o.overall.toLowerCase()}
-                         </span>}
-                  hint={o.warnings?.length
-                    ? `${o.warnings.length} need attention`
-                    : `up ${uptime(o.uptime_seconds)}`} />
-          </div>
-        )}
-      </Body>
+      {/* Part 14: six instruments. Each is a value, a direction against the
+          previous window, the age of the read, and a link to the page that
+          explains it. All from the one /command response. */}
+      {live.data === null && live.error ? (
+        <Body live={live}>{() => null}</Body>
+      ) : (
+        <section className="hero" aria-label="Key metrics">
+          <Kpi icon="eye" label="Active watches" to="/admin/live" live={live}
+               value={<Metric value={d?.watches?.active} missing="unknown" />}
+               hint={Object.entries(d?.watches?.by_chain ?? {})
+                 .map(([k, v]) => `${k} ${v}`).join(" · ") || (d ? "none running" : "")} />
+          <Kpi icon="bell" label={`Alerts · ${d?.hours ?? 24}h`} to="/admin/alerts?range=24h" live={live}
+               value={<Metric value={d?.alerts_window} />}
+               trend={t?.alerts} trendLabel="previous window"
+               series={t?.alerts?.series}
+               hint={d ? `${num(d.alerts_total)} all time` : undefined} />
+          <Kpi icon="radar" label="New deployments" to="/admin/deployments?tab=feed" live={live}
+               value={<Metric value={t?.deployments?.current ?? dep?.funnel?.detected} />}
+               trend={t?.deployments} trendLabel="previous window"
+               series={t?.deployments?.series}
+               hint={d ? `${num(dep?.deployers?.alerted)} alerted · ${num(dep?.deployers?.unique_deployers)} deployers` : undefined} />
+          <Kpi icon="sparkles" label="Interesting wallets" to="/admin/candidates" live={live}
+               value={<Metric value={d?.candidates?.length} />}
+               hint={d ? `suggested · ${num(t?.wallets_seen?.current ?? d.counts?.discovered_24h)} wallets seen${
+                 t?.wallets_seen?.previous != null ? ` (${num(t.wallets_seen.previous)} before)` : ""}` : undefined} />
+          <Kpi icon="target" label="Tracking" to="/admin/watches" live={live}
+               value={<Metric value={d?.tracking?.active} />}
+               hint={d ? `${num(d.tracking?.due_now)} due now · ${num(d.tracking?.checks)} checks` : undefined} />
+          <Kpi icon="heart" label="System health" to="/admin/health" live={live}
+               tone={!d ? undefined : d.overall === "HEALTHY" ? "ok"
+                     : d.overall === "BLOCKED" ? "bad" : "warn"}
+               value={d ? <span className="stat-word">{d.overall.toLowerCase()}</span> : "…"}
+               hint={d ? (d.warnings?.length
+                 ? `${d.warnings.length} subsystem${d.warnings.length === 1 ? "" : "s"} need attention`
+                 : `up ${uptime(d.uptime_seconds)}`) : undefined} />
+        </section>
+      )}
+
+      <nav className="quick" aria-label="Quick actions">
+        {QUICK.map((q) => {
+          const body = (
+            <>
+              <span className="qa-icon"><Icon name={q.icon} size={16} /></span>
+              <span>{q.label}<small>{q.sub}</small></span>
+            </>
+          );
+          return q.to ? (
+            <Link key={q.label} className="quick-act" to={q.to}>{body}</Link>
+          ) : (
+            <button key={q.label} type="button" className="quick-act"
+                    onClick={() => openPalette(q.hint)}>{body}</button>
+          );
+        })}
+      </nav>
 
       {/* Part 10: an adaptive grid. One widget per full-width row left most
           of a desktop screen empty; these fill two or three columns as the

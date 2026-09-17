@@ -1,6 +1,6 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { RouterProvider, createBrowserRouter } from "react-router-dom";
+import { Link, Navigate, RouterProvider, createBrowserRouter } from "react-router-dom";
 import App from "./App";
 import Overview from "./pages/Overview";
 import Live from "./pages/Live";
@@ -48,7 +48,7 @@ function NotFound() {
         <h1>No page here</h1>
         <p className="sub">
           Nothing lives at this address.{" "}
-          <a href="/admin/">Back to the command centre</a>
+          <Link to="/admin/">Back to the Command Centre</Link>
         </p>
       </header>
     </div>
@@ -77,6 +77,9 @@ const router = createBrowserRouter([
       { path: "wallets/:chain/:address", element: <WalletDetail /> },
       { path: "discovery", element: <Discovery /> },
       { path: "deployments", element: <Deployments /> },
+      // Launchpads is a tab of Deployment Intel with its own sidebar entry.
+      // The route exists so /admin/launchpads is a real, shareable address.
+      { path: "launchpads", element: <Navigate to="/admin/deployments?tab=launchpads" replace /> },
       { path: "deployments/launchpads/:key", element: <LaunchpadDetail /> },
       { path: "deployments/:chain/:token", element: <DeploymentDetail /> },
       { path: "scans", element: <Scans /> },

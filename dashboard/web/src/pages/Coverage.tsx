@@ -44,9 +44,10 @@ export default function Coverage() {
   return (
     <>
       <div className="page-head">
-        <h1>What RayTrack can and cannot see</h1>
+        <h1>Coverage</h1>
         <span className="sub">
-          per chain, and what each gap in the store costs
+          What RayTrack can and cannot see, per chain — and what each gap in the
+          store costs.
         </span>
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />

@@ -138,10 +138,13 @@ def _touch_registry(chain: str, addr: str, ts: int) -> None:
         "INSERT INTO wallets(chain,address,first_seen,last_seen,"
         "first_observed_ts,last_observed_ts) VALUES(?,?,?,?,?,?) "
         "ON CONFLICT (chain,address) DO UPDATE SET "
-        "last_seen=MAX(wallets.last_seen, excluded.last_seen), "
-        "first_observed_ts=MIN(COALESCE(wallets.first_observed_ts, "
+        # GREATEST/LEAST, not the two-argument MAX/MIN: that is SQLite-only
+        # and Postgres has no such function, so every sighting's registry
+        # write failed there. engine registers both names on SQLite.
+        "last_seen=GREATEST(wallets.last_seen, excluded.last_seen), "
+        "first_observed_ts=LEAST(COALESCE(wallets.first_observed_ts, "
         "excluded.first_observed_ts), excluded.first_observed_ts), "
-        "last_observed_ts=MAX(COALESCE(wallets.last_observed_ts, 0), "
+        "last_observed_ts=GREATEST(COALESCE(wallets.last_observed_ts, 0), "
         "excluded.last_observed_ts)",
         (chain, addr, ts, ts, ts, ts), write=True)
 

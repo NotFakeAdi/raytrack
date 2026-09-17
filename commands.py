@@ -967,12 +967,28 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
                         t["mcap"] = s["mcap_usd"]
                         t["mcap_age"] = age
 
+            # Part 35: then the bot's OWN recent reading, before any provider.
+            # The watch sweep keeps the last market read per token in
+            # `market._cache`; a row the store had nothing fresh for is very
+            # often one the sweep read a few minutes ago. Same ten-minute bar,
+            # and the age travels with the row just as a snapshot's does.
+            nowts = int(time.time())
+            for t in shown:
+                if t.get("mcap"):
+                    continue
+                hit = market._cache.get(t.get("mint") or "")
+                if hit and isinstance(hit[1], dict) and hit[1].get("marketCap"):
+                    age = nowts - int(hit[0])
+                    if 0 <= age <= SNAPSHOT_FRESH:
+                        t["mcap"] = hit[1]["marketCap"]
+                        t["mcap_age"] = age
+
             async def dex(t):
                 try:
                     t["mcap"] = (await market.get_market(client, t["mint"]) or {}).get("marketCap")
                 except Exception:
                     t["mcap"] = None
-            # Only the rows the store could not answer.
+            # Only the rows the store and the cache could not answer.
             await asyncio.gather(*(dex(t) for t in shown if not t.get("mcap")))
 
             if blanks := [t for t in shown if not t.get("mcap")]:

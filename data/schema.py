@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 
 
 # --------------------------------------------------------------- reference --
@@ -1333,6 +1333,11 @@ INDEXES = [
     # The 24h window scan: every alert this room got since a cutoff. Without
     # it the report reads the whole alerts table once per tracked chat.
     "CREATE INDEX IF NOT EXISTS ix_alerts_chat_ts ON alerts(chat_id, triggered_at)",
+    # "alerts in the last N hours" across every room: the Command Centre's
+    # count and trend, the alerts list's time filter and repo.overview. The
+    # two indexes above both lead with another column, so each of those read
+    # the whole table.
+    "CREATE INDEX IF NOT EXISTS ix_alerts_ts ON alerts(triggered_at)",
 ]
 
 

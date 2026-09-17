@@ -685,6 +685,14 @@ forbids editing tests to make them pass, and each is a real signal):
 > `test_commands.py` has 17 stale failures; `test_policy.py` and
 > `test_parse.py` are manual live scripts. See PRODUCTION_REPORT.md
 > §12.6 and §13d. The table above is the Phase 1 record.
+>
+> **Status 2026-09-17 (`.149`):** `tests.py`, `test_commands.py` (45/45),
+> `test_cards.py`, `test_discord.py` and `pytest` all pass;
+> `test_policy.py` and `test_parse.py` remain manual live scripts. §14's
+> Postgres architecture has now been exercised on a local Postgres 16 and
+> needed four fixes (PRODUCTION_REPORT.md §13k); production still runs
+> SQLite. The dashboard proposed in §17 was redesigned and verified in a
+> browser at five widths (§13k).
 
 Recommended Phase 2 opener: fix `test_policy.py`'s double (restores real
 cluster coverage) and decide whether `dcord/` is supported or removed. Both

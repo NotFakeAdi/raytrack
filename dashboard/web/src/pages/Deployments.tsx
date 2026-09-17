@@ -649,8 +649,15 @@ export default function Deployments() {
             className="ghost"
             onClick={() =>
               void download(
-                `/deployments/export?fmt=${f}&window=${window_}` +
-                  (trigger ? `&trigger=${trigger}` : ""),
+                // Part 52: every filter on this page, not only the window and
+                // trigger -- a Solana, ACTIONABLE-only view used to download
+                // every chain's alerts.
+                `/deployments/export?${new URLSearchParams(
+                  Object.entries({
+                    fmt: f, window: window_, trigger, chain, protocol,
+                    tradeability, risk, actionability, min_score: minScore,
+                  }).filter(([, v]) => v !== "" && v != null) as [string, string][],
+                )}`,
               )
             }
           >

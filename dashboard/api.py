@@ -2293,14 +2293,28 @@ def deployments_deployer(chain: str, address: str,
 @router.get("/deployments/export")
 def deployments_export(fmt: str = Query("txt"), window: str = Query("7d"),
                        trigger: str | None = None,
+                       chain: str | None = None,
+                       protocol: str | None = None,
+                       tradeability: str | None = None,
+                       risk: str | None = None,
+                       actionability: str | None = None,
+                       min_score: float | None = None,
                        limit: int = Query(2000, le=5000),
                        authorization: str | None = Header(default=None)):
     """§45. The export matches the filter -- a download that quietly returned
     everything while the page showed a filtered view is a file that does not
-    say what the reader thinks it says."""
+    say what the reader thinks it says.
+
+    Part 52: it took the window and trigger only, while the page it sits on
+    had grown chain, launchpad, tradeability, risk, actionability and signal
+    filters -- so a Solana-only, ACTIONABLE-only view downloaded every chain.
+    """
     _auth(authorization)
     rows = deploy_export.gather(since=_deploy_since(window), trigger=trigger,
-                                limit=limit)
+                                limit=limit, chain=chain, protocol=protocol,
+                                tradeability=tradeability, risk=risk,
+                                actionability=actionability,
+                                min_score=min_score)
     out = deploy_export.render(fmt, rows)
     if out is None:
         raise HTTPException(400, f"fmt must be one of {deploy_export.FORMATS}")

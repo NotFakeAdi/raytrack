@@ -357,7 +357,13 @@ def token_performance(limit: int = 50, chain: str | None = None,
         # The bot's own newer reading wins, as on the token page and the
         # watchboard -- one rule for "latest", so the three never disagree.
         cached = _cached_market(r["token"])
+        measure = "mcap"
         if cached and (cached.get("ts") or 0) >= (s.get("ts") or 0):
+            # FDV stands in only when no market cap was reported, and SAYS it
+            # does: for a token with a locked or unminted supply the two can
+            # differ by an order of magnitude, and the column is headed MC.
+            if cached.get("mcap_usd") is None and cached.get("fdv_usd") is not None:
+                measure = "fdv"
             s = {"ts": cached["ts"],
                  "mcap_usd": (cached.get("mcap_usd") if cached.get("mcap_usd") is not None
                               else cached.get("fdv_usd")),
@@ -369,6 +375,7 @@ def token_performance(limit: int = 50, chain: str | None = None,
         # the page shows as not measured rather than as zero holders.
         r["holder_count"] = t.get("holder_count")
         r["mcap_usd"] = s.get("mcap_usd")
+        r["mcap_measure"] = measure if s.get("mcap_usd") is not None else None
         r["liquidity_usd"] = s.get("liquidity_usd")
         r["volume24h"] = s.get("volume24h")
         r["market_ts"] = s.get("ts")
@@ -1977,6 +1984,27 @@ def search(q: str, limit: int = 12) -> dict:
                 r["sub"] = f"${v['symbol']} · {r['sub']}"
                 r["symbol"] = v["symbol"]
 
+    # Part 45: launchpads by name. From the SUPPORTED registry only, so a
+    # retired platform cannot be found and opened; matched on the platform's
+    # own key, name and aliases -- this is finding a page, not attributing a
+    # token, so a name is exactly the right key here.
+    if not looks_evm and not looks_hash and not looks_sol:
+        try:
+            from intel import launchpads as _lp
+            from . import deploy_settings as _ds
+            for k in _ds._protocol_keys():
+                p = _lp.get(k, include_retired=False) or {}
+                names = [k, str(p.get("display_name") or "").lower(),
+                         *(p.get("aliases") or ())]
+                if any(n and (n.startswith(low) or low in n) for n in names):
+                    # Not the registry's `detection` word: that is a
+                    # default from before anything was seen, and a search
+                    # result is no place to state live coverage.
+                    add("launchpad", p.get("chain") or "solana", k,
+                        p.get("display_name") or k, "launchpad")
+        except Exception:                                    # noqa: BLE001
+            pass
+
     seen, uniq = set(), []
     for r in out:
         k = (r["kind"], r["chain"], str(r["id"]))
@@ -1988,7 +2016,8 @@ def search(q: str, limit: int = 12) -> dict:
     # §31 asks for results GROUPED by type. Grouped here rather than in the
     # page, so the ordering and the labels cannot drift from what the search
     # actually returns.
-    order = ["token", "deployment", "wallet", "alert", "scan", "user"]
+    order = ["token", "deployment", "launchpad", "wallet", "alert", "scan",
+             "user"]
     groups: dict = {}
     for r in uniq:
         groups.setdefault(r["kind"], []).append(r)
@@ -2000,7 +2029,7 @@ def search(q: str, limit: int = 12) -> dict:
 
 _KIND_LABELS = {"token": "Tokens", "deployment": "Deployments",
                 "wallet": "Wallets", "alert": "Alerts", "scan": "Scans",
-                "user": "Users"}
+                "user": "Users", "launchpad": "Launchpads"}
 
 
 # ------------------------------------------------------------- api usage ----

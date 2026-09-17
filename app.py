@@ -2043,6 +2043,12 @@ async def health():
                              "bnb": "unsupported", "robinhood": "unsupported"},
             "lp_lock": "not establishable by this build on any chain",
         }
+        # Public route: both per-room breakdowns are keyed by Telegram chat
+        # id. Nothing a probe reads needs WHICH room -- "room 1 stops on the
+        # chain, room 2 on the protocol" diagnoses exactly as well -- and a
+        # public endpoint has no business publishing private group ids. The
+        # admin API (`/intel/deployments/queue`) keeps the real keys.
+        di = _anonymise_rooms(di)
         state["deployintel"] = di
         # Collection no longer depends on anybody listening, so staleness is
         # checked whether or not a chat has alerts on. It used to be gated on
@@ -2100,6 +2106,32 @@ def _claude_health() -> dict:
         return claude.health()
     except Exception as e:
         return {"configured": False, "error": type(e).__name__}
+
+
+def _anonymise_rooms(di: dict) -> dict:
+    """The deployment block with chat ids replaced by "room N".
+
+    One numbering for both breakdowns, by sorted id, so "room 1" is the same
+    room in `per_chat` and in `alert_diagnosis.per_chat`. Returns new dicts
+    rather than editing in place: `deploy_worker.health()` is a shallow copy,
+    and its nested `per_chat` is the worker's own, which the admin route reads.
+    """
+    def _id(k) -> str:
+        return str(k).split(":", 1)[-1]
+
+    out = dict(di)
+    diag = out.get("alert_diagnosis")
+    blocks = [out.get("per_chat"),
+              diag.get("per_chat") if isinstance(diag, dict) else None]
+    ids = sorted({_id(k) for b in blocks if isinstance(b, dict) for k in b})
+    label = {cid: f"room {n}" for n, cid in enumerate(ids, 1)}
+    if isinstance(out.get("per_chat"), dict):
+        out["per_chat"] = {label[_id(k)]: v for k, v in out["per_chat"].items()}
+    if isinstance(diag, dict) and isinstance(diag.get("per_chat"), dict):
+        diag = dict(diag)
+        diag["per_chat"] = {label[_id(k)]: v for k, v in diag["per_chat"].items()}
+        out["alert_diagnosis"] = diag
+    return out
 
 
 def _api_health() -> dict:

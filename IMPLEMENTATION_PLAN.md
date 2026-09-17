@@ -552,6 +552,12 @@ lifecycle tabs whose counts match their rows, value-coverage and creation
 precision on the queue view, and a callback gate in the bot. See
 `PRODUCTION_REPORT.md` §13i.
 
+**`.147`:** the parts `.145` left partial -- `/walletcheck`'s stored record,
+a Candidates Tracked tab, launchpads in search, Columns on Tokens and Wallet
+alerts, suggested saved views, an export that honours every filter, launch
+kind in queue triage, GeckoTerminal and Telegram usage made readable, chat ids
+off public `/health`. See §13j.
+
 ## 18. Proposed Claude architecture
 
 Greenfield; nothing exists today. Claude should sit **beside** the deterministic

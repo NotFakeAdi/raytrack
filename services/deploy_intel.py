@@ -630,7 +630,16 @@ def priority_stats(event: dict, deployer: str | None = None) -> dict:
         "best_prior_roi": None,
         "funding_gap_seconds": None,
         "funding_usd": None,
+        # Part 33: what kind of launch, both free on the event. Read BEFORE
+        # the early return below, because a pool with no deployer yet is
+        # exactly the row these two exist to rank.
+        "launchpad": None,
+        "creation_state": event.get("creation_state"),
     }
+    if event.get("dex"):
+        lp = launchpads.attribute(venue=event.get("dex"))
+        if lp.get("protocol") not in (None, launchpads.UNKNOWN):
+            out["launchpad"] = lp["protocol"]
     ts = event.get("deployed_at") or event.get("detected_at")
     if ts:
         out["age_seconds"] = max(0, int(time.time()) - int(ts))

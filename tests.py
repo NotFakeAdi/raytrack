@@ -26101,6 +26101,330 @@ def test_the_dashboard_shell_mounts_one_quick_view_and_the_new_detail_routes():
           nav.index("deployments\\/launchpads") < nav.index("deployments\\/([^/]+)\\/([^/]+)"), True)
 
 
+# =============================================================================
+# .147: the parts left PARTIAL after .145/.146.
+# =============================================================================
+
+def test_public_health_names_rooms_not_chat_ids():
+    """Part 39. Public /health published both groups' Telegram chat ids as
+    keys of the per-chat breakdowns. The rooms are numbered instead, the same
+    number in both breakdowns, and the worker's own state is left untouched
+    because the admin route reads it with the real ids."""
+    import app as _app
+    worker_per_chat = {"chat:-1001111111111": {"NO_TRIGGER": 3},
+                       "chat:-1002222222222": {"CHAIN_DISABLED": 2}}
+    di = {"per_chat": worker_per_chat,
+          "alert_diagnosis": {"per_chat": {"-1001111111111": {"NO_TRIGGER": 1},
+                                           "-1002222222222": {"PROTOCOL_EXCLUDED": 4}},
+                              "examined": 5},
+          "detected": 9}
+    out = _app._anonymise_rooms(di)
+    text = str(out)
+    check("no chat id survives in the public block",
+          "1111111111" in text or "2222222222" in text, False)
+    check("the breakdown is still there, per room",
+          sorted(out["per_chat"]), ["room 1", "room 2"])
+    check("room N is the same room in both breakdowns",
+          (out["per_chat"]["room 1"], out["alert_diagnosis"]["per_chat"]["room 1"]),
+          ({"NO_TRIGGER": 3}, {"NO_TRIGGER": 1}))
+    check("the worker's own per-chat keys are untouched",
+          sorted(worker_per_chat), ["chat:-1001111111111", "chat:-1002222222222"])
+    check("the input's diagnosis keeps its ids for the admin route",
+          "-1001111111111" in di["alert_diagnosis"]["per_chat"], True)
+    check("everything else passes through", out["detected"], 9)
+    check("a block without rooms is fine", _app._anonymise_rooms({"x": 1}), {"x": 1})
+
+
+def test_the_new_pools_feed_is_metered_per_page():
+    """Part 36. API usage showed GeckoTerminal at 7 calls in a day while it
+    fed 147,511 stored launches: the feed counted its calls on the pass and
+    never recorded them. Each page is now a usage row, a 429 as rate limited."""
+    import asyncio
+    from services import deploy_feed
+    from data import usage
+    seen = []
+    real = usage.record
+    usage.record = lambda source, category, **kw: seen.append((source, category, kw))
+
+    class R:
+        def __init__(self, code, body):
+            self.status_code, self._b = code, body
+
+        def json(self):
+            return self._b
+
+    class Client:
+        def __init__(self, answers):
+            self.answers = list(answers)
+
+        async def get(self, *a, **k):
+            return self.answers.pop(0)
+
+    real_pause = deploy_feed.PAGE_PAUSE
+    deploy_feed.PAGE_PAUSE = 0
+    try:
+        asyncio.run(deploy_feed.poll(
+            Client([R(200, {"data": []})]), "solana", pages=1))
+        check("a page is one usage row", len(seen), 1)
+        check("recorded as geckoterminal new_pools on its chain",
+              (seen[0][0], seen[0][1], seen[0][2].get("chain")),
+              ("geckoterminal", "new_pools", "solana"))
+        check("a 200 is ok", seen[0][2].get("ok"), True)
+        seen.clear()
+        asyncio.run(deploy_feed.poll(
+            Client([R(429, {})]), "solana", pages=1))
+        check("a 429 is recorded", len(seen), 1)
+        check("as a rate-limited failure",
+              (seen[0][2].get("ok"), seen[0][2].get("rate_limited"),
+               seen[0][2].get("status")), (False, True, "429"))
+    finally:
+        usage.record = real
+        deploy_feed.PAGE_PAUSE = real_pause
+
+
+def test_telegram_usage_names_the_kind_of_refusal():
+    """Part 36. 63 of 451 Telegram calls failed in a day and API usage could
+    only say "400" or "403". The status now carries the classified kind."""
+    import asyncio
+    import commands as cmds
+    seen = []
+    real = cmds._meter_tg
+    cmds._meter_tg = lambda method, **kw: seen.append(kw)
+
+    class R:
+        def __init__(self, code, body):
+            self.status_code, self._b = code, body
+
+        def json(self):
+            return self._b
+
+    class C:
+        def __init__(self, r):
+            self.r = r
+
+        async def post(self, *a, **k):
+            return self.r
+
+    try:
+        asyncio.run(cmds.tg(C(R(403, {"ok": False, "description":
+                                      "Forbidden: bot was blocked by the user"})),
+                            "sendMessage", chat_id=1, text="x"))
+        check("a blocked send says so in the status",
+              seen[0].get("status"), f"403 {cmds.TG_BLOCKED}")
+        seen.clear()
+        asyncio.run(cmds.tg(C(R(400, {"ok": False, "description":
+                                      "Bad Request: can't parse entities"})),
+                            "sendMessage", chat_id=1, text="x"))
+        check("a markup fault is named, not a bare 400",
+              seen[0].get("status"), f"400 {cmds.TG_BAD_MARKUP}")
+    finally:
+        cmds._meter_tg = real
+
+
+def test_a_launchpad_venue_and_a_proven_creation_earn_triage_priority():
+    """Part 33 names "known launchpad" and "confirmed launches". Neither was a
+    priority input, and 33.6% of launchpad launches were assessed before they
+    went stale. Both now lift a real launch above an unattributed pool or an
+    unproven mint -- and neither outranks a known rich deployer."""
+    from intel import deploy_priority as dp
+    plain = dp.score({"liq_usd": 5_000, "age_seconds": 60})
+    venue = dp.score({"liq_usd": 5_000, "age_seconds": 60, "launchpad": "pump_fun"})
+    proven = dp.score({"liq_usd": 5_000, "age_seconds": 60,
+                       "creation_state": "CREATION_CONFIRMED"})
+    refuted = dp.score({"liq_usd": 5_000, "age_seconds": 60,
+                        "creation_state": "CREATION_REFUTED"})
+    rich = dp.score({"deployer_worth": 3_000_000, "age_seconds": 60})
+    check("a launchpad venue ranks above the same unattributed pool",
+          venue.score > plain.score, True)
+    check("by exactly the launchpad weight",
+          round(venue.score - plain.score, 1), dp.WEIGHTS["launchpad"])
+    check("a proven creation ranks above an unproven one",
+          proven.score > plain.score, True)
+    check("a refuted creation earns nothing for it", refuted.score, plain.score)
+    check("and a rich deployer still outranks a venue with a pool",
+          rich.score > venue.score, True)
+    check("the reason is written down", any("venue" in w for w in venue.why), True)
+
+
+def test_priority_inputs_read_the_launch_kind_before_the_deployer():
+    """The pool feed usually has no deployer yet, and `priority_stats`
+    returns early without one. The launch kind is read before that return,
+    or the rows it exists for would never get it."""
+    from services import deploy_intel
+    _dep_reset()
+    s = deploy_intel.priority_stats(
+        {"chain": "solana", "token": "So1Pri" + "p" * 38, "dex": "pump-fun",
+         "detected_at": 1_789_000_000}, None)
+    check("a pump.fun venue is read without a deployer", s["launchpad"], "pump_fun")
+    s2 = deploy_intel.priority_stats(
+        {"chain": "base", "token": "0x" + "b" * 40,
+         "creation_state": "CREATION_CONFIRMED", "detected_at": 1_789_000_000}, None)
+    check("a proven creation is read without a deployer",
+          s2["creation_state"], "CREATION_CONFIRMED")
+    s3 = deploy_intel.priority_stats(
+        {"chain": "solana", "token": "So1Pri" + "q" * 38, "dex": "raydium",
+         "detected_at": 1_789_000_000}, None)
+    check("an AMM that is not a launchpad venue attributes nothing", s3["launchpad"], None)
+
+
+def test_the_deployment_export_holds_the_filtered_page():
+    """Part 52. The export took the window and trigger only, while the page
+    had grown chain, launchpad, tradeability, risk, actionability and signal
+    filters -- a Solana-only view downloaded every chain."""
+    import time as _t
+    from data import deploy_store as dst, engine
+    from services import deploy_export
+    _dep_reset()
+    now = int(_t.time())
+    for chain, tok in (("solana", "So1Exp" + "e" * 38), ("base", "0x" + "e" * 40)):
+        dst.record_deployment(
+            {"chain": chain, "token": tok, "symbol": chain[:3].upper(),
+             "kind": "pool_created", "source": "t", "detected_at": now - 60},
+            None, stage=1)
+        did = engine.scalar("SELECT id AS n FROM deployments WHERE token=?", (tok,))
+        dst.record_alert(did, chain=chain, token=tok, chat_id=-1,
+                         trigger="rich_deploy", score=70)
+    both = deploy_export.gather(since=now - 3600)
+    only = deploy_export.gather(since=now - 3600, chain="solana")
+    check("unfiltered, both chains", len(both), 2)
+    check("with the page's chain filter, only that chain",
+          [r["chain"] for r in only], ["solana"])
+    check("an empty filter value is no filter",
+          len(deploy_export.gather(since=now - 3600, chain="", protocol=None)), 2)
+    page = __import__("io").open("dashboard/web/src/pages/Deployments.tsx",
+                                 encoding="utf-8").read()
+    check("the page sends its filters with the export",
+          "tradeability, risk, actionability, min_score: minScore" in page, True)
+
+
+def test_walletcheck_shows_what_raytrack_already_holds():
+    """Part 41. The dashboard's wallet page showed the stored record and
+    /walletcheck did not. `audit/` may not import services, so the reader is
+    handed in by commands.py; unset, the card has no section rather than a
+    false "not in RayTrack"."""
+    from data import registry
+    from services import wallet_intel
+    from audit import render, command as audit_cmd
+    import commands  # noqa: F401  -- installs the hook
+    _fresh_store()
+    addr = "So1Chk" + "k" * 38
+    rec = wallet_intel.stored_record("solana", addr)
+    check("an unmet wallet is known=False, not an error", rec["known"], False)
+    registry.observe("solana", addr, source="TEST")
+    registry.set_status("solana", addr, "REVIEWED", by="test")
+    rec = wallet_intel.stored_record("solana", addr)
+    check("a met wallet is known", rec["known"], True)
+    check("with its lifecycle status", rec["status"], "REVIEWED")
+    check("commands.py installed the reader",
+          audit_cmd.stored_record is wallet_intel.stored_record, True)
+
+    base = {"address": addr, "chain": "solana", "positions": [],
+            "usdTotal": 0, "positionCount": 0}
+    card = render.wallet_check({**base, "raytrack": rec}, "o")
+    check("the card has a RayTrack section", "IN RAYTRACK" in card, True)
+    check("REVIEWED reads as the dashboard's word", "APPROVED" in card, True)
+    unmet = render.wallet_check({**base, "raytrack": {"known": False}}, "o")
+    check("an unmet wallet says so", "Not in RayTrack" in unmet, True)
+    blind = render.wallet_check({**base, "raytrack": None}, "o")
+    check("an unreadable store says nothing at all", "IN RAYTRACK" in blind, False)
+
+    real = audit_cmd.stored_record
+    try:
+        audit_cmd.stored_record = None
+        check("no reader, no section", "raytrack" in audit_cmd._attach_record(dict(base)), False)
+        audit_cmd.stored_record = lambda c, a: (_ for _ in ()).throw(RuntimeError("x"))
+        check("a failing reader never fails the check",
+              audit_cmd._attach_record(dict(base))["raytrack"], None)
+    finally:
+        audit_cmd.stored_record = real
+
+
+def test_the_tracked_tab_counts_every_tracked_wallet():
+    """Part 19. TRACKED is the webhook list, a different store from the
+    registry. The tab lists every tracked address, with or without a wallets
+    row, and its count is that list's length -- on Solana, and zero elsewhere."""
+    import store as _tracked
+    from data import registry
+    from services import wallet_intel
+    _fresh_store()
+    have = "So1Trk" + "a" * 38
+    bare = "So1Trk" + "b" * 38
+    registry.observe("solana", have, source="TEST")
+    real = _tracked._cache
+    _tracked._cache = {have: {"tier": "A"}, bare: {"tier": "B"}}
+    try:
+        rows = wallet_intel.candidates(tab="tracked")
+        counts = wallet_intel.candidate_counts()
+        check("every tracked wallet is a row", sorted(r["address"] for r in rows),
+              sorted([have, bare]))
+        check("and the count is those rows", counts["tracked"], len(rows))
+        check("another chain has none", wallet_intel.candidate_counts("base")["tracked"], 0)
+        check("the tab is offered on the page",
+              '["tracked", "Tracked"' in __import__("io").open(
+                  "dashboard/web/src/pages/Candidates.tsx", encoding="utf-8").read(), True)
+    finally:
+        _tracked._cache = real
+
+
+def test_search_finds_a_launchpad_by_name_and_never_a_retired_one():
+    """Part 45. Launchpads were not searchable. They are found from the
+    supported registry only, so a retired platform cannot be opened."""
+    from services import query_service as q
+    _fresh_store()
+    got = q.search("pump")
+    lps = [r for r in got.get("results", []) if r["kind"] == "launchpad"]
+    check("pump finds Pump.fun", [r["id"] for r in lps][:1], ["pump_fun"])
+    check("grouped under Launchpads",
+          any(g["kind"] == "launchpad" for g in got.get("groups", [])), True)
+    gone = q.search("moonit")
+    check("a retired launchpad is not a result",
+          [r for r in gone.get("results", []) if r["kind"] == "launchpad"], [])
+    box = __import__("io").open("dashboard/web/src/components/SearchBox.tsx",
+                                encoding="utf-8").read()
+    check("the result opens the launchpad page",
+          "/admin/deployments/launchpads/${h.id}" in box, True)
+
+
+def test_tokens_and_wallet_alerts_offer_the_columns_control():
+    """Part 9. Columns could be hidden on Dormant, Rankings, Wallets and
+    Watchers but not on the two busiest lists."""
+    import io as _io
+    for page in ("Tokens", "Alerts"):
+        src = _io.open(f"dashboard/web/src/pages/{page}.tsx", encoding="utf-8").read()
+        check(f"{page} uses the shared column choice", "useColumnChoice(" in src, True)
+        check(f"{page} renders the chooser", "<ColumnChooser" in src, True)
+    ws = _io.open("dashboard/web/src/components/Workspace.tsx", encoding="utf-8").read()
+    check("saved views offer the Part 46 examples", "Dormant 180D+" in ws, True)
+
+
+def test_the_tokens_list_says_when_fdv_stands_in_for_market_cap():
+    """Part 1. The list's MC column fell back to FDV whenever a reading had
+    no market cap, and said nothing -- for a token with locked supply the two
+    differ by an order of magnitude. The substitution is now labelled."""
+    import time as _t
+    from data import repo
+    from services import query_service as q
+    _fresh_store()
+    tok = "So1Fdv" + "f" * 38
+    repo.record_alert("solana", tok, "whale", symbol="FDV", trigger_mcap=1.0)
+    real = q._cached_market
+    try:
+        q._cached_market = lambda *k: {"ts": int(_t.time()), "mcap_usd": None,
+                                       "fdv_usd": 5_000_000.0,
+                                       "liquidity_usd": 1.0, "volume24h": 2.0}
+        row = next(r for r in q.token_performance(limit=10)["tokens"] if r["token"] == tok)
+        check("the value is shown", row["mcap_usd"], 5_000_000.0)
+        check("and marked as FDV", row["mcap_measure"], "fdv")
+        q._cached_market = lambda *k: {"ts": int(_t.time()), "mcap_usd": 3_000_000.0,
+                                       "fdv_usd": 5_000_000.0,
+                                       "liquidity_usd": 1.0, "volume24h": 2.0}
+        row = next(r for r in q.token_performance(limit=10)["tokens"] if r["token"] == tok)
+        check("a reported market cap is used as itself", (row["mcap_usd"], row["mcap_measure"]),
+              (3_000_000.0, "mcap"))
+    finally:
+        q._cached_market = real
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

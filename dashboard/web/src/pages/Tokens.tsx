@@ -10,6 +10,7 @@ import {
 } from "../lib/ui";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import ClearFilters from "../components/ClearFilters";
+import { ColumnChooser, useColumnChoice } from "../lib/columns";
 
 interface T {
   chain: string; token: string; symbol: string | null; name: string | null;
@@ -22,11 +23,24 @@ interface T {
   market_freshness: string;
   /** From the newest stored market reading; null when none was ever taken. */
   mcap_usd: number | null; liquidity_usd: number | null;
+  /** "fdv" when no market cap was reported and FDV stands in for it. */
+  mcap_measure?: "mcap" | "fdv" | null;
   volume24h: number | null; market_ts: number | null;
   last_activity: number | null;
 }
 
 const FILTER_KEYS = ["chain", "sort", "min_alerts", "q"] as const;
+/** Part 9: the market view's columns, each of which can be hidden. The token
+ *  itself is the row's identity and is never hidden. */
+const MARKET_COLS = [
+  { key: "token", label: "Token" }, { key: "name", label: "Name" },
+  { key: "chain", label: "Chain" }, { key: "mcap", label: "MC" },
+  { key: "liquidity", label: "Liquidity" }, { key: "volume", label: "Volume 24h" },
+  { key: "holders", label: "Holders" }, { key: "alerts", label: "Alerts" },
+  { key: "watch", label: "Watch" }, { key: "last", label: "Last activity" },
+];
+const ALL_ON = () => true;
+const TOKEN_LOCKED = (c: { key: string }) => c.key === "token";
 const VIEWS = ["market", "outcomes"] as const;
 
 const PAGE = 100;
@@ -51,6 +65,7 @@ export default function Tokens() {
   const [minAlerts, setMinAlerts] = useUrlState<string>("min_alerts", "1");
   const [q, setQ] = useUrlState<string>("q", "");
   const [view, setView] = useUrlState<(typeof VIEWS)[number]>("view", "market", VIEWS);
+  const marketCols = useColumnChoice("tokens-market", MARKET_COLS, ALL_ON, TOKEN_LOCKED);
   // Typed into a local box and written to the URL once typing pauses. Written
   // per keystroke, every letter of a contract address was a new request.
   const [typed, setTyped] = useState(q);
@@ -101,12 +116,13 @@ export default function Tokens() {
                onChange={(e) => setTyped(e.target.value)} />
         <ClearFilters keys={FILTER_KEYS} labels={{ min_alerts: "min alerts", q: "search" }} />
         <span className="spacer" />
-        <label>Columns</label>
+        <label>View</label>
         <select value={view}
                 onChange={(e) => setView(e.target.value as (typeof VIEWS)[number])}>
           <option value="market">market</option>
           <option value="outcomes">alert outcomes</option>
         </select>
+        {view === "market" && <ColumnChooser choice={marketCols} />}
               <span className="spacer" />
         <SavedViews page="tokens" />
       </div>
@@ -123,27 +139,32 @@ export default function Tokens() {
           {(d) => (
             <Table
               head={view === "market"
-                ? ["Token", "Name", "Chain", "MC", "Liquidity", "Volume 24h",
-                   "Holders", "Alerts", "Watch", "Last activity"]
+                ? marketCols.visible.map((c) => c.label)
                 : ["Token", "Chain", "", "Alerts", "Dormant", "Freshie",
                    "Whale", "First", "Last", "Peak ROI", "Drawdown"]}
               onRow={(i) => peek("token", d.tokens[i].chain, d.tokens[i].token)}
               rows={d.tokens.map((t) => view === "market"
-                ? [
-                    <TokenLink chain={t.chain} token={t.token} symbol={t.symbol} />,
-                    t.name ? <span className="small">{t.name}</span>
+                ? marketCols.visible.map((c) => ({
+                    token: <TokenLink chain={t.chain} token={t.token} symbol={t.symbol} />,
+                    name: t.name ? <span className="small">{t.name}</span>
                       : <span className="muted">—</span>,
-                    <Chain chain={t.chain} />,
-                    <Reading v={t.mcap_usd} ts={t.market_ts} fresh={t.market_freshness} />,
-                    <Reading v={t.liquidity_usd} ts={t.market_ts} fresh={t.market_freshness} />,
-                    <Reading v={t.volume24h} ts={t.market_ts} fresh={t.market_freshness} />,
-                    t.holder_count != null ? num(t.holder_count)
+                    chain: <Chain chain={t.chain} />,
+                    mcap: <span>
+                      <Reading v={t.mcap_usd} ts={t.market_ts} fresh={t.market_freshness} />
+                      {t.mcap_measure === "fdv" && (
+                        <span className="muted small"
+                              title="No market cap was reported for this reading; this is fully diluted value."> FDV</span>
+                      )}
+                    </span>,
+                    liquidity: <Reading v={t.liquidity_usd} ts={t.market_ts} fresh={t.market_freshness} />,
+                    volume: <Reading v={t.volume24h} ts={t.market_ts} fresh={t.market_freshness} />,
+                    holders: t.holder_count != null ? num(t.holder_count)
                       : <DataState state="not_measured" note="Holders were never read for this token." />,
-                    <b>{num(t.alerts)}</b>,
-                    t.watching ? <Badge tone="ok">watching</Badge>
+                    alerts: <b>{num(t.alerts)}</b>,
+                    watch: t.watching ? <Badge tone="ok">watching</Badge>
                       : <span className="muted">—</span>,
-                    t.last_activity ? `${ago(t.last_activity)} ago` : "—",
-                  ]
+                    last: t.last_activity ? `${ago(t.last_activity)} ago` : "—",
+                  } as Record<string, React.ReactNode>)[c.key])
                 : [
                     <TokenLink chain={t.chain} token={t.token} symbol={t.symbol} />,
                     <Chain chain={t.chain} />,

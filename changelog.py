@@ -16,6 +16,28 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.17.147",
+        "headline": "/walletcheck shows what RayTrack already knows",
+        "fixed": [
+            "<b>/walletcheck now says whether RayTrack knows the wallet.</b> "
+            "Under the live read, a short section gives its stage (observed, "
+            "candidate, approved, watcher), whether the bot tracks it, how "
+            "many alerted tokens it has been seen in, and when it was last "
+            "seen. It costs no extra calls, and a wallet the bot has never "
+            "met says so.",
+            "<b>New launches on a known launchpad are checked sooner.</b> "
+            "A launch on a supported launchpad, or a token the chain proved "
+            "was just created, now moves ahead of unattributed pools in the "
+            "queue. A known wealthy deployer still comes first.",
+        ],
+        "notes": [
+            "<b>No change to alert thresholds or to what triggers an "
+            "alert.</b> The rest is behind the scenes: the dashboard's "
+            "deployment export now matches the filters on screen, and the "
+            "public health page no longer shows group chat IDs.",
+        ],
+    },
+    {
         "version": "2026.09.16.146",
         "headline": "Robinhood launch detection catches up again",
         "fixed": [

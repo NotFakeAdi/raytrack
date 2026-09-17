@@ -16,6 +16,13 @@ from audit import render as audit_render
 from audit.render import _left, quoted
 from audit import watch
 from audit import command as audit_cmd
+# Part 41: /walletcheck shows the stored RayTrack record. Handed across here
+# because `audit/` may not import `services/`.
+try:
+    from services import wallet_intel as _wallet_intel
+    audit_cmd.stored_record = _wallet_intel.stored_record
+except Exception:                                            # noqa: BLE001
+    pass
 from services import deploy_status
 from services import deploy_settings
 from services import tracking_service
@@ -166,7 +173,12 @@ async def tg(client: httpx.AsyncClient, method: str, **payload):
     #
     # Still metered, and the 400 is still the recorded status -- it is the
     # `ok` flag that is wrong, not the row.
-    _meter_tg(method, ok=kind == TG_NOT_MODIFIED, t0=t0, status=r.status_code,
+    # The status carries the NAMED kind beside the code: "400 bad_markup" and
+    # "403 blocked" are different problems, and API usage grouped every
+    # refusal under a bare "400"/"403", so 63 failures in a day could not be
+    # told apart from the dashboard.
+    _meter_tg(method, ok=kind == TG_NOT_MODIFIED, t0=t0,
+              status=f"{r.status_code} {kind}",
               rate_limited=r.status_code == 429)
     body.setdefault("ok", False)
     body["kind"] = kind

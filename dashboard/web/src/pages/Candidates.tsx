@@ -47,12 +47,16 @@ interface Candidate {
 // Part 19. OBSERVED → SUGGESTED → CANDIDATE → APPROVED → WATCHER → TRACKED,
 // with the two ways out. Each tab's number is its own list counted by the
 // same rule on the server, so the counter and the cards can never disagree.
+/** Rows one tab shows. The tab's count is the whole stage, so a longer stage
+ *  says how much of it is on screen rather than silently stopping here. */
+const SHOWN = 60;
 const TABS: [string, string, string][] = [
   ["suggested", "Suggested", "the evidence clears the bar; nobody has decided yet"],
   ["all", "All considered", "every scored wallet not yet triaged, cleared or not"],
   ["candidate", "Candidate", "a person marked it for review"],
   ["approved", "Approved", "a person reviewed it and kept it"],
   ["watcher", "Watcher", "approved for recurring checks"],
+  ["tracked", "Tracked", "streamed live through the bot's webhook (Solana only)"],
   ["ignored", "Ignored", "a person set it aside"],
   ["snoozed", "Snoozed", "set aside for now"],
 ];
@@ -62,7 +66,7 @@ export default function Candidates() {
   const [chain] = useUrlState<string>("chain", "");
   const [, peek] = usePeek();
   const live = useLive<{ rows: Candidate[]; counts: Record<string, number> }>(
-    `/intel/candidates?limit=60&tab=${tab}${chain ? `&chain=${chain}` : ""}`,
+    `/intel/candidates?limit=${SHOWN}&tab=${tab}${chain ? `&chain=${chain}` : ""}`,
     { interval: 90, isEmpty: (d) => !(d as { rows: unknown[] }).rows?.length },
   );
   const nav = useNavigate();
@@ -91,13 +95,18 @@ export default function Candidates() {
           </button>
         ))}
         <span className="tabs-note muted small">
-          Tracked wallets are the bot's own list — see <a href="/admin/wallets">Wallets</a>.
+          Tracked is the bot's own webhook list, not a registry stage.
         </span>
       </div>
 
       <div className="filters">
         <ChainTabs />
         <span className="note">{TABS.find((t) => t[0] === tab)?.[2]}</span>
+        {counts?.[tab] != null && live.data?.rows && counts[tab] > live.data.rows.length && (
+          <span className="note warn">
+            showing {live.data.rows.length} of {counts[tab]} — highest discovery value first
+          </span>
+        )}
         {th && (
           <span className="note">
             Bar: discovery ≥ {th.min_value} · ≥ {th.min_observations} sightings ·
@@ -126,8 +135,11 @@ export default function Candidates() {
                 <header>
                   <WalletLink chain={c.chain} address={c.address} />
                   <Chain chain={c.chain} />
+                  {/* On Tracked, "considered" would claim a discovery review
+                      that most webhook wallets never had. */}
                   <Badge tone={c.recommend?.recommended ? "ok" : "muted"}>
-                    {c.recommend?.recommended ? "suggested" : "considered"}
+                    {c.recommend?.recommended ? "suggested"
+                      : tab === "tracked" ? "tracked" : "considered"}
                   </Badge>
                   <span className="spacer" />
                   <Badge tone="info">{c.status.toLowerCase()}</Badge>

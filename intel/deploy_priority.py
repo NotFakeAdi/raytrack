@@ -45,6 +45,15 @@ WEIGHTS = {
     "first_deploy": 8,       # never deployed before, as far as we know
     "liquidity": 15,         # the old sole criterion, now capped
     "freshness": 10,         # detected while it is still actionable
+    # Part 33 names both. What a launch IS, rather than who made it: a pool on
+    # a supported launchpad's venue, or a mint the chain's own state proved
+    # was a creation. Worth less than any WHO signal on purpose -- they say
+    # "a real launch", not "an important one" -- but they lift a real launch
+    # above an unattributed pool and an unproven mint, which is where the
+    # budget went. Measured 2026-09-16: 33.6% of launchpad launches were
+    # assessed before going stale.
+    "launchpad": 8,          # the venue belongs to a supported launchpad
+    "creation_confirmed": 8, # the mint scan proved this was a creation
 }
 
 # Wealth bands, in dollars. A wallet at the top band is the §14 case.
@@ -152,7 +161,19 @@ def score(stats: dict) -> Priority:
         # for the crime of being detected earlier.
         p.unknown.append("liquidity (no pool yet)")
 
-    # 6. Freshness. A stale detection is worth less however good the wallet.
+    # 6. What kind of launch. Venue attribution is the WEAKEST launchpad
+    #    evidence -- a token can trade somewhere it was not born -- so it
+    #    earns a triage slot, never a label; the label is decided at
+    #    enrichment from the program or a provider.
+    lp = stats.get("launchpad")
+    if lp:
+        p.parts["launchpad"] = WEIGHTS["launchpad"]
+        p.why.append(f"trades on a {lp} venue")
+    if stats.get("creation_state") == "CREATION_CONFIRMED":
+        p.parts["creation_confirmed"] = WEIGHTS["creation_confirmed"]
+        p.why.append("creation proven from the chain")
+
+    # 7. Freshness. A stale detection is worth less however good the wallet.
     if age is not None:
         p.parts["freshness"] = (WEIGHTS["freshness"] if age <= FRESH_SECONDS
                                 else max(0.0, WEIGHTS["freshness"]

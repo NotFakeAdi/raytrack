@@ -326,16 +326,106 @@ def refresh_all_discovery(limit: int = 2000, stale_after: int = 3600) -> int:
     return n
 
 
+@safe(None)
+def stored_record(chain: str, wallet: str) -> dict | None:
+    """What RayTrack already holds on one wallet, for /walletcheck. Part 41.
+
+    Stored reads only. /walletcheck has already spent its provider calls on
+    the live read; this is the other half the dashboard's wallet page shows
+    and the Telegram card did not -- whether the bot has met this wallet,
+    where it stands in the lifecycle, and whether it is tracked or watched.
+    None when the store cannot be read, which the card renders as nothing
+    rather than as "not in RayTrack".
+    """
+    addr = norm_address(chain, wallet)
+    row = engine.one(
+        "SELECT unique_tokens, unique_alerts, first_observed_ts, "
+        "last_observed_ts, discovery_value, data_quality, best_signal "
+        "FROM wallets WHERE chain=? AND address=?", (chain, addr)) or {}
+    st = registry.status_of(chain, addr)
+    watcher = registry.get_watcher(chain, addr)
+    tier = None
+    if chain == "solana":
+        try:
+            import store as _tracked
+            t = _tracked.get(addr)
+            tier = (t or {}).get("tier") if t else None
+            tracked = t is not None
+        except Exception:                                    # noqa: BLE001
+            tracked = False
+    else:
+        tracked = False
+    return {
+        "known": bool(row) or not st.get("default") or bool(watcher) or tracked,
+        "status": st.get("status"),
+        "tracked": tracked, "tier": tier,
+        "watcher": (watcher or {}).get("status"),
+        "tokens": row.get("unique_tokens"),
+        "alerts": row.get("unique_alerts"),
+        "discovery_value": row.get("discovery_value"),
+        "data_quality": row.get("data_quality"),
+        "best_signal": row.get("best_signal"),
+        "first_observed_ts": row.get("first_observed_ts"),
+        "last_observed_ts": row.get("last_observed_ts"),
+    }
+
+
 # Part 19: the lifecycle tabs, and the explicit status each one lists. The
 # counts beside the tabs come from the SAME definitions, so a tab can never
 # say 12 while its list shows 3.
+#
+# TRACKED is not a registry status. It is the bot's webhook list -- a
+# different store (`store.py`), Solana only -- so it gets its own branch in
+# `_candidate_rows` and its own count, both from that store.
 CANDIDATE_TABS = {"suggested": None, "all": None, "candidate": "CANDIDATE",
                   "approved": "REVIEWED", "watcher": "WATCHER",
+                  "tracked": "TRACKED",
                   "ignored": "IGNORED", "snoozed": "SNOOZED"}
+
+
+def _tracked_rows(limit: int, chain: str | None) -> list:
+    """The webhook-tracked wallets, as candidate rows. Every tracked address
+    is a row, with or without a `wallets` record -- a count of 84 over a list
+    of 60 is exactly the drift Part 19 forbids."""
+    if chain and chain != "solana":
+        return []
+    try:
+        import store as _tracked
+        addrs = sorted(_tracked.all())
+    except Exception:                                        # noqa: BLE001
+        return []
+    if not addrs:
+        return []
+    marks = ",".join("?" for _ in addrs)
+    found = {r["address"]: r for r in (engine.query(
+        "SELECT w.chain, w.address, w.discovery_value, w.discovery_detail, "
+        "w.discovery_count, w.unique_tokens, w.best_signal, w.avg_signal, "
+        "w.worth_usd, w.last_observed_ts, "
+        "COALESCE(s.status,'OBSERVED') AS status "
+        "FROM wallets w "
+        "LEFT JOIN wallet_status s ON s.chain=w.chain AND s.wallet=w.address "
+        f"WHERE w.chain='solana' AND w.address IN ({marks})",
+        tuple(addrs)) or [])}
+    rows = []
+    for a in addrs:
+        r = found.get(a)
+        if r is None:
+            st = registry.status_of("solana", a)
+            r = {"chain": "solana", "address": a, "discovery_value": None,
+                 "discovery_detail": None, "discovery_count": None,
+                 "unique_tokens": None, "best_signal": None,
+                 "avg_signal": None, "worth_usd": None,
+                 "last_observed_ts": None, "status": st.get("status")}
+        rows.append(r)
+    rows.sort(key=lambda r: (r.get("discovery_value") is None,
+                             -(r.get("discovery_value") or 0)))
+    return rows if limit <= 0 else rows[:limit]
 
 
 def _candidate_rows(limit: int, tab: str, chain: str | None,
                     scan_all: bool = False) -> list:
+    if tab == "tracked":
+        return _tracked_rows(0 if scan_all else limit, chain)
     status = CANDIDATE_TABS.get(tab)
     where, args = [], []
     if status:
@@ -387,8 +477,9 @@ def candidate_counts(chain: str | None = None) -> dict:
         f"SELECT status, COUNT(*) AS n FROM wallet_status{where} GROUP BY status",
         args) or [])}
     for tab, status in CANDIDATE_TABS.items():
-        if status:
+        if status and tab != "tracked":
             out[tab] = by_status.get(status, 0)
+    out["tracked"] = len(_tracked_rows(0, chain))
     return out
 
 

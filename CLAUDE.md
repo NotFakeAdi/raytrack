@@ -814,6 +814,21 @@ and `test_cards.py` printed FAILURES and exited 0 until `.145`, so a runner
 reading exit codes counted them green. Keep the `raise SystemExit(...)` at the
 bottom of each.
 
+**`audit/` reaches services through a hook, never an import.**
+`/walletcheck` shows the stored RayTrack record via
+`audit.command.stored_record`, which `commands.py` sets to
+`services.wallet_intel.stored_record`. Unset (tests, a store that will not
+open) the card has no RayTrack section -- never "not in RayTrack", which
+would be a claim made from our own failure.
+
+**"Tracked" is `store.py`, not the registry.** The webhook list lives in
+`wallets.json`; `wallet_status` has no TRACKED status. Candidates' Tracked
+tab and its count both come from `_tracked_rows`.
+
+**An export takes the page's whole filter set.** `/deployments/export` passes
+every list filter to `deploy_store.recent_alerts(**filters)`, which reuses
+`_recent_where`. A new filter on Deployment Intel goes to the export too.
+
 **Inserting a function above a decorated one moves the decorator.** Anchoring
 a new helper on `def target(` leaves `@safe(...)` above the NEW code; the file
 then fails to import and every dashboard route test fails at once. Anchor on

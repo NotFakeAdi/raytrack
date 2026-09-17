@@ -37,9 +37,10 @@ TRIGGER_NAMES = {
 
 
 def gather(*, since: int | None = None, trigger: str | None = None,
-           limit: int = 2000) -> list[dict]:
+           limit: int = 2000, **filters) -> list[dict]:
+    """The rows an export holds: the page's filters, not just its window."""
     return deploy_store.recent_alerts(since=since, trigger=trigger,
-                                      limit=limit)
+                                      limit=limit, **filters)
 
 
 def _stamp(ts) -> str:

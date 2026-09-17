@@ -1414,6 +1414,39 @@ def _check_main(r: dict) -> str:
         L.append(f"Transactions {r['txCount']:,}{'' if _exact else '+'}"
                  + ("" if _exact else " <i>— older history not read</i>"))
 
+    # Part 41: what RayTrack itself holds. Absent (None) when the store could
+    # not be read -- then there is no section, because "not in RayTrack" would
+    # be a claim about the wallet made from a failure of ours.
+    rec = r.get("raytrack")
+    if isinstance(rec, dict):
+        L += ["", "<b>🗂 IN RAYTRACK</b>"]
+        if not rec.get("known"):
+            L.append("<i>Not in RayTrack's records yet.</i>")
+        else:
+            # The dashboard calls REVIEWED "approved"; one word for one state.
+            shown = {"REVIEWED": "APPROVED"}.get(str(rec.get("status") or ""),
+                                                 str(rec.get("status") or "OBSERVED"))
+            head = [f"Status <b>{esc(shown)}</b>"]
+            if rec.get("tracked"):
+                head.append("tracked" + (f" · tier {esc(str(rec['tier']))}"
+                                         if rec.get("tier") else ""))
+            if rec.get("watcher"):
+                head.append(f"watcher {esc(str(rec['watcher']))}")
+            L.append(" · ".join(head))
+            facts = []
+            n_tok = rec.get("tokens")
+            if n_tok is not None:
+                facts.append(f"seen in {n_tok} token{'' if n_tok == 1 else 's'}")
+            n_al = rec.get("alerts")
+            if n_al:
+                facts.append(f"{n_al} alert{'' if n_al == 1 else 's'}")
+            if rec.get("discovery_value") is not None:
+                facts.append(f"discovery {float(rec['discovery_value']):.0f}")
+            if facts:
+                L.append(" · ".join(facts))
+            if rec.get("last_observed_ts"):
+                L.append(f"Last observed {_stamp(rec['last_observed_ts'])}")
+
     # Per chain. This was hardcoded to Solscan and was correct for exactly as
     # long as /walletcheck refused EVM addresses at the door -- the moment it
     # accepted them, every Base and Ethereum wallet card offered a Solscan page

@@ -1640,8 +1640,15 @@ def recent_count(*, since: int | None = None, chain: str | None = None,
 
 @safe([])
 def recent_alerts(*, since: int | None = None, trigger: str | None = None,
-                  limit: int = 100) -> list[dict]:
-    """Alerts joined to their deployment, which is how every view reads them."""
+                  limit: int = 100, **filters) -> list[dict]:
+    """Alerts joined to their deployment, which is how every view reads them.
+
+    `filters` are the deployments list's own (chain, protocol, tradeability,
+    risk, actionability, min_score, status, q), applied through the SAME
+    builder as a subquery on the deployment -- so an export of the filtered
+    page is the filtered page, not every alert in the window. Until .147 the
+    export took the window and trigger only.
+    """
     where, params = ["1=1"], []
     if since:
         where.append("a.sent_at >= ?")
@@ -1649,6 +1656,11 @@ def recent_alerts(*, since: int | None = None, trigger: str | None = None,
     if trigger:
         where.append("a.trigger = ?")
         params.append(trigger)
+    wanted = {k: v for k, v in filters.items() if v not in (None, "")}
+    if wanted:
+        sub, sub_params = _recent_where(**wanted)
+        where.append(f"a.deployment_id IN (SELECT id FROM deployments WHERE {sub})")
+        params += sub_params
     params.append(int(limit))
     rows = engine.query(
         f"SELECT a.*, d.symbol, d.name, d.fdv_usd, d.liq_usd, d.deployed_at, "

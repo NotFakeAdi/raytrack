@@ -235,7 +235,7 @@ export default function Watchers() {
                 </p>
                 <div className="page-actions">
                   <Link to="/admin/candidates"><button>View candidates</button></Link>
-                  <Link to="/admin/wallets?status=WATCHER"><button className="ghost">View tracked</button></Link>
+                  <Link to="/admin/candidates?tab=tracked"><button className="ghost">View tracked</button></Link>
                   <Link to="/admin/wallets"><button className="ghost">Add a watcher from Wallets</button></Link>
                 </div>
               </div>

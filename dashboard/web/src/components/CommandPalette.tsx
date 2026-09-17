@@ -27,6 +27,7 @@ const KIND_GROUP: Record<Hit["kind"], string> = {
   wallet: "Wallets",
   alert: "Alerts",
   deployment: "Deployments",
+  launchpad: "Launchpads",
   scan: "Scans",
   user: "Users",
 };

@@ -118,13 +118,22 @@ async def poll(client, chain, *, pages: int | None = None) -> dict:
         # costs the pass about a second in total.
         if page > 1:
             await asyncio.sleep(PAGE_PAUSE)
+        t0 = time.monotonic()
         try:
             r = await client.get(f"{GT}/networks/{ch.gecko}/new_pools",
                                  params={"page": page}, timeout=20)
             out["calls"] += 1
         except Exception as e:                       # noqa: BLE001
             out["error"] = f"{type(e).__name__}: {redact(e)[:80]}"
+            _meter(ch.key, t0, ok=False, status=type(e).__name__)
             break
+        # Metered per page. The feed's calls were counted on the pass result
+        # and nowhere else, so API usage showed GeckoTerminal at 7 calls in a
+        # day while it was the source of 147,511 stored launches -- the one
+        # provider the whole Solana pipeline rests on was invisible.
+        _meter(ch.key, t0, ok=r.status_code == 200,
+               status=None if r.status_code == 200 else str(r.status_code),
+               rate_limited=r.status_code == 429)
         if r.status_code == 429:
             # Not an error worth shouting about -- it means the shared free
             # index is busy. Stop paging and keep what we have; the next poll
@@ -148,6 +157,19 @@ async def poll(client, chain, *, pages: int | None = None) -> dict:
                 seen.add(ev["token"])
                 out["events"].append(ev)
     return out
+
+
+def _meter(chain: str, t0: float, *, ok: bool, status: str | None = None,
+           rate_limited: bool = False) -> None:
+    """One `api_usage` row per new-pools page. Buffered by `data.usage`, so
+    the poll gains no database write of its own; never raises."""
+    try:
+        from data import usage
+        usage.record("geckoterminal", "new_pools", chain=chain, ok=ok,
+                     latency_ms=int((time.monotonic() - t0) * 1000),
+                     status=status, rate_limited=rate_limited)
+    except Exception:                                # noqa: BLE001
+        pass
 
 
 def _event(ch, row: dict) -> dict | None:

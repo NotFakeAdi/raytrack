@@ -1745,6 +1745,58 @@ dashboard not opened (admin token).
 
 ---
 
+## 13j. The parts brief 3 left PARTIAL, 2026-09-17 [test] [local]
+
+`.147`. Everything below is covered by an offline test that ran with the
+network guard and logged no outbound connection.
+
+### Bugs found and fixed
+
+| Severity | Bug | Root cause | Fix | Verified |
+|---|---|---|---|---|
+| Medium | The deployment export ignored the page's chain, launchpad, tradeability, risk, actionability and signal filters | `/deployments/export` took `window` and `trigger` only | `recent_alerts(**filters)` applies `_recent_where` to the deployment; the page sends every filter | test, local (URL captured) |
+| Low | Public `/health` published both groups' Telegram chat ids | per-chat breakdowns keyed by id | `_anonymise_rooms`: "room N", same numbering in both; worker state untouched | test |
+| Low | API usage showed GeckoTerminal at 7 calls/day while it fed 147,511 launches | the new-pools poll never called `usage.record` | one row per page, 429 as rate limited | test |
+| Low | Telegram failures readable only as "400"/"403" (63 of 451 in a day) | status was the HTTP code | status is `"<code> <kind>"` | test |
+| Low | Tokens list MC fell back to FDV silently | `mcap_usd or fdv_usd` | `mcap_measure: "fdv"` and an FDV tag | test |
+| Low | Candidates tabs stopped at 60 rows under counts of 84 without saying so | fixed page size | "showing 60 of 84" | local |
+| Low | Watchers' "View tracked" opened the WATCHER status list | wrong link | Candidates → Tracked | local |
+
+### What is new
+
+`/walletcheck` shows the stored RayTrack record through a hook `commands.py`
+installs (`audit/` still imports no `services/`). Candidates has a Tracked tab
+over the webhook list (`store.py`), counted from the same rows. Launchpads are
+searchable (supported registry only). Tokens and Wallet alerts have the
+Columns control. Saved views offer the Part 46 examples. Queue triage adds 8
+for a supported launchpad venue and 8 for a proven creation (Part 33).
+
+### Measured locally (QA store, TestClient, median of 7, before = `.146` worktree)
+
+| Route | .146 | .147 | Size |
+|---|---|---|---|
+| `/command` | 139.8 ms | 152.9 ms | 7.2 KB |
+| `/deployments?window=7d&limit=100` | 77.9 ms | 76.9 ms | 186 KB |
+| `/deployments` + chain + protocol | 29.5 ms | 29.1 ms | 187 KB |
+| `/tokens?limit=100` | 2.1 ms | 2.2 ms | 6.8 KB |
+| `/alerts?limit=80` | 5.9 ms | 5.4 ms | 58 KB |
+| `/intel/dormant?limit=150` | 5.9 ms | 5.6 ms | 73 KB |
+| `/search?q=pump` | 7.2 ms | 7.5 ms | 2.2 KB |
+| `/health` (admin) | 84.5 ms | 86.9 ms | 4.0 KB |
+
+No route got meaningfully slower. The deployments list is the heaviest
+payload (about 1.9 KB a row).
+
+### Still not done
+
+Postgres NOT LIVE VERIFIED; reading the SQL, the first boot on Postgres is
+expected to fail at schema creation (integer defaults on BOOLEAN columns) --
+see `SOURCE_OF_TRUTH.md`, "Postgres, statically". Production dashboard not
+opened (admin token). Whether the triage weights raise launchpad value
+coverage has to be read from production after a day.
+
+---
+
 ## 14. Future improvements
 
 1. Write `transactions` rows so automation scoring works in production (§12.2).

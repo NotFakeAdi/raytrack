@@ -1138,6 +1138,26 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
     return False
 
 
+# Part 41: what RayTrack already holds on a wallet, handed in by the app.
+# `audit/` may not import `services/`, so /walletcheck could not show the
+# stored record the dashboard's wallet page shows. `commands.py` sets this to
+# `services.wallet_intel.stored_record` at import; left None (tests, a store
+# that will not open) the card simply has no RayTrack section.
+stored_record = None
+
+
+def _attach_record(report: dict) -> dict:
+    """Put the stored record on a wallet report. Never the reason it fails."""
+    if stored_record is None or not isinstance(report, dict):
+        return report
+    try:
+        report["raytrack"] = stored_record(report.get("chain") or "solana",
+                                           report.get("address") or "")
+    except Exception:                                        # noqa: BLE001
+        report["raytrack"] = None
+    return report
+
+
 async def check(client: httpx.AsyncClient, chat_id: int, address: str, reply, tg,
                 reply_to=None):
     """/walletcheck — one wallet, no token attached.
@@ -1148,7 +1168,7 @@ async def check(client: httpx.AsyncClient, chat_id: int, address: str, reply, tg
     sent = await reply(client, chat_id, f"⏳ Reading <code>{address}</code>", reply_to)
     mid = ((sent or {}).get("result") or {}).get("message_id")
     try:
-        report = await check_wallet(address)
+        report = _attach_record(await check_wallet(address))
         # Held against a short id for the same reason a scan is: the button has
         # 64 bytes and the address alone eats 44, and re-reading the wallet on
         # every tap would spend four API calls to redraw a message we already
@@ -1367,7 +1387,7 @@ async def _check_into(client: httpx.AsyncClient, tg, chat_id: int, mid: int,
                       address: str) -> None:
     """Run a wallet check and put it in the message the button was on."""
     try:
-        report = await check_wallet(address)
+        report = _attach_record(await check_wallet(address))
         sid = keep(report)
         await _safe_edit(client, tg, chat_id, mid, wallet_check(report, "o"),
                          markup=check_keyboard(sid, "o"))

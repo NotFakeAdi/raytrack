@@ -11,7 +11,7 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 
 interface Hit {
-  kind: "token" | "wallet" | "user" | "alert" | "scan" | "deployment";
+  kind: "token" | "wallet" | "user" | "alert" | "scan" | "deployment" | "launchpad";
   chain: string | null;
   id: string | number;
   label: string;
@@ -27,6 +27,7 @@ const KIND_TITLE: Record<string, string> = {
   alert: "Alerts",
   scan: "Scans",
   deployment: "Deployments",
+  launchpad: "Launchpads",
 };
 
 // Exported: the command palette routes the same hits the same way.
@@ -52,6 +53,8 @@ export function hitHref(h: Hit): string {
     }
     case "user":
       return `/admin/users/${h.id}`;
+    case "launchpad":
+      return `/admin/deployments/launchpads/${h.id}`;
     default:
       return "/admin/";
   }

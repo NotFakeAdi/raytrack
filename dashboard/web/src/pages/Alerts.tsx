@@ -11,6 +11,7 @@ import { usePeek } from "../components/QuickView";
 import Pager from "../components/Pager";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import ClearFilters from "../components/ClearFilters";
+import { ColumnChooser, useColumnChoice } from "../lib/columns";
 
 const HORIZONS = ["5m", "15m", "30m", "1h", "6h", "24h"] as const;
 type H = (typeof HORIZONS)[number];
@@ -34,6 +35,16 @@ interface Sig {
 }
 
 const FILTER_KEYS = ["chain", "type", "outcome", "range", "q"] as const;
+/** Part 9: Recent alerts' columns. The token is the row and cannot be hidden. */
+const ALERT_COLS = [
+  { key: "when", label: "When" }, { key: "token", label: "Token" },
+  { key: "chain", label: "Chain" }, { key: "type", label: "Type" },
+  { key: "wallet", label: "Wallet" }, { key: "signal", label: "Signal" },
+  { key: "entry", label: "Entry mc" }, { key: "outcome", label: "Outcome" },
+  { key: "peak", label: "Peak" },
+];
+const ALL_ON = () => true;
+const TOKEN_LOCKED = (c: { key: string }) => c.key === "token";
 const PAGE = 80;
 /** Part 23's time ranges, as hours. "all" sends no bound. */
 const RANGES: [string, number | null][] = [
@@ -51,6 +62,7 @@ export default function Alerts() {
   // A token CA, from a quick view's "Alerts" action or typed here.
   const [tokenQ] = useUrlState<string>("q", "");
   const [offset, setOffset] = useUrlNumber("offset", 0);
+  const alertCols = useColumnChoice("alerts-recent", ALERT_COLS, ALL_ON, TOKEN_LOCKED);
 
   const q = new URLSearchParams({ limit: String(PAGE) });
   if (chain) q.set("chain", chain);
@@ -185,27 +197,30 @@ export default function Alerts() {
 
       <Panel title="Recent alerts"
              note="Click a row for a quick view; Open in it for the full reasoning and outcome."
-             actions={<Pager offset={offset} limit={PAGE}
-                             total={alerts.data?.total ?? null} onOffset={setOffset} />}>
+             actions={<>
+               <ColumnChooser choice={alertCols} />
+               <Pager offset={offset} limit={PAGE}
+                      total={alerts.data?.total ?? null} onOffset={setOffset} />
+             </>}>
         <Body live={alerts} empty="No alert matches these filters.">
           {(d) => (
             // Part 24: time, token, chain, type, wallet, signal, outcome.
             // The outcome column follows the horizon picked above; every
             // horizon is on the alert's own page.
             <Table
-              head={["When", "Token", "Chain", "Type", "Wallet", "Signal",
-                     "Entry mc", `Outcome ${horizon}`, "Peak"]}
+              head={alertCols.visible.map((c) =>
+                c.key === "outcome" ? `Outcome ${horizon}` : c.label)}
               onRow={(i) => peek("alert", d.alerts[i].chain, String(d.alerts[i].id))}
               rows={d.alerts.map((a) => {
                 const v = a.performance?.[horizon];
-                return [
-                  `${ago(a.triggered_at)} ago`,
-                  <TokenLink chain={a.chain} token={a.token} symbol={a.symbol} />,
-                  <Chain chain={a.chain} />,
-                  <span title={`dormant ${a.dormant_count} · fresh ${a.freshie_count} · whale ${a.whale_count}`}>
+                const cells: Record<string, React.ReactNode> = {
+                  when: `${ago(a.triggered_at)} ago`,
+                  token: <TokenLink chain={a.chain} token={a.token} symbol={a.symbol} />,
+                  chain: <Chain chain={a.chain} />,
+                  type: <span title={`dormant ${a.dormant_count} · fresh ${a.freshie_count} · whale ${a.whale_count}`}>
                     <Signal kind={a.alert_type} />
                   </span>,
-                  a.lead_wallet
+                  wallet: a.lead_wallet
                     ? <span>
                         <WalletLink chain={a.chain} address={a.lead_wallet.wallet} />
                         {a.wallets_involved > 1 && (
@@ -213,19 +228,20 @@ export default function Alerts() {
                         )}
                       </span>
                     : <span className="muted">—</span>,
-                  a.intel?.signal_score != null
+                  signal: a.intel?.signal_score != null
                     ? <b className={a.intel.signal_score >= 70 ? "ok" : ""}
                          title={a.intel.buy_significance != null
                            ? `buy significance ${a.intel.buy_significance.toFixed(0)}` : undefined}>
                         {a.intel.signal_score.toFixed(0)}
                       </b>
                     : <span className="muted" title="fired before signal scoring existed">—</span>,
-                  usd(a.trigger_mcap),
-                  v == null ? <span className="muted">not measured</span>
+                  entry: usd(a.trigger_mcap),
+                  outcome: v == null ? <span className="muted">not measured</span>
                     : <span className={v >= 0 ? "ok" : "bad"}>{pct(v)}</span>,
-                  a.peak_roi_pct != null ? pct(a.peak_roi_pct)
+                  peak: a.peak_roi_pct != null ? pct(a.peak_roi_pct)
                     : <span className="muted">pending</span>,
-                ];
+                };
+                return alertCols.visible.map((c) => cells[c.key]);
               })}
             />
           )}

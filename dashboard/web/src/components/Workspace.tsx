@@ -17,6 +17,20 @@ import { useWorkspace, type Entity, type EntityKind } from "../lib/workspace";
  * gets saved. Nothing here knows what a filter IS, which is why it keeps
  * working when a page gains one.
  */
+// Part 46's examples, offered beside what the operator saved. Each is only a
+// query string this page already understands, so a suggestion is exactly as
+// real as a saved view -- and never stored, so it cannot go stale in storage.
+const SUGGESTED: Record<string, { name: string; search: string }[]> = {
+  deployments: [
+    { name: "Solana rich deploys", search: "tab=alerts&chain=solana&trigger=rich_deploy&window=7d" },
+    { name: "Actionable deploys", search: "tab=feed&actionability=ACTIONABLE&window=24h" },
+    { name: "Launchpad activity, 24h", search: "tab=launchpads&window=24h" },
+  ],
+  dormant: [{ name: "Dormant 180D+", search: "min_gap_days=180" }],
+  rankings: [{ name: "Top discovery", search: "ranking=discovery&window=all" }],
+  alerts: [{ name: "Recent whale alerts", search: "type=whale&range=24h" }],
+};
+
 export function SavedViews({ page }: { page: string }) {
   const { viewsFor, saveView, deleteView } = useWorkspace();
   const loc = useLocation();
@@ -40,6 +54,22 @@ export function SavedViews({ page }: { page: string }) {
           <div className="col-scrim" onClick={() => setOpen(false)} />
           <div className="col-menu ws-views">
             <div className="col-menu-head"><span>Saved views</span></div>
+            {(SUGGESTED[page] ?? []).length > 0 && (
+              <>
+                <div className="col-note">Suggested</div>
+                {(SUGGESTED[page] ?? []).map((v) => (
+                  <div key={`s:${v.name}`} className="ws-row">
+                    <Link
+                      to={{ pathname: loc.pathname, search: v.search }}
+                      onClick={() => setOpen(false)}
+                    >
+                      {v.name}
+                    </Link>
+                  </div>
+                ))}
+                <div className="col-note">Yours</div>
+              </>
+            )}
             {mine.length === 0 && (
               <p className="col-note">
                 Nothing saved for this page yet. Set the filters you want, then

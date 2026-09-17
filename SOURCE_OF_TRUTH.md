@@ -12,6 +12,13 @@ still true, and which one just reset?**
 > **2026-09-11, `.124`:** `transactions` is now written by the Helius
 > webhook (`app._record_tx`), one row per delivered transaction signed by
 > the fee payer. Before that no code path wrote the table.
+>
+> **Re-checked 2026-09-17, `.147`:** production `/health` reports
+> `store.backend: sqlite`, **schema 22, 53 tables** [LIVE]. Postgres is still
+> not exercised anywhere, and is **not live verified** [LIMITATION] -- see
+> "Postgres, statically" below. Claims added in this pass carry a tag:
+> [CODE] read in source, [TEST] asserted offline, [LIVE] read from
+> production, [LIMITATION] known and not fixed.
 
 There are two databases and that is deliberate — `db.py` (legacy SQLite) and
 `data/` (Postgres when `DATABASE_URL` is set, SQLite otherwise). They are not
@@ -45,6 +52,14 @@ See CLAUDE.md, "The durable store".
 | **Scan in-flight registry** | `audit/command.py::_scans` | **memory** | ❌ | Safe ephemeral: a scan cannot outlive its process anyway |
 | **Seen Telegram updates** | `app.py::_seen_updates` | **memory** | ❌ | Safe ephemeral: Telegram stops redelivering within minutes |
 | **Worker heartbeat** | `app.py::_worker_beat` | **memory** | ❌ | Safe ephemeral: it means "since this process started", which is the question |
+| **Tracked wallets (webhook list)** | `store.py` → `wallets.json` | Railway volume | ✅ | NOT the registry. What the Helius webhook streams. Candidates' Tracked tab and /walletcheck read it [CODE] |
+| **Wallet lifecycle status** | `data.wallet_status` + `wallet_status_events` | durable | ✅ | OBSERVED is the absence of a row. REVIEWED is shown as "approved" on the dashboard and in /walletcheck [CODE] |
+| **Watchers** | `data.wallet_watchers` | durable | ✅ | Approved for recurring checks; separate from tracked [CODE] |
+| **Deployments (every detection)** | `data.deployments` | durable | ✅ | Never deleted -- the record is the product. Stale rows are FILTERED with `excluded='STALE'`, not removed [CODE] |
+| **Deployment alerts** | `data.deployment_alerts` | durable | ✅ | One row per delivery; the export reads these joined to their deployment [CODE] |
+| **Deploy intel settings** | `data.deployintel_settings` | durable | ✅ | Per chat. Dashboard and Telegram read the same vocabulary [CODE] |
+| **Provider usage** | `data.api_usage` (+ `api_usage_daily`) | durable | ✅ | Buffered writes. Since `.147` also the GeckoTerminal new-pools poll, and Telegram failures by kind [TEST] |
+| **Deploy pass counters** | `services/deploy_worker.py::STATE` | **memory** | ❌ | Last pass only. Public `/health` shows rooms as "room N", never chat ids [TEST] |
 
 ## The render.py loss: resolved, not permanent
 
@@ -526,6 +541,16 @@ that landed shortly before, and liquidity **capped at 15 of 100**. Measured:
 a rich dormant deployer on a $1.1k pool scores 100; an unknown wallet on a $2M
 pool scores 25.
 
+**`.147`: what kind of launch, as well as who.** A pool on a supported
+launchpad's venue and a mint the scan proved was a creation each add 8 -- less
+than any WHO signal, enough to rank a real launch above an unattributed pool
+or an unproven mint [TEST]. The reason is measured, not assumed: on
+2026-09-16 only **33.6%** of launchpad launches were assessed before going
+stale, and 97.5% of the queue's work sat in the LOW band [LIVE]. Whether the
+weights move that number has to be read from production after a day
+(`outcomes_24h.value_coverage.launchpad`) [LIMITATION]. Venue is the weakest
+launchpad evidence: it buys a triage slot, never a label.
+
 An absent input scores zero rather than an average, because a priority score
 is a spending decision and a generous prior would spread the budget uniformly
 again. What protects the unknown wallet is not a prior -- it is
@@ -559,6 +584,27 @@ EVM factory problem has no Solana equivalent. The mint authority is a real and
 different role and is deliberately NOT read: it costs a `getAccountInfo` per
 deployment, so it stays UNKNOWN rather than being assumed equal to the payer.
 
+## The export is still the filter: deployments (added 2026-09-17, `.147`)
+
+The rule above was structural for wallets and had quietly lapsed for
+deployments. `/deployments/export` took the window and trigger, while the page
+beside its buttons had grown chain, launchpad, tradeability, risk,
+actionability and signal filters -- a Solana-only, ACTIONABLE-only view
+downloaded every chain's alerts. `deploy_store.recent_alerts(**filters)` now
+applies the list's own `_recent_where` as a subquery on the deployment, so
+the page and the file share one builder again [TEST].
+
+## Postgres, statically (added 2026-09-17)
+
+Never run against a real instance [LIMITATION]. What reading the SQL shows
+[CODE]: `BOOL_` becomes `BOOLEAN` on Postgres, and the schema writes
+`BOOL_ NOT NULL DEFAULT 0/1`, the writers insert `1`/`0`, and queries compare
+`ok=0`, `COALESCE(is_exchange,0)=0` and `SUM(cache_hit)`. Postgres rejects an
+integer default on a boolean column and has no implicit int-to-bool
+assignment cast, so the first boot against `DATABASE_URL` is expected to fail
+at schema creation. The fix has to be made and run against a real server --
+changing the type map blind would trade one unverified path for another.
+
 ## Still open
 
 - **`db.events` is pruned after 7 days**, so `db.position` degrades further with
@@ -579,8 +625,9 @@ deployment, so it stays UNKNOWN rather than being assumed equal to the payer.
   every row. The lesson is the one `backfill_gaps` already carries twenty lines
   up: **a fix applied to one of two sibling backfills is half a fix**, and the
   half that was missed is the one nobody re-read.
-- **Nothing writes `data.transactions`**, so `bot`/`arbitrage` scores return
-  `None` in production. The engine is correct; the feed does not exist.
+- ~~**Nothing writes `data.transactions`**~~ -- resolved in `.124`: the Helius
+  webhook writes it (see the note at the top). `bot`/`arbitrage` scores can
+  only be as complete as the tracked wallets' delivered transactions.
 - **Two `alerts` tables** remain, deliberately. The legacy one is a dedup
   ledger; the durable one is the gradeable record. They are not the same fact.
 

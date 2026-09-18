@@ -272,8 +272,15 @@ export function FinancialSnapshot({ f }: { f: Intel["financials"] }) {
         <Stat label="Total PnL" big
               value={<Money value={f.total_pnl_usd} tone />}
               hint="realised plus unrealised, where both are known" />
-        <Stat label="Open positions" value={num(f.open_positions)}
-              hint={`${num(f.closed_positions)} closed · ${num(f.tokens)} tokens`} />
+        {/* v36: what the wallet HOLDS (its balances) first, and the ledger's
+            own count beside it -- a bare "0 open positions" above a list of
+            nine real holdings was the disconnect this release fixes. */}
+        <Stat label={f.holdings?.source === "balances" ? "Held now" : "Open positions"}
+              value={num(f.holdings?.source === "balances"
+                ? f.holdings?.counts?.held ?? null : f.open_positions)}
+              hint={f.holdings?.source === "balances"
+                ? `${num(f.open_positions)} ledger positions · ${num(f.holdings?.counts?.cost_unknown ?? null)} cost unknown`
+                : `${num(f.closed_positions)} closed · ${num(f.tokens)} tokens`} />
         <Stat label="Trades" value={num(f.trades)}
               hint={`${num(f.buys)} buys / ${num(f.sells)} sells · ${num(f.priced_trades)} priced`} />
       </div>
@@ -452,10 +459,12 @@ export function TopHoldings({ chain, h, onReplay }: {
     <Panel title="Top 5 holdings" note={h.note}>
       <div className="holding-cards">
         {h.rows.map((r, i) => (
-          <div className="holding" key={r.token}>
+          <div className="holding" key={r.token ?? `native-${i}`}>
             <div className="holding-head">
               <span className="rank">#{i + 1}</span>
-              <TokenLink chain={chain} token={r.token} symbol={r.symbol} />
+              {r.token
+                ? <TokenLink chain={chain} token={r.token} symbol={r.symbol} />
+                : <b>{r.symbol ?? "native"}</b>}
               {r.portfolio_pct != null && (
                 <span className="muted small">{r.portfolio_pct.toFixed(0)}% of valued</span>
               )}
@@ -480,17 +489,41 @@ export function TopHoldings({ chain, h, onReplay }: {
               <div><dt>MC now</dt><dd><Cap value={r.mcap_usd} basis="latest stored reading" /></dd></div>
               <div><dt>Age</dt><dd>{dur(r.age_seconds)}</dd></div>
             </dl>
-            <div className="holding-actions">
-              <button className="ghost tiny" onClick={() => onReplay(r.token)}>
-                Replay
-              </button>
-              <Link className="button-link" to={`/admin/tokens/${chain}/${r.token}`}>
-                Token →
-              </Link>
-            </div>
+            {r.cost_why && <p className="muted small">{r.cost_why}</p>}
+            {r.discrepancy && (
+              <p className="muted small">
+                Balance {num(r.discrepancy.balance_qty)} vs ledger{" "}
+                {num(r.discrepancy.ledger_qty)}: {r.discrepancy.why}
+              </p>
+            )}
+            {r.token && (
+              <div className="holding-actions">
+                <button className="ghost tiny" onClick={() => onReplay(r.token!)}>
+                  Replay
+                </button>
+                <Link className="button-link" to={`/admin/tokens/${chain}/${r.token}`}>
+                  Token →
+                </Link>
+              </div>
+            )}
           </div>
         ))}
       </div>
+    </Panel>
+  );
+}
+
+/** Where the numbers come from, and why two of them disagree (v36). */
+export function ReconciliationNotes({ r }: { r?: Intel["reconciliation"] }) {
+  if (!r?.statements?.length) return null;
+  return (
+    <Panel title="Why these numbers differ"
+           note="Each figure's source, age and coverage. Provider-reported figures are never merged into RayTrack's ledger.">
+      <ul className="gap-list">
+        {r.statements.map((s) => (
+          <li key={s.kind}><Measured state={s.state} /> {s.text}</li>
+        ))}
+      </ul>
     </Panel>
   );
 }
@@ -507,9 +540,10 @@ export function Positions({ chain, p, onReplay }: {
           dense
           head={["Token", "Qty", "Cost", "Value", "Unrealised", "Avg entry",
                  "Entry MC", "Price", "Age"]}
-          onRow={(i) => onReplay(p.open[i].token)}
+          onRow={(i) => { const t = p.open[i].token; if (t) onReplay(t); }}
           rows={(p.open ?? []).map((r: Holding) => [
-            <TokenLink chain={chain} token={r.token} symbol={r.symbol} />,
+            r.token ? <TokenLink chain={chain} token={r.token} symbol={r.symbol} />
+                    : <b>{r.symbol ?? "native"}</b>,
             num(r.qty, r.qty < 10 ? 4 : 0),
             <Money value={r.cost_basis_usd} />,
             <Money value={r.value_usd} state={r.price_state}

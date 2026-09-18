@@ -28367,6 +28367,376 @@ def test_the_backfill_worker_runs_the_urgent_job_first_and_survives_a_crash():
           wb.get("solana", a)["state"], "COMPLETE")
 
 
+def _put_wallet_read(chain, addr, positions, *, complete=True, age=0):
+    """Store a /walletcheck balance read exactly where audit/store puts it."""
+    import time
+    from data import cache
+    from data.models import key
+    usd = sum(p["usd"] for p in positions)
+    payload = {"usdKnown": True, "usdTotal": usd,
+               "positionCount": len(positions),
+               "positions": positions[:12], "holdings": positions,
+               "holdingsComplete": complete, "pricedAt": int(time.time()) - age}
+    cache.put(chain, "enrich", "wallet_profile", key(chain, addr), payload)
+    if age:
+        from data import engine
+        engine.execute("UPDATE cache_entries SET fetched_at=? WHERE source=? "
+                       "AND kind=? AND entity=?",
+                       (int(time.time()) - age, "enrich", "wallet_profile",
+                        key(chain, addr)), write=True)
+        cache.clear_hot()
+    return usd
+
+
+def test_a_wallet_with_balances_and_no_trades_explains_itself():
+    """THE report behind v36. /walletcheck showed a Solana wallet holding
+    ~$148K across 31 priced positions; the dashboard showed "0 trades, 0
+    positions, cost basis $0" for the same wallet, and nothing said why.
+    Both were true -- one read the wallet's balances, the other a ledger of
+    trades RayTrack had never seen. The page must now show the real holdings,
+    call their cost UNKNOWN (never $0), and say in words why the ledger is
+    empty -- and /walletcheck must say the same thing from the same source."""
+    _fresh_store()
+    from audit import render
+    from services import wallet_intel as wi, wallet_terminal as wt
+    W = "Rcn" + "w" * 41
+    pos = [{"symbol": f"T{i}", "usd": 148000 / 31, "mint": f"Mint{i:02d}" + "m" * 38,
+            "qty": 1000.0 + i, "price": (148000 / 31) / (1000.0 + i)}
+           for i in range(30)]
+    pos.append({"symbol": "SOL", "usd": 148000 / 31, "native": True,
+                "qty": 30.0, "price": (148000 / 31) / 30.0})
+    _put_wallet_read("solana", W, pos)
+    doc = wt.intelligence("solana", W)
+    h = doc["holdings"]
+    check("holdings come from the balances", h["source"], "balances")
+    check("the top five are real holdings", len(h["rows"]), 5)
+    check("and their cost is unknown, not zero",
+          {r["cost_state"] for r in h["rows"] if not r["native"]},
+          {"not_measured"})
+    check("with a value", h["rows"][0]["value_usd"] is not None, True)
+    f = doc["financials"]
+    check("cost basis is NOT $0 when nothing is costed", f["cost_basis_usd"],
+          None)
+    check("the ledger really has no trades", f["trades"], 0)
+    st = {s["kind"]: s["text"] for s in doc["reconciliation"]["statements"]}
+    check("the page says why the ledger is empty",
+          ("ledger_empty" in st, "31 priced positions" in st.get("ledger_empty", ""),
+           "NOT MEASURED" in st.get("ledger_empty", "")), (True, True, True))
+    check("with the balance read's provenance",
+          doc["reconciliation"]["metrics"]["portfolio_value"]["source"],
+          "Helius DAS (wallet read)")
+    rec = wi.stored_record("solana", W)
+    lines = "\n".join(render._ledger_lines(rec["ledger"]))
+    check("/walletcheck prints the same explanation",
+          "31 priced positions" in lines and "NOT MEASURED" in lines, True)
+    check("and the same holdings, marked cost unknown",
+          "(cost unknown)" in lines, True)
+
+
+def test_a_holding_is_costed_from_the_ledger_and_a_mismatch_is_shown():
+    """Where the ledger recorded a buy, the holding gets its cost -- over the
+    quantity those buys account for. The rest of the balance is not costed as
+    anything, and the two quantities are both shown rather than one chosen."""
+    import time
+    _fresh_store()
+    from data import repo
+    from data.models import Trade
+    from services import wallet_ledger as wl, wallet_terminal as wt
+    W, TOK = "Cst" + "w" * 41, "Cst" + "t" * 41
+    repo.ingest_trade(Trade(chain="solana", tx_hash="c1", wallet=W, token=TOK,
+                            side="buy", qty=100, usd=100, ts=int(time.time()) - 3600,
+                            source="t"))
+    _put_wallet_read("solana", W, [{"symbol": "CST", "usd": 450.0, "mint": TOK,
+                                    "qty": 150.0, "price": 3.0}])
+    book, port = wt.book_for("solana", W)
+    row = wl.holdings(book, **wt.balances_of(port))["rows"][0]
+    check("cost from the 100 recorded", round(row["cost_basis_usd"], 2), 100.0)
+    check("unrealised over those 100 only: 300 - 100",
+          round(row["unrealised_usd"], 2), 200.0)
+    check("the extra 50 leave it partially costed", row["cost_state"], "partial")
+    check("and the mismatch is carried with both numbers",
+          (row["discrepancy"]["ledger_qty"], row["discrepancy"]["balance_qty"],
+           "MORE" in row["discrepancy"]["why"]), (100.0, 150.0, True))
+
+
+def test_a_ledger_bag_missing_from_a_complete_balance_read_is_not_held():
+    """A complete balance read that does not contain a token the ledger
+    still counts means the bag left in history RayTrack did not read. It is
+    shown as not held, never as a top holding, never as unrealised profit."""
+    import time
+    _fresh_store()
+    from data import repo
+    from data.models import Trade
+    from services import wallet_ledger as wl, wallet_terminal as wt
+    W, GONE, KEPT = "Gon" + "w" * 41, "Gon" + "g" * 41, "Gon" + "k" * 41
+    repo.ingest_trade(Trade(chain="solana", tx_hash="g1", wallet=W, token=GONE,
+                            side="buy", qty=10, usd=10, ts=int(time.time()) - 60,
+                            source="t"))
+    _put_wallet_read("solana", W, [{"symbol": "KPT", "usd": 50.0, "mint": KEPT,
+                                    "qty": 5.0, "price": 10.0}])
+    book, port = wt.book_for("solana", W)
+    h = wl.holdings(book, **wt.balances_of(port))
+    gone = [r for r in h["all"] if r["token"] == GONE][0]
+    check("the missing bag is not held", (gone["held_state"], gone["unrealised_usd"]),
+          ("not_held", None))
+    check("and is not a top holding", [r["token"] for r in h["rows"]], [KEPT])
+
+
+def test_the_best_balance_read_is_chosen_and_the_other_is_kept():
+    """Two stored balance reads: the judge's (a card's top twelve) and the
+    backfill's (complete). The newest wins unless it is partial and a complete
+    read under an hour old exists; the other is kept so a disagreement
+    between two indexes is reported, not settled by whichever wrote last."""
+    import time
+    _fresh_store()
+    from data import cache
+    from data.models import key
+    from services import wallet_terminal as wt
+    W = "Two" + "w" * 41
+    cache.put("solana", "backfill", "portfolio", key("solana", W),
+              {"positions": [{"mint": "M" * 44, "symbol": "M", "qty": 1.0,
+                              "usd": 100.0, "price": 100.0}],
+               "usdKnown": True, "usdTotal": 100.0, "positionCount": 1,
+               "complete": True, "source": "alchemy",
+               "pricedAt": int(time.time())})
+    _put_wallet_read("solana", W, [{"symbol": "M", "usd": 300.0, "mint": "M" * 44,
+                                    "qty": 1.0, "price": 300.0}], complete=False)
+    port = wt._portfolio("solana", W)
+    check("a complete read under an hour old beats a newer partial one",
+          (port["source"], port["complete"]), ("alchemy", True))
+    check("the other read is kept", port["alternative"]["usd_total"], 300.0)
+    doc = wt.intelligence("solana", W)
+    kinds = [s["kind"] for s in doc["reconciliation"]["statements"]]
+    check("and the disagreement is said out loud", "balance_disagreement" in kinds,
+          True)
+
+
+def test_a_provider_metric_is_never_presented_as_raytracks():
+    """GMGN's 30-day result counts trades RayTrack never saw. It is shown as
+    GMGN's, beside RayTrack's own 30D -- never merged into the ledger, never
+    substituted for it."""
+    import time
+    _fresh_store()
+    from data import cache
+    from data.models import key
+    from services import wallet_terminal as wt
+    W = "Gmg" + "w" * 41
+    cache.put("solana", "gmgn", "wallet_record", key("solana", W),
+              {"realisedUsd": 12345.0, "buys": 40, "sells": 38,
+               "statsKnown": True, "fetchedAt": int(time.time())})
+    doc = wt.intelligence("solana", W)
+    st = {s["kind"]: s["text"] for s in doc["reconciliation"]["statements"]}
+    check("the provider figure is labelled as the provider's",
+          "gmgn reports" in st.get("provider_metric", "").lower(), True)
+    check("RayTrack's own 30D is stated separately",
+          "RayTrack's 30D" in st.get("provider_metric", ""), True)
+    check("and the ledger did not absorb it", doc["financials"]["realised_usd"],
+          None)
+
+
+def test_walletcheck_investigates_before_it_reads_the_record():
+    """The card and the page disagreed because /walletcheck read the stored
+    record of a wallet whose history nobody had read. It now runs the bounded
+    investigation FIRST -- on every path, Solana and EVM alike."""
+    import asyncio
+    import inspect
+    from audit import command
+    order = []
+
+    async def investigate(chain, address):
+        order.append(("investigate", chain))
+
+    def stored(chain, address):
+        order.append(("record", chain))
+        return {"known": False}
+    saved = (command.investigate, command.stored_record)
+    command.investigate, command.stored_record = investigate, stored
+    try:
+        out = asyncio.run(command._attach({"chain": "base", "address": "0x" + "1" * 40}))
+    finally:
+        command.investigate, command.stored_record = saved
+    check("investigate, then read the record",
+          order, [("investigate", "base"), ("record", "base")])
+    check("and the record is on the report", out["raytrack"], {"known": False})
+    src = inspect.getsource(command)
+    check("no wallet check skips it",
+          (src.count("await check_wallet(address)"),
+           src.count("await _attach(await check_wallet(address))"),
+           src.count("await check_wallet_evm(address, chain)"),
+           src.count("await _attach(await check_wallet_evm(address, chain))")),
+          (2, 2, 2, 2))
+    import commands  # noqa: F401 -- installs the hooks
+    check("the app installs the investigation hook",
+          command.investigate.__name__, "investigate")
+
+
+def test_an_investigation_reads_a_little_now_and_hands_the_rest_on():
+    """Inline, /walletcheck may read two pages and wait at most a few
+    seconds; what is left is queued for the worker at priority 1, never
+    crawled inline and never dropped."""
+    import asyncio
+    _fresh_store()
+    from services import wallet_backfill as wb
+    W = "Inv" + "w" * 41
+    seen = {}
+    saved = wb.run
+
+    async def fake_run(chain, wallet, *, pages=None):
+        seen["pages"] = pages
+        from data import engine
+        engine.execute("UPDATE wallet_backfills SET state='PARTIAL', "
+                       "finished_ts=1 WHERE wallet=?", (wallet,), write=True)
+        return wb.status(chain, wallet)
+    wb.run = fake_run
+    try:
+        got = asyncio.run(wb.investigate("solana", W))
+    finally:
+        wb.run = saved
+    check("two pages inline", seen["pages"], 2)
+    check("the rest is queued for the worker, still priority 1",
+          (wb.get("solana", W)["state"], wb.get("solana", W)["priority"]),
+          ("QUEUED", 1))
+    check("the inline result is returned", got["state"], "PARTIAL")
+
+
+def test_a_fresh_walletcheck_read_is_reused_not_read_again():
+    """/walletcheck reads the priced portfolio; the backfill it triggers needs
+    the same list seconds later. Reading Helius twice for one question is the
+    spray this bot must not do -- a fresh COMPLETE read is reused."""
+    import asyncio
+    _fresh_store()
+    import providers.solana_history as sh
+    from services import wallet_backfill as wb
+    W = "Reu" + "w" * 41
+    _put_wallet_read("solana", W, [{"symbol": "A", "usd": 10.0, "mint": "A" * 44,
+                                    "qty": 2.0, "price": 5.0}])
+    saved = sh.holdings
+
+    async def boom(wallet):
+        raise AssertionError("the provider was called again")
+    sh.holdings = boom
+    try:
+        got = asyncio.run(wb.snapshot_holdings("solana", W))
+    finally:
+        sh.holdings = saved
+    check("the walletcheck read is reused", (got["state"], got["reused"]),
+          ("ok", True))
+
+
+def test_evm_wallet_cache_keys_agree_on_both_sides():
+    """The wallet page looks a balance read up through `data.models.key`,
+    which lower-cases EVM addresses; `audit/store` wrote them as typed. A
+    checksummed /walletcheck was a read the page could never find."""
+    from audit import store
+    from data.models import key
+    addr = "0xAbCdEf0000000000000000000000000000000001"
+    check("the same key from both sides",
+          store._key(addr, "base"), key("base", addr))
+    check("and Solana is never folded",
+          store._key("AbCd" + "x" * 40, "solana"), "AbCd" + "x" * 40)
+
+
+def test_the_solana_balance_read_carries_quantities():
+    """A balance without a quantity cannot be reconciled against a ledger.
+    The Helius read now keeps qty and price per token, SOL included, and the
+    whole list -- not just the card's top twelve."""
+    import asyncio
+    from audit.solana import SolanaAdapter
+
+    class FakeHelius:
+        async def search_fungible(self, owner):
+            items = [{"id": f"M{i:02d}" + "x" * 41,
+                      "token_info": {"symbol": f"T{i}", "balance": 2_000_000,
+                                     "decimals": 6,
+                                     "price_info": {"price_per_token": 1.5,
+                                                    "total_price": 3.0}}}
+                     for i in range(20)]
+            return {"items": items,
+                    "nativeBalance": {"lamports": 2_500_000_000,
+                                      "price_per_sol": 100.0,
+                                      "total_price": 250.0}}
+    got = asyncio.run(SolanaAdapter(FakeHelius()).portfolio("W" * 44))
+    check("the card still gets its twelve", len(got["positions"]), 12)
+    check("the page gets all of them", (len(got["holdings"]), got["holdingsComplete"]),
+          (21, True))
+    tok = [h for h in got["holdings"] if not h.get("native")][0]
+    check("with quantity and price", (tok["qty"], tok["price"]), (2.0, 1.5))
+    sol = [h for h in got["holdings"] if h.get("native")][0]
+    check("SOL included, marked native", (sol["qty"], sol["symbol"]), (2.5, "SOL"))
+
+
+def test_unrealised_is_taken_over_the_priced_share_of_a_bag():
+    """Measured live on a random Solana wallet: a $317 holding with $0.51 of
+    known cost showed +$321 unrealised "if still held". The bag was bought
+    mostly in trades nobody could price, and unrealised was the WHOLE bag's
+    value minus the cost of its priced part -- profit invented from missing
+    evidence. It is taken over the priced share now, as realised always was."""
+    import time
+    _fresh_store()
+    from data import engine, repo
+    from data.models import Trade
+    from services import wallet_ledger as wl
+    W, TOK = "Uns" + "w" * 41, "Uns" + "t" * 41
+    now = int(time.time())
+    repo.ingest_trade(Trade(chain="solana", tx_hash="u1", wallet=W, token=TOK,
+                            side="buy", qty=10, usd=10, ts=now - 60, source="t"))
+    repo.ingest_trade(Trade(chain="solana", tx_hash="u2", wallet=W, token=TOK,
+                            side="buy", qty=990, usd=None, ts=now - 50, source="t"))
+    engine.execute("INSERT INTO prices(chain,token,ts,price_usd,source) "
+                   "VALUES(?,?,?,?,?)", ("solana", TOK, now, 2.0, "t"), write=True)
+    b = wl.ledger("solana", W)["books"][TOK]
+    check("the whole bag is still worth what it is worth", b["value_usd"], 2000.0)
+    check("but unrealised is over the 10 priced tokens: 20 - 10",
+          round(b["unrealised_usd"], 2), 10.0)
+
+
+def test_a_requeued_backfill_still_counts_what_it_read():
+    """After /walletcheck's inline read, the job is re-queued to read further
+    -- and coverage looked only at PARTIAL/COMPLETE jobs, so the page fell
+    back to `alerted_buys_only` over 200 transactions it had just ingested."""
+    import time
+    _fresh_store()
+    from data import engine
+    from services import wallet_backfill as wb
+    W = "Rqd" + "w" * 41
+    now = int(time.time())
+    engine.execute(
+        "INSERT INTO wallet_backfills(chain,wallet,state,priority,requested_ts,"
+        "pages,oldest_ts,detail) VALUES(?,?,?,?,?,?,?,?)",
+        ("solana", W, "QUEUED", 1, now, 2, now - 30 * 86400,
+         engine.encode({})), write=True)
+    check("coverage comes from what was read, whatever the state",
+          wb.status("solana", W)["coverage_start_ts"], now - 30 * 86400)
+    engine.execute("UPDATE wallet_backfills SET pages=0, oldest_ts=NULL "
+                   "WHERE wallet=?", (W,), write=True)
+    check("and a job that read nothing covers nothing",
+          wb.status("solana", W)["coverage_start_ts"], None)
+
+
+def test_cash_in_a_wallet_is_not_a_holding_of_unknown_cost():
+    """Live: a $10,228 USDT balance was listed as "cost unknown", which reads
+    as missing evidence. Stablecoins, wrapped SOL and the native coin are the
+    money a wallet trades WITH -- not applicable, not unknown."""
+    _fresh_store()
+    from services import wallet_ledger as wl, wallet_terminal as wt
+    W = "Csh" + "w" * 41
+    _put_wallet_read("solana", W, [
+        {"symbol": "USDT", "usd": 10228.0, "mint": "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+         "qty": 10228.0, "price": 1.0},
+        {"symbol": "SOL", "usd": 27.0, "mint": "So11111111111111111111111111111111111111112",
+         "qty": 0.2, "price": 135.0},
+        {"symbol": "MEME", "usd": 5.0, "mint": "Meme" + "m" * 40, "qty": 50.0,
+         "price": 0.1}])
+    book, port = wt.book_for("solana", W)
+    h = wl.holdings(book, **wt.balances_of(port))
+    states = {r["symbol"]: r["cost_state"] for r in h["all"]}
+    check("stablecoins and wrapped SOL are not applicable",
+          (states["USDT"], states["SOL"]), ("not_applicable", "not_applicable"))
+    check("a token with no recorded buy is still unknown", states["MEME"],
+          "not_measured")
+    check("and only tokens are counted as cost-unknown", h["counts"]["cost_unknown"], 1)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

@@ -408,6 +408,38 @@ somebody wires up a writer, that test tells them to update the report rather
 than leaving the dashboard claiming the table is still empty.
 
 
+## One wallet truth layer (added 2026-09-18, `.152`)
+
+The disconnect reported: `/walletcheck` said a Solana wallet held about
+$148K across 31 priced positions; the wallet page said 0 trades, 0
+positions and a cost basis of $0.
+
+**Root cause:** two correct answers to two different questions, never
+joined.
+- The card read the wallet's BALANCES (Helius DAS) and cached them in the
+  durable wallet profile.
+- Every money figure on the page was built only from the TRADES ledger,
+  which for a wallet RayTrack never followed was empty.
+- On top of that:
+  - the cached read kept 12 positions with no quantities;
+  - "$0" was printed for an unknown cost basis;
+  - EVM `/walletcheck` never attached the stored record;
+  - EVM cache keys differed in letter case between writer and reader.
+
+**The flow now:** provider balance read → `enrich/wallet_profile` (complete
+list with qty and price) → `/walletcheck` runs a bounded inline backfill →
+trades, transfers and funding in the same tables → one ledger →
+`canonical_holdings` (balances costed from the ledger) → `reconcile()` →
+the page and the card, from the same functions.
+
+| Figure | Source | Stated with |
+|---|---|---|
+| Portfolio value | the newest COMPLETE balance read (the Helius wallet read or the backfill's Alchemy/Helius read) | source, age, complete or top-only |
+| Holdings | balances, costed from recorded buys | `cost_state` per row, `discrepancy` when quantities differ |
+| Trades, realised | RayTrack ledger | coverage mode, priced share, graded sells |
+| Unrealised | ledger, over the priced share of each bag | none when nothing priced |
+| GMGN 30D | provider-reported, labelled | never merged into the ledger |
+
 ## Arbitrary-wallet history backfill (added 2026-09-18, `.151`)
 
 Before `.151`, `trades`, `token_transfers` and `funding_edges` knew an

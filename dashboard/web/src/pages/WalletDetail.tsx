@@ -39,9 +39,10 @@ import { Dossier, Tracking, exportWallet, type Status } from "../lib/intel";
 import {
   Activity, AlertHistory, Behaviour, Coverage, Deployments, DormantEvidence,
   FinancialSnapshot, FoundBecause, FreshieEvidence, Funding, Inflows, Outcomes,
-  Performance, Positions, Replay, TokenPerformance, TopHoldings, TradeLedger,
-  dur,
+  Performance, Positions, ReconciliationNotes, Replay, TokenPerformance,
+  TopHoldings, TradeLedger, dur,
 } from "../components/WalletIntel";
+import { api } from "../lib/api";
 import Pager from "../components/Pager";
 import { useLive } from "../lib/refresh";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
@@ -141,6 +142,21 @@ export default function WalletDetail() {
   // record — the permanent one — and because it changes on a different clock.
   const dossier = useLive<Dossier>(`/intel/wallets/${chain}/${address}`,
                                    { interval: 180 });
+  // v36: opening a wallet IS an investigation. A wallet whose history was
+  // never read gets one bounded backfill queued -- by a POST, once per page,
+  // so the GETs stay stored reads and a refresh does not queue it twice. The
+  // server dedupes; the page reloads when the read has had time to land.
+  const bfState = (d.data?.profile as { backfill?: { state?: string } } | undefined)
+    ?.backfill?.state;
+  const [asked, setAsked] = useState("");
+  useEffect(() => {
+    const key = `${chain}:${address}`;
+    if (bfState !== "NOT_STARTED" || asked === key) return;
+    setAsked(key);
+    api.post(`/wallets/${chain}/${address}/backfill`, {})
+      .then(() => window.setTimeout(() => d.reload(), 20000))
+      .catch(() => undefined);
+  }, [bfState, chain, address, asked, d]);
   const track = useLive<Tracking>(`/intel/wallets/${chain}/${address}/tracking`,
                                   { interval: 60 });
 
@@ -265,6 +281,7 @@ export default function WalletDetail() {
 
             <section id="money">
               <FinancialSnapshot f={w.financials} />
+              <ReconciliationNotes r={w.reconciliation} />
             </section>
 
             <section id="performance">

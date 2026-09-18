@@ -84,7 +84,11 @@ def _key(address: str, chain: str | None) -> str:
     on Base and busy on Ethereum would be alerted on as dormant, from the
     wrong chain's history, and the card would have no way to show that.
     """
-    return address if chain in (None, "solana") else f"{chain}:{address}"
+    # EVM addresses lower-cased (v36): the wallet page looks entries up through
+    # `data.models.key`, which lower-cases them, so a checksummed write here was
+    # a portfolio the page could never find. Solana is never folded -- base58
+    # is case-sensitive.
+    return address if chain in (None, "solana") else f"{chain}:{address.lower()}"
 
 
 def get_wallet(address: str, chain: str | None = None) -> dict | None:
@@ -134,7 +138,7 @@ def put_wallet(wallet: dict) -> None:
     old = _wallets.get(key)
     if old and old.get("usdKnown") and not wallet.get("usdKnown"):
         for k in ("usdKnown", "usdTotal", "positionCount", "positions",
-                  "stableUsd", "pricedAt"):
+                  "stableUsd", "pricedAt", "holdings", "holdingsComplete"):
             if k in old:
                 wallet[k] = old[k]
         wallet.pop("priceError", None)

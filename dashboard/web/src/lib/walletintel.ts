@@ -110,7 +110,18 @@ export interface HorizonRow {
 }
 
 export interface Holding {
-  token: string;
+  // null for the chain's own coin (SOL/ETH/BNB): a real holding, not a token.
+  token: string | null;
+  native?: boolean;
+  // v36: holdings are balance-led. `cost_state` says whether the ledger could
+  // cost this balance, and `cost_why` why not; `discrepancy` carries both
+  // quantities when the balance and the recorded trades disagree.
+  cost_state?: string;
+  cost_why?: string | null;
+  ledger_qty?: number | null;
+  discrepancy?: { ledger_qty: number | null; balance_qty: number | null; why: string } | null;
+  held_state?: string | null;
+  held_note?: string | null;
   symbol: string | null;
   qty: number;
   value_usd: number | null;
@@ -295,6 +306,11 @@ export interface Intel {
     note: string;
   };
   financials: {
+    // v36: the canonical (balance-led) holdings, summarised beside the ledger.
+    holdings?: { source?: string; value_usd?: number | null;
+                 unrealised_usd?: number | null;
+                 counts?: { held: number; costed: number; cost_unknown: number;
+                            discrepancies: number; not_held: number } };
     value_usd: number | null;
     cost_basis_usd: number | null;
     invested_usd: number | null;
@@ -338,7 +354,9 @@ export interface Intel {
     series: { ts: number; realised_usd: number; invested_usd: number }[];
     note: string;
   };
-  holdings: { rows: Holding[]; valued_total_usd: number | null; note: string };
+  holdings: { rows: Holding[]; valued_total_usd: number | null; note: string;
+              source?: string };
+  reconciliation?: Reconciliation;
   positions: {
     open: Holding[];
     closed: { token: string; symbol: string | null; invested_usd: number | null;
@@ -527,4 +545,13 @@ export function inferFrom(previousPath: string | undefined): From {
     return page;
   }
   return null;
+}
+
+/** Why the wallet's numbers from different sources differ (v36). */
+export interface Reconciliation {
+  statements: { kind: string; text: string; state: string }[];
+  metrics: Record<string, {
+    value: number | null; source?: string | null; at?: number | null;
+    age?: number | null; coverage?: string | null; state?: string | null;
+  } | null>;
 }

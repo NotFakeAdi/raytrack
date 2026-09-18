@@ -91,41 +91,87 @@ def _cache_entry(chain: str, source: str, kind: str, addr: str) -> dict | None:
         return None
 
 
-def _portfolio(chain: str, addr: str) -> dict:
-    """The last portfolio read the bot took for this wallet.
+def _read(chain: str, source: str, kind: str, addr: str) -> dict | None:
+    e = _cache_entry(chain, source, kind, addr)
+    return e if e and isinstance(e.get("payload"), dict) else None
 
-    Written by the judge on the way to deciding whether this was a whale, so it
-    exists for exactly the wallets a page is opened for -- and it is the only
-    source here that knows what the wallet holds OUTSIDE the tokens RayTrack
-    has seen it trade.
-    """
-    e = _cache_entry(chain, "enrich", "wallet_profile", addr)
-    # The backfill's snapshot (v35) is the COMPLETE list of what the wallet
-    # holds, read on purpose; the judge's is whatever it needed to decide on a
-    # whale. The newer of the two answers, and only a complete one may be
-    # used to reconcile the ledger's open positions against reality.
-    b = _cache_entry(chain, "backfill", "portfolio", addr)
-    if b and isinstance(b.get("payload"), dict) and (
-            not e or not isinstance(e.get("payload"), dict)
-            or (b.get("fetched_at") or 0) >= (e.get("fetched_at") or 0)):
-        e = b
-    if not e or not isinstance(e.get("payload"), dict):
-        return {"state": "not_measured",
-                "why": "no portfolio read is stored for this wallet"}
+
+def _complete(e: dict, from_backfill: bool) -> bool:
     p = e["payload"]
-    from_backfill = e is b
-    complete = bool(from_backfill and p.get("complete"))
+    if from_backfill:
+        return bool(p.get("complete"))
+    return bool(p.get("holdingsComplete") and p.get("holdings"))
+
+
+def _portfolio(chain: str, addr: str) -> dict:
+    """What the wallet holds, from the best balance read RayTrack has stored.
+
+    Two writers, one question. `/walletcheck` and the alert judge read the
+    wallet's priced balances into the durable wallet profile (`enrich`); the
+    history backfill reads them into its own snapshot (`backfill`). The
+    newest answers -- unless it is a PARTIAL list (the judge keeps a card's
+    top twelve) and a COMPLETE read under an hour old exists, because only a
+    complete list may say a token is no longer held. The other read travels
+    as `alternative`, so two indexes disagreeing about a wallet's worth is
+    reported, not settled by whichever wrote last.
+
+    Nothing here re-reads anything: a stored read with its age, or nothing.
+    """
+    enrich = _read(chain, "enrich", "wallet_profile", addr)
+    bfill = _read(chain, "backfill", "portfolio", addr)
+    cands = [(e, is_bf) for e, is_bf in ((bfill, True), (enrich, False)) if e]
+    if not cands:
+        return {"state": "not_measured",
+                "why": "no balance read is stored for this wallet"}
+    cands.sort(key=lambda c: -(c[0].get("fetched_at") or 0))
+    pick = cands[0]
+    if not _complete(*pick):
+        for c in cands[1:]:
+            # `is not None`, not `or`: a read 0 seconds old is the freshest
+            # there is, and `0 or 1 << 30` made it the stalest.
+            c_age = c[0].get("age")
+            if _complete(*c) and c_age is not None and c_age <= 3600:
+                pick = c
+                break
+    e, from_backfill = pick
+    p = e["payload"]
+    complete = _complete(e, from_backfill)
+    items = (p.get("holdings") if (not from_backfill and p.get("holdings"))
+             else p.get("positions")) or []
+    rows = []
+    for x in items:
+        if not isinstance(x, dict):
+            continue
+        tok = x.get("mint") or x.get("address") or x.get("token")
+        rows.append({"symbol": x.get("symbol"), "usd": x.get("usd"),
+                     "token": norm_address(chain, tok) if tok else None,
+                     "qty": x.get("qty"), "price": x.get("price"),
+                     "native": bool(x.get("native")) or (
+                         not tok and str(x.get("symbol") or "").upper()
+                         in ("SOL", "ETH", "BNB"))})
     held = None
-    if complete and (e.get("age") or 0) <= ledger.PRICE_USABLE:
+    if complete and (e.get("age") or 0) <= ledger.PRICE_USABLE and \
+            all(r["qty"] is not None for r in rows):
         held = {}
-        for x in p.get("positions") or []:
-            tok = x.get("mint") or x.get("address")
-            if tok and not x.get("native"):
-                k = norm_address(chain, tok)
-                held[k] = held.get(k, 0.0) + float(x.get("qty") or 0.0)
-    rows = [{"symbol": x.get("symbol"), "usd": x.get("usd"),
-             "token": x.get("mint") or x.get("address"), "qty": x.get("qty")}
-            for x in (p.get("positions") or []) if isinstance(x, dict)]
+        for r in rows:
+            if r["token"] and not r["native"]:
+                held[r["token"]] = held.get(r["token"], 0.0) + float(r["qty"] or 0.0)
+    source = (p.get("source") if from_backfill else
+              "Helius DAS (wallet read)" if chain == "solana" else
+              "explorer balance read")
+    other = [c for c in cands if c is not pick]
+    alt = None
+    if other:
+        oe, obf = other[0]
+        op = oe["payload"]
+        alt = {"source": (op.get("source") if obf else
+                          "Helius DAS (wallet read)" if chain == "solana"
+                          else "explorer balance read"),
+               "usd_total": op.get("usdTotal") if op.get("usdKnown") else None,
+               "floor_usd": (None if op.get("usdKnown") else
+                             op.get("pricedTokensUsd") or op.get("solOnlyUsd")),
+               "position_count": op.get("positionCount"),
+               "age": oe.get("age"), "complete": _complete(oe, obf)}
     return {
         "state": "measured" if p.get("usdKnown") else
                  "partial" if (p.get("solOnlyUsd") or p.get("pricedTokensUsd"))
@@ -147,12 +193,30 @@ def _portfolio(chain: str, addr: str) -> dict:
         "tx_count_exact": bool(p.get("txCountExact")),
         "funder": p.get("funder"),
         "price_error": p.get("priceError"),
-        "source": p.get("source") if from_backfill else "the alert judge",
+        "source": source,
         "complete": complete,
         "held": held,
-        "why": ("the last portfolio read the bot took, kept in the durable "
+        "alternative": alt,
+        "why": ("the last balance read the bot took, kept in the durable "
                 "cache — nothing here re-reads it"),
     }
+
+
+def balances_of(port: dict) -> dict:
+    """The kwargs that make `ledger.holdings` the canonical, balance-led view.
+
+    Empty when no balance read is stored -- the holdings then fall back to the
+    ledger's own open positions and say so (`source: ledger`).
+    """
+    rows = port.get("holdings") or []
+    if not rows or port.get("state") == "not_measured":
+        return {}
+    return {"balances": rows,
+            "balance_meta": {"source": port.get("source"),
+                             "at": port.get("read_at"), "age": port.get("age"),
+                             "complete": bool(port.get("complete")),
+                             "total_usd": port.get("usd_total")
+                             or port.get("floor_usd")}}
 
 
 def book_for(chain: str, addr: str) -> tuple[dict, dict]:
@@ -1428,6 +1492,9 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
     book, port = book_for(chain, addr)
     prof = profile(chain, addr, book, port)
     mode = prof.get("coverage_mode")
+    # The canonical holdings (balance-led, ledger-costed), computed once and
+    # read by financials, holdings, positions and the reconciliation alike.
+    canon = ledger.holdings(book, limit=5, **balances_of(port))
 
     peaks = ledger.peak_caps(chain, book)
     for token, b in (book.get("books") or {}).items():
@@ -1444,9 +1511,13 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
         out["profile"] = prof
     if "discovery" in want:
         out["discovery_context"] = disc
+    reported = _reported_record(chain, addr)
     if "financials" in want:
-        out["financials"] = financials(book, port,
-                                       _reported_record(chain, addr), mode)
+        out["financials"] = financials(book, port, reported, mode)
+        out["financials"]["holdings"] = {
+            "source": canon.get("source"), "counts": canon.get("counts"),
+            "unrealised_usd": canon.get("unrealised_usd"),
+            "value_usd": canon.get("valued_total_usd")}
     if "performance" in want:
         out["performance"] = {
             "horizons": ledger.horizons(
@@ -1460,9 +1531,9 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
                      "touched, against what is left of their cost."),
         }
     if "holdings" in want:
-        out["holdings"] = ledger.holdings(book, limit=5)
+        out["holdings"] = canon
     if "positions" in want:
-        rows = ledger.holdings(book, limit=10_000)["all"]
+        rows = canon["all"]
         closed = [b for b in (book.get("books") or {}).values() if not b["open"]]
         out["positions"] = {
             "open": rows,
@@ -1511,6 +1582,11 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
         out["coverage"] = coverage(chain, addr, book, port, mode)
     if replay_token:
         out["replay"] = ledger.replay_for(book, norm_address(chain, replay_token))
+    out["reconciliation"] = reconcile(
+        chain, addr, book, port, reported, prof, canon,
+        ledger.horizons(book, wanted=("30d",),
+                        observed_from=_observed_from(prof, book),
+                        history_complete=history_complete(prof)).get("30d"))
 
     out["vocabulary"] = {
         "horizons": list(ledger.HORIZONS),
@@ -1521,6 +1597,140 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
     }
     out["methodology"] = METHODOLOGY
     return out
+
+
+def _money(v) -> str:
+    if v is None:
+        return "unknown"
+    a = abs(float(v))
+    sign = "-" if float(v) < 0 else ""
+    if a >= 1e6:
+        return f"{sign}${a / 1e6:.1f}M"
+    if a >= 1e3:
+        return f"{sign}${a / 1e3:.1f}k"
+    return f"{sign}${a:,.0f}"
+
+
+def reconcile(chain: str, addr: str, book: dict, port: dict,
+              reported: dict | None, prof: dict, canon: dict,
+              h30: dict | None) -> dict:
+    """Why the wallet's numbers from different sources are different numbers.
+
+    v36, for the report that started it: /walletcheck printed "$148K, 31
+    priced positions" and the dashboard printed "0 trades, 0 positions" about
+    the same wallet, and nothing said why. Both were true -- one was a balance
+    read, one was a ledger of trades RayTrack had never seen -- and the page's
+    job is to SAY that, with the source, age and coverage of each figure,
+    instead of letting the reader pick the one that looks right.
+
+    `metrics` is the provenance of every headline figure; `statements` are
+    the sentences the page and the card print. Nothing here computes money:
+    it only lines up what the ledger, the balances and the providers said.
+    """
+    t = book.get("totals") or {}
+    bf = prof.get("backfill") or {}
+    counts = canon.get("counts") or {}
+    trades = t.get("trades") or 0
+    held = counts.get("held") if canon.get("source") == "balances" else None
+    bstate = bf.get("state") or "NOT_STARTED"
+
+    metrics = {
+        "portfolio_value": {
+            "value": port.get("usd_total"), "floor": port.get("floor_usd"),
+            "source": port.get("source"), "at": port.get("read_at"),
+            "age": port.get("age"),
+            "coverage": ("complete balance list" if port.get("complete")
+                         else "largest holdings only" if port.get("holdings")
+                         else None),
+            "state": ("not_measured" if port.get("state") == "not_measured"
+                      else "stale" if (port.get("age") or 0) > ledger.PRICE_USABLE
+                      else port.get("state"))},
+        "ledger": {
+            "value": trades, "source": "RayTrack ledger (recorded trades)",
+            "at": t.get("last_trade_ts"),
+            "coverage": prof.get("coverage_mode"),
+            "state": "measured" if trades else "not_measured"},
+        "realised": {
+            "value": t.get("realised_usd"), "source": "RayTrack ledger",
+            "coverage": f"{t.get('priced_trades') or 0} of {trades} trades priced",
+            "state": ("measured" if t.get("realised_usd") is not None else
+                      "insufficient" if trades else "not_measured")},
+        "provider_reported": ({
+            "value": reported.get("realised_usd"),
+            "source": f"{reported.get('source')} (provider-reported)",
+            "at": reported.get("read_at"), "age": reported.get("age"),
+            "coverage": reported.get("period"),
+            "state": "measured" if reported.get("stats_known") else "partial",
+        } if reported else None),
+    }
+
+    say: list[dict] = []
+
+    def add(kind, text, state="measured"):
+        say.append({"kind": kind, "text": text, "state": state})
+
+    worth = port.get("usd_total") or port.get("floor_usd")
+    if held and not trades:
+        why = {
+            "NOT_STARTED": "its history has not been read yet — run "
+                           "/walletcheck or open the wallet page to read it",
+            "QUEUED": "a history read is queued",
+            "RUNNING": "a history read is running now",
+            "FAILED": f"the history read failed ({bf.get('error') or 'no provider answered'})",
+            "RATE_LIMITED": "the history read was rate-limited and will retry",
+        }.get(bstate, f"{bf.get('tx_seen') or 0} transactions were read and "
+                      f"none was a trade RayTrack could attribute")
+        add("ledger_empty",
+            f"The wallet holds {held} priced position{'' if held == 1 else 's'}"
+            + (f" worth {'at least ' if not port.get('usd_total') else ''}"
+               f"{_money(worth)}" if worth else "")
+            + f" ({port.get('source')}). RayTrack's ledger has no trades for it "
+              f"— {why} — so cost basis and PnL for those holdings are NOT "
+              f"MEASURED, not zero.", "not_measured")
+    elif held and counts.get("cost_unknown"):
+        add("cost_unknown",
+            f"{counts['cost_unknown']} of {held} holdings have no recorded buy "
+            f"in the history RayTrack read: their value is real and their "
+            f"cost is unknown.", "partial")
+    if counts.get("discrepancies"):
+        add("quantity_mismatch",
+            f"{counts['discrepancies']} holding"
+            f"{'' if counts['discrepancies'] == 1 else 's'} differ from what "
+            f"the recorded trades account for — transfers, airdrops or history "
+            f"RayTrack has not read. Both quantities are shown.", "partial")
+    if not held and trades and canon.get("source") == "ledger":
+        add("no_balances",
+            "No balance read is stored, so open positions are what the ledger "
+            "built from trades — not a verified list of what the wallet "
+            "holds.", "partial")
+    if reported:
+        own = h30 or {}
+        add("provider_metric",
+            f"{reported.get('source')} reports its own {reported.get('period')}"
+            f" result: realised {_money(reported.get('realised_usd'))}"
+            + (f" over {reported.get('buys')} buys / {reported.get('sells')} "
+               f"sells" if reported.get("buys") is not None else "")
+            + ". RayTrack's 30D is "
+            + (f"realised {_money(own.get('realised_usd'))} from "
+               f"{own.get('graded_sells') or 0} of {own.get('sells') or 0} "
+               f"sells whose cost it saw ({own.get('buys') or 0} buys "
+               f"recorded)" if own.get("state") == "measured" else
+               f"{str(own.get('state') or 'not measured').replace('_', ' ')}"
+               + (f" ({own.get('days_covered'):.0f} days seen)"
+                  if own.get("days_covered") is not None else ""))
+            + ". Different measurements of different data; never merged.",
+            "measured")
+    alt = port.get("alternative") or {}
+    a_val = alt.get("usd_total") or alt.get("floor_usd")
+    if worth and a_val and abs(worth - a_val) > 0.15 * max(worth, a_val):
+        add("balance_disagreement",
+            f"Two balance reads disagree: {port.get('source')} "
+            f"{_money(worth)} (read {port.get('age')}s ago) and "
+            f"{alt.get('source')} {_money(a_val)} (read {alt.get('age')}s "
+            f"ago). The one shown is the newest complete read; the gap is "
+            f"usually tokens one index prices and the other does not.",
+            "partial")
+    return {"metrics": metrics, "statements": say}
 
 
 METHODOLOGY = {
@@ -1563,7 +1773,7 @@ def quick(chain: str, wallet: str, source: str | None = None) -> dict:
     hz = ledger.horizons(book, wanted=("30d", "60d"),
                          observed_from=_observed_from(prof, book),
                          history_complete=history_complete(prof))
-    top = ledger.holdings(book, limit=5)
+    top = ledger.holdings(book, limit=5, **balances_of(port))
     latest_alert = engine.one(
         "SELECT a.id, a.token, a.symbol, a.alert_type, a.triggered_at, "
         "aw.buy_usd FROM alert_wallets aw JOIN alerts a ON a.id=aw.alert_id "
@@ -1592,6 +1802,9 @@ def quick(chain: str, wallet: str, source: str | None = None) -> dict:
                                                   port),
         },
         "backfill": prof.get("backfill"),
+        "reconciliation": reconcile(chain, addr, book, port,
+                                    _reported_record(chain, addr), prof, top,
+                                    hz.get("30d")),
         "pnl_30d": hz.get("30d"), "pnl_60d": hz.get("60d"),
         "holdings": top["rows"],
         "latest_alert": latest_alert,

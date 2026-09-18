@@ -16,6 +16,33 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.18.152",
+        "headline": "/walletcheck and the wallet page now tell the same story",
+        "fixed": [
+            "<b>A wallet no longer reads as empty on the wallet page while "
+            "/walletcheck shows it holding thousands.</b> The page built its "
+            "holdings only from trades RayTrack had recorded, so a wallet it "
+            "had never followed showed nothing. Holdings now come from what "
+            "the wallet actually holds, with the cost filled in wherever a "
+            "buy was recorded.",
+            "<b>Unknown cost is shown as unknown, not $0.</b>",
+            "<b>Unrealised profit is no longer inflated</b> for positions "
+            "bought partly in trades nobody could price. It is counted only "
+            "on the part whose cost is known.",
+            "<b>/walletcheck on Base, Ethereum, BNB and Robinhood</b> now "
+            "shows the RayTrack section and reads the wallet's history, as it "
+            "already did on Solana.",
+        ],
+        "added": [
+            "<b>/walletcheck reads the wallet's history before it answers</b> "
+            "— a few seconds of it, with the rest read shortly after — so the "
+            "first card already shows trades and PnL where they exist.",
+            "<b>Every card and page says why its numbers differ</b>: holdings "
+            "with no recorded buy, quantities that don't match the trades, "
+            "and GMGN's own 30-day figure shown as GMGN's, next to RayTrack's.",
+        ],
+    },
+    {
         "version": "2026.09.18.151",
         "headline": "Any wallet you check now gets its trading history read",
         "added": [

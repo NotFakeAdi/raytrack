@@ -111,7 +111,12 @@ def coverage_start(row: dict | None) -> int | None:
     run covers only what it read. This feeds `_observed_from`, which is what
     decides whether a 60-day figure is a 60-day figure.
     """
-    if not row or row.get("state") not in (PARTIAL, COMPLETE):
+    # Whatever a run has READ counts, whatever state the job is in now. A job
+    # re-queued to read further (after an inline /walletcheck read) is QUEUED,
+    # and treating that as "nothing read" put the page back to
+    # `alerted_buys_only` over 200 transactions it had just ingested (v36).
+    if not row or not (row.get("pages") or 0) and row.get("state") not in (
+            PARTIAL, COMPLETE):
         return None
     detail = row.get("detail") or {}
     if isinstance(detail, str):
@@ -306,9 +311,10 @@ async def snapshot_holdings(chain: str, wallet: str, *, priority: int = 1) -> di
     ledger values the positions it holds with a reading that has an age.
     """
     from providers import alchemy, registry, solana_history, solscan, zerion
-    from data import cache as _cache
-    from data import repo
     tried = []
+    reused = _reuse_walletcheck_read(chain, wallet)
+    if reused:
+        return reused
     for p in registry.plan(chain, "holdings"):
         if not p["usable"]:
             tried.append({"provider": p["provider"], "state": "unavailable",
@@ -329,43 +335,96 @@ async def snapshot_holdings(chain: str, wallet: str, *, priority: int = 1) -> di
         if not r.ok:
             continue
         rows = [x for x in (r.data or {}).get("rows") or [] if x.get("qty")]
-        now = _now()
-        priced = [x for x in rows if x.get("usd") is not None]
-        total = sum(float(x["usd"]) for x in priced)
-        native = next((x for x in rows if x.get("native")), None)
-        payload = {
-            "positions": [{"mint": x.get("token"), "symbol": x.get("symbol"),
-                           "qty": x.get("qty"), "usd": x.get("usd"),
-                           "price": x.get("price_usd"),
-                           "native": bool(x.get("native"))}
-                          for x in sorted(rows, key=lambda x: -(x.get("usd")
-                                                                or 0))[:200]],
-            "usdKnown": len(priced) == len(rows) and bool(rows),
-            "usdTotal": total if priced else None,
-            "pricedTokensUsd": total if priced else None,
-            "solOnlyUsd": (native or {}).get("usd"),
-            "positionCount": len(rows), "unpricedCount": len(rows) - len(priced),
-            "pricedAt": now, "source": r.provider,
-            "complete": (not (r.data or {}).get("more")
-                         and len(rows) <= 200),
-        }
-        _cache.put(chain, "backfill", "portfolio", cache_key(chain, wallet),
-                   payload)
-        for x in rows:
-            tok = x.get("token")
-            if tok and x.get("price_usd"):
-                engine.execute(
-                    "INSERT INTO prices(chain,token,ts,price_usd,source,"
-                    "confidence) VALUES(?,?,?,?,?,?) ON CONFLICT "
-                    "(chain,token,ts,source) DO NOTHING",
-                    (chain, norm_address(chain, tok), now,
-                     float(x["price_usd"]), f"{r.provider} holdings", "medium"),
-                    write=True)
-            if tok and x.get("symbol"):
-                repo.upsert_token(chain, tok, symbol=x["symbol"])
-        return {"state": "ok", "provider": r.provider, "positions": len(rows),
-                "usd_total": payload["usdTotal"], "at": now, "tried": tried}
+        got = _persist_snapshot(chain, wallet, rows, r.provider,
+                                more=bool((r.data or {}).get("more")))
+        return {**got, "tried": tried}
     return {"state": "unavailable", "tried": tried}
+
+
+# A /walletcheck read this recent is the same fact: reading it again would be
+# the second provider call for one question inside a minute.
+REUSE_READ_FOR = 15 * 60
+
+
+def _reuse_walletcheck_read(chain: str, wallet: str) -> dict | None:
+    """The priced portfolio /walletcheck just read, reused instead of re-read.
+
+    /walletcheck on Solana reads Helius DAS for the whole priced list and
+    keeps it in the durable wallet profile. The backfill it triggers needs the
+    same list seconds later; asking Helius again would double the cost of
+    every investigation for an identical answer. Only a COMPLETE list with
+    quantities is reused -- the card's top-twelve would reconcile the rest as
+    sold.
+    """
+    if chain != "solana":
+        return None
+    try:
+        from data import cache as _cache
+        e = _cache.get_entry(chain, "enrich", "wallet_profile",
+                             cache_key(chain, wallet))
+    except Exception:                                        # noqa: BLE001
+        return None
+    # `is None`, not `or`: `0 or 1 << 30` made a read taken this second
+    # look like the oldest one there is.
+    if not e or e.get("status") != "ok" or e.get("age") is None             or e["age"] > REUSE_READ_FOR:
+        return None
+    p = e.get("payload") or {}
+    hold = p.get("holdings")
+    if not isinstance(hold, list) or not p.get("holdingsComplete")             or any(x.get("qty") is None for x in hold):
+        return None
+    rows = [{"token": x.get("mint"), "native": bool(x.get("native")),
+             "symbol": x.get("symbol"), "qty": x.get("qty"),
+             "price_usd": x.get("price"), "usd": x.get("usd")} for x in hold]
+    got = _persist_snapshot(chain, wallet, rows, "helius", more=False,
+                            reused=True)
+    return {**got, "tried": [{"provider": "helius", "state": "reused",
+                              "why": "the portfolio /walletcheck read "
+                                     f"{e.get('age')}s ago"}]}
+
+
+def _persist_snapshot(chain: str, wallet: str, rows: list, provider: str, *,
+                      more: bool, reused: bool = False) -> dict:
+    """Store one holdings read where every feature reads it: the portfolio the
+    page shows, the `prices` rows the ledger values positions with, and the
+    token names. One read, three consumers."""
+    from data import cache as _cache
+    from data import repo
+    now = _now()
+    priced = [x for x in rows if x.get("usd") is not None]
+    total = sum(float(x["usd"]) for x in priced)
+    native = next((x for x in rows if x.get("native")), None)
+    payload = {
+        "positions": [{"mint": x.get("token"), "symbol": x.get("symbol"),
+                       "qty": x.get("qty"), "usd": x.get("usd"),
+                       "price": x.get("price_usd"),
+                       "native": bool(x.get("native"))}
+                      for x in sorted(rows, key=lambda x: -(x.get("usd")
+                                                            or 0))[:200]],
+        "usdKnown": len(priced) == len(rows) and bool(rows),
+        "usdTotal": total if priced else None,
+        "pricedTokensUsd": total if priced else None,
+        "solOnlyUsd": (native or {}).get("usd"),
+        "positionCount": len(rows), "unpricedCount": len(rows) - len(priced),
+        "pricedAt": now, "source": provider, "reused": reused,
+        "complete": (not more and len(rows) <= 200),
+    }
+    _cache.put(chain, "backfill", "portfolio", cache_key(chain, wallet),
+               payload)
+    for x in rows:
+        tok = x.get("token")
+        if tok and x.get("price_usd"):
+            engine.execute(
+                "INSERT INTO prices(chain,token,ts,price_usd,source,"
+                "confidence) VALUES(?,?,?,?,?,?) ON CONFLICT "
+                "(chain,token,ts,source) DO NOTHING",
+                (chain, norm_address(chain, tok), now,
+                 float(x["price_usd"]), f"{provider} holdings", "medium"),
+                write=True)
+        if tok and x.get("symbol"):
+            repo.upsert_token(chain, tok, symbol=x["symbol"])
+    return {"state": "ok", "provider": provider, "positions": len(rows),
+            "usd_total": payload["usdTotal"], "at": now,
+            "reused": reused}
 
 
 # ----------------------------------------------------------------- history --
@@ -605,8 +664,40 @@ def _pages_for(provider: str, chain: str, row: dict, budget: int, prices_for):
 
 # -------------------------------------------------------------------- run --
 
-async def run(chain: str, wallet: str) -> dict:
-    """One bounded pass over one wallet. Safe to call again at any time."""
+async def investigate(chain: str, wallet: str, *, wait: float = 20.0,
+                      pages: int = 2) -> dict:
+    """An explicit investigation: read the wallet's past NOW, briefly.
+
+    /walletcheck calls this before it reads the stored record, so the card it
+    sends describes a wallet whose history was just read. At most `pages`
+    pages inline and at most `wait` seconds; a run still going when the wait
+    ends keeps going (shielded), and whatever is left past the inline budget
+    is re-queued for the worker at priority 1 -- bounded by its own budget,
+    never a crawl. A wallet backfilled in the last few hours is not re-read.
+    """
+    chain = (chain or "").lower()
+    job = request(chain, wallet, priority=1, reason="/walletcheck",
+                  requested_by="telegram")
+    if job.get("state") != QUEUED:
+        return job
+    task = asyncio.ensure_future(run(chain, wallet, pages=pages))
+    try:
+        got = await asyncio.wait_for(asyncio.shield(task), timeout=wait)
+    except asyncio.TimeoutError:
+        return status(chain, wallet)
+    if got.get("state") == PARTIAL:
+        request(chain, wallet, priority=1, reason="/walletcheck (continue)",
+                requested_by="telegram", force=True)
+    return got
+
+
+async def run(chain: str, wallet: str, *, pages: int | None = None) -> dict:
+    """One bounded pass over one wallet. Safe to call again at any time.
+
+    `pages` narrows the page budget below `BACKFILL_MAX_PAGES` for an inline
+    read; it can never widen it.
+    """
+    budget = min(pages, max_pages()) if pages else max_pages()
     from providers import prices as _prices, registry
     addr = norm_address(chain, wallet)
     now = _now()
@@ -654,7 +745,7 @@ async def run(chain: str, wallet: str) -> dict:
         got_any = False
         failed = None
         new_cursor = job["cursor"]
-        async for page in _pages_for(prov, chain, job, max_pages() - pages,
+        async for page in _pages_for(prov, chain, job, budget - pages,
                                      None):
             if "error" in page:
                 failed = page["error"]

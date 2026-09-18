@@ -14,6 +14,7 @@ INCINERATOR = "1nc1nerator11111111111111111111111111111111"
 SEED_EXCLUSIONS = {SYSTEM_PROGRAM: "burn", INCINERATOR: "burn"}
 
 POSITIONS_KEPT = 12
+HOLDINGS_KEPT = 200             # the whole priced list, for reconciliation
 
 # Dollar-pegged symbols, used only to say how much of a wallet is sitting in
 # stables rather than in something that can go to zero overnight.
@@ -315,12 +316,27 @@ class SolanaAdapter:
             # `mint` so a caller can tell WHAT the money is in. A portfolio
             # total is only as meaningful as the liquidity behind its
             # positions, and without the mint nothing downstream can check.
+            # `qty` and `price` since v36: the wallet page reconciles these
+            # balances against the positions its ledger rebuilt from trades,
+            # and a dollar figure alone cannot say which quantity it is.
+            try:
+                qty = int(info.get("balance") or 0) / 10 ** int(
+                    info.get("decimals") or 0)
+            except (TypeError, ValueError):
+                qty = None
             positions.append({"symbol": info.get("symbol") or it["id"][:4],
-                              "usd": float(usd), "mint": it["id"]})
+                              "usd": float(usd), "mint": it["id"], "qty": qty,
+                              "price": (info.get("price_info") or {})
+                              .get("price_per_token")})
 
-        sol_usd = ((res or {}).get("nativeBalance") or {}).get("total_price")
+        nb = (res or {}).get("nativeBalance") or {}
+        sol_usd = nb.get("total_price")
         if isinstance(sol_usd, (int, float)) and sol_usd > 0:
-            positions.append({"symbol": "SOL", "usd": float(sol_usd)})
+            positions.append({"symbol": "SOL", "usd": float(sol_usd),
+                              "native": True,
+                              "qty": (int(nb.get("lamports") or 0) / 1e9)
+                              if nb.get("lamports") else None,
+                              "price": nb.get("price_per_sol")})
 
         positions.sort(key=lambda p: p["usd"], reverse=True)
 
@@ -335,6 +351,12 @@ class SolanaAdapter:
             # symbol carries whatever price the oracle gives it, which is ~0.
             "stableUsd": sum(p["usd"] for p in positions if p["symbol"].upper() in STABLES),
             "positions": positions[:POSITIONS_KEPT],
+            # The WHOLE priced list, for the wallet page and the ledger's
+            # holdings reconciliation (v36). `positions` stays the card's top
+            # twelve; a card that printed the other 180 would not fit, and a
+            # reconciliation against twelve of them would call the rest sold.
+            "holdings": positions[:HOLDINGS_KEPT],
+            "holdingsComplete": len(positions) <= HOLDINGS_KEPT,
         }
 
     async def _walk_back(self, address: str) -> tuple[list[dict], bool]:

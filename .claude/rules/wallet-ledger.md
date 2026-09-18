@@ -85,3 +85,32 @@ Do not "fix" a blank column by defaulting it. Check the Coverage page first.
   is `transfer_in`, never called an airdrop.
 - Full methodology: `SOURCE_OF_TRUTH.md`, section "The wallet ledger"
   (grep for it; do not read the file whole).
+
+### One truth layer (`.152`)
+
+The report behind it: `/walletcheck` showed "$148K, 31 priced positions"
+and the page showed "0 trades, 0 positions, cost basis $0" for the same
+wallet. Both were true: one was a BALANCE read, the other a ledger of
+trades RayTrack had never seen. Nothing joined them. The rules now:
+
+- **Holdings are balance-led and ledger-costed**
+  (`wallet_ledger.canonical_holdings`, via `wallet_terminal.balances_of`).
+  A token with no recorded buy has a real value and `cost_state:
+  not_measured`. Native coin, stablecoins and wrapped SOL are
+  `not_applicable`. A quantity the ledger and the balance disagree on
+  carries `discrepancy` with both numbers.
+- **Unrealised is over the PRICED share of a bag**, like realised. A bag
+  bought mostly in unpriceable trades showed +$321 on $0.51 of known cost.
+- **`reconcile()` says why the numbers differ** (source, age, coverage of
+  each figure). The page and `/walletcheck` print the same statements.
+  GMGN's 30D is always labelled as GMGN's, beside RayTrack's graded-sells
+  count, and never merged.
+- **Cost basis is None, not $0**, when nothing is open.
+- **`/walletcheck` investigates first** (`audit.command._attach` → hook
+  `investigate`): at most 2 pages inline, the rest queued at priority 1. A
+  fresh complete `/walletcheck` balance read is reused by the backfill,
+  never re-read.
+- **`audit/store._key` lower-cases EVM addresses** like `data.models.key`.
+  A checksummed write was a read the page could never find.
+- **Falsy zero:** `age or 1 << 30` made a read 0 seconds old the stalest.
+  Write `age is None`.

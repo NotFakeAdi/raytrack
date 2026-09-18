@@ -936,21 +936,32 @@ def _ledger_lines(lg) -> list:
                 out.append(f"{name} <i>insufficient — {h.get('days_covered') or 0:.0f}"
                            f" days of history seen</i>")
             elif h.get("state") == "measured":
-                bits = [f"{name} realised " + (money(h["realised_usd"])
-                                               if h.get("realised_usd") is not None
-                                               else "unknown")]
+                bits = [f"{name} realised " + (
+                    money(h["realised_usd"]) if h.get("realised_usd") is not None
+                    else "— no sells" if h.get("sells") == 0 else "unknown")]
                 if h.get("win_rate") is not None:
                     bits.append(f"win {h['win_rate']:.0f}%")
                 bits.append(f"{h.get('trades') or 0} trades")
                 out.append(" · ".join(bits))
             else:
                 out.append(f"{name} <i>no trade recorded</i>")
-        tops = [t for t in lg.get("top") or [] if t.get("symbol")]
-        if tops:
-            out.append("Top: " + ", ".join(
-                esc(str(t["symbol"])) + (f" {money(t['value_usd'])}"
-                                         if t.get("value_usd") is not None else "")
-                for t in tops[:3]))
+    # The holdings and the sentence that reconciles them with the ledger print
+    # whether or not the ledger has trades (v36). A wallet holding $148K with
+    # no recorded trades is exactly the case that must say WHY, not the case
+    # that may skip the section.
+    tops = [t for t in lg.get("top") or [] if t.get("symbol")]
+    said = [x for x in lg.get("statements") or [] if x]
+    if (tops or said) and not lg.get("trades"):
+        out += ["", "<b>💰 LEDGER</b>"]
+    if tops:
+        out.append("Top: " + ", ".join(
+            esc(str(t["symbol"])) + (f" {money(t['value_usd'])}"
+                                     if t.get("value_usd") is not None else "")
+            + (" <i>(cost unknown)</i>"
+               if t.get("cost_state") == "not_measured" else "")
+            for t in tops[:3]))
+    for x in said[:2]:
+        out.append(f"<i>{esc(str(x))}</i>")
     f = lg.get("first_funding")
     if isinstance(f, dict) and f.get("src"):
         amt = (money(f["usd"]) if f.get("usd") is not None
@@ -964,7 +975,11 @@ def _ledger_lines(lg) -> list:
     if isinstance(fr, dict) and fr.get("funding_to_first_trade_seconds") is not None:
         out.append(f"Fresh: first buy {_gap_words(fr['funding_to_first_trade_seconds'])}"
                    f" after its first funding")
-    if state in ("QUEUED", "RUNNING"):
+    if state in ("QUEUED", "RUNNING") and bf.get("tx_seen"):
+        out.append(f"<i>{bf['tx_seen']} transactions read so far; more of this "
+                   f"wallet's history is being read — /walletcheck again later "
+                   f"for a fuller picture.</i>")
+    elif state in ("QUEUED", "RUNNING"):
         out.append("<i>Reading this wallet's history now — /walletcheck again "
                    "in a minute for trades, PnL and 30/60D.</i>")
     elif state in ("PARTIAL", "COMPLETE") and bf.get("tx_seen"):

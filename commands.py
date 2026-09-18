@@ -23,6 +23,13 @@ try:
     audit_cmd.stored_record = _wallet_intel.stored_record
 except Exception:                                            # noqa: BLE001
     pass
+# v36: /walletcheck is an explicit investigation -- a bounded history read runs
+# before the record is attached, so the card and the dashboard read one ledger.
+try:
+    from services import wallet_backfill as _wallet_backfill
+    audit_cmd.investigate = _wallet_backfill.investigate
+except Exception:                                            # noqa: BLE001
+    pass
 from services import deploy_status
 from services import deploy_settings
 from services import tracking_service

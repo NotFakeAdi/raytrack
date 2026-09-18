@@ -803,7 +803,7 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
                          f"⏳ Reading <code>{address}</code> on "
                          f"<b>{chain.name}</b>", markup={"inline_keyboard": []})
         try:
-            report = await check_wallet_evm(address, chain)
+            report = await _attach(await check_wallet_evm(address, chain))
             sid = keep(report)
             await _safe_edit(client, tg, chat_id, mid, wallet_check(report, "o"),
                              markup=check_keyboard(sid, "o"))
@@ -822,7 +822,7 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
                          f"⏳ Reading <code>{address}</code> on "
                          f"<b>{chain.name}</b>", markup={"inline_keyboard": []})
         try:
-            report = await check_wallet_evm(address, chain)
+            report = await _attach(await check_wallet_evm(address, chain))
             sid = keep_check(report)
             await _safe_edit(client, tg, chat_id, mid, wallet_check(report),
                              markup=check_keyboard(sid))
@@ -1154,6 +1154,26 @@ def _attach_record(report: dict) -> dict:
     return report
 
 
+# v36: the bounded history read an explicit /walletcheck triggers, handed in by
+# the app like `stored_record` (`services.wallet_backfill.investigate`). It runs
+# BEFORE the stored record is read, for a few seconds at most, so the card's
+# ledger lines describe a wallet whose past was just read -- not the empty
+# ledger of a wallet RayTrack has never followed, which is what made the card
+# and the dashboard disagree ("$148K, 31 positions" beside "0 trades").
+investigate = None
+
+
+async def _attach(report: dict) -> dict:
+    """Investigate (bounded), then attach the canonical record. Never raises."""
+    if investigate is not None and isinstance(report, dict) \
+            and report.get("address"):
+        try:
+            await investigate(report.get("chain") or "solana", report["address"])
+        except Exception as e:                               # noqa: BLE001
+            print("[walletcheck investigate]", type(e).__name__, str(e)[:100])
+    return _attach_record(report)
+
+
 async def check(client: httpx.AsyncClient, chat_id: int, address: str, reply, tg,
                 reply_to=None):
     """/walletcheck — one wallet, no token attached.
@@ -1164,7 +1184,7 @@ async def check(client: httpx.AsyncClient, chat_id: int, address: str, reply, tg
     sent = await reply(client, chat_id, f"⏳ Reading <code>{address}</code>", reply_to)
     mid = ((sent or {}).get("result") or {}).get("message_id")
     try:
-        report = _attach_record(await check_wallet(address))
+        report = await _attach(await check_wallet(address))
         # Held against a short id for the same reason a scan is: the button has
         # 64 bytes and the address alone eats 44, and re-reading the wallet on
         # every tap would spend four API calls to redraw a message we already
@@ -1383,7 +1403,7 @@ async def _check_into(client: httpx.AsyncClient, tg, chat_id: int, mid: int,
                       address: str) -> None:
     """Run a wallet check and put it in the message the button was on."""
     try:
-        report = _attach_record(await check_wallet(address))
+        report = await _attach(await check_wallet(address))
         sid = keep(report)
         await _safe_edit(client, tg, chat_id, mid, wallet_check(report, "o"),
                          markup=check_keyboard(sid, "o"))

@@ -296,7 +296,15 @@ def ledger(chain: str, wallet: str, *, held: dict | None = None) -> dict:
         m = market.get(token) or {}
         price = m.get("price_usd") if m.get("usable") else None
         value = (p.qty * price) if (price and p.qty) else None
-        unrealised = (value - p.cost_basis_usd) if value is not None else None
+        # Unrealised over the PRICED share of the bag only -- the rule realised
+        # already follows (v36). It was the whole bag's value minus the cost of
+        # its priced part, so a bag bought mostly in trades nobody could price
+        # read as almost pure profit: measured live, a $317 holding with $0.51
+        # of known cost showed +$321 "if still held". The unpriced remainder
+        # still counts in `value`; it has no cost to be a profit against.
+        priced_share = (p.priced_qty / p.qty) if p.qty else 0.0
+        unrealised = ((p.priced_qty * price - p.cost_basis_usd)
+                      if (price and p.priced_qty) else None)
         held_state = held_qty = None
         if held is not None and p.qty:
             held_qty = float(held.get(token) or 0.0)
@@ -306,8 +314,9 @@ def ledger(chain: str, wallet: str, *, held: dict | None = None) -> dict:
                 share = held_qty / p.qty
                 held_state = "partly_held"
                 value = (held_qty * price) if price else None
-                unrealised = ((value - p.cost_basis_usd * share)
-                              if value is not None else None)
+                unrealised = ((held_qty * priced_share * price
+                               - p.cost_basis_usd * share)
+                              if (price and p.priced_qty) else None)
             else:
                 held_state = "held"
         first_buy = next((e for e in replay if e["side"] == "buy"), None)
@@ -409,7 +418,10 @@ def ledger(chain: str, wallet: str, *, held: dict | None = None) -> dict:
             "unvalued_positions": len(unvalued),
             "not_held_positions": len(gone) if held is not None else None,
             "holdings_reconciled": held is not None,
-            "cost_basis_usd": sum(b["cost_basis_usd"] or 0 for b in open_books),
+            # None when there is no open position: "$0 of cost" was printed
+            # for wallets RayTrack had simply never seen trade (v36).
+            "cost_basis_usd": (sum(b["cost_basis_usd"] or 0 for b in open_books)
+                               if open_books else None),
             "invested_usd": sum(b["invested_usd"] or 0 for b in books.values()),
             "realised_usd": realised_total if any_realised else None,
             "unrealised_usd": unrealised_total if valued else None,
@@ -539,6 +551,11 @@ def horizons(book: dict, wanted=None, observed_from: int | None = None,
                 sum(1 for e in rows if e.get("usd") is not None) / len(rows), 3)
                 if rows else None),
             "buys": len(buys), "sells": len(sells),
+            # How many of those sells produced a result at all: a sell from a
+            # bag whose cost was never seen realises UNKNOWN. A provider's
+            # 30-day figure counts those too, which is most of why the two
+            # disagree -- and the reconciliation needs the number to say so.
+            "graded_sells": len(realised_rows),
             "tokens": len(touched),
             "winning_trades": len(wins), "losing_trades": len(losses),
             "win_rate": (round(100.0 * len(wins) / len(realised_rows), 1)
@@ -937,13 +954,23 @@ def series(book: dict, *, limit: int = 400) -> list[dict]:
     return out[::step] + [out[-1]]
 
 
-def holdings(book: dict, *, limit: int = 5) -> dict:
-    """What the wallet holds now, biggest first, from the ledger.
+def holdings(book: dict, *, limit: int = 5, balances: list | None = None,
+             balance_meta: dict | None = None) -> dict:
+    """What the wallet holds now, biggest first.
+
+    With `balances` (a real balance read: what the chain says the wallet
+    holds), this is the CANONICAL holdings view -- see `canonical_holdings`.
+    Without one, it falls back to the ledger's own open positions, which is
+    all RayTrack knew before v36 and all it knows about a wallet whose
+    balances were never read.
 
     Ranked by CURRENT value where there is a usable price. A holding nobody
     will quote is listed after the valued ones with its quantity and its cost,
     never sorted as though it were worth nothing.
     """
+    if balances:
+        return canonical_holdings(book, balances, balance_meta or {},
+                                  limit=limit)
     rows = []
     total = 0.0
     for b in (book.get("books") or {}).values():
@@ -980,5 +1007,232 @@ def holdings(book: dict, *, limit: int = 5) -> dict:
     # `all` (the positions table) with its state, never in the top five.
     top = [r for r in rows if r["held_state"] != "not_held"]
     return {"rows": top[:limit], "all": rows, "valued_total_usd": total or None,
-            "note": ("Share of portfolio is over the holdings this ledger can "
-                     "value, not over everything the wallet owns.")}
+            "source": "ledger",
+            "note": ("Built from the trades RayTrack has recorded; no balance "
+                     "read is stored for this wallet, so these are positions "
+                     "the ledger opened, not a verified list of what it "
+                     "holds. Share of portfolio is over what the ledger can "
+                     "value.")}
+
+
+# A balance and the ledger's quantity for the same token agreeing within this
+# are the same position; beyond it, the difference is reported, never absorbed.
+QTY_TOLERANCE = 0.02
+
+
+def canonical_holdings(book: dict, balances: list, meta: dict, *,
+                       limit: int = 5) -> dict:
+    """What the wallet holds, from its BALANCES, costed from its LEDGER.
+
+    v36, and the fix for "$148K across 31 positions" on the card beside "0
+    positions" on the page. The two were different questions answered by
+    different data: the card read the wallet's balances, the page read only
+    the positions its ledger had rebuilt from trades -- and for a wallet
+    RayTrack never followed, the ledger had none. Neither was wrong; nothing
+    joined them.
+
+    So a holding is what the chain says the wallet holds (quantity, value,
+    the read's source and age), and the ledger answers only what it can:
+
+    * a token with recorded buys gets its cost basis, average entry and
+      unrealised P&L -- over the quantity those buys account for;
+    * a token with none gets `cost_state: not_measured` and says why --
+      bought before the history read, transferred in, or received free. Its
+      value is real; its cost is unknown, never zero;
+    * where the balance and the ledger's quantity differ, the row carries a
+      `discrepancy` with both numbers rather than silently picking one;
+    * a ledger position the balances do not contain (a COMPLETE read only)
+      is listed as `not_held`, never as a holding.
+    """
+    books = book.get("books") or {}
+    market = book.get("market") or {}
+    now = book.get("now") or _now()
+    age = meta.get("age")
+    live = age is not None and age <= PRICE_LIVE
+    usable = age is not None and age <= PRICE_USABLE
+    src = meta.get("source") or "a balance read"
+    rows, seen = [], set()
+    for bal in balances:
+        tok = bal.get("token")
+        native = bool(bal.get("native"))
+        qty = _f(bal.get("qty"))
+        usd = _f(bal.get("usd"))
+        price = _f(bal.get("price")) or ((usd / qty) if usd and qty else None)
+        b = books.get(tok) if tok else None
+        if tok:
+            seen.add(tok)
+        m = market.get(tok) or {} if tok else {}
+        row = {
+            "token": tok, "symbol": bal.get("symbol") or (b or {}).get("symbol"),
+            "native": native, "qty": qty,
+            "value_usd": usd if usable else None,
+            "value_at_read_usd": usd,
+            "price_usd": price,
+            "price_state": ("live" if live else "stale" if age is not None
+                            else "unknown"),
+            "price_age": age, "price_source": f"{src} balance read",
+            "mcap_usd": (b or {}).get("mcap_usd") or m.get("mcap_usd"),
+            "liq_usd": (b or {}).get("liq_usd") or m.get("liq_usd"),
+            "held_state": "held", "held_note": None,
+            "cost_basis_usd": None, "avg_entry_usd": None,
+            "unrealised_usd": None, "unrealised_pct": None, "roi_pct": None,
+            "invested_usd": None, "entry_mcap": None, "entry_mcap_basis": None,
+            "first_buy_ts": None, "last_buy_ts": None, "age_seconds": None,
+            "buys": 0, "sells": 0, "cost_coverage": None,
+            "ledger_qty": None, "discrepancy": None,
+        }
+        pos = (b or {}).get("position")
+        cash = _cash_like(tok, bal.get("symbol"))
+        if native or cash:
+            row.update(cost_state="not_applicable",
+                       cost_why=("the chain's own coin: what trades are paid "
+                                 "with, not a position the ledger costs"
+                                 if native else
+                                 f"{cash}: cash the wallet trades WITH, not a "
+                                 f"position the ledger costs"))
+        elif not pos or not pos.qty or not b.get("buys"):
+            row.update(cost_state="not_measured",
+                       cost_why="no buy of this token is in RayTrack's ledger "
+                                "— bought before the history RayTrack read, "
+                                "transferred in, or received free. Its value "
+                                "is real; its cost is unknown, not zero.")
+            if b:
+                row["ledger_qty"] = b.get("qty")
+        else:
+            # A read that carried no quantity (entries stored before v36)
+            # cannot contradict the ledger's; it is costed on the ledger's
+            # quantity and says so, rather than being costed at nothing.
+            held = pos.qty if qty is None else min(qty, pos.qty)
+            share = (pos.priced_qty / pos.qty) if pos.qty else 0.0
+            unit = (pos.cost_basis_usd / pos.priced_qty) if pos.priced_qty else None
+            costed = held * share
+            cost = costed * unit if unit is not None else None
+            val = costed * price if (price and costed) else None
+            unreal = (val - cost) if (val is not None and cost is not None
+                                      and usable) else None
+            row.update({
+                "ledger_qty": pos.qty,
+                "cost_basis_usd": cost, "avg_entry_usd": unit,
+                "unrealised_usd": unreal,
+                "unrealised_pct": (100.0 * unreal / cost
+                                   if unreal is not None and cost else None),
+                "invested_usd": b.get("invested_usd"),
+                "entry_mcap": (b.get("entry_market") or {}).get("mcap_usd"),
+                "entry_mcap_basis": (b.get("entry_market") or {}).get("basis"),
+                "first_buy_ts": b.get("first_buy_ts"),
+                "last_buy_ts": b.get("last_buy_ts"),
+                "age_seconds": (now - b["first_buy_ts"])
+                if b.get("first_buy_ts") else None,
+                "buys": b.get("buys"), "sells": b.get("sells"),
+                "cost_coverage": (costed / qty) if qty else None,
+                "cost_state": ("partial" if qty is None and costed else
+                               "measured" if qty and costed >= qty * (1 - QTY_TOLERANCE)
+                               else "partial" if costed else "not_measured"),
+                "cost_why": ("the balance read carried no quantity; costed on "
+                             "the ledger's own" if qty is None else
+                             None if qty and costed >= qty * (1 - QTY_TOLERANCE)
+                             else "only part of this balance is accounted for "
+                                  "by buys with a known cost"),
+            })
+            row["roi_pct"] = row["unrealised_pct"]
+            if qty is not None and abs(qty - pos.qty) > QTY_TOLERANCE * max(qty, pos.qty):
+                row["discrepancy"] = {
+                    "ledger_qty": pos.qty, "balance_qty": qty,
+                    "why": ("holds MORE than its recorded trades account for "
+                            "— the rest arrived by transfer, airdrop, or buys "
+                            "before the history RayTrack read"
+                            if qty > pos.qty else
+                            "holds LESS than its recorded trades account for "
+                            "— sold or sent in history RayTrack has not read")}
+        rows.append(row)
+
+    if meta.get("complete"):
+        for tok, b in books.items():
+            if not b.get("open") or tok in seen:
+                continue
+            rows.append({
+                "token": tok, "symbol": b.get("symbol"), "native": False,
+                "qty": 0.0, "value_usd": None, "value_at_read_usd": None,
+                "price_usd": b.get("price_usd"), "price_state": b.get("price_state"),
+                "price_age": b.get("price_age"), "price_source": b.get("price_source"),
+                "mcap_usd": b.get("mcap_usd"), "liq_usd": b.get("liq_usd"),
+                "held_state": "not_held",
+                "held_note": ("the ledger still counts this bag and the "
+                              "wallet's current balances do not contain it "
+                              "— sold or sent in history RayTrack has not read"),
+                "cost_basis_usd": b.get("cost_basis_usd"),
+                "avg_entry_usd": b.get("avg_entry_usd"),
+                "unrealised_usd": None, "unrealised_pct": None, "roi_pct": None,
+                "invested_usd": b.get("invested_usd"),
+                "entry_mcap": (b.get("entry_market") or {}).get("mcap_usd"),
+                "entry_mcap_basis": (b.get("entry_market") or {}).get("basis"),
+                "first_buy_ts": b.get("first_buy_ts"),
+                "last_buy_ts": b.get("last_buy_ts"),
+                "age_seconds": b.get("hold_seconds"),
+                "buys": b.get("buys"), "sells": b.get("sells"),
+                "cost_coverage": b.get("cost_coverage"),
+                "cost_state": "measured", "cost_why": None,
+                "ledger_qty": b.get("qty"),
+                "discrepancy": {"ledger_qty": b.get("qty"), "balance_qty": 0.0,
+                                "why": "the ledger's open bag is not in the "
+                                       "wallet's current balances"}})
+
+    total = meta.get("total_usd")
+    if total is None:
+        total = sum(r["value_at_read_usd"] or 0 for r in rows) or None
+    rows.sort(key=lambda r: (r["held_state"] == "not_held",
+                             r["value_at_read_usd"] is None,
+                             -(r["value_at_read_usd"] or 0)))
+    for r in rows:
+        r["portfolio_pct"] = (100.0 * r["value_at_read_usd"] / total
+                              if r["value_at_read_usd"] is not None and total
+                              else None)
+    held = [r for r in rows if r["held_state"] != "not_held"]
+    costed = [r for r in held if r.get("cost_state") in ("measured", "partial")]
+    # Only tokens can have an unknown cost; cash and the native coin cannot.
+    unreal = [r["unrealised_usd"] for r in costed if r["unrealised_usd"] is not None]
+    return {
+        "rows": held[:limit], "all": rows,
+        "valued_total_usd": total if usable else None,
+        "source": "balances",
+        "balance_source": src, "balance_at": meta.get("at"),
+        "balance_age": age, "balance_complete": bool(meta.get("complete")),
+        "counts": {"held": len(held), "costed": len(costed),
+                   "cost_unknown": sum(1 for r in held
+                                       if r.get("cost_state") == "not_measured"),
+                   "discrepancies": sum(1 for r in rows if r.get("discrepancy")),
+                   "not_held": len(rows) - len(held)},
+        "unrealised_usd": sum(unreal) if unreal else None,
+        "note": (f"What the wallet holds, from {src}"
+                 + ("" if meta.get("complete") else " (its largest holdings)")
+                 + ", costed from RayTrack's ledger where a buy was recorded. "
+                   "A holding with no recorded buy has a real value and an "
+                   "unknown cost."),
+    }
+
+
+# Quote assets. A stablecoin or wrapped SOL balance is money the wallet
+# trades WITH; calling its cost "unknown" (as a live $10k USDT balance was)
+# reads as a gap in evidence where there is none to have. Symbols as well as
+# mints, because EVM stables differ per chain; a spoofed "USDC" is worth ~0
+# and costs nothing to label this way.
+CASH_MINTS = {"So11111111111111111111111111111111111111112": "wrapped SOL"}
+CASH_SYMBOLS = {"USDC", "USDT", "DAI", "USDE", "PYUSD", "FDUSD", "USDS",
+                "USD1", "BUSD", "USDC.E", "USDBC", "WSOL", "WETH", "WBNB"}
+
+
+def _cash_like(token: str | None, symbol: str | None) -> str | None:
+    if token in CASH_MINTS:
+        return CASH_MINTS[token]
+    sym = str(symbol or "").upper()
+    if sym in CASH_SYMBOLS:
+        return "a dollar stablecoin" if sym.startswith(("USD", "DAI", "PY",
+                                                        "FD", "BUSD"))             else f"wrapped {sym[1:]}"
+    return None
+
+
+def _f(v) -> float | None:
+    try:
+        return None if v is None else float(v)
+    except (TypeError, ValueError):
+        return None

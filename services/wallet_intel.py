@@ -439,7 +439,15 @@ def _ledger_summary(chain: str, addr: str) -> dict | None:
                          observed_from=wt._observed_from(prof, book),
                          history_complete=wt.history_complete(prof))
         t = book.get("totals") or {}
-        top = wl.holdings(book, limit=3)["rows"]
+        # The SAME canonical holdings the wallet page shows: balance-led,
+        # costed from the ledger, with the reconciliation that explains any
+        # gap between them (v36). The card and the page cannot disagree about
+        # what a wallet holds, because they no longer compute it separately.
+        canon = wl.holdings(book, limit=3, **wt.balances_of(port))
+        top = canon["rows"]
+        rec = wt.reconcile(chain, addr, book, port,
+                           wt._reported_record(chain, addr), prof, canon,
+                           hz.get("30d"))
         fund = engine.one(
             "SELECT src, asset, amount, usd, ts, is_exchange FROM funding_edges "
             "WHERE chain=? AND dst=? ORDER BY ts ASC LIMIT 1", (chain, addr))
@@ -452,6 +460,7 @@ def _ledger_summary(chain: str, addr: str) -> dict | None:
             return {"state": h.get("state"), "realised_usd": h.get("realised_usd"),
                     "win_rate": h.get("win_rate"),
                     "trades": (h.get("buys") or 0) + (h.get("sells") or 0),
+                    "sells": h.get("sells") or 0,
                     "days_covered": h.get("days_covered")}
 
         return {
@@ -464,7 +473,11 @@ def _ledger_summary(chain: str, addr: str) -> dict | None:
             "open_positions": t.get("open_positions"),
             "h30": period(hz.get("30d")), "h60": period(hz.get("60d")),
             "top": [{"symbol": r.get("symbol"), "value_usd": r.get("value_usd"),
-                     "unrealised_pct": r.get("unrealised_pct")} for r in top],
+                     "unrealised_pct": r.get("unrealised_pct"),
+                     "cost_state": r.get("cost_state")} for r in top],
+            "holdings_source": canon.get("source"),
+            "holdings_counts": canon.get("counts"),
+            "statements": [x["text"] for x in rec["statements"]][:2],
             "first_funding": fund,
             "dormant": ({"gap_seconds": dorm.get("gap_seconds"),
                          "woke": dorm.get("reactivated_at"),

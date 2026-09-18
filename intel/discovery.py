@@ -48,7 +48,15 @@ WEIGHTS = {
     "consistency": 20,   # spread across tokens, not one lucky contract
     "signal": 15,        # what our own scorer thought at the time
     "recency": 15,       # a wallet that stopped appearing is worth less
+    # v35: the wallet's own closed, priced positions -- only where RayTrack
+    # could see them (tracked or history-backfilled), and only from
+    # MIN_REALISED of them. Absent, it is not measured and does not count
+    # against the wallet; the score is taken over what could be measured.
+    "realised": 20,
 }
+
+# Closed positions with a known result needed before realised trading counts.
+MIN_REALISED = 3
 
 # A bot that trades well is still not a discovery — copying it is not
 # available to a person. Applied as a MULTIPLIER rather than a deduction, so a
@@ -157,6 +165,17 @@ def score(stats: dict) -> Discovery:
     else:
         missing.append("last seen")
 
+    # 6. The wallet's own realised trading. A win rate over its closed, priced
+    #    positions, weighted by how many there are -- 3 of 3 is not 30 of 30.
+    closed = int(stats.get("realised_closed") or 0)
+    if closed >= MIN_REALISED:
+        won = int(stats.get("realised_wins") or 0)
+        parts["realised"] = (won / closed) * min(1.0, closed / 10.0) \
+            * WEIGHTS["realised"] + (1.0 - min(1.0, closed / 10.0)) \
+            * WEIGHTS["realised"] * 0.5
+    elif "realised_closed" in stats:
+        missing.append("realised trades")
+
     # A single dimension is not a score. Two independent parts minimum, and one
     # of them has to be something other than sample size -- otherwise "we have
     # seen it a lot" scores on its own, which is a count with a number painted
@@ -190,6 +209,9 @@ def score(stats: dict) -> Discovery:
     if graded >= MIN_GRADED:
         bits.append(f"{wins}/{graded} graded went our way")
     bits.append(f"{n} sightings across {tokens} tokens")
+    if closed >= MIN_REALISED:
+        bits.append(f"{int(stats.get('realised_wins') or 0)}/{closed} closed "
+                    f"positions in profit")
     if days_since is not None and days_since > 90:
         bits.append(f"last seen {int(days_since)}d ago")
 
@@ -201,7 +223,10 @@ def score(stats: dict) -> Discovery:
                   "observations": n, "unique_tokens": tokens,
                   "graded": graded, "wins": wins,
                   "avg_signal": avg_signal, "days_since_last": days_since,
-                  "bot_score": bot_score},
+                  "bot_score": bot_score,
+                  "realised_closed": closed,
+                  "realised_wins": stats.get("realised_wins"),
+                  "realised_usd": stats.get("realised_usd")},
         missing=missing)
 
 
@@ -253,6 +278,9 @@ def recommend(stats: dict, disc: Discovery | None = None) -> dict:
         lines.append(f"{tokens} distinct tokens")
     if ev.get("avg_signal") is not None:
         lines.append(f"average signal {float(ev['avg_signal']):.0f}")
+    if (ev.get("realised_closed") or 0) >= MIN_REALISED:
+        lines.append(f"{ev.get('realised_wins') or 0} of {ev['realised_closed']} "
+                     f"closed positions in profit")
     if bot_score is not None:
         lines.append(f"bot score {float(bot_score):.0f}")
 

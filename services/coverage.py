@@ -204,7 +204,8 @@ SOURCES = {
     "alert_performance": ("the follow-up worker, per horizon",
                           "every win rate and ROI figure"),
     "trades": ("alerted buys, plus every buy and sell of a tracked wallet "
-               "from the webhook",
+               "from the webhook, plus the bounded history backfill of any "
+               "wallet somebody investigated (v35)",
                "trade counts, and everything positions are built from"),
     "positions": ("folded from those trades",
                   "win rate, realised PnL, hold time, profit capture"),
@@ -212,12 +213,14 @@ SOURCES = {
                      "bot and machine scores, which need 30 transactions"),
     "transaction_events": ("nothing — no writer exists",
                            "the swap decoder, and therefore sells"),
-    "token_transfers": ("the Helius webhook, for tracked wallets: transfers, "
+    "token_transfers": ("the Helius webhook, for tracked wallets, and the "
+                        "history backfill for investigated ones: transfers, "
                         "airdrops, claims and mints that were not trades",
                         "airdrops, free value, and transfer-based inference"),
     "swaps": ("nothing — `repo.record_swap` has no caller",
               "decoded trades, and therefore sells"),
-    "funding_edges": ("the Helius webhook, for tracked wallets: SOL and "
+    "funding_edges": ("the Helius webhook, for tracked wallets, and the "
+                      "history backfill for investigated ones: native and "
                       "stablecoin movement that was not a trade",
                       "funding links, first non-CEX funder, freshie evidence"),
     "wallet_relationships": ("the co-trading pass over observations",

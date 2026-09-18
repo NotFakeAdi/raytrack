@@ -597,8 +597,10 @@ def _book(chain: str, address: str):
     is several requests in a row. Short enough that nothing on screen is
     meaningfully old.
     """
+    # Through `book_for`, so the paged tables value a bag the wallet no longer
+    # holds the same way the page does -- one reconciliation, not two.
     return _cached(("wallet-ledger", chain, address), 15,
-                   lambda: wallet_ledger.ledger(chain, address))
+                   lambda: wallet_terminal.book_for(chain, address)[0])
 
 
 @router.get("/wallets/{chain}/{address}/intelligence")
@@ -719,6 +721,50 @@ def wallet_intelligence_outcomes(chain: str, address: str,
         raise HTTPException(400, "order_by must be pnl, roi or capital")
     return wallet_ledger.outcomes(_book(chain, address), order_by=order_by,
                                   limit=limit)
+
+
+@router.post("/wallets/{chain}/{address}/backfill")
+def wallet_backfill_request(chain: str, address: str, force: bool = False,
+                            authorization: str | None = Header(default=None)):
+    """An operator's explicit investigation: read this wallet's past.
+
+    Queues a BOUNDED backfill at priority 1 and returns at once; the worker
+    in app.py runs it. This POST is the only dashboard route that can cause
+    provider calls, and only because a person pressed the button -- the GETs
+    stay stored-reads-only. Pressing it twice is one job.
+    """
+    _auth(authorization)
+    from services import wallet_backfill
+    got = wallet_backfill.request(chain, address, priority=1,
+                                  reason="dashboard investigation",
+                                  requested_by="dashboard", force=force)
+    if got.get("state") == "FAILED" and not got.get("wallet"):
+        raise HTTPException(400, got.get("why") or "cannot backfill")
+    for k in [k for k in _RESPONSE_CACHE if "wallet" in str(k[0])]:
+        _RESPONSE_CACHE.pop(k, None)
+    return got
+
+
+@router.get("/wallets/{chain}/{address}/backfill")
+def wallet_backfill_status(chain: str, address: str,
+                           authorization: str | None = Header(default=None)):
+    """Where this wallet's backfill stands. Stored read only."""
+    _auth(authorization)
+    from services import wallet_backfill
+    return wallet_backfill.status(chain, address)
+
+
+@router.get("/providers")
+def providers_status(authorization: str | None = Header(default=None)):
+    """Every data provider: configured or not, quota, last error, the plan.
+
+    Env var NAMES only. A key's value, or any prefix of it, never leaves the
+    process -- the admin token that guards this route is itself weak.
+    """
+    _auth(authorization)
+    from providers import registry
+    from services import wallet_backfill
+    return {**registry.status(), "backfill_queue": wallet_backfill.metrics()}
 
 
 @router.get("/signals/recent")

@@ -1,0 +1,125 @@
+"""A Solana wallet's past, from Helius -- the same parsed shape the webhook gets.
+
+Two calls per page: `getSignaturesForAddress` (up to 1,000 signatures, one
+credit) and the enhanced parser for the ones that did not fail (100 per
+call). Failed signatures are dropped BEFORE parsing, so no credit is spent
+parsing a transaction that moved nothing.
+
+The parsed transactions are exactly what the Helius webhook delivers, so the
+backfill reads them with `flows.read` -- the parser tracked wallets have run
+on since `.150`. A trade reconstructed from history and a trade streamed live
+are the same arithmetic, which is the only way "tracked" and "backfilled" can
+share a ledger.
+"""
+from __future__ import annotations
+
+import os
+
+from .core import FAILED, OK, RATE_LIMITED, UNAVAILABLE, Result
+
+MAX_SIGNATURES = 1000
+
+
+def _key() -> str:
+    return (os.environ.get("HELIUS_API_KEY") or "").strip()
+
+
+def _fail(e: Exception) -> Result:
+    msg = str(e)
+    k = _key()
+    if k:
+        msg = msg.replace(k, "***")
+    state = RATE_LIMITED if "429" in msg else FAILED
+    return Result(state, provider="helius", why=msg[:200])
+
+
+async def history_page(wallet: str, *, before: str | None = None,
+                       limit: int = 100) -> Result:
+    """{"txs": parsed, newest first, "next": cursor for the next older page}."""
+    if not _key():
+        return Result(UNAVAILABLE, provider="helius",
+                      why="HELIUS_API_KEY is not set")
+    from audit.helius import Helius
+    try:
+        async with Helius(_key(), rps=4) as h:
+            sigs = await h.get_signatures(
+                wallet, limit=max(1, min(limit, MAX_SIGNATURES)), before=before)
+            if not sigs:
+                return Result(OK, {"txs": [], "next": None, "seen": 0,
+                                   "failed": 0}, provider="helius")
+            live = [s["signature"] for s in sigs
+                    if s.get("signature") and not s.get("err")]
+            txs = await h.parse_transactions(live) if live else []
+    except Exception as e:                                   # noqa: BLE001
+        return _fail(e)
+    return Result(OK, {"txs": txs, "next": sigs[-1].get("signature")
+                       if len(sigs) >= limit else None,
+                       "seen": len(sigs), "failed": len(sigs) - len(live)},
+                  provider="helius")
+
+
+async def symbols(mints: list) -> Result:
+    """{mint: symbol} for up to 200 mints, in ONE DAS call (`getAssetBatch`).
+
+    A backfilled wallet's trades name mints the bot has never described, and
+    a wins table of bare addresses is a table nobody reads. One batched call
+    per run, only for mints the store has no symbol for.
+    """
+    ids = [m for m in dict.fromkeys(mints or []) if m][:200]
+    if not ids:
+        return Result(OK, {}, provider="helius")
+    if not _key():
+        return Result(UNAVAILABLE, provider="helius",
+                      why="HELIUS_API_KEY is not set")
+    from audit.helius import Helius
+    try:
+        async with Helius(_key(), rps=4) as h:
+            res = await h.rpc("getAssetBatch", {"ids": ids}) or []
+    except Exception as e:                                   # noqa: BLE001
+        return _fail(e)
+    out = {}
+    for a in res if isinstance(res, list) else []:
+        if not isinstance(a, dict) or not a.get("id"):
+            continue
+        sym = ((a.get("token_info") or {}).get("symbol")
+               or ((a.get("content") or {}).get("metadata") or {}).get("symbol"))
+        if sym:
+            out[a["id"]] = str(sym)[:32]
+    return Result(OK, out, provider="helius")
+
+
+async def holdings(wallet: str) -> Result:
+    """Every fungible position plus SOL, priced by Helius DAS. One call."""
+    if not _key():
+        return Result(UNAVAILABLE, provider="helius",
+                      why="HELIUS_API_KEY is not set")
+    from audit.helius import Helius
+    try:
+        async with Helius(_key(), rps=4) as h:
+            res = await h.search_fungible(wallet) or {}
+    except Exception as e:                                   # noqa: BLE001
+        return _fail(e)
+    rows = []
+    nb = res.get("nativeBalance") or {}
+    if nb.get("lamports"):
+        qty = int(nb["lamports"]) / 1e9
+        px = nb.get("price_per_sol")
+        rows.append({"token": None, "native": True, "symbol": "SOL",
+                     "qty": qty, "price_usd": px,
+                     "usd": nb.get("total_price") if px else None})
+    for a in res.get("items") or []:
+        ti = a.get("token_info") or {}
+        try:
+            qty = int(ti.get("balance") or 0) / 10 ** int(ti.get("decimals") or 0)
+        except (TypeError, ValueError):
+            continue
+        if qty <= 0:
+            continue
+        pi = ti.get("price_info") or {}
+        rows.append({"token": a.get("id"), "native": False,
+                     "symbol": ti.get("symbol") or ((a.get("content") or {})
+                                                    .get("metadata") or {})
+                     .get("symbol"),
+                     "qty": qty, "price_usd": pi.get("price_per_token"),
+                     "usd": pi.get("total_price")})
+    return Result(OK, {"rows": rows, "more": False}, provider="helius")

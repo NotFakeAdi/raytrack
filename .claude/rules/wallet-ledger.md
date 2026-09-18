@@ -47,6 +47,10 @@ signed transactions -- so positions close for tracked wallets only. Since
 webhook (`flows.py`), again for tracked wallets only: every other wallet's
 transfers, airdrops and funding are simply not recorded, and the wallet page
 says `alerted_buys_only` rather than showing an empty table as a finding.
+Since `.151` there is a third writer: the bounded history BACKFILL of any
+wallet somebody investigated (`services/wallet_backfill.py`,
+`.claude/rules/providers.md`). Its mode is `backfilled`, and its periods
+are judged only over the window it read.
 
 So bot scores are always `None`, and win rate / realised PnL / hold time /
 profit capture are structurally unavailable rather than merely sparse. The
@@ -68,8 +72,14 @@ Do not "fix" a blank column by defaulting it. Check the Coverage page first.
   carries its age. No dashboard GET calls a provider.
 - A trade's market cap is `recorded` or `derived` (price x implied
   supply) or unknown, and says which.
-- `coverage_mode` is `tracked` (exits visible) or `alerted_buys_only`
-  (holding unverified: "value if still held").
+- `coverage_mode` is `tracked` (exits visible), `backfilled` (exits
+  visible inside the read window; `history_complete` when the read reached
+  the wallet's first transaction) or `alerted_buys_only` (holding
+  unverified: "value if still held").
+- `ledger(held=...)` reconciles open positions against a COMPLETE holdings
+  snapshot. A bag the wallet no longer holds is `not_held` and is never
+  unrealised profit. `wallet_terminal.book_for` is the only way to get the
+  pair, so the page, its tables and /walletcheck agree.
 - Airdrops/claims/mints never enter trading PnL. A distribution is one
   tx handing a token to >=3 wallets (`likely`); a lone inbound transfer
   is `transfer_in`, never called an airdrop.

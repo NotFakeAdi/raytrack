@@ -33,8 +33,8 @@ Context is the scarce resource. For every task, however it is phrased:
   (`python -c "import tests,sys; tests.test_NAME(); sys.exit(bool(tests.FAILED))"`),
   then run the full suite once before committing.
 - **Details load on demand.** `.claude/rules/*.md` load automatically when
-  you touch matching files: cards, evm-chains, solana-buys, market-data,
-  data-store, wallet-ledger, intel, services, deploy-intel, dashboard, tests.
+  you touch matching files: cards, evm-chains, solana-buys, market-data, data-store,
+  wallet-ledger, intel, services, deploy-intel, dashboard, tests, providers.
   Procedures are skills: `ship-release`, `verify-dashboard`, `postgres-check`.
   A code comment saying "CLAUDE.md records…" means these notes as a whole:
   this file plus the rules.
@@ -59,8 +59,8 @@ release matches. Do not assume. Full procedure: the `ship-release` skill.
 
 ## Standing constraints
 
-- Free infrastructure only: no paid provider and no Anthropic/LLM key. `ai/` is
-  optional and never load-bearing. Production runs SQLite.
+- Free tiers only, no Anthropic/LLM key; `ai/` is never load-bearing; prod runs
+  SQLite. Provider keys: env vars only, never in code, git, logs, docs or /health.
 - Never ask for, paste or echo `ADMIN_API_TOKEN`. It is weak and unrotated.
 - Report honestly with IMPLEMENTED / VERIFIED (tests, local) / LIVE VERIFIED
   (seen on production) / LIMITATION / BLOCKED. Seeded data is not production.
@@ -82,6 +82,7 @@ Full map: `docs/CLAUDE_PROJECT_MAP.md`. The files everything touches:
 | `flows.py` | One webhook transaction → trades, transfers, funding. Pure |
 | `services/wallet_ledger.py` | The ONE place trades become money |
 | `services/wallet_terminal.py` | The wallet investigation document; no arithmetic of its own |
+| `providers/`, `services/wallet_backfill.py` | Optional Zerion/Alchemy/CoinGecko/Etherscan/Solscan; bounded history backfill |
 | `data/` | The durable store. `data/repo.py` is the only writer |
 | `dashboard/web` | The admin SPA. **`dist/` is committed**: rebuild it or it is not deployed |
 | `tests.py` / `changelog.py` | One test per shipped bug / release notes and the version string |
@@ -177,6 +178,8 @@ sends. **Destructive buttons ask first** and name what will go.
     `useUrlState` already clears (`offset`, `page`).
   - A new `useLive` is a new clock.
   - Debounce text filters before they reach the URL.
+- **Providers** (`providers.md`): no key is UNAVAILABLE naming the env var, never
+  empty; a plan refusal is UNSUPPORTED; a 429 cools down. Zerion is 300 calls/day.
 - **Tests** (`tests.md`): `tests.py` is a script, not pytest. Set
   `os.environ["ADMIN_API_TOKEN"]`, never `api.ADMIN_TOKEN`, and restore it.
   `pytest` is safe: `conftest.py` ignores the live scripts and blocks sockets.

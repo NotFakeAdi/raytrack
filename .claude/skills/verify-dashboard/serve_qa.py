@@ -68,6 +68,7 @@ async def _nothing():
 
 app.followup_worker = _idle
 app.deployintel_worker = _idle
+app.backfill_worker = _idle
 for name in ("_publish_commands", "_sync_webhook_on_boot", "_learn_own_name",
              "_register_telegram_webhook", "_announce_release", "_warm_chart",
              "_explain_addressing", "_recover_scans"):

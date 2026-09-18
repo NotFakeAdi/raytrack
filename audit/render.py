@@ -908,6 +908,76 @@ def _gap_words(seconds) -> str:
     return f"{v}s"
 
 
+def _ledger_lines(lg) -> list:
+    """/walletcheck's money lines, from the wallet ledger (v35).
+
+    Every figure is the ledger's own, with its state: a period RayTrack cannot
+    cover says INSUFFICIENT and how many days it has, and unrealised on a
+    wallet whose holdings were not reconciled is "if still held". Nothing is
+    printed as $0 because it is unknown.
+    """
+    if not isinstance(lg, dict):
+        return []
+    out = []
+    bf = lg.get("backfill") or {}
+    state = str(bf.get("state") or "")
+    if lg.get("trades"):
+        head = [f"{lg['trades']} trades"]
+        if lg.get("realised_usd") is not None:
+            head.append(f"realised <b>{money(lg['realised_usd'])}</b>")
+        if lg.get("unrealised_usd") is not None:
+            head.append(("unrealised " if lg.get("holding_verified")
+                         else "if still held ")
+                        + money(lg["unrealised_usd"]))
+        out += ["", "<b>💰 LEDGER</b>", " · ".join(head)]
+        for name, key in (("30D", "h30"), ("60D", "h60")):
+            h = lg.get(key) or {}
+            if h.get("state") == "insufficient":
+                out.append(f"{name} <i>insufficient — {h.get('days_covered') or 0:.0f}"
+                           f" days of history seen</i>")
+            elif h.get("state") == "measured":
+                bits = [f"{name} realised " + (money(h["realised_usd"])
+                                               if h.get("realised_usd") is not None
+                                               else "unknown")]
+                if h.get("win_rate") is not None:
+                    bits.append(f"win {h['win_rate']:.0f}%")
+                bits.append(f"{h.get('trades') or 0} trades")
+                out.append(" · ".join(bits))
+            else:
+                out.append(f"{name} <i>no trade recorded</i>")
+        tops = [t for t in lg.get("top") or [] if t.get("symbol")]
+        if tops:
+            out.append("Top: " + ", ".join(
+                esc(str(t["symbol"])) + (f" {money(t['value_usd'])}"
+                                         if t.get("value_usd") is not None else "")
+                for t in tops[:3]))
+    f = lg.get("first_funding")
+    if isinstance(f, dict) and f.get("src"):
+        amt = (money(f["usd"]) if f.get("usd") is not None
+               else f"{float(f.get('amount') or 0):.3g} {esc(str(f.get('asset') or ''))}")
+        out.append(f"First funded by <code>{esc(_short_addr(f['src']))}</code> "
+                   f"({amt}{', exchange' if f.get('is_exchange') else ''})")
+    if isinstance(lg.get("dormant"), dict) and lg["dormant"].get("gap_seconds"):
+        out.append(f"Dormant {_gap_words(lg['dormant']['gap_seconds'])} before "
+                   f"it woke")
+    fr = lg.get("fresh")
+    if isinstance(fr, dict) and fr.get("funding_to_first_trade_seconds") is not None:
+        out.append(f"Fresh: first buy {_gap_words(fr['funding_to_first_trade_seconds'])}"
+                   f" after its first funding")
+    if state in ("QUEUED", "RUNNING"):
+        out.append("<i>Reading this wallet's history now — /walletcheck again "
+                   "in a minute for trades, PnL and 30/60D.</i>")
+    elif state in ("PARTIAL", "COMPLETE") and bf.get("tx_seen"):
+        out.append(f"<i>History: {bf['tx_seen']} transactions read"
+                   + (f" from {esc(str(bf['provider']))}" if bf.get("provider") else "")
+                   + (" (more exists)" if state == "PARTIAL" else "") + "</i>")
+    elif state in ("FAILED", "RATE_LIMITED"):
+        out.append("<i>History could not be read right now"
+                   + (" (provider rate limit)" if state == "RATE_LIMITED" else "")
+                   + " — the ledger shows what RayTrack already held.</i>")
+    return out
+
+
 def _ago_short(seconds) -> str:
     s = int(seconds or 0)
     if s < 90:
@@ -1446,6 +1516,7 @@ def _check_main(r: dict) -> str:
                 L.append(" · ".join(facts))
             if rec.get("last_observed_ts"):
                 L.append(f"Last observed {_stamp(rec['last_observed_ts'])}")
+        L += _ledger_lines(rec.get("ledger"))
 
     # Per chain. This was hardcoded to Solscan and was correct for exactly as
     # long as /walletcheck refused EVM addresses at the door -- the moment it

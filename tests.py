@@ -27522,6 +27522,851 @@ def test_the_claude_project_map_names_real_files():
     check("every file the map names exists", missing, [])
 
 
+
+
+
+
+def _with_env(**env):
+    """Set env vars for one block and put them back after -- a key left in the
+    environment changes which providers every later test thinks exist."""
+    import contextlib
+    import os
+
+    @contextlib.contextmanager
+    def ctx():
+        before = {k: os.environ.get(k) for k in env}
+        try:
+            for k, v in env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            yield
+        finally:
+            for k, v in before.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+    return ctx()
+
+
+def _reset_provider(p):
+    p.transport = None
+    p.cooldown_until = 0.0
+    p.unsupported.clear()
+    p.calls_today = 0
+    p.reported_remaining = None
+    p.last_error = None
+    p._loops.clear()
+
+
+def _sol_swap(sig, ts, wallet, token, side, sol, qty):
+    """A Helius-parsed swap in the webhook's own shape."""
+    lam = int(sol * 1e9) * (-1 if side == "buy" else 1)
+    frm, to = ("POOL", wallet) if side == "buy" else (wallet, "POOL")
+    return {"signature": sig, "timestamp": ts, "type": "SWAP",
+            "source": "RAYDIUM", "feePayer": wallet, "slot": ts,
+            "accountData": [{"account": wallet, "nativeBalanceChange": lam,
+                             "tokenBalanceChanges": []}],
+            "tokenTransfers": [{"mint": token, "tokenAmount": qty,
+                                "fromUserAccount": frm, "toUserAccount": to}],
+            "nativeTransfers": []}
+
+
+def test_a_provider_without_a_key_says_which_key_and_is_never_empty():
+    """v35. Every new provider is optional. With no key the answer must be
+    UNAVAILABLE naming the env var -- an empty list would read as "this wallet
+    has no history", which is a claim about the wallet made from our config."""
+    import asyncio
+    from providers import registry, zerion
+    with _with_env(ZERION_API_KEY=None):
+        r = asyncio.run(zerion.transactions("base", "0x" + "a" * 40))
+        check("no key is UNAVAILABLE", r.state, "unavailable")
+        check("and names the variable", "ZERION_API_KEY" in r.why, True)
+        check("and carries no data", r.data, None)
+        plan = {p["provider"]: p for p in registry.plan("base", "history")}
+        check("the plan marks it unusable, with the reason",
+              (plan["zerion"]["usable"], "ZERION_API_KEY" in plan["zerion"]["why"]),
+              (False, True))
+
+
+def test_a_rate_limited_provider_cools_down_instead_of_hammering():
+    """A 429 must not be retried in a loop: the provider cools down and every
+    caller in that window is told RATE_LIMITED without another request."""
+    import asyncio
+    import httpx
+    from providers import zerion
+    hits = []
+
+    def handler(req):
+        hits.append(req.url)
+        return httpx.Response(429, headers={"retry-after": "30"},
+                              json={"errors": [{"title": "Too many requests"}]})
+    p = zerion.PROVIDER
+    _reset_provider(p)
+    p.transport = httpx.MockTransport(handler)
+    try:
+        with _with_env(ZERION_API_KEY="zk_test_key"):
+            r1 = asyncio.run(zerion.transactions("base", "0x" + "b" * 40))
+            r2 = asyncio.run(zerion.transactions("base", "0x" + "c" * 40))
+        check("the first answer is RATE_LIMITED", r1.state, "rate_limited")
+        check("one request, not a retry storm", len(hits), 1)
+        check("the second caller is refused without a request",
+              (r2.state, len(hits)), ("rate_limited", 1))
+        check("and told why", "cooling down" in r2.why, True)
+    finally:
+        _reset_provider(p)
+
+
+def test_a_provider_error_never_carries_the_key():
+    """Alchemy and Etherscan put the key in the URL. An error string that
+    echoed it would put a credential into a log, a stored row or /health."""
+    import asyncio
+    import httpx
+    from providers import alchemy
+    secret = "alch_SECRET_should_never_appear"
+
+    def handler(req):
+        return httpx.Response(500, text=f"upstream failed for {req.url}")
+    p = alchemy.PROVIDER
+    _reset_provider(p)
+    p.transport = httpx.MockTransport(handler)
+    p.tries = 1
+    try:
+        with _with_env(ALCHEMY_API_KEY=secret):
+            r = asyncio.run(alchemy.holdings("ethereum", "0x" + "d" * 40))
+            status = str(p.status())
+        check("the failure is reported", r.state, "failed")
+        check("without the key in the reason", secret in r.why, False)
+        check("or in the provider status", secret in status, False)
+        check("the key is replaced, not dropped silently", "***" in r.why, True)
+    finally:
+        p.tries = 3
+        _reset_provider(p)
+
+
+def test_two_identical_requests_share_one_call():
+    """The wallet page and a /walletcheck for the same wallet must not cost
+    two reads. Concurrent identical requests are coalesced."""
+    import asyncio
+    import httpx
+    from providers import etherscan
+    hits = []
+
+    async def handler(req):
+        hits.append(1)
+        await asyncio.sleep(0.05)
+        return httpx.Response(200, json={"status": "1", "message": "OK",
+                                         "result": []})
+    p = etherscan.PROVIDER
+    _reset_provider(p)
+    p.transport = httpx.MockTransport(handler)
+    try:
+        async def both():
+            return await asyncio.gather(
+                etherscan.account("ethereum", "tokentx", "0x" + "e" * 40),
+                etherscan.account("ethereum", "tokentx", "0x" + "e" * 40))
+        with _with_env(ETHERSCAN_API_KEY="es_test"):
+            a, b = asyncio.run(both())
+        check("both callers get the answer", (a.state, b.state), ("ok", "ok"))
+        check("from ONE request", len(hits), 1)
+    finally:
+        _reset_provider(p)
+
+
+def test_a_plan_refusal_is_unsupported_and_remembered():
+    """Measured 2026-09-18: the supplied Solscan key authenticates, and every
+    Pro v2 account endpoint answers 401 "upgrade your api key level". That is
+    not an outage to retry and not an empty history: it is UNSUPPORTED, and
+    the next caller must not spend a request learning it again."""
+    import asyncio
+    import httpx
+    from providers import registry, solscan
+    hits = []
+
+    def handler(req):
+        hits.append(1)
+        return httpx.Response(401, json={"success": False, "errors": {
+            "code": 401,
+            "message": "Unauthorized: Please upgrade your api key level."}})
+    p = solscan.PROVIDER
+    _reset_provider(p)
+    p.transport = httpx.MockTransport(handler)
+    try:
+        with _with_env(SOLSCAN_API_KEY="ss_test", HELIUS_API_KEY="h"):
+            r1 = asyncio.run(solscan.transfers("W" * 44))
+            r2 = asyncio.run(solscan.portfolio("W" * 44))
+            plan = {x["provider"]: x for x in registry.plan("solana", "history")}
+        check("a plan refusal is UNSUPPORTED", r1.state, "unsupported")
+        check("the second call spends nothing", (r2.state, len(hits)),
+              ("unsupported", 1))
+        check("and the plan skips Solscan, saying why",
+              (plan["solscan"]["usable"], "plan" in (plan["solscan"]["why"] or "")),
+              (False, True))
+        check("Helius still leads Solana history", plan["helius"]["rank"],
+              "PRIMARY")
+    finally:
+        _reset_provider(p)
+
+
+def test_etherscan_v2_refuses_base_and_bnb_on_the_free_plan():
+    """Measured: V2 with the supplied key serves Ethereum and Robinhood;
+    Base and BNB say "Free API access is not supported for this chain". That
+    must read as UNSUPPORTED for that chain -- never as "no transactions"."""
+    import asyncio
+    import httpx
+    from providers import etherscan
+
+    def handler(req):
+        if req.url.params.get("chainid") == "8453":
+            return httpx.Response(200, json={
+                "status": "0", "message": "NOTOK",
+                "result": "Free API access is not supported for this chain."})
+        return httpx.Response(200, json={"status": "0",
+                                         "message": "No transactions found",
+                                         "result": []})
+    p = etherscan.PROVIDER
+    _reset_provider(p)
+    p.transport = httpx.MockTransport(handler)
+    try:
+        with _with_env(ETHERSCAN_API_KEY=None, BSCSCAN_API_KEY="legacy_name"):
+            base = asyncio.run(etherscan.account("base", "tokentx", "0x" + "1" * 40))
+            eth = asyncio.run(etherscan.account("ethereum", "tokentx", "0x" + "1" * 40))
+        check("the old BSCSCAN_API_KEY name still works", p.configured is not None, True)
+        check("Base on the free plan is UNSUPPORTED", base.state, "unsupported")
+        check("and remembered for Base only",
+              (etherscan.supports("base"), etherscan.supports("ethereum")),
+              (False, True))
+        check("an empty history is an empty list, not a failure",
+              (eth.state, eth.data), ("ok", []))
+    finally:
+        _reset_provider(p)
+
+
+def test_zerion_history_becomes_priced_trades_and_honest_transfers():
+    """Zerion values every transfer AT THE TIME. A quote-for-token trade is a
+    priced buy; token-for-token is two legs priced by Zerion's own values; a
+    plain receive is a transfer_in and is NOT called an airdrop; a claim is a
+    claim; native coming in is funding, not a trade."""
+    from providers import zerion
+    W = "0x" + "a" * 40
+    TOK = "0x" + "b" * 40
+    TOK2 = "0x" + "c" * 40
+
+    def fi(sym, addr):
+        return {"symbol": sym, "implementations": (
+            [{"chain_id": "base", "address": addr}] if addr else
+            [{"chain_id": "base", "address": ""}])}
+
+    def tx(h, ts, op, transfers, status="confirmed"):
+        return {"attributes": {"hash": h, "mined_at": ts, "operation_type": op,
+                               "status": status, "transfers": transfers,
+                               "sent_from": W},
+                "relationships": {"dapp": {"data": {"id": "uniswap"}}}}
+    items = [
+        tx("0x01", "2026-09-01T00:00:00Z", "trade", [
+            {"direction": "out", "fungible_info": fi("ETH", None),
+             "quantity": {"float": 0.5}, "value": 1250.0},
+            {"direction": "in", "fungible_info": fi("PEPE", TOK),
+             "quantity": {"float": 1000.0}, "value": 1240.0}]),
+        tx("0x02", "2026-09-02T00:00:00Z", "trade", [
+            {"direction": "out", "fungible_info": fi("PEPE", TOK),
+             "quantity": {"float": 500.0}, "value": 900.0},
+            {"direction": "in", "fungible_info": fi("DOGE", TOK2),
+             "quantity": {"float": 70.0}, "value": 880.0}]),
+        tx("0x03", "2026-09-03T00:00:00Z", "receive", [
+            {"direction": "in", "fungible_info": fi("PEPE", TOK),
+             "quantity": {"float": 5.0}, "value": 9.0, "sender": "0xdead"}]),
+        tx("0x04", "2026-09-04T00:00:00Z", "claim", [
+            {"direction": "in", "fungible_info": fi("DOGE", TOK2),
+             "quantity": {"float": 3.0}, "value": 30.0, "sender": "0xdist"}]),
+        tx("0x05", "2026-09-05T00:00:00Z", "receive", [
+            {"direction": "in", "fungible_info": fi("ETH", None),
+             "quantity": {"float": 2.0}, "value": 5000.0, "sender": "0xfund"}]),
+        tx("0x06", "2026-09-06T00:00:00Z", "trade", [
+            {"direction": "out", "fungible_info": fi("ETH", None),
+             "quantity": {"float": 1.0}, "value": 2500.0},
+            {"direction": "in", "fungible_info": fi("PEPE", TOK),
+             "quantity": {"float": 99.0}, "value": 2400.0}], status="failed"),
+    ]
+    got = zerion.normalise("base", W, items)
+    legs = got["legs"]
+    check("a quote-for-token trade is one priced buy",
+          (legs[0]["side"], legs[0]["mint"], legs[0]["usd"]), ("buy", TOK, 1250.0))
+    check("token for token is a sell and a buy, each valued by Zerion",
+          sorted((l["side"], l["usd"]) for l in legs[1:3]),
+          [("buy", 900.0), ("sell", 880.0)])
+    check("a failed transaction moved nothing", len(legs), 3)
+    kinds = {t["sig"]: t["kind"] for t in got["transfers"]}
+    check("a plain receive is a transfer, not an airdrop", kinds["0x03"],
+          "transfer_in")
+    check("a claim is a claim", kinds["0x04"], "claim")
+    check("native in is funding, with its value at the time",
+          (got["funding"][0]["kind"], got["funding"][0]["usd"]),
+          ("funding_in", 5000.0))
+
+
+def test_evm_transfers_pair_into_trades_only_inside_one_transaction():
+    """Etherscan and Alchemy hand back transfers. A swap is give-and-receive
+    in ONE hash; anything unpaired is a transfer -- a lone arrival is never a
+    buy, and one from the zero address is a mint."""
+    from providers import evm_pairing
+    W, TOK, TOK2 = "0x" + "1" * 40, "0x" + "2" * 40, "0x" + "3" * 40
+
+    def m(h, ts, token, qty, direction, native=False, sym=None, cp="0xpool"):
+        return {"hash": h, "ts": ts, "block": ts, "token": token, "symbol": sym,
+                "qty": qty, "direction": direction, "counterparty": cp,
+                "native": native}
+    moves = [
+        m("0xa", 100, None, 0.5, "out", native=True),
+        m("0xa", 100, TOK, 1000, "in", sym="PEPE"),
+        m("0xb", 200, TOK, 400, "out", sym="PEPE"),
+        m("0xb", 200, None, 0.3, "in", native=True),
+        m("0xc", 300, TOK2, 10, "in", sym="AIR", cp=evm_pairing.ZERO),
+        m("0xd", 400, TOK2, 10, "in", sym="AIR", cp="0xstranger"),
+        m("0xe", 500, TOK, 100, "out", sym="PEPE"),
+        m("0xe", 500, TOK2, 50, "in", sym="AIR"),
+        m("0xf", 600, TOK, 1, "in", sym="WETH"),
+    ]
+    got = evm_pairing.pair("ethereum", W, moves, source="etherscan")
+    legs = {(l["sig"], l["side"]): l for l in got["legs"]}
+    check("native out + token in is a buy paid in the native coin",
+          (legs[("0xa", "buy")]["mint"], legs[("0xa", "buy")]["sol"]), (TOK, 0.5))
+    check("token out + native in is a sell",
+          (legs[("0xb", "sell")]["qty"], legs[("0xb", "sell")]["sol"]), (400, 0.3))
+    check("token for token is two UNPRICED legs",
+          (legs[("0xe", "buy")]["unpriced"], legs[("0xe", "sell")]["unpriced"]),
+          (True, True))
+    kinds = {t["sig"]: t["kind"] for t in got["transfers"]}
+    check("from the zero address is a mint", kinds["0xc"], "mint")
+    check("a lone arrival is a transfer, never a buy",
+          (kinds["0xd"], ("0xd", "buy") in legs), ("transfer_in", False))
+    check("WETH arriving alone is funding, not a token position",
+          [f["sig"] for f in got["funding"]], ["0xf"])
+
+
+def test_solscan_swaps_are_not_counted_twice_through_their_transfers():
+    """A swap's own SPL transfers ARE the swap. Recording them beside the leg
+    would put a phantom transfer out next to every sell."""
+    from providers import solscan
+    W, TOK = "W" * 44, "T" * 44
+    SOL = "So11111111111111111111111111111111111111112"
+    swaps = [{"trans_id": "sw1", "block_time": 1000, "block_id": 5,
+              "routers": {"token1": SOL, "token1_decimals": 9,
+                          "amount1": 2_000_000_000, "token2": TOK,
+                          "token2_decimals": 6, "amount2": 5_000_000}}]
+    moves = [{"trans_id": "sw1", "block_time": 1000, "flow": "in",
+              "token_address": TOK, "amount": 5_000_000, "token_decimals": 6},
+             {"trans_id": "t2", "block_time": 1100, "flow": "in",
+              "token_address": TOK, "amount": 1_000_000, "token_decimals": 6,
+              "from_address": "X", "activity_type": "ACTIVITY_SPL_TRANSFER"}]
+    got = solscan.normalise(W, swaps, moves)
+    check("the swap is one buy paid in SOL",
+          [(l["side"], l["mint"], l["qty"], l["sol"]) for l in got["legs"]],
+          [("buy", TOK, 5.0, 2.0)])
+    check("its transfer is not recorded again",
+          [t["sig"] for t in got["transfers"]], ["t2"])
+    check("the real transfer is not an airdrop", got["transfers"][0]["kind"],
+          "transfer_in")
+
+
+def test_a_backfilled_leg_is_valued_at_that_hours_price_or_not_at_all():
+    """The webhook values SOL with the price it read in the last half hour; a
+    trade from March needs March's price. One valuation rule
+    (`flows.value_leg`), and a price that is not near the trade leaves the leg
+    UNPRICED -- never valued from some other hour."""
+    import flows
+    from providers import prices
+    leg = {"sol": 2.0, "usd_quote": 0.0, "unpriced": False}
+    check("SOL at the trade's hour", flows.value_leg(leg, 150.0),
+          (300.0, "sol_price"))
+    check("no price is unpriced, not zero", flows.value_leg(leg, None),
+          (None, "native_price_unknown"))
+    check("a provider's own value is kept",
+          flows.value_leg({**leg, "usd": 777.0, "usd_basis": "zerion"}, 150.0),
+          (777.0, "zerion"))
+    pts = [(1000, 10.0), (4600, 11.0)]
+    check("the nearest point inside two hours", prices._nearest(pts, 4000), 11.0)
+    check("nothing within two hours is None",
+          prices._nearest(pts, 4600 + 3 * 3600), None)
+
+
+def _patch_backfill(pages, holdings_rows=None, fail=None):
+    """Stub the Solana provider calls and the price history for one test."""
+    import providers.prices as pp
+    import providers.solana_history as sh
+    from providers.core import Result
+    saved = (sh.history_page, sh.holdings, sh.symbols, pp.native_prices)
+    calls = []
+
+    async def history_page(wallet, before=None, limit=100):
+        calls.append(before)
+        if fail:
+            return Result(fail, provider="helius", why="stubbed " + fail)
+        page = pages.get(before)
+        if page is None:
+            return Result("ok", {"txs": [], "next": None, "seen": 0,
+                                 "failed": 0}, provider="helius")
+        txs, nxt = page
+        return Result("ok", {"txs": txs, "next": nxt, "seen": len(txs),
+                             "failed": 0}, provider="helius")
+
+    async def holdings(wallet):
+        return Result("ok", {"rows": holdings_rows or [], "more": False},
+                      provider="helius")
+
+    async def symbols(mints):
+        return Result("ok", {m: "SYM" for m in mints}, provider="helius")
+
+    async def native_prices(chain, timestamps):
+        return {int(t): 100.0 for t in timestamps}
+
+    sh.history_page, sh.holdings, sh.symbols = history_page, holdings, symbols
+    pp.native_prices = native_prices
+
+    def restore():
+        sh.history_page, sh.holdings, sh.symbols, pp.native_prices = saved
+    return calls, restore
+
+
+def test_a_backfill_is_bounded_idempotent_and_resumable():
+    """The HIGHEST-priority v35 item. An arbitrary wallet's history is read in
+    pages under a budget, written through the webhook's own parser, never
+    twice, and a second run continues where the first stopped instead of
+    paying for the same pages again."""
+    import asyncio
+    import time
+    _fresh_store()
+    from data import engine
+    from services import wallet_backfill as wb, wallet_ledger as wl
+    W, TOK = "Bkf" + "w" * 41, "Bkf" + "t" * 41
+    now = int(time.time())
+    newest = [_sol_swap("s4", now - 100, W, TOK, "sell", 3.0, 500)]
+    older = [_sol_swap("s3", now - 200, W, TOK, "buy", 1.0, 500)]
+    oldest = [_sol_swap("s2", now - 300, W, TOK, "buy", 1.0, 500)]
+    pages = {None: (newest, "c1"), "c1": (older, "c2"), "c2": (oldest, None)}
+    calls, restore = _patch_backfill(pages)
+    try:
+        with _with_env(HELIUS_API_KEY="h", BACKFILL_MAX_PAGES="2",
+                       ZERION_API_KEY=None, SOLSCAN_API_KEY=None):
+            wb.request("solana", W, priority=1, reason="test")
+            first = asyncio.run(wb.run("solana", W))
+            check("the page budget stops it: PARTIAL, not COMPLETE",
+                  (first["state"], first["pages"]), ("PARTIAL", 2))
+            check("two pages, two trades", first["trades_new"], 2)
+            wb.request("solana", W, priority=1, force=True)
+            second = asyncio.run(wb.run("solana", W))
+            check("the re-run reached the start and completed",
+                  (second["state"], second["reached_start"]), ("COMPLETE", True))
+            n = engine.one("SELECT COUNT(*) AS n FROM trades WHERE wallet=?",
+                           (W,))["n"]
+            check("every trade stored exactly once", n, 3)
+            # Replaying pages that were already read adds nothing.
+            from services.wallet_backfill import write
+            import flows
+            again = write("solana", W, flows.read(newest[0], {W}),
+                          source="helius_backfill", prices={now - 100: 100.0})
+            check("a duplicate page is idempotent", again["trades"], 0)
+        book = wl.ledger("solana", W)
+        t = book["totals"]
+        check("half the bag sold for $300 against $100 of cost: +$200",
+              round(t["realised_usd"], 2), 200.0)
+        check("the position row agrees with the ledger",
+              round(engine.one("SELECT realised_usd FROM positions WHERE "
+                               "wallet=?", (W,))["realised_usd"], 2), 200.0)
+        check("legs were valued at the stubbed hourly price",
+              engine.one("SELECT usd_basis FROM trades WHERE tx_hash='s2'")
+              ["usd_basis"], "sol_price")
+        check("and the tokens got names", engine.one(
+            "SELECT symbol FROM tokens WHERE address=?", (TOK,))["symbol"], "SYM")
+    finally:
+        restore()
+
+
+def test_a_failed_provider_hands_over_to_the_next_in_the_plan():
+    """Helius rate-limited must not end the investigation when a second
+    provider can answer -- and when none can, the job says RATE_LIMITED with a
+    retry time rather than COMPLETE over nothing."""
+    import asyncio
+    _fresh_store()
+    from services import wallet_backfill as wb
+    W = "Rlm" + "w" * 41
+    calls, restore = _patch_backfill({}, fail="rate_limited")
+    try:
+        with _with_env(HELIUS_API_KEY="h", ZERION_API_KEY=None,
+                       SOLSCAN_API_KEY=None):
+            wb.request("solana", W, priority=1)
+            st = asyncio.run(wb.run("solana", W))
+        check("no provider answered: RATE_LIMITED", st["state"], "RATE_LIMITED")
+        check("with a retry scheduled", bool(st.get("next_run_ts")), True)
+        check("and the plan it tried is on the record",
+              [t["provider"] for t in st["detail"]["tried"]],
+              ["helius", "solscan", "zerion"])
+    finally:
+        restore()
+
+
+def test_an_explicit_investigation_jumps_the_queue_and_is_one_job():
+    """Priority 1 is an operator's own request. Asking twice is one job, and a
+    background request never outranks it."""
+    _fresh_store()
+    from data import engine
+    from services import wallet_backfill as wb
+    a, b = "Qa" + "a" * 42, "Qb" + "b" * 42
+    wb.request("solana", a, priority=5, reason="background")
+    wb.request("solana", b, priority=1, reason="operator")
+    check("the operator's wallet runs first", wb.next_job()["wallet"], b)
+    wb.request("solana", a, priority=1, reason="operator asked too")
+    check("asking again raises the priority", wb.get("solana", a)["priority"], 1)
+    check("and does not create a second job", engine.one(
+        "SELECT COUNT(*) AS n FROM wallet_backfills")["n"], 2)
+    check("an unsupported chain is refused, not queued",
+          wb.request("tron", a)["state"], "FAILED")
+    m = wb.metrics()
+    check("the queue is measured", (m["queue_depth"],
+                                    m["queued_by_priority"].get("explicit investigation")),
+          (2, 2))
+
+
+def test_a_backfilled_wallet_is_judged_only_over_the_window_it_read():
+    """The 30D/60D rule, arriving through the backfill: a wallet whose
+    history was read back 20 days has a 7D figure, and NO 60D figure -- even
+    if RayTrack first sighted it a year ago, because before the window it saw
+    buys and never sells."""
+    import time
+    _fresh_store()
+    from data import engine, repo
+    from data.models import Trade
+    from services import wallet_ledger as wl, wallet_terminal as wt
+    W, TOK = "Win" + "w" * 41, "Win" + "t" * 41
+    now = int(time.time())
+    repo.upsert_wallet("solana", W, first_tx_ts=now - 400 * 86400)
+    engine.execute("UPDATE wallets SET first_observed_ts=?, first_seen=? "
+                   "WHERE address=?", (now - 365 * 86400, now - 365 * 86400, W),
+                   write=True)
+    repo.ingest_trade(Trade(chain="solana", tx_hash="w1", wallet=W, token=TOK,
+                            side="buy", qty=10, usd=100, ts=now - 3 * 86400,
+                            source="t"))
+    engine.execute(
+        "INSERT INTO wallet_backfills(chain,wallet,state,priority,requested_ts,"
+        "finished_ts,oldest_ts,reached_start,provider,detail) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?)",
+        ("solana", W, "PARTIAL", 1, now, now, now - 20 * 86400, 0, "helius",
+         engine.encode({"stopped": "page_budget"})), write=True)
+    doc = wt.intelligence("solana", W)
+    check("the mode says where the evidence came from",
+          doc["profile"]["coverage_mode"], "backfilled")
+    h = doc["performance"]["horizons"]
+    check("7D is measured", h["7d"]["state"], "measured")
+    check("60D is refused, with the days actually covered",
+          (h["60d"]["state"], round(h["60d"]["days_covered"])), ("insufficient", 20))
+    check("exits are visible inside the window",
+          doc["coverage"]["components"]["sells_visible"]["state"], "measured")
+    check("and the backfill is on the coverage page",
+          doc["coverage"]["components"]["history_backfill"]["state"], "partial")
+
+    # Found live on Base: a 3.6-day-old wallet read to its FIRST transaction
+    # was told its 7D figure was insufficient. Its whole life was seen, so
+    # every period is complete -- and says why.
+    Y = "Yng" + "w" * 41
+    repo.ingest_trade(Trade(chain="solana", tx_hash="y1", wallet=Y, token=TOK,
+                            side="buy", qty=10, usd=100, ts=now - 2 * 86400,
+                            source="t"))
+    engine.execute(
+        "INSERT INTO wallet_backfills(chain,wallet,state,priority,requested_ts,"
+        "finished_ts,oldest_ts,reached_start,provider,detail) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?)",
+        ("solana", Y, "COMPLETE", 1, now, now, now - 4 * 86400, 1, "zerion",
+         engine.encode({"stopped": "history_start"})), write=True)
+    hy = wt.intelligence("solana", Y)["performance"]["horizons"]["60d"]
+    check("a wallet read to its first transaction has a complete 60D",
+          (hy["state"], "whole history" in hy["why"]), ("measured", True))
+    # Cut at the age bound instead: everything inside the bound was read, so
+    # coverage runs back to the bound -- and no further.
+    engine.execute("UPDATE wallet_backfills SET detail=? WHERE wallet=?",
+                   (engine.encode({"stopped": "age_bound", "age_bounded": True}),
+                    Y), write=True)
+    with _with_env(BACKFILL_MAX_DAYS="30"):
+        hz = wt.intelligence("solana", Y)["performance"]["horizons"]
+    check("one cut at a 30-day bound covers 30 days and not 60",
+          (hz["30d"]["state"], hz["60d"]["state"]), ("measured", "insufficient"))
+
+
+def test_a_bag_the_wallet_no_longer_holds_is_not_unrealised_profit():
+    """The ledger only sees trades. A bag sent away, or sold before the
+    history that was read, still looks open -- and marking it to today's price
+    invents a profit on tokens the wallet does not have. With a complete
+    holdings snapshot it is valued on what is actually held."""
+    import time
+    _fresh_store()
+    from data import engine, repo
+    from data.models import Trade
+    from services import wallet_ledger as wl
+    W, GONE, HALF = "Hld" + "w" * 41, "Hld" + "g" * 41, "Hld" + "h" * 41
+    now = int(time.time())
+    for tok in (GONE, HALF):
+        repo.ingest_trade(Trade(chain="solana", tx_hash="h" + tok[:4],
+                                wallet=W, token=tok, side="buy", qty=100,
+                                usd=100, ts=now - 3600, source="t"))
+        engine.execute("INSERT INTO prices(chain,token,ts,price_usd,source) "
+                       "VALUES(?,?,?,?,?)", ("solana", tok, now, 3.0, "t"),
+                       write=True)
+    raw = wl.ledger("solana", W)
+    check("without a snapshot both bags are marked to market",
+          round(raw["totals"]["unrealised_usd"], 2), 400.0)
+    book = wl.ledger("solana", W, held={HALF: 50.0})
+    b = book["books"]
+    check("a bag that is not held is not valued",
+          (b[GONE]["held_state"], b[GONE]["unrealised_usd"]), ("not_held", None))
+    check("half a bag is valued on half, against half its cost",
+          (b[HALF]["held_state"], round(b[HALF]["unrealised_usd"], 2)),
+          ("partly_held", 100.0))
+    check("the totals say how many were not held",
+          (round(book["totals"]["unrealised_usd"], 2),
+           book["totals"]["not_held_positions"]), (100.0, 1))
+    check("and a bag it does not hold is never a TOP holding",
+          [r["token"] for r in wl.holdings(book)["rows"]], [HALF])
+
+
+def test_best_and_worst_ignore_sells_whose_result_is_unknown():
+    """Found by the first live backfill: history starts mid-position, so a
+    wallet has sells with a known result AND sells from a bag whose cost was
+    never read. `horizons` compared None with a float and raised TypeError --
+    the whole performance section failed for exactly the wallets v35 exists
+    to open."""
+    import time
+    _fresh_store()
+    from data import repo
+    from data.models import Trade
+    from services import wallet_ledger as wl
+    W, A, B = "Mix" + "w" * 41, "Mix" + "a" * 41, "Mix" + "b" * 41
+    now = int(time.time())
+    for tx, tok, side, usd in (("m1", A, "buy", 100), ("m2", A, "sell", 150),
+                               ("m3", B, "sell", 80)):
+        repo.ingest_trade(Trade(chain="solana", tx_hash=tx, wallet=W, token=tok,
+                                side=side, qty=10, usd=usd, ts=now - 60,
+                                source="t"))
+    h = wl.horizons(wl.ledger("solana", W), ["7d"])["7d"]
+    check("the known sell is the best", h["best_trade"]["usd"], 50.0)
+    check("the unknown one is not ranked", h["worst_trade"]["usd"], 50.0)
+
+
+def test_walletcheck_queues_an_explicit_backfill_and_prints_the_ledger():
+    """/walletcheck IS an explicit investigation. It queues the bounded
+    backfill at priority 1 (the worker runs it after the card is sent) and
+    prints the ledger the dashboard prints -- with 60D refused rather than
+    filled from 30D."""
+    import time
+    _fresh_store()
+    from audit import render
+    from data import repo
+    from data.models import Trade
+    from services import wallet_backfill as wb, wallet_intel as wi
+    W, TOK = "Wck" + "w" * 41, "Wck" + "t" * 41
+    now = int(time.time())
+    repo.ingest_trade(Trade(chain="solana", tx_hash="c1", wallet=W, token=TOK,
+                            side="buy", qty=10, usd=100, ts=now - 86400,
+                            source="t"))
+    rec = wi.stored_record("solana", W)
+    job = wb.get("solana", W)
+    check("the investigation is queued at priority 1",
+          (job["state"], job["priority"]), ("QUEUED", 1))
+    lines = "\n".join(render._ledger_lines(rec["ledger"]))
+    check("the card says the history is being read",
+          "Reading this wallet's history" in lines, True)
+    check("and prints the ledger it has", "1 trades" in lines, True)
+    wi.stored_record("solana", W)
+    from data import engine
+    check("running it twice is still one job", engine.one(
+        "SELECT COUNT(*) AS n FROM wallet_backfills")["n"], 1)
+
+
+def test_dormancy_is_rebuilt_from_history_by_the_alerts_own_rule():
+    """A backfilled wallet has a timeline, so dormancy can be judged without
+    an alert -- by `intel.dormancy.assess` and behind the same 7-day floor the
+    judge uses. A four-day pause in a busy wallet's life is not dormancy."""
+    import time
+    _fresh_store()
+    from data import repo
+    from data.models import Trade
+    from services import wallet_ledger as wl, wallet_terminal as wt
+    now = int(time.time())
+
+    def wallet(name, gap_days, step=2 * 86400):
+        W, TOK = name + "w" * 41, name + "t" * 41
+        start = now - 86400 - gap_days * 86400 - 11 * step
+        ts = [start + i * step for i in range(12)]
+        ts.append(now - 86400)
+        for i, t in enumerate(ts):
+            repo.ingest_trade(Trade(chain="solana", tx_hash=f"{name}{i}",
+                                    wallet=W, token=TOK, side="buy", qty=1,
+                                    usd=10, ts=t, source="t"))
+        return W, wt.dormant("solana", W, wl.ledger("solana", W))
+
+    _, sleeper = wallet("Dsl", 60)
+    check("a 60-day silence after a steady rhythm is dormant",
+          (sleeper["applies"], sleeper["classification"]), (True, "dormant"))
+    check("rebuilt, and says so", "reconstructed" in sleeper["source"], True)
+    check("with the first post-dormancy buy",
+          bool(sleeper["reactivation"]["first_buy"]), True)
+    # Measured on the first live backfill: a wallet trading every couple of
+    # hours paused for four days. Against its own rhythm that is extreme --
+    # and it is still not what "dormant" means anywhere else in this bot.
+    _, pause = wallet("Dps", 4, step=3 * 3600)
+    check("a busy wallet's four-day pause is under the floor, not dormancy",
+          (pause["applies"], "floor" in (pause.get("why") or "")), (False, True))
+
+
+def test_discovery_counts_only_priced_closed_positions():
+    """v35 gives discovery the wallet's own realised trading -- only closed
+    positions whose buys and sells were priced, and only from three of them.
+    A wallet with none is not marked down for it."""
+    from intel import discovery
+    base = {"observations": 10, "unique_tokens": 6, "graded": 5, "wins": 3,
+            "avg_signal": 60, "days_since_last": 2}
+    plain = discovery.score(base)
+    check("no realised field: nothing is missing, nothing changes",
+          "realised trades" in plain.missing, False)
+    thin = discovery.score({**base, "realised_closed": 2, "realised_wins": 2})
+    check("two closed positions are not enough", "realised trades" in thin.missing,
+          True)
+    good = discovery.score({**base, "realised_closed": 10, "realised_wins": 9})
+    bad = discovery.score({**base, "realised_closed": 10, "realised_wins": 1})
+    check("a profitable record outranks a losing one",
+          good.value > plain.value > bad.value, True)
+    check("and the reason says what it read", "9/10 closed positions in profit"
+          in good.reason, True)
+
+
+def test_unwatching_keeps_the_intelligence():
+    """§21: history survives subscription changes. Closing a watch must not
+    take the trades, alerts or backfill it produced with it."""
+    _fresh_store()
+    from data import engine, repo
+    from data.models import Trade
+    from services import wallet_backfill as wb
+    W, TOK = "Ret" + "w" * 41, "Ret" + "t" * 41
+    repo.open_watch("solana", TOK, 42)
+    repo.ingest_trade(Trade(chain="solana", tx_hash="r1", wallet=W, token=TOK,
+                            side="buy", qty=1, usd=10, ts=100, source="t"))
+    repo.record_alert("solana", TOK, "whale", chat_id=42)
+    wb.request("solana", W, priority=1)
+    before = [engine.one(f"SELECT COUNT(*) AS n FROM {t}")["n"]
+              for t in ("trades", "alerts", "wallet_backfills")]
+    repo.close_watch("solana", TOK, 42)
+    after = [engine.one(f"SELECT COUNT(*) AS n FROM {t}")["n"]
+             for t in ("trades", "alerts", "wallet_backfills")]
+    check("unwatching deletes nothing", after, before)
+
+
+@_restores_admin_env
+def test_the_backfill_is_a_button_and_the_page_stays_a_read():
+    """The POST is the only dashboard route that can cause provider calls,
+    and only because a person pressed it. Opening a wallet must not queue a
+    backfill behind their back."""
+    client, headers = _admin_client("backfill35.db")
+    from services import wallet_backfill as wb
+    W = "Btn" + "w" * 41
+    base = "/admin/api/wallets/solana/%s" % W
+    client.get(base + "/intelligence", headers=headers)
+    check("a GET queues nothing", wb.get("solana", W), None)
+    r = client.post(base + "/backfill", headers=headers)
+    check("the button queues an explicit job",
+          (r.status_code, r.json()["state"], r.json()["priority"]),
+          (200, "QUEUED", 1))
+    check("the status route reads it back",
+          client.get(base + "/backfill", headers=headers).json()["state"],
+          "QUEUED")
+    check("an unknown chain is a 400",
+          client.post("/admin/api/wallets/tron/%s/backfill" % W,
+                      headers=headers).status_code, 400)
+    with _with_env(ZERION_API_KEY="zk_do_not_print_me"):
+        body = client.get("/admin/api/providers", headers=headers).text
+    check("the provider page names variables, never values",
+          ("ZERION_API_KEY" in body, "zk_do_not_print_me" in body), (True, False))
+    check("and it is behind the admin token",
+          client.get("/admin/api/providers").status_code, 401)
+
+
+def test_an_etherscan_creator_corroborates_the_chain_deployer():
+    """v35: where Blockscout has no creator (BNB, Robinhood, most of Base),
+    Etherscan V2's `getcontractcreation` is the corroboration on the chains
+    its free plan serves. It never replaces what the chain said."""
+    import asyncio
+    import httpx
+    from intel import deployer
+    from providers import etherscan
+    from audit import chains
+    TOK = "0x" + "9" * 40
+
+    def handler(req):
+        return httpx.Response(200, json={"status": "1", "message": "OK",
+                                         "result": [{"contractAddress": TOK,
+                                                     "contractCreator": "0xABCD",
+                                                     "txHash": "0xhash",
+                                                     "blockNumber": "5",
+                                                     "timestamp": "1700000000"}]})
+    p = etherscan.PROVIDER
+    _reset_provider(p)
+    p.transport = httpx.MockTransport(handler)
+    try:
+        _fresh_store()
+        with _with_env(ETHERSCAN_API_KEY="es_test"):
+            got = asyncio.run(deployer._etherscan_creator(chains.get("robinhood"), TOK))
+        check("Robinhood gets a creator from Etherscan", got, "0xabcd")
+        with _with_env(ETHERSCAN_API_KEY=None, BSCSCAN_API_KEY=None):
+            none = asyncio.run(deployer._etherscan_creator(chains.get("robinhood"), TOK))
+        check("and nothing without a key", none, None)
+    finally:
+        _reset_provider(p)
+
+
+def test_the_backfill_worker_runs_the_urgent_job_first_and_survives_a_crash():
+    """The worker is started at boot and runs forever. A job that raises must
+    be marked FAILED with a retry and the loop must carry on -- a worker that
+    dies on one bad wallet stops every investigation after it, silently."""
+    import asyncio
+    _fresh_store()
+    from services import wallet_backfill as wb
+    a, b = "Wka" + "a" * 41, "Wkb" + "b" * 41
+    wb.request("solana", a, priority=5)
+    wb.request("solana", b, priority=1)
+    order = []
+    saved = wb.run
+
+    async def fake_run(chain, wallet):
+        order.append(wallet)
+        if wallet == b:
+            raise RuntimeError("provider exploded")
+        from data import engine
+        engine.execute("UPDATE wallet_backfills SET state='COMPLETE', "
+                       "finished_ts=1 WHERE wallet=?", (wallet,), write=True)
+        return {}
+
+    async def drive():
+        stop = asyncio.Event()
+        task = asyncio.ensure_future(wb.worker(poll=0.01, stop=stop))
+        for _ in range(200):
+            await asyncio.sleep(0.01)
+            if len(order) >= 2:
+                break
+        stop.set()
+        await asyncio.wait_for(task, 2)
+    wb.run = fake_run
+    try:
+        asyncio.run(drive())
+    finally:
+        wb.run = saved
+    check("the explicit investigation ran first", order[:2], [b, a])
+    got = wb.get("solana", b)
+    check("the crash is recorded as FAILED with a retry, not lost",
+          (got["state"], bool(got["next_run_ts"]), "exploded" in got["error"]),
+          ("FAILED", True, True))
+    check("and the loop carried on to the next job",
+          wb.get("solana", a)["state"], "COMPLETE")
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

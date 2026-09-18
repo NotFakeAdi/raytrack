@@ -363,6 +363,14 @@ async def _evm(client, ch, token: str) -> Resolution:
     quality, note = HIGH, None
     creator = None
     second = await _blockscout(client, ch, token)
+    creator_source = "blockscout" if second else None
+    if not second:
+        # v35: the explorer's creator field, from Etherscan V2 where the free
+        # plan serves the chain (Ethereum, Robinhood). Corroboration exactly
+        # like Blockscout's: it can raise VERIFIED or record a disagreement,
+        # never replace what the chain itself said.
+        second = await _etherscan_creator(ch, token)
+        creator_source = "etherscan" if second else None
     if second:
         calls += 1
         creator = second.lower()
@@ -390,7 +398,7 @@ async def _evm(client, ch, token: str) -> Resolution:
     return _out(eoa, quality=quality, via="rpc_first_log", tx=tx_hash, ts=ts,
                 factory=factory, reason=note, calls=calls,
                 initiator=eoa, creator=creator,
-                creator_source="blockscout" if creator else None, role=role)
+                creator_source=creator_source if creator else None, role=role)
 
 
 # The explorer's row for one contract, fetched at most once per token per
@@ -444,6 +452,27 @@ async def _blockscout(client, ch, token: str) -> str | None:
     """Corroboration only. Absent on BNB and Robinhood, null on most of Base."""
     return (await contract_row(client, ch, token) or {}).get(
         "creator_address_hash")
+
+
+async def _etherscan_creator(ch, token: str) -> str | None:
+    """The contract creator from Etherscan V2, or None. Never raises.
+
+    Optional (ETHERSCAN_API_KEY / BSCSCAN_API_KEY), cached as `deployer`
+    (stable: a creator never changes), and skipped on chains the free plan
+    refuses -- Base and BNB answered "not supported" on 2026-09-18.
+    """
+    try:
+        from providers import etherscan
+        key = getattr(ch, "key", None)
+        if not key or not etherscan.PROVIDER.configured \
+                or not etherscan.supports(key):
+            return None
+        r = await etherscan.contract_creation(key, [token])
+        if not r.ok:
+            return None
+        return ((r.data or {}).get(token.lower()) or {}).get("creator") or None
+    except Exception:                                        # noqa: BLE001
+        return None
 
 
 async def _rpc(client, ch, method: str, params: list):

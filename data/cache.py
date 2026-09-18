@@ -56,6 +56,9 @@ KINDS: dict[str, str] = {
     "contract_flags": "stable",
     "deployer": "stable",
     "token_chain": "stable",       # which chain a contract is on: immutable
+    # A native coin's hourly prices for a window that has closed. The past
+    # does not change, so a backfill that needs June's SOL price asks once.
+    "price_history": "stable",
     # semi
     "wallet_profile": "semi",
     "wallet_record": "semi",       # GMGN and its EVM equivalent

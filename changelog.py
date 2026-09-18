@@ -16,6 +16,44 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.18.151",
+        "headline": "Any wallet you check now gets its trading history read",
+        "added": [
+            "<b>/walletcheck reads the wallet's past.</b> Checking a wallet "
+            "now queues a bounded read of its history, on all five chains. "
+            "Run it again a minute later and the card shows its trades, "
+            "realised profit, 30-day and 60-day results, top holdings, first "
+            "funding and any dormancy — for wallets the bot never tracked, "
+            "not only the ones it did.",
+            "<b>Profit is priced at the time of the trade.</b> A Solana buy "
+            "from March is valued at March's SOL price, not today's. When no "
+            "price near that hour exists, the trade keeps its quantity and "
+            "its cost is shown as unknown, never as zero.",
+            "<b>Holdings are checked against what the wallet actually has.</b> "
+            "A position the wallet has since sold or sent away is no longer "
+            "counted as unrealised profit.",
+            "<b>A Backfill history button on the wallet page</b> does the "
+            "same from the dashboard.",
+        ],
+        "fixed": [
+            "<b>The wallet page's period table no longer fails</b> for a "
+            "wallet whose history starts mid-position, where some sales had "
+            "a known cost and some did not.",
+            "<b>Dormancy is not claimed for a short pause.</b> A wallet that "
+            "trades every few hours and then stops for four days is not "
+            "called dormant; the same 7-day floor the alerts use applies.",
+        ],
+        "known": [
+            "Only a limited amount of history is read per check, and for at "
+            "most a year. A very busy wallet can show 'more history exists', "
+            "and a period longer than what was read is shown as "
+            "insufficient rather than guessed.",
+            "Base and BNB history comes from a provider with a small daily "
+            "allowance, so on a busy day a check can say it is rate-limited "
+            "and try again later.",
+        ],
+    },
+    {
         "version": "2026.09.18.150",
         "headline": "A wallet page that shows the trades, not just the scores",
         "fixed": [

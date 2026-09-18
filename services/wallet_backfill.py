@@ -1,0 +1,823 @@
+"""A bounded history backfill for ANY wallet somebody chooses to investigate.
+
+Until v35 RayTrack knew an untracked wallet only through the buys it alerted
+on. It never saw that wallet sell, so realised PnL, win rate, hold time and
+every period figure were structurally unavailable, and the page said
+`alerted_buys_only` because that was the truth. This module changes the
+truth for wallets an operator actually asks about: it reads their past from a
+provider, turns it into the same rows the webhook writes for tracked wallets,
+and lets the one ledger (`services/wallet_ledger.py`) do the arithmetic.
+
+Rules, each a way this could have gone wrong:
+
+* **Bounded.** A page budget per run (`BACKFILL_MAX_PAGES`) and an age bound
+  (`BACKFILL_MAX_DAYS`). Nothing here crawls, and nothing follows a
+  counterparty to another wallet.
+* **Asked for.** Jobs exist because somebody asked (an explicit investigation
+  is priority 1) or because a caller with a reason enqueued one. Nothing
+  enqueues every wallet the bot has seen.
+* **Idempotent.** Every row it writes has a natural key (trades on
+  chain/tx/wallet/token/side, transfers on tx/token/from/to, funding on
+  src/dst/tx), so a page read twice -- a crash mid-page, a provider that
+  returns an overlapping page, two providers that both saw the swap -- adds
+  nothing the second time.
+* **Checkpointed.** `newest_ref` stops a re-run at what it already read;
+  `cursor` continues backwards from where the last run stopped.
+* **One arithmetic.** Legs are valued by `flows.value_leg` with the native
+  price of THAT HOUR, and positions are rebuilt once per touched token at the
+  end of a run -- not once per trade, which was quadratic in a busy token.
+* **Honest states.** NOT_STARTED, QUEUED, RUNNING, PARTIAL (the page budget
+  ran out; more history exists), COMPLETE (history exhausted or the age bound
+  reached), FAILED, RATE_LIMITED -- and `reached_start` says which kind of
+  COMPLETE, because the ledger's period coverage depends on it.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+
+import flows
+from data import engine
+from data.models import Trade, key as cache_key, norm_address
+from data.repo import safe
+
+NOT_STARTED, QUEUED, RUNNING = "NOT_STARTED", "QUEUED", "RUNNING"
+PARTIAL, COMPLETE, FAILED, RATE_LIMITED = ("PARTIAL", "COMPLETE", "FAILED",
+                                           "RATE_LIMITED")
+STATES = (NOT_STARTED, QUEUED, RUNNING, PARTIAL, COMPLETE, FAILED,
+          RATE_LIMITED)
+
+# 1 is an operator's own investigation and always goes first; the rest are
+# the order the brief set, for callers that enqueue on the bot's behalf.
+PRIORITIES = {1: "explicit investigation", 2: "active tracked wallet",
+              3: "high-value alert", 4: "candidate (rich/fresh/dormant)",
+              5: "normal enrichment"}
+
+CHAINS = ("solana", "ethereum", "base", "bnb", "robinhood")
+REFRESH_AFTER = 6 * 3600          # a finished backfill is not re-run sooner
+STALE_RUNNING = 15 * 60           # a RUNNING row this old died with its process
+MAX_ATTEMPTS = 5
+
+
+def _int_env(name: str, default: int) -> int:
+    try:
+        v = int(os.environ.get(name) or default)
+        return v if v > 0 else default
+    except ValueError:
+        return default
+
+
+def max_pages() -> int:
+    return _int_env("BACKFILL_MAX_PAGES", 6)
+
+
+def max_days() -> int:
+    return _int_env("BACKFILL_MAX_DAYS", 365)
+
+
+def _now() -> int:
+    return int(time.time())
+
+
+# ------------------------------------------------------------------ queue --
+
+@safe(None)
+def get(chain: str, wallet: str) -> dict | None:
+    return engine.one("SELECT * FROM wallet_backfills WHERE chain=? AND wallet=?",
+                      (chain, norm_address(chain, wallet)))
+
+
+def status(chain: str, wallet: str) -> dict:
+    """The job as the page and /walletcheck describe it."""
+    row = get(chain, wallet)
+    if not row:
+        return {"state": NOT_STARTED, "chain": chain,
+                "wallet": norm_address(chain, wallet),
+                "why": "no history backfill has been requested for this wallet"}
+    out = dict(row)
+    out["detail"] = engine.decode(row.get("detail")) or {}
+    out["reached_start"] = bool(row.get("reached_start"))
+    out["priority_label"] = PRIORITIES.get(row.get("priority"))
+    out["coverage_start_ts"] = coverage_start(out)
+    return out
+
+
+def coverage_start(row: dict | None) -> int | None:
+    """From when the backfill makes this wallet's history VISIBLE.
+
+    The oldest transaction it read -- or, when it stopped at the age bound
+    rather than at the wallet's own beginning, the bound itself. A PARTIAL
+    run covers only what it read. This feeds `_observed_from`, which is what
+    decides whether a 60-day figure is a 60-day figure.
+    """
+    if not row or row.get("state") not in (PARTIAL, COMPLETE):
+        return None
+    detail = row.get("detail") or {}
+    if isinstance(detail, str):
+        detail = engine.decode(detail) or {}
+    if detail.get("stopped") == "age_bound" and row.get("finished_ts"):
+        return int(row["finished_ts"]) - max_days() * 86400
+    if row.get("oldest_ts"):
+        return int(row["oldest_ts"])
+    # Read everything, found nothing: the wallet has no history to see, and
+    # "empty since forever" is covered from when we looked.
+    if row.get("reached_start") and row.get("finished_ts"):
+        return int(row["finished_ts"])
+    return None
+
+
+@safe({"state": FAILED, "why": "the store would not take the request"})
+def request(chain: str, wallet: str, *, priority: int = 5,
+            reason: str | None = None, requested_by: str | None = None,
+            force: bool = False) -> dict:
+    """Queue (or re-prioritise) a backfill. Returns the job's status.
+
+    Asking again never creates a second job. A queued job is raised to the
+    more urgent priority; a finished one is re-queued only when it is older
+    than REFRESH_AFTER (or `force`), so pressing the button twice costs one
+    backfill, not two.
+    """
+    chain = (chain or "").lower()
+    if chain not in CHAINS:
+        return {"state": FAILED, "why": f"{chain} is not a supported chain"}
+    addr = norm_address(chain, wallet)
+    if not addr:
+        return {"state": FAILED, "why": "no wallet address"}
+    now = _now()
+    row = get(chain, addr)
+    if not row:
+        engine.execute(
+            "INSERT INTO wallet_backfills(chain,wallet,state,priority,reason,"
+            "requested_by,requested_ts,next_run_ts) VALUES(?,?,?,?,?,?,?,?) "
+            "ON CONFLICT (chain,wallet) DO NOTHING",
+            (chain, addr, QUEUED, int(priority), reason, requested_by, now,
+             now), write=True)
+        return status(chain, addr)
+    state = row.get("state")
+    best = min(int(row.get("priority") or 5), int(priority))
+    if state == RUNNING:
+        return status(chain, addr)
+    fresh = (row.get("finished_ts") or 0) > now - REFRESH_AFTER
+    if state == COMPLETE and fresh and not force:
+        return {**status(chain, addr), "requeued": False,
+                "why": "backfilled recently; it is not read again for "
+                       f"{REFRESH_AFTER // 3600}h"}
+    engine.execute(
+        "UPDATE wallet_backfills SET state=?, priority=?, reason=COALESCE(?, "
+        "reason), requested_by=COALESCE(?, requested_by), requested_ts=?, "
+        "next_run_ts=?, attempts=CASE WHEN state IN ('COMPLETE','PARTIAL') "
+        "THEN 0 ELSE attempts END WHERE chain=? AND wallet=?",
+        (QUEUED, best, reason, requested_by, now, now, chain, addr),
+        write=True)
+    return {**status(chain, addr), "requeued": True}
+
+
+@safe(None)
+def next_job(now: int | None = None) -> dict | None:
+    """The most urgent job that is due: QUEUED, or a retry whose time came.
+
+    A RUNNING row older than STALE_RUNNING belongs to a process that died
+    mid-run; it is picked up again rather than left RUNNING forever.
+    """
+    now = now or _now()
+    return engine.one(
+        "SELECT * FROM wallet_backfills WHERE "
+        "(state=? OR (state IN (?,?) AND attempts<? AND "
+        "COALESCE(next_run_ts,0)<=?) OR (state=? AND started_ts<?)) "
+        "ORDER BY priority ASC, requested_ts ASC LIMIT 1",
+        (QUEUED, FAILED, RATE_LIMITED, MAX_ATTEMPTS, now, RUNNING,
+         now - STALE_RUNNING))
+
+
+def _claim(chain: str, addr: str, now: int) -> bool:
+    return bool(engine.affected(
+        "UPDATE wallet_backfills SET state=?, started_ts=?, "
+        "attempts=attempts+1, error=NULL WHERE chain=? AND wallet=? AND "
+        "(state IN (?,?,?) OR (state=? AND started_ts<?))",
+        (RUNNING, now, chain, addr, QUEUED, FAILED, RATE_LIMITED, RUNNING,
+         now - STALE_RUNNING)))
+
+
+# ----------------------------------------------------------------- writer --
+
+def write(chain: str, wallet: str, read: dict, *, source: str,
+          prices: dict | None = None) -> dict:
+    """Canonical rows in, durable rows out. Returns counts and touched tokens.
+
+    `read` is `flows.read`'s shape. Trades go in with `record_trade` (not
+    `ingest_trade`): the position is rebuilt ONCE per touched token by the
+    caller, instead of once per trade.
+    """
+    from data import repo
+    prices = prices or {}
+    addr = norm_address(chain, wallet)
+    trades = transfers = funding = 0
+    touched: set = set()
+    for leg in read.get("legs") or []:
+        mint = leg.get("mint")
+        if not mint or not leg.get("qty"):
+            continue
+        usd, basis = flows.value_leg(leg, prices.get(int(leg.get("ts") or 0)))
+        if basis and chain != "solana":
+            basis = basis.replace("sol_price", "native_price")
+        qty = float(leg["qty"])
+        token = norm_address(chain, mint)
+        stable = float(leg.get("usd_quote") or 0.0)
+        n = repo.record_trade(Trade(
+            chain=chain, tx_hash=leg["sig"], wallet=addr, token=token,
+            side=leg["side"], qty=qty, usd=usd,
+            price_usd=(round(usd / qty, 12) if usd and qty else None),
+            quote_symbol=("USD" if stable and not leg.get("sol") else
+                          ("SOL" if chain == "solana" else "native")),
+            ts=int(leg.get("ts") or 0), venue=leg.get("venue"),
+            source=source), slot=leg.get("slot"), usd_basis=basis)
+        if n:
+            trades += 1
+        touched.add(token)
+        if leg.get("symbol"):
+            repo.upsert_token(chain, token, symbol=leg["symbol"])
+    for row in read.get("transfers") or []:
+        transfers += repo.record_flow(chain, row) or 0
+    for row in read.get("funding") or []:
+        if row.get("usd") is None and row.get("amount"):
+            px = prices.get(int(row.get("ts") or 0))
+            sym = (row.get("asset") or "").upper()
+            if px and sym in ("SOL", "ETH", "BNB", "WETH", "WBNB", "NATIVE"):
+                row = {**row, "usd": round(float(row["amount"]) * px, 2)}
+        funding += repo.record_funding(chain, row) or 0
+    return {"trades": trades, "transfers": transfers, "funding": funding,
+            "touched": touched}
+
+
+def rebuild_positions(chain: str, wallet: str, tokens) -> int:
+    """Rebuild each touched position once, through the one accounting path."""
+    from data import repo
+    n = 0
+    for token in tokens or ():
+        repo.apply_trade_to_position(Trade(chain=chain, tx_hash="rebuild",
+                                           wallet=wallet, token=token,
+                                           side="buy", qty=1.0))
+        n += 1
+    return n
+
+
+async def _name_tokens(chain: str, tokens) -> int:
+    """Symbols for the tokens a run touched that the store cannot name.
+
+    Solana only (Zerion and Etherscan hand symbols back with the history).
+    One batched call; a failure leaves the tokens unnamed, never renamed.
+    """
+    if chain != "solana" or not tokens:
+        return 0
+    toks = list(tokens)[:400]
+    marks = ",".join("?" for _ in toks)
+    named = {r["address"] for r in engine.query(
+        f"SELECT address FROM tokens WHERE chain=? AND address IN ({marks}) "
+        f"AND symbol IS NOT NULL", (chain, *toks)) or []}
+    missing = [t for t in toks if t not in named]
+    if not missing:
+        return 0
+    from data import repo
+    from providers import solana_history
+    r = await solana_history.symbols(missing)
+    if not r.ok:
+        return 0
+    for mint, sym in (r.data or {}).items():
+        repo.upsert_token(chain, mint, symbol=sym)
+    return len(r.data or {})
+
+
+def _need_prices(read: dict) -> list:
+    out = [int(l["ts"]) for l in read.get("legs") or []
+           if l.get("usd") is None and not l.get("unpriced") and l.get("sol")]
+    out += [int(f["ts"]) for f in read.get("funding") or []
+            if f.get("usd") is None and f.get("ts")]
+    return out
+
+
+# ---------------------------------------------------------------- holdings --
+
+async def snapshot_holdings(chain: str, wallet: str, *, priority: int = 1) -> dict:
+    """Read what the wallet holds NOW, once, and let every feature reuse it.
+
+    Stored twice, both as side effects of one call: as a portfolio entry the
+    wallet page reads (`backfill` / `portfolio`), and as `prices` rows so the
+    ledger values the positions it holds with a reading that has an age.
+    """
+    from providers import alchemy, registry, solana_history, solscan, zerion
+    from data import cache as _cache
+    from data import repo
+    tried = []
+    for p in registry.plan(chain, "holdings"):
+        if not p["usable"]:
+            tried.append({"provider": p["provider"], "state": "unavailable",
+                          "why": p["why"]})
+            continue
+        if p["provider"] == "helius":
+            r = await solana_history.holdings(wallet)
+        elif p["provider"] == "solscan":
+            r = await solscan.portfolio(wallet, priority=priority)
+        elif p["provider"] == "alchemy":
+            r = await alchemy.holdings(chain, wallet, priority=priority)
+        else:
+            r = await zerion.positions(chain, wallet, priority=priority)
+            if r.ok:
+                r.data = {"rows": r.data, "more": len(r.data) >= zerion.PAGE}
+        tried.append({"provider": p["provider"], "state": r.state,
+                      "why": r.why or None})
+        if not r.ok:
+            continue
+        rows = [x for x in (r.data or {}).get("rows") or [] if x.get("qty")]
+        now = _now()
+        priced = [x for x in rows if x.get("usd") is not None]
+        total = sum(float(x["usd"]) for x in priced)
+        native = next((x for x in rows if x.get("native")), None)
+        payload = {
+            "positions": [{"mint": x.get("token"), "symbol": x.get("symbol"),
+                           "qty": x.get("qty"), "usd": x.get("usd"),
+                           "price": x.get("price_usd"),
+                           "native": bool(x.get("native"))}
+                          for x in sorted(rows, key=lambda x: -(x.get("usd")
+                                                                or 0))[:200]],
+            "usdKnown": len(priced) == len(rows) and bool(rows),
+            "usdTotal": total if priced else None,
+            "pricedTokensUsd": total if priced else None,
+            "solOnlyUsd": (native or {}).get("usd"),
+            "positionCount": len(rows), "unpricedCount": len(rows) - len(priced),
+            "pricedAt": now, "source": r.provider,
+            "complete": (not (r.data or {}).get("more")
+                         and len(rows) <= 200),
+        }
+        _cache.put(chain, "backfill", "portfolio", cache_key(chain, wallet),
+                   payload)
+        for x in rows:
+            tok = x.get("token")
+            if tok and x.get("price_usd"):
+                engine.execute(
+                    "INSERT INTO prices(chain,token,ts,price_usd,source,"
+                    "confidence) VALUES(?,?,?,?,?,?) ON CONFLICT "
+                    "(chain,token,ts,source) DO NOTHING",
+                    (chain, norm_address(chain, tok), now,
+                     float(x["price_usd"]), f"{r.provider} holdings", "medium"),
+                    write=True)
+            if tok and x.get("symbol"):
+                repo.upsert_token(chain, tok, symbol=x["symbol"])
+        return {"state": "ok", "provider": r.provider, "positions": len(rows),
+                "usd_total": payload["usdTotal"], "at": now, "tried": tried}
+    return {"state": "unavailable", "tried": tried}
+
+
+# ----------------------------------------------------------------- history --
+
+async def _solana_pages(row: dict, budget: int, prices_for):
+    """Yield (read, oldest_ts, cursor, done) per page from Helius."""
+    from providers import solana_history
+    wallet = row["wallet"]
+    newest_ref = row.get("newest_ref")
+    # Phase A: what is new since the last run, newest first, until we meet
+    # the newest transaction a previous run already read.
+    before, phase = None, "new" if newest_ref else "old"
+    if not newest_ref and row.get("cursor"):
+        before = row["cursor"]
+    pages = 0
+    while pages < budget:
+        r = await solana_history.history_page(wallet, before=before, limit=100)
+        pages += 1
+        if not r.ok:
+            yield {"error": r}
+            return
+        txs = r.data.get("txs") or []
+        read = {"legs": [], "transfers": [], "funding": []}
+        seen_ref = False
+        for tx in txs:
+            if newest_ref and tx.get("signature") == newest_ref:
+                seen_ref = True
+                break
+            got = flows.read(tx, {wallet})
+            for k in read:
+                read[k].extend(got[k])
+        ts = [int(t.get("timestamp") or 0) for t in txs if t.get("timestamp")]
+        yield {"read": read, "oldest": min(ts) if ts else None,
+               "newest": max(ts) if ts else None,
+               "newest_sig": txs[0].get("signature") if txs else None,
+               "cursor": r.data.get("next"), "phase": phase,
+               "seen": r.data.get("seen", 0)}
+        if phase == "new" and (seen_ref or not r.data.get("next")):
+            # Caught up with what was already read: continue OLDER from the
+            # stored cursor, unless the start was already reached.
+            if row.get("reached_start") or not row.get("cursor"):
+                return
+            phase, before = "old", row["cursor"]
+            continue
+        before = r.data.get("next")
+        if not before:
+            return
+
+
+async def _zerion_pages(chain: str, row: dict, budget: int):
+    from providers import zerion
+    wallet = row["wallet"]
+    cursor = row.get("cursor") if not row.get("newest_ref") else None
+    newest_ts = int(row.get("newest_ts") or 0)
+    phase = "new" if row.get("newest_ref") else "old"
+    pages = 0
+    while pages < budget:
+        r = await zerion.transactions(chain, wallet, cursor=cursor)
+        pages += 1
+        if not r.ok:
+            yield {"error": r}
+            return
+        items = r.data.get("items") or []
+        caught_up = False
+        if phase == "new" and newest_ts:
+            keep = []
+            for x in items:
+                ts = zerion._ts((x.get("attributes") or {}).get("mined_at"))
+                if ts and ts <= newest_ts:
+                    caught_up = True
+                    break
+                keep.append(x)
+            items = keep
+        read = zerion.normalise(chain, wallet, items)
+        yield {"read": read, "oldest": read.get("oldest_ts"),
+               "newest": read.get("newest_ts"),
+               "newest_sig": ((items[0].get("attributes") or {}).get("hash")
+                              if items else None),
+               "cursor": r.data.get("next"), "phase": phase,
+               "seen": len(items)}
+        if phase == "new" and (caught_up or not r.data.get("next")):
+            if row.get("reached_start") or not row.get("cursor"):
+                return
+            phase, cursor = "old", row["cursor"]
+            continue
+        cursor = r.data.get("next")
+        if not cursor:
+            return
+
+
+async def _etherscan_pages(chain: str, row: dict, budget: int):
+    """Pages by BLOCK: each page is the newest 1,000 of each list below `end`.
+
+    Three lists (normal, token, internal) do not page in step, so a page only
+    trusts the window all three fully cover -- from the newest of their
+    oldest rows -- and the next page ends just below it. A swap is never
+    split across a page boundary, which is what would turn one trade into a
+    lone transfer out and a lone transfer in.
+    """
+    from providers import etherscan, evm_pairing
+    wallet = row["wallet"]
+    start, end, phase = 0, None, "old"
+    if row.get("newest_ref") and row.get("reached_start"):
+        # Everything inside the bound was read before: only what is newer.
+        start, phase = int(row.get("newest_block") or 0) + 1, "new"
+    elif row.get("cursor"):
+        try:
+            end = int(row["cursor"])
+        except ValueError:
+            end = None
+    pages = 0
+    while pages < budget:
+        lists = {}
+        for action in ("txlist", "tokentx", "txlistinternal"):
+            r = await etherscan.account(chain, action, wallet,
+                                        startblock=start, endblock=end)
+            if not r.ok:
+                yield {"error": r}
+                return
+            lists[action] = r.data or []
+        pages += 1
+        full = [l for l in lists.values() if len(l) >= etherscan.PAGE]
+        floor = max((min(int(x.get("blockNumber") or 0) for x in l)
+                     for l in full), default=0)
+        keep = {k: [x for x in v if int(x.get("blockNumber") or 0) >= floor]
+                for k, v in lists.items()}
+        moves = etherscan.as_moves(chain, wallet, keep["txlist"],
+                                   keep["tokentx"], keep["txlistinternal"])
+        read = evm_pairing.pair(chain, wallet, moves, source="etherscan")
+        blocks = [m["block"] for m in moves if m.get("block")]
+        yield {"read": read, "oldest": read.get("oldest_ts"),
+               "newest": read.get("newest_ts"),
+               "newest_sig": max(moves, key=lambda m: m.get("block") or 0)
+               ["hash"] if moves else None,
+               "newest_block": max(blocks) if blocks else None,
+               "cursor": str(floor - 1) if full and floor > 0 else None,
+               "phase": phase, "seen": len(moves)}
+        if not full or floor <= 0:
+            return
+        end = floor - 1
+
+
+async def _solscan_pages(row: dict, budget: int):
+    """Pages by TIME: swaps and transfers below `before`, aligned like Etherscan.
+
+    Two lists that page independently are trusted only over the window both
+    fully cover, so a swap and the transfers it made never land on different
+    sides of a page boundary.
+    """
+    from providers import solscan
+    wallet = row["wallet"]
+    newest_ts = int(row.get("newest_ts") or 0) if row.get("newest_ref") else 0
+    phase = "new" if newest_ts else "old"
+    before = None
+    if phase == "old" and row.get("cursor"):
+        try:
+            before = int(row["cursor"])
+        except ValueError:
+            before = None
+    pages = 0
+    while pages < budget:
+        a = await solscan.defi_activities(wallet, before_ts=before)
+        if not a.ok:
+            yield {"error": a}
+            return
+        t = await solscan.transfers(wallet, before_ts=before)
+        if not t.ok:
+            yield {"error": t}
+            return
+        pages += 1
+        swaps, moves = list(a.data or []), list(t.data or [])
+        full = [l for l in (swaps, moves) if len(l) >= solscan.PAGE]
+        floor = max((min(int(x.get("block_time") or 0) for x in l)
+                     for l in full), default=0)
+
+        def keep(x):
+            ts = int(x.get("block_time") or 0)
+            return ts >= floor and (not newest_ts or ts > newest_ts)
+
+        caught_up = bool(newest_ts) and any(
+            int(x.get("block_time") or 0) <= newest_ts for x in swaps + moves)
+        swaps, moves = [x for x in swaps if keep(x)], [x for x in moves if keep(x)]
+        read = solscan.normalise(wallet, swaps, moves)
+        top = max(swaps + moves, key=lambda x: int(x.get("block_time") or 0),
+                  default=None)
+        yield {"read": read, "oldest": read.get("oldest_ts"),
+               "newest": read.get("newest_ts"),
+               "newest_sig": (top or {}).get("trans_id"),
+               "cursor": str(floor - 1) if full and floor > 0 else None,
+               "phase": phase, "seen": len(swaps) + len(moves)}
+        if phase == "new" and (caught_up or not full):
+            if row.get("reached_start") or not row.get("cursor"):
+                return
+            phase, newest_ts = "old", 0
+            try:
+                before = int(row["cursor"])
+            except ValueError:
+                return
+            continue
+        if not full or floor <= 0:
+            return
+        before = floor - 1
+
+
+async def _alchemy_pages(chain: str, row: dict, budget: int):
+    """One page each way. Alchemy is a fallback; it does not continue."""
+    from providers import alchemy, evm_pairing
+    wallet = row["wallet"]
+    items = []
+    more = False
+    for direction in ("from", "to"):
+        r = await alchemy.transfers(chain, wallet, direction=direction)
+        if not r.ok:
+            yield {"error": r}
+            return
+        items += r.data.get("items") or []
+        more = more or bool(r.data.get("next"))
+    moves = alchemy.as_moves(chain, wallet, items)
+    read = evm_pairing.pair(chain, wallet, moves, source="alchemy")
+    yield {"read": read, "oldest": read.get("oldest_ts"),
+           "newest": read.get("newest_ts"),
+           "newest_sig": None, "cursor": "more" if more else None,
+           "phase": "old", "seen": len(moves)}
+
+
+def _pages_for(provider: str, chain: str, row: dict, budget: int, prices_for):
+    if provider == "helius":
+        return _solana_pages(row, budget, prices_for)
+    if provider == "solscan":
+        return _solscan_pages(row, budget)
+    if provider == "zerion":
+        return _zerion_pages(chain, row, budget)
+    if provider == "etherscan":
+        return _etherscan_pages(chain, row, budget)
+    return _alchemy_pages(chain, row, budget)
+
+
+# -------------------------------------------------------------------- run --
+
+async def run(chain: str, wallet: str) -> dict:
+    """One bounded pass over one wallet. Safe to call again at any time."""
+    from providers import prices as _prices, registry
+    addr = norm_address(chain, wallet)
+    now = _now()
+    if not get(chain, addr):
+        request(chain, addr, priority=5, reason="run without a request")
+    if not _claim(chain, addr, now):
+        return status(chain, addr)
+    row = get(chain, addr) or {}
+    detail = engine.decode(row.get("detail")) or {}
+    priority = int(row.get("priority") or 5)
+    t0 = time.time()
+
+    holdings = await snapshot_holdings(chain, addr, priority=priority)
+    counts = {"trades": 0, "transfers": 0, "funding": 0}
+    touched: set = set()
+    tried = []
+    provider_used = None
+    oldest = row.get("oldest_ts")
+    newest = row.get("newest_ts")
+    newest_ref = row.get("newest_ref")
+    newest_block = detail.get("newest_block")
+    cursor = row.get("cursor")
+    reached_start = bool(row.get("reached_start"))
+    stopped = None
+    pages = 0
+    seen = 0
+    error = None
+    limited = False
+    bound = now - max_days() * 86400
+
+    for p in registry.plan(chain, "history"):
+        if not p["usable"]:
+            tried.append({"provider": p["provider"], "state": "unavailable",
+                          "why": p["why"]})
+            continue
+        prov = p["provider"]
+        # A checkpoint belongs to the provider that wrote it: Zerion's cursor
+        # is a URL, Helius's a signature, Etherscan's a block.
+        mine = detail.get("provider") == prov
+        job = {**row, "wallet": addr, "newest_block": newest_block,
+               "cursor": cursor if mine else None,
+               "newest_ref": newest_ref if mine else None,
+               "newest_ts": newest if mine else None,
+               "reached_start": reached_start if mine else False}
+        got_any = False
+        failed = None
+        new_cursor = job["cursor"]
+        async for page in _pages_for(prov, chain, job, max_pages() - pages,
+                                     None):
+            if "error" in page:
+                failed = page["error"]
+                break
+            got_any = True
+            pages += 1
+            seen += page.get("seen") or 0
+            read = page["read"]
+            # Keep only what is inside the age bound. Older history exists
+            # and is deliberately not read: the bound is the contract.
+            if page.get("oldest") and page["oldest"] < bound:
+                for k in ("legs", "transfers", "funding"):
+                    read[k] = [x for x in read[k] if (x.get("ts") or 0) >= bound]
+                stopped = "age_bound"
+            px = await _prices.native_prices(chain, _need_prices(read))
+            got = write(chain, addr, read, source=f"{prov}_backfill",
+                        prices=px)
+            for k in counts:
+                counts[k] += got[k]
+            touched |= got["touched"]
+            if page.get("newest") and (not newest or page["newest"] > newest):
+                newest = page["newest"]
+                newest_ref = page.get("newest_sig") or newest_ref
+                if page.get("newest_block"):
+                    newest_block = page["newest_block"]
+            if page.get("oldest") and (not oldest or page["oldest"] < oldest):
+                oldest = max(page["oldest"], bound)
+            if page.get("phase") == "old":
+                new_cursor = page.get("cursor")
+                if not new_cursor:
+                    reached_start = True
+                    stopped = stopped or "history_start"
+            if stopped == "age_bound":
+                break
+        tried.append({"provider": prov, "state": failed.state if failed
+                      else "ok", "why": failed.why if failed else None})
+        if failed and not got_any:
+            limited = limited or failed.state == "rate_limited"
+            error = failed.why
+            continue                      # the next provider in the plan
+        provider_used = prov
+        cursor = new_cursor
+        detail["provider"] = prov
+        if failed:
+            error = failed.why
+            limited = failed.state == "rate_limited"
+        break
+
+    rebuild_positions(chain, addr, touched)
+    await _name_tokens(chain, touched)
+    elapsed = round(time.time() - t0, 2)
+    if provider_used is None:
+        state = RATE_LIMITED if limited else FAILED
+        error = error or "no provider could read this wallet's history"
+    elif stopped in ("age_bound", "history_start") or reached_start:
+        state = COMPLETE
+    else:
+        state = PARTIAL
+    # Stopping at the age bound IS reaching the start, for everything inside
+    # the bound: the next run reads only what is newer, never past the bound.
+    if stopped == "age_bound":
+        reached_start = True
+        # Kept for good, unlike `stopped`: a later incremental run stops for
+        # no reason at all, and the history is still cut at the bound.
+        detail["age_bounded"] = True
+    attempts = int(row.get("attempts") or 1)
+    retry = now + min(3600, 120 * (2 ** max(0, attempts - 1)))
+    detail.update({"stopped": stopped or ("page_budget" if state == PARTIAL
+                                          else None),
+                   "tried": tried, "holdings": holdings,
+                   "elapsed_s": elapsed, "newest_block": newest_block,
+                   "last_run": {"pages": pages, "seen": seen, **counts}})
+    engine.execute(
+        "UPDATE wallet_backfills SET state=?, finished_ts=?, next_run_ts=?, "
+        "provider=?, cursor=?, newest_ref=?, pages=pages+?, tx_seen=tx_seen+?, "
+        "trades_new=trades_new+?, transfers_new=transfers_new+?, "
+        "funding_new=funding_new+?, oldest_ts=?, newest_ts=?, reached_start=?, "
+        "holdings_ts=COALESCE(?, holdings_ts), error=?, detail=? "
+        "WHERE chain=? AND wallet=?",
+        (state, _now(), retry if state in (FAILED, RATE_LIMITED) else None,
+         provider_used or row.get("provider"), cursor, newest_ref, pages, seen,
+         counts["trades"], counts["transfers"], counts["funding"], oldest,
+         newest, 1 if reached_start else 0,
+         holdings.get("at") if holdings.get("state") == "ok" else None,
+         error, engine.encode(detail), chain, addr), write=True)
+    return status(chain, addr)
+
+
+# ----------------------------------------------------------------- worker --
+
+async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
+    """One job at a time, most urgent first. Idle costs one indexed query.
+
+    Deliberately serial. The providers are quotas, and two backfills in
+    parallel would spend the day's Zerion calls twice as fast for nothing a
+    human would notice.
+    """
+    while not (stop and stop.is_set()):
+        job = None
+        try:
+            job = next_job()
+        except Exception:                                    # noqa: BLE001
+            job = None
+        if not job:
+            await asyncio.sleep(poll)
+            continue
+        try:
+            await run(job["chain"], job["wallet"])
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:                               # noqa: BLE001
+            print("[backfill]", type(e).__name__, str(e)[:160])
+            try:
+                engine.execute(
+                    "UPDATE wallet_backfills SET state=?, error=?, "
+                    "finished_ts=?, next_run_ts=? WHERE chain=? AND wallet=?",
+                    (FAILED, f"{type(e).__name__}: {str(e)[:160]}", _now(),
+                     _now() + 600, job["chain"], job["wallet"]), write=True)
+            except Exception:                                # noqa: BLE001
+                pass
+        await asyncio.sleep(0.5)
+
+
+# ---------------------------------------------------------------- metrics --
+
+@safe({})
+def metrics(window: int = 86400) -> dict:
+    """Queue health: depth, age, latency, retries, failures, stale rows."""
+    now = _now()
+    by_state = {r["state"]: r["n"] for r in engine.query(
+        "SELECT state, COUNT(*) AS n FROM wallet_backfills GROUP BY state")
+        or []}
+    by_priority = {int(r["priority"]): r["n"] for r in engine.query(
+        "SELECT priority, COUNT(*) AS n FROM wallet_backfills WHERE state=? "
+        "GROUP BY priority", (QUEUED,)) or []}
+    oldest = engine.one("SELECT MIN(requested_ts) AS t FROM wallet_backfills "
+                        "WHERE state=?", (QUEUED,)) or {}
+    done = engine.query(
+        "SELECT started_ts, finished_ts, requested_ts, state, attempts FROM "
+        "wallet_backfills WHERE finished_ts>=? AND started_ts IS NOT NULL",
+        (now - window,)) or []
+    run_s = sorted(max(0, (d["finished_ts"] or 0) - (d["started_ts"] or 0))
+                   for d in done)
+    wait_s = sorted(max(0, (d["started_ts"] or 0) - (d["requested_ts"] or 0))
+                    for d in done)
+
+    def pct(xs, q):
+        return xs[min(len(xs) - 1, int(q * (len(xs) - 1) + 0.5))] if xs else None
+
+    failed = sum(1 for d in done if d["state"] in (FAILED, RATE_LIMITED))
+    stale = engine.one("SELECT COUNT(*) AS n FROM wallet_backfills WHERE "
+                       "state=? AND started_ts<?", (RUNNING,
+                                                    now - STALE_RUNNING)) or {}
+    return {
+        "queue_depth": by_state.get(QUEUED, 0),
+        "queued_by_priority": {PRIORITIES.get(k, str(k)): v
+                               for k, v in sorted(by_priority.items())},
+        "oldest_queued_s": (now - oldest["t"]) if oldest.get("t") else None,
+        "by_state": by_state,
+        "finished_24h": len(done),
+        "run_p50_s": pct(run_s, 0.5), "run_p95_s": pct(run_s, 0.95),
+        "wait_p50_s": pct(wait_s, 0.5), "wait_p95_s": pct(wait_s, 0.95),
+        "retries_24h": sum(max(0, (d["attempts"] or 1) - 1) for d in done),
+        "failure_rate_24h": round(failed / len(done), 3) if done else None,
+        "stale_running": stale.get("n") or 0,
+    }

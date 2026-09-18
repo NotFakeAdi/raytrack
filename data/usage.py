@@ -32,7 +32,8 @@ from . import engine
 # Every provider the bot talks to. The names are the vocabulary the dashboard
 # groups by, so they are fixed here rather than passed as free text.
 SOURCES = ("helius", "gmgn", "blockscout", "blockscout_pro", "rpc",
-           "dexscreener", "geckoterminal", "jupiter", "telegram", "claude")
+           "dexscreener", "geckoterminal", "jupiter", "telegram", "claude",
+           "zerion", "alchemy", "coingecko", "etherscan", "solscan")
 
 # Per-call cost in USD where a provider actually bills per call. None means
 # free, or billed in a way a single call does not map onto -- and NULL is then
@@ -49,6 +50,12 @@ UNIT_COST: dict[str, float | None] = {
     "jupiter": None,
     "telegram": None,
     "claude": None,            # priced per token, not per call
+    # v35 providers, all on free tiers: the limit is a quota, not a bill.
+    "zerion": None,
+    "alchemy": None,
+    "coingecko": None,
+    "etherscan": None,
+    "solscan": None,
 }
 
 # Raw rows older than this are rolled up and dropped. The rollup is permanent.

@@ -11,7 +11,9 @@
 // — it has no realised P&L, and the difference is the difference between a
 // ledger and a guess.
 
+import { useState } from "react";
 import { Link } from "react-router-dom";
+import { api } from "../lib/api";
 import {
   Badge, Copy, DataState, Panel, Stat, Table, TokenLink, WalletLink,
   ago, explorer, num, pct, short, stamp, usd,
@@ -1145,9 +1147,41 @@ export function AlertHistory({ chain, a, from }: {
 
 // --------------------------------------------------------------- coverage --
 
-export function Coverage({ c }: { c: Intel["coverage"] }) {
+// v35. The one control that can spend provider calls from this page, and only
+// because a person pressed it: the GETs stay stored reads. The server dedupes,
+// so a second press is the same job, not a second backfill.
+function BackfillButton({ chain, address }: { chain: string; address: string }) {
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<string | null>(null);
+  const go = async () => {
+    setBusy(true);
+    try {
+      const r = await api.post<{ state: string; why?: string; requeued?: boolean }>(
+        `/wallets/${chain}/${address}/backfill`, {});
+      setSaid(r.requeued === false && r.why ? r.why
+        : `${r.state.toLowerCase()} — this page fills in as the history arrives`);
+    } catch (e) {
+      setSaid(`could not queue: ${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
-    <Panel title="Data coverage" note={c.note}>
+    <span className="muted small">
+      <button className="btn small" disabled={busy} onClick={go}
+              title="Read this wallet's past from a provider: bounded, one job, priority 1">
+        {busy ? "Queueing…" : "Backfill history"}
+      </button>{said ? ` ${said}` : ""}
+    </span>
+  );
+}
+
+export function Coverage({ c, chain, address }: {
+  c: Intel["coverage"]; chain: string; address: string;
+}) {
+  return (
+    <Panel title="Data coverage" note={c.note}
+           actions={<BackfillButton chain={chain} address={address} />}>
       <Table
         dense
         head={["What", "State", "What we actually hold"]}

@@ -1,0 +1,61 @@
+---
+paths:
+  - "providers/**/*.py"
+  - "services/wallet_backfill.py"
+---
+
+# Outside providers and the wallet history backfill (v35)
+
+`providers/` holds every data provider added in v35 behind one set of rules
+(`providers/core.py`). `services/wallet_backfill.py` is the one consumer
+that reads a wallet's past with them.
+
+**Every provider is optional.** With no key the answer is `UNAVAILABLE`
+and names the env var. That is never an empty list, which would read as
+"this wallet has no history". Plan refusals are `UNSUPPORTED`, and a 429
+puts the provider into a cooldown; neither is retried in a loop. Keys go
+in headers or URLs and are scrubbed from every error string.
+`registry.status()` and `/health` print env var NAMES only.
+
+**Measured 2026-09-18 with the supplied keys.** Re-measure before trusting
+this table.
+
+| Provider | What answered | What did not |
+|---|---|---|
+| Zerion (`ZERION_API_KEY`) | Portfolio, positions, and CLASSIFIED transactions with a USD value at the time on each transfer, on solana, ethereum, base, binance-smart-chain and robinhood | Demo tier: **1 req/s and 300 req/day per org** (`ratelimit-org-day-limit`), so it is kept for explicit investigations and has a reserve of 40 |
+| Alchemy (`ALCHEMY_API_KEY`) | Portfolio Data API on eth, base, bnb and solana (priced), and the Prices API (hourly SOL/ETH, 200+ days back) | RPC is enabled for eth-mainnet only; base, bnb, solana and robinhood return 403 "not enabled for this app" until they are ticked in the Alchemy dashboard |
+| CoinGecko (`COINGECKO_API_KEY`, demo) | `market_chart/range`, hourly up to 90 days | Anything older than 365 days (401). Used ONLY as the native-price-history fallback |
+| Etherscan V2 (`ETHERSCAN_API_KEY`, else `BSCSCAN_API_KEY`) | Ethereum (1) and Robinhood (4663) on the free plan; `getcontractcreation` | Base (8453) and BNB (56) answer "Free API access is not supported". The V1 bscscan host is dead |
+| Solscan (`SOLSCAN_API_KEY`) | The key authenticates | EVERY Pro v2 account and token endpoint answers 401 "upgrade your api key level", and the legacy hosts are 404. It is wired as the Solana SECONDARY and reports UNSUPPORTED on this plan. Its normalisation has only been tested against fixtures |
+
+**The backfill is bounded, idempotent and checkpointed.**
+- Bounded: `BACKFILL_MAX_PAGES` (default 6) pages per run and
+  `BACKFILL_MAX_DAYS` (default 365). Nothing follows counterparties.
+- Idempotent: every row it writes has a natural key, so a page read twice
+  adds nothing.
+- Checkpointed: `newest_ref` stops a re-run at what it already read, and
+  `cursor` continues backwards.
+- Positions are rebuilt once per touched token at the end of a run.
+
+**Where history comes from.**
+- Solana: Helius signatures, then the enhanced parser, then `flows.read`
+  (the webhook's own parser). Legs are valued by `flows.value_leg` at the
+  hourly SOL price (`providers/prices.py`); no price within 2h makes the
+  leg UNPRICED.
+- EVM: Etherscan/Alchemy transfers are paired per tx hash by
+  `providers/evm_pairing.py`. Zerion's own trades carry their own USD.
+- Zerion `execute` operations (bots and custom routers) are never counted
+  as trades.
+
+**States:** NOT_STARTED, QUEUED, RUNNING, PARTIAL (the page budget ran out),
+COMPLETE, FAILED and RATE_LIMITED.
+- `reached_start` means everything inside the bound was read.
+  `detail.age_bounded` says the cut was the bound, not the wallet's first
+  transaction.
+- Coverage (`coverage_start`) feeds `_observed_from`. A wallet read to its
+  first transaction has every period COMPLETE (`history_complete`); a
+  PARTIAL one is judged only over the window it read.
+
+**Priority 1 is an explicit investigation:** the dashboard button, or
+`/walletcheck`. Dashboard GETs never enqueue anything. The worker in `app.py`
+runs one job at a time.

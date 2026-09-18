@@ -414,3 +414,35 @@ def _native_edges(tx: dict, wallet: str) -> list[dict]:
 def legs(tx: dict, wallets) -> list[dict]:
     """Just the trades. What the webhook handler's `parse` has always returned."""
     return read(tx, wallets)["legs"]
+
+
+def value_leg(leg: dict, native_usd: float | None) -> tuple[float | None, str | None]:
+    """(usd, basis) for one leg, given the native coin's price AT THE TRADE.
+
+    The webhook passes the price the bot read in the last half hour; the
+    backfill passes the hourly price from when the trade happened. Both ask
+    this function, so a leg is valued by one rule whichever door it came in
+    by -- two copies of "stables at a dollar, SOL at its price, a third token
+    unpriced" is how the tracked-wallet parser drifted from the alert parser
+    once already. A price that is missing makes the leg UNPRICED
+    (`native_price_unknown`), never zero: the quantity is kept and the cost
+    is unknown, which the position engine counts as exactly that.
+
+    A leg that already carries `usd` (a provider that valued the transfer at
+    the time, like Zerion) keeps it, under the basis it came with.
+    """
+    if leg.get("usd") is not None:
+        return float(leg["usd"]), leg.get("usd_basis") or "provider_value"
+    if leg.get("unpriced"):
+        return None, "unpriced_payment"
+    stable = float(leg.get("usd_quote") or 0.0)
+    native = float(leg.get("sol") or 0.0)
+    native_value = (native * float(native_usd)
+                    if native and native_usd and native_usd > 0 else None)
+    if native_value is not None or stable > 0:
+        basis = ("stablecoin" if native_value is None else
+                 "sol_price" if not stable else "sol_price+stablecoin")
+        return round((native_value or 0.0) + stable, 2), basis
+    if native:
+        return None, "native_price_unknown"      # quantity kept, cost unknown
+    return None, None

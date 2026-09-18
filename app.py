@@ -130,7 +130,13 @@ async def lifespan(_: FastAPI):
     # be cancelled on shutdown instead of being torn down mid-pass, which is
     # the common case here because a redeploy is how this process usually ends.
     _deploy_worker = asyncio.create_task(deployintel_worker())
+    # v35: bounded wallet-history backfills, one at a time, only for wallets
+    # somebody asked about. Idle it is one indexed query every few seconds,
+    # and a deploy with no provider keys runs every job to FAILED/UNAVAILABLE
+    # with the env var named -- it cannot fail the boot.
+    _backfill_worker = asyncio.create_task(backfill_worker())
     yield
+    _backfill_worker.cancel()
     # Shutdown. Anything the per-buy coalescing was holding is written first --
     # a graceful stop should lose nothing, and a redeploy is the common case.
     try:
@@ -364,22 +370,18 @@ def _record_leg(leg: dict) -> None:
     try:
         from data import repo as _repo
         from data.models import Trade
-        usd, basis = None, None
         stable = float(leg.get("usd_quote") or 0.0)
-        sol_usd = None
+        px = None
         hit = enrich._cache.get("__sol__")
         if hit and time.time() - hit[0] <= LEG_PRICE_MAX_AGE:
-            px = (hit[1] or {}).get("p") or 0.0
-            if px > 0 and leg.get("sol"):
-                sol_usd = float(leg["sol"]) * float(px)
-        if leg.get("unpriced"):
-            usd, basis = None, "unpriced_payment"
-        elif sol_usd is not None or stable > 0:
-            usd = round((sol_usd or 0.0) + stable, 2)
-            basis = ("stablecoin" if not sol_usd else
-                     "sol_price" if not stable else "sol_price+stablecoin")
-        elif leg.get("sol"):
+            px = (hit[1] or {}).get("p") or None
+        # One valuation rule for the webhook and the history backfill
+        # (`flows.value_leg`); only the price handed to it differs.
+        usd, basis = flows.value_leg(leg, px)
+        if basis == "native_price_unknown":
             basis = "sol_price_too_old"          # quantity kept, cost unknown
+        sol_usd = (usd - stable) if (usd is not None and basis in (
+            "sol_price", "sol_price+stablecoin")) else None
         qty = leg.get("qty")
         market = _leg_market(leg["mint"])
         _repo.ingest_trade(Trade(
@@ -1923,6 +1925,35 @@ async def admin_spa(path: str = ""):
     return FileResponse(index)
 
 
+async def backfill_worker() -> None:
+    try:
+        from services import wallet_backfill
+        await wallet_backfill.worker()
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:                                   # noqa: BLE001
+        print("[backfill worker]", type(e).__name__, str(e)[:120])
+
+
+def _provider_health() -> dict:
+    try:
+        from providers import registry
+        from services import wallet_backfill
+        rows = {p["provider"]: {k: p.get(k) for k in
+                                ("configured", "state", "calls_today",
+                                 "remaining_today", "unsupported")
+                                if p.get(k) not in (None, [])}
+                for p in registry.status()["providers"]}
+        q = wallet_backfill.metrics()
+        return {"sources": rows,
+                "backfill": {k: q.get(k) for k in
+                             ("queue_depth", "oldest_queued_s", "by_state",
+                              "run_p50_s", "run_p95_s", "failure_rate_24h",
+                              "stale_running")}}
+    except Exception as e:                                   # noqa: BLE001
+        return {"error": type(e).__name__}
+
+
 @app.get("/health")
 async def health():
     """Liveness plus a config audit -- booleans only, never values."""
@@ -1973,6 +2004,9 @@ async def health():
         "store":       datastore.health(),
         "claude":      _claude_health(),
         "api":         _api_health(),
+        # v35 providers and the backfill queue. Configured-or-not and states
+        # only: an env var NAME can appear here, a value never can.
+        "providers":   _provider_health(),
     }
     if state["lockdown"]:
         missing.append("LOCKDOWN IS ON (only the home rooms answer)")

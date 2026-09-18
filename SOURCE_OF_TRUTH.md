@@ -408,6 +408,55 @@ somebody wires up a writer, that test tells them to update the report rather
 than leaving the dashboard claiming the table is still empty.
 
 
+## Arbitrary-wallet history backfill (added 2026-09-18, `.151`)
+
+Before `.151`, `trades`, `token_transfers` and `funding_edges` knew an
+UNTRACKED wallet only through the buys it alerted on. Now a wallet somebody
+explicitly investigates (the dashboard's "Backfill history" button, or
+`/walletcheck`) gets a BOUNDED read of its past, written into the same three
+tables. The ledger then does the arithmetic it does for tracked wallets.
+
+| Chain | History from | Valued by | Holdings from |
+|---|---|---|---|
+| Solana | Helius signatures, the enhanced parser, then `flows.read` | `flows.value_leg` at that hour's SOL price (Alchemy, else CoinGecko) | Helius DAS (priced) |
+| Ethereum, Robinhood | Etherscan V2 transfers, paired per tx by `providers/evm_pairing.py` | the same rule, at that hour's ETH price | Alchemy Portfolio API |
+| Base, BNB | Zerion classified transactions (the free Etherscan plan refuses these chains) | Zerion's USD value at the time | Alchemy Portfolio API |
+
+The rules behind the table:
+
+- `source` on every row says which door it came in by (`helius_backfill`,
+  `zerion_backfill`, `etherscan_backfill`).
+- `usd_basis` says how it was valued.
+- A leg with no native price within two hours of it is UNPRICED, never zero.
+
+What it changes on the wallet page:
+
+- **`coverage_mode` becomes `backfilled`**, and a period is judged ONLY
+  over the window the backfill read (`wallet_backfills.oldest_ts`).
+  - A wallet read back 20 days has no 60D figure, however long ago
+    RayTrack first saw it, because before the window it saw buys and never
+    sells.
+  - A wallet read to its first transaction has every period complete.
+  - A wallet read to the age bound (`BACKFILL_MAX_DAYS`) is covered back
+    to the bound.
+- **Open positions are reconciled against a COMPLETE holdings snapshot**
+  (`held_state`: held / partly_held / not_held). A bag the wallet no longer
+  holds is not marked to market as unrealised profit.
+- **Dormancy can be rebuilt from the recorded timeline** by
+  `intel.dormancy.assess`, behind the judge's own 7-day floor, and says it
+  was rebuilt.
+
+Limits, stated:
+
+- The Zerion demo key is 300 calls a day.
+- Solscan's key is refused by every Pro v2 endpoint (plan).
+- Alchemy RPC is enabled on eth-mainnet only.
+- CoinGecko does not answer for anything older than 365 days.
+- Zerion `execute` operations (bots, custom routers) are never counted as
+  trades.
+
+Measured provider behaviour is in `.claude/rules/providers.md`.
+
 ## The wallet ledger (added 2026-09-18, `.150`)
 
 `services/wallet_ledger.py` is the one place that turns stored trades into

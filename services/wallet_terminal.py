@@ -64,6 +64,10 @@ MAX_RELATIONS = 40
 # it the same hour and nothing here would know.
 COVERAGE_TRACKED = "tracked"
 COVERAGE_ALERTS = "alerted_buys_only"
+# v35: an operator asked, and a bounded history was read from a provider. Its
+# sells ARE visible -- inside the window the backfill covered, and only there
+# (`backfill.coverage_start_ts`), which is what the horizons are judged by.
+COVERAGE_BACKFILLED = "backfilled"
 
 
 def _now() -> int:
@@ -96,10 +100,29 @@ def _portfolio(chain: str, addr: str) -> dict:
     has seen it trade.
     """
     e = _cache_entry(chain, "enrich", "wallet_profile", addr)
+    # The backfill's snapshot (v35) is the COMPLETE list of what the wallet
+    # holds, read on purpose; the judge's is whatever it needed to decide on a
+    # whale. The newer of the two answers, and only a complete one may be
+    # used to reconcile the ledger's open positions against reality.
+    b = _cache_entry(chain, "backfill", "portfolio", addr)
+    if b and isinstance(b.get("payload"), dict) and (
+            not e or not isinstance(e.get("payload"), dict)
+            or (b.get("fetched_at") or 0) >= (e.get("fetched_at") or 0)):
+        e = b
     if not e or not isinstance(e.get("payload"), dict):
         return {"state": "not_measured",
                 "why": "no portfolio read is stored for this wallet"}
     p = e["payload"]
+    from_backfill = e is b
+    complete = bool(from_backfill and p.get("complete"))
+    held = None
+    if complete and (e.get("age") or 0) <= ledger.PRICE_USABLE:
+        held = {}
+        for x in p.get("positions") or []:
+            tok = x.get("mint") or x.get("address")
+            if tok and not x.get("native"):
+                k = norm_address(chain, tok)
+                held[k] = held.get(k, 0.0) + float(x.get("qty") or 0.0)
     rows = [{"symbol": x.get("symbol"), "usd": x.get("usd"),
              "token": x.get("mint") or x.get("address"), "qty": x.get("qty")}
             for x in (p.get("positions") or []) if isinstance(x, dict)]
@@ -124,9 +147,57 @@ def _portfolio(chain: str, addr: str) -> dict:
         "tx_count_exact": bool(p.get("txCountExact")),
         "funder": p.get("funder"),
         "price_error": p.get("priceError"),
+        "source": p.get("source") if from_backfill else "the alert judge",
+        "complete": complete,
+        "held": held,
         "why": ("the last portfolio read the bot took, kept in the durable "
                 "cache — nothing here re-reads it"),
     }
+
+
+def book_for(chain: str, addr: str) -> tuple[dict, dict]:
+    """The ledger and the portfolio it is reconciled against, read together.
+
+    Every reader of a wallet's positions goes through here, so the page, its
+    paged tables and /walletcheck value a bag the wallet no longer holds the
+    same way -- not at all.
+    """
+    port = _portfolio(chain, addr)
+    return ledger.ledger(chain, addr, held=port.get("held")), port
+
+
+def _backfill(chain: str, addr: str) -> dict | None:
+    try:
+        from services import wallet_backfill as _bf
+        st = _bf.status(chain, addr)
+    except Exception:                                        # noqa: BLE001
+        return None
+    d = st.get("detail") or {}
+    return {"state": st.get("state"), "provider": st.get("provider"),
+            "priority": st.get("priority_label"),
+            "requested_ts": st.get("requested_ts"),
+            "finished_ts": st.get("finished_ts"),
+            "coverage_start_ts": st.get("coverage_start_ts"),
+            "reached_start": st.get("reached_start"),
+            "stopped": d.get("stopped"), "pages": st.get("pages"),
+            "age_bounded": bool(d.get("age_bounded")),
+            "tx_seen": st.get("tx_seen"), "trades_new": st.get("trades_new"),
+            "transfers_new": st.get("transfers_new"),
+            "funding_new": st.get("funding_new"), "error": st.get("error"),
+            "tried": d.get("tried"), "why": st.get("why")}
+
+
+def history_complete(prof: dict) -> bool:
+    """Did a backfill read this wallet's WHOLE history -- to its first
+    transaction, not to an age bound? Then no period is short of evidence."""
+    bf = prof.get("backfill") or {}
+    return (bool(bf.get("reached_start")) and not bf.get("age_bounded")
+            and prof.get("coverage_mode") == COVERAGE_BACKFILLED)
+
+
+def _holding_verified(mode: str, port: dict) -> bool:
+    return mode == COVERAGE_TRACKED or (
+        mode == COVERAGE_BACKFILLED and port.get("held") is not None)
 
 
 def _reported_record(chain: str, addr: str) -> dict | None:
@@ -348,6 +419,8 @@ def profile(chain: str, addr: str, book: dict, port: dict) -> dict:
 
     first_tx = row.get("first_tx_ts") or port.get("first_tx_ts")
     now = _now()
+    bf = _backfill(chain, addr)
+    bf_start = (bf or {}).get("coverage_start_ts")
     caps = {}
     try:
         from audit import chains as _chains
@@ -363,7 +436,9 @@ def profile(chain: str, addr: str, book: dict, port: dict) -> dict:
         "status": status,
         "watcher": watcher,
         "tracked": tracked,
-        "coverage_mode": COVERAGE_TRACKED if tracked else COVERAGE_ALERTS,
+        "coverage_mode": (COVERAGE_TRACKED if tracked else
+                          COVERAGE_BACKFILLED if bf_start else COVERAGE_ALERTS),
+        "backfill": bf,
         "first_observed": row.get("first_observed_ts") or row.get("first_seen"),
         "last_observed": row.get("last_observed_ts") or row.get("last_seen"),
         "first_tx_ts": first_tx,
@@ -405,9 +480,15 @@ def _observed_from(prof: dict, book: dict) -> int | None:
     thirty-day window insufficient for a wallet that was watched for thirty
     days and traded on day four.
     """
+    bf_start = (prof.get("backfill") or {}).get("coverage_start_ts")
+    if prof.get("coverage_mode") == COVERAGE_BACKFILLED:
+        # Only the window the backfill actually read. Before it, RayTrack saw
+        # this wallet's alerted buys and none of its sells, and a 60-day figure
+        # that silently spans both is the substitution the ledger refuses.
+        return int(bf_start) if bf_start else None
     cands = [prof.get("first_observed"),
              (prof.get("tracked") or {}).get("added"),
-             (book.get("totals") or {}).get("first_trade_ts")]
+             (book.get("totals") or {}).get("first_trade_ts"), bf_start]
     known = [int(c) for c in cands if c]
     return min(known) if known else None
 
@@ -423,13 +504,17 @@ def financials(book: dict, port: dict, reported: dict | None,
     invent an unrealised profit on a bag that may have been sold months ago.
     """
     t = dict(book.get("totals") or {})
-    verified = mode == COVERAGE_TRACKED
+    verified = _holding_verified(mode, port)
     out = {
         **t,
         "holding_verified": verified,
         "holding_note": (
             "Every swap this wallet makes is delivered to RayTrack, so the "
             "open positions below are what the ledger has seen it keep."
+            if mode == COVERAGE_TRACKED else
+            f"RayTrack read this wallet's history from a provider and its "
+            f"current holdings from {port.get('source') or 'a provider'}; "
+            f"open positions are valued on the quantity it holds now."
             if verified else
             "RayTrack records this wallet's buys when they trigger an alert "
             "and does not see its sells, so a position below is what it BOUGHT "
@@ -685,27 +770,45 @@ def freshie(chain: str, addr: str, book: dict, prof: dict, disc: dict) -> dict:
         "SELECT src, asset, amount, usd, ts, is_exchange, tx_hash FROM "
         "funding_edges WHERE chain=? AND dst=? ORDER BY ts ASC LIMIT 1",
         (chain, addr))
-    first_trade = None
-    for e in book.get("events") or []:
-        first_trade = e
-        break
+    # The first BUY. The first event used to stand in for it, which was the
+    # same thing while RayTrack only ever recorded buys; a backfilled history
+    # starts mid-position, and its first event is as likely to be a sell.
+    first_trade = next((e for e in book.get("events") or []
+                        if e["side"] == "buy"), None)
     first_in = engine.one(
         "SELECT ts, token, kind, amount_ui, from_address FROM token_transfers "
         "WHERE chain=? AND to_address=? ORDER BY ts ASC LIMIT 1", (chain, addr))
 
     first_tx = prof.get("first_tx_ts")
+    first_tx_basis = prof.get("age_basis")
+    bf = prof.get("backfill") or {}
+    if bf.get("reached_start") and bf.get("stopped") != "age_bound" \
+            and bf.get("coverage_start_ts"):
+        # The backfill read this wallet's WHOLE history, so its oldest
+        # transaction is the wallet's first -- exact, not a floor.
+        first_tx = min(int(bf["coverage_start_ts"]), int(first_tx or 1 << 62))
+        first_tx_basis = ("exact — the history backfill read this wallet's "
+                          "whole history")
     first_buy_ts = first_trade["ts"] if first_trade else None
     gap = (first_buy_ts - first_funding["ts"]
            if first_buy_ts and first_funding and first_funding.get("ts") else None)
 
     early = [e for e in (book.get("events") or [])[:12]]
+    first_book = ((book.get("books") or {}).get(first_trade["token"])
+                  if first_trade else None) or {}
+    after = [e for e in (book.get("events") or [])
+             if first_buy_ts and (e.get("ts") or 0) > first_buy_ts]
+    moved = engine.one(
+        "SELECT COUNT(*) AS n FROM token_transfers WHERE chain=? AND "
+        "(to_address=? OR from_address=?) AND ts>?",
+        (chain, addr, addr, first_buy_ts or 0)) or {}
     return {
         "applies": is_fresh,
         "state": ("measured" if (first_tx or first_funding or first_trade)
                   else "not_measured"),
         "first_observed": prof.get("first_observed"),
         "first_transaction": first_tx,
-        "first_transaction_basis": prof.get("age_basis"),
+        "first_transaction_basis": first_tx_basis,
         "wallet_age_at_first_buy": (first_buy_ts - first_tx
                                     if first_buy_ts and first_tx else None),
         "first_funding": first_funding,
@@ -717,8 +820,21 @@ def freshie(chain: str, addr: str, book: dict, prof: dict, disc: dict) -> dict:
         "first_buy": ({"ts": first_buy_ts, "token": first_trade["token"],
                        "symbol": first_trade.get("symbol"),
                        "usd": first_trade["usd"], "qty": first_trade["qty"],
-                       "price_usd": first_trade["price_usd"]}
+                       "price_usd": first_trade["price_usd"],
+                       "mcap_usd": (first_book.get("entry_market") or {})
+                       .get("mcap_usd"),
+                       "mcap_basis": (first_book.get("entry_market") or {})
+                       .get("basis")}
                       if first_trade else None),
+        "after_first_buy": {
+            "buys": sum(1 for e in after if e["side"] == "buy"),
+            "sells": sum(1 for e in after if e["side"] == "sell"),
+            "transfers": moved.get("n") or 0,
+        } if first_trade else None,
+        "current_holdings": [
+            {"token": r["token"], "symbol": r["symbol"],
+             "value_usd": r["value_usd"]}
+            for r in ledger.holdings(book, limit=5)["rows"]],
         "funding_to_first_trade_seconds": gap,
         "initial_capital_usd": (first_funding or {}).get("usd"),
         "current_value_usd": (book.get("totals") or {}).get("value_usd"),
@@ -750,6 +866,9 @@ def dormant(chain: str, addr: str, book: dict) -> dict:
         "WHERE ai.chain=? AND ai.wallet=? AND ai.gap_sec IS NOT NULL "
         "ORDER BY a.triggered_at DESC LIMIT 1", (chain, addr))
     if not row:
+        rebuilt = _reconstructed_dormancy(chain, addr, book)
+        if rebuilt:
+            return rebuilt
         return {"applies": False, "state": "not_measured",
                 "why": "no dormancy assessment is recorded for this wallet"}
 
@@ -799,6 +918,130 @@ def dormant(chain: str, addr: str, book: dict) -> dict:
         "note": ("Dormancy is a comparison against this wallet's OWN rhythm, "
                  "not a fixed threshold, and this is the verdict as it stood "
                  "when the alert fired."),
+    }
+
+
+def _timeline(chain: str, addr: str, book: dict, limit: int = 3000) -> list:
+    """Every moment this wallet is known to have acted, from stored rows."""
+    ts = [int(t["ts"]) for t in book.get("trades") or [] if t.get("ts")]
+    for r in engine.query(
+            "SELECT ts FROM token_transfers WHERE chain=? AND (to_address=? "
+            "OR from_address=?) AND ts IS NOT NULL ORDER BY ts DESC LIMIT ?",
+            (chain, addr, addr, limit)) or []:
+        ts.append(int(r["ts"]))
+    for r in engine.query(
+            "SELECT ts FROM funding_edges WHERE chain=? AND (dst=? OR src=?) "
+            "AND ts IS NOT NULL ORDER BY ts DESC LIMIT ?",
+            (chain, addr, addr, limit)) or []:
+        ts.append(int(r["ts"]))
+    return sorted(set(ts))
+
+
+def _reconstructed_dormancy(chain: str, addr: str, book: dict) -> dict | None:
+    """Dormancy from the wallet's own recorded history, when no alert judged it.
+
+    v35. A backfilled wallet has a timeline, so the question "was it asleep,
+    and what did it do when it woke" can be asked of it -- by the SAME
+    comparison the alert path uses (`intel.dormancy.assess`: the silence
+    against this wallet's own rhythm), never by a fixed number of days. The
+    longest silence in the timeline is the candidate; the verdict is the
+    module's, and a verdict other than dormant is reported as what it is.
+    """
+    try:
+        from intel import dormancy as _dorm
+    except Exception:                                        # noqa: BLE001
+        return None
+    ts = _timeline(chain, addr, book)
+    eps = _dorm.episodes(ts)
+    gaps = _dorm.gaps_between(eps)
+    if len(gaps) < 2:
+        return None
+    i = max(range(len(gaps)), key=lambda k: gaps[k])
+    wake = eps[i]
+    prior = [t for t in ts if t < wake]
+    if not prior:
+        return None
+    last_before = max(prior)
+    gap = wake - last_before
+    # The alert path only ASKS the rhythm question once a silence clears the
+    # dormant floor (`dormantShortDays`, 7 by default); below it the wallet is
+    # not a dormancy candidate at all. Without the same gate a four-day pause
+    # in an hourly trader's history read "dormant, verified" -- true against
+    # its rhythm, and not what the word means anywhere else in this bot.
+    try:
+        from audit import classify as _classify
+        floor_days = int(_classify.DEFAULTS.get("dormantShortDays") or 7)
+    except Exception:                                        # noqa: BLE001
+        floor_days = 7
+    if gap < floor_days * 86400:
+        return {"applies": False, "state": "measured",
+                "source": "reconstructed from the wallet's recorded history",
+                "gap_seconds": gap, "last_active": last_before,
+                "reactivated_at": wake,
+                "why": (f"the longest silence in the recorded history is "
+                        f"under the {floor_days}-day dormant floor")}
+    a = _dorm.assess(prior, wake, gap_sec=gap, trades_in_gap=0)
+    applies = a.get("classification") == _dorm.DORMANT
+    events = book.get("events") or []
+    before = [e for e in events if (e.get("ts") or 0) <= last_before][-5:]
+    after = [e for e in events if (e.get("ts") or 0) >= wake][:10]
+    first_buy = next((e for e in after if e["side"] == "buy"), None)
+    week = [e for e in after if e["side"] == "buy"
+            and (e.get("ts") or 0) <= wake + 7 * 86400]
+    fund = engine.query(
+        "SELECT ts, src, dst, asset, amount, usd FROM funding_edges WHERE "
+        "chain=? AND dst=? AND ts BETWEEN ? AND ? ORDER BY ts LIMIT 5",
+        (chain, addr, wake - 86400, wake + 86400)) or []
+    last_trade = before[-1] if before else None
+    st = a.get("stats") or {}
+    return {
+        "applies": applies, "state": "measured",
+        "source": "reconstructed from the wallet's recorded history",
+        "verdict": a.get("verdict"),
+        "classification": a.get("classification"),
+        "confidence": a.get("confidence"),
+        "reasons": a.get("reasons"),
+        "gap_seconds": gap,
+        "median_gap_seconds": st.get("median_gap_sec"),
+        "max_gap_seconds": st.get("max_gap_sec"),
+        "gap_ratio": a.get("ratio"),
+        "active_days_90d": st.get("active_days_90d"),
+        "trades_in_gap": 0,
+        "last_active": last_before,
+        "reactivated_at": wake,
+        "before_dormancy": {
+            "last_activity": last_before,
+            "last_trade": ({"ts": last_trade["ts"], "side": last_trade["side"],
+                            "token": last_trade["token"],
+                            "symbol": last_trade.get("symbol"),
+                            "usd": last_trade["usd"]} if last_trade else None),
+        },
+        "reactivation": {
+            "ts": wake,
+            "funding": fund,
+            "first_action": ({"ts": after[0]["ts"], "side": after[0]["side"],
+                              "token": after[0]["token"],
+                              "symbol": after[0].get("symbol")}
+                             if after else None),
+            "first_buy": ({"ts": first_buy["ts"], "token": first_buy["token"],
+                           "symbol": first_buy.get("symbol"),
+                           "usd": first_buy["usd"], "qty": first_buy["qty"]}
+                          if first_buy else None),
+            "capital_first_week_usd": (sum(e["usd"] for e in week
+                                           if e.get("usd") is not None)
+                                       if week else None),
+        },
+        "before": [{"ts": e["ts"], "side": e["side"], "token": e["token"],
+                    "symbol": e.get("symbol"), "usd": e["usd"]} for e in before],
+        "during_transfers": [],
+        "during_funding": [],
+        "after": [{"ts": e["ts"], "side": e["side"], "token": e["token"],
+                   "symbol": e.get("symbol"), "usd": e["usd"],
+                   "qty": e["qty"]} for e in after],
+        "note": ("Rebuilt from RayTrack's recorded history of this wallet — "
+                 "the longest silence in it, judged against the wallet's own "
+                 "rhythm by the same rule the alerts use. Nothing was "
+                 "recorded during the gap, by construction."),
     }
 
 
@@ -1060,10 +1303,15 @@ def coverage(chain: str, addr: str, book: dict, port: dict, mode: str) -> dict:
                        "alerted on, and every swap of a tracked wallet"),
         },
         "sells_visible": {
-            "state": "measured" if mode == COVERAGE_TRACKED else "insufficient",
+            "state": ("measured" if mode in (COVERAGE_TRACKED,
+                                             COVERAGE_BACKFILLED)
+                      else "insufficient"),
             "value": t.get("sells") or 0,
             "detail": ("every swap this wallet makes is delivered, so exits "
                        "are visible" if mode == COVERAGE_TRACKED else
+                       "exits are visible inside the window the history "
+                       "backfill read, and not before it"
+                       if mode == COVERAGE_BACKFILLED else
                        "this wallet is not tracked, so RayTrack never sees a "
                        "sell — realised PnL and holdings below are bounded by "
                        "that, not by the wallet's behaviour"),
@@ -1121,6 +1369,30 @@ def coverage(chain: str, addr: str, book: dict, port: dict, mode: str) -> dict:
         },
     }
 
+    bf = _backfill(chain, addr) or {}
+    bstate = bf.get("state") or "NOT_STARTED"
+    comp["history_backfill"] = {
+        "state": ("measured" if bstate == "COMPLETE" else
+                  "partial" if bstate == "PARTIAL" else
+                  "unavailable" if bstate in ("FAILED", "RATE_LIMITED") else
+                  "not_measured"),
+        "value": bf.get("coverage_start_ts"),
+        "detail": (
+            "no history backfill has been requested — press Backfill history "
+            "or run /walletcheck to read this wallet's past"
+            if bstate == "NOT_STARTED" else
+            f"{bstate.lower()} ({bf.get('priority') or 'queued'})"
+            if bstate in ("QUEUED", "RUNNING") else
+            f"{bstate.lower()}: {bf.get('error') or 'no provider answered'}"
+            if bstate in ("FAILED", "RATE_LIMITED") else
+            f"read {bf.get('tx_seen') or 0} transactions from "
+            f"{bf.get('provider')}"
+            + (" back to the start of its history" if bf.get("reached_start")
+               and bf.get("stopped") != "age_bound" else
+               " back to the age bound" if bf.get("stopped") == "age_bound"
+               else " — the page budget ran out before its start")),
+    }
+
     last_event = max([x for x in (txs.get("last"), obs.get("last"),
                                   t.get("last_trade_ts")) if x] or [0]) or None
     gaps = [f"{k}: {v['detail']}" for k, v in comp.items()
@@ -1153,8 +1425,7 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
     """
     addr = norm_address(chain, wallet)
     want = set(sections or SECTIONS)
-    book = ledger.ledger(chain, addr)
-    port = _portfolio(chain, addr)
+    book, port = book_for(chain, addr)
     prof = profile(chain, addr, book, port)
     mode = prof.get("coverage_mode")
 
@@ -1178,7 +1449,9 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
                                        _reported_record(chain, addr), mode)
     if "performance" in want:
         out["performance"] = {
-            "horizons": ledger.horizons(book, observed_from=_observed_from(prof, book)),
+            "horizons": ledger.horizons(
+                book, observed_from=_observed_from(prof, book),
+                history_complete=history_complete(prof)),
             "observed_from": _observed_from(prof, book),
             "available": list(ledger.HORIZONS),
             "series": ledger.series(book),
@@ -1207,7 +1480,7 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
                 "entry_mcap": b["entry_market"].get("mcap_usd"),
                 "exit_mcap": b["exit_market"].get("mcap_usd"),
             } for b in closed],
-            "holding_verified": mode == COVERAGE_TRACKED,
+            "holding_verified": _holding_verified(mode, port),
         }
     if "outcomes" in want:
         out["outcomes"] = ledger.outcomes(book, order_by=outcome_order)
@@ -1284,12 +1557,12 @@ def quick(chain: str, wallet: str, source: str | None = None) -> dict:
     found and what it is holding, and leaves every table behind.
     """
     addr = norm_address(chain, wallet)
-    book = ledger.ledger(chain, addr)
-    port = _portfolio(chain, addr)
+    book, port = book_for(chain, addr)
     prof = profile(chain, addr, book, port)
     disc = discovery(chain, addr, source)
     hz = ledger.horizons(book, wanted=("30d", "60d"),
-                         observed_from=_observed_from(prof, book))
+                         observed_from=_observed_from(prof, book),
+                         history_complete=history_complete(prof))
     top = ledger.holdings(book, limit=5)
     latest_alert = engine.one(
         "SELECT a.id, a.token, a.symbol, a.alert_type, a.triggered_at, "
@@ -1315,8 +1588,10 @@ def quick(chain: str, wallet: str, source: str | None = None) -> dict:
             "total_pnl_usd": t.get("total_pnl_usd"),
             "open_positions": t.get("open_positions"),
             "trades": t.get("trades"),
-            "holding_verified": prof.get("coverage_mode") == COVERAGE_TRACKED,
+            "holding_verified": _holding_verified(prof.get("coverage_mode"),
+                                                  port),
         },
+        "backfill": prof.get("backfill"),
         "pnl_30d": hz.get("30d"), "pnl_60d": hz.get("60d"),
         "holdings": top["rows"],
         "latest_alert": latest_alert,

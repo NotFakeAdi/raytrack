@@ -31,6 +31,10 @@ backticks exists.
 | `audit/store.py`, `data/cache.py` | In-process caches, and the durable TTL cache that survives redeploys |
 | `enrich.py`, `holders.py` | Token metadata via Helius, holder counts |
 | `validate_chains.py` | Probe what each chain can actually do today |
+| `providers/core.py` | v35: every optional provider's pacing, coalescing, backoff, cooldown, budget, cache and usage rows |
+| `providers/registry.py` | PRIMARY/SECONDARY/FALLBACK per chain and data kind; `status()` (env names only) |
+| `providers/zerion.py`, `providers/alchemy.py`, `providers/coingecko.py`, `providers/etherscan.py`, `providers/solscan.py` | One module per provider; measured limits in `.claude/rules/providers.md` |
+| `providers/solana_history.py`, `providers/evm_pairing.py`, `providers/prices.py` | Helius history pages, EVM transfer pairing, native price at an hour |
 
 ## Alerts and the watcher
 
@@ -62,6 +66,7 @@ backticks exists.
 | File | Owns |
 |---|---|
 | `services/wallet_ledger.py` | THE place trades become money: positions, realised/unrealised, horizons, outcomes, replay |
+| `services/wallet_backfill.py` | Bounded, idempotent history backfill of any investigated wallet; the priority queue and its worker |
 | `services/wallet_terminal.py` | The wallet investigation document, every section built from one ledger read |
 | `intel/positions.py` | Weighted-average-cost replay (`build`, `replay`) |
 | `services/wallet_intel.py` | Leaderboard, dossier, candidate queue, alpha feed |

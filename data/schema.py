@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 25
 
 
 # --------------------------------------------------------------- reference --
@@ -1221,6 +1221,51 @@ CREATE TABLE IF NOT EXISTS daily_reports (
   PRIMARY KEY (chat_id, period_start)
 )"""
 
+# v25. One row per (chain, wallet): the state of its bounded history backfill.
+#
+# The ROW is the job. An investigation asked twice is the same wallet asked
+# twice, and a second row would run the same pages twice -- so re-requesting
+# only raises the priority and re-queues. `cursor` is where the next OLDER
+# page starts and `newest_ref` is the newest transaction already read, so a
+# re-run fetches what is new and then continues backwards, never repeating a
+# page it already paid for. The writes it makes are idempotent on their own
+# keys (trades, token_transfers, funding_edges), which is what makes a crash
+# mid-page safe to simply run again.
+#
+# `reached_start` is the difference between "we read ALL of this wallet's
+# history inside the bound" and "we stopped at the page budget". Horizon
+# coverage reads it: a 60D figure over a backfill that stopped at day 20 is
+# the substitution the ledger refuses.
+TABLES["wallet_backfills"] = """
+CREATE TABLE IF NOT EXISTS wallet_backfills (
+  chain          TEXT_ NOT NULL,
+  wallet         TEXT_ NOT NULL,
+  state          TEXT_ NOT NULL DEFAULT 'QUEUED',
+  priority       INT_ NOT NULL DEFAULT 5,
+  reason         TEXT_,
+  requested_by   TEXT_,
+  requested_ts   INT_ NOT NULL,
+  started_ts     INT_,
+  finished_ts    INT_,
+  next_run_ts    INT_,
+  attempts       INT_ NOT NULL DEFAULT 0,
+  provider       TEXT_,
+  cursor         TEXT_,
+  newest_ref     TEXT_,
+  pages          INT_ NOT NULL DEFAULT 0,
+  tx_seen        INT_ NOT NULL DEFAULT 0,
+  trades_new     INT_ NOT NULL DEFAULT 0,
+  transfers_new  INT_ NOT NULL DEFAULT 0,
+  funding_new    INT_ NOT NULL DEFAULT 0,
+  oldest_ts      INT_,
+  newest_ts      INT_,
+  reached_start  BOOL_ NOT NULL DEFAULT 0,
+  holdings_ts    INT_,
+  error          TEXT_,
+  detail         JSON_,
+  PRIMARY KEY (chain, wallet)
+)"""
+
 
 INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_wallets_chain ON wallets(chain)",
@@ -1362,6 +1407,10 @@ INDEXES = [
     # The wallet page asks about all of them, and only `deployer` was indexed.
     "CREATE INDEX IF NOT EXISTS ix_deploy_initiator ON deployments(chain, initiator)",
     "CREATE INDEX IF NOT EXISTS ix_deploy_creator ON deployments(chain, creator)",
+
+    # v25. The backfill worker's only question: what is the most urgent job
+    # that is due. State first because nearly every row is finished.
+    "CREATE INDEX IF NOT EXISTS ix_backfill_queue ON wallet_backfills(state, priority, requested_ts)",
 ]
 
 

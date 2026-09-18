@@ -443,7 +443,7 @@ export default function WalletDetail() {
             </section>
 
             <section id="coverage">
-              <Coverage c={w.coverage} />
+              <Coverage c={w.coverage} chain={w.chain} address={w.address} />
               <details className="pipeline-detail">
                 <summary>How every number on this page is computed</summary>
                 <Table

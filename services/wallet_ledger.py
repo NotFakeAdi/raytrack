@@ -258,13 +258,21 @@ def _trade_market(trade: dict, market: dict) -> dict:
 
 
 @safe({})
-def ledger(chain: str, wallet: str) -> dict:
+def ledger(chain: str, wallet: str, *, held: dict | None = None) -> dict:
     """The whole accounting picture for one wallet, from its trades.
 
     One pass. Everything downstream -- positions, holdings, horizons, wins,
     losses, per-token performance, the replay, the behaviour statistics --
     reads this dict rather than the database, so they cannot disagree with
     each other about a number they all describe.
+
+    `held` is {token: quantity} from a COMPLETE holdings snapshot, when there
+    is one. The ledger only sees trades, so a bag sent to another wallet, or
+    sold before the history it read begins, still looks open -- and marking
+    that bag to today's price is an unrealised profit on tokens the wallet
+    does not have. With a snapshot, an open position is valued on the
+    quantity actually held (`held_state`: held / partly_held / not_held), and
+    cost is scaled to match. Without one, nothing changes.
     """
     addr = norm_address(chain, wallet)
     got = load(chain, addr)
@@ -289,6 +297,19 @@ def ledger(chain: str, wallet: str) -> dict:
         price = m.get("price_usd") if m.get("usable") else None
         value = (p.qty * price) if (price and p.qty) else None
         unrealised = (value - p.cost_basis_usd) if value is not None else None
+        held_state = held_qty = None
+        if held is not None and p.qty:
+            held_qty = float(held.get(token) or 0.0)
+            if held_qty <= p.qty * 0.001:
+                held_state, value, unrealised = "not_held", None, None
+            elif held_qty < p.qty * 0.98:
+                share = held_qty / p.qty
+                held_state = "partly_held"
+                value = (held_qty * price) if price else None
+                unrealised = ((value - p.cost_basis_usd * share)
+                              if value is not None else None)
+            else:
+                held_state = "held"
         first_buy = next((e for e in replay if e["side"] == "buy"), None)
         last_sell = next((e for e in reversed(replay)
                           if e["side"] == "sell"), None)
@@ -323,6 +344,15 @@ def ledger(chain: str, wallet: str) -> dict:
             "unbacked_proceeds_usd": p.unbacked_proceeds_usd or None,
             "unrealised_usd": unrealised,
             "value_usd": value,
+            "held_state": held_state,
+            "held_qty": held_qty,
+            "held_note": ("the ledger still counts this bag, and the wallet's "
+                          "current holdings do not contain it — sold or sent "
+                          "in history RayTrack has not read"
+                          if held_state == "not_held" else
+                          "valued on the quantity the wallet holds now, which "
+                          "is less than its trades account for"
+                          if held_state == "partly_held" else None),
             "price_usd": price,
             "price_state": m.get("state") or "not_measured",
             "price_at": m.get("ts"),
@@ -355,7 +385,9 @@ def ledger(chain: str, wallet: str) -> dict:
     open_books = [b for b in books.values() if b["open"]]
     closed_books = [b for b in books.values() if not b["open"]]
     valued = [b for b in open_books if b["value_usd"] is not None]
-    unvalued = [b for b in open_books if b["value_usd"] is None]
+    gone = [b for b in open_books if b.get("held_state") == "not_held"]
+    unvalued = [b for b in open_books
+                if b["value_usd"] is None and b.get("held_state") != "not_held"]
 
     realised_total = sum((b["realised_usd"] or 0) for b in books.values())
     any_realised = any(b["realised_usd"] is not None for b in books.values())
@@ -375,6 +407,8 @@ def ledger(chain: str, wallet: str) -> dict:
             "value_usd": sum(b["value_usd"] for b in valued) if valued else None,
             "valued_positions": len(valued),
             "unvalued_positions": len(unvalued),
+            "not_held_positions": len(gone) if held is not None else None,
+            "holdings_reconciled": held is not None,
             "cost_basis_usd": sum(b["cost_basis_usd"] or 0 for b in open_books),
             "invested_usd": sum(b["invested_usd"] or 0 for b in books.values()),
             "realised_usd": realised_total if any_realised else None,
@@ -400,7 +434,8 @@ def ledger(chain: str, wallet: str) -> dict:
 
 # ------------------------------------------------------------- the horizons --
 
-def horizons(book: dict, wanted=None, observed_from: int | None = None) -> dict:
+def horizons(book: dict, wanted=None, observed_from: int | None = None,
+             history_complete: bool = False) -> dict:
     """Realised, unrealised and total over each period, from one replay.
 
     Sliced from the events already computed rather than re-read per window --
@@ -418,6 +453,12 @@ def horizons(book: dict, wanted=None, observed_from: int | None = None) -> dict:
     that traded on day four HAS a thirty-day figure; judging coverage by the
     first trade would mark it insufficient for the crime of not trading
     immediately.
+
+    `history_complete` is the other side of the same rule. When a backfill
+    read a wallet's WHOLE history (it reached the wallet's first transaction,
+    not an age bound), there is nothing before `observed_from` to miss: a
+    four-day-old wallet's 60 days ARE its four days, fully seen. Refusing the
+    figure then would call complete evidence insufficient.
     """
     now = book.get("now") or _now()
     events = book.get("events") or []
@@ -447,16 +488,24 @@ def horizons(book: dict, wanted=None, observed_from: int | None = None) -> dict:
         wins = [r for r in realised_rows if r > 0]
         losses = [r for r in realised_rows if r < 0]
         volume = sum(abs(e["usd"]) for e in rows if e.get("usd") is not None)
-        best = max(sells, key=lambda e: e["realised_here"], default=None) \
-            if realised_rows else None
-        worst = min(sells, key=lambda e: e["realised_here"], default=None) \
-            if realised_rows else None
+        # Only sells with a KNOWN result can be the best or the worst. A sell
+        # from a bag whose cost was never known realises None, and comparing
+        # it raised TypeError the first time a wallet had both kinds -- which
+        # every backfilled wallet has, because history starts mid-position.
+        graded = [e for e in sells if e.get("realised_here") is not None]
+        best = max(graded, key=lambda e: e["realised_here"], default=None)
+        worst = min(graded, key=lambda e: e["realised_here"], default=None)
 
         days_held = None if not first else max(0.0, (now - first) / DAY)
         wanted_days = (HORIZONS[name] / DAY) if HORIZONS[name] else None
         covers = True
         if not rows:
             state, why = "not_measured", "no recorded trade in this period"
+        elif history_complete and wanted_days and days_held is not None \
+                and days_held < wanted_days:
+            state, why = "measured", (
+                f"the wallet's whole history was read — it is "
+                f"{days_held:.0f} days old, so this period covers all of it")
         elif wanted_days and days_held is not None and days_held < wanted_days:
             # Said the way the brief asks for it: unavailable FIRST, then the
             # reason, then what the figure actually covers. A 60-day label over
@@ -901,6 +950,7 @@ def holdings(book: dict, *, limit: int = 5) -> dict:
         if not b["open"]:
             continue
         rows.append({
+            "held_state": b.get("held_state"), "held_note": b.get("held_note"),
             "token": b["token"], "symbol": b["symbol"], "qty": b["qty"],
             "value_usd": b["value_usd"], "cost_basis_usd": b["cost_basis_usd"],
             "invested_usd": b["invested_usd"],
@@ -921,10 +971,14 @@ def holdings(book: dict, *, limit: int = 5) -> dict:
             "cost_coverage": b["cost_coverage"],
         })
         total += b["value_usd"] or 0.0
-    rows.sort(key=lambda r: (r["value_usd"] is None, -(r["value_usd"] or 0)))
+    rows.sort(key=lambda r: (r["held_state"] == "not_held",
+                             r["value_usd"] is None, -(r["value_usd"] or 0)))
     for r in rows:
         r["portfolio_pct"] = (100.0 * r["value_usd"] / total
                               if r["value_usd"] is not None and total else None)
-    return {"rows": rows[:limit], "all": rows, "valued_total_usd": total or None,
+    # A bag the wallet no longer holds is not a top HOLDING. It stays in
+    # `all` (the positions table) with its state, never in the top five.
+    top = [r for r in rows if r["held_state"] != "not_held"]
+    return {"rows": top[:limit], "all": rows, "valued_total_usd": total or None,
             "note": ("Share of portfolio is over the holdings this ledger can "
                      "value, not over everything the wallet owns.")}

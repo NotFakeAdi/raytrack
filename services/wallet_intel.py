@@ -283,6 +283,23 @@ def discovery_stats(chain: str, wallet: str) -> dict:
         "SELECT score FROM wallet_scores WHERE chain=? AND wallet=? AND kind='bot'",
         (chain, addr)) or {}
 
+    # v35: the wallet's OWN realised trading, where the ledger can see it
+    # (tracked, or history-backfilled). Only closed positions whose buys AND
+    # sells were priced: a bag with no known cost "realises" 0.0 in the
+    # position row, and counting that as a breakeven would grade a wallet on
+    # trades nobody could price.
+    realised = engine.one(
+        "SELECT COUNT(*) AS closed, "
+        "SUM(CASE WHEN p.realised_usd > 0 THEN 1 ELSE 0 END) AS wins, "
+        "SUM(p.realised_usd) AS total FROM positions p "
+        "WHERE p.chain=? AND p.wallet=? AND p.closed_ts IS NOT NULL "
+        "AND p.sells > 0 AND EXISTS (SELECT 1 FROM trades t WHERE "
+        "t.chain=p.chain AND t.wallet=p.wallet AND t.token=p.token AND "
+        "t.side='buy' AND t.usd IS NOT NULL) AND EXISTS (SELECT 1 FROM "
+        "trades t WHERE t.chain=p.chain AND t.wallet=p.wallet AND "
+        "t.token=p.token AND t.side='sell' AND t.usd IS NOT NULL)",
+        (chain, addr)) or {}
+
     last_ts = base.get("last_ts")
     return {
         "observations": base.get("observations") or 0,
@@ -305,6 +322,9 @@ def discovery_stats(chain: str, wallet: str) -> dict:
         "avg_peak": peaks.get("avg_peak"),
         "worst_drawdown": peaks.get("worst_drawdown"),
         "bot_score": bot.get("score"),
+        "realised_closed": realised.get("closed") or 0,
+        "realised_wins": realised.get("wins") or 0,
+        "realised_usd": realised.get("total"),
     }
 
 
@@ -392,7 +412,77 @@ def stored_record(chain: str, wallet: str) -> dict | None:
         "best_signal": row.get("best_signal"),
         "first_observed_ts": row.get("first_observed_ts"),
         "last_observed_ts": row.get("last_observed_ts"),
+        "ledger": _ledger_summary(chain, addr),
     }
+
+
+def _ledger_summary(chain: str, addr: str) -> dict | None:
+    """The wallet page's money, in the few lines a Telegram card has room for.
+
+    v35. /walletcheck IS an explicit investigation, so it queues the bounded
+    history backfill at priority 1 -- one row, deduplicated, run by the worker
+    after the card is sent, never inside it. What is printed is what the
+    store holds NOW, from the same ledger, the same holdings reconciliation
+    and the same horizon rules the wallet page uses -- `wallet_terminal` is
+    the only reader, so the card and the page cannot disagree about a number.
+    """
+    try:
+        from services import wallet_backfill as wb
+        from services import wallet_ledger as wl
+        from services import wallet_terminal as wt
+        job = wb.request(chain, addr, priority=1, reason="/walletcheck",
+                         requested_by="telegram")
+        book, port = wt.book_for(chain, addr)
+        prof = wt.profile(chain, addr, book, port)
+        mode = prof.get("coverage_mode")
+        hz = wl.horizons(book, wanted=("30d", "60d"),
+                         observed_from=wt._observed_from(prof, book),
+                         history_complete=wt.history_complete(prof))
+        t = book.get("totals") or {}
+        top = wl.holdings(book, limit=3)["rows"]
+        fund = engine.one(
+            "SELECT src, asset, amount, usd, ts, is_exchange FROM funding_edges "
+            "WHERE chain=? AND dst=? ORDER BY ts ASC LIMIT 1", (chain, addr))
+        dorm = wt.dormant(chain, addr, book)
+        fresh = wt.freshie(chain, addr, book, prof,
+                           wt.discovery(chain, addr, None))
+
+        def period(h):
+            h = h or {}
+            return {"state": h.get("state"), "realised_usd": h.get("realised_usd"),
+                    "win_rate": h.get("win_rate"),
+                    "trades": (h.get("buys") or 0) + (h.get("sells") or 0),
+                    "days_covered": h.get("days_covered")}
+
+        return {
+            "mode": mode,
+            "holding_verified": wt._holding_verified(mode, port),
+            "trades": t.get("trades") or 0,
+            "realised_usd": t.get("realised_usd"),
+            "unrealised_usd": t.get("unrealised_usd"),
+            "value_usd": t.get("value_usd"),
+            "open_positions": t.get("open_positions"),
+            "h30": period(hz.get("30d")), "h60": period(hz.get("60d")),
+            "top": [{"symbol": r.get("symbol"), "value_usd": r.get("value_usd"),
+                     "unrealised_pct": r.get("unrealised_pct")} for r in top],
+            "first_funding": fund,
+            "dormant": ({"gap_seconds": dorm.get("gap_seconds"),
+                         "woke": dorm.get("reactivated_at"),
+                         "verdict": dorm.get("verdict")}
+                        if dorm.get("applies") else None),
+            "fresh": ({"funding_to_first_trade_seconds":
+                       fresh.get("funding_to_first_trade_seconds"),
+                       "first_buy": fresh.get("first_buy")}
+                      if fresh.get("applies") else None),
+            "backfill": {"state": job.get("state"),
+                         "provider": job.get("provider"),
+                         "tx_seen": job.get("tx_seen"),
+                         "coverage_start_ts": job.get("coverage_start_ts"),
+                         "requeued": job.get("requeued")},
+        }
+    except Exception as e:                                   # noqa: BLE001
+        print("[walletcheck ledger]", type(e).__name__, str(e)[:120])
+        return None
 
 
 # Part 19: the lifecycle tabs, and the explicit status each one lists. The

@@ -20,6 +20,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 
 import config, db, alerts, enrich, store, commands
+import flows
 import os
 
 # Before anything can log: every secret in the environment is masked out of
@@ -310,6 +311,30 @@ def _record_tx(tx: dict) -> None:
 # older, and the leg is stored unpriced rather than priced from a stale number.
 LEG_PRICE_MAX_AGE = 1800
 
+# A market reading this old still describes the trade. Past it the leg keeps
+# its quantity and its price and carries NO market cap, because a cap from
+# hours earlier stamped on a memecoin trade is a number nobody measured.
+LEG_MARKET_MAX_AGE = 900
+
+
+def _leg_market(mint: str) -> dict:
+    """The last market reading the bot took for this mint, if it is recent.
+
+    Read from the in-process market cache only. Nothing here fetches: the
+    webhook path must not grow a provider call, and a leg with no cap is a leg
+    with no cap.
+    """
+    try:
+        from audit import market as _market
+        hit = _market._cache.get(mint)
+        if not hit or time.time() - hit[0] > LEG_MARKET_MAX_AGE:
+            return {}
+        row = hit[1] or {}
+        return {"mcap": row.get("marketCap"), "liq": row.get("liquidityUsd"),
+                "ts": int(hit[0]), "basis": "cached_reading"}
+    except Exception:                                        # noqa: BLE001
+        return {}
+
 
 def _record_leg(leg: dict) -> None:
     """Keep a tracked wallet's trade -- buys AND sells -- in `trades`.
@@ -321,28 +346,83 @@ def _record_leg(leg: dict) -> None:
     wallets the bot follows most closely. This is the data already in hand,
     persisted -- nothing fetched, nothing reconstructed.
 
-    `usd` is the SOL the leg moved, valued at a SOL price the bot read in the
-    last half hour; with none that recent it is None, and the position engine
-    counts the quantity without inventing a cost. Idempotent on (chain,
-    tx_hash, wallet, token, side), so a redelivered webhook is not a second
-    trade.
+    **What a leg is WORTH is not what it moved in SOL.** That was the whole of
+    the valuation here and it is the same hole `audit/watch.py :: buys` was
+    fixed for: a purchase paid in USDC, or in wrapped SOL the wallet already
+    held, moves no lamports, so it arrived as the transaction FEE. In the
+    alert path that produced a $14,000 buy sized at sixty-six cents; here it
+    produced a COST BASIS of sixty-six cents, and every later sell of that
+    position then reads as a twenty-thousand-fold return. `flows.py` sizes the
+    payment from where the wallet ended up; this values it: stables at a
+    dollar, SOL at a price the bot read in the last half hour, and a payment
+    in some third token as UNPRICED -- which the position engine counts as
+    quantity with no cost rather than as a free purchase.
+
+    Idempotent on (chain, tx_hash, wallet, token, side), so a redelivered
+    webhook is not a second trade.
     """
     try:
         from data import repo as _repo
         from data.models import Trade
-        usd = None
+        usd, basis = None, None
+        stable = float(leg.get("usd_quote") or 0.0)
+        sol_usd = None
         hit = enrich._cache.get("__sol__")
         if hit and time.time() - hit[0] <= LEG_PRICE_MAX_AGE:
             px = (hit[1] or {}).get("p") or 0.0
             if px > 0 and leg.get("sol"):
-                usd = round(float(leg["sol"]) * float(px), 2)
+                sol_usd = float(leg["sol"]) * float(px)
+        if leg.get("unpriced"):
+            usd, basis = None, "unpriced_payment"
+        elif sol_usd is not None or stable > 0:
+            usd = round((sol_usd or 0.0) + stable, 2)
+            basis = ("stablecoin" if not sol_usd else
+                     "sol_price" if not stable else "sol_price+stablecoin")
+        elif leg.get("sol"):
+            basis = "sol_price_too_old"          # quantity kept, cost unknown
+        qty = leg.get("qty")
+        market = _leg_market(leg["mint"])
         _repo.ingest_trade(Trade(
             chain="solana", tx_hash=leg["sig"], wallet=leg["wallet"],
-            token=leg["mint"], side=leg["side"], qty=leg.get("qty"), usd=usd,
-            quote_symbol="SOL", ts=int(leg.get("ts") or 0),
-            venue=leg.get("venue"), source="helius_webhook"))
+            token=leg["mint"], side=leg["side"], qty=qty, usd=usd,
+            price_usd=(round(usd / qty, 12) if usd and qty else None),
+            quote_symbol=("USD" if stable and not sol_usd else "SOL"),
+            ts=int(leg.get("ts") or 0),
+            venue=leg.get("venue"), source="helius_webhook"),
+            mcap_usd=market.get("mcap"), liq_usd=market.get("liq"),
+            market_ts=market.get("ts"), market_basis=market.get("basis"),
+            slot=leg.get("slot"), usd_basis=basis)
     except Exception as e:                                   # noqa: BLE001
         print("[trade record]", type(e).__name__)
+
+
+def _record_flows(tx: dict, read: dict) -> None:
+    """The half of a tracked wallet's activity that is not a trade.
+
+    Transfers, airdrops, claims and funding were parsed out of this payload
+    and thrown away -- which is why `token_transfers` and `funding_edges` had
+    no writer at all, and why "where did this wallet's money come from" could
+    not be answered about the wallets the bot follows most closely.
+
+    Deliberately AFTER the trade legs and deliberately separate: an airdrop is
+    not trading capital, and a wallet that was handed a bag and sold it has
+    not made a trading profit. Wrapped, like every other writer here, so a
+    store that will not open costs a row rather than a webhook.
+    """
+    try:
+        from data import repo as _repo
+        for row in read.get("transfers") or []:
+            _repo.record_flow("solana", row)
+        for row in read.get("funding") or []:
+            if row.get("asset") == "SOL" and row.get("usd") is None:
+                hit = enrich._cache.get("__sol__")
+                if hit and time.time() - hit[0] <= LEG_PRICE_MAX_AGE:
+                    px = (hit[1] or {}).get("p") or 0.0
+                    if px > 0:
+                        row = {**row, "usd": round(row["amount"] * float(px), 2)}
+            _repo.record_funding("solana", row)
+    except Exception as e:                                   # noqa: BLE001
+        print("[flow record]", type(e).__name__)
 
 
 def parse(tx: dict) -> list[dict]:
@@ -350,47 +430,16 @@ def parse(tx: dict) -> list[dict]:
 
     Each leg carries the SOL moved, the token quantity, and the venue, so the
     alert card can show the whole trade rather than just its SOL side.
+
+    The reading itself lives in `flows.py` now, alongside the transfers and
+    funding out of the same payload -- and it reads the payment the way
+    `audit/watch.py :: buys` does, which this did not. Sizing from the native
+    balance change alone meant a purchase paid for in USDC, or in wrapped SOL
+    the wallet already held, arrived as the transaction fee: the same bug that
+    sized a $14,000 buy at sixty-six cents on the alert path, here quietly
+    setting a position's cost basis.
     """
-    if tx.get("transactionError"):
-        return []
-    sig = tx.get("signature")
-    ts = tx.get("timestamp") or int(time.time())
-    acct = tx.get("accountData") or []
-    xfers = tx.get("tokenTransfers") or []
-    venue = tx.get("source")
-
-    tracked = store.all()
-    involved = {a["account"] for a in acct if a.get("account") in tracked}
-    for t in xfers:
-        for k in ("fromUserAccount", "toUserAccount"):
-            if t.get(k) in tracked:
-                involved.add(t[k])
-
-    legs = []
-    for w in involved:
-        nbc = sum((a.get("nativeBalanceChange") or 0) for a in acct
-                  if a.get("account") == w) / 1e9
-        got, gave = {}, {}
-        for t in xfers:
-            m = t.get("mint")
-            if not m or m in QUOTE_MINTS:
-                continue
-            amt = float(t.get("tokenAmount") or 0)
-            if amt <= 0:
-                continue
-            if t.get("toUserAccount") == w:
-                got[m] = got.get(m, 0) + amt
-            elif t.get("fromUserAccount") == w:
-                gave[m] = gave.get(m, 0) + amt
-        if got and nbc < 0:
-            m = max(got, key=got.get)
-            legs.append({"sig": sig, "wallet": w, "mint": m, "side": "buy",
-                         "sol": -nbc, "qty": got[m], "venue": venue, "ts": ts})
-        elif gave and nbc > 0:
-            m = max(gave, key=gave.get)
-            legs.append({"sig": sig, "wallet": w, "mint": m, "side": "sell",
-                         "sol": nbc, "qty": gave[m], "venue": venue, "ts": ts})
-    return legs
+    return flows.legs(tx, store.all())
 
 
 def cooling(mint: str) -> bool:
@@ -1485,7 +1534,12 @@ async def hook(req: Request):
         if not sig or not db.mark_seen(sig):
             continue
         _record_tx(tx)
-        for leg in parse(tx):
+        # One read of the payload, three kinds of fact out of it. The legs are
+        # what the tracked-wallet alerts have always run on; the transfers and
+        # funding are what used to be dropped, which is why two tables in the
+        # schema had no writer and an airdrop was invisible.
+        read = flows.read(tx, store.all())
+        for leg in read["legs"]:
             db.record(leg["sig"], leg["wallet"], leg["mint"], leg["side"],
                       leg["sol"], leg["ts"], leg.get("qty") or 0.0,
                       leg.get("venue"))
@@ -1495,6 +1549,7 @@ async def hook(req: Request):
                 print("[evaluate]", type(e).__name__, e)
             # After the judge, which reads the SOL price the leg is valued at.
             _record_leg(leg)
+        _record_flows(tx, read)
 
         # Watched tokens ride the same stream. Separate pass because the two ask
         # opposite questions: the tracker looks for wallets it already follows,

@@ -315,7 +315,8 @@ export default function AlertDetail() {
               <Table
                 head={["Wallet", "Labels", "Bought", "Worth", "Basis"]}
                 rows={(a.wallets ?? []).map((w) => [
-                  <WalletLink chain={a.chain} address={w.wallet} />,
+                  <WalletLink chain={a.chain} address={w.wallet}
+                              from={`alert:${a.id}`} />,
                   (w.labels ?? []).map((l) => (
                     <Badge key={l} tone="info">{l}</Badge>
                   )),

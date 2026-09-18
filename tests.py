@@ -8170,7 +8170,7 @@ def test_every_window_of_a_wallet_agrees_with_reading_it_alone():
             engine.execute(
                 "INSERT INTO alert_performance(alert_id,horizon,due_ts,"
                 "status,pct_change) VALUES(?,?,?,?,?)",
-                (aid, "24h", now - age + 86400, "done", 25.0 + i), write=True)
+                (aid, "24h", now - age + 86400, "ok", 25.0 + i), write=True)
 
     per_window = {w: wallet_perf.performance("solana", W, w)
                   for w in wallet_perf.WINDOWS}
@@ -16398,7 +16398,7 @@ def _seed_wallet(chain="solana", wallet="WalA", tokens=("TokA", "TokB"),
             engine.execute(
                 "INSERT OR REPLACE INTO alert_performance(alert_id,horizon,"
                 "due_ts,measured_at,pct_change,status) VALUES(?,?,?,?,?,?)",
-                (aid, "24h", ts + 86400, ts + 86400, 25.0, "done"), write=True)
+                (aid, "24h", ts + 86400, ts + 86400, 25.0, "ok"), write=True)
         ids.append(aid)
     return ids
 
@@ -16517,7 +16517,7 @@ def test_a_window_filters_when_the_signal_happened_not_when_it_was_measured():
         engine.execute(
             "INSERT OR REPLACE INTO alert_performance(alert_id,horizon,due_ts,"
             "measured_at,pct_change,status) VALUES(?,?,?,?,?,?)",
-            (aid, "24h", ts + 86400, now, 40.0, "done"), write=True)
+            (aid, "24h", ts + 86400, now, 40.0, "ok"), write=True)
 
     m30 = wallet_perf.performance("solana", "W1", "30d")
     m1y = wallet_perf.performance("solana", "W1", "all")
@@ -26921,6 +26921,488 @@ def test_deployerstatus_says_how_many_launches_were_attributed_per_launchpad():
     check("attributed is the proven share", "14 of 17 attributed" in card, True)
     check("a platform with nothing seen claims no attribution",
           "0 of 0 attributed" in card, False)
+
+
+# ---------------------------------------------------------------------------
+# v33: the wallet intelligence terminal, and the bugs found building it.
+# ---------------------------------------------------------------------------
+
+
+def test_a_buy_paid_in_usdc_is_not_recorded_at_the_fee():
+    """The sizing hole that cost $14,000, found a second time one module over.
+
+    `audit/watch.py :: buys` was fixed for it; the TRACKED-wallet parser in
+    app.py was not, and that one feeds the COST BASIS. A purchase paid for in
+    USDC -- or in wrapped SOL the wallet already held -- moves no lamports, so
+    it arrived as the transaction fee: a position bought for $14,000 recorded
+    at sixty-six cents, and every later sell of it reading as a 20,000x.
+    """
+    import flows
+
+    W, MEME = "Trk" + "w" * 41, "Meme" + "m" * 40
+    USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+    tx = {"signature": "S1", "timestamp": 100, "source": "JUPITER",
+          "type": "SWAP", "feePayer": W, "slot": 5,
+          "accountData": [{"account": W, "nativeBalanceChange": -5000,
+                           "tokenBalanceChanges": []}],
+          "tokenTransfers": [
+              {"mint": USDC, "tokenAmount": 14000, "fromUserAccount": W,
+               "toUserAccount": "POOL"},
+              {"mint": MEME, "tokenAmount": 1000, "fromUserAccount": "POOL",
+               "toUserAccount": W}],
+          "nativeTransfers": []}
+    leg = flows.legs(tx, {W})[0]
+    check("the stablecoin it paid with is the size", leg["usd_quote"], 14000.0)
+    check("and the token it bought is the leg", (leg["mint"], leg["side"]),
+          (MEME, "buy"))
+
+    # Wrapped SOL the wallet already held: no lamports leave either.
+    held = {**tx, "signature": "S2", "type": "UNKNOWN",
+            "accountData": [{"account": W, "nativeBalanceChange": -5000,
+                             "tokenBalanceChanges": [
+                                 {"userAccount": W, "mint": flows.WSOL,
+                                  "rawTokenAmount": {"tokenAmount": "-4100000000",
+                                                     "decimals": 9}}]}],
+            "tokenTransfers": [
+                {"mint": flows.WSOL, "tokenAmount": 4.1, "fromUserAccount": W,
+                 "toUserAccount": "POOL"},
+                {"mint": MEME, "tokenAmount": 900, "fromUserAccount": "POOL",
+                 "toUserAccount": W}]}
+    check("held wrapped SOL is a payment too",
+          round(flows.legs(held, {W})[0]["sol"], 4), 4.1)
+
+    # And wrapping inside the swap is still ONE payment, not two.
+    wrap = {**tx, "signature": "S3",
+            "accountData": [{"account": W, "nativeBalanceChange": -4100013000,
+                             "tokenBalanceChanges": [
+                                 {"userAccount": W, "mint": flows.WSOL,
+                                  "rawTokenAmount": {"tokenAmount": "0",
+                                                     "decimals": 9}}]}],
+            "tokenTransfers": [
+                {"mint": flows.WSOL, "tokenAmount": 4.100013,
+                 "fromUserAccount": W, "toUserAccount": "POOL"},
+                {"mint": MEME, "tokenAmount": 900, "fromUserAccount": "POOL",
+                 "toUserAccount": W}]}
+    check("a wrap is charged once", round(flows.legs(wrap, {W})[0]["sol"], 6),
+          4.100013)
+
+
+def test_an_airdrop_is_not_a_trade_and_a_transfer_is_not_an_airdrop():
+    """Part 13. Free value must never reach trading PnL, and the classifier
+    must not guess: one transaction handing a token to forty wallets is a
+    distribution; one transfer from an address nobody knows is not."""
+    import flows
+
+    W, DROP = "Trk" + "w" * 41, "Drop" + "d" * 40
+    drop = {"signature": "S4", "timestamp": 300, "type": "TRANSFER",
+            "source": "SYSTEM_PROGRAM", "feePayer": "SENDER",
+            "accountData": [{"account": W, "nativeBalanceChange": 0,
+                             "tokenBalanceChanges": []}],
+            "tokenTransfers": [
+                {"mint": DROP, "tokenAmount": 5000, "fromUserAccount": "SENDER",
+                 "toUserAccount": W},
+                {"mint": DROP, "tokenAmount": 5000, "fromUserAccount": "SENDER",
+                 "toUserAccount": "B"},
+                {"mint": DROP, "tokenAmount": 5000, "fromUserAccount": "SENDER",
+                 "toUserAccount": "C"}],
+            "nativeTransfers": []}
+    got = flows.read(drop, {W})
+    check("a distribution produces no trade", got["legs"], [])
+    check("it is classified as an airdrop", got["transfers"][0]["kind"],
+          "airdrop")
+    check("and only as LIKELY one", got["transfers"][0]["confidence"], "likely")
+
+    lone = {**drop, "signature": "S5",
+            "tokenTransfers": [{"mint": DROP, "tokenAmount": 10,
+                                "fromUserAccount": "X", "toUserAccount": W}]}
+    row = flows.read(lone, {W})["transfers"][0]
+    check("a single transfer is NOT called an airdrop", row["kind"],
+          "transfer_in")
+    check("and says why", "origin unknown" in row["why"], True)
+
+
+def test_a_funding_edge_keeps_a_solana_address_as_it_was_written():
+    """base58 is case-sensitive, and `intel/funding.py` lower-cased every
+    address it stored. It had no caller, so nothing had been corrupted yet --
+    the webhook writer added here is the first, and a folded key would have
+    made every funding read come back empty, which reads as a fact about the
+    wallet rather than about the query."""
+    _fresh_store()
+    from data import engine, repo
+    from intel import funding
+
+    W = "Whale" + "W" * 39        # capitals matter
+    CEX = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
+    repo.record_funding("solana", {"sig": "F1", "ts": 10, "src": CEX, "dst": W,
+                                   "asset": "SOL", "amount": 30.0,
+                                   "usd": 4500.0, "kind": "funding_in"})
+    row = engine.one("SELECT src, dst, is_exchange FROM funding_edges")
+    check("the wallet keeps its spelling", row["dst"], W)
+    check("and so does the funder", row["src"], CEX)
+    check("a known exchange is marked at write time", row["is_exchange"], 1)
+    check("and the reader finds it", len(funding.funders_of("solana", W)), 1)
+
+    # EVM still folds, because there the same address arrives three ways.
+    repo.record_funding("ethereum", {"sig": "F2", "ts": 11,
+                                     "src": "0xAAAA" + "b" * 36,
+                                     "dst": "0xCCCC" + "d" * 36,
+                                     "asset": "ETH", "amount": 1.0})
+    evm = engine.one("SELECT dst FROM funding_edges WHERE chain='ethereum'")
+    check("an EVM address is still folded", evm["dst"], "0xcccc" + "d" * 36)
+
+
+def test_an_unpriced_sell_still_takes_its_cost_out_of_the_bag():
+    """Leaving the cost behind while the quantity leaves raises the average
+    entry on every exit nobody could price, so the wallet then shows a higher
+    entry than it paid -- and a smaller profit than it made -- for the rest of
+    the position's life."""
+    from intel import positions
+
+    def T(side, qty, usd, ts, h):
+        return {"chain": "solana", "tx_hash": h, "wallet": "W", "token": "T",
+                "side": side, "qty": qty, "usd": usd, "ts": ts}
+
+    p = positions.build([T("buy", 100, 1000, 10, "a"),
+                         T("sell", 50, None, 20, "b")])
+    check("the basis leaves with the tokens", round(p.cost_basis_usd), 500)
+    check("the average entry is unchanged", p.avg_entry_usd, 10.0)
+    check("and the exit is counted as unpriced", p.unpriced_exits, 1)
+
+
+def test_a_half_priced_position_does_not_invent_profit():
+    """A position half bought with a known cost has a known cost for HALF of
+    it. Charging the whole sale against an average taken over the whole
+    quantity divides a real cost by an inflated denominator, which understates
+    the entry and overstates the profit."""
+    from intel import positions
+
+    def T(side, qty, usd, ts, h):
+        return {"chain": "solana", "tx_hash": h, "wallet": "W", "token": "T",
+                "side": side, "qty": qty, "usd": usd, "ts": ts}
+
+    p = positions.build([T("buy", 100, 1000, 10, "a"),
+                         T("buy", 100, None, 20, "b"),
+                         T("sell", 200, 4000, 30, "c")])
+    check("realised covers the priced half only", round(p.realised_usd), 1000)
+    check("the rest is proceeds, not profit",
+          round(p.unbacked_proceeds_usd), 2000)
+
+    # The replay reports the same numbers the totals end at.
+    events = positions.replay([T("buy", 100, 1000, 10, "a"),
+                               T("sell", 50, 2000, 30, "c")])
+    check("a replay carries the position before each trade",
+          [(e["side"], e["qty_before"], e["qty_after"]) for e in events],
+          [("buy", 0.0, 100.0), ("sell", 100.0, 50.0)])
+    check("and what that trade realised", round(events[1]["realised_here"]),
+          1500)
+
+
+def test_the_position_row_and_the_wallet_ledger_agree():
+    """Three implementations of average cost disagreed about the two cases
+    that matter. `repo.apply_trade_to_position` rebuilds through
+    `intel.positions` now, so the stored row and the page are one arithmetic."""
+    _fresh_store()
+    from data import engine, repo
+    from data.models import Trade
+    from services import wallet_ledger
+
+    W, TOK = "Wal" + "w" * 41, "Tok" + "t" * 41
+    for side, qty, usd, ts, h in (("buy", 100, 1000, 10, "a"),
+                                  ("buy", 100, None, 20, "b"),
+                                  ("sell", 150, 3000, 30, "c")):
+        repo.ingest_trade(Trade(chain="solana", tx_hash=h, wallet=W, token=TOK,
+                                side=side, qty=qty, usd=usd, ts=ts,
+                                source="test"))
+    row = engine.one("SELECT qty, cost_usd, realised_usd FROM positions "
+                     "WHERE wallet=? AND token=?", (W, TOK))
+    book = wallet_ledger.ledger("solana", W)["books"][TOK]
+    check("the quantity matches", round(row["qty"]), round(book["qty"]))
+    check("the cost basis matches", round(row["cost_usd"]),
+          round(book["cost_basis_usd"]))
+    check("and so does realised", round(row["realised_usd"]),
+          round(book["realised_usd"]))
+
+
+def test_a_measured_horizon_is_not_an_ungraded_one():
+    """Found in QA, shipped for months: `repo.record_performance` stores
+    status='ok', and five readers filtered status='done' -- a value nothing
+    has ever written. Every win rate, median ROI and outcome in the dashboard
+    therefore read as ungraded. It survived because the TESTS inserted 'done'
+    by hand, so each reader was asserted against a spelling the writer does
+    not produce."""
+    _fresh_store()
+    from data import engine, repo
+    from services import wallet_perf
+
+    W, TOK = "Grd" + "w" * 41, "Grd" + "t" * 41
+    aid = repo.record_alert("solana", TOK, "whale", symbol="G",
+                            trigger_price=1.0, trigger_mcap=100_000,
+                            wallets=[{"wallet": W, "labels": ["whale"],
+                                      "buy_usd": 500}])
+    repo.record_performance(aid, "24h", price_usd=1.8, trigger_price=1.0)
+    stored = engine.one("SELECT status FROM alert_performance WHERE alert_id=? "
+                        "AND horizon='24h'", (aid,))
+    check("the worker writes 'ok'", stored["status"], "ok")
+    perf = wallet_perf.performance("solana", W, "all")
+    check("and the reader counts it as graded", perf["graded"], 1)
+    check("with the outcome it measured", round(perf["avg_roi"]), 80)
+    bulk = wallet_perf.windows_bulk("solana", [W], "all")
+    check("the bulk reader agrees", (bulk.get(W) or {}).get("graded"), 1)
+
+
+def test_sixty_days_is_never_answered_with_thirty():
+    """Part 7. A wallet RayTrack has watched for 26 days has no 60-day figure,
+    and answering with its 26-day figure under a 60D label is the substitution
+    the brief forbids. The period is refused, with the days it covers."""
+    _fresh_store()
+    import time as _t
+    from data import repo
+    from data.models import Trade
+    from services import wallet_ledger
+
+    now, day = int(_t.time()), 86400
+    W, TOK = "Six" + "w" * 41, "Six" + "t" * 41
+    repo.ingest_trade(Trade(chain="solana", tx_hash="b1", wallet=W, token=TOK,
+                            side="buy", qty=100, usd=1000, ts=now - 40 * day,
+                            source="test"))
+    repo.ingest_trade(Trade(chain="solana", tx_hash="s1", wallet=W, token=TOK,
+                            side="sell", qty=100, usd=1500, ts=now - 2 * day,
+                            source="test"))
+    hz = wallet_ledger.horizons(wallet_ledger.ledger("solana", W))
+    check("30 days is answered", hz["30d"]["state"], "measured")
+    check("and 60 is refused", hz["60d"]["state"], "insufficient")
+    check("saying how long we have actually seen it",
+          hz["60d"]["days_covered"], 40.0)
+    check("and never claiming to cover the period",
+          hz["60d"]["covers_full_period"], False)
+    check("the realised figure itself is still there to read",
+          round(hz["60d"]["realised_usd"]), 500)
+
+
+def test_an_airdrop_is_not_counted_as_trading_profit():
+    """Part 13. A wallet handed a bag and selling it has not made a trading
+    profit, and a page that adds the proceeds to realised PnL ranks a farmer
+    above a trader. The proceeds of a position with no known cost are reported
+    as unbacked, in their own section."""
+    _fresh_store()
+    import time as _t
+    from data import repo
+    from data.models import Trade
+    from services import wallet_terminal
+
+    now = int(_t.time())
+    W, TOK = "Drp" + "w" * 41, "Drp" + "t" * 41
+    repo.record_flow("solana", {"sig": "A1", "ts": now - 3600, "wallet": W,
+                                "token": TOK, "direction": "in",
+                                "counterparty": "Snd" + "x" * 41, "qty": 5000,
+                                "kind": "airdrop", "recipients": 40,
+                                "confidence": "likely",
+                                "why": "one transaction handed this token to 40 wallets"})
+    repo.ingest_trade(Trade(chain="solana", tx_hash="s1", wallet=W, token=TOK,
+                            side="sell", qty=5000, usd=900, ts=now - 60,
+                            source="test"))
+    doc = wallet_terminal.intelligence("solana", W)
+    check("the sale of a free bag realises an UNKNOWN, not a zero",
+          doc["financials"]["realised_usd"], None)
+    check("the proceeds are reported as unbacked",
+          round(doc["financials"]["unbacked_proceeds_usd"]), 900)
+    check("the airdrop is its own event",
+          doc["inflows"]["rows"][0]["kind"], "airdrop")
+    check("and it is not a win", doc["outcomes"]["wins"], [])
+
+
+def test_a_wallet_page_says_which_signal_sent_you_to_it():
+    """Part 26. A wallet opened from a whale alert and the same wallet opened
+    from the dormant list are different questions. The context travels in the
+    URL and is RESOLVED against the record here -- a caption built from a
+    query string could say anything."""
+    _fresh_store()
+    from data import repo
+    from services import wallet_terminal
+
+    W, TOK = "Ctx" + "w" * 41, "Ctx" + "t" * 41
+    repo.upsert_token("solana", TOK, symbol="CTX")
+    aid = repo.record_alert(
+        "solana", TOK, "whale", symbol="CTX", trigger_price=0.33,
+        trigger_mcap=401_000, trigger_liquidity=88_000,
+        wallets=[{"wallet": W, "labels": ["whale"], "buy_usd": 4120,
+                  "event_type": "BUY",
+                  "evidence": {"tx_hash": "T1", "qty": 12400,
+                               "exec_price_usd": 0.332,
+                               "mcap_at_detection": 401_000}}])
+    doc = wallet_terminal.intelligence("solana", W, source="alert:%d" % aid)
+    found = doc["discovery_context"]["found"]
+    check("the first sighting is the reason we know it",
+          (found["signal"], found["action"]), ("whale", "BUY"))
+    check("with the capital it actually put in", found["capital_usd"], 4120.0)
+    check("the entry cap it was bought at", found["entry_mcap"], 401_000)
+    check("and the transaction behind it", found["tx_hash"], "T1")
+    opened = doc["discovery_context"]["opened_from"]
+    check("the page knows where it was opened from", opened["label"],
+          "an alert")
+    check("and resolves it to the real alert",
+          (opened["resolved"] or {}).get("alert_type"), "whale")
+
+    # A context the record cannot support says so rather than inventing one.
+    other = wallet_terminal.intelligence("solana", W, source="token:" + "z" * 44)
+    resolved = other["discovery_context"]["opened_from"]["resolved"] or {}
+    check("an unknown token context is refused, not guessed",
+          bool(resolved.get("why")), True)
+
+
+def test_a_wallet_whose_sells_we_cannot_see_never_claims_a_result():
+    """RayTrack records an untracked wallet's buys when they alert and never
+    sees its sells. A position built from those buys is what it BOUGHT, not
+    proof it still holds -- and marking it to today's price would invent an
+    unrealised profit on a bag that may have been sold months ago."""
+    _fresh_store()
+    import time as _t
+    from data import repo
+    from data.models import Trade
+    from services import wallet_terminal
+
+    now = int(_t.time())
+    W, TOK = "Unt" + "w" * 41, "Unt" + "t" * 41
+    repo.ingest_trade(Trade(chain="solana", tx_hash="b1", wallet=W, token=TOK,
+                            side="buy", qty=100, usd=1000, ts=now - 3600,
+                            source="watch"))
+    doc = wallet_terminal.intelligence("solana", W)
+    fin = doc["financials"]
+    check("the coverage mode is stated", doc["profile"]["coverage_mode"],
+          "alerted_buys_only")
+    check("holding is not claimed as verified", fin["holding_verified"], False)
+    check("and the unrealised figure is labelled as conditional",
+          fin["unrealised_label"], "value if still held")
+    cov = doc["coverage"]["components"]["sells_visible"]
+    check("coverage says the exits are invisible", cov["state"], "insufficient")
+    check("realised is unknown rather than zero", fin["realised_usd"], None)
+
+
+def test_a_derived_market_cap_never_passes_as_a_measured_one():
+    """Part 25. A cap recorded at the trade and a cap computed from that
+    trade's price are different claims. Both are useful; only one is a
+    measurement, and every row says which."""
+    _fresh_store()
+    import time as _t
+    from data import repo
+    from data.models import Trade
+    from services import wallet_ledger
+
+    now = int(_t.time())
+    W, TOK = "Mkt" + "w" * 41, "Mkt" + "t" * 41
+    repo.ingest_trade(Trade(chain="solana", tx_hash="b1", wallet=W, token=TOK,
+                            side="buy", qty=1000, usd=332, ts=now - 7200,
+                            price_usd=0.332, source="watch"),
+                      mcap_usd=401_000, market_ts=now - 7200,
+                      market_basis="read_at_detection")
+    repo.ingest_trade(Trade(chain="solana", tx_hash="b2", wallet=W, token=TOK,
+                            side="buy", qty=1000, usd=344, ts=now - 3600,
+                            price_usd=0.344, source="watch"))
+    repo.snapshot_token("solana", TOK, price_usd=0.42, mcap_usd=620_000)
+    rows = wallet_ledger.trade_rows(wallet_ledger.ledger("solana", W))["rows"]
+    by_tx = {r["tx_hash"]: r for r in rows}
+    check("a recorded cap says it was recorded",
+          by_tx["b1"]["mcap_kind"], "recorded")
+    check("and carries the basis it was read on",
+          by_tx["b1"]["mcap_basis"], "read_at_detection")
+    check("a computed one says it was derived",
+          by_tx["b2"]["mcap_kind"], "derived")
+    check("and explains the arithmetic",
+          "derived" in by_tx["b2"]["mcap_basis"], True)
+
+
+def test_the_realised_line_is_realised_and_not_cash_flow():
+    """The chart under "Realised PnL over time" plotted sells minus buys. A
+    wallet that had just bought showed a line falling off a cliff; one that
+    sold a bag it was handed showed a vertical one. Neither had made or lost
+    anything."""
+    _fresh_store()
+    from data import repo
+    from data.models import Trade
+    from services import wallet_ledger
+
+    W, TOK = "Ser" + "w" * 41, "Ser" + "t" * 41
+    repo.ingest_trade(Trade(chain="solana", tx_hash="b1", wallet=W, token=TOK,
+                            side="buy", qty=100, usd=1000, ts=10, source="t"))
+    points = wallet_ledger.series(wallet_ledger.ledger("solana", W))
+    check("a buy alone plots no realised result", points, [])
+    repo.ingest_trade(Trade(chain="solana", tx_hash="s1", wallet=W, token=TOK,
+                            side="sell", qty=50, usd=800, ts=20, source="t"))
+    points = wallet_ledger.series(wallet_ledger.ledger("solana", W))
+    check("the sell plots the profit, not the proceeds",
+          [p["realised_usd"] for p in points], [300.0])
+
+
+@_restores_admin_env
+def test_the_wallet_page_is_one_request():
+    """Part 23. Eighteen sections polling for themselves is eighteen clocks.
+    One route returns every section from one ledger read; the paged tables
+    call their own route only once an operator sorts, filters or pages one."""
+    import io as _io
+    import os as _os
+
+    client, headers = _admin_client("wallet33.db")
+    from data import repo
+    from data.models import Trade
+
+    W, TOK = "One" + "w" * 41, "One" + "t" * 41
+    repo.ingest_trade(Trade(chain="solana", tx_hash="b1", wallet=W, token=TOK,
+                            side="buy", qty=100, usd=1000, ts=10, source="t"))
+    r = client.get("/admin/api/wallets/solana/%s/intelligence" % W,
+                   headers=headers)
+    check("the route answers", r.status_code, 200)
+    body = r.json()
+    missing = [s for s in ("profile", "discovery_context", "financials",
+                           "performance", "holdings", "positions", "outcomes",
+                           "token_performance", "trades", "activity",
+                           "freshie", "dormant", "inflows", "behaviour",
+                           "funding", "relationships", "deployments", "alerts",
+                           "coverage", "methodology") if s not in body]
+    check("it carries every section", missing, [])
+    check("a section that does not exist is refused",
+          client.get("/admin/api/wallets/solana/%s/intelligence?sections=nope" % W,
+                     headers=headers).status_code, 400)
+    check("and the drawer reads the same route",
+          client.get("/admin/api/wallets/solana/%s/intelligence?view=quick" % W,
+                     headers=headers).json()["ok"], True)
+
+    page = _io.open(_os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
+                                  "dashboard", "web", "src", "pages",
+                                  "WalletDetail.tsx"), encoding="utf-8").read()
+    calls = page.count("useLive<")          # the import is not a call site
+    check("the page holds no more than three clocks",
+          calls - page.count("interval: 0") <= 3, True)
+    check("and the paged tables are fetched once, not polled",
+          page.count("interval: 0"), 4)
+
+
+@_restores_admin_env
+def test_the_trade_ledger_pages_and_sorts_on_the_server():
+    """A column header that sorts the fetched page while claiming to sort the
+    set is the bug `sortable` exists to remove."""
+    client, headers = _admin_client("wallet33b.db")
+    from data import repo
+    from data.models import Trade
+
+    W, TOK = "Pag" + "w" * 41, "Pag" + "t" * 41
+    for i in range(5):
+        repo.ingest_trade(Trade(chain="solana", tx_hash="b%d" % i, wallet=W,
+                                token=TOK, side="buy", qty=10,
+                                usd=100 * (i + 1), ts=100 + i, source="t"))
+    base = "/admin/api/wallets/solana/%s/intelligence/trades" % W
+    rows = client.get(base + "?order_by=usd&order_dir=desc",
+                      headers=headers).json()
+    check("the server orders the whole set", rows["rows"][0]["usd"], 500.0)
+    check("and serves the keys it can order by", "usd" in rows["sortable"],
+          True)
+    page2 = client.get(base + "?limit=2&offset=2", headers=headers).json()
+    check("paging is server side",
+          (page2["total"], len(page2["rows"]), page2["offset"]), (5, 2, 2))
+    check("an order it cannot serve is refused",
+          client.get(base + "?order_by=nonsense", headers=headers).status_code,
+          400)
+    only = client.get(base + "?side=sell", headers=headers).json()
+    check("and a filter filters", only["total"], 0)
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

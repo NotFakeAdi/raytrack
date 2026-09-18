@@ -87,6 +87,21 @@ export function useNavMemory() {
   }, [loc.pathname, loc.search]);
 }
 
+/**
+ * The place the operator was before this one, if this tab knows.
+ *
+ * Exported for investigation context: a wallet opened from an alert page is
+ * being asked a different question from the same wallet opened from the
+ * dormant list, and the link is not always the one that says so — a command
+ * palette result, a browser Back and a pasted URL all arrive without one.
+ * Best effort by design: the answer is only ever used to LABEL a context that
+ * the server then resolves against the record.
+ */
+export function previousPath(here: string): string | undefined {
+  const stack = advance(readJson<string[]>(STACK_KEY, []), here);
+  return stack.length >= 2 ? stack[stack.length - 2] : undefined;
+}
+
 export function listUrl(path: string, tab?: string | null): string {
   const lists = readJson<Record<string, string>>(LIST_KEY, {});
   if (tab) return lists[listKey(path, tab)] ?? `/admin/${path}?tab=${tab}`;

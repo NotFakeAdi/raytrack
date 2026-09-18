@@ -191,6 +191,8 @@ def watch_alert(hit: dict, *, chat_id=None, message_id=None,
         "worth_kind": "exact" if hit.get("usdKnown") else (
             "floor" if hit.get("solOnlyUsd") or hit.get("pricedTokensUsd")
             else "unknown"),
+        "event_type": "ADD" if hit.get("kind") == "dca" else "BUY",
+        "evidence": _buy_evidence(hit, price, mcap, liq),
     }] if wallet else []
 
     alert_id = repo.record_alert(
@@ -223,13 +225,79 @@ def watch_alert(hit: dict, *, chat_id=None, message_id=None,
     # The buy itself, as a trade. usd only when the card had it -- a buy whose
     # quote side would not price is a real trade with an unknown value, and
     # storing zero would make it a free purchase in every position built later.
+    #
+    # The market travels with it, labelled `read_at_detection`: the snapshot
+    # was taken by the judge seconds after the fill, which is close enough to
+    # be worth keeping and NOT the same claim as a market cap measured at the
+    # moment of execution. The wallet page prints the basis beside the number,
+    # because "MC at entry" and "the cap when we noticed" are the two figures
+    # §25 forbids substituting for one another.
     if hit.get("sig") and wallet and hit.get("buyUsd"):
+        qty = hit.get("qty")
         repo.ingest_trade(Trade(
             chain=chain, tx_hash=hit["sig"], wallet=wallet, token=token,
-            side="buy", qty=hit.get("qty"), usd=hit.get("buyUsd"),
+            side="buy", qty=qty, usd=hit.get("buyUsd"),
+            price_usd=(hit["buyUsd"] / qty if qty else None),
             ts=hit.get("buyTs") or hit.get("ts") or 0,
-            quote_symbol=hit.get("nativeSymbol"), source="watch"))
+            quote_symbol=hit.get("nativeSymbol"), source="watch"),
+            mcap_usd=mcap, liq_usd=liq,
+            market_ts=hit.get("ts") or repo._now(),
+            market_basis="read_at_detection",
+            usd_basis="alert_card")
     return alert_id
+
+
+# How many holdings of an alert-time portfolio read are kept. The read already
+# happened -- the judge priced this wallet to decide whether it was a whale --
+# and it was thrown away the moment the card was drawn. Keeping the top of it
+# is what lets a wallet page say what the wallet HELD at the moment it was
+# interesting, which no later read can reconstruct.
+PORTFOLIO_KEPT = 10
+
+
+def _buy_evidence(hit: dict, price, mcap, liq) -> dict:
+    """What the judge actually saw, frozen beside the sighting.
+
+    Immutable like the observation it rides on: this is the evidence the alert
+    was made from, and a later re-read of the wallet must not be able to change
+    what this alert claimed. Everything is nullable and nothing is defaulted --
+    a portfolio that would not price is absent here, not a portfolio of zero.
+    """
+    qty = hit.get("qty")
+    buy_usd = hit.get("buyUsd")
+    priced = bool(hit.get("usdKnown"))
+    holdings = [{"symbol": p.get("symbol"), "usd": p.get("usd"),
+                 "token": p.get("mint") or p.get("address")}
+                for p in (hit.get("positions") or [])[:PORTFOLIO_KEPT]
+                if isinstance(p, dict)]
+    return {k: v for k, v in {
+        "tx_hash": hit.get("sig"),
+        "buy_ts": hit.get("buyTs") or hit.get("ts"),
+        "qty": qty,
+        "exec_price_usd": (buy_usd / qty if buy_usd and qty else None),
+        "mcap_at_detection": mcap,
+        "liquidity_at_detection": liq,
+        "price_at_detection": price,
+        "mcap_at_watch": hit.get("mcapAtWatch"),
+        "venue": hit.get("venue"),
+        "kind": hit.get("kind"),
+        "reasons": [r[:160] for r in (hit.get("reasons") or [])[:4]] or None,
+        "first_tx_ts": hit.get("firstTxTs"),
+        "last_tx_ts": hit.get("lastTxTs"),
+        "tx_count": hit.get("txCount"),
+        "tx_count_exact": hit.get("txCountExact"),
+        "dormant_gap_sec": hit.get("dormantGapSec"),
+        "woke_sec": hit.get("wokeSec"),
+        "history_unknown": hit.get("historyUnknown") or None,
+        "native_symbol": hit.get("nativeSymbol"),
+        "portfolio": ({"read_at": hit.get("ts"),
+                       "usd_total": hit.get("usdTotal") if priced else None,
+                       "priced": priced,
+                       "position_count": hit.get("positionCount"),
+                       "unpriced_count": hit.get("unpricedCount"),
+                       "holdings": holdings}
+                      if holdings or priced else None),
+    }.items() if v is not None}
 
 
 @safe()

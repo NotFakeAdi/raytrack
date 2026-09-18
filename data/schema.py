@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 
 
 # --------------------------------------------------------------- reference --
@@ -1338,6 +1338,30 @@ INDEXES = [
     # two indexes above both lead with another column, so each of those read
     # the whole table.
     "CREATE INDEX IF NOT EXISTS ix_alerts_ts ON alerts(triggered_at)",
+
+    # v24. The wallet intelligence page asks five questions about ONE wallet,
+    # and every one of them was a table scan.
+    #
+    # "what arrived at this wallet, and what left it" -- the transfer and
+    # airdrop sections. `ix_transfers_token` leads with the token, so a
+    # per-wallet read could not use it.
+    "CREATE INDEX IF NOT EXISTS ix_transfers_to ON token_transfers(chain, to_address, ts)",
+    "CREATE INDEX IF NOT EXISTS ix_transfers_from ON token_transfers(chain, from_address, ts)",
+    # "who funded this wallet, newest first". The existing pair stops at the
+    # address, so the ordering was a sort of everything that address ever did.
+    "CREATE INDEX IF NOT EXISTS ix_funding_dst_ts ON funding_edges(chain, dst, ts)",
+    "CREATE INDEX IF NOT EXISTS ix_funding_src_ts ON funding_edges(chain, src, ts)",
+    # "every alert this wallet has been in". The primary key is
+    # (alert_id, chain, wallet), so asking by wallet read the whole table --
+    # on a page that also asks for its trades, its transfers and its funding.
+    "CREATE INDEX IF NOT EXISTS ix_alertwallets_wallet ON alert_wallets(chain, wallet)",
+    # "how many transactions of this wallet have we actually seen", which is
+    # what the coverage panel reports rather than guessing from trades.
+    "CREATE INDEX IF NOT EXISTS ix_tx_signer ON transactions(chain, signer, ts)",
+    # A deployer is four roles (SOURCE_OF_TRUTH: "The deployer is four roles").
+    # The wallet page asks about all of them, and only `deployer` was indexed.
+    "CREATE INDEX IF NOT EXISTS ix_deploy_initiator ON deployments(chain, initiator)",
+    "CREATE INDEX IF NOT EXISTS ix_deploy_creator ON deployments(chain, creator)",
 ]
 
 

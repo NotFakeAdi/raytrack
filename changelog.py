@@ -16,6 +16,53 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.18.150",
+        "headline": "A wallet page that shows the trades, not just the scores",
+        "fixed": [
+            "<b>A buy paid for in USDC is no longer recorded at the network "
+            "fee.</b> For wallets the bot tracks, a purchase paid in a "
+            "stablecoin — or in wrapped SOL the wallet already held — moved "
+            "no SOL, so it was stored at about a cent. Everything built on "
+            "that cost was wrong afterwards: a $14,000 position looked like a "
+            "twenty-thousand-fold win the moment any of it was sold.",
+            "<b>Alert outcomes are counted again.</b> The bot measured what "
+            "happened after each alert, stored it, and then looked for it "
+            "under a name it never used — so every win rate, median return "
+            "and outcome in the dashboard read as 'not measured yet'.",
+            "<b>Selling half a position no longer moves your entry price.</b> "
+            "When a sale could not be priced, its share of the cost stayed in "
+            "the position, which quietly raised the average entry and shrank "
+            "every profit reported after it.",
+        ],
+        "added": [
+            "<b>The wallet page is now an investigation.</b> It opens with why "
+            "RayTrack found the wallet — the signal, the token, the size, the "
+            "market cap it bought at and the transaction — then what it holds, "
+            "what it realised, its best and worst results, every trade with "
+            "the position around it, and a replay of how it traded any one "
+            "token.",
+            "<b>30-day and 60-day PnL, side by side.</b> A period longer than "
+            "RayTrack has been watching the wallet is refused and says how "
+            "many days it actually covers, rather than answering with a "
+            "shorter one.",
+            "<b>Airdrops, claims and transfers in are kept out of trading "
+            "PnL.</b> Free value is listed on its own, and money made selling "
+            "a bag whose cost was never known is reported as proceeds rather "
+            "than as profit.",
+            "<b>Transfers and funding are recorded for tracked wallets.</b> "
+            "Where a wallet's money came from, and what arrived for free, can "
+            "now be answered for the wallets the bot follows.",
+        ],
+        "known": [
+            "<b>For a wallet the bot does not track, RayTrack still sees only "
+            "the buys it alerted on.</b> Its sells are invisible, so the page "
+            "says 'buys only' and never presents a position as proof the "
+            "wallet still holds it.",
+            "<b>Nothing on the page is read live.</b> Prices and market caps "
+            "are the last readings the bot stored, each shown with its age.",
+        ],
+    },
+    {
         "version": "2026.09.17.149",
         "headline": "Launchpad launches are checked first, and /watchlist asks less",
         "fixed": [

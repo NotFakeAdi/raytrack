@@ -166,15 +166,31 @@ export function TokenLink({
   );
 }
 
+/**
+ * A wallet link that carries WHERE IT WAS CLICKED FROM.
+ *
+ * A wallet opened from a whale alert and the same wallet opened from the
+ * dormant list are two different questions, and the page should not have to
+ * guess which one was asked. `from` travels in the query string (`?from=
+ * alert:91`, `token:<ca>`, `dormant`), survives a refresh and a copied link,
+ * and is resolved server-side against the record — so the caption can never
+ * claim a context the store does not hold. Omitting it is safe: the page
+ * falls back to inferring the previous page, and then to the wallet's own
+ * first sighting.
+ */
 export function WalletLink({
   chain,
   address,
+  from,
 }: {
   chain: string;
   address: string;
+  from?: string | null;
 }) {
+  const href = `/admin/wallets/${chain}/${address}`;
   return (
-    <Link className="entity mono" to={`/admin/wallets/${chain}/${address}`}>
+    <Link className="entity mono"
+          to={from ? `${href}?from=${encodeURIComponent(from)}` : href}>
       {short(address, 6, 4)}
     </Link>
   );

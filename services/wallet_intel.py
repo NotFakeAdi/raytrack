@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import time
 
-from data import engine, registry
+from data import engine, repo, registry
 from data.models import norm_address
 from data.repo import safe
 from intel import discovery, style, trust
@@ -270,7 +270,7 @@ def discovery_stats(chain: str, wallet: str) -> dict:
         "AVG(ap.pct_change) AS avg_change "
         "FROM wallet_observations o "
         "JOIN alert_performance ap ON ap.alert_id = o.alert_id "
-        "WHERE o.chain=? AND o.wallet=? AND ap.status='done' "
+        "WHERE o.chain=? AND o.wallet=? AND " + repo.measured_sql("ap") + " "
         "AND ap.pct_change IS NOT NULL", (chain, addr)) or {}
     peaks = engine.one(
         "SELECT MAX(a.peak_roi_pct) AS best_peak, "
@@ -627,7 +627,8 @@ def dossier(chain: str, wallet: str) -> dict:
     try:
         import store as _tracked
         t = _tracked.get(addr) if chain == "solana" else None
-        out["tracked"] = ({"tier": t.get("tier"), "added": t.get("added")}
+        out["tracked"] = ({"tier": t.get("tier"),
+                           "added": t.get("added_ts") or t.get("added")}
                           if t else None)
     except Exception:                                        # noqa: BLE001
         out["tracked"] = None

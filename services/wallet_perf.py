@@ -34,7 +34,18 @@ import time
 
 from data import engine
 from data.models import norm_address
-from data.repo import safe
+from data.repo import measured_sql, safe
+
+# A horizon that was MEASURED, in the spelling the writer actually uses.
+#
+# These five queries filtered `status='done'`, which nothing has ever written
+# -- `repo.record_performance` stores 'ok' -- so every outcome in this module
+# came back ungraded in production while the tests, which inserted 'done' by
+# hand, passed. `data/repo.py :: measured_sql` is the one place that decides.
+MEASURED = measured_sql()
+MEASURED_AP = measured_sql("ap")
+MEASURED_AP1 = measured_sql("ap1")
+MEASURED_AP2 = measured_sql("ap2")
 
 DAY = 86400
 
@@ -120,7 +131,7 @@ def graded_alerts(chain: str, wallet: str, window: str = DEFAULT_WINDOW,
     perf: dict = {}
     for row in engine.query(
             f"SELECT alert_id, horizon, pct_change, due_ts FROM alert_performance "
-            f"WHERE alert_id IN ({marks}) AND status='done' "
+            f"WHERE alert_id IN ({marks}) AND {MEASURED} "
             f"AND pct_change IS NOT NULL ORDER BY due_ts ASC", tuple(ids)) or []:
         # Later horizons overwrite earlier ones, so what survives is the last
         # measurement that finished -- the outcome, rather than a checkpoint.
@@ -619,7 +630,7 @@ def ranking(kind: str, *, chain: str | None = None, limit: int = 25,
                "/ COUNT(*)",
     }[kind]
     graded_join = ("JOIN alert_performance ap ON ap.alert_id = o.alert_id "
-                   "AND ap.status='done' AND ap.pct_change IS NOT NULL ")
+                   "AND " + MEASURED_AP + " AND ap.pct_change IS NOT NULL ")
     peak_only = kind in ("early", "x2", "x5", "x10")
     rows = engine.query(
         f"SELECT o.chain, o.wallet, COUNT(*) AS sample, {metric} AS metric, "
@@ -993,10 +1004,10 @@ def timeline(chain: str, wallet: str, *, limit: int = 120,
 # a signal count by four and a win rate by nothing at all, so it looks fine.
 _FINAL_OUTCOME = (
     "(SELECT ap1.alert_id, ap1.pct_change FROM alert_performance ap1 "
-    " WHERE ap1.status='done' AND ap1.pct_change IS NOT NULL "
+    " WHERE " + MEASURED_AP1 + " AND ap1.pct_change IS NOT NULL "
     "   AND ap1.due_ts = (SELECT MAX(ap2.due_ts) FROM alert_performance ap2 "
     "                     WHERE ap2.alert_id = ap1.alert_id "
-    "                       AND ap2.status='done' "
+    "                       AND " + MEASURED_AP2 + " "
     "                       AND ap2.pct_change IS NOT NULL))"
 )
 

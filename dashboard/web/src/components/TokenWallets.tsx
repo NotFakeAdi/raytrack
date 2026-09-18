@@ -105,7 +105,8 @@ export function TokenWallets({ chain, token }: { chain: string; token: string })
     {
       key: "wallet",
       label: "Wallet",
-      cell: (r) => <WalletLink chain={chain} address={r.wallet} />,
+      cell: (r) => <WalletLink chain={chain} address={r.wallet}
+                               from={`token:${token}`} />,
       sort: (r) => r.wallet,
     },
     {
@@ -258,7 +259,8 @@ export function TokenWallets({ chain, token }: { chain: string; token: string })
               dense
               pageSize={25}
               rowKey={(r) => r.wallet}
-              onRow={(r) => nav(`/admin/wallets/${chain}/${r.wallet}`)}
+              onRow={(r) => nav(`/admin/wallets/${chain}/${r.wallet}`
+                                + `?from=token:${token}`)}
               note={`${rows.length} of ${live.data?.rows?.length ?? 0} observed wallets match this view.`}
             />
           ) : (

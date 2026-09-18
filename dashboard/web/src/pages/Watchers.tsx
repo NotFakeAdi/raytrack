@@ -73,7 +73,7 @@ export default function Watchers() {
       label: "Wallet",
       cell: (w) => (
         <span>
-          <WalletLink chain={w.chain} address={w.wallet} /> <Chain chain={w.chain} />
+          <WalletLink chain={w.chain} address={w.wallet} from="watchers" /> <Chain chain={w.chain} />
         </span>
       ),
       sort: (w) => w.wallet,

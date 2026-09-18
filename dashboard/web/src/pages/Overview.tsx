@@ -352,9 +352,11 @@ export default function Overview() {
                 head={["Wallet", "Chain", "Discovery", "Sightings", "Tokens",
                        "Why", "Confidence"]}
                 onRow={(i) => nav(
-                  `/admin/wallets/${o.candidates[i].chain}/${o.candidates[i].address}`)}
+                  `/admin/wallets/${o.candidates[i].chain}/`
+                  + `${o.candidates[i].address}?from=candidates`)}
                 rows={o.candidates.map((r) => [
-                  <WalletLink chain={r.chain} address={r.address} />,
+                  <WalletLink chain={r.chain} address={r.address}
+                              from="candidates" />,
                   <Chain chain={r.chain} />,
                   <Metric value={r.discovery_value}
                           format={(v) => v.toFixed(0)}

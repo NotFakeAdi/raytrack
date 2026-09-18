@@ -1,0 +1,930 @@
+"""The wallet ledger: trades in, accounting out, and the coverage beside it.
+
+Everything a wallet page says about money is computed here, once, from the
+`trades` table -- open positions, cost basis, realised and unrealised P&L,
+per-token outcomes, the horizon table and the trade-by-trade replay. The
+sections that read it (`services/wallet_terminal.py`) do no arithmetic of their
+own, because the alternative is what this codebase has been bitten by twice: a
+list and a detail page computing the same number two ways and disagreeing.
+
+Four rules, and every one of them is a decision that could have gone the easy
+way:
+
+**Accounting is `intel/positions.py`, not a second copy.** Weighted average
+cost, the priced-share rule, an unpriced sell still taking its basis out of the
+bag -- all of it lives in one module and is replayed here. `data/repo.py`
+writes the position rows from the same function, so the row and the page agree
+by construction.
+
+**A price is a reading with an age, or it is nothing.** Nothing in this module
+fetches: §40 forbids a dashboard GET from reaching a provider, so "current
+value" means *the most recent reading we stored, and when*. A reading older
+than `PRICE_USABLE` is not used to value anything at all -- a six-hour-old
+price on a memecoin is not a valuation, and a position marked at one looks
+exactly like a position marked at a real price.
+
+**Unknown never becomes zero, and a floor never becomes a total.** An unpriced
+buy contributes quantity and no cost. A position whose token nobody will quote
+has `value: None` and a reason, not `$0`. A realised figure computed over a
+part of the bag says so, with `realised_state`.
+
+**A window is a filter on when the TRADE happened.** Nothing filters on when a
+price was read or when a position was measured; that is the survivorship filter
+`services/wallet_perf.py` documents at length, and it flatters every wallet in
+the same direction.
+"""
+from __future__ import annotations
+
+import time
+
+from data import engine
+from data.models import norm_address
+from data.repo import safe
+from intel import positions as _positions
+
+DAY = 86400
+
+# The horizons the wallet page offers. 30D and 60D are both here because they
+# are both asked for and they are NOT interchangeable: substituting one for the
+# other is the specific thing v33 forbids, so a 60D figure the ledger cannot
+# cover is refused with its reason rather than quietly answered with 30D.
+HORIZONS: dict[str, int | None] = {
+    "5d": 5 * DAY, "7d": 7 * DAY, "30d": 30 * DAY, "60d": 60 * DAY,
+    "90d": 90 * DAY, "180d": 180 * DAY, "1y": 365 * DAY, "all": None,
+}
+DEFAULT_HORIZON = "30d"
+
+# A stored reading this fresh is LIVE; older is STALE and still shown, with its
+# age, because a figure from forty minutes ago is useful and a figure presented
+# as current is not.
+PRICE_LIVE = 600
+# Past this nothing is valued from it at all.
+PRICE_USABLE = 24 * 3600
+
+# Ceilings. A wallet page is one wallet opened deliberately, so it may be
+# expensive -- it may not be unbounded.
+MAX_TRADES = 5000
+MAX_TOKENS = 400
+
+# The states this module reports, in the vocabulary the dashboard already
+# uses (`lib/ui.tsx`). Served rather than restated so a filter cannot drift.
+STATES = ("measured", "partial", "insufficient", "not_measured", "stale",
+          "unavailable", "unknown")
+
+
+def _now() -> int:
+    return int(time.time())
+
+
+def _median(values: list) -> float | None:
+    vals = sorted(v for v in values if v is not None)
+    if not vals:
+        return None
+    mid = len(vals) // 2
+    return float(vals[mid] if len(vals) % 2 else (vals[mid - 1] + vals[mid]) / 2)
+
+
+def cutoff(horizon: str, now: int | None = None) -> int | None:
+    secs = HORIZONS.get(horizon, HORIZONS[DEFAULT_HORIZON])
+    return None if secs is None else (now or _now()) - secs
+
+
+# --------------------------------------------------------------- the market --
+
+@safe({})
+def market_map(chain: str, tokens: list) -> dict:
+    """The newest stored reading per token: price, market cap, liquidity, age.
+
+    Three sources, newest wins, none of them a network call:
+
+        the bot's own in-process market cache   (seconds old, if a sweep ran)
+        token_performance_snapshots             (written by scans and horizons)
+        prices                                  (written by the intel engine)
+
+    `state` is LIVE / STALE / UNAVAILABLE and travels with every row, because
+    every number computed from this inherits it.
+    """
+    uniq = [t for t in dict.fromkeys(tokens or []) if t][:MAX_TOKENS]
+    if not uniq:
+        return {}
+    now = _now()
+    out: dict = {}
+
+    def put(token, price, mcap, liq, ts, source):
+        if token not in uniq:
+            return
+        cur = out.get(token)
+        if cur and (cur.get("ts") or 0) >= (ts or 0):
+            return
+        out[token] = {"price_usd": price, "mcap_usd": mcap, "liq_usd": liq,
+                      "ts": ts, "source": source}
+
+    marks = ",".join("?" for _ in uniq)
+    for r in engine.query(
+            f"SELECT s.token, s.ts, s.price_usd, s.mcap_usd, s.liquidity_usd "
+            f"FROM token_performance_snapshots s JOIN ("
+            f"SELECT token, MAX(ts) AS mts FROM token_performance_snapshots "
+            f"WHERE chain=? AND token IN ({marks}) GROUP BY token) m "
+            f"ON s.token=m.token AND s.ts=m.mts WHERE s.chain=?",
+            (chain, *uniq, chain)) or []:
+        put(r["token"], r.get("price_usd"), r.get("mcap_usd"),
+            r.get("liquidity_usd"), r.get("ts"), "stored snapshot")
+
+    for r in engine.query(
+            f"SELECT p.token, p.ts, p.price_usd, p.source FROM prices p JOIN ("
+            f"SELECT token, MAX(ts) AS mts FROM prices WHERE chain=? "
+            f"AND token IN ({marks}) GROUP BY token) m "
+            f"ON p.token=m.token AND p.ts=m.mts WHERE p.chain=?",
+            (chain, *uniq, chain)) or []:
+        put(r["token"], r.get("price_usd"), None, None, r.get("ts"),
+            r.get("source") or "price record")
+
+    # The bot's own last reading, if a sweep took one. Read from memory, never
+    # fetched -- this is the same cache `query_service._cached_market` reads,
+    # and it is what keeps a watched token's page current without the browser
+    # causing a provider call.
+    try:
+        from audit import market as _market
+        for t in uniq:
+            hit = _market._cache.get(t)
+            if not hit or not isinstance(hit[1], dict):
+                continue
+            row = hit[1]
+            put(t, row.get("priceUsd"),
+                row.get("marketCap") if row.get("marketCap") is not None
+                else row.get("fdv"),
+                row.get("liquidityUsd"), int(hit[0]),
+                "last reading the bot took")
+    except Exception:                                        # noqa: BLE001
+        pass
+
+    # The supply the market itself implies, so an execution price can be put
+    # on the same scale as a market cap. Derived, never stored, and labelled
+    # everywhere it is used: `mcap / price` from one reading is the only
+    # supply figure available without a chain call, and a token that mints or
+    # burns makes it wrong. It is used for NOTHING except describing a trade
+    # whose own cap was not recorded, and the basis says so on the row.
+    for token, row in out.items():
+        age = None if not row.get("ts") else max(0, now - int(row["ts"]))
+        row["age"] = age
+        row["state"] = ("unavailable" if row.get("price_usd") is None
+                        else "live" if age is not None and age <= PRICE_LIVE
+                        else "stale")
+        row["usable"] = bool(row.get("price_usd")) and age is not None \
+            and age <= PRICE_USABLE
+        row["supply_implied"] = (
+            row["mcap_usd"] / row["price_usd"]
+            if row.get("mcap_usd") and row.get("price_usd") else None)
+    return out
+
+
+@safe({})
+def symbols(chain: str, tokens: list) -> dict:
+    uniq = [t for t in dict.fromkeys(tokens or []) if t][:MAX_TOKENS]
+    if not uniq:
+        return {}
+    marks = ",".join("?" for _ in uniq)
+    return {r["address"]: r.get("symbol") for r in engine.query(
+        f"SELECT address, symbol FROM tokens WHERE chain=? "
+        f"AND address IN ({marks})", (chain, *uniq)) or []}
+
+
+def derived_mcap(price: float | None, supply: float | None):
+    """A market cap implied by an execution price. Always labelled, never stored."""
+    if not price or not supply:
+        return None
+    return price * supply
+
+
+# ---------------------------------------------------------------- the ledger --
+
+@safe({"trades": [], "truncated": False})
+def load(chain: str, wallet: str, *, limit: int = MAX_TRADES) -> dict:
+    """Every recorded trade for one wallet, OLDEST first.
+
+    Oldest first is not a preference. Average-cost accounting replays from the
+    beginning, so a page of the NEWEST trades would compute every position
+    against a cost basis that never existed. When the cap is hit it is the
+    newest trades that are dropped, and `truncated` says so.
+    """
+    addr = norm_address(chain, wallet)
+    rows = engine.query(
+        "SELECT id, tx_hash, token, side, qty, usd, price_usd, quote_symbol, "
+        "ts, venue, source, mcap_usd, liq_usd, market_ts, market_basis, slot, "
+        "usd_basis FROM trades WHERE chain=? AND wallet=? "
+        "ORDER BY ts ASC, id ASC LIMIT ?", (chain, addr, limit + 1)) or []
+    truncated = len(rows) > limit
+    return {"trades": rows[:limit], "truncated": truncated}
+
+
+def _price_of(trade: dict) -> float | None:
+    """What one token cost in this trade. Stored, or the two numbers over each
+    other -- never a guess, because both come off the same row."""
+    if trade.get("price_usd"):
+        return float(trade["price_usd"])
+    usd, qty = trade.get("usd"), trade.get("qty")
+    return (float(usd) / float(qty)) if usd and qty else None
+
+
+def _trade_market(trade: dict, market: dict) -> dict:
+    """The market at a trade, and WHICH market it is.
+
+    Three answers, and they are not the same claim:
+
+        recorded    a reading taken at the time, with its basis
+        derived     this trade's own execution price times the supply the
+                    latest reading implies -- arithmetic, not a measurement
+        unknown     nothing to say
+
+    §25: the detection cap must not be substituted for the entry cap silently.
+    It is not silent here; `basis` is on every row and the page prints it.
+    """
+    if trade.get("mcap_usd") is not None:
+        return {"mcap_usd": trade["mcap_usd"], "liq_usd": trade.get("liq_usd"),
+                "at": trade.get("market_ts"),
+                "basis": trade.get("market_basis") or "recorded",
+                "kind": "recorded"}
+    price = _price_of(trade)
+    supply = (market.get(trade.get("token")) or {}).get("supply_implied")
+    got = derived_mcap(price, supply)
+    if got is None:
+        return {"mcap_usd": None, "liq_usd": None, "at": None,
+                "basis": "no market reading was stored for this trade",
+                "kind": "unknown"}
+    return {"mcap_usd": got, "liq_usd": None, "at": trade.get("ts"),
+            "basis": "derived: this trade's price times the supply the latest "
+                     "stored reading implies",
+            "kind": "derived"}
+
+
+@safe({})
+def ledger(chain: str, wallet: str) -> dict:
+    """The whole accounting picture for one wallet, from its trades.
+
+    One pass. Everything downstream -- positions, holdings, horizons, wins,
+    losses, per-token performance, the replay, the behaviour statistics --
+    reads this dict rather than the database, so they cannot disagree with
+    each other about a number they all describe.
+    """
+    addr = norm_address(chain, wallet)
+    got = load(chain, addr)
+    trades = got["trades"]
+    now = _now()
+    tokens = list(dict.fromkeys(t["token"] for t in trades))
+    market = market_map(chain, tokens)
+    syms = symbols(chain, tokens)
+
+    by_token: dict = {}
+    for t in trades:
+        by_token.setdefault(t["token"], []).append(t)
+
+    books: dict = {}
+    events: list = []
+    for token, rows in by_token.items():
+        replay = _positions.replay(rows, chain=chain, wallet=addr, token=token)
+        if not replay:
+            continue
+        p = replay[-1]["position"]
+        m = market.get(token) or {}
+        price = m.get("price_usd") if m.get("usable") else None
+        value = (p.qty * price) if (price and p.qty) else None
+        unrealised = (value - p.cost_basis_usd) if value is not None else None
+        first_buy = next((e for e in replay if e["side"] == "buy"), None)
+        last_sell = next((e for e in reversed(replay)
+                          if e["side"] == "sell"), None)
+        entry_market = _trade_market(first_buy["trade"], market) if first_buy else {}
+        exit_market = _trade_market(last_sell["trade"], market) if last_sell else {}
+
+        # Realised against WHAT? A bag whose cost was never known cannot
+        # produce a realised result: selling it for $900 is $900 of proceeds
+        # and an unknown profit, and reporting that as 0 would say the wallet
+        # broke even on a trade nobody priced. The proceeds are carried in
+        # `unbacked_proceeds_usd`, where they read as what they are.
+        backed = bool(p.priced_sells and p.priced_buys)
+        realised_state = ("not_measured" if not p.sells else
+                          "measured" if backed and p.priced_sells == p.sells
+                          and not p.unbacked_proceeds_usd else
+                          "insufficient" if not backed else "partial")
+        realised_why = (None if backed else
+                        "nothing this position was sold from carried a known "
+                        "cost, so the profit on it is unknown — the proceeds "
+                        "are reported separately")
+        books[token] = {
+            "token": token, "symbol": syms.get(token),
+            "position": p, "events": replay,
+            "qty": p.qty, "open": p.is_open,
+            "invested_usd": p.invested_usd or None,
+            "cost_basis_usd": p.cost_basis_usd if p.qty else 0.0,
+            "avg_entry_usd": p.avg_entry_usd,
+            "avg_exit_usd": p.avg_exit_usd,
+            "realised_usd": p.realised_usd if backed else None,
+            "realised_state": realised_state,
+            "realised_why": realised_why,
+            "unbacked_proceeds_usd": p.unbacked_proceeds_usd or None,
+            "unrealised_usd": unrealised,
+            "value_usd": value,
+            "price_usd": price,
+            "price_state": m.get("state") or "not_measured",
+            "price_at": m.get("ts"),
+            "price_age": m.get("age"),
+            "price_source": m.get("source"),
+            "mcap_usd": m.get("mcap_usd"),
+            "liq_usd": m.get("liq_usd"),
+            "entry_market": entry_market,
+            "exit_market": exit_market,
+            "buys": p.buys, "sells": p.sells,
+            "priced_buys": p.priced_buys, "priced_sells": p.priced_sells,
+            "cost_coverage": p.cost_coverage,
+            "first_buy_ts": p.first_entry_ts,
+            "last_buy_ts": p.last_entry_ts,
+            "last_sell_ts": p.last_exit_ts,
+            "hold_seconds": (p.holding_seconds if not p.is_open else
+                             (now - p.first_entry_ts) if p.first_entry_ts
+                             else None),
+            "unpriced_exits": p.unpriced_exits,
+            "evidence": p.evidence or None,
+            "roi_pct": (100.0 * ((p.realised_usd if backed else 0)
+                                 + (unrealised or 0)) / p.invested_usd)
+                       if p.invested_usd else None,
+        }
+        for e in replay:
+            events.append({**e, "token": token, "symbol": syms.get(token)})
+
+    events.sort(key=lambda e: (e.get("ts") or 0))
+
+    open_books = [b for b in books.values() if b["open"]]
+    closed_books = [b for b in books.values() if not b["open"]]
+    valued = [b for b in open_books if b["value_usd"] is not None]
+    unvalued = [b for b in open_books if b["value_usd"] is None]
+
+    realised_total = sum((b["realised_usd"] or 0) for b in books.values())
+    any_realised = any(b["realised_usd"] is not None for b in books.values())
+    # Positions that were sold but never had a cost: their proceeds are real
+    # and their profit is not knowable. Counted, so the page can say how much
+    # of the realised total is missing rather than implying none is.
+    unknown_cost = sum(1 for b in books.values()
+                       if b["realised_state"] == "insufficient")
+    unrealised_total = sum(b["unrealised_usd"] or 0 for b in valued)
+
+    return {
+        "chain": chain, "wallet": addr, "now": now,
+        "books": books, "events": events,
+        "trades": trades, "truncated": got["truncated"],
+        "market": market, "symbols": syms,
+        "totals": {
+            "value_usd": sum(b["value_usd"] for b in valued) if valued else None,
+            "valued_positions": len(valued),
+            "unvalued_positions": len(unvalued),
+            "cost_basis_usd": sum(b["cost_basis_usd"] or 0 for b in open_books),
+            "invested_usd": sum(b["invested_usd"] or 0 for b in books.values()),
+            "realised_usd": realised_total if any_realised else None,
+            "unrealised_usd": unrealised_total if valued else None,
+            "total_pnl_usd": ((realised_total if any_realised else 0)
+                              + unrealised_total) if (any_realised or valued)
+                             else None,
+            "unbacked_proceeds_usd": sum(b["unbacked_proceeds_usd"] or 0
+                                         for b in books.values()) or None,
+            "positions_without_cost": unknown_cost or None,
+            "open_positions": len(open_books),
+            "closed_positions": len(closed_books),
+            "tokens": len(books),
+            "trades": len(trades),
+            "buys": sum(1 for t in trades if t["side"] == "buy"),
+            "sells": sum(1 for t in trades if t["side"] == "sell"),
+            "priced_trades": sum(1 for t in trades if t.get("usd") is not None),
+            "first_trade_ts": trades[0]["ts"] if trades else None,
+            "last_trade_ts": trades[-1]["ts"] if trades else None,
+        },
+    }
+
+
+# ------------------------------------------------------------- the horizons --
+
+def horizons(book: dict, wanted=None, observed_from: int | None = None) -> dict:
+    """Realised, unrealised and total over each period, from one replay.
+
+    Sliced from the events already computed rather than re-read per window --
+    five reads that differ only in a cutoff is the shape `wallet_perf.windows`
+    already fixed once.
+
+    A window the ledger cannot cover is INSUFFICIENT and says how many days it
+    actually holds. That is the whole of the 30D/60D rule: a wallet with 41
+    days of recorded trades has no 60-day figure, and answering with its
+    41-day figure under a 60D label is the substitution this brief forbids.
+
+    `observed_from` is when RAYTRACK started being able to see this wallet --
+    when tracking began, or the first time it was seen at all -- and it is not
+    the same as its first recorded trade. A wallet streamed for thirty days
+    that traded on day four HAS a thirty-day figure; judging coverage by the
+    first trade would mark it insufficient for the crime of not trading
+    immediately.
+    """
+    now = book.get("now") or _now()
+    events = book.get("events") or []
+    books = book.get("books") or {}
+    first = observed_from or (book.get("totals") or {}).get("first_trade_ts")
+    out: dict = {}
+
+    for name in (wanted or HORIZONS):
+        cut = cutoff(name, now)
+        rows = [e for e in events if cut is None or (e.get("ts") or 0) >= cut]
+        sells = [e for e in rows if e["side"] == "sell"]
+        buys = [e for e in rows if e["side"] == "buy"]
+        realised_rows = [e["realised_here"] for e in sells
+                         if e.get("realised_here") is not None]
+        realised = sum(realised_rows) if realised_rows else None
+
+        # Open positions this window actually touched. A position bought two
+        # years ago and untouched since is not part of "what did it do in the
+        # last 30 days", and folding its unrealised P&L in would make every
+        # window report the same number.
+        touched = {e["token"] for e in rows}
+        open_now = [b for b in books.values()
+                    if b["open"] and b["token"] in touched]
+        valued = [b for b in open_now if b["unrealised_usd"] is not None]
+        unrealised = sum(b["unrealised_usd"] for b in valued) if valued else None
+
+        wins = [r for r in realised_rows if r > 0]
+        losses = [r for r in realised_rows if r < 0]
+        volume = sum(abs(e["usd"]) for e in rows if e.get("usd") is not None)
+        best = max(sells, key=lambda e: e["realised_here"], default=None) \
+            if realised_rows else None
+        worst = min(sells, key=lambda e: e["realised_here"], default=None) \
+            if realised_rows else None
+
+        days_held = None if not first else max(0.0, (now - first) / DAY)
+        wanted_days = (HORIZONS[name] / DAY) if HORIZONS[name] else None
+        covers = True
+        if not rows:
+            state, why = "not_measured", "no recorded trade in this period"
+        elif wanted_days and days_held is not None and days_held < wanted_days:
+            # Said the way the brief asks for it: unavailable FIRST, then the
+            # reason, then what the figure actually covers. A 60-day label over
+            # a 41-day figure is the substitution this whole section exists to
+            # refuse, so the period it really spans leads the sentence.
+            state, covers = "insufficient", False
+            why = (f"{name.upper()} unavailable — RayTrack has been able to "
+                   f"see this wallet for {days_held:.0f} days, not "
+                   f"{wanted_days:.0f}. The figures shown cover those "
+                   f"{days_held:.0f} days.")
+        else:
+            state, why = "measured", ""
+
+        out[name] = {
+            "horizon": name, "since_ts": cut, "state": state, "why": why,
+            "covers_full_period": covers,
+            "days_covered": None if days_held is None else round(days_held, 1),
+            "days_requested": wanted_days,
+            "realised_usd": realised,
+            "realised_state": ("not_measured" if not sells else
+                               "measured" if len(realised_rows) == len(sells)
+                               else "partial"),
+            "unrealised_usd": unrealised,
+            "unrealised_state": ("not_measured" if not open_now else
+                                 "measured" if len(valued) == len(open_now)
+                                 else "partial"),
+            "total_pnl_usd": (None if realised is None and unrealised is None
+                              else (realised or 0) + (unrealised or 0)),
+            "volume_usd": volume or None,
+            "volume_coverage": (round(
+                sum(1 for e in rows if e.get("usd") is not None) / len(rows), 3)
+                if rows else None),
+            "buys": len(buys), "sells": len(sells),
+            "tokens": len(touched),
+            "winning_trades": len(wins), "losing_trades": len(losses),
+            "win_rate": (round(100.0 * len(wins) / len(realised_rows), 1)
+                         if realised_rows else None),
+            "avg_trade_usd": (sum(realised_rows) / len(realised_rows)
+                              if realised_rows else None),
+            "median_trade_usd": _median(realised_rows),
+            "best_trade": ({"token": best["token"], "symbol": best.get("symbol"),
+                            "usd": best["realised_here"], "ts": best["ts"]}
+                           if best else None),
+            "worst_trade": ({"token": worst["token"],
+                             "symbol": worst.get("symbol"),
+                             "usd": worst["realised_here"], "ts": worst["ts"]}
+                            if worst else None),
+            "max_position_cost_usd": max(
+                [e["cost_after"] for e in rows] + [0.0]) or None,
+            # Deliberately not computed. Turnover needs the capital that was
+            # available, and a wallet's balance history is not something this
+            # bot records -- a ratio against cost basis would be a different
+            # number wearing the name.
+            "turnover": None,
+            "turnover_note": ("not measured — turnover needs a capital base, "
+                              "and no balance history is recorded"),
+        }
+    return out
+
+
+# ---------------------------------------------------------------- outcomes --
+
+def outcomes(book: dict, *, order_by: str = "pnl", limit: int = 10) -> dict:
+    """Wins and losses, from realised results only.
+
+    An open position is NOT a win. It may be up, it may be a bag, and a page
+    that ranks it beside realised results is inviting somebody to read an
+    unsold position as money made. Open positions have their own section.
+    """
+    rows = []
+    for b in (book.get("books") or {}).values():
+        if b["realised_usd"] is None or not b["priced_sells"]:
+            continue
+        rows.append({
+            "token": b["token"], "symbol": b["symbol"],
+            "capital_usd": b["invested_usd"],
+            "realised_usd": b["realised_usd"],
+            "realised_state": b["realised_state"],
+            "roi_pct": (100.0 * b["realised_usd"] / b["invested_usd"]
+                        if b["invested_usd"] else None),
+            "entry_mcap": b["entry_market"].get("mcap_usd"),
+            "entry_mcap_basis": b["entry_market"].get("basis"),
+            "exit_mcap": b["exit_market"].get("mcap_usd"),
+            "exit_mcap_basis": b["exit_market"].get("basis"),
+            "peak_mcap": b.get("peak_mcap"),
+            "peak_mcap_note": b.get("peak_mcap_note"),
+            "hold_seconds": b["hold_seconds"],
+            "first_buy_ts": b["first_buy_ts"],
+            "last_sell_ts": b["last_sell_ts"],
+            "buys": b["buys"], "sells": b["sells"],
+            "still_open": b["open"],
+            "unrealised_usd": b["unrealised_usd"],
+        })
+
+    keys = {"pnl": lambda r: r["realised_usd"] or 0,
+            "roi": lambda r: r["roi_pct"] if r["roi_pct"] is not None else 0,
+            "capital": lambda r: r["capital_usd"] or 0}
+    key = keys.get(order_by, keys["pnl"])
+    wins = sorted([r for r in rows if (r["realised_usd"] or 0) > 0],
+                  key=key, reverse=True)[:limit]
+    losses = sorted([r for r in rows if (r["realised_usd"] or 0) < 0],
+                    key=lambda r: key(r))[:limit]
+    return {"wins": wins, "losses": losses, "order_by": order_by,
+            "measured": len(rows),
+            "note": ("Realised results only. An open position is not a win "
+                     "until it is sold, and is listed under positions.")}
+
+
+@safe({})
+def peak_caps(chain: str, book: dict) -> dict:
+    """The highest market cap SAMPLED for each token since this wallet's first
+    buy of it. One grouped query, never one per token.
+
+    Sampled, and it says so everywhere it is printed: the bot stores a reading
+    when something causes one -- a scan, an alert horizon, a sweep -- so the
+    real high between two readings is invisible. A "peak" presented as the
+    token's actual high would be a claim about a chart nobody drew.
+    """
+    books = book.get("books") or {}
+    if not books:
+        return {}
+    since = min((b["first_buy_ts"] or 0) for b in books.values()) or 0
+    tokens = list(books)[:MAX_TOKENS]
+    marks = ",".join("?" for _ in tokens)
+    out = {}
+    for r in engine.query(
+            f"SELECT token, MAX(mcap_usd) AS peak FROM "
+            f"token_performance_snapshots WHERE chain=? AND token IN ({marks}) "
+            f"AND ts >= ? AND mcap_usd IS NOT NULL GROUP BY token",
+            (chain, *tokens, since)) or []:
+        out[r["token"]] = r["peak"]
+    return out
+
+
+# --------------------------------------------------------------- behaviour --
+
+def behaviour(book: dict) -> dict:
+    """How this wallet enters and how it exits, as distributions.
+
+    Descriptive, never graded. §15 is explicit: no subjective "good" score --
+    the numbers are the finding, and a reader who wants to know whether buying
+    at a $90k cap is good can see the outcomes beside it.
+    """
+    books = (book.get("books") or {}).values()
+    entries, liquidity, sizes, exits, holds, multiples, sell_shares = \
+        [], [], [], [], [], [], []
+    full_exits = partial_exits = 0
+
+    for b in books:
+        em = b["entry_market"].get("mcap_usd")
+        if em:
+            entries.append(em)
+        if b["entry_market"].get("liq_usd"):
+            liquidity.append(b["entry_market"]["liq_usd"])
+        if b["invested_usd"]:
+            sizes.append(b["invested_usd"])
+        if b["sells"]:
+            if b["open"]:
+                partial_exits += 1
+            else:
+                full_exits += 1
+            xm = b["exit_market"].get("mcap_usd")
+            if xm:
+                exits.append(xm)
+            if b["hold_seconds"] and not b["open"]:
+                holds.append(b["hold_seconds"])
+            if b["avg_entry_usd"] and b["avg_exit_usd"]:
+                multiples.append(b["avg_exit_usd"] / b["avg_entry_usd"])
+        for e in b["events"]:
+            if e["side"] == "sell" and e["qty_before"] > 0:
+                sell_shares.append(min(1.0, e["qty"] / e["qty_before"]))
+
+    def below(limit):
+        return sum(1 for e in entries if e < limit)
+
+    bands = {}
+    for label, limit in (("100k", 100_000), ("250k", 250_000),
+                         ("500k", 500_000), ("1m", 1_000_000)):
+        bands[label] = {"count": below(limit),
+                        "pct": (round(100.0 * below(limit) / len(entries), 1)
+                                if entries else None)}
+
+    ladders = {}
+    for label, floor in (("x2", 2.0), ("x3", 3.0), ("x5", 5.0),
+                         ("x10", 10.0), ("x20", 20.0)):
+        ladders[label] = sum(1 for m in multiples if m >= floor)
+
+    return {
+        "entry": {
+            "measured": len(entries),
+            "median_mcap": _median(entries),
+            "avg_mcap": (sum(entries) / len(entries)) if entries else None,
+            "median_liquidity": _median(liquidity),
+            "avg_position_usd": (sum(sizes) / len(sizes)) if sizes else None,
+            "median_position_usd": _median(sizes),
+            "bands": bands,
+            "note": ("Entry market caps are the reading recorded at the buy, "
+                     "or that trade's price against the supply the latest "
+                     "reading implies. Every row says which."),
+        },
+        "exit": {
+            "measured": len(exits),
+            "avg_hold_seconds": (sum(holds) / len(holds)) if holds else None,
+            "median_hold_seconds": _median(holds),
+            "avg_exit_mcap": (sum(exits) / len(exits)) if exits else None,
+            "median_exit_mcap": _median(exits),
+            "avg_sell_share": ((sum(sell_shares) / len(sell_shares))
+                               if sell_shares else None),
+            "full_exits": full_exits,
+            "partial_exits": partial_exits,
+            "typical_multiple": _median(multiples),
+            "multiples_measured": len(multiples),
+            "ladder": ladders,
+            "largest_position_usd": max(sizes) if sizes else None,
+            "note": ("Multiples are average exit over average entry, over the "
+                     "priced trades only."),
+        },
+    }
+
+
+# ------------------------------------------------------------ paged readers --
+
+TRADE_SORTS = ("ts", "usd", "qty", "price", "mcap")
+
+
+def trade_rows(book: dict, *, side: str | None = None, token: str | None = None,
+               q: str | None = None, since: int | None = None,
+               until: int | None = None, order_by: str = "ts",
+               order_dir: str = "desc", limit: int = 50,
+               offset: int = 0) -> dict:
+    """The trade ledger, filtered and sorted, with the position around it.
+
+    Built from the replay rather than from a second query, so `position_before`
+    and `position_after` are the numbers that actually applied at that trade --
+    which is the whole difference between a trade list and a ledger.
+    """
+    market = book.get("market") or {}
+    rows = []
+    for e in book.get("events") or []:
+        t = e["trade"]
+        m = _trade_market(t, market)
+        rows.append({
+            "ts": e["ts"], "side": e["side"], "action": e["side"].upper(),
+            "token": e["token"], "symbol": e.get("symbol"),
+            "qty": e["qty"], "usd": e["usd"], "price_usd": e["price_usd"],
+            "mcap_usd": m["mcap_usd"], "mcap_basis": m["basis"],
+            "mcap_kind": m["kind"], "liq_usd": m["liq_usd"],
+            "venue": t.get("venue"), "source": t.get("source"),
+            "tx_hash": t.get("tx_hash"), "slot": t.get("slot"),
+            "quote_symbol": t.get("quote_symbol"),
+            "usd_basis": t.get("usd_basis"),
+            "position_before": e["qty_before"], "position_after": e["qty_after"],
+            "cost_before": e["cost_before"], "cost_after": e["cost_after"],
+            "realised_usd": e["realised_here"],
+            "invested_to_date": e["invested_to_date"],
+            # Not recorded anywhere and deliberately not guessed: the webhook
+            # carries balance CHANGES, never balances, so there is no before
+            # and after to report.
+            "wallet_balance_before": None, "wallet_balance_after": None,
+        })
+
+    if side in ("buy", "sell"):
+        rows = [r for r in rows if r["side"] == side]
+    if token:
+        rows = [r for r in rows if r["token"] == token]
+    if since:
+        rows = [r for r in rows if (r["ts"] or 0) >= since]
+    if until:
+        rows = [r for r in rows if (r["ts"] or 0) <= until]
+    if q:
+        needle = q.strip().lower()
+        rows = [r for r in rows if needle in (r["token"] or "").lower()
+                or needle in (r["symbol"] or "").lower()
+                or needle in (r["tx_hash"] or "").lower()]
+
+    keys = {"ts": lambda r: r["ts"] or 0,
+            "usd": lambda r: r["usd"] or 0,
+            "qty": lambda r: r["qty"] or 0,
+            "price": lambda r: r["price_usd"] or 0,
+            "mcap": lambda r: r["mcap_usd"] or 0}
+    rows.sort(key=keys.get(order_by, keys["ts"]),
+              reverse=(order_dir or "desc").lower() != "asc")
+    total = len(rows)
+    return {"rows": rows[offset:offset + limit], "total": total,
+            "limit": limit, "offset": offset, "order_by": order_by,
+            "order_dir": (order_dir or "desc").lower(),
+            "sortable": list(TRADE_SORTS),
+            "truncated": book.get("truncated", False)}
+
+
+TOKEN_SORTS = ("total", "realised", "unrealised", "capital", "roi", "recent",
+               "trades")
+
+
+def token_rows(book: dict, *, status: str | None = None,
+               order_by: str = "total", order_dir: str = "desc",
+               limit: int = 50, offset: int = 0) -> dict:
+    """Token-by-token performance: what was put in, what came back, what is left."""
+    rows = []
+    for b in (book.get("books") or {}).values():
+        total = None
+        if b["realised_usd"] is not None or b["unrealised_usd"] is not None:
+            total = (b["realised_usd"] or 0) + (b["unrealised_usd"] or 0)
+        state = ("OPEN" if b["open"] and not b["sells"] else
+                 "PARTIAL" if b["open"] else "CLOSED")
+        rows.append({
+            "token": b["token"], "symbol": b["symbol"],
+            "buys": b["buys"], "sells": b["sells"],
+            "capital_usd": b["invested_usd"],
+            "realised_usd": b["realised_usd"],
+            "realised_state": b["realised_state"],
+            "realised_why": b.get("realised_why"),
+            "unrealised_usd": b["unrealised_usd"],
+            "total_pnl_usd": total,
+            "roi_pct": b["roi_pct"],
+            "status": state,
+            "qty": b["qty"],
+            "value_usd": b["value_usd"],
+            "price_state": b["price_state"],
+            "first_buy_ts": b["first_buy_ts"],
+            "last_sell_ts": b["last_sell_ts"],
+            "hold_seconds": b["hold_seconds"],
+            "cost_coverage": b["cost_coverage"],
+        })
+    if status:
+        rows = [r for r in rows if r["status"] == status.upper()]
+    keys = {"total": lambda r: r["total_pnl_usd"] or 0,
+            "realised": lambda r: r["realised_usd"] or 0,
+            "unrealised": lambda r: r["unrealised_usd"] or 0,
+            "capital": lambda r: r["capital_usd"] or 0,
+            "roi": lambda r: r["roi_pct"] or 0,
+            "recent": lambda r: r["last_sell_ts"] or r["first_buy_ts"] or 0,
+            "trades": lambda r: (r["buys"] or 0) + (r["sells"] or 0)}
+    rows.sort(key=keys.get(order_by, keys["total"]),
+              reverse=(order_dir or "desc").lower() != "asc")
+    return {"rows": rows[offset:offset + limit], "total": len(rows),
+            "limit": limit, "offset": offset, "order_by": order_by,
+            "order_dir": (order_dir or "desc").lower(),
+            "sortable": list(TOKEN_SORTS)}
+
+
+def replay_for(book: dict, token: str) -> dict:
+    """One token's position, trade by trade, with the phase each event was.
+
+    The question this answers is "how did this wallet actually trade it" --
+    first buy, adds, the peak of the position, partial sells, the exit -- and
+    it is answered from the same replay everything else here is built on.
+    """
+    b = (book.get("books") or {}).get(token)
+    if not b:
+        return {"ok": False, "reason": "no recorded trade in this token"}
+    market = book.get("market") or {}
+    events = b["events"]
+    peak_qty = max((e["qty_after"] for e in events), default=0.0)
+    peak_seen = False
+    rows = []
+    for i, e in enumerate(events):
+        t = e["trade"]
+        m = _trade_market(t, market)
+        phase = "ADD"
+        if e["side"] == "buy" and i == 0:
+            phase = "FIRST BUY"
+        elif e["side"] == "sell":
+            phase = "FINAL EXIT" if e["qty_after"] <= 0 else "PARTIAL SELL"
+        if not peak_seen and e["qty_after"] >= peak_qty > 0:
+            phase += " · POSITION PEAK"
+            peak_seen = True
+        price = e["price_usd"]
+        # Marked at this trade's own price: the only price that was certainly
+        # true at this moment. Labelled, because it is a mark rather than a
+        # measurement of what the rest of the bag was worth.
+        held_value = (e["qty_after"] * price) if price else None
+        rows.append({
+            "ts": e["ts"], "phase": phase, "side": e["side"],
+            "qty": e["qty"], "usd": e["usd"], "price_usd": price,
+            "mcap_usd": m["mcap_usd"], "mcap_basis": m["basis"],
+            "liq_usd": m["liq_usd"],
+            "invested_to_date": e["invested_to_date"],
+            "position_after": e["qty_after"],
+            "cost_after": e["cost_after"],
+            "realised_here": e["realised_here"],
+            "realised_to_date": e["realised_to_date"],
+            "marked_value_usd": held_value,
+            "marked_unrealised_usd": (held_value - e["cost_after"]
+                                      if held_value is not None else None),
+            "tx_hash": t.get("tx_hash"), "venue": t.get("venue"),
+        })
+    return {
+        "ok": True, "token": token, "symbol": b["symbol"],
+        "rows": rows,
+        "open": b["open"], "qty": b["qty"], "value_usd": b["value_usd"],
+        "price_state": b["price_state"], "price_at": b["price_at"],
+        "realised_usd": b["realised_usd"], "unrealised_usd": b["unrealised_usd"],
+        "invested_usd": b["invested_usd"], "avg_entry_usd": b["avg_entry_usd"],
+        "avg_exit_usd": b["avg_exit_usd"],
+        "note": ("Unrealised figures inside the replay are marked at the price "
+                 "of that trade — the only price known to be true at that "
+                 "moment. The current value above uses the latest stored "
+                 "reading."),
+    }
+
+
+def series(book: dict, *, limit: int = 400) -> list[dict]:
+    """Realised P&L over time, cumulative, from the sells that were priced.
+
+    **Realised, not cash flow.** The chart this replaces plotted sells minus
+    buys and called it realised P&L, so a wallet that had just bought showed a
+    plunging line and a wallet that sold a position it was handed showed a
+    vertical one. Neither is a profit. Points are taken at the sells, because
+    that is when a result exists; a buy moves cost, not profit.
+    """
+    out, running, invested = [], 0.0, 0.0
+    for e in book.get("events") or []:
+        if e["side"] == "buy":
+            invested += e["usd"] or 0.0
+            continue
+        if e.get("realised_here") is None:
+            continue
+        running += e["realised_here"]
+        out.append({"ts": e["ts"], "realised_usd": round(running, 2),
+                    "invested_usd": round(invested, 2),
+                    "token": e["token"], "symbol": e.get("symbol")})
+    if len(out) <= limit:
+        return out
+    # Thinned by taking every nth point, keeping the last: a line of four
+    # hundred points and a line of four thousand look identical and one of
+    # them ships four thousand rows to a browser.
+    step = len(out) // limit + 1
+    return out[::step] + [out[-1]]
+
+
+def holdings(book: dict, *, limit: int = 5) -> dict:
+    """What the wallet holds now, biggest first, from the ledger.
+
+    Ranked by CURRENT value where there is a usable price. A holding nobody
+    will quote is listed after the valued ones with its quantity and its cost,
+    never sorted as though it were worth nothing.
+    """
+    rows = []
+    total = 0.0
+    for b in (book.get("books") or {}).values():
+        if not b["open"]:
+            continue
+        rows.append({
+            "token": b["token"], "symbol": b["symbol"], "qty": b["qty"],
+            "value_usd": b["value_usd"], "cost_basis_usd": b["cost_basis_usd"],
+            "invested_usd": b["invested_usd"],
+            "unrealised_usd": b["unrealised_usd"],
+            "unrealised_pct": (100.0 * b["unrealised_usd"] / b["cost_basis_usd"]
+                               if b["unrealised_usd"] is not None
+                               and b["cost_basis_usd"] else None),
+            "roi_pct": b["roi_pct"],
+            "avg_entry_usd": b["avg_entry_usd"], "price_usd": b["price_usd"],
+            "price_state": b["price_state"], "price_age": b["price_age"],
+            "price_source": b["price_source"],
+            "entry_mcap": b["entry_market"].get("mcap_usd"),
+            "entry_mcap_basis": b["entry_market"].get("basis"),
+            "mcap_usd": b["mcap_usd"], "liq_usd": b["liq_usd"],
+            "first_buy_ts": b["first_buy_ts"], "last_buy_ts": b["last_buy_ts"],
+            "age_seconds": b["hold_seconds"],
+            "buys": b["buys"], "sells": b["sells"],
+            "cost_coverage": b["cost_coverage"],
+        })
+        total += b["value_usd"] or 0.0
+    rows.sort(key=lambda r: (r["value_usd"] is None, -(r["value_usd"] or 0)))
+    for r in rows:
+        r["portfolio_pct"] = (100.0 * r["value_usd"] / total
+                              if r["value_usd"] is not None and total else None)
+    return {"rows": rows[:limit], "all": rows, "valued_total_usd": total or None,
+            "note": ("Share of portfolio is over the holdings this ledger can "
+                     "value, not over everything the wallet owns.")}

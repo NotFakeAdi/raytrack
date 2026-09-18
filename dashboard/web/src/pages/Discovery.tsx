@@ -483,7 +483,8 @@ export default function Discovery() {
                   <div className="candidate" key={w.wallet}>
                     <div className="cand-head">
                       <span className="cand-rank">#{w.rank}</span>
-                      <WalletLink chain={w.chain} address={w.wallet} />
+                      <WalletLink chain={w.chain} address={w.wallet}
+                                  from={run ? `discovery:${run}` : "discovery"} />
                       <Badge tone={LABEL_TONE[w.label ?? ""] ?? "muted"}>
                         {w.label ?? "—"}
                       </Badge>
@@ -580,7 +581,8 @@ export default function Discovery() {
                 onRow={(i) => peek("wallet", rows[i].chain, rows[i].wallet)}
                 rows={rows.map((w) => [
                   w.rank ?? "—",
-                  <WalletLink chain={w.chain} address={w.wallet} />,
+                  <WalletLink chain={w.chain} address={w.wallet}
+                              from={run ? `discovery:${run}` : "discovery"} />,
                   <Badge tone={LABEL_TONE[w.label ?? ""] ?? "muted"}
                          title={w.label === THIN
                            ? "RayTrack has too few of its own sightings of this wallet to score it. The scan's facts beside it are real."

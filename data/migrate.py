@@ -191,6 +191,44 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("wallets", "ADD COLUMN observed_capital REAL_"),
     ("wallets", "ADD COLUMN data_quality TEXT_"),
     ("wallets", "ADD COLUMN profile_refreshed_at INT_"),
+    # v24: what a token movement WAS, not just that it happened.
+    #
+    # `token_transfers` finally has a writer (the Helius webhook, for tracked
+    # wallets), and a row that says only "5,000 of this token arrived" cannot
+    # answer the question the table exists for. `kind` is the classification
+    # flows.py produced, `note` is the evidence for it in words, and
+    # `confidence` keeps "one transaction handed this token to 40 wallets"
+    # (likely an airdrop) apart from "it arrived from an address we know
+    # nothing about" -- which is NOT an airdrop and must never be counted as
+    # free value on that guess.
+    ("token_transfers", "ADD COLUMN kind TEXT_"),
+    ("token_transfers", "ADD COLUMN tx_type TEXT_"),
+    ("token_transfers", "ADD COLUMN source TEXT_"),
+    ("token_transfers", "ADD COLUMN signer TEXT_"),
+    ("token_transfers", "ADD COLUMN usd REAL_"),
+    ("token_transfers", "ADD COLUMN note TEXT_"),
+    ("token_transfers", "ADD COLUMN confidence TEXT_"),
+    ("token_transfers", "ADD COLUMN recipients INT_"),
+    # The same for funding: which transaction shape produced the edge.
+    ("funding_edges", "ADD COLUMN kind TEXT_"),
+    ("funding_edges", "ADD COLUMN tx_type TEXT_"),
+    ("funding_edges", "ADD COLUMN source TEXT_"),
+    ("funding_edges", "ADD COLUMN signer TEXT_"),
+    # v24: the market AT THE TRADE, captured when it is free and left NULL
+    # otherwise. `market_basis` is what stops this being read as an entry
+    # market cap that was measured: 'read_at_detection' is the snapshot the
+    # alert took seconds after the buy, 'cached_reading' is the last reading
+    # the bot happened to hold, and a row with neither says so. Nothing here
+    # is ever derived at write time -- a derivation belongs beside the number
+    # it was derived from, where a reader can see it.
+    ("trades", "ADD COLUMN mcap_usd REAL_"),
+    ("trades", "ADD COLUMN liq_usd REAL_"),
+    ("trades", "ADD COLUMN market_ts INT_"),
+    ("trades", "ADD COLUMN market_basis TEXT_"),
+    ("trades", "ADD COLUMN slot INT_"),
+    # How `usd` was arrived at: the stablecoin it was paid in, a SOL price
+    # under half an hour old, the card's own figure, or nothing at all.
+    ("trades", "ADD COLUMN usd_basis TEXT_"),
     # v22: the pinned notification message. A daily report pins itself so
     # every member is notified -- Telegram has no API to list non-admin
     # members, so a pin is the only mechanism that reaches all of them --

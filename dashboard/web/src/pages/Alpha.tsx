@@ -236,7 +236,8 @@ function FeedList({ rows, sort, reviewed, peek }: {
                     </Badge>
                     {e.chain && <Chain chain={e.chain} />}
                     {e.wallet && e.chain && (
-                      <WalletLink chain={e.chain} address={e.wallet} />
+                      <WalletLink chain={e.chain} address={e.wallet}
+                                  from={e.alert_id ? `alert:${e.alert_id}` : "alpha"} />
                     )}
                     {e.token && e.chain && (
                       <TokenLink chain={e.chain} token={e.token} symbol={e.symbol} />

@@ -18,6 +18,7 @@ comparing the card with their own exchange would be right to say it was wrong.
 """
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 
 from . import prices
@@ -107,6 +108,23 @@ class Position:
     bought_qty_priced: float = 0.0
     sold_qty_priced: float = 0.0
 
+    # How much of what is HELD right now carried a cost. The open bag is a
+    # mixture -- some bought at a known price, some arrived from a buy nobody
+    # could value -- and a realised figure taken over the whole quantity
+    # charges a known cost against an unknown one. Tracked so a sale can be
+    # split along the share that is actually accounted for.
+    priced_qty: float = 0.0
+
+    # Money that came back out of a part of the bag whose cost was never
+    # known. It is proceeds, and it is deliberately NOT profit: reporting it
+    # as profit is how a wallet that was handed its position outranks one that
+    # paid for it.
+    unbacked_proceeds_usd: float = 0.0
+
+    # Sells that moved tokens and could not be valued. The reason a realised
+    # figure can be complete-looking and still be a floor.
+    unpriced_exits: int = 0
+
 
 def build(trades: list, *, chain: str = "", wallet: str = "",
           token: str = "") -> Position:
@@ -117,6 +135,41 @@ def build(trades: list, *, chain: str = "", wallet: str = "",
     realise against a cost basis that did not exist yet. Rows come back from
     the database in whatever order the index offers, so this cannot be left to
     the caller.
+
+    The final state of `replay()`, so the number a wallet page shows beside a
+    trade and the number stored on the position row are the same arithmetic
+    rather than two functions that agree today.
+    """
+    events = replay(trades, chain=chain, wallet=wallet, token=token)
+    return events[-1]["position"] if events else Position(
+        chain=chain or (_get(trades[0], "chain") if trades else ""),
+        wallet=wallet, token=token)
+
+
+def replay(trades: list, *, chain: str = "", wallet: str = "",
+           token: str = "") -> list[dict]:
+    """Every trade in order, with the position AS IT WAS after each one.
+
+    What a trade-by-trade reconstruction needs and a final total cannot give:
+    how big the bag was before this sell, what had been invested by then, what
+    was realised at that point. The running figures are the same ones `build`
+    ends with, because they ARE the ones `build` ends with.
+
+    Two rules here that the flat version got wrong, both of which move money:
+
+    **An unpriced sell still takes its basis out of the bag.** Leaving the cost
+    behind while the quantity leaves raises the average entry on every exit
+    nobody could price, so a wallet that sold half its position at an
+    unquotable moment then shows a higher entry than it paid -- and a smaller
+    profit than it made -- for the rest of the position's life.
+
+    **Realised P&L is taken over the PRICED share of the bag only.** A position
+    half bought with a known cost and half without has a known cost for half of
+    it; charging the whole sale against an average computed over the whole
+    quantity divides a real cost by an inflated denominator, which understates
+    the entry and overstates the profit. The priced share is tracked
+    separately, the sale is split along it, and the proceeds of the unpriced
+    share are reported as `unbacked_proceeds_usd` rather than as profit.
     """
     rows = sorted(trades, key=lambda t: (_ts(t) or 0, _get(t, "tx_hash") or ""))
     # Spelled out rather than as a conditional expression: `a or b if c else d`
@@ -126,6 +179,7 @@ def build(trades: list, *, chain: str = "", wallet: str = "",
     if not chain and rows:
         chain = _get(rows[0], "chain") or ""
     p = Position(chain=chain, wallet=wallet, token=token)
+    out: list[dict] = []
 
     for t in rows:
         side = _get(t, "side")
@@ -134,6 +188,9 @@ def build(trades: list, *, chain: str = "", wallet: str = "",
         ts = _ts(t)
         if not qty or qty <= 0:
             continue
+
+        before_qty, before_cost = p.qty, p.cost_basis_usd
+        realised_here = None
 
         if side == "buy":
             p.buys += 1
@@ -144,6 +201,7 @@ def build(trades: list, *, chain: str = "", wallet: str = "",
                 p.invested_usd += usd
                 p.bought_qty_priced += qty
                 p.cost_basis_usd += usd
+                p.priced_qty += qty
             if p.first_entry_ts is None or (ts and ts < p.first_entry_ts):
                 p.first_entry_ts = ts
             if ts and (p.last_entry_ts is None or ts > p.last_entry_ts):
@@ -157,30 +215,67 @@ def build(trades: list, *, chain: str = "", wallet: str = "",
             # the quantity negative.
             sold = min(qty, p.qty) if p.qty > 0 else 0.0
             unbacked = qty - sold
-            avg = (p.cost_basis_usd / p.qty) if p.qty > 0 else 0.0
+            # The average of what was PRICED, and the share of the bag that
+            # carried a cost at all.
+            avg = (p.cost_basis_usd / p.priced_qty) if p.priced_qty > 0 else 0.0
+            share = (p.priced_qty / p.qty) if p.qty > 0 else 0.0
+            priced_out = min(p.priced_qty, sold * share)
 
             p.sold_qty += qty
             p.qty = max(0.0, p.qty - qty)
+            p.priced_qty = max(0.0, p.priced_qty - priced_out)
+            # The cost leaves the bag whether or not the sale could be valued.
+            p.cost_basis_usd = max(0.0, p.cost_basis_usd - avg * priced_out)
+
             if usd is not None:
                 p.priced_sells += 1
                 p.proceeds_usd += usd
                 p.sold_qty_priced += qty
-                # Realised only against the part that had a cost. The unbacked
-                # remainder is proceeds with no basis, and counting it as pure
-                # profit would flatter a wallet that was airdropped its bag.
-                if sold > 0 and avg:
-                    backed_usd = usd * (sold / qty) if qty else usd
-                    p.realised_usd += backed_usd - (avg * sold)
-                p.cost_basis_usd = max(0.0, p.cost_basis_usd - avg * sold)
+                if priced_out > 0 and avg:
+                    backed_usd = usd * (priced_out / qty) if qty else usd
+                    realised_here = backed_usd - (avg * priced_out)
+                    p.realised_usd += realised_here
+                # Proceeds from the part of the bag whose cost was never
+                # known. Not profit: we do not know what it cost.
+                loose = usd * (1 - (priced_out / qty if qty else 0))
+                if loose > 0:
+                    p.unbacked_proceeds_usd += loose
+            else:
+                p.unpriced_exits += 1
             if unbacked:
                 p.evidence.setdefault("unbacked_sells", 0)
                 p.evidence["unbacked_sells"] += 1
             if ts and (p.last_exit_ts is None or ts > p.last_exit_ts):
                 p.last_exit_ts = ts
 
+        out.append({
+            "trade": t, "ts": ts, "side": side, "qty": qty, "usd": usd,
+            "price_usd": (usd / qty if usd is not None and qty else None),
+            "qty_before": before_qty, "qty_after": p.qty,
+            "cost_before": before_cost, "cost_after": p.cost_basis_usd,
+            "invested_to_date": p.invested_usd,
+            "realised_here": realised_here,
+            "realised_to_date": p.realised_usd,
+            "position": _snapshot(p),
+        })
+
     if p.buys and not p.priced_buys:
         p.evidence["cost"] = "no buy carried a price"
-    return p
+    if out:
+        out[-1]["position"] = p
+    return out
+
+
+def _snapshot(p: Position) -> Position:
+    """A copy of the running position, so an event keeps the state it saw.
+
+    `evidence` is copied rather than shared: it accumulates as the replay goes
+    on, and a shared reference would let a later trade rewrite what an earlier
+    event reported.
+    """
+    clone = copy.copy(p)
+    clone.evidence = dict(p.evidence)
+    return clone
 
 
 def value_with(p: Position, price: prices.Price, *,

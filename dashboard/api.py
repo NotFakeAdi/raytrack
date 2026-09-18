@@ -31,8 +31,8 @@ from data import deploy_store
 from services import deploy_export, deploy_settings
 from services import (coverage, dormant, ordering, query_service,
                       tracking_service, wallet_discovery, wallet_export,
-                      wallet_intel, wallet_perf, wallet_tracking,
-                      watch_service)
+                      wallet_intel, wallet_ledger, wallet_perf, wallet_terminal,
+                      wallet_tracking, watch_service)
 
 router = APIRouter(prefix="/admin/api", tags=["admin"])
 
@@ -574,6 +574,151 @@ def wallet_detail(chain: str, address: str, explain: int = 0,
         from ai import enrich
         out["enrichment"] = enrich.for_wallet(chain, address)
     return out
+
+
+# ---------------------------------------------------------------------------
+# The wallet intelligence terminal (v33).
+#
+# ONE route builds the page. The alternative -- a request per panel -- is the
+# polling storm §23 forbids and the thing `test_the_command_centre_is_one_
+# request` pins one page over: eighteen sections on a ninety-second refresh is
+# eighteen clocks, and every one of them re-reads the same ledger.
+#
+# The paged readers below exist for the tables an operator drives (trades,
+# tokens, activity, the replay). They share the ledger through the response
+# cache, so paging a trade table does not recompute the accounting.
+# ---------------------------------------------------------------------------
+
+
+def _book(chain: str, address: str):
+    """The ledger for one wallet, kept for a few seconds.
+
+    Every paged reader below needs the same replay, and a table being sorted
+    is several requests in a row. Short enough that nothing on screen is
+    meaningfully old.
+    """
+    return _cached(("wallet-ledger", chain, address), 15,
+                   lambda: wallet_ledger.ledger(chain, address))
+
+
+@router.get("/wallets/{chain}/{address}/intelligence")
+def wallet_intelligence(chain: str, address: str,
+                        source: str | None = Query(None, alias="from"),
+                        sections: str | None = None,
+                        view: str | None = None,
+                        replay: str | None = None,
+                        trades_limit: int = Query(50, ge=1, le=500),
+                        activity_limit: int = Query(60, ge=1, le=500),
+                        outcome_order: str = Query("pnl"),
+                        authorization: str | None = Header(default=None)):
+    """Everything the wallet page shows, in one call.
+
+    `from` carries the investigation context -- `alert:91`, `token:<ca>`,
+    `dormant`, `discovery:12` -- and is RESOLVED against the record rather than
+    rendered from the query string, so the caption cannot claim something the
+    store does not hold.
+    """
+    _auth(authorization)
+    if view == "quick":
+        return wallet_terminal.quick(chain, address, source)
+    want = [s.strip() for s in (sections or "").split(",") if s.strip()]
+    bad = [s for s in want if s not in wallet_terminal.SECTIONS]
+    if bad:
+        raise HTTPException(400, f"unknown section(s) {bad}; available "
+                                 f"{list(wallet_terminal.SECTIONS)}")
+    return _cached(
+        ("wallet-intel", chain, address, source, tuple(want), replay,
+         trades_limit, activity_limit, outcome_order), 15,
+        lambda: wallet_terminal.intelligence(
+            chain, address, source=source, sections=want or None,
+            trades_limit=trades_limit, activity_limit=activity_limit,
+            replay_token=replay, outcome_order=outcome_order))
+
+
+@router.get("/wallets/{chain}/{address}/intelligence/trades")
+def wallet_intelligence_trades(chain: str, address: str,
+                               side: str | None = None,
+                               token: str | None = None,
+                               q: str | None = None,
+                               since: int | None = None,
+                               until: int | None = None,
+                               order_by: str = Query("ts"),
+                               order_dir: str = Query("desc"),
+                               limit: int = Query(50, ge=1, le=500),
+                               offset: int = Query(0, ge=0),
+                               authorization: str | None = Header(default=None)):
+    """The trade ledger, sorted and filtered by the DATABASE's own replay.
+
+    `sortable` travels with the rows for the same reason the wallet list serves
+    its keys: a column header that sorts the fetched page while claiming to
+    sort the set is the bug that parameter exists to remove.
+    """
+    _auth(authorization)
+    if order_by not in wallet_ledger.TRADE_SORTS:
+        raise HTTPException(400, f"order_by must be one of "
+                                 f"{list(wallet_ledger.TRADE_SORTS)}")
+    return wallet_ledger.trade_rows(
+        _book(chain, address), side=side, token=token, q=q, since=since,
+        until=until, order_by=order_by, order_dir=order_dir, limit=limit,
+        offset=offset)
+
+
+@router.get("/wallets/{chain}/{address}/intelligence/tokens")
+def wallet_intelligence_tokens(chain: str, address: str,
+                               status: str | None = None,
+                               order_by: str = Query("total"),
+                               order_dir: str = Query("desc"),
+                               limit: int = Query(50, ge=1, le=500),
+                               offset: int = Query(0, ge=0),
+                               authorization: str | None = Header(default=None)):
+    """Token-by-token performance for one wallet."""
+    _auth(authorization)
+    if order_by not in wallet_ledger.TOKEN_SORTS:
+        raise HTTPException(400, f"order_by must be one of "
+                                 f"{list(wallet_ledger.TOKEN_SORTS)}")
+    return wallet_ledger.token_rows(
+        _book(chain, address), status=status, order_by=order_by,
+        order_dir=order_dir, limit=limit, offset=offset)
+
+
+@router.get("/wallets/{chain}/{address}/intelligence/activity")
+def wallet_intelligence_activity(chain: str, address: str,
+                                 kinds: str | None = None,
+                                 since: int | None = None,
+                                 limit: int = Query(60, ge=1, le=500),
+                                 offset: int = Query(0, ge=0),
+                                 authorization: str | None = Header(default=None)):
+    """Trades, transfers, funding, alerts and deployments on one clock."""
+    _auth(authorization)
+    want = [k.strip().upper() for k in (kinds or "").split(",") if k.strip()]
+    bad = [k for k in want if k not in wallet_terminal.ACTIVITY_KINDS]
+    if bad:
+        raise HTTPException(400, f"unknown kind(s) {bad}; available "
+                                 f"{list(wallet_terminal.ACTIVITY_KINDS)}")
+    return wallet_terminal.activity(chain, address, _book(chain, address),
+                                    kinds=want or None, since=since,
+                                    limit=limit, offset=offset)
+
+
+@router.get("/wallets/{chain}/{address}/intelligence/replay")
+def wallet_intelligence_replay(chain: str, address: str, token: str,
+                               authorization: str | None = Header(default=None)):
+    """How this wallet traded ONE token: first buy, adds, peak, exits."""
+    _auth(authorization)
+    return wallet_ledger.replay_for(_book(chain, address), token)
+
+
+@router.get("/wallets/{chain}/{address}/intelligence/outcomes")
+def wallet_intelligence_outcomes(chain: str, address: str,
+                                 order_by: str = Query("pnl"),
+                                 limit: int = Query(10, ge=1, le=100),
+                                 authorization: str | None = Header(default=None)):
+    """Top wins and top losses, from realised results only."""
+    _auth(authorization)
+    if order_by not in ("pnl", "roi", "capital"):
+        raise HTTPException(400, "order_by must be pnl, roi or capital")
+    return wallet_ledger.outcomes(_book(chain, address), order_by=order_by,
+                                  limit=limit)
 
 
 @router.get("/signals/recent")

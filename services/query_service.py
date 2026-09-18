@@ -1428,19 +1428,18 @@ def _symbols(chain: str, tokens: list[str]) -> dict[str, str]:
 
 
 def _realised_series(chain: str, wallet: str) -> list[dict]:
-    """Cumulative realised PnL over time, from the sells that were priced.
+    """Cumulative realised PnL over time, from the ledger.
 
-    Unpriced sells are SKIPPED, not counted as zero -- a line that dips because
-    nothing would quote the token is a chart telling a lie about a trader.
+    It used to be sells minus buys -- which is CASH FLOW, not realised profit,
+    and the panel above it said "Realised PnL over time". A wallet that had
+    just bought showed a line falling off a cliff; a wallet that sold a bag it
+    was airdropped showed one going vertical. Neither had made or lost
+    anything. `services/wallet_ledger` owns the arithmetic now, so the chart
+    and the figures beside it cannot disagree.
     """
-    rows = engine.query(
-        "SELECT ts, token, side, usd FROM trades WHERE chain=? AND wallet=? "
-        "AND usd IS NOT NULL ORDER BY ts LIMIT 500", (chain, wallet))
-    running, out = 0.0, []
-    for r in rows:
-        running += float(r["usd"] or 0) * (1 if r["side"] == "sell" else -1)
-        out.append({"ts": r["ts"], "cum_usd": round(running, 2)})
-    return out
+    from services import wallet_ledger
+    return [{"ts": p["ts"], "cum_usd": p["realised_usd"]}
+            for p in wallet_ledger.series(wallet_ledger.ledger(chain, wallet))]
 
 
 def _wallet_timeline(trades, funding_in, funding_out, alerts) -> list[dict]:

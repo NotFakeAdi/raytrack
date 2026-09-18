@@ -184,7 +184,7 @@ export default function Rankings() {
       label: "Wallet",
       cell: (r) => (
         <span>
-          <WalletLink chain={r.chain} address={r.wallet} /> <Chain chain={r.chain} />
+          <WalletLink chain={r.chain} address={r.wallet} from="rankings" /> <Chain chain={r.chain} />
         </span>
       ),
       sort: (r) => r.wallet,

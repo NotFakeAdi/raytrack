@@ -189,7 +189,8 @@ export default function Alerts() {
                   </span>,
                   wallet: a.lead_wallet
                     ? <span>
-                        <WalletLink chain={a.chain} address={a.lead_wallet.wallet} />
+                        <WalletLink chain={a.chain} address={a.lead_wallet.wallet}
+                                    from={`alert:${a.id}`} />
                         {a.wallets_involved > 1 && (
                           <span className="muted small"> +{a.wallets_involved - 1}</span>
                         )}

@@ -124,8 +124,17 @@ def get_token(chain: str, address: str) -> dict | None:
 
 # --------------------------------------------------------------- ledger ---
 
+# The v24 columns a caller may attach to a trade: what the market was at the
+# moment, and how the dollar figure was arrived at. Named here so the INSERT
+# and the callers cannot drift, and every one of them is nullable -- a trade
+# nobody could price a market for is a trade with no market cap, never one
+# with a market cap of zero.
+TRADE_EXTRAS = ("mcap_usd", "liq_usd", "market_ts", "market_basis", "slot",
+                "usd_basis")
+
+
 @safe(0)
-def record_trade(trade) -> int:
+def record_trade(trade, **extra) -> int:
     """One trade, idempotently.
 
     The unique key is (chain, tx_hash, wallet, token, side), which makes replay
@@ -133,17 +142,21 @@ def record_trade(trade) -> int:
     not answered about quickly enough, and the EVM sweep re-reads a block range
     whenever a cursor write loses a race.
     """
+    cols = [k for k in TRADE_EXTRAS if extra.get(k) is not None]
+    tail = "".join(f",{c}" for c in cols)
+    marks = "".join(",?" for _ in cols)
     # affected(), not execute(): 1 means this trade is NEW and 0 means it was
     # already stored. Callers fold a trade into a position only when it is new,
     # so the difference is the difference between a correct position and one
     # that counts a redelivered webhook twice.
     return engine.affected(
-        "INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,price_usd,"
-        "quote_symbol,ts,venue,source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
-        "ON CONFLICT (chain,tx_hash,wallet,token,side) DO NOTHING",
+        f"INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,price_usd,"
+        f"quote_symbol,ts,venue,source{tail}) "
+        f"VALUES(?,?,?,?,?,?,?,?,?,?,?,?{marks}) "
+        f"ON CONFLICT (chain,tx_hash,wallet,token,side) DO NOTHING",
         (trade.chain, trade.tx_hash, trade.wallet, trade.token, trade.side,
          trade.qty, trade.usd, trade.price_usd, trade.quote_symbol,
-         trade.ts, trade.venue, trade.source))
+         trade.ts, trade.venue, trade.source, *[extra[c] for c in cols]))
 
 
 @safe(0)
@@ -155,6 +168,71 @@ def record_transfer(t) -> int:
         "DO NOTHING",
         (t.chain, t.tx_hash, t.log_index, t.token, t.from_address,
          t.to_address, t.amount, t.amount_ui, t.ts))
+
+
+@safe(0)
+def record_flow(chain: str, row: dict) -> int:
+    """One token movement that was NOT a trade, with what it was.
+
+    Written from the webhook for tracked wallets (`flows.read`). Kept in
+    `token_transfers` rather than in a new table because that is what the
+    table is -- what changed is that something finally writes it, and that a
+    row now carries the classification and the evidence for it.
+
+    Addresses go through `norm_address`, which folds EVM and leaves Solana
+    alone. `intel/funding.py` lower-cased unconditionally, which would have
+    corrupted every base58 address it stored; it had no caller, so the bug was
+    latent until this became the thing that calls it.
+    """
+    token = norm_address(chain, row.get("token") or "")
+    if not token or not row.get("sig"):
+        return 0
+    inbound = row.get("direction") == "in"
+    other = norm_address(chain, row.get("counterparty") or "") or None
+    wallet = norm_address(chain, row.get("wallet") or "")
+    return engine.affected(
+        "INSERT INTO token_transfers(chain,tx_hash,log_index,token,"
+        "from_address,to_address,amount,amount_ui,ts,kind,tx_type,source,"
+        "signer,usd,note,confidence,recipients) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT (chain,tx_hash,log_index,token,from_address,to_address) "
+        "DO NOTHING",
+        (chain, row["sig"], -1, token,
+         other if inbound else wallet, wallet if inbound else other,
+         None, row.get("qty"), row.get("ts"), row.get("kind"),
+         row.get("tx_type"), row.get("source"),
+         norm_address(chain, row.get("signer") or "") or None,
+         row.get("usd"), row.get("why") or None,
+         row.get("confidence"), row.get("recipients")))
+
+
+@safe(0)
+def record_funding(chain: str, row: dict) -> int:
+    """One funding hop: value in or out that was not a trade.
+
+    `is_exchange` is stamped from `intel.funding`'s list at write time, so a
+    later reader cannot forget to ask -- a shared exchange funder relates
+    millions of wallets and is the one relationship this codebase refuses to
+    draw a conclusion from.
+    """
+    src = norm_address(chain, row.get("src") or "")
+    dst = norm_address(chain, row.get("dst") or "")
+    if not src or not dst or src == dst or not row.get("sig"):
+        return 0
+    try:
+        from intel.funding import is_exchange
+        cex = 1 if (is_exchange(chain, src) or is_exchange(chain, dst)) else 0
+    except Exception:                                        # noqa: BLE001
+        cex = 0
+    return engine.affected(
+        "INSERT INTO funding_edges(chain,src,dst,asset,amount,usd,tx_hash,ts,"
+        "confidence,is_exchange,kind,tx_type,source,signer) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT (chain,src,dst,tx_hash) DO NOTHING",
+        (chain, src, dst, row.get("asset"), row.get("amount"), row.get("usd"),
+         row["sig"], row.get("ts"), "high", cex, row.get("kind"),
+         row.get("tx_type"), row.get("source"),
+         norm_address(chain, row.get("signer") or "") or None))
 
 
 @safe(0)
@@ -179,7 +257,7 @@ def record_transaction(tx) -> None:
 
 
 @safe(0)
-def ingest_trade(trade) -> int:
+def ingest_trade(trade, **extra) -> int:
     """Record a trade and fold it into the position -- but only once.
 
     The pairing exists here rather than at the call sites because getting it
@@ -187,7 +265,7 @@ def ingest_trade(trade) -> int:
     position that is merely wrong, with no error anywhere, and the number it
     produces looks entirely reasonable.
     """
-    n = record_trade(trade)
+    n = record_trade(trade, **extra)
     if n:
         apply_trade_to_position(trade)
     return n
@@ -195,18 +273,56 @@ def ingest_trade(trade) -> int:
 
 @safe()
 def apply_trade_to_position(trade) -> None:
-    """Fold one trade into the running position.
+    """Bring this (wallet, token) position up to date with its trades.
 
-    Deliberately simple and deliberately honest about it: quantity is exact,
-    cost is only accumulated from trades that were actually priced. A buy whose
-    quote side could not be valued adds to `qty` and not to `cost_usd`, so an
-    average entry computed from this is an average of what WAS priced -- which
-    is the same rule the scan card's entry line follows, and the reason it
-    prints its coverage.
+    **Rebuilt from the token's trades, not adjusted in place**, and by the one
+    function that owns average-cost accounting (`intel.positions.build`). Two
+    reasons, and the second is the one that was actually costing money:
+
+    * An in-place adjustment has to trust the position's current average cost,
+      which is exactly the number a duplicate or an out-of-order arrival
+      corrupts. Both happen here -- Helius redelivers, the EVM sweep re-reads a
+      block range -- and a rebuild is idempotent by construction.
+    * There were THREE implementations of average cost in this repository
+      (here, `intel/positions.py`, `intel/incremental.py`), and they disagreed
+      about the two cases that matter: an unpriced sell (this one left its cost
+      in the bag, so the average entry drifted upward on every exit nobody
+      could price) and a position with a mix of priced and unpriced buys (this
+      one divided the priced cost by the whole quantity, which understates the
+      average entry and therefore OVERSTATES realised profit). "Two places
+      deciding one fact will drift" -- they had.
+
+    A store without `intel/` still works: the fold below is the old arithmetic,
+    kept as a fallback so the durable store stays additive rather than becoming
+    a dependency of the alert path.
     """
     if not trade.qty:
         return
     now = _now()
+    try:
+        from intel import positions as _positions
+        rows = engine.query(
+            "SELECT tx_hash, token, side, qty, usd, price_usd, ts FROM trades "
+            "WHERE chain=? AND wallet=? AND token=? ORDER BY ts",
+            (trade.chain, trade.wallet, trade.token)) or []
+        p = _positions.build(rows, chain=trade.chain, wallet=trade.wallet,
+                             token=trade.token)
+        engine.execute(
+            "INSERT INTO positions(chain,wallet,token,qty,cost_usd,"
+            "realised_usd,buys,sells,opened_ts,closed_ts,updated_ts) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT (chain,wallet,token) DO UPDATE SET qty=excluded.qty, "
+            "cost_usd=excluded.cost_usd, realised_usd=excluded.realised_usd, "
+            "buys=excluded.buys, sells=excluded.sells, "
+            "opened_ts=COALESCE(excluded.opened_ts, positions.opened_ts), "
+            "closed_ts=excluded.closed_ts, updated_ts=excluded.updated_ts",
+            (trade.chain, trade.wallet, trade.token, p.qty, p.cost_basis_usd,
+             p.realised_usd, p.buys, p.sells, p.first_entry_ts,
+             None if p.is_open else p.last_exit_ts, now), write=True)
+        return
+    except Exception as e:                                   # noqa: BLE001
+        print("[position rebuild]", type(e).__name__, str(e)[:120])
+
     row = engine.one(
         "SELECT qty, cost_usd, realised_usd, buys, sells, opened_ts FROM "
         "positions WHERE chain=? AND wallet=? AND token=?",
@@ -520,6 +636,30 @@ def due_performance(limit: int = 30) -> list[dict]:
         "JOIN alerts a ON a.id = p.alert_id "
         "WHERE p.status='pending' AND p.due_ts<=? ORDER BY p.due_ts LIMIT ?",
         (_now(), limit))
+
+
+# What a MEASURED horizon looks like in SQL, written once.
+#
+# `record_performance` below stores 'ok' when a reading landed and
+# 'unreadable' when nothing would quote the token. Five readers across
+# `services/` filtered `status='done'` instead -- a value nothing has ever
+# written -- so every outcome in the dashboard read as ungraded: win rates,
+# median ROI, the consistency ranking, the discovery stats and the outcome
+# column on a wallet's alerts. The bot was measuring the horizons, storing
+# them, and then failing to find them.
+#
+# It survived because the TESTS inserted `status='done'` by hand, so every
+# reader was asserted against a spelling the writer does not produce. This
+# constant exists so there is one place that decides, and 'done' stays in it
+# for the rows those older fixtures wrote.
+MEASURED_STATUSES = ("ok", "done")
+MEASURED_SQL = "status IN ('ok','done')"
+
+
+def measured_sql(alias: str = "") -> str:
+    """`status IN (...)`, optionally qualified by a table alias."""
+    prefix = f"{alias}." if alias else ""
+    return f"{prefix}status IN ('ok','done')"
 
 
 @safe()

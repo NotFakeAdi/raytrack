@@ -38,7 +38,7 @@ export function hitHref(h: Hit): string {
     case "deployment":
       return `/admin/tokens/${h.chain}/${h.id}`;
     case "wallet":
-      return `/admin/wallets/${h.chain}/${h.id}`;
+      return `/admin/wallets/${h.chain}/${h.id}?from=search`;
     case "alert":
       return `/admin/alerts/${h.id}`;
     case "scan": {

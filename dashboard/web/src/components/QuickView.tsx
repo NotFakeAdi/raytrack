@@ -14,10 +14,11 @@
 // reaches a provider: every route here is a stored read.
 
 import { useEffect, useRef } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { REFRESH, useLive } from "../lib/refresh";
 import { useUrlState } from "../lib/urlstate";
 import { exportToken, exportWallet, type Status } from "../lib/intel";
+import { intelPath, walletHref, type QuickIntel } from "../lib/walletintel";
 import { ExportMenu, StatusControl } from "./WalletActions";
 import { PinButton } from "./Workspace";
 import {
@@ -164,66 +165,150 @@ function TokenBody({ chain, token }: { chain: string; token: string }) {
 
 // -------------------------------------------------------------- wallet ----
 
-interface WalletPeek {
-  chain: string; address: string;
-  status: { status: string } | null;
-  discovery: { score: { score: number | null } };
-  trust: { score: number | null; band: string };
-  registry: { worth_usd?: number | null; discovery_count?: number | null;
-              unique_tokens?: number | null; last_seen?: number | null } | null;
-  tracked: { tier: string | null } | null;
-  deployments: { token: string; symbol: string | null; deployed_at: number | null;
-                 detected_at: number; disposition: string | null }[];
-}
-
+/**
+ * The wallet drawer: why it was found, what it is worth, what it holds.
+ *
+ * Deliberately NOT a smaller copy of the wallet page. The question here is
+ * "is this worth opening", so it leads with the event that produced the
+ * wallet and the money, and carries no tables at all. It reads the same
+ * intelligence route the page does, in its `view=quick` form, so the two can
+ * never disagree about a figure they both show.
+ */
 function WalletBody({ chain, address }: { chain: string; address: string }) {
-  const live = useLive<WalletPeek>(`/intel/wallets/${chain}/${address}`,
-                                   { interval: REFRESH.steady });
+  const [params] = useSearchParams();
+  const from = params.get("from") ?? undefined;
+  const live = useLive<QuickIntel>(
+    intelPath(chain, address, from, { view: "quick" }),
+    { interval: REFRESH.steady });
   const w = live.data;
   if (!w) return <Pending error={live.error} />;
-  const status = (w.status?.status ?? "OBSERVED") as Status;
+  if (!w.ok) return <p className="muted">{w.reason ?? "Nothing stored for this wallet."}</p>;
+  const p = w.profile;
+  const f = w.financials;
+  const status = ((p.status?.status ?? "OBSERVED") as Status);
+  const found = w.found;
+  const href = walletHref(chain, address, from);
   return (
     <>
       <div className="addr small">
         <Chain chain={chain} /> <code>{short(address, 8, 6)}</code> <Copy value={address} />
       </div>
+      {found ? (
+        <div className="peek-found">
+          <b>{(found.signal ?? found.found_from_type ?? "sighting")
+            .replace(/_/g, " ").toLowerCase()}</b>
+          {found.token && (
+            <>
+              {" on "}
+              <Link to={`/admin/tokens/${chain}/${found.token}`}>
+                {found.symbol ?? short(found.token, 4, 4)}
+              </Link>
+            </>
+          )}
+          <div className="muted small">
+            {found.capital_usd != null ? `${usd(found.capital_usd)} in` : "size not priced"}
+            {found.entry_mcap != null ? ` at ${usd(found.entry_mcap)} MC` : ""}
+            {found.detected_at ? ` · ${ago(found.detected_at)} ago` : ""}
+          </div>
+        </div>
+      ) : (
+        <p className="muted small">No sighting recorded — RayTrack has never
+          seen this wallet on an alert or a scan.</p>
+      )}
+      {w.opened_from?.label && (
+        <Field label="Opened from" value={w.opened_from.label} />
+      )}
       <Field label="Status" value={String(status).toLowerCase()} />
-      <Field label="Tracked by the bot" value={w.tracked ? `yes · ${w.tracked.tier ?? "?"}-tier` : "no"} />
-      <Field label="Discovery value" value={w.discovery?.score?.score != null
-        ? w.discovery.score.score.toFixed(0) : "not enough sightings"} />
-      <Field label="Trust" value={w.trust?.score != null
-        ? `${w.trust.score.toFixed(0)} · ${w.trust.band}` : "too little evidence"} />
-      <Field label="Worth" value={w.registry?.worth_usd != null ? usd(w.registry.worth_usd) : "not measured"} />
-      <Field label="Sightings" value={`${num(w.registry?.discovery_count ?? null)} across ${num(w.registry?.unique_tokens ?? null)} tokens`} />
-      {w.registry?.last_seen ? <Field label="Last seen" value={`${ago(w.registry.last_seen)} ago`} /> : null}
-      {(w.deployments ?? []).length > 0 && (
+      <Field label="Tracked by the bot"
+             value={p.tracked ? `yes · ${p.tracked.tier ?? "?"}-tier` : "no"} />
+      <Field label="Portfolio (last read)" value={p.portfolio_usd != null
+        ? usd(p.portfolio_usd) : "not measured"} />
+      <Field label="Ledger value" value={f.value_usd != null ? usd(f.value_usd)
+        : "no open position could be valued"} />
+      <Field label="Realised PnL" value={f.realised_usd != null
+        ? usd(f.realised_usd) : "no sell recorded"} />
+      <Field label="Unrealised PnL" value={f.unrealised_usd != null
+        ? `${usd(f.unrealised_usd)}${f.holding_verified ? "" : " (if still held)"}`
+        : "not measured"} />
+      <Field label="30D PnL" value={<Horizon row={w.pnl_30d} />} />
+      <Field label="60D PnL" value={<Horizon row={w.pnl_60d} />} />
+      <Field label="Positions" value={`${num(f.open_positions)} open · ${num(f.trades)} trades`} />
+      {(w.holdings ?? []).length > 0 && (
         <>
-          <h4>Deployed</h4>
+          <h4>Top holdings</h4>
           <ul className="tiny-list">
-            {w.deployments.slice(0, 6).map((x) => (
-              <li key={x.token}>
-                <Link to={`/admin/deployments/${chain}/${x.token}`}>${x.symbol ?? short(x.token, 4, 4)}</Link>
-                {" · "}{ago(x.deployed_at ?? x.detected_at)} ago
-                {x.disposition ? ` · ${x.disposition.replace(/_/g, " ").toLowerCase()}` : ""}
+            {w.holdings.map((h) => (
+              <li key={h.token}>
+                <Link to={`/admin/tokens/${chain}/${h.token}`}>
+                  {h.symbol ?? short(h.token, 4, 4)}
+                </Link>
+                {" · "}{h.value_usd != null ? usd(h.value_usd) : "not priced"}
+                {h.unrealised_usd != null && (
+                  <span className={h.unrealised_usd >= 0 ? "ok" : "bad"}>
+                    {" "}{usd(h.unrealised_usd)}
+                  </span>
+                )}
               </li>
             ))}
           </ul>
         </>
       )}
+      {w.latest_alert && (
+        <Field label="Latest alert" value={
+          <Link to={`/admin/alerts/${w.latest_alert.id}`}>
+            {w.latest_alert.alert_type} · {ago(w.latest_alert.triggered_at)} ago
+          </Link>
+        } />
+      )}
+      {w.last_activity && (
+        <Field label="Last activity" value={
+          `${w.last_activity.kind.toLowerCase()} · ${ago(w.last_activity.ts)} ago`} />
+      )}
+      <Field label="Data" value={
+        <span className="muted small">
+          {num(w.coverage.priced)} of {num(w.coverage.trades)} trades priced ·{" "}
+          {w.coverage.sells_visible ? "exits visible" : "buys only"}
+        </span>
+      } />
       <h4>Lifecycle</h4>
       <StatusControl chain={chain} address={address} current={status} compact
                      onDone={() => live.reload?.()} />
       <div className="peek-actions">
-        <Link to={`/admin/wallets/${chain}/${address}`}><button>Open</button></Link>
-        <Link to={`/admin/wallets/${chain}/${address}#tracking`}><button className="ghost">Track</button></Link>
+        <Link to={href}><button>View full wallet</button></Link>
+        <Link to={`${href}${href.includes("?") ? "&" : "?"}watch=1#lifecycle`}>
+          <button className="ghost">Watch</button>
+        </Link>
+        <Link to={`${href}${href.includes("?") ? "&" : "?"}#lifecycle`}>
+          <button className="ghost">Track</button>
+        </Link>
         <Link to={`/admin/compare?w=${chain}:${address}`}><button className="ghost">Compare</button></Link>
         <Copy value={address} label="Copy" />
         <Explorer chain={chain} kind="addr" value={address} />
         <PinButton entity={{ kind: "wallet", href: `/admin/wallets/${chain}/${address}`,
                              label: short(address, 6, 4), chain }} />
       </div>
-      <ExportMenu label="Export" run={(f) => exportWallet(chain, address, f)} />
+      <ExportMenu label="Export" run={(f2) => exportWallet(chain, address, f2)} />
     </>
+  );
+}
+
+/** A period's PnL, or the reason that period cannot be answered. */
+function Horizon({ row }: { row: QuickIntel["pnl_30d"] }) {
+  if (!row) return <span className="muted">not measured</span>;
+  if (!row.covers_full_period) {
+    return (
+      <span className="muted" title={row.why}>
+        unavailable — {row.days_covered ?? 0} days of history
+      </span>
+    );
+  }
+  if (row.total_pnl_usd == null) {
+    return <span className="muted">nothing recorded in this period</span>;
+  }
+  return (
+    <span className={row.total_pnl_usd >= 0 ? "ok" : "bad"}>
+      {usd(row.total_pnl_usd)}
+    </span>
   );
 }
 

@@ -47,6 +47,9 @@ Confirm a deploy by polling `/health` until the release matches. Do not assume.
 | `services/wallet_intel.py` | The permanent record: leaderboard, filters, dossier, alpha feed |
 | `services/wallet_perf.py` | The measurement: windows, profit capture, rankings, comparison, timeline |
 | `services/wallet_tracking.py` | Manual wallet tracking, on the token tracker's vocabulary |
+| `services/wallet_ledger.py` | The ONE place trades become money: positions, realised/unrealised, horizons, outcomes, the replay |
+| `services/wallet_terminal.py` | The wallet investigation document: every section, one ledger read, no arithmetic of its own |
+| `flows.py` | One webhook transaction -> trades, transfers, funding. Pure; no clock, no price, no database |
 | `services/wallet_export.py` | TXT/CSV/JSON, from durable rows only |
 | `dashboard/web` | The admin SPA. **`dist/` is committed** — rebuild or it is not deployed |
 | `tests.py` | One test per bug that actually shipped |
@@ -238,6 +241,39 @@ about a moment: the wallet holding $80k this morning is the one adding $50k
 tonight. `_relook` re-opens a verdict reached without a priced portfolio at
 once, and a stale one only for a buy over `BIG_BUY_USD`, so the re-asking is
 rationed rather than free.
+
+
+**A tracked wallet's buy does not have to move SOL either, and that one sets
+the COST BASIS.** `audit/watch.py :: buys` was fixed for this in `.131`/`.133`;
+`app.parse` -- the tracked-wallet parser twelve hundred lines away -- was not,
+and it is the one whose number is stored. A purchase paid in USDC, or in
+wrapped SOL the wallet already held, moves no lamports, so it arrived as the
+transaction FEE: a $14,000 position recorded at about a cent, and every later
+sell of it reading as a twenty-thousand-fold return with nothing anywhere
+saying so. `flows.py` owns the reading now and both paths use the same rule --
+**size from where the wallet ENDED UP, net, and store an unpriceable payment as
+UNPRICED rather than as zero.** The lesson is the one `backfill_positions`
+already carries: when a sizing bug is fixed, grep for the sibling that does the
+same thing to the same data.
+
+**`alert_performance.status='done'` is a status nothing writes.**
+`repo.record_performance` stores `'ok'`, or `'unreadable'` when nothing would
+quote the token. Five readers filtered `status='done'`, so every win rate,
+median ROI, consistency ranking and outcome column read as ungraded in
+production -- while the bot was measuring the horizons and storing them
+perfectly. It survived because the TESTS inserted `'done'` by hand: each reader
+was asserted against a spelling the writer does not produce, which is "assert
+the call, not the helper" arriving through the fixtures. `repo.measured_sql()`
+is the one place that decides now. **When a test seeds a value, check that the
+writer produces that value.**
+
+**An unpriced sell must still take its cost out of the bag.** Quantity leaving
+while the cost stays raises the average entry on every exit nobody could price,
+so the wallet shows a higher entry than it paid -- and a smaller profit than it
+made -- for the rest of that position's life. The matching rule: realised P&L
+is taken over the PRICED share of the bag only, and proceeds from the rest are
+`unbacked_proceeds_usd`, which is not profit. Selling a bag whose cost was
+never known realises an UNKNOWN, never a zero.
 
 **Reading only the first index.** `market_for` is the full chain
 (DexScreener → Jupiter → GeckoTerminal). `get_market` is DexScreener alone.
@@ -661,10 +697,13 @@ dashboard fetches it from `/tracking/vocabulary` rather than keeping a list;
 way `MIN_GRADED` rides in the alert payload.
 
 **A checkbox that cannot fire must not exist.** The brief asked for a
-`transfer` event. It is deliberately absent: `data/repo.record_transfer` has no
-caller, so `token_transfers` is empty and the box would be a control that never
-does anything — the "never print a claim the data does not support" rule
-wearing a different hat. It goes back the moment something feeds that table.
+`transfer` event. It is deliberately absent: until `.150` nothing fed
+`token_transfers`, so the box would have been a control that never does
+anything — the "never print a claim the data does not support" rule wearing a
+different hat. Since `.150` the webhook writes it for TRACKED wallets only, so
+a transfer event would still fire for a token only when a tracked wallet moved
+it; wiring one back in needs that limit printed on the form, not just a
+checkbox.
 
 **Two ceilings, and the second was not obvious.** `MIN_INTERVAL_SEC` (5m) and
 `MAX_ACTIVE_PER_CHAT` (25) were not enough on their own: measured after the
@@ -741,6 +780,8 @@ cd dashboard/web && npm run build   # tsc -b && vite build
 | `src/lib/ui.tsx` | Shared pieces. `num`/`usd`/`pct` return a dash for null, and only for null |
 | `src/lib/intel.ts` | Wallet-intelligence shapes, the status/window vocabulary, and the export helpers |
 | `src/components/DataTable.tsx` | Sortable/paginated table + `ScoreChip` (a number with its reasoning on hover) |
+| `src/components/WalletIntel.tsx` | Every section of the wallet terminal. Evidence first; a missing number renders as its REASON |
+| `src/lib/walletintel.ts` | The wallet document's shapes, the horizons, and `from=` — the investigation context that travels in the URL |
 | `src/components/WalletActions.tsx` | Every per-wallet control. §29: no decorative buttons |
 | `src/components/WalletTrackPanel.tsx` | The wallet tracking form, built from `/intel/tracking/vocabulary` |
 | `src/components/TokenWallets.tsx` | A token's observed wallets, twelve views over one batched fetch |
@@ -793,6 +834,14 @@ under the next check.
 `setOffset(0)` then `setFilters(...)` loses the offset reset, because each
 `setSearchParams` computes from the params of the last render. `useUrlFilters`
 clears `offset`/`page` itself for exactly this reason — do not "tidy" that out.
+
+**Two same-tick URL updates, again: use the key `useUrlState` already
+clears.** The wallet page's trade filter wrote `side` and then reset its own
+`toff` offset in the same tick, and the offset write -- computed from the
+params of the last render -- put the stale URL back, so the filter never
+appeared. There is no second write to add: `useUrlState` drops `offset` and
+`page` for every key not in `KEEPS_PAGE`, so a pager that uses those key NAMES
+gets the reset for free.
 
 **A new poll on a page is a new clock.** The Command Centre is pinned by
 `test_the_command_centre_is_one_request` to `/command` plus one list. A widget
@@ -937,11 +986,14 @@ A test that genuinely needs a provider: `@pytest.mark.live`, skipped unless
 ## What the store actually holds
 
 Read `SOURCE_OF_TRUTH.md` before trusting any wallet metric. The short version:
-`transaction_events`, `token_transfers`, `swaps`, `funding_edges` and
-`wallet_clusters` **have no writer**. `trades` gets alerted buys plus, since
-`.138`, every buy and sell a TRACKED wallet makes (from the webhook), and
-`transactions` gets tracked wallets' signed transactions -- so positions close
-for tracked wallets only.
+`transaction_events`, `swaps` and `wallet_clusters` **have no writer**.
+`trades` gets alerted buys plus, since `.138`, every buy and sell a TRACKED
+wallet makes (from the webhook), and `transactions` gets tracked wallets'
+signed transactions -- so positions close for tracked wallets only. Since
+`.150`, `token_transfers` and `funding_edges` are written from the same
+webhook (`flows.py`), again for tracked wallets only: every other wallet's
+transfers, airdrops and funding are simply not recorded, and the wallet page
+says `alerted_buys_only` rather than showing an empty table as a finding.
 
 So bot scores are always `None`, and win rate / realised PnL / hold time /
 profit capture are structurally unavailable rather than merely sparse. The

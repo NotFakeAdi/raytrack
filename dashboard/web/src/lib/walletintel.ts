@@ -1,0 +1,530 @@
+// The wallet intelligence document, and the words it uses.
+//
+// Loose like `intel.ts`, and for the same reason: the API is the source of
+// truth and pinning every field twice is two definitions that drift. What IS
+// pinned here is the vocabulary — the data states, the horizons, the activity
+// kinds — because those are compared against strings in a dozen places and a
+// typo in one of them is a filter that silently matches nothing.
+//
+// The other thing this file owns is INVESTIGATION CONTEXT. A wallet opened
+// from a whale alert and the same wallet opened from the dormant list are two
+// different questions, and the page should not have to guess which one was
+// asked. `from` travels in the query string, survives a refresh and a copied
+// link, and is resolved server-side against the record — so the caption can
+// never claim a context the store does not hold.
+
+import type { State } from "./ui";
+
+export const HORIZONS = ["5d", "7d", "30d", "60d", "90d", "180d", "1y", "all"] as const;
+export type Horizon = (typeof HORIZONS)[number];
+
+// The two the brief names explicitly. They are shown side by side and never
+// substituted for one another: a wallet with 41 days of history has a 30D
+// figure and no 60D figure, and saying so is the point.
+export const HEADLINE_HORIZONS: Horizon[] = ["30d", "60d"];
+
+export const ACTIVITY_KINDS = [
+  "BUY", "SELL", "TRANSFER", "AIRDROP", "CLAIM", "FUNDING", "BRIDGE",
+  "STAKE", "LP", "MINT", "ALERT", "SIGHTING", "DEPLOY", "STATUS", "OTHER",
+] as const;
+
+/** Server-side data states, mapped onto the dashboard's own nine words. */
+export const STATE_OF: Record<string, State> = {
+  measured: "live",
+  live: "live",
+  partial: "insufficient",
+  insufficient: "insufficient",
+  not_measured: "not_measured",
+  stale: "stale",
+  unavailable: "unavailable",
+  unknown: "unknown",
+};
+
+export const stateOf = (s: string | null | undefined): State =>
+  STATE_OF[(s ?? "unknown").toLowerCase()] ?? "unknown";
+
+export interface Reading {
+  mcap_usd: number | null;
+  liq_usd?: number | null;
+  at?: number | null;
+  basis?: string;
+  kind?: "recorded" | "derived" | "unknown";
+}
+
+export interface FoundContext {
+  found_from_type: string | null;
+  signal: string | null;
+  action: string | null;
+  token: string | null;
+  symbol: string | null;
+  alert_id: number | null;
+  detected_at: number | null;
+  capital_usd: number | null;
+  amount: number | null;
+  entry_price_usd: number | null;
+  entry_mcap: number | null;
+  entry_mcap_basis: string | null;
+  entry_liquidity: number | null;
+  tx_hash: string | null;
+  venue: string | null;
+  labels: string[];
+  signal_score: number | null;
+  reasons?: string[] | null;
+  worth_usd?: number | null;
+  worth_kind?: string | null;
+  dormant_gap_sec?: number | null;
+  portfolio_at_alert?: {
+    read_at: number | null; usd_total: number | null;
+    position_count: number | null;
+    holdings: { symbol: string | null; usd: number | null; token?: string | null }[];
+  } | null;
+}
+
+export interface HorizonRow {
+  horizon: string;
+  state: string;
+  why: string;
+  covers_full_period: boolean;
+  days_covered: number | null;
+  days_requested: number | null;
+  realised_usd: number | null;
+  realised_state: string;
+  unrealised_usd: number | null;
+  unrealised_state: string;
+  total_pnl_usd: number | null;
+  volume_usd: number | null;
+  volume_coverage: number | null;
+  buys: number;
+  sells: number;
+  tokens: number;
+  winning_trades: number;
+  losing_trades: number;
+  win_rate: number | null;
+  avg_trade_usd: number | null;
+  median_trade_usd: number | null;
+  best_trade: { token: string; symbol: string | null; usd: number; ts: number } | null;
+  worst_trade: { token: string; symbol: string | null; usd: number; ts: number } | null;
+  max_position_cost_usd: number | null;
+  turnover: number | null;
+  turnover_note: string;
+}
+
+export interface Holding {
+  token: string;
+  symbol: string | null;
+  qty: number;
+  value_usd: number | null;
+  cost_basis_usd: number | null;
+  invested_usd: number | null;
+  unrealised_usd: number | null;
+  unrealised_pct: number | null;
+  roi_pct: number | null;
+  avg_entry_usd: number | null;
+  price_usd: number | null;
+  price_state: string;
+  price_age: number | null;
+  price_source: string | null;
+  entry_mcap: number | null;
+  entry_mcap_basis: string | null;
+  mcap_usd: number | null;
+  liq_usd: number | null;
+  first_buy_ts: number | null;
+  last_buy_ts: number | null;
+  age_seconds: number | null;
+  buys: number;
+  sells: number;
+  portfolio_pct: number | null;
+  cost_coverage: number | null;
+}
+
+export interface TradeRow {
+  ts: number;
+  side: string;
+  action: string;
+  token: string;
+  symbol: string | null;
+  qty: number;
+  usd: number | null;
+  price_usd: number | null;
+  mcap_usd: number | null;
+  mcap_basis: string;
+  mcap_kind: string;
+  liq_usd: number | null;
+  venue: string | null;
+  source: string | null;
+  tx_hash: string | null;
+  slot: number | null;
+  usd_basis: string | null;
+  position_before: number;
+  position_after: number;
+  cost_before: number;
+  cost_after: number;
+  realised_usd: number | null;
+  invested_to_date: number;
+  wallet_balance_before: number | null;
+  wallet_balance_after: number | null;
+}
+
+export interface TokenRow {
+  token: string;
+  symbol: string | null;
+  buys: number;
+  sells: number;
+  capital_usd: number | null;
+  realised_usd: number | null;
+  realised_state: string;
+  unrealised_usd: number | null;
+  total_pnl_usd: number | null;
+  roi_pct: number | null;
+  status: string;
+  qty: number;
+  value_usd: number | null;
+  price_state: string;
+  first_buy_ts: number | null;
+  last_sell_ts: number | null;
+  hold_seconds: number | null;
+  cost_coverage: number | null;
+}
+
+export interface OutcomeRow {
+  token: string;
+  symbol: string | null;
+  capital_usd: number | null;
+  realised_usd: number | null;
+  realised_state: string;
+  roi_pct: number | null;
+  entry_mcap: number | null;
+  entry_mcap_basis: string | null;
+  exit_mcap: number | null;
+  peak_mcap: number | null;
+  peak_mcap_note: string | null;
+  hold_seconds: number | null;
+  first_buy_ts: number | null;
+  last_sell_ts: number | null;
+  buys: number;
+  sells: number;
+  still_open: boolean;
+  unrealised_usd: number | null;
+}
+
+export interface ActivityRow {
+  ts: number;
+  kind: string;
+  token?: string | null;
+  symbol?: string | null;
+  amount?: number | null;
+  usd?: number | null;
+  detail?: string;
+  counterparty?: string | null;
+  tx_hash?: string | null;
+  source?: string | null;
+  direction?: string;
+  alert_id?: number | null;
+  signal_score?: number | null;
+  position_after?: number | null;
+  is_exchange?: boolean;
+}
+
+export interface ReplayRow {
+  ts: number;
+  phase: string;
+  side: string;
+  qty: number;
+  usd: number | null;
+  price_usd: number | null;
+  mcap_usd: number | null;
+  mcap_basis: string;
+  liq_usd: number | null;
+  invested_to_date: number;
+  position_after: number;
+  cost_after: number;
+  realised_here: number | null;
+  realised_to_date: number;
+  marked_value_usd: number | null;
+  marked_unrealised_usd: number | null;
+  tx_hash: string | null;
+  venue: string | null;
+}
+
+export interface Intel {
+  ok: boolean;
+  reason?: string;
+  chain: string;
+  address: string;
+  generated_at: number;
+  profile: {
+    status: { status: string; default?: boolean; reason?: string } | null;
+    watcher: { status?: string } | null;
+    tracked: { tier: string | null; added?: number } | null;
+    coverage_mode: string;
+    first_observed: number | null;
+    last_observed: number | null;
+    first_tx_ts: number | null;
+    last_tx_ts: number | null;
+    age_seconds: number | null;
+    age_basis: string | null;
+    tx_count: number | null;
+    tx_count_exact: boolean;
+    worth_usd: number | null;
+    worth_kind: string | null;
+    native_usd: number | null;
+    stable_usd: number | null;
+    portfolio_usd: number | null;
+    portfolio_state: string;
+    portfolio_read_at: number | null;
+    funder: string | null;
+    discovery_count: number | null;
+    unique_tokens: number | null;
+    observed_capital: number | null;
+    data_quality: string | null;
+    labels: { label: string; source: string }[];
+    chain_support: { capabilities?: string[]; missing_signals?: string[] };
+    ledger_trades: number | null;
+  };
+  discovery_context: {
+    found: FoundContext | null;
+    latest: FoundContext | null;
+    opened_from: {
+      source?: string; kind?: string; label?: string;
+      resolved?: Record<string, unknown> | null;
+    };
+    by_source: { source: string; alert_type: string | null; n: number }[];
+    trail: { token: string; symbol: string | null; sightings: number;
+             best_signal: number | null; alert_type: string | null;
+             source: string | null; first_seen: number; last_seen: number }[];
+    note: string;
+  };
+  financials: {
+    value_usd: number | null;
+    cost_basis_usd: number | null;
+    invested_usd: number | null;
+    realised_usd: number | null;
+    unrealised_usd: number | null;
+    total_pnl_usd: number | null;
+    unbacked_proceeds_usd: number | null;
+    open_positions: number;
+    closed_positions: number;
+    tokens: number;
+    trades: number;
+    buys: number;
+    sells: number;
+    priced_trades: number;
+    valued_positions: number;
+    unvalued_positions: number;
+    first_trade_ts: number | null;
+    last_trade_ts: number | null;
+    holding_verified: boolean;
+    holding_note: string;
+    unrealised_label?: string;
+    portfolio: {
+      state: string; why?: string; read_at?: number | null; age?: number | null;
+      fresh?: boolean; usd_total?: number | null; floor_usd?: number | null;
+      native_usd?: number | null; stable_usd?: number | null;
+      position_count?: number | null; unpriced_count?: number | null;
+      holdings?: { symbol: string | null; usd: number | null; token?: string | null }[];
+    };
+    reported: {
+      source: string; period: string; read_at: number | null; age: number | null;
+      realised_usd: number | null; unrealised_usd: number | null;
+      net_usd: number | null; win_rate: number | null; tokens: number | null;
+      buys: number | null; sells: number | null; avg_hold_seconds: number | null;
+      distribution: Record<string, number> | null; tags: string[] | null;
+      note: string;
+    } | null;
+  };
+  performance: {
+    horizons: Record<string, HorizonRow>;
+    available: string[];
+    series: { ts: number; realised_usd: number; invested_usd: number }[];
+    note: string;
+  };
+  holdings: { rows: Holding[]; valued_total_usd: number | null; note: string };
+  positions: {
+    open: Holding[];
+    closed: { token: string; symbol: string | null; invested_usd: number | null;
+              realised_usd: number | null; realised_state: string;
+              roi_pct: number | null; buys: number; sells: number;
+              first_buy_ts: number | null; last_sell_ts: number | null;
+              hold_seconds: number | null; entry_mcap: number | null;
+              exit_mcap: number | null }[];
+    holding_verified: boolean;
+  };
+  outcomes: { wins: OutcomeRow[]; losses: OutcomeRow[]; order_by: string;
+              measured: number; note: string };
+  token_performance: { rows: TokenRow[]; total: number; sortable: string[] };
+  trades: { rows: TradeRow[]; total: number; limit: number; offset: number;
+            sortable: string[]; truncated: boolean };
+  activity: { rows: ActivityRow[]; total: number; kinds: string[] };
+  freshie: Record<string, unknown> & { applies: boolean; state: string };
+  dormant: Record<string, unknown> & { applies: boolean; state: string };
+  inflows: {
+    rows: {
+      ts: number; kind: string; direction: string; token: string;
+      symbol: string | null; amount: number | null;
+      value_at_event_usd: number | null; current_value_usd: number | null;
+      price_state: string; counterparty: string | null; source: string | null;
+      tx_type: string | null; tx_hash: string | null; why: string | null;
+      confidence: string | null; recipients: number | null;
+    }[];
+    summary: Record<string, number | null>;
+    state: string; why?: string; note?: string;
+  };
+  behaviour: {
+    entry: Record<string, unknown> & {
+      measured: number; median_mcap: number | null; avg_mcap: number | null;
+      median_liquidity: number | null; avg_position_usd: number | null;
+      median_position_usd: number | null;
+      bands: Record<string, { count: number; pct: number | null }>;
+      note: string;
+    };
+    exit: Record<string, unknown> & {
+      measured: number; avg_hold_seconds: number | null;
+      median_hold_seconds: number | null; avg_exit_mcap: number | null;
+      median_exit_mcap: number | null; avg_sell_share: number | null;
+      full_exits: number; partial_exits: number; typical_multiple: number | null;
+      multiples_measured: number; ladder: Record<string, number>;
+      largest_position_usd: number | null; note: string;
+    };
+  };
+  funding: {
+    rows: Record<string, unknown>[];
+    counterparties: {
+      wallet: string; direction: string; transfers: number; amount: number;
+      usd: number | null; usd_partial: boolean; first_seen: number;
+      last_seen: number; is_exchange: boolean; assets: string[];
+      labels: { label: string; source: string }[]; relationship: string;
+    }[];
+    state: string; why?: string; note?: string;
+    first_funding?: Record<string, unknown> | null;
+  };
+  relationships: {
+    rows: { wallet: string; kind: string; score: number; confidence: string;
+            evidence: Record<string, unknown>; last_seen: number | null;
+            basis: string }[];
+    shared_activity: { wallet: string; tokens: number; last_seen: number;
+                       basis: string }[];
+    note: string;
+  };
+  deployments: {
+    rows: (Record<string, unknown> & {
+      token: string; symbol: string | null; roles: string[];
+      protocol: string | null; deployed_at: number | null;
+      detected_at: number; disposition: string | null; score: number | null;
+      tradeability: string | null; risk_level: string | null;
+      alerts_sent: number;
+    })[];
+    note: string;
+  };
+  alerts: {
+    rows: (Record<string, unknown> & {
+      id: number; token: string; symbol: string | null; alert_type: string;
+      triggered_at: number; trigger_mcap: number | null; buy_usd: number | null;
+      labels: string[]; signal_score: number | null;
+      outcome_pct: number | null; outcome_horizon: string | null;
+      peak_roi_pct: number | null;
+    })[];
+    by_type: { alert_type: string; n: number }[];
+    note: string;
+  };
+  coverage: {
+    components: Record<string, { state: string; value: number | null; detail: string }>;
+    gaps: string[];
+    last_indexed_event: number | null;
+    ledger_truncated: boolean;
+    coverage_mode: string;
+    note: string;
+  };
+  replay?: {
+    ok: boolean; reason?: string; token: string; symbol: string | null;
+    rows: ReplayRow[]; open: boolean; qty: number; value_usd: number | null;
+    price_state: string; price_at: number | null; realised_usd: number | null;
+    unrealised_usd: number | null; invested_usd: number | null;
+    avg_entry_usd: number | null; avg_exit_usd: number | null; note: string;
+  };
+  vocabulary: Record<string, string[]>;
+  methodology: Record<string, string>;
+}
+
+/** The quick-view shape: a different question, not a smaller document. */
+export interface QuickIntel {
+  ok: boolean;
+  reason?: string;
+  chain: string;
+  address: string;
+  profile: Record<string, unknown> & {
+    status: { status: string } | null; tracked: { tier: string | null } | null;
+    coverage_mode: string; portfolio_usd: number | null;
+    portfolio_state: string; worth_usd: number | null;
+    discovery_count: number | null; unique_tokens: number | null;
+  };
+  found: FoundContext | null;
+  opened_from: { label?: string; kind?: string };
+  financials: {
+    value_usd: number | null; cost_basis_usd: number | null;
+    realised_usd: number | null; unrealised_usd: number | null;
+    total_pnl_usd: number | null; open_positions: number; trades: number;
+    holding_verified: boolean;
+  };
+  pnl_30d: HorizonRow | null;
+  pnl_60d: HorizonRow | null;
+  holdings: Holding[];
+  latest_alert: { id: number; token: string; symbol: string | null;
+                  alert_type: string; triggered_at: number;
+                  buy_usd: number | null } | null;
+  last_activity: ActivityRow | null;
+  coverage: { trades: number; priced: number; sells_visible: boolean;
+              price_state: string };
+}
+
+// --------------------------------------------------------------- context ----
+
+/**
+ * Where a wallet was opened from, as a URL fragment.
+ *
+ * `token:<ca>` / `alert:91` / `dormant` / `discovery:7` … Every list that
+ * links to a wallet passes one, so the wallet page can lead with the event
+ * that sent you there rather than with its oldest sighting.
+ */
+export type From = string | null | undefined;
+
+export function walletHref(chain: string, address: string, from?: From): string {
+  const base = `/admin/wallets/${chain}/${address}`;
+  return from ? `${base}?from=${encodeURIComponent(from)}` : base;
+}
+
+export function intelPath(chain: string, address: string, from?: From,
+                          extra?: Record<string, string | number | undefined>): string {
+  const p = new URLSearchParams();
+  if (from) p.set("from", from);
+  for (const [k, v] of Object.entries(extra ?? {})) {
+    if (v !== undefined && v !== "") p.set(k, String(v));
+  }
+  const q = p.toString();
+  return `/wallets/${chain}/${address}/intelligence${q ? `?${q}` : ""}`;
+}
+
+/**
+ * The `from` a detail page should use when no link supplied one.
+ *
+ * Derived from the in-app navigation stack, which Breadcrumbs already keeps:
+ * arriving at a wallet from `/admin/alerts/91` means the alert is the context
+ * whether or not the link said so. Best effort, and only ever a label — the
+ * server resolves it against the record before anything is printed.
+ */
+export function inferFrom(previousPath: string | undefined): From {
+  if (!previousPath) return null;
+  const parts = previousPath.split("?")[0].split("/").filter(Boolean);
+  // ["admin", <page>, ...rest]
+  if (parts[0] !== "admin" || !parts[1]) return null;
+  const page = parts[1];
+  const rest = parts.slice(2);
+  if (page === "alerts" && rest[0]) return `alert:${rest[0]}`;
+  if (page === "tokens" && rest[1]) return `token:${rest[1]}`;
+  if (page === "deployments" && rest[1] && rest[0] !== "launchpads")
+    return `deployment:${rest[1]}`;
+  if (["dormant", "candidates", "watchers", "discovery", "alpha", "rankings",
+       "wallets", "compare", "live", "search"].includes(page)) {
+    return page;
+  }
+  return null;
+}

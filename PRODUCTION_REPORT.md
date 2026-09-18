@@ -3,7 +3,7 @@
 Final state after Phases 1–5. Written 2026-09-08 against `2026.09.08.71`.
 **Updated 2026-09-11** for the release-candidate audit (`2026.09.11.122`):
 §13d records what it verified, fixed and left open. Earlier sections keep
-the figures of the date they name. **§13k (2026-09-17, `.149`)** is the
+the figures of the date they name. **§13l (2026-09-18, `.150`)** is the wallet intelligence terminal. **§13k (2026-09-17, `.149`)** is the
 master finalization pass: the dashboard redesign, the first real Postgres
 run, and the launchpad queue weight.
 
@@ -169,6 +169,12 @@ gate and the write.
 ## 6. Wallet intelligence
 
 Deterministic. No model computes a blockchain fact.
+
+> **Superseded in part by §13l (2026-09-18).** The scoring pipeline below is
+> unchanged; what changed is that the wallet PAGE is now built on
+> `services/wallet_ledger.py` -- the one place trades become money -- and
+> leads with the transaction rather than with the score. Three defects in the
+> figures described here were fixed in that pass; §13l lists them.
 
 `decoders` (V2/V3/V4 pool events, signed amounts, router attribution) →
 `trades` (confidence-gated, split routes merged) → `positions` (average cost,
@@ -970,6 +976,9 @@ filter.
 ---
 
 ## 12. Known limitations
+
+> §13l adds six more, all of them about what a WALLET page can and cannot say,
+> and all of them printed on the page itself rather than left to be inferred.
 
 1. **The machinery gate is EVM-only.** `MACHINE_TXS` lives in `judge_base`.
    It cannot simply be copied: it needs `txCountExact`, and Solana's enrichment
@@ -1978,6 +1987,116 @@ run [LIMITATION]. Frontend `tsc -b` and `vite build` clean.
 - Webhooks accept unauthenticated posts when their secret is unset; both
   secrets are set in production (`config.helius_auth`,
   `config.telegram_secret` true, `missing: []`).
+
+---
+
+## 13l. The wallet intelligence terminal (v33), 2026-09-18 [test] [local]
+
+The brief: make a wallet page answer the twenty-five questions an operator
+actually opens a wallet to settle — why RayTrack found it, what it bought and
+sold, what it holds, what it realised over 30 and 60 days, its best and worst
+results, where its money came from, what arrived for free — and say plainly
+which of those the store cannot answer.
+
+**Status: READY WITH KNOWN LIMITATION.** The limitation is not in the build;
+it is the shape of the data, it was already true before this pass, and the
+page now states it on every response instead of leaving it to be inferred.
+
+### What the audit found before anything was written
+
+Tracing the pipeline end to end turned up four defects, three of them shipped
+and affecting numbers already on screen:
+
+| Found | Where | What it cost | Fixed in |
+|---|---|---|---|
+| A tracked wallet's buy was sized from its **native balance change** | `app.parse` | A purchase paid in USDC or in held wSOL was stored at the transaction FEE — a $14,000 position at about a cent, and every later sell of it reading as a 20,000x | `flows.py` |
+| `alert_performance.status='done'` filtered by five readers | `wallet_perf` x4, `wallet_intel` | The worker writes `'ok'`. **Every** win rate, median ROI, consistency ranking and outcome column read as ungraded in production | `repo.measured_sql()` |
+| An unpriced sell left its cost in the bag | `intel/positions.py`, `data/repo.py` | The average entry rose on every exit nobody could price, shrinking every profit reported afterwards | `intel.positions.replay` |
+| "Realised PnL over time" plotted sells minus buys | `query_service._realised_series` | Cash flow drawn as profit: a wallet that had just bought showed a cliff | `wallet_ledger.series` |
+
+The second one is the instructive one. It survived because the TESTS inserted
+`status='done'` by hand, so each reader was asserted against a spelling the
+writer does not produce — "assert the call, not the helper", arriving through
+the fixtures. The fixtures now write what the bot writes.
+
+A fifth, latent: `intel/funding.py` lower-cased every address it stored, which
+would have corrupted every Solana wallet in `funding_edges`. It had no caller
+until this pass added one.
+
+### What was built
+
+**Capture.** `flows.py` reads one webhook transaction into three kinds of fact
+— trades, transfers, funding — and `token_transfers` and `funding_edges` have
+a writer for the first time (tracked wallets only). Payment is read from where
+the wallet ended up, net, with a third-token payment stored UNPRICED. Airdrop
+classification is evidence-based: one transaction handing a token to three or
+more wallets is a distribution (`likely`); a single transfer from an unknown
+address is `transfer_in` and is explicitly **not** called an airdrop.
+
+**Accounting.** `services/wallet_ledger.py` is the one place trades become
+money, replaying `intel/positions.py` — weighted average cost, the priced-share
+rule, an unpriced sell taking its basis out. `data/repo.py` writes the position
+row through the same function, so the stored row and the page are one
+arithmetic rather than three that agreed by accident.
+
+**The document.** `services/wallet_terminal.py` assembles nineteen sections
+from one ledger read: discovery context, financials, horizons, holdings,
+positions, wins/losses, per-token performance, the trade ledger, the replay,
+activity, freshie and dormancy evidence, inflows, entry/exit behaviour,
+funding, relationships, deployments, alerts and coverage.
+
+**The page.** `/wallets/{chain}/{address}/intelligence` — one request builds
+all of it. The paged tables (trades, tokens, activity, replay) call their own
+route only when an operator sorts, filters or pages one. Measured in the
+browser: opening a wallet is **4 admin API calls**, and the page holds three
+clocks.
+
+**Context.** `?from=alert:91` / `token:<ca>` / `dormant` / `discovery:7`
+travels with every wallet link, survives a refresh and a copied link, and is
+RESOLVED server-side against the record — a context the store cannot support
+says so rather than being rendered from the query string.
+
+### The rules the numbers follow
+
+* 30D and 60D are both shown and never substituted. A period longer than
+  RayTrack has been able to see the wallet is **refused**, with the days it
+  actually covers.
+* Unrealised value uses the newest STORED reading, only while it is under 24h
+  old, and every figure carries the reading's age. No dashboard GET touches a
+  provider.
+* Airdrops, claims and mints are valued separately and never enter trading
+  PnL. Selling a bag whose cost was never known realises an UNKNOWN, not a
+  zero; the money is reported as `unbacked_proceeds_usd`.
+* An entry market cap says whether it was **recorded** at the trade or
+  **derived** from that trade's price and the supply the latest reading
+  implies.
+
+### Verification
+
+| | |
+|---|---|
+| [TEST] | `python tests.py` — ALL PASS, including 14 new tests, one per defect and per claim above |
+| [TEST] | `pytest` 13 golden tests pass; `test_commands.py`, `test_cards.py`, `test_discord.py` pass |
+| [TEST] | `tsc -b` clean; `vite build` clean; `dist/` rebuilt and committed |
+| [LOCAL] | Seeded store driven in a real browser: four wallet shapes (tracked, alerted-only whale, freshie, empty), replay, filters, server sort, paging, quick view, 375px |
+| [LOCAL] | 4 admin API calls to open a wallet; no provider call at all (workers stubbed, no keys in the environment) |
+| [LIMITATION] | **Not live verified.** Nothing here has run against production data; the QA store is seeded, and seeded data is not production verification |
+
+### Known limitations, stated on the page itself
+
+1. **For an untracked wallet RayTrack sees only the buys it alerted on.** Its
+   sells are invisible, so realised PnL is usually unknown and a position is
+   what the wallet BOUGHT, never proof it still holds. `coverage_mode` says
+   `alerted_buys_only` and the page prints it.
+2. **Transfers, airdrops and funding exist for tracked wallets only.** The
+   webhook streams those wallets; nothing has ever looked at the others.
+3. **A market cap at a trade is often derived, not measured**, and says so.
+4. **Peak market cap is the highest SAMPLED reading**, not a continuous high.
+5. **Wallet balance before/after a trade is not recorded.** The webhook
+   carries balance CHANGES, not balances, so those columns are NOT MEASURED
+   rather than estimated.
+6. **`transactions` is still thin**, so bot/automation scores remain `None`
+   (§12.2, unchanged by this pass).
 
 ---
 

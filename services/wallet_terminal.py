@@ -1,0 +1,1330 @@
+"""One wallet, as an investigation: why we know it, what it did, what is missing.
+
+The wallet page used to answer "what do we think of this wallet" -- three
+scores, a trail of sightings and a set of windows. This module answers the
+questions somebody actually opens a wallet to settle:
+
+    why did RayTrack show me this wallet, and from where
+    what did it buy, what did it sell, and when
+    what does it hold now, and what is that worth
+    what did it realise, what is unrealised, and over which period
+    where did its money come from, and what arrived for free
+    and which of the above we simply do not hold
+
+Two boundaries make that safe to build.
+
+**Every number comes from a store, never from a provider.** §40: a dashboard
+GET must not cause a market call. Prices, market caps and portfolios here are
+the readings the bot already took -- each with its age and its state -- and a
+reading too old to stand behind values nothing at all.
+
+**Evidence outranks labels.** "Smart money 77" is kept, at the bottom, beside
+its sample size. What leads the page is the transaction: this wallet put
+$1,820 into BATON at a $412k cap fourteen minutes ago, and here is the
+signature. A label is a summary of evidence; when the two are on one screen the
+evidence is the part that can be checked.
+
+The heavy accounting lives in `services/wallet_ledger.py`. This module
+assembles sections around it and does no arithmetic on money of its own.
+"""
+from __future__ import annotations
+
+import time
+
+from data import engine, registry
+from data.models import key as cache_key, norm_address
+from data.repo import measured_sql, safe
+from services import wallet_ledger as ledger
+
+# See data/repo.py: 'done' is a status nothing writes.
+ledger_measured = measured_sql()
+
+# What the page may ask for. A caller naming nothing gets everything except the
+# replay, which needs a token.
+SECTIONS = (
+    "profile", "discovery", "financials", "performance", "holdings",
+    "positions", "outcomes", "tokens", "trades", "activity", "freshie",
+    "dormant", "inflows", "behaviour", "funding", "relationships",
+    "deployments", "alerts", "coverage",
+)
+
+# Bounds. One wallet, opened deliberately, may be expensive; it may not be
+# unbounded, and every list below has a ceiling for the wallet with nine
+# thousand sightings.
+MAX_OBSERVATIONS = 200
+MAX_TRANSFERS = 400
+MAX_FUNDING = 200
+MAX_ALERTS = 200
+MAX_DEPLOYMENTS = 50
+MAX_RELATIONS = 40
+
+# A wallet the webhook streams is one whose SELLS we see. Anything else, the
+# bot records only the buys it alerted on -- and a position built from buys
+# alone must never be presented as a holding, because the wallet may have sold
+# it the same hour and nothing here would know.
+COVERAGE_TRACKED = "tracked"
+COVERAGE_ALERTS = "alerted_buys_only"
+
+
+def _now() -> int:
+    return int(time.time())
+
+
+# ------------------------------------------------------------------ caches --
+
+def _cache_entry(chain: str, source: str, kind: str, addr: str) -> dict | None:
+    """A durable cache entry WITH its age, fresh or not.
+
+    Stale is allowed here and is labelled. The alternative -- refusing a
+    six-hour-old portfolio read -- leaves the page unable to say anything about
+    what a wallet holds, when the honest answer is "this is what it held six
+    hours ago, and that is the last time anybody looked".
+    """
+    try:
+        from data import cache as _cache
+        return _cache.get_entry(chain, source, kind, cache_key(chain, addr))
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
+def _portfolio(chain: str, addr: str) -> dict:
+    """The last portfolio read the bot took for this wallet.
+
+    Written by the judge on the way to deciding whether this was a whale, so it
+    exists for exactly the wallets a page is opened for -- and it is the only
+    source here that knows what the wallet holds OUTSIDE the tokens RayTrack
+    has seen it trade.
+    """
+    e = _cache_entry(chain, "enrich", "wallet_profile", addr)
+    if not e or not isinstance(e.get("payload"), dict):
+        return {"state": "not_measured",
+                "why": "no portfolio read is stored for this wallet"}
+    p = e["payload"]
+    rows = [{"symbol": x.get("symbol"), "usd": x.get("usd"),
+             "token": x.get("mint") or x.get("address"), "qty": x.get("qty")}
+            for x in (p.get("positions") or []) if isinstance(x, dict)]
+    return {
+        "state": "measured" if p.get("usdKnown") else
+                 "partial" if (p.get("solOnlyUsd") or p.get("pricedTokensUsd"))
+                 else "unavailable",
+        "read_at": p.get("pricedAt") or e.get("fetched_at"),
+        "age": e.get("age"),
+        "fresh": e.get("fresh"),
+        "usd_total": p.get("usdTotal") if p.get("usdKnown") else None,
+        "floor_usd": (None if p.get("usdKnown") else
+                      p.get("pricedTokensUsd") or p.get("solOnlyUsd")),
+        "native_usd": p.get("solOnlyUsd"),
+        "stable_usd": p.get("stableUsd"),
+        "position_count": p.get("positionCount"),
+        "unpriced_count": p.get("unpricedCount"),
+        "holdings": rows,
+        "first_tx_ts": p.get("firstTxTs"),
+        "last_tx_ts": p.get("lastTxTs"),
+        "tx_count": p.get("txCount"),
+        "tx_count_exact": bool(p.get("txCountExact")),
+        "funder": p.get("funder"),
+        "price_error": p.get("priceError"),
+        "why": ("the last portfolio read the bot took, kept in the durable "
+                "cache — nothing here re-reads it"),
+    }
+
+
+def _reported_record(chain: str, addr: str) -> dict | None:
+    """A third party's own view of this wallet's 30 days, as read and stored.
+
+    GMGN on Solana, and on EVM the equivalent rebuilt from token transfers.
+    Presented as SOMEBODY ELSE'S figure with its age, never merged into the
+    ledger: it counts trades RayTrack never saw, which is exactly why it is
+    worth showing and exactly why adding it to our own realised total would
+    produce a number belonging to neither.
+    """
+    e = _cache_entry(chain, "gmgn", "wallet_record", addr)
+    if not e or not isinstance(e.get("payload"), dict):
+        return None
+    r = e["payload"]
+    return {
+        "source": r.get("source") or "gmgn",
+        "period": r.get("period") or "30d",
+        "read_at": r.get("fetchedAt") or e.get("fetched_at"),
+        "age": e.get("age"),
+        "stats_known": bool(r.get("statsKnown")),
+        "realised_usd": r.get("realisedUsd"),
+        "unrealised_usd": r.get("unrealisedUsd"),
+        "net_usd": r.get("netUsd"),
+        "cost_usd": r.get("costUsd"),
+        "win_rate": r.get("winRate"),
+        "tokens": r.get("tokens"),
+        "buys": r.get("buys"), "sells": r.get("sells"),
+        "avg_hold_seconds": r.get("avgHoldSec"),
+        "distribution": {k: r.get(k) for k in
+                         ("rugged", "losers", "small", "good", "moon")
+                         if r.get(k) is not None} or None,
+        "tags": r.get("tags") or None,
+        "note": ("Reported by this provider for its own 30-day window. It is "
+                 "not the RayTrack ledger and the two are not added together."),
+    }
+
+
+# ------------------------------------------------------ discovery context --
+
+def _observation_row(r: dict) -> dict:
+    """One sighting, unpacked into what it actually evidences."""
+    ev = engine.decode(r.get("evidence")) or {}
+    ctx = engine.decode(r.get("token_context")) or {}
+    return {
+        "observation_id": r.get("id"),
+        "found_from_type": r.get("source"),
+        "signal": r.get("alert_type"),
+        "action": r.get("event_type") or ("BUY" if r.get("buy_usd") else None),
+        "token": r.get("token"), "symbol": r.get("symbol"),
+        "alert_id": r.get("alert_id"),
+        "detected_at": r.get("observed_at"),
+        "capital_usd": r.get("buy_usd"),
+        "amount": ev.get("qty"),
+        "entry_price_usd": ev.get("exec_price_usd"),
+        "entry_mcap": ev.get("mcap_at_detection", ctx.get("mcap")),
+        "entry_mcap_basis": ("the reading the judge took when it saw this buy"
+                             if ev.get("mcap_at_detection") or ctx.get("mcap")
+                             else None),
+        "entry_liquidity": ev.get("liquidity_at_detection", ctx.get("liquidity")),
+        "tx_hash": ev.get("tx_hash"),
+        "venue": ev.get("venue"),
+        "labels": engine.decode(r.get("labels")) or [],
+        "signal_score": r.get("signal_score"),
+        "wallet_quality": r.get("wallet_quality"),
+        "significance": r.get("significance"),
+        "confidence": r.get("confidence"),
+        "worth_usd": r.get("worth_usd"), "worth_kind": r.get("worth_kind"),
+        "position_state": r.get("position_state"),
+        "data_quality": r.get("data_quality"),
+        "reasons": ev.get("reasons"),
+        "dormant_gap_sec": ev.get("dormant_gap_sec"),
+        "first_tx_ts": ev.get("first_tx_ts"),
+        "tx_count": ev.get("tx_count"),
+        "portfolio_at_alert": ev.get("portfolio"),
+        "evidence": ev or None,
+    }
+
+
+OPENED_FROM = {
+    "alert": "an alert",
+    "token": "a token page",
+    "deployment": "a deployment",
+    "dormant": "the dormant list",
+    "freshie": "a fresh-wallet signal",
+    "whale": "a whale signal",
+    "discovery": "a discovery run",
+    "candidates": "the candidate queue",
+    "watchers": "the watcher list",
+    "holders": "a token's holder list",
+    "search": "search",
+    "alpha": "the alpha feed",
+    "rankings": "a ranking",
+    "wallets": "the wallet list",
+    "compare": "the comparison",
+    "live": "the watchboard",
+}
+
+
+@safe({})
+def _opened_from(chain: str, addr: str, source: str | None) -> dict:
+    """What the operator was looking at when they opened this wallet.
+
+    §26. The context is carried in the URL (`?from=alert:91`), so it survives a
+    refresh, a copied link and the browser's back button -- and it is RESOLVED
+    here against the record rather than rendered from the URL, because a
+    caption built from a query string is a caption that can say anything.
+    """
+    if not source:
+        return {}
+    kind, _, rest = source.partition(":")
+    kind = kind.strip().lower()
+    label = OPENED_FROM.get(kind)
+    out = {"source": source, "kind": kind,
+           "label": label or "another page", "resolved": None}
+
+    if kind == "alert" and rest.isdigit():
+        row = engine.one(
+            "SELECT a.id, a.chain, a.token, a.symbol, a.alert_type, "
+            "a.triggered_at, a.trigger_mcap, a.trigger_liquidity, "
+            "a.trigger_price, a.peak_roi_pct, aw.labels, aw.buy_usd, "
+            "aw.worth_usd, aw.worth_kind FROM alerts a "
+            "LEFT JOIN alert_wallets aw ON aw.alert_id=a.id AND aw.chain=a.chain "
+            "AND aw.wallet=? WHERE a.id=?", (addr, int(rest)))
+        if row:
+            row["labels"] = engine.decode(row.get("labels")) or []
+            obs = engine.one(
+                "SELECT * FROM wallet_observations WHERE chain=? AND wallet=? "
+                "AND alert_id=? LIMIT 1", (chain, addr, int(rest)))
+            out["resolved"] = {**row,
+                               "context": _observation_row(obs) if obs else None}
+    elif kind in ("token", "holders") and rest:
+        tok = norm_address(chain, rest)
+        obs = engine.one(
+            "SELECT * FROM wallet_observations WHERE chain=? AND wallet=? "
+            "AND token=? ORDER BY observed_at DESC LIMIT 1", (chain, addr, tok))
+        out["resolved"] = {"token": tok,
+                           "context": _observation_row(obs) if obs else None,
+                           "why": (None if obs else
+                                   "this wallet has no recorded sighting on "
+                                   "that token — it was opened from its holder "
+                                   "list, which is a different record")}
+    elif kind == "deployment" and rest:
+        tok = norm_address(chain, rest)
+        out["resolved"] = engine.one(
+            "SELECT token, symbol, deployer, initiator, creator, deployer_role, "
+            "protocol, detected_at, deployed_at, disposition, score, "
+            "tradeability, risk_level FROM deployments WHERE chain=? AND token=?",
+            (chain, tok))
+    elif kind == "discovery" and rest.isdigit():
+        out["resolved"] = engine.one(
+            "SELECT run_id, rank, label, score, excluded, evidence, observed_at "
+            "FROM discovery_wallets WHERE run_id=? AND chain=? AND wallet=?",
+            (int(rest), chain, addr))
+        if out["resolved"]:
+            out["resolved"]["evidence"] = engine.decode(
+                out["resolved"].get("evidence"))
+    elif kind in ("dormant", "freshie", "whale"):
+        like = {"dormant": "dormant", "freshie": "fresh", "whale": "whale"}[kind]
+        obs = engine.one(
+            "SELECT * FROM wallet_observations WHERE chain=? AND wallet=? "
+            "AND alert_type LIKE ? ORDER BY observed_at DESC LIMIT 1",
+            (chain, addr, f"%{like}%"))
+        out["resolved"] = {"context": _observation_row(obs)} if obs else None
+    return out
+
+
+@safe({})
+def discovery(chain: str, addr: str, source: str | None = None) -> dict:
+    """Why RayTrack knows this wallet at all, and where it was opened from.
+
+    The FIRST sighting is the answer to "why do we know this wallet" and it
+    never changes. The most recent one is the answer to "what is it doing now".
+    They are shown separately because a wallet found as a freshie a year ago
+    and seen today as a whale is both, and one row cannot say that.
+    """
+    first = engine.one(
+        "SELECT * FROM wallet_observations WHERE chain=? AND wallet=? "
+        "ORDER BY observed_at ASC LIMIT 1", (chain, addr))
+    last = engine.one(
+        "SELECT * FROM wallet_observations WHERE chain=? AND wallet=? "
+        "ORDER BY observed_at DESC LIMIT 1", (chain, addr))
+    counts = engine.query(
+        "SELECT source, alert_type, COUNT(*) AS n FROM wallet_observations "
+        "WHERE chain=? AND wallet=? GROUP BY source, alert_type "
+        "ORDER BY n DESC LIMIT 20", (chain, addr)) or []
+    return {
+        "found": _observation_row(first) if first else None,
+        "latest": _observation_row(last) if last else None,
+        "opened_from": _opened_from(chain, addr, source),
+        "by_source": counts,
+        "trail": registry.discovery_trail(chain, addr, limit=50),
+        "note": ("The first sighting is why this wallet is in RayTrack at all. "
+                 "It is kept exactly as it was recorded, including the market "
+                 "cap the judge read at the time."),
+    }
+
+
+# ------------------------------------------------------------- the sections --
+
+@safe({})
+def profile(chain: str, addr: str, book: dict, port: dict) -> dict:
+    row = engine.one("SELECT * FROM wallets WHERE chain=? AND address=?",
+                     (chain, addr)) or {}
+    status = registry.status_of(chain, addr) or {}
+    watcher = registry.get_watcher(chain, addr)
+    tracked = None
+    try:
+        import store as _tracked
+        t = _tracked.get(addr) if chain == "solana" else None
+        # `added_ts` is what store.py writes. Reading `added` -- which
+        # three call sites did -- returns None, and here that silently
+        # shortens every period this wallet can be judged over.
+        tracked = ({"tier": t.get("tier"),
+                    "added": t.get("added_ts") or t.get("added")}
+                   if t else None)
+    except Exception:                                        # noqa: BLE001
+        tracked = None
+
+    first_tx = row.get("first_tx_ts") or port.get("first_tx_ts")
+    now = _now()
+    caps = {}
+    try:
+        from audit import chains as _chains
+        c = _chains.get(chain)
+        caps = {"capabilities": sorted(c.capabilities),
+                "missing_signals": c.missing_signals()} if c else {}
+    except Exception:                                        # noqa: BLE001
+        caps = {}
+
+    return {
+        "chain": chain, "address": addr,
+        "known": bool(row),
+        "status": status,
+        "watcher": watcher,
+        "tracked": tracked,
+        "coverage_mode": COVERAGE_TRACKED if tracked else COVERAGE_ALERTS,
+        "first_observed": row.get("first_observed_ts") or row.get("first_seen"),
+        "last_observed": row.get("last_observed_ts") or row.get("last_seen"),
+        "first_tx_ts": first_tx,
+        "last_tx_ts": row.get("last_tx_ts") or port.get("last_tx_ts"),
+        "age_seconds": (now - first_tx) if first_tx else None,
+        "age_basis": ("exact — the explorer gave a first transaction"
+                      if (row.get("tx_count_exact") or port.get("tx_count_exact"))
+                      else "a floor — the earliest transaction we managed to read"
+                      if first_tx else None),
+        "tx_count": row.get("tx_count") or port.get("tx_count"),
+        "tx_count_exact": bool(row.get("tx_count_exact")
+                               or port.get("tx_count_exact")),
+        "worth_usd": row.get("worth_usd"), "worth_kind": row.get("worth_kind"),
+        "native_usd": port.get("native_usd"),
+        "stable_usd": port.get("stable_usd"),
+        "portfolio_usd": port.get("usd_total"),
+        "portfolio_state": port.get("state"),
+        "portfolio_read_at": port.get("read_at"),
+        "funder": row.get("funder") or port.get("funder"),
+        "discovery_count": row.get("discovery_count"),
+        "unique_tokens": row.get("unique_tokens"),
+        "observed_capital": row.get("observed_capital"),
+        "data_quality": row.get("data_quality"),
+        "labels": engine.query(
+            "SELECT label, source, confidence, first_seen, last_seen FROM "
+            "wallet_classifications WHERE chain=? AND wallet=? "
+            "ORDER BY last_seen DESC LIMIT 20", (chain, addr)) or [],
+        "chain_support": caps,
+        "ledger_trades": (book.get("totals") or {}).get("trades"),
+    }
+
+
+def _observed_from(prof: dict, book: dict) -> int | None:
+    """When RayTrack first had any way of seeing this wallet.
+
+    The earliest of: when it was first seen at all, when the bot started
+    streaming it, and its first recorded trade. This is what a period figure
+    is honest about covering -- not the first trade, which would call a
+    thirty-day window insufficient for a wallet that was watched for thirty
+    days and traded on day four.
+    """
+    cands = [prof.get("first_observed"),
+             (prof.get("tracked") or {}).get("added"),
+             (book.get("totals") or {}).get("first_trade_ts")]
+    known = [int(c) for c in cands if c]
+    return min(known) if known else None
+
+
+def financials(book: dict, port: dict, reported: dict | None,
+               mode: str) -> dict:
+    """The money, with the state of every figure beside it.
+
+    `holding_verified` is the one that matters and is easy to lose: RayTrack
+    sees an untracked wallet's SELLS never, so an "open position" built from
+    alerted buys is a statement about what it BOUGHT, not about what it still
+    holds. Presenting that as a holding, and marking it to today's price, would
+    invent an unrealised profit on a bag that may have been sold months ago.
+    """
+    t = dict(book.get("totals") or {})
+    verified = mode == COVERAGE_TRACKED
+    out = {
+        **t,
+        "holding_verified": verified,
+        "holding_note": (
+            "Every swap this wallet makes is delivered to RayTrack, so the "
+            "open positions below are what the ledger has seen it keep."
+            if verified else
+            "RayTrack records this wallet's buys when they trigger an alert "
+            "and does not see its sells, so a position below is what it BOUGHT "
+            "— not proof that it still holds it."),
+        "portfolio": port,
+        "reported": reported,
+    }
+    if not verified:
+        # The figure is still computed and still shown -- as what it is.
+        out["unrealised_label"] = "value if still held"
+    return out
+
+
+# ----------------------------------------------------------------- inflows --
+
+@safe({})
+def inflows(chain: str, addr: str, book: dict, limit: int = MAX_TRANSFERS) -> dict:
+    """Airdrops, claims, mints and transfers in -- kept out of trading PnL.
+
+    §13, and the reason it is a section rather than a column: a wallet that was
+    handed a bag and sold it has not made a trading profit, and a page that
+    adds the proceeds to realised P&L ranks a farmer above a trader. The value
+    of a free asset is reported here, on its own, with the sale proceeds that
+    had no cost basis behind them (`unbacked`) beside it.
+
+    Classification is honest about its limits. One transaction handing the same
+    token to several wallets is a distribution and is called `airdrop` with
+    `likely` confidence; a single transfer from an address we know nothing
+    about is `transfer_in` and is NOT called an airdrop, because it might be
+    the wallet's own second address.
+    """
+    rows = engine.query(
+        "SELECT tx_hash, token, from_address, to_address, amount_ui, ts, kind, "
+        "tx_type, source, signer, usd, note, confidence, recipients "
+        "FROM token_transfers WHERE chain=? AND (to_address=? OR from_address=?) "
+        "ORDER BY ts DESC LIMIT ?", (chain, addr, addr, limit)) or []
+    if not rows:
+        return {"rows": [], "summary": {},
+                "state": "not_measured",
+                "why": ("no token movement is recorded for this wallet. "
+                        "Transfers are read from the Helius webhook, which "
+                        "streams the wallets RayTrack tracks — an untracked "
+                        "wallet has none.")}
+
+    market = ledger.market_map(chain, [r["token"] for r in rows])
+    syms = ledger.symbols(chain, [r["token"] for r in rows])
+    free_value = 0.0
+    free_now = 0.0
+    free_unpriced = 0
+    transferred_in = 0.0
+    out = []
+    for r in rows:
+        inbound = r.get("to_address") == addr
+        m = market.get(r["token"]) or {}
+        price = m.get("price_usd") if m.get("usable") else None
+        qty = r.get("amount_ui")
+        now_usd = (qty * price) if (qty and price) else None
+        row = {
+            "ts": r["ts"], "kind": r.get("kind") or "other",
+            "direction": "in" if inbound else "out",
+            "token": r["token"], "symbol": syms.get(r["token"]),
+            "amount": qty,
+            "value_at_event_usd": r.get("usd"),
+            "current_value_usd": now_usd,
+            "price_state": m.get("state") or "not_measured",
+            "counterparty": r.get("from_address") if inbound else r.get("to_address"),
+            "source": r.get("source"), "tx_type": r.get("tx_type"),
+            "tx_hash": r.get("tx_hash"), "signer": r.get("signer"),
+            "why": r.get("note"), "confidence": r.get("confidence"),
+            "recipients": r.get("recipients"),
+        }
+        out.append(row)
+        if inbound and row["kind"] in ("airdrop", "claim", "mint"):
+            free_value += r.get("usd") or 0.0
+            if now_usd is None:
+                free_unpriced += 1
+            else:
+                free_now += now_usd
+        if inbound and row["kind"] in ("transfer_in", "bridge"):
+            transferred_in += r.get("usd") or 0.0
+
+    unbacked = (book.get("totals") or {}).get("unbacked_proceeds_usd")
+    return {
+        "rows": out,
+        "state": "measured",
+        "summary": {
+            "free_value_received_usd": free_value or None,
+            "free_value_now_usd": free_now or None,
+            "free_unpriced_count": free_unpriced or None,
+            "transferred_in_usd": transferred_in or None,
+            "realised_from_unbacked_usd": unbacked,
+            "free_events": sum(1 for r in out
+                               if r["kind"] in ("airdrop", "claim", "mint")),
+            "transfers_in": sum(1 for r in out if r["direction"] == "in"),
+            "transfers_out": sum(1 for r in out if r["direction"] == "out"),
+        },
+        "note": ("Nothing here is counted as trading capital or as trading "
+                 "profit. Proceeds from selling an asset whose cost was never "
+                 "known are reported as unbacked, not as gain."),
+    }
+
+
+# ----------------------------------------------------------------- funding --
+
+@safe({})
+def funding(chain: str, addr: str) -> dict:
+    """Who paid this wallet and who it paid, aggregated by counterparty.
+
+    An exchange counterparty is marked and never treated as a relationship:
+    Binance funds millions of wallets, and a shared exchange is the one edge
+    this codebase refuses to draw any conclusion from.
+    """
+    rows = engine.query(
+        "SELECT src, dst, asset, amount, usd, tx_hash, ts, confidence, "
+        "is_exchange, kind FROM funding_edges WHERE chain=? "
+        "AND (dst=? OR src=?) ORDER BY ts DESC LIMIT ?",
+        (chain, addr, addr, MAX_FUNDING)) or []
+    if not rows:
+        return {"rows": [], "counterparties": [], "state": "not_measured",
+                "why": ("no funding edge is recorded. Funding is read from the "
+                        "webhook for tracked wallets; for every other wallet "
+                        "nothing has ever looked.")}
+
+    agg: dict = {}
+    for r in rows:
+        inbound = r["dst"] == addr
+        other = r["src"] if inbound else r["dst"]
+        k = (other, "in" if inbound else "out")
+        a = agg.setdefault(k, {
+            "wallet": other, "direction": "in" if inbound else "out",
+            "transfers": 0, "amount": 0.0, "usd": 0.0, "usd_known": 0,
+            "first_seen": r["ts"], "last_seen": r["ts"],
+            "is_exchange": bool(r.get("is_exchange")),
+            "assets": set(),
+        })
+        a["transfers"] += 1
+        a["amount"] += r.get("amount") or 0.0
+        if r.get("usd") is not None:
+            a["usd"] += r["usd"]
+            a["usd_known"] += 1
+        a["first_seen"] = min(a["first_seen"], r["ts"] or a["first_seen"])
+        a["last_seen"] = max(a["last_seen"], r["ts"] or a["last_seen"])
+        a["assets"].add(r.get("asset") or "?")
+
+    labels = _counterparty_labels(chain, [k[0] for k in agg])
+    parties = []
+    for (other, direction), a in agg.items():
+        a["assets"] = sorted(a["assets"])
+        a["usd"] = a["usd"] or None
+        a["usd_partial"] = a["usd_known"] < a["transfers"]
+        a["labels"] = labels.get(other) or []
+        a["relationship"] = ("exchange or bridge — funds at scale, and "
+                             "therefore evidence of nothing about this wallet"
+                             if a["is_exchange"] else
+                             "funded this wallet" if direction == "in"
+                             else "was funded by this wallet")
+        parties.append(a)
+    parties.sort(key=lambda p: -(p["usd"] or 0))
+
+    first = min(rows, key=lambda r: r["ts"] or 0) if rows else None
+    return {
+        "rows": rows[:50], "counterparties": parties, "state": "measured",
+        "first_funding": (dict(first) if first and first["dst"] == addr else None),
+        "note": ("A shared exchange funder relates millions of wallets. It is "
+                 "marked and excluded from every relationship built below."),
+    }
+
+
+@safe({})
+def _counterparty_labels(chain: str, addrs: list) -> dict:
+    uniq = [a for a in dict.fromkeys(addrs) if a][:100]
+    if not uniq:
+        return {}
+    marks = ",".join("?" for _ in uniq)
+    out: dict = {}
+    for r in engine.query(
+            f"SELECT wallet, label, source FROM wallet_classifications "
+            f"WHERE chain=? AND wallet IN ({marks})", (chain, *uniq)) or []:
+        out.setdefault(r["wallet"], []).append(
+            {"label": r["label"], "source": r["source"]})
+    return out
+
+
+@safe({})
+def relationships(chain: str, addr: str, book: dict) -> dict:
+    """Observed relationships only, with the mechanism named.
+
+    Never "the same owner". The levels stop at `strong` and every row says what
+    it was derived from, because correlation between two wallets on a launch
+    that four hundred wallets bought is a pattern in the TOKEN.
+    """
+    stored = engine.query(
+        "SELECT wallet_a, wallet_b, kind, score, confidence, evidence, "
+        "updated_at FROM wallet_relationships WHERE chain=? "
+        "AND (wallet_a=? OR wallet_b=?) ORDER BY score DESC LIMIT ?",
+        (chain, addr, addr, MAX_RELATIONS)) or []
+    rows = []
+    for r in stored:
+        ev = engine.decode(r.get("evidence")) or {}
+        if ev.get("via_exchange") or ev.get("is_exchange"):
+            continue
+        rows.append({
+            "wallet": r["wallet_b"] if r["wallet_a"] == addr else r["wallet_a"],
+            "kind": r["kind"], "score": r["score"],
+            "confidence": r["confidence"], "evidence": ev,
+            "last_seen": r.get("updated_at"),
+            "basis": "observed relationship",
+        })
+
+    # Wallets seen on the same tokens as this one. A statement about shared
+    # activity and nothing more -- bounded to this wallet's own tokens, capped,
+    # and refused below two tokens in common because one shared contract is a
+    # launch, not a relationship.
+    shared = []
+    tokens = list((book.get("books") or {}))[:40]
+    if tokens:
+        marks = ",".join("?" for _ in tokens)
+        shared = engine.query(
+            f"SELECT wallet, COUNT(DISTINCT token) AS tokens, "
+            f"MAX(observed_at) AS last_seen FROM wallet_observations "
+            f"WHERE chain=? AND token IN ({marks}) AND wallet<>? "
+            f"GROUP BY wallet HAVING COUNT(DISTINCT token) >= 2 "
+            f"ORDER BY tokens DESC LIMIT 20", (chain, *tokens, addr)) or []
+    return {
+        "rows": rows,
+        "shared_activity": [{**s, "basis": "shared activity — seen on the same "
+                                           "tokens, which is not ownership"}
+                            for s in shared],
+        "note": ("Observed relationships and shared activity. Common ownership "
+                 "is never claimed; there is no `confirmed` level."),
+    }
+
+
+# ------------------------------------------------- freshie and dormant ----
+
+@safe({})
+def freshie(chain: str, addr: str, book: dict, prof: dict, disc: dict) -> dict:
+    """The evidence behind a FRESH label, rather than the label.
+
+    Everything here is a stored fact with its own state: when the wallet was
+    first seen, what funded it, how old it was at its first buy, and what it
+    did next. A wallet whose history could not be read is `unknown`, never
+    "new" -- an unreadable wallet looks exactly like a brand new one, and that
+    is the single worst way to be wrong about a freshie.
+    """
+    found = disc.get("found") or {}
+    labels = {str(x).lower() for x in (found.get("labels") or [])}
+    latest_labels = {str(x).lower() for x in
+                     ((disc.get("latest") or {}).get("labels") or [])}
+    is_fresh = any("fresh" in x for x in labels | latest_labels)
+
+    first_funding = engine.one(
+        "SELECT src, asset, amount, usd, ts, is_exchange, tx_hash FROM "
+        "funding_edges WHERE chain=? AND dst=? ORDER BY ts ASC LIMIT 1",
+        (chain, addr))
+    first_trade = None
+    for e in book.get("events") or []:
+        first_trade = e
+        break
+    first_in = engine.one(
+        "SELECT ts, token, kind, amount_ui, from_address FROM token_transfers "
+        "WHERE chain=? AND to_address=? ORDER BY ts ASC LIMIT 1", (chain, addr))
+
+    first_tx = prof.get("first_tx_ts")
+    first_buy_ts = first_trade["ts"] if first_trade else None
+    gap = (first_buy_ts - first_funding["ts"]
+           if first_buy_ts and first_funding and first_funding.get("ts") else None)
+
+    early = [e for e in (book.get("events") or [])[:12]]
+    return {
+        "applies": is_fresh,
+        "state": ("measured" if (first_tx or first_funding or first_trade)
+                  else "not_measured"),
+        "first_observed": prof.get("first_observed"),
+        "first_transaction": first_tx,
+        "first_transaction_basis": prof.get("age_basis"),
+        "wallet_age_at_first_buy": (first_buy_ts - first_tx
+                                    if first_buy_ts and first_tx else None),
+        "first_funding": first_funding,
+        "funding_source": (first_funding or {}).get("src") or prof.get("funder"),
+        "funding_is_exchange": bool((first_funding or {}).get("is_exchange")),
+        "first_token_interaction": (
+            {"ts": first_in["ts"], "token": first_in["token"],
+             "kind": first_in.get("kind")} if first_in else None),
+        "first_buy": ({"ts": first_buy_ts, "token": first_trade["token"],
+                       "symbol": first_trade.get("symbol"),
+                       "usd": first_trade["usd"], "qty": first_trade["qty"],
+                       "price_usd": first_trade["price_usd"]}
+                      if first_trade else None),
+        "funding_to_first_trade_seconds": gap,
+        "initial_capital_usd": (first_funding or {}).get("usd"),
+        "current_value_usd": (book.get("totals") or {}).get("value_usd"),
+        "subsequent": [{"ts": e["ts"], "side": e["side"], "token": e["token"],
+                        "symbol": e.get("symbol"), "usd": e["usd"],
+                        "qty": e["qty"]} for e in early],
+        "why": ("Fresh is a statement about the wallet's age and its first "
+                "activity. Where a field is unknown the history could not be "
+                "read — which is not the same as the wallet being new."),
+    }
+
+
+@safe({})
+def dormant(chain: str, addr: str, book: dict) -> dict:
+    """What the dormancy verdict was built from, frozen at alert time.
+
+    Read from `alert_intel`, which stores the assessment as it was: a later
+    re-read of the wallet must not be able to change what an alert claimed.
+    """
+    row = engine.one(
+        "SELECT ai.alert_id, ai.token, ai.dormancy_confidence, "
+        "ai.dormancy_class, ai.dormancy_verdict, ai.gap_sec, "
+        "ai.gap_median_sec, ai.gap_max_sec, ai.gap_ratio, ai.active_days_90d, "
+        "ai.trades_in_gap, ai.computed_at, a.triggered_at, a.symbol, "
+        "a.alert_type, a.trigger_mcap, aw.buy_usd "
+        "FROM alert_intel ai JOIN alerts a ON a.id = ai.alert_id "
+        "LEFT JOIN alert_wallets aw ON aw.alert_id=a.id AND aw.chain=ai.chain "
+        "AND aw.wallet=ai.wallet "
+        "WHERE ai.chain=? AND ai.wallet=? AND ai.gap_sec IS NOT NULL "
+        "ORDER BY a.triggered_at DESC LIMIT 1", (chain, addr))
+    if not row:
+        return {"applies": False, "state": "not_measured",
+                "why": "no dormancy assessment is recorded for this wallet"}
+
+    woke = row.get("triggered_at")
+    gap = row.get("gap_sec") or 0
+    quiet_from = woke - gap if woke and gap else None
+
+    before = [e for e in (book.get("events") or [])
+              if quiet_from and (e.get("ts") or 0) < quiet_from][-5:]
+    during = engine.query(
+        "SELECT ts, kind, token, amount_ui, usd, from_address, to_address "
+        "FROM token_transfers WHERE chain=? AND (to_address=? OR from_address=?) "
+        "AND ts >= ? AND ts <= ? ORDER BY ts LIMIT 20",
+        (chain, addr, addr, quiet_from or 0, woke or 0)) or []
+    during_funding = engine.query(
+        "SELECT ts, src, dst, asset, amount, usd FROM funding_edges "
+        "WHERE chain=? AND (dst=? OR src=?) AND ts >= ? AND ts <= ? "
+        "ORDER BY ts LIMIT 20", (chain, addr, addr, quiet_from or 0, woke or 0)) or []
+    after = [e for e in (book.get("events") or [])
+             if woke and (e.get("ts") or 0) >= woke - 3600][:10]
+
+    return {
+        "applies": True, "state": "measured",
+        "verdict": row.get("dormancy_verdict"),
+        "classification": row.get("dormancy_class"),
+        "confidence": row.get("dormancy_confidence"),
+        "gap_seconds": gap,
+        "median_gap_seconds": row.get("gap_median_sec"),
+        "max_gap_seconds": row.get("gap_max_sec"),
+        "gap_ratio": row.get("gap_ratio"),
+        "active_days_90d": row.get("active_days_90d"),
+        "trades_in_gap": row.get("trades_in_gap"),
+        "last_active": quiet_from,
+        "reactivated_at": woke,
+        "reactivation": {"alert_id": row.get("alert_id"),
+                         "token": row.get("token"), "symbol": row.get("symbol"),
+                         "alert_type": row.get("alert_type"),
+                         "buy_usd": row.get("buy_usd"),
+                         "mcap": row.get("trigger_mcap")},
+        "before": [{"ts": e["ts"], "side": e["side"], "token": e["token"],
+                    "symbol": e.get("symbol"), "usd": e["usd"]} for e in before],
+        "during_transfers": during,
+        "during_funding": during_funding,
+        "after": [{"ts": e["ts"], "side": e["side"], "token": e["token"],
+                   "symbol": e.get("symbol"), "usd": e["usd"],
+                   "qty": e["qty"]} for e in after],
+        "note": ("Dormancy is a comparison against this wallet's OWN rhythm, "
+                 "not a fixed threshold, and this is the verdict as it stood "
+                 "when the alert fired."),
+    }
+
+
+# ---------------------------------------------------------------- activity --
+
+ACTIVITY_KINDS = ("BUY", "SELL", "TRANSFER", "AIRDROP", "CLAIM", "FUNDING",
+                  "BRIDGE", "STAKE", "LP", "MINT", "ALERT", "SIGHTING",
+                  "DEPLOY", "STATUS", "OTHER")
+
+_FLOW_TO_KIND = {
+    "airdrop": "AIRDROP", "claim": "CLAIM", "mint": "MINT",
+    "bridge": "BRIDGE", "stake": "STAKE", "lp": "LP", "burn": "OTHER",
+    "transfer_in": "TRANSFER", "transfer_out": "TRANSFER", "other": "OTHER",
+}
+
+
+@safe({})
+def activity(chain: str, addr: str, book: dict, *, kinds=None,
+             limit: int = 100, offset: int = 0,
+             since: int | None = None) -> dict:
+    """Everything that happened, on one clock.
+
+    Merged in Python from four bounded reads rather than a UNION, for the
+    reason `wallet_perf.timeline` gives: the sources have genuinely different
+    columns, and padding them to the widest produces rows of nulls nobody can
+    read.
+    """
+    want = {k.upper() for k in (kinds or [])} or None
+    out = []
+    # Symbols for everything that is not a trade, in one query. Without it a
+    # transfer row shows a contract address where every other row shows a
+    # ticker -- the same "whole column is dashes" failure the token wallet
+    # panel had, wearing a different shape.
+    other_tokens: list = []
+
+    for e in book.get("events") or []:
+        out.append({
+            "ts": e["ts"], "kind": e["side"].upper(),
+            "token": e["token"], "symbol": e.get("symbol"),
+            "amount": e["qty"], "usd": e["usd"],
+            "detail": f"{e['side']} at {e['price_usd']:.8f}" if e["price_usd"]
+                      else f"{e['side']} — no price recorded",
+            "tx_hash": (e["trade"] or {}).get("tx_hash"),
+            "source": (e["trade"] or {}).get("source"),
+            "position_after": e["qty_after"],
+        })
+
+    for r in engine.query(
+            "SELECT ts, token, kind, amount_ui, usd, from_address, to_address, "
+            "tx_hash, source, note FROM token_transfers WHERE chain=? "
+            "AND (to_address=? OR from_address=?) ORDER BY ts DESC LIMIT ?",
+            (chain, addr, addr, MAX_TRANSFERS)) or []:
+        inbound = r.get("to_address") == addr
+        other_tokens.append(r["token"])
+        out.append({
+            "ts": r["ts"], "kind": _FLOW_TO_KIND.get(r.get("kind") or "", "TRANSFER"),
+            "token": r["token"], "symbol": None,
+            "amount": r.get("amount_ui"), "usd": r.get("usd"),
+            "detail": (r.get("note") or
+                       ("received" if inbound else "sent")),
+            "counterparty": r.get("from_address") if inbound else r.get("to_address"),
+            "tx_hash": r.get("tx_hash"), "source": r.get("source"),
+            "direction": "in" if inbound else "out",
+        })
+
+    for r in engine.query(
+            "SELECT ts, src, dst, asset, amount, usd, tx_hash, is_exchange "
+            "FROM funding_edges WHERE chain=? AND (dst=? OR src=?) "
+            "ORDER BY ts DESC LIMIT ?", (chain, addr, addr, MAX_FUNDING)) or []:
+        inbound = r["dst"] == addr
+        out.append({
+            "ts": r["ts"], "kind": "FUNDING",
+            "token": None, "symbol": r.get("asset"),
+            "amount": r.get("amount"), "usd": r.get("usd"),
+            "detail": ("funded by " if inbound else "sent to ") +
+                      (r["src"] if inbound else r["dst"])[:8],
+            "counterparty": r["src"] if inbound else r["dst"],
+            "tx_hash": r.get("tx_hash"),
+            "direction": "in" if inbound else "out",
+            "is_exchange": bool(r.get("is_exchange")),
+        })
+
+    for r in engine.query(
+            "SELECT o.observed_at, o.token, o.symbol, o.source, o.alert_type, "
+            "o.alert_id, o.buy_usd, o.signal_score FROM wallet_observations o "
+            "WHERE o.chain=? AND o.wallet=? ORDER BY o.observed_at DESC LIMIT ?",
+            (chain, addr, MAX_OBSERVATIONS)) or []:
+        out.append({
+            "ts": r["observed_at"],
+            "kind": "ALERT" if r.get("alert_id") else "SIGHTING",
+            "token": r.get("token"), "symbol": r.get("symbol"),
+            "usd": r.get("buy_usd"),
+            "detail": r.get("alert_type") or r.get("source"),
+            "alert_id": r.get("alert_id"),
+            "signal_score": r.get("signal_score"),
+        })
+
+    for r in engine.query(
+            "SELECT detected_at, deployed_at, token, symbol, disposition "
+            "FROM deployments WHERE chain=? AND (deployer=? OR initiator=? "
+            "OR creator=?) ORDER BY detected_at DESC LIMIT ?",
+            (chain, addr, addr, addr, MAX_DEPLOYMENTS)) or []:
+        out.append({
+            "ts": r.get("deployed_at") or r.get("detected_at"),
+            "kind": "DEPLOY", "token": r["token"], "symbol": r.get("symbol"),
+            "detail": (r.get("disposition") or "deployment recorded"),
+        })
+
+    syms = ledger.symbols(chain, other_tokens) if other_tokens else {}
+    for e in out:
+        if e.get("symbol") is None and e.get("token"):
+            e["symbol"] = syms.get(e["token"])
+
+    out.sort(key=lambda e: e.get("ts") or 0, reverse=True)
+    if since:
+        out = [e for e in out if (e.get("ts") or 0) >= since]
+    if want:
+        out = [e for e in out if e["kind"] in want]
+    return {"rows": out[offset:offset + limit], "total": len(out),
+            "limit": limit, "offset": offset, "kinds": list(ACTIVITY_KINDS)}
+
+
+# --------------------------------------------------- alerts and deployments --
+
+@safe({})
+def alerts(chain: str, addr: str) -> dict:
+    """Every alert this wallet has been in, with what came of it."""
+    rows = engine.query(
+        "SELECT a.id, a.token, a.symbol, a.alert_type, a.triggered_at, "
+        "a.trigger_mcap, a.trigger_liquidity, a.peak_roi_pct, "
+        "a.max_drawdown_pct, aw.labels, aw.buy_usd, aw.worth_usd, "
+        "ai.signal_score, ai.signal_band, ai.dormancy_class, "
+        "ai.conviction_class FROM alert_wallets aw "
+        "JOIN alerts a ON a.id = aw.alert_id "
+        "LEFT JOIN alert_intel ai ON ai.alert_id = a.id AND ai.chain = aw.chain "
+        "AND ai.wallet = aw.wallet "
+        "WHERE aw.chain=? AND aw.wallet=? ORDER BY a.triggered_at DESC LIMIT ?",
+        (chain, addr, MAX_ALERTS)) or []
+    ids = [r["id"] for r in rows]
+    outcome: dict = {}
+    if ids:
+        marks = ",".join("?" for _ in ids)
+        for p in engine.query(
+                f"SELECT alert_id, horizon, pct_change, due_ts FROM "
+                f"alert_performance WHERE alert_id IN ({marks}) "
+                f"AND {ledger_measured} AND pct_change IS NOT NULL "
+                f"ORDER BY due_ts ASC", tuple(ids)) or []:
+            outcome[p["alert_id"]] = p
+    for r in rows:
+        r["labels"] = engine.decode(r.get("labels")) or []
+        got = outcome.get(r["id"])
+        r["outcome_pct"] = got["pct_change"] if got else None
+        r["outcome_horizon"] = got["horizon"] if got else None
+
+    kinds = engine.query(
+        "SELECT a.alert_type, COUNT(*) AS n FROM alert_wallets aw "
+        "JOIN alerts a ON a.id = aw.alert_id WHERE aw.chain=? AND aw.wallet=? "
+        "GROUP BY a.alert_type ORDER BY n DESC", (chain, addr)) or []
+    return {"rows": rows, "by_type": kinds,
+            "note": ("The outcome is the LONGEST horizon that finished, not "
+                     "the first. A pending horizon is not a loss.")}
+
+
+@safe({})
+def deployments(chain: str, addr: str) -> dict:
+    """Tokens this wallet launched, in whichever of the four roles it held.
+
+    `deployer`, `initiator`, `creator` and `factory` are different addresses
+    on a factory chain and all four are correct answers to different
+    questions. They are kept apart here for the same reason they are kept
+    apart in the store.
+    """
+    rows = engine.query(
+        "SELECT token, symbol, name, deployer, initiator, creator, factory, "
+        "creator_source, deployer_role, protocol, protocol_confidence, "
+        "deployed_at, detected_at, status, disposition, score, tradeability, "
+        "risk_level, funding_usd, deployer_worth, creation_state "
+        "FROM deployments WHERE chain=? AND (deployer=? OR initiator=? "
+        "OR creator=?) ORDER BY COALESCE(deployed_at, detected_at) DESC "
+        "LIMIT ?", (chain, addr, addr, addr, MAX_DEPLOYMENTS)) or []
+    for r in rows:
+        roles = []
+        if r.get("deployer") == addr:
+            roles.append("economic deployer")
+        if r.get("initiator") == addr:
+            roles.append("transaction initiator")
+        if r.get("creator") == addr:
+            roles.append("creator per the explorer")
+        r["roles"] = roles
+    sent = {}
+    if rows:
+        toks = [r["token"] for r in rows]
+        marks = ",".join("?" for _ in toks)
+        for x in engine.query(
+                f"SELECT token, COUNT(*) AS n FROM deployment_alerts "
+                f"WHERE chain=? AND token IN ({marks}) GROUP BY token",
+                (chain, *toks)) or []:
+            sent[x["token"]] = x["n"]
+    for r in rows:
+        r["alerts_sent"] = sent.get(r["token"], 0)
+    return {"rows": rows,
+            "note": ("A wallet with no row here is a wallet the deployment "
+                     "detector never resolved as a deployer — which is a "
+                     "statement about what RayTrack saw launch, not about the "
+                     "wallet.")}
+
+
+# ---------------------------------------------------------------- coverage --
+
+@safe({})
+def coverage(chain: str, addr: str, book: dict, port: dict, mode: str) -> dict:
+    """What is actually behind every number on this page.
+
+    The states are the dashboard's own vocabulary, and the rule they exist for
+    is the oldest one here: UNKNOWN is not zero, INSUFFICIENT DATA is not a bad
+    wallet, and a missing history is not a negative result.
+    """
+    t = book.get("totals") or {}
+    txs = engine.one(
+        "SELECT COUNT(*) AS n, MAX(ts) AS last FROM transactions "
+        "WHERE chain=? AND signer=?", (chain, addr)) or {}
+    transfers = engine.one(
+        "SELECT COUNT(*) AS n FROM token_transfers WHERE chain=? "
+        "AND (to_address=? OR from_address=?)", (chain, addr, addr)) or {}
+    edges = engine.one(
+        "SELECT COUNT(*) AS n FROM funding_edges WHERE chain=? "
+        "AND (dst=? OR src=?)", (chain, addr, addr)) or {}
+    obs = engine.one(
+        "SELECT COUNT(*) AS n, MIN(observed_at) AS first, "
+        "MAX(observed_at) AS last FROM wallet_observations "
+        "WHERE chain=? AND wallet=?", (chain, addr)) or {}
+
+    market = book.get("market") or {}
+    ages = [m["age"] for m in market.values() if m.get("age") is not None]
+    priced = t.get("priced_trades") or 0
+    trades = t.get("trades") or 0
+
+    def state(n, partial_when=False):
+        if not n:
+            return "not_measured"
+        return "partial" if partial_when else "measured"
+
+    comp = {
+        "transactions": {
+            "state": state(txs.get("n")),
+            "value": txs.get("n") or 0,
+            "detail": (f"{txs.get('n') or 0} transactions recorded"
+                       if txs.get("n") else
+                       "no transaction is recorded — the webhook writes these "
+                       "for tracked wallets only"),
+        },
+        "trades": {
+            "state": ("not_measured" if not trades else
+                      "measured" if priced == trades else "partial"),
+            "value": trades,
+            "detail": (f"{trades} trades, {priced} with a usable cost"
+                       if trades else
+                       "no trade recorded — RayTrack stores the buys it "
+                       "alerted on, and every swap of a tracked wallet"),
+        },
+        "sells_visible": {
+            "state": "measured" if mode == COVERAGE_TRACKED else "insufficient",
+            "value": t.get("sells") or 0,
+            "detail": ("every swap this wallet makes is delivered, so exits "
+                       "are visible" if mode == COVERAGE_TRACKED else
+                       "this wallet is not tracked, so RayTrack never sees a "
+                       "sell — realised PnL and holdings below are bounded by "
+                       "that, not by the wallet's behaviour"),
+        },
+        "pnl": {
+            "state": ("not_measured" if not t.get("realised_usd")
+                      and not t.get("unrealised_usd") else
+                      "measured" if priced == trades else "partial"),
+            "value": priced,
+            "detail": (f"realised is computed over {priced} priced trades of "
+                       f"{trades}"),
+        },
+        "market_data": {
+            "state": ("not_measured" if not ages else
+                      "measured" if min(ages) <= ledger.PRICE_LIVE else "stale"),
+            "value": None if not ages else min(ages),
+            "detail": ("no stored price for any token this wallet holds"
+                       if not ages else
+                       f"the freshest reading is {min(ages)}s old; "
+                       f"{sum(1 for m in market.values() if m.get('usable'))} "
+                       f"of {len(market)} tokens can be valued"),
+        },
+        "transfers": {
+            "state": state(transfers.get("n")),
+            "value": transfers.get("n") or 0,
+            "detail": (f"{transfers.get('n')} token movements recorded"
+                       if transfers.get("n") else
+                       "no transfer recorded — airdrops and transfers are read "
+                       "from the webhook, for tracked wallets"),
+        },
+        "funding": {
+            "state": state(edges.get("n")),
+            "value": edges.get("n") or 0,
+            "detail": (f"{edges.get('n')} funding edges"
+                       if edges.get("n") else
+                       "no funding edge recorded for this wallet"),
+        },
+        "portfolio": {
+            "state": ("not_measured" if port.get("state") == "not_measured"
+                      else "stale" if not port.get("fresh") else "measured"),
+            "value": port.get("age"),
+            "detail": (port.get("why") if port.get("state") == "not_measured"
+                       else f"read {port.get('age')}s ago, "
+                            f"{port.get('position_count') or 0} holdings priced"),
+        },
+        "sightings": {
+            "state": state(obs.get("n")),
+            "value": obs.get("first") or None,
+            # The VALUE carries the timestamp; the sentence does not, because
+            # a raw epoch in a sentence is a number nobody can read.
+            "detail": (f"{obs.get('n')} recorded sighting"
+                       f"{'' if obs.get('n') == 1 else 's'}"
+                       if obs.get("n") else
+                       "never seen on an alert or a scan"),
+        },
+    }
+
+    last_event = max([x for x in (txs.get("last"), obs.get("last"),
+                                  t.get("last_trade_ts")) if x] or [0]) or None
+    gaps = [f"{k}: {v['detail']}" for k, v in comp.items()
+            if v["state"] in ("not_measured", "insufficient")]
+    return {
+        "components": comp,
+        "gaps": gaps,
+        "last_indexed_event": last_event,
+        "ledger_truncated": book.get("truncated", False),
+        "coverage_mode": mode,
+        "note": ("Coverage is about OUR data, not about the wallet. A "
+                 "component at NOT MEASURED means nothing has ever collected "
+                 "it — which is different from having looked and found "
+                 "nothing."),
+    }
+
+
+# ------------------------------------------------------------- the document --
+
+@safe({"ok": False, "reason": "wallet intelligence is unavailable"})
+def intelligence(chain: str, wallet: str, *, source: str | None = None,
+                 sections=None, trades_limit: int = 50,
+                 activity_limit: int = 60, replay_token: str | None = None,
+                 outcome_order: str = "pnl") -> dict:
+    """One wallet, assembled. The only route a wallet page needs.
+
+    Sections are built from one ledger read, so opening a wallet is a handful
+    of bounded queries rather than a request per panel -- §23, and the reason
+    `test_the_command_centre_is_one_request` exists one page over.
+    """
+    addr = norm_address(chain, wallet)
+    want = set(sections or SECTIONS)
+    book = ledger.ledger(chain, addr)
+    port = _portfolio(chain, addr)
+    prof = profile(chain, addr, book, port)
+    mode = prof.get("coverage_mode")
+
+    peaks = ledger.peak_caps(chain, book)
+    for token, b in (book.get("books") or {}).items():
+        b["peak_mcap"] = peaks.get(token)
+        b["peak_mcap_note"] = ("highest SAMPLED reading since this wallet's "
+                               "first buy — readings are taken when something "
+                               "causes one, so the true high may be higher")
+
+    out: dict = {"ok": True, "chain": chain, "address": addr,
+                 "generated_at": _now()}
+    disc = discovery(chain, addr, source) if "discovery" in want else {}
+
+    if "profile" in want:
+        out["profile"] = prof
+    if "discovery" in want:
+        out["discovery_context"] = disc
+    if "financials" in want:
+        out["financials"] = financials(book, port,
+                                       _reported_record(chain, addr), mode)
+    if "performance" in want:
+        out["performance"] = {
+            "horizons": ledger.horizons(book, observed_from=_observed_from(prof, book)),
+            "observed_from": _observed_from(prof, book),
+            "available": list(ledger.HORIZONS),
+            "series": ledger.series(book),
+            "note": ("Realised is the profit taken on sells in the period. "
+                     "Unrealised is today's value of positions the period "
+                     "touched, against what is left of their cost."),
+        }
+    if "holdings" in want:
+        out["holdings"] = ledger.holdings(book, limit=5)
+    if "positions" in want:
+        rows = ledger.holdings(book, limit=10_000)["all"]
+        closed = [b for b in (book.get("books") or {}).values() if not b["open"]]
+        out["positions"] = {
+            "open": rows,
+            "closed": [{
+                "token": b["token"], "symbol": b["symbol"],
+                "invested_usd": b["invested_usd"],
+                "realised_usd": b["realised_usd"],
+                "realised_state": b["realised_state"],
+                "roi_pct": (100.0 * b["realised_usd"] / b["invested_usd"]
+                            if b["realised_usd"] is not None and b["invested_usd"]
+                            else None),
+                "buys": b["buys"], "sells": b["sells"],
+                "first_buy_ts": b["first_buy_ts"], "last_sell_ts": b["last_sell_ts"],
+                "hold_seconds": b["hold_seconds"],
+                "entry_mcap": b["entry_market"].get("mcap_usd"),
+                "exit_mcap": b["exit_market"].get("mcap_usd"),
+            } for b in closed],
+            "holding_verified": mode == COVERAGE_TRACKED,
+        }
+    if "outcomes" in want:
+        out["outcomes"] = ledger.outcomes(book, order_by=outcome_order)
+    if "tokens" in want:
+        out["token_performance"] = ledger.token_rows(book, limit=50)
+    if "trades" in want:
+        out["trades"] = ledger.trade_rows(book, limit=trades_limit)
+    if "activity" in want:
+        out["activity"] = activity(chain, addr, book, limit=activity_limit)
+    if "freshie" in want:
+        out["freshie"] = freshie(chain, addr, book, prof,
+                                 disc or discovery(chain, addr, None))
+    if "dormant" in want:
+        out["dormant"] = dormant(chain, addr, book)
+    if "inflows" in want:
+        out["inflows"] = inflows(chain, addr, book)
+    if "behaviour" in want:
+        out["behaviour"] = ledger.behaviour(book)
+    if "funding" in want:
+        out["funding"] = funding(chain, addr)
+    if "relationships" in want:
+        out["relationships"] = relationships(chain, addr, book)
+    if "deployments" in want:
+        out["deployments"] = deployments(chain, addr)
+    if "alerts" in want:
+        out["alerts"] = alerts(chain, addr)
+    if "coverage" in want:
+        out["coverage"] = coverage(chain, addr, book, port, mode)
+    if replay_token:
+        out["replay"] = ledger.replay_for(book, norm_address(chain, replay_token))
+
+    out["vocabulary"] = {
+        "horizons": list(ledger.HORIZONS),
+        "activity_kinds": list(ACTIVITY_KINDS),
+        "trade_sorts": list(ledger.TRADE_SORTS),
+        "token_sorts": list(ledger.TOKEN_SORTS),
+        "states": list(ledger.STATES),
+    }
+    out["methodology"] = METHODOLOGY
+    return out
+
+
+METHODOLOGY = {
+    "accounting": ("Weighted average cost. A sell realises against the average "
+                   "cost of the bag at that moment, over the part of the bag "
+                   "that carried a known cost."),
+    "unpriced": ("A trade nobody could price adds quantity and no cost. It is "
+                 "never valued at zero, and the share of a position that "
+                 "carried a cost travels with every average."),
+    "unrealised": ("Quantity times the most recent STORED price, and only when "
+                   "that reading is under 24 hours old. Nothing on this page "
+                   "calls a market provider."),
+    "windows": ("A period filters on when the trade happened. Realised is the "
+                "profit taken inside it; unrealised is today's value of the "
+                "positions it touched. A period longer than the recorded "
+                "history is refused rather than answered with a shorter one."),
+    "market_caps": ("An entry cap is the reading recorded at the trade, or that "
+                    "trade's price against the supply the latest reading "
+                    "implies. Every figure says which, and a detection cap is "
+                    "never presented as an execution cap."),
+    "free_value": ("Airdrops, claims and mints are valued separately and never "
+                   "counted as trading capital or trading profit."),
+}
+
+
+# ------------------------------------------------------------- quick view --
+
+@safe({"ok": False, "reason": "wallet intelligence is unavailable"})
+def quick(chain: str, wallet: str, source: str | None = None) -> dict:
+    """The drawer version: the ten things that decide whether to open the page.
+
+    Not a smaller copy of the document -- a different question. This one
+    answers "is this worth my attention", so it leads with why the wallet was
+    found and what it is holding, and leaves every table behind.
+    """
+    addr = norm_address(chain, wallet)
+    book = ledger.ledger(chain, addr)
+    port = _portfolio(chain, addr)
+    prof = profile(chain, addr, book, port)
+    disc = discovery(chain, addr, source)
+    hz = ledger.horizons(book, wanted=("30d", "60d"),
+                         observed_from=_observed_from(prof, book))
+    top = ledger.holdings(book, limit=5)
+    latest_alert = engine.one(
+        "SELECT a.id, a.token, a.symbol, a.alert_type, a.triggered_at, "
+        "aw.buy_usd FROM alert_wallets aw JOIN alerts a ON a.id=aw.alert_id "
+        "WHERE aw.chain=? AND aw.wallet=? ORDER BY a.triggered_at DESC LIMIT 1",
+        (chain, addr))
+    act = activity(chain, addr, book, limit=1)
+    t = book.get("totals") or {}
+    return {
+        "ok": True, "chain": chain, "address": addr,
+        "profile": {k: prof.get(k) for k in
+                    ("status", "tracked", "watcher", "coverage_mode",
+                     "portfolio_usd", "portfolio_state", "portfolio_read_at",
+                     "worth_usd", "worth_kind", "discovery_count",
+                     "unique_tokens", "last_observed")},
+        "found": disc.get("found"),
+        "opened_from": disc.get("opened_from"),
+        "financials": {
+            "value_usd": t.get("value_usd"),
+            "cost_basis_usd": t.get("cost_basis_usd"),
+            "realised_usd": t.get("realised_usd"),
+            "unrealised_usd": t.get("unrealised_usd"),
+            "total_pnl_usd": t.get("total_pnl_usd"),
+            "open_positions": t.get("open_positions"),
+            "trades": t.get("trades"),
+            "holding_verified": prof.get("coverage_mode") == COVERAGE_TRACKED,
+        },
+        "pnl_30d": hz.get("30d"), "pnl_60d": hz.get("60d"),
+        "holdings": top["rows"],
+        "latest_alert": latest_alert,
+        "last_activity": (act.get("rows") or [None])[0],
+        "coverage": {
+            "trades": t.get("trades"), "priced": t.get("priced_trades"),
+            "sells_visible": prof.get("coverage_mode") == COVERAGE_TRACKED,
+            "price_state": ("measured" if t.get("valued_positions") else
+                            "not_measured"),
+        },
+    }

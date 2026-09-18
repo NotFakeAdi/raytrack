@@ -186,7 +186,7 @@ export default function Dormant() {
       label: "Wallet",
       cell: (r) => (
         <span>
-          <WalletLink chain={r.chain} address={r.wallet} /> <Chain chain={r.chain} />
+          <WalletLink chain={r.chain} address={r.wallet} from="dormant" /> <Chain chain={r.chain} />
         </span>
       ),
       sort: (r) => r.wallet,

@@ -181,7 +181,7 @@ export default function Candidates() {
                 className={c.recommend?.recommended ? "cand yes" : "cand"}
               >
                 <header>
-                  <WalletLink chain={c.chain} address={c.address} />
+                  <WalletLink chain={c.chain} address={c.address} from="candidates" />
                   <Chain chain={c.chain} />
                   {/* On Tracked, "considered" would claim a discovery review
                       that most webhook wallets never had. */}
@@ -256,7 +256,8 @@ export default function Candidates() {
                 <footer>
                   <Promote chain={c.chain} address={c.address} status={c.status}
                            onDone={live.reload} />
-                  <button onClick={() => nav(`/admin/wallets/${c.chain}/${c.address}`)}>
+                  <button onClick={() => nav(
+                    `/admin/wallets/${c.chain}/${c.address}?from=candidates`)}>
                     Open dossier
                   </button>
                   <button className="ghost" onClick={() => peek("wallet", c.chain, c.address)}>

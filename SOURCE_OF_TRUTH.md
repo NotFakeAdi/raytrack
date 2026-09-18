@@ -20,6 +20,15 @@ still true, and which one just reset?**
 > [CODE] read in source, [TEST] asserted offline, [LIVE] read from
 > production, [LIMITATION] known and not fixed.
 >
+> **2026-09-18, `.150`:** `token_transfers` and `funding_edges` have a
+> writer at last -- the Helius webhook, for TRACKED wallets (`flows.py` ->
+> `repo.record_flow` / `repo.record_funding`). Three numbers that were wrong
+> are fixed: a tracked buy paid in a stablecoin or in held wSOL was sized at
+> the transaction FEE, an unpriced sell left its cost in the bag, and five
+> readers filtered `alert_performance.status='done'` -- a value nothing has
+> ever written -- so every outcome in the dashboard read as ungraded. See
+> "The wallet ledger" below.
+>
 > **2026-09-17, `.149`:** Postgres was run for the first time -- a local
 > Postgres 16.15 (UTF-8), not production [LOCAL]. It failed exactly where
 > the static read below predicted, and in three places it did not predict.
@@ -362,9 +371,9 @@ every INSERT, then confirmed against a live store's row counts:
 | `positions` | folded from those trades | **closes for tracked wallets**; an untracked wallet still only ever has alerted buys |
 | `transactions` | `repo.record_transaction` | tracked wallets' signed transactions, from the webhook (`app._record_tx`) |
 | `transaction_events` | — | **no writer exists** |
-| `token_transfers` | `repo.record_transfer` | **no caller** |
+| `token_transfers` | `repo.record_flow`, from the Helius webhook | **tracked wallets, since `.150`** — transfers, airdrops, claims and mints that were not trades, each with the classification and the evidence for it |
 | `swaps` | `repo.record_swap` | **no caller** |
-| `funding_edges` | `intel.funding.record_edge` | **no caller** |
+| `funding_edges` | `repo.record_funding`, from the Helius webhook | **tracked wallets, since `.150`** — SOL and stablecoin movement that was not a trade |
 | `wallet_clusters` | `intel.relations.save_cluster` | **no caller** |
 | `wallet_relationships` | the co-trading pass (added this pass) | yes, sparsely |
 
@@ -383,6 +392,11 @@ every INSERT, then confirmed against a live store's row counts:
   first *alerted* buy, not the wallet's first trade.
 * **The Connections panel** had nothing to show at all until the co-trading
   pass.
+* **Transfers and funding are now answerable for TRACKED wallets and for
+  nobody else.** The webhook streams those wallets, so "where did its money
+  come from" and "what arrived for free" have real answers there; for every
+  other wallet the tables are empty and the page says so rather than showing
+  a wallet with no funders.
 
 None of that is a fault in the scorers. They correctly return "not enough
 evidence" and would be wrong to return anything else. What was missing was any
@@ -392,6 +406,86 @@ is what `services/coverage.py` and the Coverage page now exist to say.
 `test_the_system_coverage_report_names_the_tables_nothing_writes` pins this. If
 somebody wires up a writer, that test tells them to update the report rather
 than leaving the dashboard claiming the table is still empty.
+
+
+## The wallet ledger (added 2026-09-18, `.150`)
+
+`services/wallet_ledger.py` is the one place that turns stored trades into
+money: open positions, cost basis, realised and unrealised P&L, per-token
+outcomes, the horizon table and the trade-by-trade replay.
+`services/wallet_terminal.py` assembles the sections around it and does no
+arithmetic on money of its own, so the figure on a card and the figure in a
+table cannot drift apart.
+
+### The accounting, stated
+
+| Question | Answer |
+|---|---|
+| Method | Weighted average cost (`intel/positions.py`), not FIFO |
+| A sale realises against | the average cost of the bag **at that moment**, over the share of it that carried a known cost |
+| An unpriced buy | adds quantity and **no** cost, and lowers `cost_coverage` |
+| An unpriced sell | removes quantity **and its share of the cost** |
+| A sale from a bag whose cost was never known | proceeds, in `unbacked_proceeds_usd` — **never** a realised profit, and never a zero |
+| Unrealised | quantity x the newest STORED price, only while that reading is under 24h old |
+| A period | filters on when the TRADE happened; nothing filters on when a price was read |
+| A period longer than we have watched the wallet | refused, with the days it actually covers |
+
+**One writer, one reader.** `data/repo.py :: apply_trade_to_position` rebuilds
+the position row through `intel.positions.build` rather than adjusting it in
+place. Before this there were THREE implementations of average cost (repo,
+`intel/positions.py`, `intel/incremental.py`) and they disagreed about exactly
+the two cases above.
+
+### Three bugs this pass found, and where each was
+
+**A tracked buy paid in USDC was recorded at the fee.** `app.parse` sized a leg
+from the wallet's native balance change, so a purchase paid in a stablecoin or
+in wrapped SOL it already held arrived as ~$0.01. `audit/watch.py :: buys` had
+been fixed for exactly this in `.131`/`.133`; the tracked-wallet parser had
+not, and that one feeds the COST BASIS. `flows.py` now reads the payment from
+where the wallet ENDED UP (`accountData[].tokenBalanceChanges`), net, with a
+third-token payment stored UNPRICED rather than at zero.
+
+**An unpriced sell left its cost behind.** Quantity left the bag and the cost
+did not, so the average entry rose on every exit nobody could price -- the
+wallet then showed a higher entry than it paid, and a smaller profit than it
+made, for the rest of that position's life.
+
+**`alert_performance.status='done'` is a value nothing writes.** The worker
+stores `'ok'` (or `'unreadable'`), and five readers across `services/` filtered
+for `'done'`: `wallet_perf.graded_alerts`, `_FINAL_OUTCOME`, the `consistent`
+ranking, `wallet_intel.discovery_stats`. Every win rate, median ROI and outcome
+therefore read as ungraded in production. It survived because the TESTS
+inserted `'done'` by hand, so each reader was asserted against a spelling the
+writer does not produce -- the "assert the call, not the helper" rule, wearing
+a different hat. `repo.measured_sql()` is now the one place that decides, and
+it accepts both.
+
+### What a market cap on a trade means
+
+Three states, never collapsed:
+
+* **recorded** — a reading taken at the time, with its basis
+  (`read_at_detection` is the snapshot the judge took seconds after the fill;
+  `cached_reading` is the last reading the bot held)
+* **derived** — that trade's own execution price x the supply the latest
+  reading implies. Arithmetic, not a measurement, and labelled on the row
+* **unknown** — nothing to say
+
+A detection cap is never presented as an execution cap.
+
+### What a wallet page can and cannot say
+
+| | tracked wallet | every other wallet |
+|---|---|---|
+| Buys | every swap | only the ones that alerted |
+| Sells | every swap | **never seen** |
+| Holdings | what the ledger has seen it keep | what it BOUGHT — not proof it still holds |
+| Realised PnL | real | usually unknown |
+| Transfers / funding / airdrops | recorded | empty |
+
+`coverage_mode` is `tracked` or `alerted_buys_only` on every response, and the
+page prints which one it is rather than letting the reader assume.
 
 ## Dormant on the web is not /dormantlist
 

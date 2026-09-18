@@ -48,10 +48,6 @@ def _token() -> str:
     return (os.getenv("ADMIN_API_TOKEN") or "").strip()
 
 
-# Kept as a module attribute because the tests patch it directly, and because
-# reading it once at boot is still useful for the log line below.
-ADMIN_TOKEN = (os.getenv("ADMIN_API_TOKEN") or "").strip()
-
 # Destructive things need saying twice. The confirm flag is checked server
 # side, not just guarded by a modal, because a modal is a suggestion and a
 # 400 is a rule.
@@ -65,9 +61,13 @@ def _auth(authorization: str | None) -> None:
     token a character at a time. Cheap, and the alternative is the kind of
     thing that is obvious only after somebody has exploited it.
     """
-    # The patched module attribute wins when a test has set one; otherwise the
-    # live environment is read on every request.
-    secret = ADMIN_TOKEN or _token()
+    # The live environment, on every request, and nothing else. There used to
+    # be an import-time copy (`ADMIN_TOKEN`) that WON over the environment
+    # whenever it was set -- so after the token was rotated in Railway the
+    # process kept accepting the old one and refusing the new one until it
+    # restarted, and the browser showed a dashboard full of "unauthorised"
+    # for a token that was, by then, correct. One source, read now.
+    secret = _token()
     if not secret:
         raise HTTPException(status_code=503,
                             detail="admin dashboard is not configured "
@@ -75,6 +75,21 @@ def _auth(authorization: str | None) -> None:
     got = (authorization or "").removeprefix("Bearer ").strip()
     if not got or not hmac.compare_digest(got, secret):
         raise HTTPException(status_code=401, detail="unauthorised")
+
+
+@router.get("/auth/check")
+def auth_check(authorization: str | None = Header(default=None)):
+    """Is this bearer token the admin token? Yes, or the request fails.
+
+    The login gate calls this BEFORE it mounts the dashboard, so a wrong or
+    stale token is refused on the gate with one clear message instead of
+    being let in to fail on every panel. 200 carries nothing but `ok`; 401
+    and 503 come from `_auth` exactly as on every other route, so the check
+    cannot disagree with the routes it guards. Never echoes the token.
+    """
+    _auth(authorization)
+    return Response(content='{"ok":true}', media_type="application/json",
+                    headers={"Cache-Control": "no-store"})
 
 
 # Part 58: how long each dashboard route takes, measured by app.py's

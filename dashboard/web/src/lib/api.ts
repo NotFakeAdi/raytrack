@@ -37,6 +37,54 @@ export class ApiError extends Error {
   }
 }
 
+// A 401 from ANY authenticated call means the token this tab holds is no
+// longer the server's: rotated in Railway, mistyped earlier, or from an older
+// session. Every call used to surface it as its own panel error, so a stale
+// token produced a dashboard of dozens of "unauthorised" boxes. Now the token
+// is dropped once and the app is told, and the shell goes back to the gate.
+type Listener = () => void;
+const unauthorisedListeners = new Set<Listener>();
+
+export function onUnauthorised(fn: Listener): () => void {
+  unauthorisedListeners.add(fn);
+  return () => unauthorisedListeners.delete(fn);
+}
+
+function unauthorised(): void {
+  setToken("");
+  unauthorisedListeners.forEach((fn) => fn());
+}
+
+export type TokenCheck = "ok" | "invalid" | "unconfigured" | "unreachable";
+
+/**
+ * Ask the server whether `candidate` is the admin token, WITHOUT storing it.
+ *
+ * Success is a 200 whose body is `{"ok": true}` -- not merely a 200. An API
+ * path an older deploy does not have used to come back as the app's own
+ * index.html with a 200, and a status-only check would have let any string in.
+ */
+export async function checkToken(candidate: string): Promise<TokenCheck> {
+  let res: Response;
+  try {
+    res = await fetch("/admin/api/auth/check", {
+      headers: { Authorization: `Bearer ${candidate}` },
+      cache: "no-store",
+    });
+  } catch {
+    return "unreachable";
+  }
+  if (res.status === 401) return "invalid";
+  if (res.status === 503) return "unconfigured";
+  if (!res.ok) return "unreachable";
+  try {
+    const body = await res.json();
+    return body?.ok === true ? "ok" : "unreachable";
+  } catch {
+    return "unreachable";
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getToken();
   const res = await fetch(`/admin/api${path}`, {
@@ -47,6 +95,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       ...(init?.headers ?? {}),
     },
   });
+  if (res.status === 401 && token) unauthorised();
   if (!res.ok) {
     let detail = res.statusText;
     try {
@@ -76,6 +125,7 @@ export async function download(path: string): Promise<void> {
   const res = await fetch(`/admin/api${path}`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
+  if (res.status === 401 && token) unauthorised();
   if (!res.ok) {
     let detail = res.statusText;
     try {

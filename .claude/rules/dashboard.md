@@ -150,5 +150,13 @@ returns 401. `download()` in `lib/api.ts` fetches with the header and hands the
 browser a blob, taking the filename from `Content-Disposition` so the name in
 the downloads folder is the one the server chose.
 
+**The gate checks the token with the server before mounting anything**
+(`.153`). `checkToken` calls `/admin/api/auth/check` and needs a JSON
+`{"ok": true}`, not just a 200: the app fallback used to answer unknown API
+paths with index.html and a 200, and now returns a JSON 404. A 401 from any
+call goes through `lib/api.ts :: unauthorised()`, which drops the token once
+and sends the app back to the gate. Never mount the shell on an unchecked
+token, and never let each panel surface its own 401.
+
 To verify a UI change in a real browser, use the `verify-dashboard`
 skill (seeded store, stubbed workers, QA-only token).

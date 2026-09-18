@@ -181,7 +181,7 @@ sends. **Destructive buttons ask first** and name what will go.
 - **Providers** (`providers.md`): no key is UNAVAILABLE naming the env var, never
   empty; a plan refusal is UNSUPPORTED; a 429 cools down. Zerion is 300 calls/day.
 - **Tests** (`tests.md`): `tests.py` is a script, not pytest. Set
-  `os.environ["ADMIN_API_TOKEN"]`, never `api.ADMIN_TOKEN`, and restore it.
+  `os.environ["ADMIN_API_TOKEN"]` (read per request; no module copy) and restore it.
   `pytest` is safe: `conftest.py` ignores the live scripts and blocks sockets.
 
 ## Environment

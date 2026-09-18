@@ -21,12 +21,14 @@ and copy it back.
 
 ### Test traps
 
-**`api.ADMIN_TOKEN` outlives the test that sets it.** `_auth` prefers the
-module attribute over the environment, so assigning it in a test authenticates
-every later route test against that token. Set `os.environ["ADMIN_API_TOKEN"]`
-only. This cost a debugging round when the failure landed three test names away
-from the cause — tests run in sorted order, so the blast radius is "everything
-alphabetically after you".
+**There is no `api.ADMIN_TOKEN` any more (`.153`).** `_auth` used to prefer an
+import-time copy over the environment, which was a test trap (assigning it
+authenticated every later route test) AND a production bug: after the token
+was rotated in Railway the process refused the new one until it restarted.
+`_auth` reads `os.environ["ADMIN_API_TOKEN"]` on every request and nothing
+else; set the environment in a test and restore it.
+`test_the_auth_check_says_yes_only_to_the_live_token` fails if a module
+copy comes back.
 
 **A test that sets `ADMIN_API_TOKEN` must put it back.** `_admin_client`
 (tests.py, `.149`) sets it; `@_restores_admin_env` restores it. Left set, it

@@ -12,7 +12,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Link, Outlet, useLocation } from "react-router-dom";
-import { getToken, setToken } from "./lib/api";
+import { checkToken, getToken, onUnauthorised, setToken,
+         type TokenCheck } from "./lib/api";
 import { Icon, RayMark } from "./lib/icons";
 import { isActive, linkOf, sidebarGroups } from "./lib/nav";
 import { RefreshProvider } from "./lib/refresh";
@@ -206,11 +207,60 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
   );
 }
 
-export default function App() {
-  const [token, set] = useState(getToken());
-  const [draft, setDraft] = useState("");
+// What the gate says for each answer from /auth/check. `invalid` reads
+// differently for a token just typed and one this tab already held: the first
+// is a typo, the second is a token the server no longer accepts.
+const TYPED: Record<Exclude<TokenCheck, "ok">, string> = {
+  invalid: "Invalid admin token.",
+  unconfigured: "The dashboard is not configured on the server: " +
+    "ADMIN_API_TOKEN is not set on the web service.",
+  unreachable: "Could not reach the server to check the token. Try again.",
+};
+const STORED: Record<Exclude<TokenCheck, "ok">, string> = {
+  ...TYPED,
+  invalid: "Session expired or invalid admin token.",
+};
 
-  if (!token) {
+type Gate =
+  | { state: "checking" }
+  | { state: "out"; message?: string }
+  | { state: "in" };
+
+export default function App() {
+  // The dashboard mounts ONLY after the server has said yes (`in`). It used
+  // to mount on whatever was typed and let every panel fail with 401 on its
+  // own; a wrong or rotated token now stops at the gate with one message.
+  const [gate, setGate] = useState<Gate>(() =>
+    getToken() ? { state: "checking" } : { state: "out" });
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  // A token this tab already holds (a reload, a server restart, a token
+  // rotated in Railway since) is checked before anything mounts.
+  useEffect(() => {
+    if (gate.state !== "checking") return;
+    let live = true;
+    checkToken(getToken()).then((r) => {
+      if (!live) return;
+      if (r === "ok") {
+        setGate({ state: "in" });
+        return;
+      }
+      if (r === "invalid") setToken("");
+      setGate({ state: "out", message: STORED[r] });
+    });
+    return () => { live = false; };
+  }, [gate.state]);
+
+  // Any 401 later -- the token rotated mid-session -- unmounts the dashboard
+  // and returns here once, instead of leaving it half-mounted with a 401 in
+  // every panel. `lib/api.ts` has already dropped the token.
+  useEffect(() => onUnauthorised(() => setGate({
+    state: "out", message: STORED.invalid,
+  })), []);
+
+  if (gate.state !== "in") {
+    const stored = !!getToken();
     return (
       <main className="gate">
         <div className="gate-card">
@@ -221,26 +271,54 @@ export default function App() {
               <span className="muted">Command Centre</span>
             </div>
           </div>
-          <p>
-            Paste the admin token. It is held for this tab only and is sent as a
-            bearer header; the server checks it on every request.
-          </p>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              setToken(draft.trim());
-              set(draft.trim());
-            }}
-          >
-            <input
-              type="password"
-              value={draft}
-              autoFocus
-              placeholder="ADMIN_API_TOKEN"
-              onChange={(e) => setDraft(e.target.value)}
-            />
-            <button type="submit" className="primary">Open</button>
-          </form>
+          {gate.state === "checking" ? (
+            <p className="muted" role="status">Checking the admin token…</p>
+          ) : (
+            <>
+              <p>
+                Paste the admin token. It is checked with the server before the
+                dashboard opens, held for this tab only, and sent as a bearer
+                header on every request.
+              </p>
+              {gate.message && (
+                <p className="bad" role="alert">{gate.message}</p>
+              )}
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const candidate = draft.trim();
+                  if (!candidate || busy) return;
+                  setBusy(true);
+                  const r = await checkToken(candidate);
+                  setBusy(false);
+                  if (r === "ok") {
+                    setToken(candidate);
+                    setDraft("");
+                    setGate({ state: "in" });
+                  } else {
+                    setGate({ state: "out", message: TYPED[r] });
+                  }
+                }}
+              >
+                <input
+                  type="password"
+                  value={draft}
+                  autoFocus
+                  placeholder="ADMIN_API_TOKEN"
+                  onChange={(e) => setDraft(e.target.value)}
+                />
+                <button type="submit" className="primary" disabled={busy}>
+                  {busy ? "Checking…" : "Open"}
+                </button>
+              </form>
+              {stored && (
+                <button className="ghost small"
+                        onClick={() => setGate({ state: "checking" })}>
+                  Retry the stored token
+                </button>
+              )}
+            </>
+          )}
         </div>
       </main>
     );
@@ -251,7 +329,7 @@ export default function App() {
       <Shell
         onSignOut={() => {
           setToken("");
-          set("");
+          setGate({ state: "out" });
         }}
       />
     </RefreshProvider>

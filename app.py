@@ -1908,6 +1908,12 @@ _ADMIN_DIST = pathlib.Path(__file__).parent / "dashboard" / "web" / "dist"
 @app.get("/admin/{path:path}")
 async def admin_spa(path: str = ""):
     """The admin single-page app, or a plain explanation of why there is none."""
+    # An API path the router does not know is a missing ROUTE, not a page of
+    # the app. Answering it with index.html and a 200 meant a call to an
+    # endpoint this deploy does not have -- the login gate's /auth/check on an
+    # older build -- looked like success.
+    if path == "api" or path.startswith("api/"):
+        return JSONResponse({"detail": "not found"}, status_code=404)
     if not _ADMIN_DIST.is_dir():
         return JSONResponse(
             {"detail": "the dashboard bundle is not built into this deploy "

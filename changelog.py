@@ -16,6 +16,21 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.18.153",
+        "headline": "The dashboard sign-in checks the token before letting you in",
+        "fixed": [
+            "<b>A wrong or out-of-date admin token no longer opens a dashboard "
+            "full of errors.</b> The token is checked with the server first; a "
+            "wrong one stays on the sign-in screen with \"Invalid admin token\".",
+            "<b>If the token stops working mid-session</b> — changed in the "
+            "server settings, for example — the dashboard returns to the "
+            "sign-in screen once, saying the session expired, instead of "
+            "showing \"unauthorised\" in every panel.",
+            "<b>A newly changed admin token works straight away.</b> The "
+            "server used to keep accepting the old one until it restarted.",
+        ],
+    },
+    {
         "version": "2026.09.18.152",
         "headline": "/walletcheck and the wallet page now tell the same story",
         "fixed": [

@@ -11463,16 +11463,17 @@ def test_the_admin_api_fails_closed():
     from fastapi import HTTPException
     from dashboard import api
 
-    real = api.ADMIN_TOKEN
+    import os
+    real = os.environ.get("ADMIN_API_TOKEN")
     try:
-        api.ADMIN_TOKEN = ""
+        os.environ.pop("ADMIN_API_TOKEN", None)
         try:
             api._auth("Bearer anything")
             check("an unconfigured dashboard refuses", False, True)
         except HTTPException as e:
             check("an unconfigured dashboard returns 503", e.status_code, 503)
 
-        api.ADMIN_TOKEN = "s3cret"
+        os.environ["ADMIN_API_TOKEN"] = "s3cret"
         try:
             api._auth("Bearer wrong")
             check("a wrong token refuses", False, True)
@@ -11485,7 +11486,10 @@ def test_the_admin_api_fails_closed():
             check("a missing header is 401", e.status_code, 401)
         check("the right token passes", api._auth("Bearer s3cret"), None)
     finally:
-        api.ADMIN_TOKEN = real
+        if real is None:
+            os.environ.pop("ADMIN_API_TOKEN", None)
+        else:
+            os.environ["ADMIN_API_TOKEN"] = real
 
     # Constant-time comparison, so a timing difference cannot leak the token.
     src = inspect.getsource(api._auth)
@@ -28735,6 +28739,128 @@ def test_cash_in_a_wallet_is_not_a_holding_of_unknown_cost():
     check("a token with no recorded buy is still unknown", states["MEME"],
           "not_measured")
     check("and only tokens are counted as cost-unknown", h["counts"]["cost_unknown"], 1)
+
+
+@_restores_admin_env
+def test_the_auth_check_says_yes_only_to_the_live_token():
+    """The login gate asks /auth/check before it mounts the dashboard. It
+    must answer exactly as every guarded route does: 401 with no or a wrong
+    token, 503 when the server has none, 200 with nothing but `ok` for the
+    right one -- and "the right one" is the value in the environment NOW.
+    The old `_auth` preferred an import-time copy, so after the token was
+    rotated in Railway the process kept refusing the new token until it
+    restarted, and the dashboard filled with "unauthorised" panels."""
+    import os
+    client, _ = _admin_client("authcheck.db")
+    from dashboard import api
+    url = "/admin/api/auth/check"
+    check("there is no import-time copy of the token",
+          hasattr(api, "ADMIN_TOKEN"), False)
+    check("no token is 401", client.get(url).status_code, 401)
+    check("a wrong token is 401",
+          client.get(url, headers={"Authorization": "Bearer nope"}).status_code,
+          401)
+    os.environ["ADMIN_API_TOKEN"] = "first-token"
+    ok = client.get(url, headers={"Authorization": "Bearer first-token"})
+    check("the right token is 200 with only ok", (ok.status_code, ok.json()),
+          (200, {"ok": True}))
+    check("and never echoes the secret", "first-token" in ok.text, False)
+    check("and is not cached", ok.headers.get("cache-control"), "no-store")
+    # Rotated in Railway, same process: the new token works at once and the
+    # old one stops at once -- no restart, no stale copy.
+    os.environ["ADMIN_API_TOKEN"] = "rotated-token"
+    check("the old token stops working without a restart",
+          client.get(url, headers={"Authorization": "Bearer first-token"})
+          .status_code, 401)
+    check("the new one works without a restart",
+          client.get(url, headers={"Authorization": "Bearer rotated-token"})
+          .status_code, 200)
+    check("every other route agrees with the check",
+          client.get("/admin/api/providers",
+                     headers={"Authorization": "Bearer first-token"}).status_code,
+          401)
+    os.environ.pop("ADMIN_API_TOKEN", None)
+    check("an unset token is 503, not 401",
+          client.get(url, headers={"Authorization": "Bearer rotated-token"})
+          .status_code, 503)
+
+
+def test_an_unknown_admin_api_path_is_a_404_not_the_app():
+    """The SPA fallback answered every unknown /admin/api/... path with the
+    app's index.html and a 200. A login gate checking a route this deploy
+    does not have would have read that as success."""
+    import asyncio
+    import app
+    miss = asyncio.run(app.admin_spa("api/auth/does-not-exist"))
+    check("an unknown API path is a JSON 404", (miss.status_code,
+                                                 miss.media_type),
+          (404, "application/json"))
+    page = asyncio.run(app.admin_spa("wallets"))
+    check("a real app path still serves the app", page.status_code != 404, True)
+
+
+def test_the_dashboard_mounts_only_after_the_server_accepts_the_token():
+    """The gate used to store whatever was typed and mount the whole
+    dashboard, which then failed panel by panel with 401. It must ask the
+    server first, keep a wrong token on the gate with "Invalid admin token",
+    verify a token the tab already holds before mounting anything, and drop
+    back to the gate on any later 401. Pinned on the source because the
+    dashboard has no JS test runner; the browser check is in the report."""
+    import os
+    import re
+    root = os.path.dirname(os.path.abspath(__file__))
+    src = open(os.path.join(root, "dashboard", "web", "src", "App.tsx"),
+               encoding="utf-8").read()
+    app_fn = src[src.index("export default function App()"):]
+    gate_return = app_fn.index('if (gate.state !== "in") {')
+    mount = app_fn.index("<RefreshProvider>")
+    check("the dashboard is rendered only past the gate", gate_return < mount,
+          True)
+    submit = app_fn[app_fn.index("onSubmit"):app_fn.index("</form>")]
+    check("a typed token is checked BEFORE it is stored",
+          0 <= submit.index("checkToken(candidate)")
+          < submit.index("setToken(candidate)"), True)
+    check("and only stored when the answer is ok",
+          bool(re.search(r'if \(r === "ok"\) \{\s*setToken\(candidate\)', submit)),
+          True)
+    check("a wrong token says so on the gate",
+          'invalid: "Invalid admin token."' in src, True)
+    check("a token already in the tab is verified before mounting",
+          ('{ state: "checking" }' in app_fn
+           and "checkToken(getToken())" in app_fn), True)
+    check("a later 401 returns to the gate with the reason",
+          ("onUnauthorised(" in app_fn
+           and 'invalid: "Session expired or invalid admin token."' in src),
+          True)
+    for name in ("App.tsx", os.path.join("lib", "api.ts")):
+        text = open(os.path.join(root, "dashboard", "web", "src", name),
+                    encoding="utf-8").read()
+        check(f"{name} keeps the token out of localStorage and cookies",
+              ("localStorage.setItem(TOKEN" in text or "document.cookie" in text),
+              False)
+
+
+def test_a_401_anywhere_drops_the_token_and_tells_the_app():
+    """Any authenticated call answering 401 means the tab's token is no
+    longer the server's. It is dropped ONCE and the app is told -- instead of
+    every panel showing its own "unauthorised" -- and the login check needs a
+    JSON {"ok": true}, not merely a 200."""
+    import os
+    root = os.path.dirname(os.path.abspath(__file__))
+    src = open(os.path.join(root, "dashboard", "web", "src", "lib", "api.ts"),
+               encoding="utf-8").read()
+    check("both request() and download() hand a 401 to the handler",
+          src.count("if (res.status === 401 && token) unauthorised();"), 2)
+    handler = src[src.index("function unauthorised()"):]
+    handler = handler[:handler.index("}") + 1]
+    check("the handler clears the stored token", 'setToken("")' in handler, True)
+    check("and notifies the app", "unauthorisedListeners.forEach" in handler, True)
+    check("the login check requires ok === true, not a bare 200",
+          "body?.ok === true" in src, True)
+    check("the token stays in sessionStorage",
+          "sessionStorage.setItem(TOKEN_KEY" in src, True)
+    check("and no request carries it in the URL",
+          ("?token=" in src or "&token=" in src), False)
 
 
 if __name__ == "__main__":

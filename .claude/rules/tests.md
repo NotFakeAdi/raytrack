@@ -1,0 +1,86 @@
+---
+paths:
+  - "tests.py"
+  - "test_*.py"
+  - "conftest.py"
+  - "run_tests.py"
+  - "selftest.py"
+---
+
+# Tests
+
+The two suites, and the traps that cost debugging rounds.
+
+**`git checkout <file>` during mutation testing destroys uncommitted work.**
+Reverting a deliberate mutation with `git checkout audit/render.py` reverted
+the file to HEAD, which threw away an hour of uncommitted card work in it — and
+the same command on a NEW file fails silently, because an untracked path
+matches no pathspec, so that mutation stayed in place and the "restored" run
+was still testing broken code. Commit before mutating, or copy the file aside
+and copy it back.
+
+### Test traps
+
+**`api.ADMIN_TOKEN` outlives the test that sets it.** `_auth` prefers the
+module attribute over the environment, so assigning it in a test authenticates
+every later route test against that token. Set `os.environ["ADMIN_API_TOKEN"]`
+only. This cost a debugging round when the failure landed three test names away
+from the cause — tests run in sorted order, so the blast radius is "everything
+alphabetically after you".
+
+**A test that sets `ADMIN_API_TOKEN` must put it back.** `_admin_client`
+(tests.py, `.149`) sets it; `@_restores_admin_env` restores it. Left set, it
+broke `test_the_admin_api_fails_closed` several names later. The dashboard's
+`_RESPONSE_CACHE` also outlives a store: clear it when a test swaps
+databases, or `/command` answers from the previous test's rows.
+
+**Every script-style suite exits non-zero on failure.** `test_commands.py`
+and `test_cards.py` printed FAILURES and exited 0 until `.145`, so a runner
+reading exit codes counted them green. Keep the `raise SystemExit(...)` at the
+bottom of each.
+
+**`audit/` reaches services through a hook, never an import.**
+`/walletcheck` shows the stored RayTrack record via
+`audit.command.stored_record`, which `commands.py` sets to
+`services.wallet_intel.stored_record`. Unset (tests, a store that will not
+open) the card has no RayTrack section -- never "not in RayTrack", which
+would be a claim made from our own failure.
+
+**"Tracked" is `store.py`, not the registry.** The webhook list lives in
+`wallets.json`; `wallet_status` has no TRACKED status. Candidates' Tracked
+tab and its count both come from `_tracked_rows`.
+
+**An export takes the page's whole filter set.** `/deployments/export` passes
+every list filter to `deploy_store.recent_alerts(**filters)`, which reuses
+`_recent_where`. A new filter on Deployment Intel goes to the export too.
+
+**Inserting a function above a decorated one moves the decorator.** Anchoring
+a new helper on `def target(` leaves `@safe(...)` above the NEW code; the file
+then fails to import and every dashboard route test fails at once. Anchor on
+the decorator line.
+
+## Two test suites, and why `pytest` is safe now
+
+    python tests.py      the main suite: one test per bug that actually shipped
+    pytest               golden tests: conclusions that must not drift
+
+`tests.py` is a SCRIPT with its own `check()` and its own runner. It is not a
+pytest module and pytest does not collect it.
+
+`pytest` used to be dangerous. Ten files here are named `test_*.py` (or close)
+and are manual scripts that do their work at IMPORT time; three of them read
+`../.helius_key` and make live calls. A bare `pytest` either crashed during
+collection or spent credits, depending on whether the key file existed.
+
+Three defences, in `conftest.py`:
+
+* `collect_ignore` names the script-shaped files. A genuinely new `test_*.py`
+  is still collected automatically -- the exclusion is a fact about those
+  files, not a rule about the directory.
+* The three scripts read the key inside `_helius_key()`, at run time.
+* **A socket guard** fails any outbound connection to a non-loopback address.
+  Patched on `socket.socket`, not on httpx, so it catches the call nobody
+  remembered to mock -- including from a library this repo has never heard of.
+
+A test that genuinely needs a provider: `@pytest.mark.live`, skipped unless
+`--live`. Never on by default.

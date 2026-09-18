@@ -39,7 +39,7 @@ There are two databases and that is deliberate — `db.py` (legacy SQLite) and
 `data/` (Postgres when `DATABASE_URL` is set, SQLite otherwise). They are not
 merged because the legacy `alerts` table and the durable `alerts` table mean
 different things, and one schema over both would collide on first boot.
-See CLAUDE.md, "The durable store".
+See `.claude/rules/data-store.md` ("The durable store"), moved out of CLAUDE.md.
 
 ## The map
 

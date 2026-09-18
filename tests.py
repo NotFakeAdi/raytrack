@@ -27404,6 +27404,124 @@ def test_the_trade_ledger_pages_and_sorts_on_the_server():
     only = client.get(base + "?side=sell", headers=headers).json()
     check("and a filter filters", only["total"], 0)
 
+
+def test_the_claude_context_stays_small():
+    """The working notes were 1,021 lines and loaded into every session.
+
+    Split 2026-09-18 into a short root CLAUDE.md, path-scoped rules that load
+    only when a matching file is touched, and skills for procedures. Either
+    half can rot without a sound. The root can grow back. A rule's globs can
+    stop matching anything after a rename, and then its knowledge is never
+    loaded again, with nothing to say it went. So both are pinned here,
+    together with the read guard the notes promise, driven through the exact
+    command `.claude/settings.json` runs.
+    """
+    import glob
+    import json
+    import os
+    import subprocess
+    root = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(root, "CLAUDE.md"), encoding="utf-8") as fh:
+        notes = fh.read()
+    check("the root notes stay at 200 lines or fewer",
+          notes.count("\n") <= 200, True)
+
+    rules = sorted(glob.glob(os.path.join(root, ".claude", "rules", "*.md")))
+    check("the detail lives in rule files", len(rules) >= 10, True)
+    unmatched = []
+    for path in rules:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        head = text.split("---")[1] if text.startswith("---") else ""
+        globs = [ln.strip()[2:].strip().strip('"') for ln in head.splitlines()
+                 if ln.strip().startswith("- ")]
+        stem = os.path.basename(path)[:-3]
+        # A rule without `paths` loads into EVERY session -- the cost the
+        # split exists to remove.
+        if "paths:" not in head or not globs:
+            unmatched.append(stem + ": no paths")
+        for pattern in globs:
+            if not glob.glob(os.path.join(root, pattern), recursive=True):
+                unmatched.append("%s: %s" % (stem, pattern))
+        check("the root notes point at %s" % stem, stem in notes, True)
+    check("every rule loads for a file that exists", unmatched, [])
+
+    for path in sorted(glob.glob(os.path.join(root, ".claude", "skills", "*",
+                                              "SKILL.md"))):
+        with open(path, encoding="utf-8") as fh:
+            head = fh.read().split("---")[1]
+        name = os.path.basename(os.path.dirname(path))
+        check("the %s skill says what it is and when" % name,
+              ("name: %s" % name in head, "description:" in head),
+              (True, True))
+        check("and the root notes name it", name in notes, True)
+
+    with open(os.path.join(root, ".claude", "settings.json"),
+              encoding="utf-8") as fh:
+        settings = json.load(fh)
+    deny = settings["permissions"]["deny"]
+    check("dependencies and build output are denied to Read",
+          ("Read(**/node_modules/**)" in deny,
+           "Read(./dashboard/web/dist/**)" in deny), (True, True))
+    with open(os.path.join(root, ".rgignore"), encoding="utf-8") as fh:
+        check("and kept out of search", "dashboard/web/dist/" in fh.read(),
+              True)
+
+    command = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+
+    def guard(**tool_input):
+        run = subprocess.run(
+            command, shell=True, cwd=root, timeout=60, capture_output=True,
+            text=True, env=dict(os.environ, CLAUDE_PROJECT_DIR=root),
+            input=json.dumps({"tool_name": "Read", "tool_input": tool_input}))
+        out = run.stdout.strip()
+        verdict = (json.loads(out)["hookSpecificOutput"]["permissionDecision"]
+                   if out else "allow")
+        return run.returncode, verdict
+
+    big = os.path.join(root, "tests.py")
+    check("an unbounded read of tests.py is refused", guard(file_path=big),
+          (0, "deny"))
+    check("a windowed read of it goes through",
+          guard(file_path=big, offset=1, limit=50), (0, "allow"))
+    check("a small file still reads whole",
+          guard(file_path=os.path.join(root, "flows.py")), (0, "allow"))
+    check("and a file that is not there fails open",
+          guard(file_path=os.path.join(root, "no-such-file.py")), (0, "allow"))
+
+
+def test_the_claude_project_map_names_real_files():
+    """A map naming a file that moved sends every session to the wrong place.
+
+    `docs/CLAUDE_PROJECT_MAP.md` is where a task starts looking, so a stale
+    row costs a search on every task that trusts it. Every path it names in
+    backticks has to exist. A bare file name has to exist somewhere outside
+    the build output.
+    """
+    import os
+    import re
+    root = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(root, "docs", "CLAUDE_PROJECT_MAP.md"),
+              encoding="utf-8") as fh:
+        doc = fh.read()
+    names = set()
+    for base, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in
+                   ("node_modules", "dist", ".git", "__pycache__")]
+        names.update(files)
+    missing = []
+    for ref in re.findall(r"`([^`\s]+)`", doc):
+        is_path = "/" in ref or re.search(r"\.(py|md|ts|tsx|css|json)$", ref)
+        if not is_path or ref.startswith(("/", "http")):
+            continue
+        if "/" in ref:
+            if not os.path.exists(os.path.join(root, ref)):
+                missing.append(ref)
+        elif ref not in names:
+            missing.append(ref)
+    check("every file the map names exists", missing, [])
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

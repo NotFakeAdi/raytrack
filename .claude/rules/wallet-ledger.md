@@ -1,0 +1,77 @@
+---
+paths:
+  - "services/wallet_*.py"
+  - "services/query_service.py"
+  - "services/coverage.py"
+  - "services/position_service.py"
+  - "intel/positions.py"
+  - "data/repo.py"
+  - "data/record.py"
+  - "flows.py"
+  - "dashboard/web/src/components/WalletIntel.tsx"
+  - "dashboard/web/src/lib/walletintel.ts"
+  - "dashboard/web/src/pages/WalletDetail.tsx"
+---
+
+# Wallet money: ledger, positions, measured outcomes
+
+Where trades become money, and what the store can and cannot answer.
+
+**`alert_performance.status='done'` is a status nothing writes.**
+`repo.record_performance` stores `'ok'`, or `'unreadable'` when nothing would
+quote the token. Five readers filtered `status='done'`, so every win rate,
+median ROI, consistency ranking and outcome column read as ungraded in
+production -- while the bot was measuring the horizons and storing them
+perfectly. It survived because the TESTS inserted `'done'` by hand: each reader
+was asserted against a spelling the writer does not produce, which is "assert
+the call, not the helper" arriving through the fixtures. `repo.measured_sql()`
+is the one place that decides now. **When a test seeds a value, check that the
+writer produces that value.**
+
+**An unpriced sell must still take its cost out of the bag.** Quantity leaving
+while the cost stays raises the average entry on every exit nobody could price,
+so the wallet shows a higher entry than it paid -- and a smaller profit than it
+made -- for the rest of that position's life. The matching rule: realised P&L
+is taken over the PRICED share of the bag only, and proceeds from the rest are
+`unbacked_proceeds_usd`, which is not profit. Selling a bag whose cost was
+never known realises an UNKNOWN, never a zero.
+
+### What the store actually holds
+
+Read `SOURCE_OF_TRUTH.md` before trusting any wallet metric. The short version:
+`transaction_events`, `swaps` and `wallet_clusters` **have no writer**.
+`trades` gets alerted buys plus, since `.138`, every buy and sell a TRACKED
+wallet makes (from the webhook), and `transactions` gets tracked wallets'
+signed transactions -- so positions close for tracked wallets only. Since
+`.150`, `token_transfers` and `funding_edges` are written from the same
+webhook (`flows.py`), again for tracked wallets only: every other wallet's
+transfers, airdrops and funding are simply not recorded, and the wallet page
+says `alerted_buys_only` rather than showing an empty table as a finding.
+
+So bot scores are always `None`, and win rate / realised PnL / hold time /
+profit capture are structurally unavailable rather than merely sparse. The
+scorers are right to say "not enough evidence"; what was missing was any way to
+tell that apart from "we looked and found nothing", which is what
+`services/coverage.py` and `/admin/coverage` now say out loud.
+
+Do not "fix" a blank column by defaulting it. Check the Coverage page first.
+
+### The ledger's own rules (`.150`)
+
+- `services/wallet_ledger.py` is the ONLY place trades become money;
+  `repo.apply_trade_to_position` rebuilds through `intel.positions.build`
+  so the stored row and the page are one arithmetic.
+- 30D and 60D are both shown and never substituted. A horizon longer
+  than RayTrack's view of the wallet (`observed_from`) is refused with
+  the days it covers, never answered from a shorter one.
+- Unrealised uses the newest STORED reading, only under 24h old, and
+  carries its age. No dashboard GET calls a provider.
+- A trade's market cap is `recorded` or `derived` (price x implied
+  supply) or unknown, and says which.
+- `coverage_mode` is `tracked` (exits visible) or `alerted_buys_only`
+  (holding unverified: "value if still held").
+- Airdrops/claims/mints never enter trading PnL. A distribution is one
+  tx handing a token to >=3 wallets (`likely`); a lone inbound transfer
+  is `transfer_in`, never called an airdrop.
+- Full methodology: `SOURCE_OF_TRUTH.md`, section "The wallet ledger"
+  (grep for it; do not read the file whole).

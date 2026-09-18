@@ -1,0 +1,42 @@
+---
+paths:
+  - "audit/render.py"
+  - "audit/command.py"
+  - "commands.py"
+  - "alerts.py"
+  - "broadcast.py"
+  - "helpmenu.py"
+  - "deployintel_menu.py"
+  - "tracked.py"
+  - "flaglist.py"
+  - "intro.py"
+  - "announce.py"
+  - "discord_app.py"
+  - "dcord/**/*.py"
+---
+
+# Cards, Telegram and Discord output
+
+Every user-facing string, and how a card reaches Telegram intact.
+
+**Never slice a card to fit.** `"\n".join(L)[:CAP]` looks like a safety net and
+is a live bug. Telegram parses the HTML, so a cut landing inside a tag makes it
+reject the **whole message** — the card does not arrive short, it does not
+arrive at all, and from the outside that is a dead button. Reported as "$ZCAT
+dormant list won't open" and "showed 12, didn't go forward after 7". Measured
+2026-09-07: twelve dormant rows come to **4096 characters exactly**, leaving 74
+opening tags against 73 closing ones; nine rows came to 3166 and were fine. So
+it breaks at a row count nobody would think to test, and only for the busiest
+tokens — the ones most worth opening. `render.fit()` is the only way a card may
+end now, and it drops whole lines and says how many.
+
+**`_span_short` already existed in render.py.** A second definition of that
+name silently won at import and printed "25920m 0s" where the card wanted
+"18d" — no error, no clue. The new one is `_gap_words`.
+
+`audit/render.py` imports nothing from `intel/`, `ai/` or `data/`: the
+payload carries everything a card needs (`MIN_GRADED` rides in
+`quality["trading"]["min_graded"]`). See `.claude/rules/intel.md`.
+The dormancy reclassification (RE-ENTRY / INFREQUENT TRADER / ACTIVE
+ROTATOR) reads the assessment's own `headline`; the vocabulary lives in
+`intel/dormancy.py`.

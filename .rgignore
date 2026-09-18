@@ -1,0 +1,13 @@
+# Paths ripgrep skips. Claude Code's Grep and Glob run ripgrep, which reads
+# this file on top of .gitignore. So these never flood a search, even though
+# git tracks some of them.
+#
+# dist/ is committed (Railway has no Node build step), and every search for a
+# component name used to come back with the minified bundle: one
+# megabyte-long line per hit. Rebuild it; never read it.
+dashboard/web/dist/
+dashboard/web/package-lock.json
+# Stale local copies of runtime state. The truth lives on Railway's volume.
+*.db
+*.db-wal
+*.db-shm

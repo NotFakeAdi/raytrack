@@ -1,0 +1,120 @@
+---
+paths:
+  - "services/**/*.py"
+  - "data/followup.py"
+  - "data/tracking.py"
+---
+
+# Services: scan diffs, follow-ups, tracking
+
+One implementation per operation, shared by Telegram and the web.
+
+### Scan diffs and follow-ups: the two "what changed" engines
+
+`services/scan_diff.py` stores a snapshot per **(chat_id, chain, token)** and
+the next `/scan` reports what moved. Scoped by chat because two rooms have
+looked at the same contract at different times, and "changed since the last
+scan" means nothing if the last scan was somebody else's.
+
+**A difference is not a change.** A position move needs BOTH 25% and $25.
+Either test alone is wrong on real tokens: percentage alone reports a $12 dust
+position tripling, dollars alone reports a whale trimming 2% of a large bag.
+Two scans under `min_seconds` apart are treated as one — everything that moved
+is the market moving. The token's own move leads the section, because a
+position that grew 30% while the token grew 30% is a wallet that did nothing.
+
+**Compare, THEN capture.** `for_scan` reads the previous snapshot before
+writing the new one. The other order diffs a scan against itself and reports
+nothing every time, which renders as "no changes" and is wrong rather than
+absent.
+
+`data/followup.py` answers what the WALLET did, which is the half a chart
+cannot show. It reads rows the bot already wrote and **never fetches** — a
+follow-up engine that read a chain would multiply the API cost by six per
+alert.
+
+**`unknown` is not `holding`.** On EVM the sweep sees buys crossing watched
+pools and nothing else, so silence is silence; on Solana the token account's
+own history is read, so silence is evidence. `basis` says which, on every row.
+Getting this backwards would have the card claim it watched something it did
+not.
+
+**Only meaningful changes are SENT; every checkpoint is RECORDED.** A channel
+that pings six times per alert to say "still holding" is a channel people mute,
+and a muted channel loses the follow-ups that mattered.
+
+The share sold is a **quantity** ratio. Proceeds over cost produced "sold 240%
+of what it put in" about a wallet that sold most of a position after the token
+tripled — that figure is a return, not a share. `tracking_service` computes it
+the same way for the same reason.
+
+**And nothing is sent to a room that did not ask.** `due()` joins `tracking`;
+`observe()` does not. That split is the whole of the change made on
+2026-09-09: every checkpoint is still recorded for every alert, so the history
+and the dashboard timelines are complete, and only the *interruption* needs a
+subscription behind it. The gate is a JOIN rather than a check in the worker
+because two things call `due()` and a filter the caller has to remember is a
+filter that is missing from one of them within a month.
+
+## Tracking: an alert is a signal, not a subscription
+
+`services/tracking_service.py`, and it exists because those two were the same
+thing here and should never have been. Every alert used to schedule **six**
+market reads and up to six Telegram replies whether anybody wanted them or
+not — which is both the noise people mute and a provider bill nobody chose.
+
+Work is in three tiers and only the third costs money:
+
+| Tier | What | When |
+|---|---|---|
+| Free | Rows the bot already wrote — wallet events, position events, every follow-up checkpoint | always |
+| Cheap | One passive market read per alert per horizon, batched per token | `repo.perf_horizons()`, **two** horizons now, not six |
+| Paid | A tracking check that selected a TOKEN event | only for a token somebody asked about |
+
+Measured 2026-09-09: 6 → 2 passive reads per alert, and 6 → 0 automatic
+replies. The default subscription selects only wallet events, so it costs
+**zero** provider calls for its whole life.
+
+**The vocabulary lives in one module.** Which intervals exist, which events
+exist, what a threshold defaults to, when the next check falls due — all in
+`tracking_service`, because tracking is reachable from an inline keyboard, a
+dashboard form and a scheduler, and three copies of "what does 15m mean" is
+three chances for a subscription to be checked on a cadence nobody chose. The
+dashboard fetches it from `/tracking/vocabulary` rather than keeping a list;
+`audit/render.py` gets each event's display name **on the event**, the same
+way `MIN_GRADED` rides in the alert payload.
+
+**A checkbox that cannot fire must not exist.** The brief asked for a
+`transfer` event. It is deliberately absent: until `.150` nothing fed
+`token_transfers`, so the box would have been a control that never does
+anything — the "never print a claim the data does not support" rule wearing a
+different hat. Since `.150` the webhook writes it for TRACKED wallets only, so
+a transfer event would still fire for a token only when a tracked wallet moved
+it; wiring one back in needs that limit printed on the form, not just a
+checkbox.
+
+**Two ceilings, and the second was not obvious.** `MIN_INTERVAL_SEC` (5m) and
+`MAX_ACTIVE_PER_CHAT` (25) were not enough on their own: measured after the
+first cut, a 5m subscription with a price threshold would take **288** market
+reads over 24h — more than the entire bot spent per day before any of this.
+So `MARKET_MIN_INTERVAL_SEC` (30m) throttles the paid half while the cadence
+still governs the free half at full speed, and the panel **says so** rather
+than quietly doing less than the form implied.
+
+**Idempotency is the constraint's job, not the verb's.** `UNIQUE (chat_id,
+chain, token)` means POST and PATCH both land on `enable()` and both upsert.
+Pressing Save twice, or from two dashboard tabs, updates one subscription
+rather than creating a second that double-sends every check — and it is the
+constraint that guarantees it, because there are two front ends and only one of
+them can be checked by reading a file.
+
+**Watching ≠ tracking.** Watching is "tell me when a wallet trips a signal
+here"; tracking is "keep checking and tell me what happens after". A token can
+be watched with tracking off, and that is the default. Neither implies the
+other, and the watchlist prints both.
+
+The Telegram form's draft lives in memory keyed by the MESSAGE, not in the
+database. A form somebody abandoned must not become a subscription, and one
+that survived a redeploy would be a subscription nobody pressed Save on.
+Losing a draft to a restart costs one re-open; the other failure costs
+provider calls forever.

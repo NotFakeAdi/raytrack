@@ -1,0 +1,144 @@
+# RayTrack project map
+
+Where each concern lives, so a task starts with a Grep in the right file
+instead of a tour of the tree. Each line names the canonical owner; if two
+files seem to own one fact, the one named here wins.
+`test_the_claude_project_map_names_real_files` checks that every path in
+backticks exists.
+
+## Backend runtime
+
+| File | Owns |
+|---|---|
+| `app.py` | FastAPI app, the Helius webhook (`parse`, `_record_leg`, `_record_flows`), the follow-up worker, the Base sweep, boot tasks, `/health` |
+| `config.py` | Environment and thresholds. Never hardcode secrets |
+| `flows.py` | One webhook transaction becomes trades, transfers and funding. Pure: no clock, no price, no DB |
+| `store.py` | Tracked wallets (the webhook list, `wallets.json`). NOT the registry |
+| `db.py` | Legacy SQLite: dedup, cooldowns, follow-ups, events (pruned after 7 days) |
+| `repairs.py` | Failed reads remembered and retried |
+| `usage.py`, `quota.py` | Helius spend, daily ceilings on paid commands |
+
+## Providers (all free; no paid provider may be added)
+
+| File | Provider |
+|---|---|
+| `audit/helius.py` | Helius client: throttling, retries, call accounting |
+| `audit/solana.py` | Solana chain reads |
+| `audit/evm.py`, `audit/evm_record.py` | Base and Ethereum: RPC, Blockscout, swap logs, EVM trading record |
+| `audit/chains.py` | Chain registry and per-chain capabilities (`EVM_CHAINS` vs `EVM_WATCHABLE`) |
+| `audit/market.py` | Market data: `market_for` = DexScreener, then Jupiter, then GeckoTerminal. Use it, not `get_market` |
+| `audit/gmgn.py` | GMGN trading records (Solana) |
+| `audit/store.py`, `data/cache.py` | In-process caches, and the durable TTL cache that survives redeploys |
+| `enrich.py`, `holders.py` | Token metadata via Helius, holder counts |
+| `validate_chains.py` | Probe what each chain can actually do today |
+
+## Alerts and the watcher
+
+| File | Owns |
+|---|---|
+| `audit/watch.py` | Watches, the judges (`judge`, `judge_base`), buy detection, position backfills |
+| `audit/worth.py` | The one decision on what a wallet is worth |
+| `intel/dormancy.py`, `intel/significance.py`, `intel/signal.py` | Dormancy verdict, buy significance, the SIGNAL SCORE |
+| `data/record.py` | Alert → durable rows (`watch_alert`, buy evidence) |
+| `data/followup.py`, `services/tracking_service.py` | What the wallet did after the alert, and who asked to hear it |
+
+## Telegram, Discord and other output
+
+| File | Owns |
+|---|---|
+| `commands.py` | Telegram routing, every command, every callback prefix |
+| `audit/render.py` | Every card and all user-facing wording. Always end a card with `render.fit()` |
+| `audit/command.py`, `audit/scan.py`, `audit/scan_evm.py`, `audit/quote.py` | `/scan` bridge, scan orchestration (Solana, EVM), quick quote |
+| `audit/wallet.py` | `/walletcheck` |
+| `broadcast.py` | Approval gate for anything sent unasked |
+| `alerts.py`, `notify.py`, `announce.py` | Delivery, home-group notices, release note |
+| `helpmenu.py`, `intro.py`, `tracked.py`, `flaglist.py`, `deployintel_menu.py` | `/help`, onboarding, `/trackedwallets`, flags, `/deployintel` |
+| `access.py`, `chatlist.py`, `dmusers.py`, `alertprefs.py`, `trackprefs.py` | Who may use the bot, per-chat preferences |
+| `changelog.py` | Release entries (newest first); `VERSION` is the release string |
+| `dcord/`, `discord_app.py` | Discord mirror (Telegram HTML → embeds) |
+
+## Wallet intelligence
+
+| File | Owns |
+|---|---|
+| `services/wallet_ledger.py` | THE place trades become money: positions, realised/unrealised, horizons, outcomes, replay |
+| `services/wallet_terminal.py` | The wallet investigation document, every section built from one ledger read |
+| `intel/positions.py` | Weighted-average-cost replay (`build`, `replay`) |
+| `services/wallet_intel.py` | Leaderboard, dossier, candidate queue, alpha feed |
+| `services/wallet_perf.py` | Windows, profit capture, rankings, comparison, timeline |
+| `services/wallet_tracking.py`, `services/wallet_discovery.py`, `services/wallet_export.py` | Wallet tracking, contract → wallets, TXT/CSV/JSON |
+| `services/query_service.py` | Read-only questions both front ends ask |
+| `services/coverage.py` | What the store can and cannot answer, per component |
+| `data/registry.py` | Permanent wallet record (sightings, why we know it) |
+| `intel/trust.py` | How much to believe our own conclusions about a wallet |
+| `intel/style.py` | What kind of trader a wallet behaves like, when there is enough to say |
+| `intel/discovery.py` | How much a wallet has been worth to US |
+| `intel/` | Trades, features, scores, style, trust, discovery, funding, relations, connections, alpha, conviction |
+
+## Deployment intelligence
+
+| File | Owns |
+|---|---|
+| `services/deploy_intel.py` | The five stages: DETECT → FILTER → RESOLVE → ENRICH → SIGNAL (read its docstring) |
+| `services/deploy_worker.py` | The polling loop that sends what qualifies |
+| `services/deploy_feed.py`, `services/deploy_mints.py` | Detection: new pools (GeckoTerminal) and first mints (RPC) |
+| `intel/deployer.py`, `intel/deploy_resolution.py` | Who launched it, and how sure we are |
+| `intel/deploy_filter.py`, `intel/deploy_risk.py`, `intel/deploy_score.py`, `intel/deploy_priority.py`, `intel/deploy_funding.py`, `intel/deploy_history.py`, `intel/deploy_disposition.py`, `intel/deploy_funnel.py` | The stage logic |
+| `intel/launchpads.py` | Launch platform identification |
+| `services/deploy_settings.py`, `services/deploy_status.py`, `services/deploy_explain.py`, `services/deploy_diag.py`, `services/deploy_export.py` | Per-chat settings, health, "why no alert", dry run, export |
+| `data/deploy_store.py` | Deployment rows, alerts, queue |
+
+## Database
+
+| File | Owns |
+|---|---|
+| `data/store.py` | The one door into the data layer (`from data import store`) |
+| `data/schema.py` | Every table and index; `SCHEMA_VERSION` |
+| `data/migrate.py` | Boot migrations (`COLUMN_MIGRATIONS`), legacy import (read-only) |
+| `data/engine.py` | Postgres/SQLite over one SQL spelling (`to_pyformat`, `BOOL_`, `GREATEST`) |
+| `data/repo.py` | The only writer (`ingest_trade`, `record_flow`, `record_funding`, `measured_sql`) |
+| `data/models.py` | One shape per fact; `norm_address` (EVM lower-cased, Solana never) |
+| `data/usage.py`, `data/tracking.py`, `data/performance.py`, `data/daily_report.py` | Provider cost, subscriptions, outcomes, 24h report state |
+
+## Admin dashboard
+
+| Path | Owns |
+|---|---|
+| `dashboard/api.py` | Admin API under `/admin/api`; fails closed without `ADMIN_API_TOKEN` |
+| `dashboard/web/src/lib/api.ts`, `dashboard/web/src/lib/refresh.tsx` | The only data access; the one live-data store (`useLive`) |
+| `dashboard/web/src/lib/nav.ts`, `dashboard/web/src/lib/urlstate.ts` | Page registry; URL state (`useUrlState`) |
+| `dashboard/web/src/pages/` | One file per page (`WalletDetail.tsx`, `Deployments.tsx`, `Overview.tsx`, ...) |
+| `dashboard/web/src/components/` | Shared components (`WalletIntel.tsx`, `QuickView.tsx`, `DataTable.tsx`, ...) |
+| `dashboard/web/src/styles.css` | All styles. Put an override after the rule it overrides |
+| `dashboard/web/dist/` | Committed build output. Rebuild with `npm run build`; never read or grep it |
+
+## Testing
+
+| File | Owns |
+|---|---|
+| `tests.py` | Main suite: one test per shipped bug (27k lines, so grep it, never read it whole) |
+| `conftest.py` | pytest guards: ignored script files, the outbound-socket guard, `--live` |
+| `test_commands.py`, `test_cards.py`, `test_discord.py` | Script suites; exit non-zero on failure |
+| `test_intelligence.py` | pytest golden tests: conclusions that must not drift |
+| `test_parse.py`, `test_policy.py`, `test_e2e.py`, `send_test.py` | Manual scripts that need a live key or send real messages. pytest ignores them; never run them casually |
+| `selftest.py` | Which parts are working, in one command |
+
+## Big documents: grep them, never read them whole
+
+| File | Size | Read it for |
+|---|---|---|
+| `PRODUCTION_REPORT.md` | ~2,100 lines | Per-release status sections (`grep -n '^## ' PRODUCTION_REPORT.md`) |
+| `SOURCE_OF_TRUTH.md` | ~800 lines | Where every metric comes from; "The wallet ledger"; "Postgres, measured" |
+| `IMPLEMENTATION_PLAN.md` | ~700 lines | Historical plan. Rarely needed |
+| `changelog.py` | ~4,300 lines | Top entry only (`sed -n 1,80p`), plus `card()` near the end |
+| `tests.py` | ~27,000 lines | `grep -n "def test_.*keyword" tests.py` |
+
+## Search recipes
+
+- **Find a symbol:** `Grep "def name|name =" --type py`, then Read that window
+  with offset/limit.
+- **Find a route:** `Grep '"/wallets/' dashboard/api.py`.
+- **Find a card's wording:** `Grep` the literal text in `audit/render.py`.
+- **Find which test pins a bug:** grep a word from the report in `tests.py`.
+- **Find a page component:** check `dashboard/web/src/lib/nav.ts` (the
+  `PAGES` registry), then open the named file.

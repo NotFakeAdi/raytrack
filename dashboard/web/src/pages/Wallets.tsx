@@ -18,6 +18,7 @@ import { useNavigate } from "react-router-dom";
 import { Column, DataTable, ScoreChip } from "../components/DataTable";
 import { SavedViews } from "../components/Workspace";
 import { ExportMenu, WalletRowActions } from "../components/WalletActions";
+import DiscoveredWallets from "../components/DiscoveredWallets";
 import { ApiError, api } from "../lib/api";
 import {
   Leaderboard,
@@ -33,14 +34,14 @@ import { ColumnChooser, useColumnChoice } from "../lib/columns";
 import { useLive } from "../lib/refresh";
 import { Link } from "react-router-dom";
 import {
-  Badge, Body, Chain, Freshly, Panel, Stat, Table, WalletLink, ago,
+  Badge, Body, Chain, Freshly, Panel, Stat, Table, Tabs, WalletLink, ago,
   num, pct, usd,
 } from "../lib/ui";
 import ChainTabs from "../components/ChainTabs";
 import ClearFilters from "../components/ClearFilters";
 import Pager from "../components/Pager";
 import { usePeek } from "../components/QuickView";
-import { useUrlFilters, useUrlNumber } from "../lib/urlstate";
+import { useUrlFilters, useUrlNumber, useUrlState } from "../lib/urlstate";
 import { Segmented } from "../components/Segmented";
 
 // Part 16's behaviours. Each is a RANKING -- a server-side ordering with its
@@ -158,8 +159,13 @@ export default function Wallets() {
                            status: Record<string, number> }>(
     "/intel/counts", { interval: 120 });
 
+  // .172: the default view is the top wallets Discovery kept; the full
+  // inventory -- every wallet ever glimpsed, mostly one sighting and dashes --
+  // is one click away and stops polling while it is not shown.
+  const [view, setView] = useUrlState<string>("view", "discovered", ["discovered", "all"]);
   const query = { ...f, limit: PAGE, offset };
   const live = useLive<Leaderboard>(`/intel/wallets?${filterParams(query)}`, {
+    skip: view !== "all",
     interval: 60,
     isEmpty: (d) => !(d as Leaderboard).rows?.length,
   });
@@ -404,8 +410,15 @@ export default function Wallets() {
           Discovery shows why a scan surfaced one).
         </span>
         <span className="spacer" />
-        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
+        {view === "all" && <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />}
       </div>
+
+      <div className="filters wrap">
+        <Tabs value={view} onChange={(v) => setView(v)}
+              options={[["discovered", "Top wallets from Discovery"], ["all", "All observed"]]} />
+      </div>
+      {view === "discovered" ? <DiscoveredWallets chain={String(f.chain || "")} /> : (
+      <>
 
       <div className="stats">
         <Stat label="Observed" value={num(counts.data?.wallets)} big
@@ -676,6 +689,8 @@ export default function Wallets() {
           )}
         </Body>
       </Panel>
+      </>
+      )}
     </>
   );
 }

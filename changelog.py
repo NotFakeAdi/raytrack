@@ -16,6 +16,24 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.172",
+        "headline": "Top wallets on the Wallets page; a one-screen wallet summary",
+        "added": [
+            "<b>The Wallets page opens on every top wallet Discovery found</b> "
+            "— why it qualified, where it was found, worth, holding, trades and "
+            "whether its history has been read. The full inventory is one tab "
+            "over.",
+            "<b>Rescan</b> on every previously scanned contract, for the "
+            "latest holder picture.",
+        ],
+        "changed": [
+            "<b>The wallet page is a summary</b>: the sighting figures are one "
+            "line each, and signal evidence, inflows, behaviour, network, "
+            "alerts, lifecycle and coverage sit behind one row of tabs.",
+        ],
+        "removed": ["Trade replay, from the wallet page entirely."],
+    },
+    {
         "version": "2026.09.22.171",
         "headline": "A cleaner wallet page",
         "changed": [

@@ -957,6 +957,94 @@ def _name_runs(rows: list) -> None:
                 r["symbol"] = (names.get((r["chain"], r["token"])) or {}).get("symbol")
 
 
+DISCOVERED_ORDERS = ("recent", "worth", "position", "trades", "realised")
+
+
+@safe({"rows": [], "total": 0})
+def discovered_wallets(*, chain: str | None = None, order: str = "recent",
+                       limit: int = 50, offset: int = 0) -> dict:
+    """Every TOP wallet Discovery has found, once each (its latest run).
+
+    The Wallets page's default view. The general inventory holds every wallet
+    RayTrack ever glimpsed -- 965 of them, most with one sighting and nothing
+    else, so its columns were dashes. These are the ones the top-wallet rule
+    kept (runs recorded under it: `notable IS NOT NULL`), with what the scan
+    read, what category put them there, and what RayTrack has since learned
+    of their trades. Sorted over the whole set, not the page.
+    """
+    where = ["d.excluded=0", "r.notable IS NOT NULL"]
+    args: list = []
+    if chain:
+        where.append("d.chain=?")
+        args.append(chain)
+    clause = " AND ".join(where)
+    rows = engine.query(
+        f"SELECT d.chain, d.wallet, d.run_id, d.label, d.token_metrics, "
+        f"d.observed_at, r.token, r.symbol, g.runs FROM discovery_wallets d "
+        f"JOIN discovery_runs r ON r.id = d.run_id "
+        f"JOIN (SELECT d2.chain AS gc, d2.wallet AS gw, MAX(d2.run_id) AS grid, "
+        f"      COUNT(*) AS runs FROM discovery_wallets d2 JOIN discovery_runs r2 "
+        f"      ON r2.id = d2.run_id WHERE d2.excluded=0 AND r2.notable IS NOT NULL "
+        f"      GROUP BY d2.chain, d2.wallet) g "
+        f"ON g.gc = d.chain AND g.gw = d.wallet AND g.grid = d.run_id "
+        f"WHERE {clause}", tuple(args)) or []
+    if not rows:
+        return {"rows": [], "total": 0, "orders": list(DISCOVERED_ORDERS)}
+    pairs = [(r["chain"], r["wallet"]) for r in rows]
+    marks = ",".join("(?,?)" for _ in pairs)
+    flat = [x for p in pairs for x in p]
+    trades = {(t["chain"], t["wallet"]): t for t in (engine.query(
+        f"SELECT chain, wallet, COUNT(*) AS n, MAX(ts) AS last_ts FROM trades "
+        f"WHERE (chain, wallet) IN ({marks}) GROUP BY chain, wallet",
+        tuple(flat)) or [])}
+    realised = {(p["chain"], p["wallet"]): p for p in (engine.query(
+        f"SELECT chain, wallet, SUM(realised_usd) AS realised, "
+        f"SUM(CASE WHEN closed_ts IS NULL AND qty > 0 THEN 1 ELSE 0 END) AS open "
+        f"FROM positions WHERE (chain, wallet) IN ({marks}) "
+        f"GROUP BY chain, wallet", tuple(flat)) or [])}
+    history = {(b["chain"], b["wallet"]): b["state"] for b in (engine.query(
+        f"SELECT chain, wallet, state FROM wallet_backfills "
+        f"WHERE (chain, wallet) IN ({marks})", tuple(flat)) or [])}
+    out = []
+    for r in rows:
+        tm = engine.decode(r.get("token_metrics")) or {}
+        sc = tm.get("scan") or {}
+        key = (r["chain"], r["wallet"])
+        t = trades.get(key) or {}
+        p = realised.get(key) or {}
+        because = tm.get("selected_because") or []
+        out.append({
+            "chain": r["chain"], "wallet": r["wallet"], "run_id": r["run_id"],
+            "found_on": {"token": r["token"], "symbol": r["symbol"]},
+            "found_at": r["observed_at"], "runs": r["runs"],
+            "categories": tm.get("categories") or [],
+            "because": because[0] if because else None,
+            "worth_usd": sc.get("worth_usd"),
+            "position_usd": tm.get("usd"),
+            "stable_usd": sc.get("stable_usd"),
+            "trades": int(t.get("n") or 0),
+            "last_trade_ts": t.get("last_ts"),
+            "realised_usd": (round(float(p["realised"]), 2)
+                             if t.get("n") and p.get("realised") is not None
+                             else None),
+            "open_positions": p.get("open"),
+            "history": history.get(key) or "NOT_STARTED",
+            "evidence": r.get("label"),
+        })
+    keys = {"recent": lambda x: x["found_at"] or 0,
+            "worth": lambda x: x["worth_usd"],
+            "position": lambda x: x["position_usd"],
+            "trades": lambda x: x["trades"],
+            "realised": lambda x: x["realised_usd"]}
+    key = keys.get(order, keys["recent"])
+    known = [x for x in out if key(x) is not None]
+    unknown = [x for x in out if key(x) is None]
+    known.sort(key=key, reverse=True)
+    ordered = known + unknown
+    return {"rows": ordered[offset:offset + limit], "total": len(ordered),
+            "orders": list(DISCOVERED_ORDERS)}
+
+
 @safe({"rows": [], "total": 0})
 def recent_contracts(*, limit: int = 10, offset: int = 0,
                      source: str | None = None) -> dict:

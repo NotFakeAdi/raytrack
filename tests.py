@@ -27263,10 +27263,11 @@ def test_the_wallet_page_is_one_request():
     calls = page.count("useLive<")          # the import is not a call site
     check("the page holds no more than three clocks",
           calls - page.count("interval: 0") <= 3, True)
-    # .171: the trade, token-performance and activity tables were removed
-    # from the wallet page on request; the replay reader is the one left.
-    check("and the replay is fetched once, not polled",
-          page.count("interval: 0"), 1)
+    # .171/.172: the trade, token-performance and activity tables and the
+    # trade replay were removed from the wallet page on request, so no
+    # one-shot reader is left on it.
+    check("and no paged table or replay reader is left on the page",
+          (page.count("interval: 0"), "Replay" in page), (0, False))
 
 
 @_restores_admin_env
@@ -30176,6 +30177,57 @@ def test_the_wallet_page_fills_its_cards_from_the_ledger():
     import dashboard.api as api
     check("the refresh is a POST bounded to the top five",
           "limit=5" in inspect.getsource(api.wallet_holdings_refresh), True)
+
+
+def test_the_wallets_page_opens_on_discoverys_top_wallets():
+    """Reported with a screenshot: the Wallets page listed 965 "observed"
+    wallets, most with one sighting and a row of dashes. Every top wallet a
+    Discovery scan kept is now the default view, once each (its latest run),
+    with worth, holding, why it qualified, trades and whether its history was
+    read -- and a pre-rule run's kept holders are not in it. The wallet page
+    carries no trade replay and folds its lower sections into one tabbed
+    panel; every Previously-scanned contract has a Rescan button."""
+    import io
+    from services import wallet_discovery as wd
+    _discovery_store("disc_wallets.db")
+    addr = lambda n: "0x" + f"{n:040x}"
+    tok = "0x" + "d4" * 20
+    r1 = wd.start_run("base", tok, symbol="DW")
+    wd.analyse("base", tok, [
+        {"address": addr(1), "labels": ["whale"], "usd": 5000.0,
+         "scan": {"worth_usd": 400_000}},
+        {"address": addr(2), "labels": [], "usd": 90.0}], run_id=r1,
+        queue_history=False)
+    r2 = wd.start_run("base", tok, symbol="DW")
+    wd.analyse("base", tok, [
+        {"address": addr(1), "labels": ["whale"], "usd": 6000.0,
+         "scan": {"worth_usd": 450_000}}], run_id=r2, queue_history=False)
+    from data import engine
+    legacy = engine.returning_id(
+        "INSERT INTO discovery_runs(chain,token,started_at,status) VALUES(?,?,?,?)",
+        ("base", tok, 1, "done"))
+    engine.execute("INSERT INTO discovery_wallets(run_id,chain,wallet,excluded,"
+                   "observed_at) VALUES(?,?,?,?,?)",
+                   (legacy, "base", addr(3), 0, 1), write=True)
+    got = wd.discovered_wallets()
+    check("top wallets only, once each, from their latest run",
+          [(r["wallet"], r["run_id"], r["runs"]) for r in got["rows"]],
+          [(addr(1), r2, 2)])
+    r = got["rows"][0]
+    check("with what the scan read and why it qualified",
+          (r["worth_usd"], r["position_usd"], r["categories"]),
+          (450_000, 6000.0, ["whale"]))
+    check("and whether its history has been read", r["history"], "NOT_STARTED")
+    page = io.open("dashboard/web/src/pages/Wallets.tsx", encoding="utf-8").read()
+    check("the Wallets page opens on them",
+          'useUrlState<string>("view", "discovered"' in page, True)
+    wp = io.open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()
+    check("the wallet page has no trade replay",
+          ("<Replay" in wp, "/replay" in wp, "openReplay" in wp), (False, False, False))
+    check("and one tabbed Details panel for the lower sections",
+          'section id="details"' in wp and 'section id="lifecycle"' not in wp, True)
+    disc = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    check("every previously scanned contract can be rescanned", "↻ Rescan" in disc, True)
 
 
 @_restores_admin_env

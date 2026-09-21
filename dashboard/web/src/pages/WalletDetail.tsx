@@ -3,18 +3,18 @@
 // The page is ordered by the questions somebody actually opens a wallet to
 // settle, in the order they ask them:
 //
-//   1  why am I looking at this wallet          FOUND BECAUSE
+//   1  why am I looking at this wallet          FOUND BECAUSE · MOST RECENTLY SEEN
 //   2  what is it worth                         FINANCIAL SNAPSHOT
-//   3  how has it performed, and over what       PERFORMANCE (30D and 60D, both)
-//   4  what is it holding now                    TOP 5 · POSITIONS
-//   5  what were its best and worst results      WINS / LOSSES
-//   6  what did it actually trade                TOKENS · TRADES · REPLAY
-//   7  why is it interesting                     FRESHIE / DORMANT evidence
-//   8  what arrived for free                     AIRDROPS AND INFLOWS
-//   9  how does it enter and exit                BEHAVIOUR
-//  10  where did the money come from             FUNDING · RELATIONSHIPS
-//  11  what else is it attached to               DEPLOYMENTS · ALERTS
-//  12  and what is missing                       COVERAGE
+//   3  how has it performed, and over what       P&L (a period, or a custom range)
+//   4  what is it holding now                    TOP 5 HOLDINGS (refreshable)
+//   5  what were its best and worst results      WINS / LOSSES (custom query)
+//   6  everything else, one section at a time    DETAILS: evidence, inflows,
+//                                                behaviour & DNA, network,
+//                                                alerts, lifecycle, coverage
+//
+// .172: short on purpose. The full trade/token tables, the activity feed and
+// the trade replay were removed on request; the page is a summary to read
+// in one screen, not a ledger to scroll.
 //
 // Scores, style and the lifecycle controls are kept — they are useful — but
 // they are at the bottom, because a decorative number at the top of a page is
@@ -39,7 +39,7 @@ import { Dossier, Tracking, exportWallet, type Status } from "../lib/intel";
 import {
   AlertHistory, Behaviour, BehaviourChangePanel, Coverage, Deployments, DormantEvidence,
   FinancialSnapshot, FoundBecause, FreshieEvidence, Funding, Inflows, Outcomes,
-  PnlPanel, ReconciliationNotes, Replay,
+  PnlPanel, ReconciliationNotes,
   TopHoldings, WalletDNAPanel, LeaderFollowerPanel, dur,
 } from "../components/WalletIntel";
 import { api } from "../lib/api";
@@ -58,13 +58,7 @@ const SECTIONS: [string, string][] = [
   ["performance", "P&L"],
   ["holdings", "Top holdings"],
   ["results", "Wins & losses"],
-  ["evidence", "Signal evidence"],
-  ["inflows", "Inflows"],
-  ["behaviour", "Behaviour"],
-  ["network", "Funding & network"],
-  ["alerts", "Alerts & deploys"],
-  ["lifecycle", "Lifecycle"],
-  ["coverage", "Coverage"],
+  ["details", "Details"],
 ];
 
 const SHOWN_SCORES = ["smart_money", "trader", "bot", "whale", "kol_like",
@@ -103,10 +97,12 @@ function useFrom(): string | undefined {
 export default function WalletDetail() {
   const { chain = "", address = "" } = useParams();
   const from = useFrom();
-  const base = `/wallets/${chain}/${address}/intelligence`;
 
   const [horizon, setHorizon] = useUrlState<string>("h", "30d");
-  const [replayToken, setReplayToken] = useUrlState<string>("replay", "");
+  // One lower section at a time (.172): signal evidence, inflows, behaviour,
+  // network, alerts, lifecycle and coverage were seven stacked panels and most
+  // of the page's length. Empty means none open.
+  const [detail, setDetail] = useUrlState<string>("more", "");
   const [outcomeOrder, setOutcomeOrder] = useUrlState<string>("res", "pnl");
 
   const d = useLive<Intel>(intelPath(chain, address, from,
@@ -148,19 +144,12 @@ export default function WalletDetail() {
   const track = useLive<Tracking>(`/intel/wallets/${chain}/${address}/tracking`,
                                   { interval: 60 });
 
-  const replayLive = useLive<NonNullable<Intel["replay"]>>(
-    `${base}/replay?token=${replayToken}`,
-    { interval: 0, skip: !replayToken });
 
   useVisit("wallet", chain && address ? `/admin/wallets/${chain}/${address}` : null,
            address ? short(address, 6, 4) : null, undefined, chain);
   useCrumbName(`/admin/wallets/${chain}/${address}`,
                address ? short(address, 6, 4) : null);
 
-  const openReplay = (token: string) => {
-    setReplayToken(token);
-    window.setTimeout(() => jump("replay"), 60);
-  };
 
   return (
     <Body live={d} rows={10}>
@@ -244,8 +233,7 @@ export default function WalletDetail() {
             </nav>
 
             <section id="found">
-              <FoundBecause chain={w.chain} d={w.discovery_context}
-                            onReplay={openReplay} />
+              <FoundBecause chain={w.chain} d={w.discovery_context} />
             </section>
 
             <section id="money">
@@ -288,26 +276,43 @@ export default function WalletDetail() {
                 token performance and the trade activity feed were removed on
                 request -- the wins and losses below carry the results. */}
             <section id="holdings">
-              <TopHoldings chain={w.chain} h={w.holdings} onReplay={openReplay}
+              <TopHoldings chain={w.chain} h={w.holdings}
                            address={w.address} onRefreshed={d.reload} />
-              {replayToken && replayLive.data && (
-                <div id="replay">
-                  <Replay chain={w.chain} r={replayLive.data}
-                          onClose={() => setReplayToken("")} />
-                </div>
-              )}
             </section>
 
             <section id="results">
               <Outcomes chain={w.chain} o={w.outcomes} order={outcomeOrder}
-                        onOrder={setOutcomeOrder} onReplay={openReplay}
-                        address={w.address} />
+                        onOrder={setOutcomeOrder} address={w.address} />
             </section>
 
-            {/* Conditional by design: a wallet that was never called dormant
-                should not be shown an empty dormancy panel, and a panel that
-                is always present teaches an operator to skip it. */}
-            <section id="evidence">
+            <section id="details">
+              <Panel title="Details"
+                     note="Everything else about this wallet, one section at a time."
+                     actions={
+                       <span className="tabs">
+                         <button className={detail === "evidence" ? "active" : ""}
+                                 onClick={() => setDetail(detail === "evidence" ? "" : "evidence")}>Signal evidence</button>
+                         <button className={detail === "inflows" ? "active" : ""}
+                                 onClick={() => setDetail(detail === "inflows" ? "" : "inflows")}>Inflows</button>
+                         <button className={detail === "behaviour" ? "active" : ""}
+                                 onClick={() => setDetail(detail === "behaviour" ? "" : "behaviour")}>Behaviour & DNA</button>
+                         <button className={detail === "network" ? "active" : ""}
+                                 onClick={() => setDetail(detail === "network" ? "" : "network")}>Funding & network</button>
+                         <button className={detail === "alerts" ? "active" : ""}
+                                 onClick={() => setDetail(detail === "alerts" ? "" : "alerts")}>Alerts & deploys</button>
+                         <button className={detail === "lifecycle" ? "active" : ""}
+                                 onClick={() => setDetail(detail === "lifecycle" ? "" : "lifecycle")}>Lifecycle</button>
+                         <button className={detail === "coverage" ? "active" : ""}
+                                 onClick={() => setDetail(detail === "coverage" ? "" : "coverage")}>Coverage</button>
+                       </span>
+                     }>
+                {!detail && (
+                  <p className="muted small">
+                    Pick a section above. Nothing loads below until you do.
+                  </p>
+                )}
+              </Panel>
+              {detail === "evidence" && (<>
               {w.dormant?.applies && <DormantEvidence chain={w.chain} d={w.dormant} />}
               {w.freshie?.applies && <FreshieEvidence chain={w.chain} f={w.freshie} />}
               {!w.dormant?.applies && !w.freshie?.applies && (
@@ -319,31 +324,26 @@ export default function WalletDetail() {
                   </p>
                 </Panel>
               )}
-            </section>
-
-            <section id="inflows">
+            </>)}
+              {detail === "inflows" && (<>
               <Inflows chain={w.chain} i={w.inflows} />
-            </section>
-
-            <section id="behaviour">
+            </>)}
+              {detail === "behaviour" && (<>
               <Behaviour b={w.behaviour} />
               <div className="grid two">
                 <WalletDNAPanel d={w.dna} />
                 <BehaviourChangePanel b={w.behaviour_change} />
               </div>
-            </section>
-
-            <section id="network">
+            </>)}
+              {detail === "network" && (<>
               <Funding chain={w.chain} f={w.funding} r={w.relationships} />
               <LeaderFollowerPanel chain={w.chain} l={w.leader_follower} />
-            </section>
-
-            <section id="alerts">
+            </>)}
+              {detail === "alerts" && (<>
               <AlertHistory chain={w.chain} a={w.alerts} from={from} />
               <Deployments chain={w.chain} d={w.deployments} />
-            </section>
-
-            <section id="lifecycle">
+            </>)}
+              {detail === "lifecycle" && (<>
               <div className="grid side">
                 <div>
                   <Panel title="Status and watcher"
@@ -441,9 +441,8 @@ export default function WalletDetail() {
                           onDone={() => dossier.reload()} />
                 </div>
               </div>
-            </section>
-
-            <section id="coverage">
+            </>)}
+              {detail === "coverage" && (<>
               <Coverage c={w.coverage} chain={w.chain} address={w.address} />
               <details className="pipeline-detail">
                 <summary>How every number on this page is computed</summary>
@@ -455,6 +454,7 @@ export default function WalletDetail() {
                   ])}
                 />
               </details>
+            </>)}
             </section>
           </>
         );

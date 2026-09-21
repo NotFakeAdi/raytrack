@@ -22,7 +22,7 @@ import { LineChart } from "../lib/charts";
 import {
   ACTIVITY_KINDS, HEADLINE_HORIZONS, HORIZONS, stateOf,
   type ActivityRow, type FoundContext, type Holding, type HorizonRow,
-  type Intel, type OutcomeRow, type ReplayRow, type TokenRow, type TradeRow,
+  type Intel, type OutcomeRow, type TokenRow, type TradeRow,
 } from "../lib/walletintel";
 
 /** Seconds as something a person reads: "3d 4h", "22m". */
@@ -100,7 +100,7 @@ export function Cap({ value, basis, kind }: {
 
 // ------------------------------------------------------------ found because --
 
-export function FoundBecause({ chain, d, onReplay }: {
+export function FoundBecause({ chain, d }: {
   chain: string; d: Intel["discovery_context"];
   onReplay?: (token: string) => void;
 }) {
@@ -124,7 +124,7 @@ export function FoundBecause({ chain, d, onReplay }: {
   }
   const same = latest && latest.detected_at === f.detected_at;
   return (
-    <>
+    <div className={!same && latest ? "grid two" : undefined}>
     <Panel title="Found because"
            note="The first sighting, exactly as it was recorded."
            actions={from.label ? (
@@ -132,7 +132,7 @@ export function FoundBecause({ chain, d, onReplay }: {
                opened from {from.label}
              </Badge>
            ) : undefined}>
-      <Evidence f={f} chain={chain} onReplay={onReplay} />
+      <Evidence f={f} chain={chain} />
       {f.portfolio_at_alert && (
         <details className="gap-note">
           <summary>
@@ -162,16 +162,15 @@ export function FoundBecause({ chain, d, onReplay }: {
         doing now" does, and side by side they read as one event. */}
     {!same && latest && (
       <Panel title="Most recently seen" note="The latest sighting of this wallet.">
-        <Evidence f={latest} chain={chain} onReplay={onReplay} />
+        <Evidence f={latest} chain={chain} />
       </Panel>
     )}
-    </>
+    </div>
   );
 }
 
-function Evidence({ f, chain, compact, onReplay }: {
+function Evidence({ f, chain, compact }: {
   f: FoundContext; chain: string; compact?: boolean;
-  onReplay?: (token: string) => void;
 }) {
   const tx = f.tx_hash ? explorer(chain, "tx", f.tx_hash) : null;
   return (
@@ -186,34 +185,27 @@ function Evidence({ f, chain, compact, onReplay }: {
           <span className="ok">signal {f.signal_score.toFixed(0)}</span>
         )}
       </div>
-      <div className="evidence-figures">
-        <Stat label="Capital" value={<Money value={f.capital_usd} missing="the buy could not be priced" />} />
-        <Stat label="Amount"
-              value={f.amount != null ? num(f.amount)
-                : <DataState state="not_measured" note="no buy of this token was recorded" />}
-              hint={f.symbol ? `tokens of ${f.symbol}` : "tokens"} />
-        <Stat label="Entry price"
-              value={f.entry_price_usd != null
-                ? `$${f.entry_price_usd.toPrecision(3)}`
-                : <DataState state="not_measured" note="no priced buy of this token was recorded" />} />
-        <Stat label="Entry MC"
-              value={<Cap value={f.entry_mcap} basis={f.entry_mcap_basis} />}
-              hint={f.entry_mcap_basis ?? undefined} />
-        <Stat label="Liquidity" value={<Money value={f.entry_liquidity} missing="not read at the time" />} />
+      {/* One line of figures, not a grid of cards: in a half-width panel the
+          cards wrapped into three rows and this section alone was a screen. */}
+      <div className="fin-line">
+        <span className="fin-kv"><span className="muted">Capital</span> <b>{f.capital_usd != null ? usd(f.capital_usd) : <span className="muted">unpriced</span>}</b></span>
+        <span className="fin-kv"><span className="muted">Amount</span> <b>{f.amount != null ? num(f.amount) : <span className="muted">no buy seen</span>}</b></span>
+        <span className="fin-kv"><span className="muted">Entry</span> <b>{f.entry_price_usd != null ? `$${f.entry_price_usd.toPrecision(3)}` : <span className="muted">no priced buy</span>}</b></span>
+        <span className="fin-kv" title={f.entry_mcap_basis ?? undefined}><span className="muted">Entry MC</span> <b>{f.entry_mcap != null ? usd(f.entry_mcap) : <span className="muted">not read</span>}</b></span>
+        <span className="fin-kv"><span className="muted">Liq</span> <b>{f.entry_liquidity != null ? usd(f.entry_liquidity) : <span className="muted">not read</span>}</b></span>
         {f.worth_usd != null && (
-          <Stat label="Wallet worth then" value={usd(f.worth_usd)}
-                hint={f.worth_kind === "floor" ? "at least — a floor, not a total" : (f.worth_kind ?? undefined)} />
+          <span className="fin-kv" title={f.worth_kind === "floor" ? "at least — a floor, not a total" : undefined}>
+            <span className="muted">Worth then</span> <b>{usd(f.worth_usd)}</b></span>
         )}
       </div>
       {f.position_now && (
-        <div className="evidence-figures" style={{ marginTop: 8 }}>
-          <Stat label="Holds now"
-                value={f.position_now.qty != null ? num(f.position_now.qty) : "not read"}
-                hint={f.position_now.open ? "position open" : "position closed"} />
-          <Stat label="Value now" value={<Money value={f.position_now.value_usd} missing="no current price stored" />} />
-          <Stat label="Cost basis" value={<Money value={f.position_now.cost_basis_usd} missing="cost not seen" />} />
-          <Stat label="Unrealised" value={<Money value={f.position_now.unrealised_usd} tone missing="needs a cost and a price" />} />
-          <Stat label="Trades" value={`${num(f.position_now.buys)} buys / ${num(f.position_now.sells)} sells`} />
+        <div className="fin-line">
+          <span className="fin-kv"><span className="muted">Now</span> <b>
+            {f.position_now.open ? `holds ${num(f.position_now.qty)}` : "position closed"}</b></span>
+          {f.position_now.value_usd != null && <span className="fin-kv"><span className="muted">worth</span> <b>{usd(f.position_now.value_usd)}</b></span>}
+          {f.position_now.unrealised_usd != null && <span className="fin-kv"><span className="muted">unrealised</span> <b className={f.position_now.unrealised_usd >= 0 ? "ok" : "bad"}>{usd(f.position_now.unrealised_usd)}</b></span>}
+          {f.position_now.realised_usd != null && <span className="fin-kv"><span className="muted">realised</span> <b className={f.position_now.realised_usd >= 0 ? "ok" : "bad"}>{usd(f.position_now.realised_usd)}</b></span>}
+          <span className="fin-kv"><span className="muted">trades</span> <b>{num(f.position_now.buys)}b / {num(f.position_now.sells)}s</b></span>
         </div>
       )}
       {f.filled_from && <p className="muted small">{f.filled_from}.</p>}
@@ -231,11 +223,6 @@ function Evidence({ f, chain, compact, onReplay }: {
               The alert →
             </Link>
           ) : null}
-          {onReplay && (
-            <button className="ghost tiny" onClick={() => onReplay(f.token!)}>
-              Replay this position
-            </button>
-          )}
           {f.venue && <span className="muted small">via {f.venue}</span>}
         </div>
       )}
@@ -460,8 +447,8 @@ function HorizonCard({ row, label }: { row: HorizonRow | undefined; label: strin
 
 // ---------------------------------------------------------------- holdings --
 
-export function TopHoldings({ chain, h, onReplay, address, onRefreshed }: {
-  chain: string; h: Intel["holdings"]; onReplay: (t: string) => void;
+export function TopHoldings({ chain, h, address, onRefreshed }: {
+  chain: string; h: Intel["holdings"]; onReplay?: (t: string) => void;
   address?: string; onRefreshed?: () => void;
 }) {
   const [refreshing, setRefreshing] = useState(false);
@@ -547,9 +534,6 @@ export function TopHoldings({ chain, h, onReplay, address, onRefreshed }: {
             )}
             {r.token && (
               <div className="holding-actions">
-                <button className="ghost tiny" onClick={() => onReplay(r.token!)}>
-                  Replay
-                </button>
                 <Link className="button-link" to={`/admin/tokens/${chain}/${r.token}`}>
                   Token →
                 </Link>
@@ -636,9 +620,9 @@ export function Positions({ chain, p, onReplay }: {
 
 // ------------------------------------------------------------- the results --
 
-export function Outcomes({ chain, o: stored, order, onOrder, onReplay, address }: {
+export function Outcomes({ chain, o: stored, order, onOrder, address }: {
   chain: string; o: Intel["outcomes"]; order: string;
-  onOrder: (v: string) => void; onReplay: (t: string) => void; address?: string;
+  onOrder: (v: string) => void; onReplay?: (t: string) => void; address?: string;
 }) {
   // The custom query: since when, a capital floor, how many. Off by default
   // (the page's own list); any choice asks the server for that slice.
@@ -662,7 +646,6 @@ export function Outcomes({ chain, o: stored, order, onOrder, onReplay, address }
       dense
       head={["Token", "Capital", "Realised", "ROI", "Entry MC", "Peak MC",
              "Exit MC", "Held", "Buys", "Sells"]}
-      onRow={(i) => onReplay(rows[i].token)}
       rows={rows.map((r) => [
         <span>
           <TokenLink chain={chain} token={r.token} symbol={r.symbol} />
@@ -818,61 +801,6 @@ export function TradeLedger({ chain, t, filters, actions }: {
   );
 }
 
-export function Replay({ chain, r, onClose }: {
-  chain: string; r: NonNullable<Intel["replay"]>; onClose: () => void;
-}) {
-  if (!r.ok) {
-    return (
-      <Panel title="Trade replay">
-        <p className="empty">{r.reason ?? "Nothing recorded for that token."}</p>
-      </Panel>
-    );
-  }
-  return (
-    <Panel
-      title="Trade replay"
-      note={r.note}
-      actions={<button className="ghost tiny" onClick={onClose}>close</button>}
-    >
-      <div className="stats tight">
-        <Stat label="Token" value={<TokenLink chain={chain} token={r.token} symbol={r.symbol} />} />
-        <Stat label="Invested" value={<Money value={r.invested_usd} />} />
-        <Stat label="Realised" value={<Money value={r.realised_usd} tone />} />
-        <Stat label="Unrealised" value={<Money value={r.unrealised_usd} tone
-                                               state={r.price_state} />} />
-        <Stat label="Avg entry"
-              value={r.avg_entry_usd != null ? `$${r.avg_entry_usd.toPrecision(3)}` : "—"} />
-        <Stat label="Avg exit"
-              value={r.avg_exit_usd != null ? `$${r.avg_exit_usd.toPrecision(3)}` : "—"} />
-        <Stat label="Still open" value={r.open ? "yes" : "no"}
-              hint={r.open ? `${num(r.qty)} tokens` : undefined} />
-      </div>
-      <ol className="replay">
-        {(r.rows ?? []).map((e: ReplayRow, i) => (
-          <li key={i} className={e.side}>
-            <span className="replay-phase">{e.phase}</span>
-            <span className="replay-when" title={stamp(e.ts)}>{ago(e.ts)} ago</span>
-            <span className="replay-qty">{num(e.qty, e.qty < 10 ? 4 : 0)}</span>
-            <span className="replay-usd"><Money value={e.usd} /></span>
-            <span className="replay-price">
-              {e.price_usd != null ? `$${e.price_usd.toPrecision(3)}` : "—"}
-            </span>
-            <span className="replay-mc"><Cap value={e.mcap_usd} basis={e.mcap_basis} /></span>
-            <span className="replay-left">
-              holds {num(e.position_after, e.position_after < 10 ? 4 : 0)}
-            </span>
-            <span className="replay-inv">invested {usd(e.invested_to_date)}</span>
-            {e.realised_here != null && (
-              <span className={e.realised_here >= 0 ? "ok" : "bad"}>
-                realised {usd(e.realised_here)}
-              </span>
-            )}
-          </li>
-        ))}
-      </ol>
-    </Panel>
-  );
-}
 
 // ------------------------------------------------------- freshie / dormant --
 

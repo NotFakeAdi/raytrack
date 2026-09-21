@@ -2228,6 +2228,18 @@ def discovery_runs(chain: str | None = None, token: str | None = None,
             "limit": limit, "offset": offset, "order": page["order"]}
 
 
+@router.get("/discovery/wallets")
+def discovery_wallets(chain: str | None = None, order: str = "recent",
+                      limit: int = Query(50, ge=1, le=200),
+                      offset: int = Query(0, ge=0),
+                      authorization: str | None = Header(default=None)):
+    """Every top wallet Discovery found, once each -- the Wallets page's
+    default view."""
+    _auth(authorization)
+    return wallet_discovery.discovered_wallets(chain=chain or None, order=order,
+                                               limit=limit, offset=offset)
+
+
 @router.get("/discovery/contracts")
 def discovery_contracts(limit: int = Query(10, ge=1, le=100),
                         offset: int = Query(0, ge=0),

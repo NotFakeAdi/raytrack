@@ -415,7 +415,7 @@ export default function Discovery() {
 
       <Panel
         title="Previously scanned"
-        note="Every contract scanned from Telegram or here, once each — its latest run. Open shows the stored result; it does not scan again."
+        note="Every contract scanned from Telegram or here, once each — its latest run. Open shows the stored result; Rescan reads the holders again for the latest picture (a new run — the old one is kept)."
         actions={<Pager offset={recentOffset} limit={10} total={recentTotal}
                         onOffset={setRecentOffset} />}
       >
@@ -436,10 +436,16 @@ export default function Discovery() {
             num(r.scans ?? 1),
             r.notable != null
               ? <b key="n">{num(r.notable)}</b>
-              : <button key="n" className="tiny" disabled={busy}
-                        title="Recorded before the top-wallet rule. Re-running reads the holders again (provider calls)."
-                        onClick={() => discover({ chain: r.chain, token: r.token })}>re-run</button>,
-            <button key="o" onClick={() => openRun(r.id)}>Open</button>,
+              : <span key="n" className="muted small" title="Recorded before the top-wallet rule — rescan to rank">not ranked</span>,
+            <span key="o" className="row">
+              <button onClick={() => openRun(r.id)}>Open</button>
+              {/* A fresh holder scan of the same contract: a new run, the old
+                  one kept. It reads the holders again, so it is a button. */}
+              <button disabled={busy} title="Scan this contract's holders again, now"
+                      onClick={() => discover({ chain: r.chain, token: r.token })}>
+                {busy && ca === r.token ? "scanning…" : "↻ Rescan"}
+              </button>
+            </span>,
           ])}
         />
       </Panel>

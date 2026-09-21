@@ -29260,6 +29260,65 @@ def test_top_wallets_sorts_the_whole_set_from_the_ledger():
           (True, True))
 
 
+def test_dormant_cohorts_need_evidence_before_a_verdict():
+    """Part 23: BEST, GOOD and BAD dormants from what actually happened after
+    each re-entry -- never on fewer than three graded re-entries, the rule
+    that placed a wallet printed on its row, BAD ordered worst first, and
+    the page saying it is a system watch, not anybody's tracked wallets."""
+    import time
+    from data import engine
+    from services import dormant
+    _fresh_store()
+    now = int(time.time())
+    aid = [0]
+
+    def reentry(wallet, outcome):
+        aid[0] += 1
+        a = aid[0]
+        engine.execute("INSERT INTO alerts(id,chain,token,alert_type,triggered_at) "
+                       "VALUES(?,?,?,?,?)", (a, "solana", f"T{a}", "dormant",
+                                            now - a * 60), write=True)
+        engine.execute("INSERT INTO alert_intel(alert_id,chain,token,wallet,"
+                       "computed_at,dormancy_confidence) VALUES(?,?,?,?,?,?)",
+                       (a, "solana", f"T{a}", wallet, now, 80), write=True)
+        engine.execute("INSERT INTO wallet_observations(chain,wallet,token,"
+                       "alert_id,observed_at,source,buy_usd) VALUES(?,?,?,?,?,?,?)",
+                       ("solana", wallet, f"T{a}", a, now - a * 60, "alert", 1000),
+                       write=True)
+        if outcome is not None:
+            engine.execute("INSERT INTO alert_performance(alert_id,horizon,due_ts,"
+                           "pct_change,status) VALUES(?,?,?,?,?)",
+                           (a, "24h", now, outcome, "measured"), write=True)
+
+    for x in (120, 80, 60, 150):
+        reentry("Best1", x)
+    for x in (10, 25, -5):
+        reentry("Good1", x)
+    for x in (-40, -60, 5):
+        reentry("Bad1", x)
+    for x in (900, None):
+        reentry("Lucky1", x)                  # one graded wake-up only
+
+    got = dormant.cohorts()
+    by = {r["wallet"]: r for r in got["rows"]}
+    check("each wallet lands in the cohort its evidence supports",
+          {w: by[w]["cohort"] for w in ("Best1", "Good1", "Bad1", "Lucky1")},
+          {"Best1": "best", "Good1": "good", "Bad1": "bad",
+           "Lucky1": "insufficient"})
+    check("one +900% wake-up is not a best dormant",
+          by["Lucky1"]["graded"], 1)
+    check("and says why", "3 needed" in by["Lucky1"]["rule"], True)
+    check("counts per cohort",
+          (got["counts"]["best"], got["counts"]["insufficient"]), (1, 1))
+    bad = dormant.cohorts(cohort="bad")
+    check("the bad cohort holds only bad wallets",
+          [r["wallet"] for r in bad["rows"]], ["Bad1"])
+    check("the note says what the outcome is and what the list is not",
+          ("market outcome" in got["note"], "not anybody's tracked" in got["note"]),
+          (True, True))
+    check("capital is the re-entries' buys", by["Best1"]["capital_usd"], 4000.0)
+
+
 @_restores_admin_env
 def test_the_auth_check_says_yes_only_to_the_live_token():
     """The login gate asks /auth/check before it mounts the dashboard. It

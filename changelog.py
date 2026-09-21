@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.157",
+        "headline": "Best, Good and Bad dormant wallets",
+        "added": [
+            "<b>Best, Good and Bad dormant wallets</b> on the dashboard's "
+            "Dormant page, from what happened after each re-entry. Nothing is "
+            "classified on fewer than three graded re-entries.",
+        ],
+    },
+    {
         "version": "2026.09.21.156",
         "headline": "Top Wallets on the dashboard, and a simpler /settings",
         "added": [

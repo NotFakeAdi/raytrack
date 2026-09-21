@@ -16,6 +16,7 @@ import ChainTabs from "../components/ChainTabs";
 import { Segmented } from "../components/Segmented";
 import Pager from "../components/Pager";
 import ClearFilters from "../components/ClearFilters";
+import DormantCohorts from "../components/DormantCohorts";
 import { usePeek } from "../components/QuickView";
 import { SavedViews } from "../components/Workspace";
 import { ExportMenu, WalletActions } from "../components/WalletActions";
@@ -24,7 +25,7 @@ import { filterParams } from "../lib/intel";
 import { ColumnChooser, useColumnChoice } from "../lib/columns";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
-  Badge, Body, Chain, Freshly, Panel, Stat, TokenLink, WalletLink,
+  Badge, Body, Chain, Freshly, Panel, Stat, Tabs, TokenLink, WalletLink,
   ago, num, pct, stamp, usd,
 } from "../lib/ui";
 import { useUrlFilters, useUrlNumber, useUrlState } from "../lib/urlstate";
@@ -160,8 +161,14 @@ export default function Dormant() {
   const [cols, setCols] = useUrlState<"answer" | "evidence">(
     "cols", "answer", ["answer", "evidence"]);
 
+  // Part 89: the sightings list, or a cohort of dormant WALLETS built from
+  // their graded re-entries. The sightings list stops polling while a cohort
+  // is open -- one clock per thing on screen.
+  const [view, setView] = useUrlState<string>(
+    "view", "sightings", ["sightings", "best", "good", "bad", "all"]);
   const query = { ...f, limit: PAGE, offset };
   const live = useLive<Payload>(`/intel/dormant?${filterParams(query)}`, {
+    skip: view !== "sightings",
     interval: REFRESH.slow,
     isEmpty: (d) => !(d as Payload).rows?.length,
   });
@@ -362,6 +369,19 @@ export default function Dormant() {
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
       </div>
 
+      <div className="filters wrap">
+        <Tabs value={view} onChange={(v) => { setOffset(0); setView(v); }}
+              options={[["sightings", "Sightings"], ["best", "Best"], ["good", "Good"],
+                        ["bad", "Bad"], ["all", "All wallets"]]} />
+        {view !== "sightings" && (
+          <span className="note">System intelligence watch — not anybody's tracked wallets.</span>
+        )}
+      </div>
+
+      {view !== "sightings" ? (
+        <DormantCohorts cohort={view} chain={String(f.chain || "")} />
+      ) : (
+      <>
       <div className="stats" style={{ marginBottom: 12 }}>
         <Stat label="Sightings" value={num(s?.sightings)} big
               hint={`${num(s?.wallets)} wallets across ${num(s?.tokens)} tokens`} />
@@ -493,6 +513,8 @@ export default function Dormant() {
           )}
         </Body>
       </Panel>
+      </>
+      )}
     </>
   );
 }

@@ -284,3 +284,101 @@ def highlights(chain: str | None = None, limit: int = 5) -> dict:
                  "unusual is the biggest jump against a wallet's OWN history, "
                  "which is often the more interesting of the two."),
     }
+
+
+# ------------------------------------------------------------------ cohorts --
+#
+# Part 23: GOOD / BEST / BAD dormants, as a SYSTEM watch -- never anybody's
+# personal tracking list. Built from what happened after each re-entry the
+# bot alerted on: the token's price change at a fixed horizon, from
+# `alert_performance`, graded by the same follow-up worker every alert uses.
+# That is a market outcome after the re-entry, not the wallet's realised P&L,
+# and the payload says so.
+#
+# No wallet is classified on fewer than COHORT_MIN graded re-entries. One
+# lucky wake-up is not a "best dormant", and a cohort of one-sample wallets
+# would be a list of coincidences.
+
+COHORT_MIN = 3
+COHORT_HORIZONS = ("1h", "6h", "24h")
+COHORTS = ("best", "good", "bad", "all")
+
+
+def _median(xs: list) -> float | None:
+    if not xs:
+        return None
+    s = sorted(xs)
+    m = len(s) // 2
+    return s[m] if len(s) % 2 else (s[m - 1] + s[m]) / 2.0
+
+
+def _classify(graded: int, median: float | None, positive: float | None
+              ) -> tuple[str, str]:
+    if graded < COHORT_MIN or median is None or positive is None:
+        return "insufficient", (f"{graded} graded re-entr"
+                                f"{'y' if graded == 1 else 'ies'}; "
+                                f"{COHORT_MIN} needed before classifying")
+    if median >= 50 and positive >= 0.6:
+        return "best", "median outcome +50% or better, and 60%+ positive"
+    if median > 0 and positive >= 0.5:
+        return "good", "positive median outcome, and at least half positive"
+    if median < 0 and positive < 0.5:
+        return "bad", "negative median outcome, and most re-entries lost"
+    return "mixed", "neither consistently good nor consistently bad"
+
+
+def cohorts(*, chain: str | None = None, cohort: str = "all",
+            horizon: str = "24h", limit: int = 50, offset: int = 0) -> dict:
+    cohort = cohort if cohort in COHORTS else "all"
+    horizon = horizon if horizon in COHORT_HORIZONS else "24h"
+    clause, args = _where({"chain": chain} if chain else {})
+    rows = engine.query(
+        f"SELECT o.chain, o.wallet, o.alert_id, o.buy_usd, o.observed_at, "
+        f"p.pct_change {_JOINS}"
+        f"LEFT JOIN alert_performance p ON p.alert_id = o.alert_id "
+        f"AND p.horizon = ? AND p.pct_change IS NOT NULL "
+        f"WHERE {clause}", tuple([horizon] + list(args))) or []
+    by: dict[tuple, dict] = {}
+    for r in rows:
+        w = by.setdefault((r["chain"], r["wallet"]), {
+            "chain": r["chain"], "wallet": r["wallet"], "reentries": 0,
+            "capital_usd": 0.0, "capital_known": 0, "outcomes": [],
+            "last_ts": 0})
+        w["reentries"] += 1
+        if r.get("buy_usd") is not None:
+            w["capital_usd"] += float(r["buy_usd"])
+            w["capital_known"] += 1
+        if r.get("pct_change") is not None:
+            w["outcomes"].append(float(r["pct_change"]))
+        w["last_ts"] = max(w["last_ts"], int(r.get("observed_at") or 0))
+    out = []
+    for w in by.values():
+        o = w.pop("outcomes")
+        graded = len(o)
+        med = _median(o)
+        positive = (sum(1 for x in o if x > 0) / graded) if graded else None
+        kind, rule = _classify(graded, med, positive)
+        out.append({**w,
+                    "capital_usd": round(w["capital_usd"], 2) if w["capital_known"] else None,
+                    "graded": graded, "median_pct": med,
+                    "mean_pct": (sum(o) / graded) if graded else None,
+                    "positive_rate": positive,
+                    "best_pct": max(o) if o else None,
+                    "worst_pct": min(o) if o else None,
+                    "cohort": kind, "rule": rule})
+    counts = {k: sum(1 for x in out if x["cohort"] == k)
+              for k in ("best", "good", "bad", "mixed", "insufficient")}
+    picked = out if cohort == "all" else [x for x in out if x["cohort"] == cohort]
+    worst_first = cohort == "bad"
+    known = [x for x in picked if x["median_pct"] is not None]
+    unknown = [x for x in picked if x["median_pct"] is None]
+    known.sort(key=lambda x: (x["median_pct"], x["graded"]), reverse=not worst_first)
+    ordered = known + sorted(unknown, key=lambda x: -x["reentries"])
+    return {"rows": ordered[offset:offset + limit], "total": len(ordered),
+            "counts": counts, "cohort": cohort, "horizon": horizon,
+            "min_graded": COHORT_MIN,
+            "note": (f"Outcome is the token's price change {horizon} after each "
+                     "re-entry alert (a market outcome, not the wallet's "
+                     f"realised P&L). Classified only with {COHORT_MIN}+ "
+                     "graded re-entries. A system watch -- not anybody's "
+                     "tracked wallets.")}

@@ -1936,6 +1936,18 @@ def _dormant_filters(chain, token, wallet, min_confidence, min_gap_days,
             "since_ts": since_ts, "until_ts": until_ts}
 
 
+@router.get("/intel/dormant/cohorts")
+def intel_dormant_cohorts(cohort: str = "all", chain: str | None = None,
+                          horizon: str = "24h",
+                          limit: int = Query(50, le=200),
+                          offset: int = Query(0, ge=0),
+                          authorization: str | None = Header(default=None)):
+    """Part 23/89: BEST / GOOD / BAD dormant wallets from graded re-entries."""
+    _auth(authorization)
+    return dormant.cohorts(chain=chain or None, cohort=cohort,
+                           horizon=horizon, limit=limit, offset=offset)
+
+
 @router.get("/intel/dormant")
 def intel_dormant(limit: int = Query(100, le=500), offset: int = 0,
                   order_by: str = Query("confidence"),

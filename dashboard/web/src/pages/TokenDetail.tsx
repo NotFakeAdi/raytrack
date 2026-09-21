@@ -4,6 +4,9 @@ import { Link, useParams } from "react-router-dom";
 import { LineChart } from "../lib/charts";
 import { TrackingPanel, type TrackingState } from "../components/TrackingPanel";
 import { TokenWallets } from "../components/TokenWallets";
+import {
+  ConsensusPanel, EarlyCohortsPanel, type Consensus, type EarlyCohorts,
+} from "../components/TokenIntelPanels";
 import { PinButton } from "../components/Workspace";
 import { useVisit } from "../lib/workspace";
 import { useLive } from "../lib/refresh";
@@ -125,6 +128,8 @@ interface Detail {
               last_seen: number | null; known: boolean };
   contract: { verified: boolean | null; proxy: boolean | null;
               deployer: string | null } | null;
+  consensus?: Consensus;
+  early_cohorts?: EarlyCohorts;
   /** The deployment record, when detection saw this token. */
   deployment: {
     detected_at: number; deployed_at: number | null; source: string;
@@ -605,6 +610,10 @@ export default function TokenDetail() {
                   )}
                 </Panel>
                 <TokenWallets chain={d.chain} token={d.token} />
+                <div className="grid two">
+                  <ConsensusPanel chain={d.chain} c={d.consensus} />
+                  <EarlyCohortsPanel chain={d.chain} e={d.early_cohorts} />
+                </div>
               </>
             )}
 

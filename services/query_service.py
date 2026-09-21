@@ -1135,6 +1135,7 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
     from audit import chains
+    from services import token_intel as _token_intel
     addr = norm_address(chain, token)
 
     row = engine.one("SELECT symbol, name, decimals, holder_count, supply, "
@@ -1245,6 +1246,11 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
         },
         "contract": contract,
         "deployment": deployment,
+        # Parts 33/34, in the same one call (§36): who is buying and selling
+        # among the wallets RayTrack recorded, and how the early buyers did.
+        "consensus": _token_intel.consensus(chain, addr),
+        "early_cohorts": _token_intel.early_cohorts(
+            chain, addr, launch_ts=(deployment or {}).get("deployed_at")),
         "watch": live.get("watch") if live.get("ok") else None,
         "watch_reason": None if live.get("ok") else live.get("reason"),
         "alerts": alerts_rows,

@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.162",
+        "headline": "Consensus and early buyers on every token page",
+        "added": [
+            "<b>Smart-money consensus</b> on the dashboard's token page: which "
+            "recorded wallets are buying, selling or both over 7 days, the "
+            "capital each way, and how concentrated the buying was.",
+            "<b>Early-buyer cohorts</b>: buyers grouped by how soon after "
+            "launch they came in (0–5m, 5–15m, …), how each group has done, and "
+            "wallets that were early on other tokens too.",
+        ],
+    },
+    {
         "version": "2026.09.22.161",
         "headline": "Wallet DNA and behaviour changes on every wallet page",
         "added": [

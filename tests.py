@@ -29573,6 +29573,66 @@ def test_wallet_dna_is_descriptive_and_behaviour_is_against_its_own_baseline():
           ('out["dna"]' in src, 'out["behaviour_change"]' in src), (True, True))
 
 
+def test_token_consensus_and_early_cohorts_state_their_coverage():
+    """Parts 33/34. Who is buying and selling among the wallets RayTrack
+    recorded, with smart money defined by a stored score and unscored wallets
+    never counted as not-smart; early buyers bucketed from the DEPLOYMENT
+    when known (and saying so), with what the ledger holds about how each
+    bucket did, and recurring early buyers from other tokens."""
+    import time
+    from data import engine
+    from services import token_intel as ti
+    _fresh_store()
+    now = int(time.time())
+    T, OTHER = "TokCons" + "t" * 37, "TokOther" + "o" * 36
+    n = [0]
+
+    def trade(tok, w, side, usd, ts):
+        n[0] += 1
+        engine.execute(
+            "INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,price_usd,"
+            "ts,source) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("solana", f"x{n[0]}", w, tok, side, 1, usd, usd, ts, "test"),
+            write=True)
+
+    launch = now - 3 * 3600
+    trade(T, "Early1", "buy", 500.0, launch + 60)        # 0-5m
+    trade(T, "Early2", "buy", 300.0, launch + 600)       # 5-15m
+    trade(T, "Late1", "buy", 100.0, launch + 7200)       # 1-6h
+    trade(T, "Early2", "sell", 450.0, launch + 7300)
+    engine.execute("INSERT INTO wallet_scores(chain,wallet,kind,score,computed_at)"
+                   " VALUES(?,?,?,?,?)", ("solana", "Early1", "smart_money", 80.0,
+                                          now), write=True)
+    # Early1 was also the first recorded buyer of another token.
+    trade(OTHER, "Early1", "buy", 50.0, now - 10 * 86400)
+    for i in range(10):
+        trade(OTHER, f"Crowd{i}", "buy", 10.0, now - 10 * 86400 + 600 + i)
+
+    c = ti.consensus("solana", T)
+    check("buying, selling and both are counted",
+          (c["all"]["buying"], c["all"]["both"]), (2, 1))
+    check("smart money is a stored score", c["smart"]["wallets"], 1)
+    check("unscored wallets are counted as unscored",
+          (c["scored_wallets"], c["unscored_wallets"]), (1, 2))
+    check("and the coverage limit is stated", "not every trade" in c["note"], True)
+
+    e = ti.early_cohorts("solana", T, launch_ts=launch)
+    got = {b["bucket"]: b["wallets"] for b in e["buckets"]}
+    check("timed from the deployment",
+          (e["reference"]["basis"], got["0–5m"], got["5–15m"], got["1–6h"]),
+          ("deployment", 1, 1, 1))
+    e2 = ti.early_cohorts("solana", T)
+    check("without one it says it used the first recorded trade",
+          e2["reference"]["basis"], "first recorded trade")
+    check("a recurring early buyer is found on another token",
+          [r["wallet"] for r in e["recurring"]], ["Early1"])
+    import inspect
+    from services import query_service
+    src = inspect.getsource(query_service.token_detail)
+    check("both ride in the one token call",
+          ('"consensus"' in src, '"early_cohorts"' in src), (True, True))
+
+
 @_restores_admin_env
 def test_the_auth_check_says_yes_only_to_the_live_token():
     """The login gate asks /auth/check before it mounts the dashboard. It

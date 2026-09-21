@@ -58,6 +58,9 @@ backticks exists.
 | `alerts.py`, `notify.py`, `announce.py` | Delivery, home-group notices, release note |
 | `helpmenu.py`, `intro.py`, `tracked.py`, `flaglist.py`, `deployintel_menu.py` | `/help`, onboarding, `/trackedwallets`, flags, `/deployintel` |
 | `access.py`, `chatlist.py`, `dmusers.py`, `alertprefs.py`, `trackprefs.py` | Who may use the bot, per-chat preferences |
+| `personal.py` | Manual wallet tracking per (chat, user): the webhook set and the alert audience (`.154`) |
+| `alerts.deliver`, `db.notifications` | The gate every wallet alert goes through, and the ledger of what was sent or suppressed and why |
+| `audit/coordination.py`, `audit/known_services.py` | Bundle-like groups and funding clusters on /scan, /bundle, /cluster; the one known-service list |
 | `changelog.py` | Release entries (newest first); `VERSION` is the release string |
 | `dcord/`, `discord_app.py` | Discord mirror (Telegram HTML → embeds) |
 
@@ -73,6 +76,10 @@ backticks exists.
 | `services/wallet_perf.py` | Windows, profit capture, rankings, comparison, timeline |
 | `services/wallet_tracking.py`, `services/wallet_discovery.py`, `services/wallet_export.py` | Wallet tracking, contract → wallets, TXT/CSV/JSON |
 | `services/query_service.py` | Read-only questions both front ends ask |
+| `services/top_wallets.py` | Top Wallets: ledger P&L per period, sorted server-side over the whole set |
+| `services/wallet_dna.py` | Wallet DNA and behaviour change vs its own baseline (descriptive, no score) |
+| `services/token_intel.py` | Token consensus and early-buyer cohorts, from recorded trades |
+| `services/signal_review.py` | Alert postmortems (evidence only) and leader/follower patterns |
 | `services/coverage.py` | What the store can and cannot answer, per component |
 | `data/registry.py` | Permanent wallet record (sightings, why we know it) |
 | `intel/trust.py` | How much to believe our own conclusions about a wallet |

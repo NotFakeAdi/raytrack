@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.164",
+        "headline": "/scan leads with what changed since your last scan",
+        "changed": [
+            "<b>/scan's \"since your last scan\"</b> now starts with the counts "
+            "— new, gone, added, reduced — and a first scan says it set the "
+            "baseline instead of showing an empty section.",
+        ],
+    },
+    {
         "version": "2026.09.22.163",
         "headline": "Postmortems for poor signals, and follower patterns",
         "added": [

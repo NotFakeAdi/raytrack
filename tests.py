@@ -29706,6 +29706,30 @@ def test_postmortems_and_follower_patterns_claim_only_the_evidence():
           ["Lead"])
 
 
+def test_scan_delta_leads_with_counts_and_a_first_scan_is_a_baseline():
+    """Part 54/58: /scan compares with the last scan in this chat and leads
+    with the counts, from the same changes the sections list; a first scan
+    says "baseline established" instead of a blank section; and an unchanged
+    token says there was no new activity."""
+    from audit import render
+    changes = ([{"kind": "new", "owner": f"N{i}" + "x" * 20, "usd": 1000}
+                for i in range(2)]
+               + [{"kind": "gone", "owner": "G" + "x" * 20, "was": 500}])
+    text = "\n".join(render.scan_changes({
+        "available": True, "gap_seconds": 3600, "changes": changes,
+        "market": {}}))
+    check("the counts lead", "+2 new · −1 gone" in text, True)
+    check("before the detail",
+          text.index("+2 new") < text.index("NEW</b>"), True)
+    first = "\n".join(render.scan_changes({
+        "available": False,
+        "reason": "this is the first scan of this token in this chat"}))
+    check("a first scan is a baseline", "baseline established" in first, True)
+    quiet = "\n".join(render.scan_changes({
+        "available": True, "gap_seconds": 60, "changes": [], "market": {}}))
+    check("no change says so", "No new activity since then" in quiet, True)
+
+
 @_restores_admin_env
 def test_the_auth_check_says_yes_only_to_the_live_token():
     """The login gate asks /auth/check before it mounts the dashboard. It

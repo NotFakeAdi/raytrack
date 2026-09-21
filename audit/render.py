@@ -820,6 +820,12 @@ def scan_changes(diff: dict) -> list[str]:
         return []
     if not diff.get("available"):
         reason = diff.get("reason")
+        # Part 54: a first scan is a baseline, said as one -- not a blank
+        # section a reader has to decode.
+        if reason and "first scan" in reason:
+            return ["", "<b>FIRST SCAN</b> — <i>baseline established. This is "
+                        "the first scan of this token here, so the next /scan "
+                        "shows what changed since now.</i>"]
         return ["", "<b>SINCE YOUR LAST SCAN</b>",
                 quoted([f"<i>{esc(reason)}</i>"])] if reason else []
 
@@ -843,9 +849,22 @@ def scan_changes(diff: dict) -> list[str]:
         L.append(quoted([" · ".join(head)]))
 
     if not changes:
-        L.append(quoted([f"<i>No wallet moved enough to report. "
-                         f"{esc(diff.get('note') or '')}</i>"]))
+        L.append(quoted([f"<i>No new activity since then — no wallet moved "
+                         f"enough to report. {esc(diff.get('note') or '')}</i>"]))
         return L
+
+    # Part 58: the counts first, in one line, from the same categorised
+    # changes the sections below list -- so the summary and the detail can
+    # never disagree about how many there were.
+    tally = []
+    for kind, word in (("new", "new"), ("gone", "gone"), ("upsized", "added"),
+                       ("reduced", "reduced"), ("now_notable", "now notable"),
+                       ("active", "started trading")):
+        n = sum(1 for c in changes if c["kind"] == kind)
+        if n:
+            tally.append(f"{'+' if kind != 'gone' else '−'}{n} {word}")
+    if tally:
+        L.append(quoted([" · ".join(tally)]))
 
     for kind in _DIFF_ORDER:
         rows = [c for c in changes if c["kind"] == kind]

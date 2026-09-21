@@ -338,8 +338,32 @@ QUERY_STATS: dict = {"reads": 0, "writes": 0, "ms": 0.0, "slow": 0,
 SLOW_QUERY_MS = 250.0
 
 
+# Per request, for the dashboard's latency table: how many queries one
+# route made and how long they took. A contextvar holding a mutable pair, so
+# FastAPI's threadpool (which copies the context) adds to the same counter.
+import contextvars as _cv
+_REQUEST: _cv.ContextVar = _cv.ContextVar("rt_request_queries", default=None)
+
+
+def begin_request():
+    return _REQUEST.set([0, 0.0])
+
+
+def end_request(token) -> tuple[int, float]:
+    got = _REQUEST.get() or [0, 0.0]
+    try:
+        _REQUEST.reset(token)
+    except Exception:                                        # noqa: BLE001
+        pass
+    return int(got[0]), round(float(got[1]), 1)
+
+
 def _count(sql: str, started: float, *, write: bool) -> None:
     ms = (time.perf_counter() - started) * 1000.0
+    req = _REQUEST.get()
+    if req is not None:
+        req[0] += 1
+        req[1] += ms
     QUERY_STATS["writes" if write else "reads"] += 1
     QUERY_STATS["ms"] += ms
     if ms >= SLOW_QUERY_MS:

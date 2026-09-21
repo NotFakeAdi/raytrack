@@ -107,7 +107,9 @@ async def main():
                                                       "message_id": 42}})
     check("bad callback ignored safely",
           [m for m, _ in tg_calls] == ["answerCallbackQuery"], str(tg_calls))
-    r = await run("/settings"); check("/settings shows knobs", "min_buy_sol" in r, r)
+    # .156: values first, the knob names and their meaning behind Advanced.
+    r = await run("/settings"); check("/settings shows this chat's values",
+                                      "SETTINGS" in r and "/set" in r, r)
     # Help is a panel of sections now, not a flat list of slash commands.
     r = await run("/help")
     check("/help opens the help panel", "Help" in r, r)
@@ -138,20 +140,28 @@ async def main():
     r = await run("/newcode", uid=STRANGER)
     check("owner-only command refused to a member", "not for you" in r, r)
 
-    r = await run(f"/add {NEW} A", uid=STRANGER)
-    check("a member of an unlocked room can /add to it", "added as A-tier" in r, r)
-    check("store updated", store.get(NEW) is not None)
+    # .154: /add saves a NAMED wallet in the sender's own list -- no tier,
+    # no shared registry -- and a group only hears that it was saved.
+    import personal
+    r = await run(f"/add {NEW} Friend", uid=STRANGER)
+    check("a member of an unlocked room can /add to their own list",
+          "private" in r.lower() or "saved" in r.lower(), r)
+    check("saved to that person's list", personal.get(GROUP, STRANGER, NEW) is not None)
+    check("not to anybody else's", personal.get(GROUP, ADMIN, NEW) is None)
+    check("and not to the shared registry", store.get(NEW) is None)
     check("persisted to disk",
-          NEW in open(pathlib.Path(TMP) / "wallets.json", encoding="utf8").read())
+          NEW in open(pathlib.Path(TMP) / "personal_wallets.json", encoding="utf8").read())
 
-    r = await run(f"/add {NEW} A"); check("duplicate rejected", "already tracked" in r, r)
-    r = await run("/add notanaddress"); check("bad address rejected", "usage" in r, r)
+    r = await run(f"/add {NEW} Friend", uid=STRANGER)
+    check("adding it again keeps one entry",
+          len(personal.listing(GROUP, STRANGER)) == 1)
+    r = await run("/add notanaddress"); check("bad address rejected", "usage" in r.lower(), r)
 
-    r = await run(f"/remove {NEW}")
-    check("/remove unfollows it in this room", "no longer followed here" in r, r)
+    r = await run(f"/remove {NEW}", uid=STRANGER)
+    check("/remove takes it off the sender's own list", "Removed" in r, r)
     r = await run("/remove DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPBnot")
     check("/remove of an address nobody tracks does not claim success",
-          "no longer followed here" not in r, r)
+          "Removed" not in r, r)
 
     print("\nsettings")
     import config

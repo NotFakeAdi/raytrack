@@ -34,7 +34,7 @@ SORTABLE = ("total_pnl_usd", "realised_usd", "unrealised_usd", "roi_pct",
             "win_rate", "trades", "capital_usd", "volume_usd",
             "open_positions", "graded_sells")
 
-_cache: dict[tuple, tuple[float, dict]] = {}
+_cache: dict[str, tuple[float, dict]] = {}
 _lock = threading.Lock()
 
 
@@ -67,50 +67,57 @@ def _capital(chain: str | None, cut: int | None) -> dict:
     return {(r["chain"], r["wallet"]): float(r["usd"] or 0) for r in rows}
 
 
-def _build(chain: str | None, period: str) -> dict:
+def _build(chain: str | None) -> dict:
+    """Every period for every candidate, from ONE ledger per wallet.
+
+    It rebuilt all the ledgers for each period, so switching 30D to 60D paid
+    for the same replay again. One book per wallet now feeds all six
+    periods, and the cache holds them together.
+    """
     now = int(time.time())
-    span = wl.HORIZONS.get(period)
-    cut = (now - span) if span else None
     cands, qualified = _candidates(chain)
-    capital = _capital(chain, cut)
-    rows = []
+    capital = {p: _capital(chain, (now - wl.HORIZONS[p]) if wl.HORIZONS.get(p)
+                           else None) for p in PERIODS}
+    by_period: dict[str, list] = {p: [] for p in PERIODS}
     for c in cands:
         try:
             book = wl.ledger(c["chain"], c["wallet"])
-            h = (wl.horizons(book, wanted=(period,)) or {}).get(period) or {}
+            hz = wl.horizons(book, wanted=PERIODS) or {}
         except Exception:                                    # noqa: BLE001
             continue
         t = book.get("totals") or {}
-        cap = capital.get((c["chain"], c["wallet"]))
-        total = h.get("total_pnl_usd")
-        trades = (h.get("buys") or 0) + (h.get("sells") or 0)
-        rows.append({
-            "chain": c["chain"], "wallet": c["wallet"],
-            "state": h.get("state") or "not_measured",
-            "why": h.get("why") or "",
-            "days_covered": h.get("days_covered"),
-            "realised_usd": h.get("realised_usd"),
-            "realised_state": h.get("realised_state"),
-            "unrealised_usd": h.get("unrealised_usd"),
-            "unrealised_state": h.get("unrealised_state"),
-            "total_pnl_usd": total,
-            "capital_usd": round(cap, 2) if cap else None,
-            "roi_pct": (round(100.0 * total / cap, 1)
-                        if (total is not None and cap) else None),
-            "win_rate": h.get("win_rate"),
-            "graded_sells": h.get("graded_sells") or 0,
-            "trades": trades, "buys": h.get("buys") or 0,
-            "sells": h.get("sells") or 0,
-            "volume_usd": h.get("volume_usd"),
-            "open_positions": t.get("open_positions"),
-            "last_ts": c.get("last_ts"),
-            # Not derivable from the ledger alone: an "early" entry needs the
-            # token's launch time beside each buy. Said, not left blank.
-            "early_entries": None,
-            "early_entries_state": "not_measured",
-        })
-    return {"rows": rows, "qualified": qualified, "considered": len(cands),
-            "built_at": now}
+        for period in PERIODS:
+            h = hz.get(period) or {}
+            cap = capital[period].get((c["chain"], c["wallet"]))
+            total = h.get("total_pnl_usd")
+            trades = (h.get("buys") or 0) + (h.get("sells") or 0)
+            by_period[period].append({
+                "chain": c["chain"], "wallet": c["wallet"],
+                "state": h.get("state") or "not_measured",
+                "why": h.get("why") or "",
+                "days_covered": h.get("days_covered"),
+                "realised_usd": h.get("realised_usd"),
+                "realised_state": h.get("realised_state"),
+                "unrealised_usd": h.get("unrealised_usd"),
+                "unrealised_state": h.get("unrealised_state"),
+                "total_pnl_usd": total,
+                "capital_usd": round(cap, 2) if cap else None,
+                "roi_pct": (round(100.0 * total / cap, 1)
+                            if (total is not None and cap) else None),
+                "win_rate": h.get("win_rate"),
+                "graded_sells": h.get("graded_sells") or 0,
+                "trades": trades, "buys": h.get("buys") or 0,
+                "sells": h.get("sells") or 0,
+                "volume_usd": h.get("volume_usd"),
+                "open_positions": t.get("open_positions"),
+                "last_ts": c.get("last_ts"),
+                # Not derivable from the ledger alone: an "early" entry needs
+                # the token's launch time beside each buy. Said, not blank.
+                "early_entries": None,
+                "early_entries_state": "not_measured",
+            })
+    return {"periods": by_period, "qualified": qualified,
+            "considered": len(cands), "built_at": now}
 
 
 def top_wallets(*, chain: str | None = None, period: str = "30d",
@@ -119,16 +126,17 @@ def top_wallets(*, chain: str | None = None, period: str = "30d",
                 measured_only: bool = True) -> dict:
     period = period if period in PERIODS else "30d"
     order_by = order_by if order_by in SORTABLE else "total_pnl_usd"
-    key = (chain or "", period)
+    key = chain or ""
     with _lock:
         hit = _cache.get(key)
     if not hit or time.time() - hit[0] > CACHE_TTL:
-        built = _build(chain, period)
+        built = _build(chain)
         with _lock:
             _cache[key] = (time.time(), built)
     else:
         built = hit[1]
-    rows = [r for r in built["rows"] if r["trades"] >= int(min_sample or 0)]
+    rows = [r for r in built["periods"].get(period, [])
+            if r["trades"] >= int(min_sample or 0)]
     insufficient = [r for r in rows if r["state"] == "insufficient"]
     if measured_only:
         rows = [r for r in rows if r["state"] != "insufficient"]

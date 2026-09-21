@@ -17,7 +17,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Column, DataTable, ScoreChip } from "../components/DataTable";
 import { SavedViews } from "../components/Workspace";
-import { ExportMenu, WalletActions } from "../components/WalletActions";
+import { ExportMenu, WalletRowActions } from "../components/WalletActions";
 import { ApiError, api } from "../lib/api";
 import {
   Leaderboard,
@@ -131,7 +131,10 @@ const emptyFilters = {
   since_ts: "",
   until_ts: "",
   exclude_bots: true,
-  order_by: "discovery",
+  // Most recently observed first. It opened ranked by the Discovery score,
+  // which says how useful a wallet has been to US -- read at the top of an
+  // inventory, it looked like "the best wallets", which it is not.
+  order_by: "recent",
   order_dir: "desc",
 };
 
@@ -366,7 +369,7 @@ export default function Wallets() {
       key: "actions",
       label: "",
       cell: (w) => (
-        <WalletActions
+        <WalletRowActions
           chain={w.chain}
           address={w.address}
           status={w.status}
@@ -395,7 +398,11 @@ export default function Wallets() {
     <>
       <div className="page-head">
         <h1>Wallets</h1>
-        <span className="sub">Every wallet RayTrack has discovered, kept forever — ranked, filtered and actionable.</span>
+        <span className="sub">
+          The inventory: every wallet RayTrack has observed, kept forever. Being listed is not a
+          qualification — judge a wallet by its measured columns (Top Wallets ranks by P&amp;L;
+          Discovery shows why a scan surfaced one).
+        </span>
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
       </div>

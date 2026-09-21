@@ -86,6 +86,9 @@ export async function checkToken(candidate: string): Promise<TokenCheck> {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  // `init.signal` lets the refresh store cancel a read nobody is waiting for
+  // any more (a filter changed, the page was left) instead of letting it run
+  // to completion and hold a connection.
   const token = getToken();
   const res = await fetch(`/admin/api${path}`, {
     ...init,
@@ -151,7 +154,8 @@ export async function download(path: string): Promise<void> {
 }
 
 export const api = {
-  get: <T,>(path: string) => request<T>(path),
+  get: <T,>(path: string, signal?: AbortSignal) =>
+    request<T>(path, signal ? { signal } : undefined),
   post: <T,>(path: string, body: unknown) =>
     request<T>(path, { method: "POST", body: JSON.stringify(body) }),
 };

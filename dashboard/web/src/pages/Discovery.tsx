@@ -178,7 +178,10 @@ function Record_({ w }: { w: DWallet }) {
 
 function PnlHere({ w }: { w: DWallet }) {
   const sc = w.token_metrics?.scan;
-  if (sc?.pnl_pct == null) return <span className="muted">—</span>;
+  // Said, not dashed: the scan reads PnL only for the holders it read trades
+  // for, and a blank here meant "not read", never "zero".
+  if (sc?.pnl_pct == null)
+    return <span className="muted" title="The scan did not read this wallet's trades on this token.">not read</span>;
   return (
     <span className={sc.pnl_pct >= 0 ? "ok" : "bad"}
           title={sc.net_usd != null ? `net ${usd(sc.net_usd)} on this token` : undefined}>
@@ -354,8 +357,9 @@ export default function Discovery() {
       <div className="page-head">
         <h1>Discovery</h1>
         <span className="sub">
-          Read a token's holders and rank the wallets worth following — profitable,
-          repeatable, early. Insufficient data is never called qualified.
+          A contract's top 50 holders, the notable ones among them, and why each
+          surfaced. Telegram /scan runs land here too. Insufficient data is never
+          called qualified.
         </span>
       </div>
 

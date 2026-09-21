@@ -50,6 +50,8 @@ interface Entry {
   error: string | null;
   updatedAt: number | null;
   inflight: Promise<void> | null;
+  /** The in-flight read's controller, so a read nobody waits for can stop. */
+  abort?: AbortController | null;
   failures: number;
   /** Subscriber id -> requested interval in seconds (0 = fetch once). */
   subs: Map<number, number>;
@@ -71,6 +73,8 @@ export const liveStats = {
   coalesced: 0,
   servedCached: 0,
   failures: 0,
+  /** Reads stopped because nothing on screen waited for them any more. */
+  cancelled: 0,
   startedAt: Date.now(),
 };
 
@@ -138,15 +142,23 @@ async function fetchPath(path: string): Promise<void> {
     liveStats.coalesced += 1;
     return e.inflight;
   }
+  const ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  e.abort = ctl;
   const run = (async () => {
     liveStats.requests += 1;
     try {
-      const d = await api.get<unknown>(path);
+      const d = await api.get<unknown>(path, ctl?.signal);
       e.data = d;
       e.error = null;
       e.updatedAt = Date.now();
       e.failures = 0;
     } catch (err) {
+      // Cancelled because nothing on screen reads this path any more: not a
+      // failure, so no backoff and no error state for the next reader.
+      if (ctl?.signal.aborted) {
+        liveStats.cancelled += 1;
+        return;
+      }
       // Data already on screen is KEPT. The panel goes stale rather than
       // blank: an operator reading a two-minute-old number knowingly is
       // better served than one reading a dash.
@@ -155,6 +167,7 @@ async function fetchPath(path: string): Promise<void> {
       e.error = err instanceof ApiError ? err.message : String(err);
     } finally {
       e.inflight = null;
+      e.abort = null;
       notify(e);
       schedule(path);
     }
@@ -195,6 +208,9 @@ function unsubscribe(path: string, id: number) {
     if (e.timer !== null) window.clearTimeout(e.timer);
     e.timer = null;
     e.idleSince = Date.now();
+    // The last reader left while its read was in flight -- a filter changed
+    // or the page was left. Stop it rather than finish a read nobody shows.
+    if (e.inflight && e.abort) e.abort.abort();
   } else {
     schedule(path);
   }

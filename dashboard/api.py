@@ -99,13 +99,22 @@ _LATENCY: dict = {}
 _LATENCY_SAMPLES = 200
 
 
-def record_latency(route: str, ms: float, status: int) -> None:
-    b = _LATENCY.setdefault(route, {"n": 0, "errors": 0, "samples": []})
+def record_latency(route: str, ms: float, status: int, *, queries: int | None = None,
+                   db_ms: float | None = None, nbytes: int | None = None) -> None:
+    b = _LATENCY.setdefault(route, {"n": 0, "errors": 0, "samples": [],
+                                    "queries": [], "db_ms": [], "bytes": []})
     b["n"] += 1
     if status >= 500:
         b["errors"] += 1
     b["samples"].append(ms)
     del b["samples"][:-_LATENCY_SAMPLES]
+    # What each call cost the database and the wire. A route whose query
+    # count climbs with the data is an N+1; one whose bytes climb is
+    # sending more than the page reads.
+    for key, v in (("queries", queries), ("db_ms", db_ms), ("bytes", nbytes)):
+        if v is not None:
+            b.setdefault(key, []).append(v)
+            del b[key][:-_LATENCY_SAMPLES]
 
 
 def latency_snapshot(top: int = 15) -> list:
@@ -114,9 +123,16 @@ def latency_snapshot(top: int = 15) -> list:
         s = sorted(b["samples"])
         if not s:
             continue
+        q = sorted(b.get("queries") or [])
+        by = b.get("bytes") or []
+        dbm = b.get("db_ms") or []
         out.append({"route": route, "calls": b["n"], "errors": b["errors"],
                     "p50_ms": round(s[len(s) // 2], 1),
-                    "p95_ms": round(s[min(len(s) - 1, int(len(s) * 0.95))], 1)})
+                    "p95_ms": round(s[min(len(s) - 1, int(len(s) * 0.95))], 1),
+                    "queries_p50": q[len(q) // 2] if q else None,
+                    "queries_max": q[-1] if q else None,
+                    "db_ms_avg": round(sum(dbm) / len(dbm), 1) if dbm else None,
+                    "kb_avg": round(sum(by) / len(by) / 1024, 1) if by else None})
     return sorted(out, key=lambda r: -r["p95_ms"])[:top]
 
 

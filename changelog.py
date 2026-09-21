@@ -16,6 +16,23 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.166",
+        "headline": "A lighter, faster dashboard",
+        "changed": [
+            "<b>Wallet rows have Open plus a ••• menu</b> instead of nine "
+            "buttons; the Wallets page is labelled as the inventory it is and "
+            "opens most-recent first.",
+            "<b>Top Wallets switches period instantly</b> — each wallet is "
+            "worked out once for all six periods.",
+            "<b>A page you leave stops loading</b>, instead of finishing reads "
+            "nobody will see.",
+        ],
+        "added": [
+            "<b>Health shows how many database queries and how much data each "
+            "dashboard route uses</b>, beside its speed.",
+        ],
+    },
+    {
         "version": "2026.09.22.165",
         "headline": "One scan history for Telegram and the dashboard; Discovery enriches only notable holders",
         "added": [

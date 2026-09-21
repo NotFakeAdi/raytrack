@@ -32,7 +32,9 @@ interface H {
                  per_min: number; slow: number; slowest_ms: number;
                  slowest_sql: string | null } | null;
   api_latency?: { route: string; calls: number; errors: number;
-                  p50_ms: number; p95_ms: number }[];
+                  p50_ms: number; p95_ms: number; queries_p50?: number | null;
+                  queries_max?: number | null; db_ms_avg?: number | null;
+                  kb_avg?: number | null }[];
   uptime_seconds: number;
 }
 
@@ -245,11 +247,16 @@ export default function Health() {
                      note="Per route, over its last 200 calls. The slowest first.">
                 <Table
                   dense
-                  head={["Route", "Calls", "p50", "p95", "5xx"]}
+                  head={["Route", "Calls", "p50", "p95", "Queries", "DB", "Size", "5xx"]}
                   rows={(d.api_latency ?? []).map((r) => [
                     <code key="r">{r.route.replace("/admin/api", "")}</code>,
                     num(r.calls), `${r.p50_ms}ms`,
                     <span key="p" className={r.p95_ms >= 1000 ? "warn" : ""}>{r.p95_ms}ms</span>,
+                    r.queries_p50 != null
+                      ? <span key="q" title={`max ${r.queries_max}`}>{r.queries_p50}</span>
+                      : <span key="q" className="muted">not measured</span>,
+                    r.db_ms_avg != null ? `${r.db_ms_avg}ms` : <span key="d" className="muted">—</span>,
+                    r.kb_avg != null ? `${r.kb_avg} KB` : <span key="k" className="muted">streamed</span>,
                     r.errors ? <span className="bad">{num(r.errors)}</span> : "0",
                   ])}
                   empty="No dashboard request measured yet."

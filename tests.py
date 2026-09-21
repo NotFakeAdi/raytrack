@@ -29891,6 +29891,59 @@ def test_one_market_state_for_every_surface_and_no_false_live():
           "_ms.describe(" in w and 'w["watch_state"]' in w, True)
 
 
+def test_dashboard_requests_are_measured_and_cancelled_when_unread():
+    """The .165 performance pass. Per route, the latency table now carries
+    how many DB queries a call made and how many bytes it sent -- the two
+    numbers that expose an N+1 or an oversized payload. A read nobody waits
+    for (filter changed, page left) is cancelled rather than finished, and a
+    cancel is not a failure. Top Wallets builds each ledger once for all six
+    periods instead of once per period."""
+    import inspect
+    import io
+    import app
+    from data import engine
+    from dashboard import api
+    from services import top_wallets as tw
+    _fresh_store()
+    tok = engine.begin_request()
+    for _ in range(3):
+        engine.query("SELECT 1 AS one")
+    n, ms = engine.end_request(tok)
+    check("a request's queries are counted", n, 3)
+    check("outside a request nothing is counted", engine._REQUEST.get(), None)
+    api._LATENCY.clear()
+    api.record_latency("/admin/api/x", 12.0, 200, queries=7, db_ms=3.0, nbytes=4096)
+    row = api.latency_snapshot()[0]
+    check("the latency table carries queries and size",
+          (row["queries_p50"], row["kb_avg"], row["db_ms_avg"]), (7, 4.0, 3.0))
+    mw = inspect.getsource(app)
+    check("the middleware measures both",
+          "begin_request()" in mw and "end_request(tok)" in mw
+          and "content-length" in mw, True)
+
+    src = io.open("dashboard/web/src/lib/refresh.tsx", encoding="utf-8").read()
+    check("the last reader leaving aborts the read in flight",
+          "if (e.inflight && e.abort) e.abort.abort();" in src, True)
+    check("and a cancel is not counted as a failure",
+          src.index("liveStats.cancelled += 1") < src.index("liveStats.failures += 1"),
+          True)
+    apits = io.open("dashboard/web/src/lib/api.ts", encoding="utf-8").read()
+    check("the signal reaches fetch",
+          "get: <T,>(path: string, signal?: AbortSignal)" in apits, True)
+
+    builds = []
+    real = tw._build
+    tw.clear_cache()
+    tw._build = lambda chain: builds.append(chain) or real(chain)
+    try:
+        for p in ("30d", "60d", "90d", "all"):
+            tw.top_wallets(period=p)
+    finally:
+        tw._build = real
+        tw.clear_cache()
+    check("switching period does not rebuild the ledgers", len(builds), 1)
+
+
 @_restores_admin_env
 def test_the_auth_check_says_yes_only_to_the_live_token():
     """The login gate asks /auth/check before it mounts the dashboard. It

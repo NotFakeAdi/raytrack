@@ -1970,12 +1970,20 @@ try:
         if not request.url.path.startswith("/admin/api/"):
             return await call_next(request)
         t0 = time.perf_counter()
+        try:
+            from data import engine as _engine
+            tok = _engine.begin_request()
+        except Exception:                                    # noqa: BLE001
+            _engine, tok = None, None
         response = await call_next(request)
         route = request.scope.get("route")
         template = getattr(route, "path", None) or "unmatched"
         try:
+            n, db_ms = _engine.end_request(tok) if _engine else (None, None)
+            size = response.headers.get("content-length")
             _record_latency(template, (time.perf_counter() - t0) * 1000.0,
-                            response.status_code)
+                            response.status_code, queries=n, db_ms=db_ms,
+                            nbytes=int(size) if size and size.isdigit() else None)
         except Exception:                                    # noqa: BLE001
             pass
         return response

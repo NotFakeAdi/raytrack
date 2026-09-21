@@ -26,6 +26,8 @@ LIVE_SECONDS = 600
 CORE = ("price_usd", "mcap_usd", "liquidity_usd")
 EXTRA = ("volume24h",)
 CURRENT, PARTIAL, STALE, UNAVAILABLE = "CURRENT", "PARTIAL", "STALE", "UNAVAILABLE"
+NAMES = {"price_usd": "price", "mcap_usd": "market cap",
+         "liquidity_usd": "liquidity", "volume24h": "24h volume"}
 
 # The strings the pages already read, kept so an older bundle still renders.
 LEGACY = {CURRENT: "LIVE", PARTIAL: "PARTIAL", STALE: "STALE",
@@ -57,7 +59,8 @@ def describe(reading: dict | None, *, now: float | None = None,
     per = {k: ("NOT_MEASURED" if reading.get(k) is None
                else "STALE" if stale else "CURRENT") for k in fields}
     why = {CURRENT: "", STALE: f"last reading {age // 60}m old",
-           PARTIAL: "reading is current but missing " + ", ".join(missing),
+           PARTIAL: "reading is current but missing " + ", ".join(
+               NAMES.get(k, k) for k in missing),
            UNAVAILABLE: "the latest reading carried no price, cap or liquidity"}
     return {"state": state, "age_s": age,
             "source": source or reading.get("source"),

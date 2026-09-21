@@ -16,6 +16,19 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.169",
+        "headline": "Discovery reads its top wallets' trade history",
+        "fixed": [
+            "<b>A top wallet opened from Discovery showed NOT MEASURED "
+            "everywhere</b> — RayTrack had never read its trades. Each dashboard "
+            "Discovery run now queues a bounded history read for its top "
+            "wallets, largest first, so their P&amp;L, 30D and 60D fill in.",
+            "<b>The wallet page says when its history is being read</b> and "
+            "re-checks every 10 seconds until the figures land, instead of "
+            "sitting at NOT MEASURED with no explanation.",
+        ],
+    },
+    {
         "version": "2026.09.22.168",
         "headline": "Discovery: readable reasons, no runs table",
         "fixed": [

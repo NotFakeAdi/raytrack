@@ -71,3 +71,14 @@ wallets are NOT swept unless `BACKFILL_SWEEP_SOLANA=1` -- Solana history
 spends the Helius key the webhook runs on. A whole-plan refusal
 (`mark_unsupported("plan")`) is the provider's `state` and is cached on disk,
 so a restart does not print Solscan as "ok" again.
+
+### Discovery history reads (`.169`)
+
+A dashboard Discovery run queues a bounded history read (priority 3,
+`requested_by="discovery"`) for its top wallets, largest first, at most
+`DISCOVERY_BACKFILL_CAP` (default 10). Telegram-recorded runs do not, unless
+`DISCOVERY_BACKFILL_TELEGRAM=1` -- every /scan queuing Solana reads would
+multiply Helius spend by the scan count. Only priority <= 2
+(`RESUME_UP_TO_PRIORITY`: investigations, tracked wallets) resumes a PARTIAL;
+a discovery or sweep read gets one pass, and opening the wallet re-queues it
+at priority 1.

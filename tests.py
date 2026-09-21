@@ -30008,6 +30008,70 @@ def test_discovery_why_is_text_and_the_runs_table_is_gone():
           "Scan History" in src, True)
 
 
+def test_discovery_top_wallets_get_their_history_read():
+    """Reported with a screenshot: a top wallet opened from Discovery showed a
+    $1.52M portfolio and 44 holdings beside a ledger of 0 trades and NOT
+    MEASURED in every RayTrack figure. "Enriched" had meant RayTrack's own
+    records only; no provider ever read the wallet's trades. A run now queues
+    a bounded history read for its top wallets (largest first, capped), at
+    priority 3 and ONE pass -- it resumes only once someone opens the wallet,
+    which re-queues it as an investigation. The wallet page says a read is
+    running and re-checks until it lands."""
+    import inspect
+    import io
+    from data import engine
+    from services import wallet_backfill as wb
+    from services import wallet_discovery as wd
+    _discovery_store("disc_bf.db")
+    addr = lambda n: "0x" + f"{n:040x}"
+    holders = ([{"address": addr(i), "labels": ["whale"], "usd": 1000.0 * i,
+                 "scan": {"worth_usd": 150_000 + i}} for i in range(1, 21)]
+               + [{"address": addr(900), "labels": [], "usd": 50.0}])
+    rid = wd.start_run("base", "0x" + "ee" * 20)
+    out = wd.analyse("base", "0x" + "ee" * 20, holders, run_id=rid)
+    jobs = {r["wallet"]: r for r in engine.query(
+        "SELECT wallet, priority, requested_by, state FROM wallet_backfills")}
+    check("the run queued history reads for its top wallets, capped",
+          (out["counts"]["history_queued"], len(jobs)),
+          (10, 10))
+    check("the largest first", addr(20) in jobs and addr(1) not in jobs, True)
+    check("never for a holder that is not a top wallet", addr(900) in jobs, False)
+    check("at discovery priority, named as discovery's",
+          {(j["priority"], j["requested_by"]) for j in jobs.values()},
+          {(3, "discovery")})
+    check("the count is kept on the run",
+          wd.run(rid)["stages"]["history_queued"], 10)
+    src = inspect.getsource(wb.run)
+    check("a discovery read gets one pass; investigations resume",
+          "elif priority > RESUME_UP_TO_PRIORITY:" in src
+          and wb.RESUME_UP_TO_PRIORITY == 2, True)
+    engine.execute("UPDATE wallet_backfills SET state='PARTIAL' WHERE wallet=?",
+                   (addr(20),), write=True)
+    got = wb.request("base", addr(20), priority=1, reason="dashboard investigation")
+    check("opening the wallet re-queues it as an investigation",
+          (got["state"], engine.scalar(
+              "SELECT priority FROM wallet_backfills WHERE wallet=?", (addr(20),))),
+          ("QUEUED", 1))
+    import os
+    real = os.environ.pop("DISCOVERY_BACKFILL_TELEGRAM", None)
+    try:
+        before = engine.scalar("SELECT COUNT(*) FROM wallet_backfills")
+        wd.record_scan({"token": {"mint": "0x" + "ef" * 20, "chain": "base"},
+                        "holders": [{"owner": addr(700), "labels": ["whale"],
+                                     "positionUsd": 5e5}]}, source="TELEGRAM")
+        check("a Telegram scan queues no history read by default",
+              engine.scalar("SELECT COUNT(*) FROM wallet_backfills"), before)
+    finally:
+        if real is not None:
+            os.environ["DISCOVERY_BACKFILL_TELEGRAM"] = real
+    page = io.open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()
+    check("the wallet page re-checks while the read runs",
+          'bfState === "QUEUED" || bfState === "RUNNING"' in page
+          and "setInterval(() => d.reload(), 10000)" in page, True)
+    check("and says a read is running above the numbers",
+          "Reading this wallet's history" in page, True)
+
+
 @_restores_admin_env
 def test_the_auth_check_says_yes_only_to_the_live_token():
     """The login gate asks /auth/check before it mounts the dashboard. It

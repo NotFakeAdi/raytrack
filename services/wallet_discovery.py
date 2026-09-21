@@ -47,6 +47,7 @@ empty result that reads as "no good wallets here".
 """
 from __future__ import annotations
 
+import os
 import time
 
 from data import engine, registry
@@ -92,6 +93,32 @@ NOT_PROFILED = "NOT_PROFILED"
 # or stablecoins. Below that it is discarded, however the scanner flagged it.
 TOP_WALLET_USD = 100_000
 ALWAYS_NOTABLE = {"freshie", "dormant", "whale"}
+
+# "Enriched" used to mean RayTrack's own records only -- no provider was
+# asked -- so a top wallet opened from Discovery showed a $1.5M portfolio
+# beside a ledger of zero trades and NOT MEASURED everywhere. Each run now
+# queues a bounded history read for its top wallets, the largest first, at
+# most this many. Priority 3 (below an explicit investigation) and ONE pass:
+# a discovery read does not resume on its own, because Solana history
+# spends the Helius key the webhook runs on. Opening the wallet raises it to
+# an investigation, which does.
+DISCOVERY_BACKFILL_PRIORITY = 3
+
+
+def discovery_backfill_cap() -> int:
+    """How many top wallets per run get a history read (default 10)."""
+    try:
+        return max(0, int(os.environ.get("DISCOVERY_BACKFILL_CAP", "10")))
+    except ValueError:
+        return 10
+
+
+def telegram_runs_read_history() -> bool:
+    """Telegram /scan runs are recorded here too. Every one of them queuing
+    Solana history reads would multiply Helius spend by the scan count, so
+    they only do when switched on (DISCOVERY_BACKFILL_TELEGRAM=1); dashboard
+    runs -- somebody investigating -- always do."""
+    return os.environ.get("DISCOVERY_BACKFILL_TELEGRAM", "").strip() == "1"
 
 
 def _top_wallet_basis(token_metrics: dict) -> tuple[str, float] | None:
@@ -471,7 +498,8 @@ def finish_run(run_id: int, *, counts: dict, stages=None, provider_calls=0,
 
 def analyse(chain: str, token: str, holders: list, *, run_id: int,
             symbol=None, token_context=None, max_deep: int = MAX_DEEP,
-            extra_stages: dict | None = None) -> dict:
+            extra_stages: dict | None = None,
+            queue_history: bool = True) -> dict:
     """Stages 2-5. Pure over the holder list it is handed.
 
     `holders` is what a scanner already produced -- {address, labels, usd, qty,
@@ -750,6 +778,8 @@ def analyse(chain: str, token: str, holders: list, *, run_id: int,
     stages.update(extra_stages or {})
     stages["stage5_ranked"] = counts["usable"]
 
+    counts["history_queued"] = stages["history_queued"] = (
+        _queue_history(chain, run_id, rows) if queue_history else 0)
     _persist(run_id, chain, rows)
     finish_run(run_id, counts=counts, stages=stages,
                duration_ms=int((time.time() - started) * 1000))
@@ -767,6 +797,36 @@ def analyse(chain: str, token: str, holders: list, *, run_id: int,
                          worth_usd=(r.get("performance") or {}).get("worth_usd"),
                          token_context=token_context or {})
     return {"run_id": run_id, "counts": counts, "stages": stages, "rows": rows}
+
+
+def _queue_history(chain: str, run_id: int, rows: list) -> int:
+    """Queue bounded history reads for the run's top wallets. Returns how
+    many were queued. Never raises: discovery works without a backfill."""
+    try:
+        from services import wallet_backfill as _bf
+    except Exception:                                        # noqa: BLE001
+        return 0
+    if chain not in _bf.CHAINS:
+        return 0
+    kept = [r for r in rows if not r.get("excluded")]
+
+    def size(r):
+        tm = r.get("token_metrics") or {}
+        sc = tm.get("scan") or {}
+        return max(float(tm.get("usd") or 0), float(sc.get("worth_usd") or 0))
+
+    n = 0
+    for r in sorted(kept, key=size, reverse=True)[:discovery_backfill_cap()]:
+        try:
+            got = _bf.request(chain, r["wallet"],
+                              priority=DISCOVERY_BACKFILL_PRIORITY,
+                              reason=f"discovery run #{run_id}",
+                              requested_by="discovery")
+            if got.get("state") in (_bf.QUEUED, _bf.RUNNING):
+                n += 1
+        except Exception:                                    # noqa: BLE001
+            continue
+    return n
 
 
 @safe(0)
@@ -1190,7 +1250,8 @@ def record_scan(result: dict | None, *, source: str, identity: dict | None = Non
                                               "reduced", "now_notable")}}
     analyse(chain, token, holders[:MAX_HOLDERS], run_id=run_id,
             symbol=summary.get("symbol"), token_context=summary,
-            extra_stages=extra)
+            extra_stages=extra,
+            queue_history=(source == "DASHBOARD" or telegram_runs_read_history()))
     set_cost(run_id, duration_ms=int(duration_ms or 0),
              provider_calls=summary.get("provider_calls"))
     return run_id

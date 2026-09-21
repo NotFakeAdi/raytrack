@@ -460,7 +460,10 @@ export default function Discovery() {
                   hint="top wallets: freshie, dormant, whale — or $100K+ in the wallet, the holding or stablecoins" />
             <Stat label="Enriched"
                   value={run.enriched != null ? num(run.enriched) : "not recorded"}
-                  hint="only notable holders get the deeper profile" />
+                  hint={`profiled from RayTrack's records; ${
+                    (run.stages as Record<string, unknown> | undefined)?.history_queued != null
+                      ? `${(run.stages as Record<string, number>).history_queued} top wallets had their trade history queued for reading`
+                      : "this run queued no history reads (recorded before they existed)"}`} />
             {run.usable != null ? (
               <Stat label="Usable" value={num(run.usable)}
                     hint="notable, and with enough history to judge" />

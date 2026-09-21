@@ -62,6 +62,7 @@ MAX_ATTEMPTS = 5
 # eight wallets sat at "partial" with history the providers could still serve.
 # Now it resumes, older each time from its cursor, gently and bounded:
 RESUME_AFTER = 10 * 60            # between passes over one wallet
+RESUME_UP_TO_PRIORITY = 2         # investigations and tracked wallets resume
 SWEEP_EVERY = 30 * 60             # how often an idle worker looks for work
 SWEEP_BATCH = 8                   # wallets queued per sweep, at most
 
@@ -835,6 +836,13 @@ async def run(chain: str, wallet: str, *, pages: int | None = None) -> dict:
         if not seen:
             detail["more_history"] = "unavailable"
             detail["resume"] = "stopped: the last pass read nothing new"
+        elif priority > RESUME_UP_TO_PRIORITY:
+            # A discovery or sweep read gets one bounded pass. Resuming every
+            # one of them would spend the Helius key on wallets nobody has
+            # opened; opening the wallet re-queues it as an investigation.
+            detail["more_history"] = "exists"
+            detail["resume"] = ("stopped: one bounded pass for a wallet nobody "
+                                "has opened; opening it reads further")
         elif total_pages >= max_total_pages():
             detail["more_history"] = "exists"
             detail["resume"] = (f"stopped at the {max_total_pages()}-page "

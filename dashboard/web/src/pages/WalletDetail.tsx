@@ -146,8 +146,21 @@ export default function WalletDetail() {
   // never read gets one bounded backfill queued -- by a POST, once per page,
   // so the GETs stay stored reads and a refresh does not queue it twice. The
   // server dedupes; the page reloads when the read has had time to land.
-  const bfState = (d.data?.profile as { backfill?: { state?: string } } | undefined)
-    ?.backfill?.state;
+  const bf = (d.data?.profile as { backfill?: {
+    state?: string; tx_seen?: number | null; trades_new?: number | null;
+    provider?: string | null; stopped?: string | null; error?: string | null;
+  } } | undefined)?.backfill;
+  const bfState = bf?.state;
+  // While the history read is queued or running, re-read the document every
+  // ten seconds so the figures fill in as it lands -- it reloaded once after
+  // 20s, which on a busy wallet or a queue was too early, and the page then
+  // sat at NOT MEASURED with nothing saying a read was still going.
+  const reading = bfState === "QUEUED" || bfState === "RUNNING";
+  useEffect(() => {
+    if (!reading) return;
+    const t = window.setInterval(() => d.reload(), 10000);
+    return () => window.clearInterval(t);
+  }, [reading, d]);
   const [asked, setAsked] = useState("");
   useEffect(() => {
     const key = `${chain}:${address}`;
@@ -280,6 +293,32 @@ export default function WalletDetail() {
             </section>
 
             <section id="money">
+              {/* What the ledger is waiting on, said above the numbers it
+                  explains -- NOT MEASURED beside a running read is a
+                  different fact from NOT MEASURED with none. */}
+              {bf && bfState && bfState !== "COMPLETE" && (
+                <div className="gap-note" style={{ marginBottom: 10 }}>
+                  {reading ? (
+                    <>
+                      <b>Reading this wallet's history</b> ({bfState.toLowerCase()}
+                      {bf.provider ? ` · ${bf.provider}` : ""}
+                      {bf.tx_seen ? ` · ${bf.tx_seen.toLocaleString()} transactions so far` : ""}).
+                      The figures below fill in as it lands; this page re-checks every 10s.
+                    </>
+                  ) : bfState === "PARTIAL" ? (
+                    <>
+                      <b>History read part-way</b>
+                      {bf.tx_seen ? ` — ${bf.tx_seen.toLocaleString()} transactions, ${(bf.trades_new ?? 0).toLocaleString()} trades recorded` : ""}.
+                      {bf.stopped ? ` ${bf.stopped}.` : ""} Figures cover what was read.
+                    </>
+                  ) : bfState === "FAILED" || bfState === "RATE_LIMITED" ? (
+                    <><b>History read {bfState === "RATE_LIMITED" ? "rate-limited" : "failed"}</b>
+                      {bf.error ? ` — ${bf.error}` : ""}. It retries on its own.</>
+                  ) : (
+                    <><b>History not read yet.</b> Figures below are what alerts recorded.</>
+                  )}
+                </div>
+              )}
               <FinancialSnapshot f={w.financials} />
               <ReconciliationNotes r={w.reconciliation} />
             </section>

@@ -17641,7 +17641,7 @@ def test_a_discovery_run_excludes_cex_infrastructure_and_bots():
     ds.repo.put_score("base", "0x" + f"{998:040x}", "market_maker", 88.0,
                       {"confidence": "high"})
     holders = ([{"address": w, "labels": [], "usd": 50_000 - i * 900,
-                 "rank": i + 1, "scan": {"notable": True}}
+                 "rank": i + 1, "scan": {"notable": True, "worth_usd": 250_000}}
                 for i, w in enumerate(good)]
                + [{"address": "0x" + f"{999:040x}", "labels": [], "usd": 9e4},
                   {"address": "0x" + f"{998:040x}", "labels": [], "usd": 8e4},
@@ -17687,7 +17687,7 @@ def test_repeated_discovery_keeps_both_runs_and_the_rank_change():
     ds = _discovery_store("disc_repeat.db")
     good = _seed_discovery(ds, wallets=3, tokens=5)
     holders = [{"address": w, "labels": [], "usd": 50_000 - i * 900,
-                "rank": i + 1, "scan": {"notable": True}}
+                "rank": i + 1, "scan": {"notable": True, "worth_usd": 250_000}}
                for i, w in enumerate(good)]
     tok = "0x" + "aa" * 20
 
@@ -17778,7 +17778,7 @@ def test_discovery_scores_are_frozen_at_discovery_time():
     good = _seed_discovery(ds, wallets=2, tokens=5)
     tok = "0x" + "aa" * 20
     holders = [{"address": w, "usd": 40_000, "labels": [],
-                "scan": {"notable": True}} for w in good]
+                "scan": {"notable": True, "worth_usd": 250_000}} for w in good]
 
     rid = wd.start_run("base", tok, symbol="TARGET")
     wd.analyse("base", tok, holders, run_id=rid, symbol="TARGET")
@@ -17816,7 +17816,7 @@ def test_a_filtered_discovery_list_and_its_count_come_from_one_query():
     tok = "0x" + "aa" * 20
     rid = wd.start_run("base", tok, symbol="TARGET")
     wd.analyse("base", tok, [{"address": w, "usd": 50_000 - i * 800,
-                              "labels": [], "scan": {"notable": True}}
+                              "labels": [], "scan": {"notable": True, "worth_usd": 250_000}}
                              for i, w in enumerate(good)],
                run_id=rid, symbol="TARGET")
 
@@ -29338,61 +29338,102 @@ def test_dormant_cohorts_need_evidence_before_a_verdict():
 
 
 def test_discovery_profiles_cohorts_not_just_the_biggest_bags():
-    """Part 42, the "50-wallet problem", and the .165 brief's workflow: CA ->
-    the top 50 holders -> the NOTABLE ones -> enrich only those. It profiled
-    the largest positions, so a freshie, a dormant re-entry or an early buyer
-    with a small bag was never looked at, and "40 analysed" read like the
-    whole population. Now only notable holders are enriched, a plain holder
-    is "read, not notable" (never "excluded"), dust with no signal is
-    excluded with its reason, and the run reports each count apart."""
+    """Part 42, the "50-wallet problem", and the owner's top-wallet rule
+    (.167). CA -> the top 50 holders -> TOP WALLETS only -> enrich only
+    those. A freshie, a dormant wallet or a whale always qualifies; every
+    other holder needs six figures in the wallet, the holding or stablecoins,
+    and anything below that is discarded however the scanner flagged it.
+    A discarded holder is "read, not notable" -- never "excluded" -- and the
+    run reports each count apart."""
     from services import wallet_discovery as wd
     ds = _discovery_store("disc_cohorts.db")
     addr = lambda n: "0x" + f"{n:040x}"
     holders = [{"address": addr(1000 + i), "labels": [], "usd": 90_000 - i * 10,
-                "rank": i + 1} for i in range(40)]
-    special = {addr(1): ["fresh"], addr(2): ["dormant_10d"], addr(3): ["sniper"],
-               addr(4): ["bundle"]}
-    holders += [{"address": a, "labels": l, "usd": 40.0} for a, l in special.items()]
-    holders += [{"address": addr(9), "labels": [], "usd": 1.5},        # dust
-                {"address": addr(8), "labels": [], "usd": None}]       # unknown
+                "rank": i + 1, "scan": {"notable": True, "worth_usd": 60_000}}
+               for i in range(40)]                  # flagged, but under $100K
+    always = {addr(1): ["fresh"], addr(2): ["dormant_10d"], addr(3): ["whale"]}
+    holders += [{"address": a, "labels": l, "usd": 40.0} for a, l in always.items()]
+    small = {addr(4): ["sniper"], addr(5): ["bundle"]}   # early / cluster, small
+    holders += [{"address": a, "labels": l, "usd": 40.0} for a, l in small.items()]
+    rich = {addr(6): {"worth_usd": 150_000},          # six figures in the wallet
+            addr(7): {"stable_usd": 200_000}}         # ...or in stablecoins
+    holders += [{"address": a, "labels": [], "usd": 10.0, "scan": sc}
+                for a, sc in rich.items()]
+    holders += [{"address": addr(8), "labels": [], "usd": 120_000.0}]  # holding
+    holders += [{"address": addr(9), "labels": [], "usd": 1.5}]        # dust
     holders += [{"address": addr(5000 + i), "labels": ["fresh"], "usd": 10.0}
-                for i in range(10)]     # 4 inside the top 50, 6 past it
+                for i in range(10)]     # 1 inside the top 50, 9 past it
     rid = wd.start_run("base", "0x" + "bb" * 20, symbol="MANY")
     out = wd.analyse("base", "0x" + "bb" * 20, holders, run_id=rid,
                      symbol="MANY")
     deep = {r["wallet"]: r for r in out["rows"] if r.get("selected_because")}
-    check("every notable holder in the top 50 was enriched",
-          all(a in deep for a in special), True)
-    check("and nothing was enriched for its size alone",
-          (len(deep), any(r["selected_because"] == ["position size"]
-                          for r in deep.values())), (8, False))
-    check("each says why it was chosen",
+    expect = set(always) | set(rich) | {addr(8), addr(5000)}
+    check("exactly the top wallets were enriched", set(deep), expect)
+    check("a freshie qualifies at any size",
           deep[addr(1)]["selected_because"], ["freshie"])
-    c = out["counts"]
-    check("only the top 50 are read",
-          (c["holders_read"], c["holders_available"]), (50, 56))
-    check("read / notable / enriched / not notable are separate counts",
-          (c["notable"], c["enriched"], c["not_notable"]), (8, 8, 41))
-    check("cohorts found are reported",
-          (c["freshies"], c["dormants"], c["early_buyers"],
-           c["cluster_participants"]), (5, 1, 1, 1))
-    check("'excluded' is a filter's rejections only", c["excluded"], 1)
+    check("six figures in the wallet qualifies",
+          deep[addr(6)]["selected_because"],
+          ["top wallet: $150,000 in the wallet"])
+    check("so do six figures in stablecoins, or in the holding",
+          (deep[addr(7)]["selected_because"][0].endswith("in stablecoins"),
+           deep[addr(8)]["selected_because"][0].endswith("holding this token")),
+          (True, True))
     excl = {r["wallet"]: r for r in out["rows"] if r.get("excluded")}
+    check("a scanner flag under $100K is discarded",
+          excl[addr(1000)]["exclusion_code"], wd.NOT_NOTABLE)
+    check("so is a small early buyer or cluster member",
+          (excl[addr(4)]["exclusion_code"], excl[addr(5)]["exclusion_code"]),
+          (wd.NOT_NOTABLE, wd.NOT_NOTABLE))
     check("dust with no signal is excluded, with the reason",
           "dust holding" in excl[addr(9)]["exclusion_reason"], True)
-    check("a plain holder is read, not notable -- not excluded",
-          excl[addr(1000)]["exclusion_code"], wd.NOT_NOTABLE)
-    check("an unknown value is never treated as dust",
-          excl[addr(8)]["exclusion_code"], wd.NOT_NOTABLE)
+    c = out["counts"]
+    check("only the top 50 are read",
+          (c["holders_read"], c["holders_available"]), (50, 59))
+    check("read / notable / enriched / not notable are separate counts",
+          (c["notable"], c["enriched"], c["not_notable"]), (7, 7, 42))
+    check("'excluded' is a filter's rejections only", c["excluded"], 1)
     check("the selection method is recorded",
-          "notable holders only" in out["stages"]["selection"], True)
+          "top wallets only" in out["stages"]["selection"], True)
     run = wd.run(rid)
     check("the counts are stored on the run",
-          (run["holders_read"], run["notable"], run["enriched"]), (50, 8, 8))
+          (run["holders_read"], run["notable"], run["enriched"]), (50, 7, 7))
     scopes = {sc: wd.results(rid, scope=sc)["total"]
               for sc in ("qualified", "excluded", "not_notable")}
     check("each scope lists its own", scopes,
-          {"qualified": 8, "excluded": 1, "not_notable": 41})
+          {"qualified": 7, "excluded": 1, "not_notable": 42})
+
+
+def test_an_older_run_is_shown_through_the_top_wallet_rule():
+    """Reported with a screenshot: run #3, recorded before the rule, listed
+    all 40 kept holders under "Notable" as "flagged by scan" with no reason,
+    no position and worth "not read". An older run is now shown through the
+    same rule from what each stored row can prove; the rest are hidden and
+    counted, and the stored run itself is not rewritten."""
+    from data import engine
+    from services import wallet_discovery as wd
+    _discovery_store("disc_legacy.db")
+    rid = engine.returning_id(
+        "INSERT INTO discovery_runs(chain,token,started_at,status) VALUES(?,?,?,?)",
+        ("solana", "LegacyTok" + "l" * 35, 1, "done"))
+    rows = [("Plain" + "p" * 39, {"usd": None}),
+            ("Rich" + "r" * 40, {"usd": 5_000, "scan": {"worth_usd": 400_000}}),
+            ("Sleepy" + "s" * 38, {"usd": 50, "scan": {"dormant_gap_days": 30}})]
+    for w, tm in rows:
+        engine.execute(
+            "INSERT INTO discovery_wallets(run_id,chain,wallet,excluded,"
+            "token_metrics,observed_at) VALUES(?,?,?,?,?,?)",
+            (rid, "solana", w, 0, engine.encode(tm), 1), write=True)
+    got = wd.results(rid)
+    check("only rows that prove the rule are shown",
+          sorted(r["wallet"][:4] for r in got["rows"]), ["Rich", "Slee"])
+    check("the rest are counted as hidden", (got["legacy"], got["hidden"]),
+          (True, 1))
+    why = {r["wallet"][:4]: r["token_metrics"]["selected_because"] for r in got["rows"]}
+    check("each says why", (why["Rich"], why["Slee"]),
+          (["top wallet: $400,000 in the wallet"], ["dormant"]))
+    check("the stored run is untouched",
+          engine.scalar("SELECT COUNT(*) FROM discovery_wallets WHERE run_id=?",
+                        (rid,)), 3)
 def test_a_crashed_command_answers_briefly_and_never_with_the_error():
     """A command that raised used to answer with silence -- which looks exactly
     like a dead bot -- and the brief forbids the other extreme too: no

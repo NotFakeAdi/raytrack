@@ -127,8 +127,12 @@ only, after the card is sent; failed/timed-out scans recorded as FAILED), a
 dashboard run through the POST route. `source` is TELEGRAM or DASHBOARD;
 `telegram_id` is the identity, the username only a label. The legacy `scans`
 table has no writer -- never read it again. Discovery reads the top 50 holders
-and enriches NOTABLE holders only (cohort label or the scanner's `notable`);
-the rest are `NOT_NOTABLE` rows, never counted as excluded.
+and keeps TOP WALLETS only (`wallet_discovery.notable_reason`, .167): a
+freshie, dormant wallet or whale always; anyone else only with $100K+
+(`TOP_WALLET_USD`) in the wallet, the holding or stablecoins -- the scanner's
+`notable` flag alone no longer qualifies. The rest are `NOT_NOTABLE` rows,
+never counted as excluded and never enriched. A run recorded before the rule
+(`notable IS NULL`) is displayed through it; its rows are never rewritten.
 
 Market data on every surface goes through `services/market_state.describe`:
 CURRENT (young and complete) / PARTIAL / STALE / UNAVAILABLE, with age,

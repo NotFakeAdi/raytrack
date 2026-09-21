@@ -240,6 +240,9 @@ export default function Discovery() {
   const [order] = useUrlState<string>("sort", "rank");
   const [rows, setRows] = useState<DWallet[]>([]);
   const [total, setTotal] = useState(0);
+  /** A run recorded before the top-wallet rule, shown through it: how many
+   *  of its stored rows could not prove they qualify. */
+  const [legacy, setLegacy] = useState<{ hidden: number; rule: string } | null>(null);
 
   // Filters (§21). Held as strings so an empty box means "no filter" rather
   // than 0 — a minimum of zero and no minimum are different requests.
@@ -297,11 +300,13 @@ export default function Discovery() {
   const load = useCallback(
     async (runId: number, q: string) => {
       try {
-        const d = await api.get<{ rows: DWallet[]; total: number }>(
+        const d = await api.get<{ rows: DWallet[]; total: number; legacy?: boolean;
+                                  hidden?: number; rule?: string }>(
           `/discovery/runs/${runId}/wallets?${q}`,
         );
         setRows(d.rows);
         setTotal(d.total);
+        setLegacy(d.legacy ? { hidden: d.hidden ?? 0, rule: d.rule ?? "" } : null);
       } catch (e) {
         setError(e instanceof ApiError ? e.message : String(e));
       }
@@ -315,16 +320,19 @@ export default function Discovery() {
 
   const selected = vocab?.chains.find((c) => c.key === chain);
 
-  async function discover() {
-    if (!ca.trim()) return;
+  async function discover(override?: { chain: string; token: string }) {
+    const token = (override?.token ?? ca).trim();
+    const onChain = override?.chain ?? chain;
+    if (override) { setChain(override.chain); setCa(override.token); }
+    if (!token) return;
     setBusy(true);
     setError(null);
     setRows([]);
     setTotal(0);
     try {
       const res = await api.post<{ run_id: number }>("/discovery/runs", {
-        chain,
-        token: ca.trim(),
+        chain: onChain,
+        token,
       });
       const full = await api.get<Run>(`/discovery/runs/${res.run_id}`);
       setRun(full);
@@ -367,7 +375,7 @@ export default function Discovery() {
         title="Analyse a contract"
         note={
           vocab
-            ? `reads the top ${vocab.caps.max_holders} holders, keeps the notable ones (whale, freshie, dormant, early buyer, cluster), and enriches only those`
+            ? `reads the top ${vocab.caps.max_holders} holders and keeps only top wallets — freshies, dormant wallets and whales, plus any holder with $100K+ in the wallet, the holding or stablecoins — and enriches only those`
             : undefined
         }
       >
@@ -392,7 +400,7 @@ export default function Discovery() {
           />
           <button
             className="primary"
-            onClick={discover}
+            onClick={() => discover()}
             disabled={busy || !ca.trim() || !selected?.can_discover}
           >
             {busy ? "scanning holders…" : "Run holder scan"}
@@ -480,7 +488,7 @@ export default function Discovery() {
                   hint="the holders the scan read for this contract (top 50)" />
             <Stat label="Notable"
                   value={run.notable != null ? num(run.notable) : "not recorded"}
-                  hint="whale, freshie, dormant, early buyer, cluster — or flagged by the scanner" />
+                  hint="top wallets: freshie, dormant, whale — or $100K+ in the wallet, the holding or stablecoins" />
             <Stat label="Enriched"
                   value={run.enriched != null ? num(run.enriched) : "not recorded"}
                   hint="only notable holders get the deeper profile" />
@@ -497,7 +505,7 @@ export default function Discovery() {
                   hint="a filter rejected these — exchange, pool, bot, dust" />
             <Stat label="Read, not notable"
                   value={run.not_notable != null ? num(run.not_notable) : "not recorded"}
-                  hint="read, with no whale / fresh / dormant / early / cluster signal — never enriched" />
+                  hint="under $100K in wallet, holding and stables, and not a freshie, dormant wallet or whale — discarded, never enriched" />
           </div>
 
           {/* Part 42: who the run found, and how much of the holder list it
@@ -582,7 +590,7 @@ export default function Discovery() {
             title={scope === "qualified" ? "Notable wallets"
               : scope === "excluded" ? "Excluded wallets" : "Read, not notable"}
             note={scope === "qualified"
-              ? `${total} notable. Why each surfaced is the scanner's own evidence — the same labels the Telegram /scan card uses. Position, worth and PnL are what the scan read; "needs evidence" means RayTrack has too few of its own sightings to judge the wallet, not that nothing is known.`
+              ? `${total} top wallets: freshies, dormant wallets and whales, plus holders with $100K+ in the wallet, the holding or stablecoins. Everything under that is discarded. "Needs evidence" means RayTrack has too few of its own sightings to judge the wallet, not that nothing is known.`
               : scope === "excluded"
                 ? `${total} excluded — a filter rejected these`
                 : `${total} read and not notable — no whale, fresh, dormant, early or cluster signal, so never enriched`}
@@ -599,21 +607,39 @@ export default function Discovery() {
               </>
             }
           >
+            {scope === "qualified" && legacy && (
+              <div className="gap-note" style={{ marginBottom: 10 }}>
+                Run #{run.id} was recorded before the top-wallet rule, so its rows carry no
+                category. Shown through the rule ({legacy.rule}):{" "}
+                <b>{num(legacy.hidden)}</b> stored row{legacy.hidden === 1 ? "" : "s"} could not
+                prove {legacy.hidden === 1 ? "it qualifies" : "they qualify"} and {legacy.hidden === 1 ? "is" : "are"} hidden.{" "}
+                <button className="primary" disabled={busy}
+                        onClick={() => discover({ chain: run.chain, token: run.token })}>
+                  {busy ? "scanning holders…" : "Re-run this contract"}
+                </button>
+              </div>
+            )}
             {scope === "qualified" ? (
               <Table
                 head={["Wallet", "Category", "Why it surfaced", "Position", "Worth",
                        "PnL here", "Track record", "Evidence", ""]}
                 onRow={(i) => peek("wallet", rows[i].chain, rows[i].wallet)}
-                empty={`${num(run.holders_read ?? run.analysed)} holders read, and none was notable.`}
+                empty={legacy
+                  ? "No stored row of this older run proves it is a top wallet. Re-run the contract to apply the rule."
+                  : `${num(run.holders_read ?? run.analysed)} holders read, and none is a top wallet (freshie, dormant, whale, or $100K+ in wallet, holding or stables).`}
                 rows={rows.map((w) => {
                   const cats = (w.token_metrics?.categories as string[] | undefined) ?? [];
-                  const why = ((w.token_metrics?.scan as { reasons?: string[] } | undefined)?.reasons) ?? [];
+                  const because = (w.token_metrics?.selected_because as string[] | undefined) ?? [];
+                  const reasons = ((w.token_metrics?.scan as { reasons?: string[] } | undefined)?.reasons) ?? [];
+                  const why = reasons.length ? reasons : because.filter((b) => b.startsWith("top wallet"));
                   return [
                     <WalletLink key="w" chain={w.chain} address={w.wallet}
                                 from={run ? `discovery:${run.id}` : "discovery"} />,
                     cats.length
                       ? <span key="c">{cats.map((c) => <Badge key={c} tone="info">{c.replace("_", " ")}</Badge>)}</span>
-                      : <span key="c" className="muted">flagged by scan</span>,
+                      : because.some((b) => b.startsWith("top wallet"))
+                        ? <Badge key="c" tone="ok">top wallet</Badge>
+                        : <span key="c" className="muted">not recorded</span>,
                     why.length
                       ? <span key="y" className="small">{why.slice(0, 2).join(" · ")}</span>
                       : <span key="y" className="muted small">no reason recorded</span>,

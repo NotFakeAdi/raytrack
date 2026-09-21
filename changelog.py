@@ -16,6 +16,20 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.167",
+        "headline": "Discovery keeps top wallets only",
+        "changed": [
+            "<b>Discovery now keeps only top wallets from a contract's top 50 "
+            "holders</b>: freshies, dormant wallets and whales always; anyone "
+            "else only with $100K+ in their wallet, in the token or in "
+            "stablecoins. Everything under that is discarded and never "
+            "enriched.",
+            "<b>Runs recorded before this</b> are shown through the same rule, "
+            "with a count of rows that could not prove they qualify and a "
+            "button to re-run the contract.",
+        ],
+    },
+    {
         "version": "2026.09.22.166",
         "headline": "A lighter, faster dashboard",
         "changed": [

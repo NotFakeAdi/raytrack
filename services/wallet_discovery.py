@@ -85,6 +85,43 @@ SOURCES = ("TELEGRAM", "DASHBOARD")
 NOT_NOTABLE = "NOT_NOTABLE"
 NOT_PROFILED = "NOT_PROFILED"
 
+# Who counts as a top wallet (owner's rule, .167). Freshies and dormant
+# wallets always qualify -- they are the signals -- and so do whales, whose
+# label already means $100K+. Every other top-50 holder qualifies only with
+# SIX FIGURES in at least one of: the whole wallet, the holding of this token,
+# or stablecoins. Below that it is discarded, however the scanner flagged it.
+TOP_WALLET_USD = 100_000
+ALWAYS_NOTABLE = {"freshie", "dormant", "whale"}
+
+
+def _top_wallet_basis(token_metrics: dict) -> tuple[str, float] | None:
+    """Which six-figure value makes a holder a top wallet, if any."""
+    sc = token_metrics.get("scan") or {}
+    for label, v in (("in the wallet", sc.get("worth_usd")),
+                     ("holding this token", token_metrics.get("usd")
+                      if token_metrics.get("usd") is not None
+                      else sc.get("position_usd")),
+                     ("in stablecoins", sc.get("stable_usd"))):
+        try:
+            if v is not None and float(v) >= TOP_WALLET_USD:
+                return label, float(v)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def notable_reason(cohorts, token_metrics: dict) -> list[str] | None:
+    """Why a holder is notable, or None when it is not. The one rule, used
+    by the analyser and by the display of runs recorded before it."""
+    always = [c for c in (cohorts or []) if c in ALWAYS_NOTABLE]
+    if always:
+        return always
+    basis = _top_wallet_basis(token_metrics)
+    if basis:
+        label, v = basis
+        return [f"top wallet: ${v:,.0f} {label}"]
+    return None
+
 # Part 42. The deep shortlist used to be the forty largest positions -- so a
 # freshie, a dormant re-entry or an early buyer with a small bag was never
 # profiled, and "40 analysed" read as if it were the holder population. The
@@ -511,22 +548,20 @@ def analyse(chain: str, token: str, holders: list, *, run_id: int,
     stages["stage3_dust_excluded"] = len(still) - len(kept)
     still = kept
 
-    # STAGE 3c -- notable or not. The same notion Telegram uses: a holder
-    # the scanner labelled whale / fresh / dormant / early / cluster, or one
-    # the scanner itself marked notable. Everything else was READ and is
-    # recorded as such -- it is not a candidate and costs nothing further.
-    def _is_notable(s):
-        return bool(s["cohorts"]) or bool((s["token_metrics"].get("scan")
-                                           or {}).get("notable"))
-
+    # STAGE 3c -- notable or not (TOP_WALLET_USD above): a freshie, a
+    # dormant wallet or a whale; otherwise six figures in the wallet, the
+    # holding or stablecoins. Everything else was READ and is recorded as
+    # such -- not a candidate, never enriched, costs nothing further.
     for s in still:
-        if not _is_notable(s):
+        s["notable_because"] = notable_reason(s["cohorts"], s["token_metrics"])
+        if not s["notable_because"]:
             rows.append({**s, "excluded": True, "exclusion_code": NOT_NOTABLE,
-                         "exclusion_reason": "read, not notable: no whale, "
-                                             "fresh, dormant, early or cluster "
-                                             "signal",
+                         "exclusion_reason": "not a top wallet: under $100K in "
+                                             "the wallet, the holding and "
+                                             "stablecoins, and not a freshie, "
+                                             "dormant wallet or whale",
                          "exclusion_confidence": "none"})
-    notable = [s for s in still if _is_notable(s)]
+    notable = [s for s in still if s["notable_because"]]
     stages["stage3_not_notable"] = len(still) - len(notable)
 
     # STAGE 4 -- deep profile for the NOTABLE ones only: cohort members first
@@ -550,14 +585,14 @@ def analyse(chain: str, token: str, holders: list, *, run_id: int,
         if len(deep) >= max_deep:
             break
         if s["wallet"] not in picked:
-            s["selected_because"] = ["notable in the scan"]
+            s["selected_because"] = s.get("notable_because") or ["top wallet"]
             deep.append(s)
             picked.add(s["wallet"])
     thin = [s for s in by_size if s["wallet"] not in picked]
     stages["stage4_deep"] = len(deep)
-    stages["selection"] = ("notable holders only: cohort members first "
-                           "(freshie, dormant, early buyer, cluster, whale), "
-                           "then others the scanner flagged")
+    stages["selection"] = ("top wallets only: freshies, dormant wallets and "
+                           "whales, plus any holder with $100K+ in the wallet, "
+                           "the holding or stablecoins")
     stages["cohorts_found"] = {name: sum(1 for s in still if name in s["cohorts"])
                                for name, _ in COHORT_LABELS}
 
@@ -934,6 +969,39 @@ def results(run_id: int, *, scope: str = "qualified", limit: int = 100,
     order_sql = orders.get(order, "rank ASC")
     clause = " AND ".join(where)
 
+    # A run recorded before the top-wallet rule kept every holder it did not
+    # reject, and its rows carry no category. Shown through the SAME rule,
+    # from what each stored row can prove -- a row that proves nothing is
+    # hidden and counted, never presented as notable. The stored run is not
+    # rewritten (SS36).
+    legacy = scope == "qualified" and engine.scalar(
+        "SELECT notable IS NULL FROM discovery_runs WHERE id=?", (run_id,),
+        default=0)
+    if legacy:
+        every = engine.query(
+            f"SELECT * FROM discovery_wallets WHERE {clause} "
+            f"ORDER BY {order_sql} NULLS LAST", tuple(args)) or []
+        kept = []
+        for r in every:
+            for k in ("token_metrics", "performance", "early", "evidence"):
+                r[k] = engine.decode(r.get(k))
+            tm = r.get("token_metrics") or {}
+            sc = tm.get("scan") or {}
+            cohorts = (["dormant"] if (sc.get("dormant_gap_days") or 0) >= 7
+                       else []) + (["freshie"] if sc.get("first_ever_action")
+                                   else [])
+            why = notable_reason(cohorts, tm)
+            if why:
+                tm["categories"] = cohorts
+                tm["selected_because"] = why
+                r["token_metrics"] = tm
+                kept.append(r)
+        return {"rows": kept[offset:offset + limit], "total": len(kept),
+                "scope": scope, "order": order, "legacy": True,
+                "hidden": len(every) - len(kept),
+                "rule": "freshie, dormant or whale -- or $100K+ in the wallet, "
+                        "the holding or stablecoins"}
+
     total = engine.scalar(
         f"SELECT COUNT(*) n FROM discovery_wallets WHERE {clause}",
         tuple(args), default=0) or 0
@@ -1056,6 +1124,8 @@ def rows_from_scan(result: dict) -> tuple[list, dict]:
                 "notable": h.get("notable"),
                 "reasons": (h.get("reasons") or [])[:4],
                 "position_usd": h.get("positionUsd"),
+                "stable_usd": (h.get("stableUsd")
+                               if h.get("usdKnown", True) else None),
                 "entry_ts": h.get("entryTs"),
             },
         })

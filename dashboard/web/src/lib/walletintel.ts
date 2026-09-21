@@ -70,6 +70,15 @@ export interface FoundContext {
   labels: string[];
   signal_score: number | null;
   reasons?: string[] | null;
+  /** Which figures came from the wallet's own buy in the ledger (.171). */
+  filled_from?: string | null;
+  /** The wallet's position in this token today, from the ledger. */
+  position_now?: {
+    qty: number | null; value_usd: number | null; cost_basis_usd: number | null;
+    avg_entry_usd: number | null; unrealised_usd: number | null;
+    realised_usd: number | null; buys: number | null; sells: number | null;
+    open: boolean | null;
+  } | null;
   worth_usd?: number | null;
   worth_kind?: string | null;
   dormant_gap_sec?: number | null;
@@ -102,6 +111,8 @@ export interface HorizonRow {
   win_rate: number | null;
   avg_trade_usd: number | null;
   median_trade_usd: number | null;
+  /** Sells whose cost was seen, so whose result is known. */
+  graded_sells?: number;
   best_trade: { token: string; symbol: string | null; usd: number; ts: number } | null;
   worst_trade: { token: string; symbol: string | null; usd: number; ts: number } | null;
   max_position_cost_usd: number | null;
@@ -600,4 +611,16 @@ export interface LeaderFollower {
   tokens_examined: number;
   min_shared: number;
   note: string;
+}
+
+/** P&L over a custom window (GET /wallets/{chain}/{address}/pnl). */
+export interface PnlWindow {
+  since_ts: number | null; until_ts: number;
+  buys: number; sells: number; graded_sells: number; ungraded_sells: number;
+  capital_usd: number | null; proceeds_usd: number | null; volume_usd: number | null;
+  realised_usd: number | null; unrealised_usd: number | null; unrealised_why: string;
+  total_pnl_usd: number | null; win_rate: number | null; wins: number; losses: number;
+  best_exit: { token: string; symbol: string | null; usd: number; ts: number } | null;
+  worst_exit: { token: string; symbol: string | null; usd: number; ts: number } | null;
+  tokens: number;
 }

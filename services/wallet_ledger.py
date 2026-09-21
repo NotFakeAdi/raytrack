@@ -585,7 +585,8 @@ def horizons(book: dict, wanted=None, observed_from: int | None = None,
 
 # ---------------------------------------------------------------- outcomes --
 
-def outcomes(book: dict, *, order_by: str = "pnl", limit: int = 10) -> dict:
+def outcomes(book: dict, *, order_by: str = "pnl", limit: int = 10,
+             since: int | None = None, min_capital: float | None = None) -> dict:
     """Wins and losses, from realised results only.
 
     An open position is NOT a win. It may be up, it may be a bag, and a page
@@ -595,6 +596,12 @@ def outcomes(book: dict, *, order_by: str = "pnl", limit: int = 10) -> dict:
     rows = []
     for b in (book.get("books") or {}).values():
         if b["realised_usd"] is None or not b["priced_sells"]:
+            continue
+        # The custom query: only results realised since a date, and only
+        # positions that put at least this much in. Filters, never a new sum.
+        if since and (b.get("last_sell_ts") or 0) < since:
+            continue
+        if min_capital and (b.get("invested_usd") or 0) < min_capital:
             continue
         rows.append({
             "token": b["token"], "symbol": b["symbol"],
@@ -629,6 +636,62 @@ def outcomes(book: dict, *, order_by: str = "pnl", limit: int = 10) -> dict:
             "measured": len(rows),
             "note": ("Realised results only. An open position is not a win "
                      "until it is sold, and is listed under positions.")}
+
+
+def window(book: dict, since: int | None, until: int | None = None) -> dict:
+    """P&L over a CUSTOM window, from the same replay `horizons` slices.
+
+    The wallet page's custom range. The same rules as a named period:
+    realised only from sells whose cost was seen; proceeds from sells whose
+    cost was NOT seen are counted as proceeds, never as profit; and
+    unrealised is measured only for a window that ends now -- the ledger
+    holds no price history of what the wallet held last month.
+    """
+    now = book.get("now") or _now()
+    end = min(int(until), now) if until else now
+    events = book.get("events") or []
+    books = book.get("books") or {}
+    rows = [e for e in events
+            if (since is None or (e.get("ts") or 0) >= since)
+            and (e.get("ts") or 0) <= end]
+    sells = [e for e in rows if e["side"] == "sell"]
+    buys = [e for e in rows if e["side"] == "buy"]
+    graded = [e for e in sells if e.get("realised_here") is not None]
+    realised_rows = [e["realised_here"] for e in graded]
+    ends_now = until is None or end >= now - 60
+    touched = {e["token"] for e in rows}
+    valued = [b for b in books.values() if b["open"] and b["token"] in touched
+              and b["unrealised_usd"] is not None]
+    unrealised = (sum(b["unrealised_usd"] for b in valued)
+                  if (ends_now and valued) else None)
+    realised = sum(realised_rows) if realised_rows else None
+    best = max(graded, key=lambda e: e["realised_here"], default=None)
+    worst = min(graded, key=lambda e: e["realised_here"], default=None)
+
+    def exit_row(e):
+        return ({"token": e.get("token"), "symbol": e.get("symbol"),
+                 "usd": e["realised_here"], "ts": e.get("ts")} if e else None)
+
+    return {
+        "since_ts": since, "until_ts": end,
+        "buys": len(buys), "sells": len(sells), "graded_sells": len(graded),
+        "ungraded_sells": len(sells) - len(graded),
+        "capital_usd": sum(e["usd"] for e in buys if e.get("usd") is not None) or None,
+        "proceeds_usd": sum(e["usd"] for e in sells if e.get("usd") is not None) or None,
+        "volume_usd": sum(abs(e["usd"]) for e in rows if e.get("usd") is not None) or None,
+        "realised_usd": realised,
+        "unrealised_usd": unrealised,
+        "unrealised_why": ("" if ends_now else
+                           "measured only for a window that ends now"),
+        "total_pnl_usd": (None if realised is None and unrealised is None
+                          else (realised or 0) + (unrealised or 0)),
+        "win_rate": (round(100.0 * sum(1 for r in realised_rows if r > 0)
+                           / len(realised_rows), 1) if realised_rows else None),
+        "wins": sum(1 for r in realised_rows if r > 0),
+        "losses": sum(1 for r in realised_rows if r < 0),
+        "best_exit": exit_row(best), "worst_exit": exit_row(worst),
+        "tokens": len(touched),
+    }
 
 
 @safe({})
@@ -1045,9 +1108,19 @@ def canonical_holdings(book: dict, balances: list, meta: dict, *,
       is listed as `not_held`, never as a holding.
     """
     books = book.get("books") or {}
-    market = book.get("market") or {}
+    market = dict(book.get("market") or {})
     now = book.get("now") or _now()
     age = meta.get("age")
+    # Stored readings for held tokens the ledger never traded, so "MC now"
+    # is not blank merely because RayTrack has no trade in the token. One
+    # grouped read (market_map), never a provider.
+    missing = [b.get("token") for b in balances
+               if b.get("token") and b.get("token") not in market]
+    if missing and book.get("chain"):
+        try:
+            market.update(market_map(book["chain"], missing) or {})
+        except Exception:                                    # noqa: BLE001
+            pass
     live = age is not None and age <= PRICE_LIVE
     usable = age is not None and age <= PRICE_USABLE
     src = meta.get("source") or "a balance read"
@@ -1062,15 +1135,27 @@ def canonical_holdings(book: dict, balances: list, meta: dict, *,
         if tok:
             seen.add(tok)
         m = market.get(tok) or {} if tok else {}
+        # A stored market reading NEWER than the balance read wins the price
+        # (the wallet page's Refresh stores one): the quantity is the
+        # balance's, the price and its age are the reading's.
+        read_at = (now - age) if age is not None else None
+        fresher = (m.get("price_usd") is not None and m.get("ts")
+                   and (read_at is None or m["ts"] > read_at))
+        row_age = (now - int(m["ts"])) if fresher else age
+        if fresher:
+            price = _f(m["price_usd"])
+            usd = (qty * price) if (qty is not None and price) else usd
         row = {
             "token": tok, "symbol": bal.get("symbol") or (b or {}).get("symbol"),
             "native": native, "qty": qty,
-            "value_usd": usd if usable else None,
+            "value_usd": usd if (usable or fresher) else None,
             "value_at_read_usd": usd,
             "price_usd": price,
-            "price_state": ("live" if live else "stale" if age is not None
-                            else "unknown"),
-            "price_age": age, "price_source": f"{src} balance read",
+            "price_state": (("live" if row_age <= PRICE_LIVE else "stale")
+                            if row_age is not None else "unknown"),
+            "price_age": row_age,
+            "price_source": (m.get("source") if fresher
+                             else f"{src} balance read"),
             "mcap_usd": (b or {}).get("mcap_usd") or m.get("mcap_usd"),
             "liq_usd": (b or {}).get("liq_usd") or m.get("liq_usd"),
             "held_state": "held", "held_note": None,

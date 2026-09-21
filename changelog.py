@@ -16,6 +16,27 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.171",
+        "headline": "A cleaner wallet page",
+        "changed": [
+            "<b>Found because and Most recently seen are separate</b>, and "
+            "their amount, capital, entry price and entry MC are filled from "
+            "the wallet's own buy of that token, with what it holds now.",
+            "<b>The financial snapshot shows four figures</b> — portfolio, "
+            "total, realised, unrealised — and the rest on one line.",
+            "<b>P&amp;L is one summary</b> for the period you pick, with a "
+            "Custom button for any date range. The eight-row table is gone.",
+            "<b>Top 5 holdings has a Refresh button</b> for current price and "
+            "market cap; entry MC stays as it was at the buy.",
+            "<b>Wins and losses take a custom query</b>: since when, a minimum "
+            "size, and how many.",
+        ],
+        "removed": [
+            "The full open and closed position tables, token performance and "
+            "the trade activity feed from the wallet page.",
+        ],
+    },
+    {
         "version": "2026.09.22.170",
         "headline": "Previously scanned contracts are back on Discovery",
         "added": [

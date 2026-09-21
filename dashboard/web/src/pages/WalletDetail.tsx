@@ -37,15 +37,14 @@ import { Meter } from "../lib/charts";
 import { Term } from "../lib/glossary";
 import { Dossier, Tracking, exportWallet, type Status } from "../lib/intel";
 import {
-  Activity, AlertHistory, Behaviour, BehaviourChangePanel, Coverage, Deployments, DormantEvidence,
+  AlertHistory, Behaviour, BehaviourChangePanel, Coverage, Deployments, DormantEvidence,
   FinancialSnapshot, FoundBecause, FreshieEvidence, Funding, Inflows, Outcomes,
-  Performance, Positions, ReconciliationNotes, Replay, TokenPerformance,
-  TopHoldings, TradeLedger, WalletDNAPanel, LeaderFollowerPanel, dur,
+  PnlPanel, ReconciliationNotes, Replay,
+  TopHoldings, WalletDNAPanel, LeaderFollowerPanel, dur,
 } from "../components/WalletIntel";
 import { api } from "../lib/api";
-import Pager from "../components/Pager";
 import { useLive } from "../lib/refresh";
-import { useUrlNumber, useUrlState } from "../lib/urlstate";
+import { useUrlState } from "../lib/urlstate";
 import { useVisit } from "../lib/workspace";
 import { inferFrom, intelPath, type Intel } from "../lib/walletintel";
 import {
@@ -56,10 +55,9 @@ import {
 const SECTIONS: [string, string][] = [
   ["found", "Found because"],
   ["money", "Financials"],
-  ["performance", "Performance"],
-  ["holdings", "Holdings"],
+  ["performance", "P&L"],
+  ["holdings", "Top holdings"],
   ["results", "Wins & losses"],
-  ["trades", "Trades"],
   ["evidence", "Signal evidence"],
   ["inflows", "Inflows"],
   ["behaviour", "Behaviour"],
@@ -109,30 +107,7 @@ export default function WalletDetail() {
 
   const [horizon, setHorizon] = useUrlState<string>("h", "30d");
   const [replayToken, setReplayToken] = useUrlState<string>("replay", "");
-  const [side, setSide] = useUrlState<string>("side", "");
-  const [q, setQ] = useUrlState<string>("q", "");
-  // Typed locally, written to the URL once typing pauses. Per keystroke it is
-  // a request per keystroke -- the trap `Tokens.tsx` already carries, and a
-  // contract address is forty keystrokes of it.
-  const [typedQ, setTypedQ] = useState(q);
-  useEffect(() => setTypedQ(q), [q]);
-  useEffect(() => {
-    if (typedQ === q) return;
-    const t = window.setTimeout(() => setQ(typedQ), 350);
-    return () => window.clearTimeout(t);
-  }, [typedQ, q, setQ]);
-  // `offset`, not a page-specific key. `useUrlState` drops `offset` and `page`
-  // for every key that is not in KEEPS_PAGE, which is what stops the filter and
-  // the offset reset fighting: they used to be two same-tick updates, and both
-  // compute from the params of the LAST render -- so setting the side filter
-  // and then resetting the offset wrote the stale URL back and the filter never
-  // appeared. urlstate.ts documents this exact trap; the fix is to use the key
-  // it already clears rather than to add a second write.
-  const [tradeOffset, setTradeOffset] = useUrlNumber("offset", 0);
-  const [tradeSort, setTradeSort] = useUrlState<string>("tsort", "ts");
-  const [tokenSort, setTokenSort] = useUrlState<string>("ksort", "total");
   const [outcomeOrder, setOutcomeOrder] = useUrlState<string>("res", "pnl");
-  const [actKind, setActKind] = useUrlState<string>("act", "");
 
   const d = useLive<Intel>(intelPath(chain, address, from,
                                      { outcome_order: outcomeOrder }),
@@ -173,22 +148,6 @@ export default function WalletDetail() {
   const track = useLive<Tracking>(`/intel/wallets/${chain}/${address}/tracking`,
                                   { interval: 60 });
 
-  // The paged tables ask for themselves only once somebody drives them. Until
-  // then the document's own first page is what is on screen, so opening a
-  // wallet is one request rather than four.
-  const tradesDirty = !!(side || q || tradeOffset || tradeSort !== "ts");
-  const tradesLive = useLive<Intel["trades"]>(
-    `${base}/trades?limit=50&offset=${tradeOffset}&order_by=${tradeSort}` +
-    `${side ? `&side=${side}` : ""}${q ? `&q=${encodeURIComponent(q)}` : ""}`,
-    { interval: 0, skip: !tradesDirty });
-  const tokensDirty = tokenSort !== "total";
-  const tokensLive = useLive<Intel["token_performance"]>(
-    `${base}/tokens?limit=50&order_by=${tokenSort}`,
-    { interval: 0, skip: !tokensDirty });
-  const actDirty = !!actKind;
-  const actLive = useLive<Intel["activity"]>(
-    `${base}/activity?limit=80${actKind ? `&kinds=${actKind}` : ""}`,
-    { interval: 0, skip: !actDirty });
   const replayLive = useLive<NonNullable<Intel["replay"]>>(
     `${base}/replay?token=${replayToken}`,
     { interval: 0, skip: !replayToken });
@@ -217,9 +176,6 @@ export default function WalletDetail() {
           scores?: Record<string, { score: number | null }>;
         } | null)?.scores ?? {};
         const scoreOf = (k: string) => stored[k]?.score ?? null;
-        const trades = (tradesDirty && tradesLive.data) || w.trades;
-        const tokens = (tokensDirty && tokensLive.data) || w.token_performance;
-        const acts = (actDirty && actLive.data) || w.activity;
 
         return (
           <>
@@ -324,44 +280,28 @@ export default function WalletDetail() {
             </section>
 
             <section id="performance">
-              <Performance p={w.performance} horizon={horizon}
-                           onHorizon={setHorizon} />
+              <PnlPanel chain={w.chain} address={w.address} p={w.performance}
+                        horizon={horizon} onHorizon={setHorizon} />
             </section>
 
+            {/* Top five holdings only: the full open/closed position tables,
+                token performance and the trade activity feed were removed on
+                request -- the wins and losses below carry the results. */}
             <section id="holdings">
-              <TopHoldings chain={w.chain} h={w.holdings} onReplay={openReplay} />
-              <Positions chain={w.chain} p={w.positions} onReplay={openReplay} />
-            </section>
-
-            <section id="results">
-              <Outcomes chain={w.chain} o={w.outcomes} order={outcomeOrder}
-                        onOrder={setOutcomeOrder} onReplay={openReplay} />
-            </section>
-
-            <section id="trades">
-              <TokenPerformance
-                chain={w.chain} t={tokens} onReplay={openReplay}
-                actions={
-                  <select value={tokenSort} onChange={(e) => setTokenSort(e.target.value)}
-                          aria-label="Order tokens by">
-                    {(w.token_performance?.sortable ?? []).map((k) => (
-                      <option key={k} value={k}>by {k}</option>
-                    ))}
-                  </select>
-                }
-              />
-              <TradeLedgerWithFilters
-                chain={w.chain} t={trades} side={side} setSide={setSide}
-                q={typedQ} setQ={setTypedQ} sort={tradeSort} setSort={setTradeSort}
-                offset={tradeOffset} setOffset={setTradeOffset}
-              />
+              <TopHoldings chain={w.chain} h={w.holdings} onReplay={openReplay}
+                           address={w.address} onRefreshed={d.reload} />
               {replayToken && replayLive.data && (
                 <div id="replay">
                   <Replay chain={w.chain} r={replayLive.data}
                           onClose={() => setReplayToken("")} />
                 </div>
               )}
-              <Activity chain={w.chain} a={acts} kind={actKind} onKind={setActKind} />
+            </section>
+
+            <section id="results">
+              <Outcomes chain={w.chain} o={w.outcomes} order={outcomeOrder}
+                        onOrder={setOutcomeOrder} onReplay={openReplay}
+                        address={w.address} />
             </section>
 
             {/* Conditional by design: a wallet that was never called dormant
@@ -524,42 +464,3 @@ export default function WalletDetail() {
 }
 
 /** The trade ledger with its own filter bar and pager. */
-function TradeLedgerWithFilters({
-  chain, t, side, setSide, q, setQ, sort, setSort, offset, setOffset,
-}: {
-  chain: string; t: Intel["trades"];
-  side: string; setSide: (v: string) => void;
-  q: string; setQ: (v: string) => void;
-  sort: string; setSort: (v: string) => void;
-  offset: number; setOffset: (v: number) => void;
-}) {
-  return (
-    <TradeLedger
-      chain={chain}
-      t={t}
-      actions={
-        <span className="tabs">
-          {[["", "All"], ["buy", "Buys"], ["sell", "Sells"]].map(([v, l]) => (
-            <button key={v || "all"} className={side === v ? "active" : ""}
-                    onClick={() => setSide(v)}>{l}</button>
-          ))}
-        </span>
-      }
-      filters={
-        <div className="filters">
-          <input value={q} placeholder="token, ticker or signature"
-                 aria-label="Search trades"
-                 onChange={(e) => setQ(e.target.value)} />
-          <select value={sort} onChange={(e) => setSort(e.target.value)}
-                  aria-label="Order trades by">
-            {(t.sortable ?? ["ts"]).map((k) => (
-              <option key={k} value={k}>by {k}</option>
-            ))}
-          </select>
-          <Pager offset={offset} limit={t.limit ?? 50} total={t.total}
-                 onOffset={setOffset} />
-        </div>
-      }
-    />
-  );
-}

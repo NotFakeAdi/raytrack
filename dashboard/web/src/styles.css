@@ -1546,3 +1546,17 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
   border-radius: 6px; padding: 6px; white-space: nowrap;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
 }
+
+/* Wallet money: four headline figures, then one quiet line (.171). */
+.fin-hero { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+            gap: 10px; margin-bottom: 10px; }
+.fin-big { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px;
+           background: rgba(5, 9, 18, 0.45); border: 1px solid var(--line-soft);
+           border-radius: 8px; }
+.fin-label { font-size: 11px; letter-spacing: .06em; text-transform: uppercase;
+             color: var(--muted, #8a97b1); }
+.fin-value { font-size: 24px; font-weight: 700; line-height: 1.15; }
+.fin-line { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: baseline;
+            padding: 8px 2px; border-top: 1px solid var(--line-soft); }
+.fin-kv { white-space: nowrap; }
+.reported-line { font-size: 13px; }

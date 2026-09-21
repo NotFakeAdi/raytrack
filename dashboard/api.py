@@ -676,6 +676,79 @@ def wallet_intelligence(chain: str, address: str,
             replay_token=replay, outcome_order=outcome_order))
 
 
+@router.get("/wallets/{chain}/{address}/pnl")
+def wallet_pnl_window(chain: str, address: str, since: int | None = None,
+                      until: int | None = None,
+                      authorization: str | None = Header(default=None)):
+    """P&L over a custom window, from the cached ledger (stored reads only)."""
+    _auth(authorization)
+    from services import wallet_ledger as _wl
+    return _wl.window(_book(chain, address), since, until)
+
+
+@router.get("/wallets/{chain}/{address}/outcomes")
+def wallet_outcomes(chain: str, address: str, order: str = "pnl",
+                    limit: int = Query(10, ge=1, le=50),
+                    since: int | None = None, min_capital: float | None = None,
+                    authorization: str | None = Header(default=None)):
+    """Wins and losses with a custom query: since a date, a capital floor,
+    how many, and the order. Filters over the one ledger."""
+    _auth(authorization)
+    from services import wallet_ledger as _wl
+    return _wl.outcomes(_book(chain, address), order_by=order, limit=limit,
+                        since=since, min_capital=min_capital)
+
+
+@router.post("/wallets/{chain}/{address}/holdings/refresh")
+async def wallet_holdings_refresh(chain: str, address: str,
+                                  authorization: str | None = Header(default=None)):
+    """Read the CURRENT market for this wallet's top-5 holdings, on request.
+
+    A POST because it costs provider calls and only a button press may do
+    that (the GETs stay stored reads). Bounded to five tokens, through the
+    market reader's own cache, and stored as snapshots so every later read of
+    the page -- price, MC now, the entry MC derived from the implied supply --
+    uses it.
+    """
+    _auth(authorization)
+    import asyncio as _asyncio
+    import httpx as _httpx
+    from audit import market as _market
+    from data import repo as _repo
+    from data.models import norm_address as _norm
+    from services import wallet_ledger as _wl
+    addr = _norm(chain, address)
+
+    def top_tokens():
+        book, port = wallet_terminal.book_for(chain, addr)
+        canon = _wl.holdings(book, limit=5, **wallet_terminal.balances_of(port))
+        return [r["token"] for r in canon.get("rows") or []
+                if r.get("token") and not r.get("native")
+                and r.get("cost_state") != "not_applicable"]
+
+    tokens = await _asyncio.to_thread(top_tokens)
+    async with _httpx.AsyncClient(timeout=15) as client:
+        got = await _asyncio.gather(*(_market.market_for(client, t) for t in tokens),
+                                    return_exceptions=True)
+    stored, failed = 0, []
+    for t, m in zip(tokens, got):
+        if not isinstance(m, dict) or (m.get("priceUsd") is None
+                                       and m.get("marketCap") is None):
+            failed.append(t)
+            continue
+        _repo.snapshot_token(chain, t, price_usd=m.get("priceUsd"),
+                             mcap_usd=(m.get("marketCap") if m.get("marketCap") is not None
+                                       else m.get("fdv")),
+                             liquidity_usd=m.get("liquidityUsd"),
+                             volume24h=m.get("volume24h"),
+                             source=m.get("source") or "market index")
+        stored += 1
+    for k in [k for k in _RESPONSE_CACHE if addr in str(k)]:
+        _RESPONSE_CACHE.pop(k, None)
+    return {"ok": True, "tokens": len(tokens), "refreshed": stored,
+            "failed": failed, "at": int(time.time())}
+
+
 @router.get("/wallets/{chain}/{address}/intelligence/trades")
 def wallet_intelligence_trades(chain: str, address: str,
                                side: str | None = None,

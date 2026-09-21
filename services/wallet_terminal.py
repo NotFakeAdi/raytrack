@@ -431,6 +431,61 @@ def _opened_from(chain: str, addr: str, source: str | None) -> dict:
 
 
 @safe({})
+def _fill_found(disc: dict, book: dict) -> None:
+    """Amount, capital and entry price for a sighting that did not record a
+    buy -- a holder scan sees a balance, not a trade -- from the wallet's OWN
+    buy of that token nearest the sighting, in the ledger. Said as such
+    (`filled_from`), and left empty when the ledger has no buy either.
+    Also the position NOW, so the card says what it holds today."""
+    events = book.get("events") or []
+    books = book.get("books") or {}
+    for key in ("found", "latest"):
+        f = disc.get(key)
+        tok = (f or {}).get("token")
+        if not tok:
+            continue
+        buys = [e for e in events if e.get("token") == tok
+                and e.get("side") == "buy"]
+        at = f.get("detected_at") or 0
+        near = (min(buys, key=lambda e: abs((e.get("ts") or 0) - at))
+                if buys else None)
+        filled = []
+        if near:
+            if f.get("amount") is None and near.get("qty") is not None:
+                f["amount"] = near["qty"]
+                filled.append("amount")
+            if f.get("capital_usd") is None and near.get("usd") is not None:
+                f["capital_usd"] = near["usd"]
+                filled.append("capital")
+            if f.get("entry_price_usd") is None and near.get("price_usd"):
+                f["entry_price_usd"] = near["price_usd"]
+                filled.append("entry price")
+        b = books.get(tok)
+        em = (b or {}).get("entry_market") or {}
+        if f.get("entry_mcap") is None and em.get("mcap_usd") is not None:
+            f["entry_mcap"] = em["mcap_usd"]
+            f["entry_mcap_basis"] = (f"the position's entry, "
+                                     f"{em.get('basis') or 'from the ledger'}")
+            filled.append("entry MC")
+        if f.get("entry_liquidity") is None and em.get("liq_usd") is not None:
+            f["entry_liquidity"] = em["liq_usd"]
+            filled.append("liquidity")
+        if filled:
+            f["filled_from"] = (f"{', '.join(filled)} from the wallet's own buy "
+                                f"of this token nearest the sighting")
+        if b:
+            f["position_now"] = {
+                "qty": b.get("held_qty") if b.get("held_qty") is not None
+                else b.get("qty"),
+                "value_usd": b.get("value_usd"),
+                "cost_basis_usd": b.get("cost_basis_usd"),
+                "avg_entry_usd": b.get("avg_entry_usd"),
+                "unrealised_usd": b.get("unrealised_usd"),
+                "realised_usd": b.get("realised_usd"),
+                "buys": b.get("buys"), "sells": b.get("sells"),
+                "open": b.get("open")}
+
+
 def discovery(chain: str, addr: str, source: str | None = None) -> dict:
     """Why RayTrack knows this wallet at all, and where it was opened from.
 
@@ -1507,6 +1562,8 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
     out: dict = {"ok": True, "chain": chain, "address": addr,
                  "generated_at": _now()}
     disc = discovery(chain, addr, source) if "discovery" in want else {}
+    if disc:
+        _fill_found(disc, book)
 
     if "profile" in want:
         out["profile"] = prof

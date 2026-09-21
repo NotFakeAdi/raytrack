@@ -27263,8 +27263,10 @@ def test_the_wallet_page_is_one_request():
     calls = page.count("useLive<")          # the import is not a call site
     check("the page holds no more than three clocks",
           calls - page.count("interval: 0") <= 3, True)
-    check("and the paged tables are fetched once, not polled",
-          page.count("interval: 0"), 4)
+    # .171: the trade, token-performance and activity tables were removed
+    # from the wallet page on request; the replay reader is the one left.
+    check("and the replay is fetched once, not polled",
+          page.count("interval: 0"), 1)
 
 
 @_restores_admin_env
@@ -30098,6 +30100,82 @@ def test_previously_scanned_contracts_stay_on_the_discovery_page():
     src = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
     check("the page lists them", 'title="Previously scanned"' in src
           and "/discovery/contracts" in src, True)
+
+
+def test_the_wallet_page_fills_its_cards_from_the_ledger():
+    """Reported with screenshots of a wallet page: Found because showed Amount
+    "—" and Entry price "—" beside a known entry MC; P&L was eight cards and an
+    eight-row table of NOT MEASURED; holdings had no MC now; and there was no
+    way to ask for a custom range or custom wins and losses.
+
+    Now: a sighting that recorded no buy is filled from the wallet's own buy
+    of that token nearest the sighting, and says so; a custom P&L window comes
+    from the same replay (proceeds of sells with unknown cost are proceeds,
+    never profit); wins and losses take a since/min-capital/limit query; and a
+    stored market reading newer than the balance read prices a holding."""
+    import time
+    from data import engine
+    from services import wallet_ledger as wl
+    from services import wallet_terminal as wt
+    _fresh_store()
+    now = int(time.time())
+    W, T, U = "PageW" + "w" * 39, "PageTok" + "t" * 37, "Unseen" + "u" * 38
+    n = [0]
+
+    def trade(tok, side, qty, usd, ago):
+        n[0] += 1
+        engine.execute(
+            "INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,price_usd,ts,"
+            "source) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("solana", f"p{n[0]}", W, tok, side, qty, usd,
+             (usd / qty) if usd else None, now - ago, "t"), write=True)
+
+    trade(T, "buy", 1000, 100.0, 5 * 86400)
+    trade(T, "sell", 1000, 250.0, 2 * 86400)        # graded: +150
+    trade(U, "sell", 50, 40.0, 86400)                # cost never seen
+    book = wl.ledger("solana", W)
+
+    disc = {"found": {"token": T, "detected_at": now - 5 * 86400 + 60,
+                      "amount": None, "capital_usd": None,
+                      "entry_price_usd": None}}
+    wt._fill_found(disc, book)
+    f = disc["found"]
+    check("amount, capital and entry price come from the nearest buy",
+          (f["amount"], f["capital_usd"], round(f["entry_price_usd"], 4)),
+          (1000, 100.0, 0.1))
+    check("and it says where they came from", "own buy" in f["filled_from"], True)
+    check("with the position today", f["position_now"]["sells"], 1)
+
+    w = wl.window(book, now - 7 * 86400)
+    check("a custom window realises only sells with a known cost",
+          (w["realised_usd"], w["graded_sells"], w["ungraded_sells"]),
+          (150.0, 1, 1))
+    check("and counts the rest as proceeds, not profit",
+          w["proceeds_usd"], 290.0)
+    past = wl.window(book, now - 7 * 86400, now - 3 * 86400)
+    check("a window that ends in the past does not claim unrealised",
+          (past["unrealised_usd"], bool(past["unrealised_why"])), (None, True))
+
+    o = wl.outcomes(book, since=now - 3 * 86400)
+    check("wins since a date", [r["token"] for r in o["wins"]], [T])
+    check("a capital floor filters them out",
+          wl.outcomes(book, min_capital=1000)["wins"], [])
+
+    engine.execute(
+        "INSERT INTO token_performance_snapshots(chain,token,ts,price_usd,"
+        "mcap_usd,liquidity_usd) VALUES(?,?,?,?,?,?)",
+        ("solana", U, now - 5, 2.0, 2_000_000.0, 50_000.0), write=True)
+    canon = wl.canonical_holdings(
+        book, [{"token": U, "qty": 10, "usd": 5.0, "price": 0.5}],
+        {"age": 3600, "source": "helius"}, limit=5)
+    r = canon["rows"][0]
+    check("a newer stored reading prices a holding the ledger never bought",
+          (r["price_usd"], r["value_usd"], r["mcap_usd"], r["price_state"]),
+          (2.0, 20.0, 2_000_000.0, "live"))
+    import inspect
+    import dashboard.api as api
+    check("the refresh is a POST bounded to the top five",
+          "limit=5" in inspect.getsource(api.wallet_holdings_refresh), True)
 
 
 @_restores_admin_env

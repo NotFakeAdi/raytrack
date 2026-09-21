@@ -11,7 +11,7 @@
 // — it has no realised P&L, and the difference is the difference between a
 // ledger and a guess.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api";
 import {
@@ -124,6 +124,7 @@ export function FoundBecause({ chain, d, onReplay }: {
   }
   const same = latest && latest.detected_at === f.detected_at;
   return (
+    <>
     <Panel title="Found because"
            note="The first sighting, exactly as it was recorded."
            actions={from.label ? (
@@ -131,15 +132,7 @@ export function FoundBecause({ chain, d, onReplay }: {
                opened from {from.label}
              </Badge>
            ) : undefined}>
-      <div className="found-grid">
-        <Evidence f={f} chain={chain} onReplay={onReplay} />
-        {!same && latest && (
-          <div className="found-latest">
-            <h4>Most recently seen</h4>
-            <Evidence f={latest} chain={chain} compact onReplay={onReplay} />
-          </div>
-        )}
-      </div>
+      <Evidence f={f} chain={chain} onReplay={onReplay} />
       {f.portfolio_at_alert && (
         <details className="gap-note">
           <summary>
@@ -165,6 +158,14 @@ export function FoundBecause({ chain, d, onReplay }: {
         </details>
       )}
     </Panel>
+    {/* Its own panel: "why we know this wallet" never changes, "what it is
+        doing now" does, and side by side they read as one event. */}
+    {!same && latest && (
+      <Panel title="Most recently seen" note="The latest sighting of this wallet.">
+        <Evidence f={latest} chain={chain} onReplay={onReplay} />
+      </Panel>
+    )}
+    </>
   );
 }
 
@@ -187,11 +188,14 @@ function Evidence({ f, chain, compact, onReplay }: {
       </div>
       <div className="evidence-figures">
         <Stat label="Capital" value={<Money value={f.capital_usd} missing="the buy could not be priced" />} />
-        <Stat label="Amount" value={f.amount != null ? num(f.amount) : "—"}
+        <Stat label="Amount"
+              value={f.amount != null ? num(f.amount)
+                : <DataState state="not_measured" note="no buy of this token was recorded" />}
               hint={f.symbol ? `tokens of ${f.symbol}` : "tokens"} />
         <Stat label="Entry price"
               value={f.entry_price_usd != null
-                ? `$${f.entry_price_usd.toPrecision(3)}` : "—"} />
+                ? `$${f.entry_price_usd.toPrecision(3)}`
+                : <DataState state="not_measured" note="no priced buy of this token was recorded" />} />
         <Stat label="Entry MC"
               value={<Cap value={f.entry_mcap} basis={f.entry_mcap_basis} />}
               hint={f.entry_mcap_basis ?? undefined} />
@@ -201,6 +205,18 @@ function Evidence({ f, chain, compact, onReplay }: {
                 hint={f.worth_kind === "floor" ? "at least — a floor, not a total" : (f.worth_kind ?? undefined)} />
         )}
       </div>
+      {f.position_now && (
+        <div className="evidence-figures" style={{ marginTop: 8 }}>
+          <Stat label="Holds now"
+                value={f.position_now.qty != null ? num(f.position_now.qty) : "not read"}
+                hint={f.position_now.open ? "position open" : "position closed"} />
+          <Stat label="Value now" value={<Money value={f.position_now.value_usd} missing="no current price stored" />} />
+          <Stat label="Cost basis" value={<Money value={f.position_now.cost_basis_usd} missing="cost not seen" />} />
+          <Stat label="Unrealised" value={<Money value={f.position_now.unrealised_usd} tone missing="needs a cost and a price" />} />
+          <Stat label="Trades" value={`${num(f.position_now.buys)} buys / ${num(f.position_now.sells)} sells`} />
+        </div>
+      )}
+      {f.filled_from && <p className="muted small">{f.filled_from}.</p>}
       {f.token && (
         <div className="evidence-links">
           {f.tx_hash && (
@@ -236,77 +252,80 @@ function Evidence({ f, chain, compact, onReplay }: {
 
 export function FinancialSnapshot({ f }: { f: Intel["financials"] }) {
   const p = f.portfolio ?? { state: "not_measured" };
+  const small = (label: string, v: React.ReactNode, hint?: string) => (
+    <span className="fin-kv" title={hint}><span className="muted">{label}</span> <b>{v}</b></span>
+  );
+  // Four figures a person reads first, big; everything else on one line under
+  // them. It was eight equal cards, half of them NOT MEASURED badges, so the
+  // numbers that were known were as loud as the ones that were not.
   return (
     <Panel
       title="Financial snapshot"
       note={f.holding_note}
       actions={
-        <Badge tone={f.holding_verified ? "ok" : "warn"}
-               title={f.holding_note}>
+        <Badge tone={f.holding_verified ? "ok" : "warn"} title={f.holding_note}>
           {f.holding_verified ? "exits visible" : "buys only"}
         </Badge>
       }
     >
-      <div className="stats">
-        <Stat label="Portfolio (last read)" big
-              value={p.usd_total != null ? usd(p.usd_total)
-                : p.floor_usd != null ? `at least ${usd(p.floor_usd)}`
-                : <DataState state={stateOf(p.state)} note={p.why} />}
-              hint={p.read_at ? `read ${ago(p.read_at)} ago · ${num(p.position_count ?? null)} holdings`
-                : "no portfolio read stored"} />
-        <Stat label="Ledger value" big
-              value={<Money value={f.value_usd} state="not_measured"
-                            missing="no open position could be valued from a stored price" />}
-              hint={`${num(f.valued_positions)} valued · ${num(f.unvalued_positions)} unpriced`} />
-        <Stat label="Cost basis (open)" value={<Money value={f.cost_basis_usd} />}
-              hint="what the open positions were bought for" />
-        <Stat label="Realised PnL" big
-              value={<Money value={f.realised_usd} tone
-                            missing="no sell of this wallet has been recorded" />}
-              hint={`${num(f.sells)} sells recorded`} />
-        <Stat label={f.unrealised_label ?? "Unrealised PnL"} big
-              value={<Money value={f.unrealised_usd} tone
-                            missing="no open position could be valued" />}
-              hint={f.holding_verified ? "against what is left of the cost"
-                : "if the wallet still holds — sells are not visible"} />
-        <Stat label="Total PnL" big
-              value={<Money value={f.total_pnl_usd} tone />}
-              hint="realised plus unrealised, where both are known" />
-        {/* v36: what the wallet HOLDS (its balances) first, and the ledger's
-            own count beside it -- a bare "0 open positions" above a list of
-            nine real holdings was the disconnect this release fixes. */}
-        <Stat label={f.holdings?.source === "balances" ? "Held now" : "Open positions"}
-              value={num(f.holdings?.source === "balances"
-                ? f.holdings?.counts?.held ?? null : f.open_positions)}
-              hint={f.holdings?.source === "balances"
-                ? `${num(f.open_positions)} ledger positions · ${num(f.holdings?.counts?.cost_unknown ?? null)} cost unknown`
-                : `${num(f.closed_positions)} closed · ${num(f.tokens)} tokens`} />
-        <Stat label="Trades" value={num(f.trades)}
-              hint={`${num(f.buys)} buys / ${num(f.sells)} sells · ${num(f.priced_trades)} priced`} />
+      <div className="fin-hero">
+        <div className="fin-big">
+          <span className="fin-label">Portfolio</span>
+          <span className="fin-value">
+            {p.usd_total != null ? usd(p.usd_total)
+              : p.floor_usd != null ? `≥ ${usd(p.floor_usd)}`
+              : <span className="muted">not read</span>}
+          </span>
+          <span className="muted small">
+            {p.read_at ? `${num(p.position_count ?? null)} holdings · read ${ago(p.read_at)} ago` : "no portfolio read stored"}
+          </span>
+        </div>
+        <div className="fin-big">
+          <span className="fin-label">Total P&amp;L</span>
+          <span className="fin-value"><Money value={f.total_pnl_usd} tone missing="needs a known cost" /></span>
+          <span className="muted small">realised + unrealised, where known</span>
+        </div>
+        <div className="fin-big">
+          <span className="fin-label">Realised</span>
+          <span className="fin-value"><Money value={f.realised_usd} tone missing="no sell with a known cost" /></span>
+          <span className="muted small">{num(f.sells)} sells recorded</span>
+        </div>
+        <div className="fin-big">
+          <span className="fin-label">{f.unrealised_label ?? "Unrealised"}</span>
+          <span className="fin-value"><Money value={f.unrealised_usd} tone missing="no open position with cost and price" /></span>
+          <span className="muted small">
+            {f.holding_verified ? "against what is left of the cost" : "if still held"}
+          </span>
+        </div>
+      </div>
+      <div className="fin-line">
+        {small("Cost basis", f.cost_basis_usd != null ? usd(f.cost_basis_usd) : "unknown",
+               "what the open positions were bought for")}
+        {small("Ledger value", f.value_usd != null ? usd(f.value_usd) : "unpriced",
+               `${num(f.valued_positions)} valued · ${num(f.unvalued_positions)} unpriced`)}
+        {small(f.holdings?.source === "balances" ? "Held now" : "Open positions",
+               num(f.holdings?.source === "balances" ? f.holdings?.counts?.held ?? null : f.open_positions),
+               f.holdings?.source === "balances"
+                 ? `${num(f.holdings?.counts?.cost_unknown ?? null)} with cost unknown` : undefined)}
+        {small("Trades", `${num(f.buys)} buys / ${num(f.sells)} sells`,
+               `${num(f.priced_trades)} priced`)}
       </div>
       {f.unbacked_proceeds_usd ? (
         <p className="muted small">
           {usd(f.unbacked_proceeds_usd)} came back from tokens whose cost was
-          never known — proceeds, deliberately not counted as profit. See
-          airdrops and inflows.
+          never known — proceeds, not counted as profit.
         </p>
       ) : null}
       {f.reported && (
-        <div className="reported">
-          <h4>
-            Reported by {f.reported.source}
-            <span className="muted small"> · {f.reported.period} · read {ago(f.reported.read_at)} ago</span>
-          </h4>
-          <div className="stats tight">
-            <Stat label="Realised" value={<Money value={f.reported.realised_usd} tone />} />
-            <Stat label="Unrealised" value={<Money value={f.reported.unrealised_usd} tone />} />
-            <Stat label="Net" value={<Money value={f.reported.net_usd} tone />} />
-            <Stat label="Win rate"
-                  value={f.reported.win_rate != null ? `${f.reported.win_rate.toFixed(0)}%` : "—"}
-                  hint={`over ${num(f.reported.tokens)} tokens`} />
-            <Stat label="Avg hold" value={dur(f.reported.avg_hold_seconds)} />
-          </div>
-          <p className="muted small">{f.reported.note}</p>
+        <div className="fin-line reported-line" title={f.reported.note}>
+          <span className="muted">Reported by <b>{f.reported.source}</b> · {f.reported.period} · read {ago(f.reported.read_at)} ago:</span>
+          {small("realised", <Money value={f.reported.realised_usd} tone />)}
+          {small("unrealised", <Money value={f.reported.unrealised_usd} tone />)}
+          {small("net", <Money value={f.reported.net_usd} tone />)}
+          {small("win rate", f.reported.win_rate != null ? `${f.reported.win_rate.toFixed(0)}%` : "not given",
+                 `over ${num(f.reported.tokens)} tokens`)}
+          {small("avg hold", dur(f.reported.avg_hold_seconds))}
+          <span className="muted small">— the provider's own 30 days, never added to RayTrack's.</span>
         </div>
       )}
     </Panel>
@@ -441,9 +460,33 @@ function HorizonCard({ row, label }: { row: HorizonRow | undefined; label: strin
 
 // ---------------------------------------------------------------- holdings --
 
-export function TopHoldings({ chain, h, onReplay }: {
+export function TopHoldings({ chain, h, onReplay, address, onRefreshed }: {
   chain: string; h: Intel["holdings"]; onReplay: (t: string) => void;
+  address?: string; onRefreshed?: () => void;
 }) {
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshNote, setRefreshNote] = useState<string | null>(null);
+  // A button, because reading a market costs provider calls and only a
+  // person asking may spend them. Five tokens, stored, then the page re-reads.
+  const refresh = async () => {
+    if (!address) return;
+    setRefreshing(true); setRefreshNote(null);
+    try {
+      const r = await api.post<{ refreshed: number; tokens: number; failed: string[] }>(
+        `/wallets/${chain}/${address}/holdings/refresh`, {});
+      setRefreshNote(`updated ${r.refreshed} of ${r.tokens}${r.failed.length ? ` · ${r.failed.length} had no market` : ""}`);
+      onRefreshed?.();
+    } catch (e) { setRefreshNote(String(e)); } finally { setRefreshing(false); }
+  };
+  const refreshBtn = address ? (
+    <span className="row">
+      {refreshNote && <span className="muted small">{refreshNote}</span>}
+      <button disabled={refreshing} onClick={refresh}
+              title="Read the current price and market cap for these five tokens">
+        {refreshing ? "refreshing…" : "↻ Refresh prices"}
+      </button>
+    </span>
+  ) : undefined;
   if (!h?.rows?.length) {
     return (
       <Panel title="Top 5 holdings">
@@ -456,7 +499,7 @@ export function TopHoldings({ chain, h, onReplay }: {
     );
   }
   return (
-    <Panel title="Top 5 holdings" note={h.note}>
+    <Panel title="Top 5 holdings" note={h.note} actions={refreshBtn}>
       <div className="holding-cards">
         {h.rows.map((r, i) => (
           <div className="holding" key={r.token ?? `native-${i}`}>
@@ -484,10 +527,16 @@ export function TopHoldings({ chain, h, onReplay }: {
                 {r.price_usd != null ? `$${r.price_usd.toPrecision(3)}` : "—"}
               </dd></div>
               <div><dt>Entry MC</dt><dd>
-                <Cap value={r.entry_mcap} basis={r.entry_mcap_basis} />
+                {r.entry_mcap != null ? <Cap value={r.entry_mcap} basis={r.entry_mcap_basis} />
+                  : <span className="muted small">{r.cost_state === "not_measured" ? "no buy seen" : "press refresh"}</span>}
               </dd></div>
-              <div><dt>MC now</dt><dd><Cap value={r.mcap_usd} basis="latest stored reading" /></dd></div>
-              <div><dt>Age</dt><dd>{dur(r.age_seconds)}</dd></div>
+              <div><dt>MC now</dt><dd>
+                {r.mcap_usd != null ? <Cap value={r.mcap_usd} basis="latest reading" />
+                  : <span className="muted small">press refresh</span>}
+              </dd></div>
+              <div><dt>Age</dt><dd>
+                {r.age_seconds != null ? dur(r.age_seconds) : <span className="muted small">no buy seen</span>}
+              </dd></div>
             </dl>
             {r.cost_why && <p className="muted small">{r.cost_why}</p>}
             {r.discrepancy && (
@@ -587,10 +636,27 @@ export function Positions({ chain, p, onReplay }: {
 
 // ------------------------------------------------------------- the results --
 
-export function Outcomes({ chain, o, order, onOrder, onReplay }: {
+export function Outcomes({ chain, o: stored, order, onOrder, onReplay, address }: {
   chain: string; o: Intel["outcomes"]; order: string;
-  onOrder: (v: string) => void; onReplay: (t: string) => void;
+  onOrder: (v: string) => void; onReplay: (t: string) => void; address?: string;
 }) {
+  // The custom query: since when, a capital floor, how many. Off by default
+  // (the page's own list); any choice asks the server for that slice.
+  const [period, setPeriod] = useState("all");
+  const [minCap, setMinCap] = useState("");
+  const [limit, setLimit] = useState("10");
+  const [q, setQ] = useState<Intel["outcomes"] | null>(null);
+  const custom = period !== "all" || !!minCap || limit !== "10";
+  useEffect(() => {
+    if (!custom || !address) { setQ(null); return; }
+    const days: Record<string, number> = { "7d": 7, "30d": 30, "90d": 90 };
+    const p = new URLSearchParams({ order, limit });
+    if (days[period]) p.set("since", String(Math.floor(Date.now() / 1000) - days[period] * 86400));
+    if (minCap) p.set("min_capital", minCap);
+    api.get<Intel["outcomes"]>(`/wallets/${chain}/${address}/outcomes?${p}`)
+      .then(setQ).catch(() => setQ(null));
+  }, [custom, period, minCap, limit, order, chain, address]);
+  const o = (custom && q) ? q : stored;
   const table = (rows: OutcomeRow[], empty: string) => (
     <Table
       dense
@@ -626,11 +692,30 @@ export function Outcomes({ chain, o, order, onOrder, onReplay }: {
       title="Top wins and losses"
       note={o.note}
       actions={
-        <span className="tabs">
-          {[["pnl", "By PnL"], ["roi", "By ROI"], ["capital", "By capital"]].map(([v, l]) => (
-            <button key={v} className={order === v ? "active" : ""}
-                    onClick={() => onOrder(v)}>{l}</button>
-          ))}
+        <span className="row">
+          <select value={period} onChange={(e) => setPeriod(e.target.value)} aria-label="Realised since">
+            <option value="all">all time</option>
+            <option value="7d">last 7d</option>
+            <option value="30d">last 30d</option>
+            <option value="90d">last 90d</option>
+          </select>
+          <select value={minCap} onChange={(e) => setMinCap(e.target.value)} aria-label="Minimum capital">
+            <option value="">any size</option>
+            <option value="100">$100+ in</option>
+            <option value="1000">$1K+ in</option>
+            <option value="10000">$10K+ in</option>
+          </select>
+          <select value={limit} onChange={(e) => setLimit(e.target.value)} aria-label="How many">
+            <option value="5">top 5</option>
+            <option value="10">top 10</option>
+            <option value="20">top 20</option>
+          </select>
+          <span className="tabs">
+            {[["pnl", "By PnL"], ["roi", "By ROI"], ["capital", "By capital"]].map(([v, l]) => (
+              <button key={v} className={order === v ? "active" : ""}
+                      onClick={() => onOrder(v)}>{l}</button>
+            ))}
+          </span>
         </span>
       }
     >
@@ -1365,6 +1450,110 @@ export function LeaderFollowerPanel({ chain, l }: {
         ])}
         empty={`No wallet repeated the timing on ${l.min_shared}+ of the ${l.tokens_examined} tokens examined.`}
       />
+    </Panel>
+  );
+}
+
+
+
+/**
+ * P&L for a period or a custom range (.171). One summary instead of a grid of
+ * cards plus an eight-row table: the known figures are shown, and what the
+ * ledger cannot measure is said once, in a sentence.
+ */
+export function PnlPanel({ chain, address, p, horizon, onHorizon }: {
+  chain: string; address: string; p: Intel["performance"];
+  horizon: string; onHorizon: (h: string) => void;
+}) {
+  const [custom, setCustom] = useState(false);
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [win, setWin] = useState<import("../lib/walletintel").PnlWindow | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const run = async () => {
+    if (!from) return;
+    setBusy(true); setErr(null);
+    try {
+      const q = new URLSearchParams({ since: String(Math.floor(new Date(from).getTime() / 1000)) });
+      if (to) q.set("until", String(Math.floor(new Date(to).getTime() / 1000) + 86399));
+      setWin(await api.get(`/wallets/${chain}/${address}/pnl?${q}`));
+    } catch (e) { setErr(String(e)); } finally { setBusy(false); }
+  };
+  const h = p.horizons?.[horizon];
+  const view = custom && win ? {
+    realised: win.realised_usd, unrealised: win.unrealised_usd, total: win.total_pnl_usd,
+    volume: win.volume_usd, buys: win.buys, sells: win.sells, graded: win.graded_sells,
+    ungraded: win.ungraded_sells, proceeds: win.proceeds_usd, capital: win.capital_usd,
+    winRate: win.win_rate, best: win.best_exit, worst: win.worst_exit,
+    unrealisedWhy: win.unrealised_why, state: "measured", why: "",
+  } : h ? {
+    realised: h.realised_usd, unrealised: h.unrealised_usd, total: h.total_pnl_usd,
+    volume: h.volume_usd, buys: h.buys, sells: h.sells, graded: h.graded_sells ?? 0,
+    ungraded: (h.sells ?? 0) - (h.graded_sells ?? 0), proceeds: null, capital: null,
+    winRate: h.win_rate,
+    best: h.best_trade ? { token: h.best_trade.token, symbol: h.best_trade.symbol, usd: h.best_trade.usd, ts: h.best_trade.ts } : null,
+    worst: h.worst_trade ? { token: h.worst_trade.token, symbol: h.worst_trade.symbol, usd: h.worst_trade.usd, ts: h.worst_trade.ts } : null,
+    unrealisedWhy: "", state: h.state, why: h.why,
+  } : null;
+  const box = (label: string, v: React.ReactNode, hint?: string) => (
+    <div className="fin-big"><span className="fin-label">{label}</span>
+      <span className="fin-value">{v}</span>{hint && <span className="muted small">{hint}</span>}</div>
+  );
+  return (
+    <Panel title="P&L" note={p.note}
+           actions={
+             <span className="tabs">
+               {HORIZONS.map((x) => (
+                 <button key={x} className={!custom && x === horizon ? "active" : ""}
+                         onClick={() => { setCustom(false); onHorizon(x); }}>{x.toUpperCase()}</button>
+               ))}
+               <button className={custom ? "active" : ""} onClick={() => setCustom(true)}>Custom</button>
+             </span>
+           }>
+      {custom && (
+        <div className="filters" style={{ marginBottom: 10 }}>
+          <label>From</label>
+          <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+          <label>To</label>
+          <input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+          <button className="primary" disabled={!from || busy} onClick={run}>
+            {busy ? "working…" : "Show P&L"}
+          </button>
+          <span className="muted small">leave “To” empty for up to now</span>
+          {err && <span className="bad small">{err}</span>}
+        </div>
+      )}
+      {!view ? (
+        <p className="muted">{custom ? "Pick a date range and press Show P&L." : "No figures for this period."}</p>
+      ) : (
+        <>
+          {view.state === "insufficient" && view.why && <div className="gap-note">{view.why}</div>}
+          <div className="fin-hero">
+            {box("Total P&L", <Money value={view.total} tone missing="needs a known cost" />)}
+            {box("Realised", view.realised != null ? <Money value={view.realised} tone />
+                   : <span className="muted small">{view.sells ? "cost of the sold tokens unknown" : "no sells"}</span>,
+                 `${num(view.graded)} of ${num(view.sells)} sells with a known cost`)}
+            {box("Unrealised", view.unrealised != null ? <Money value={view.unrealised} tone />
+                   : <span className="muted small">{view.unrealisedWhy || "no open position with cost and price"}</span>)}
+            {box("Trades", `${num(view.buys)} / ${num(view.sells)}`, "buys / sells")}
+          </div>
+          <div className="fin-line">
+            <span className="fin-kv"><span className="muted">Volume</span> <b>{view.volume != null ? usd(view.volume) : "unpriced"}</b></span>
+            {view.capital != null && <span className="fin-kv"><span className="muted">Bought</span> <b>{usd(view.capital)}</b></span>}
+            {view.proceeds != null && <span className="fin-kv"><span className="muted">Sold for</span> <b>{usd(view.proceeds)}</b></span>}
+            <span className="fin-kv"><span className="muted">Win rate</span> <b>{view.winRate != null ? `${view.winRate.toFixed(0)}%` : view.graded ? "—" : "no graded exits"}</b></span>
+            {view.best && <span className="fin-kv"><span className="muted">Best exit</span> <b className="ok">{usd(view.best.usd)}</b> {view.best.symbol ?? ""}</span>}
+            {view.worst && <span className="fin-kv"><span className="muted">Worst exit</span> <b className="bad">{usd(view.worst.usd)}</b> {view.worst.symbol ?? ""}</span>}
+          </div>
+          {view.ungraded > 0 && (
+            <p className="muted small">
+              {num(view.ungraded)} sell{view.ungraded === 1 ? "" : "s"} came from tokens whose buy RayTrack never
+              saw, so {view.ungraded === 1 ? "its" : "their"} profit is unknown — counted as proceeds, not P&amp;L.
+            </p>
+          )}
+        </>
+      )}
     </Panel>
   );
 }

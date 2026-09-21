@@ -16,6 +16,29 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.165",
+        "headline": "One scan history for Telegram and the dashboard; Discovery enriches only notable holders",
+        "added": [
+            "<b>Every /scan in Telegram now lands in the dashboard's Scan "
+            "History and Discovery</b>, marked Telegram, with who ran it and in "
+            "which chat — beside dashboard runs, in one list. Failed scans are "
+            "kept too.",
+        ],
+        "changed": [
+            "<b>Discovery reads the top 50 holders and enriches only the "
+            "notable ones</b> — whales, freshies, dormant wallets, early buyers "
+            "and cluster members. Holders read, notable, enriched, needs "
+            "evidence and excluded are counted separately.",
+            "<b>Market data says what it is</b>: LIVE only when current and "
+            "complete, otherwise PARTIAL, STALE (with its age) or NO DATA — "
+            "and a watch's own status is shown apart from its market data.",
+        ],
+        "fixed": [
+            "<b>The dashboard's Scans page was empty</b> while scans ran every "
+            "day: it read a table nothing wrote.",
+        ],
+    },
+    {
         "version": "2026.09.22.164",
         "headline": "/scan leads with what changed since your last scan",
         "changed": [

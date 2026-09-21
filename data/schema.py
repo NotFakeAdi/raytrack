@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 26
 
 
 # --------------------------------------------------------------- reference --
@@ -1320,6 +1320,9 @@ INDEXES = [
     # page's history panel, and the only query it makes on open.
     "CREATE INDEX IF NOT EXISTS ix_drun_token ON discovery_runs(chain, token, started_at)",
     "CREATE INDEX IF NOT EXISTS ix_drun_started ON discovery_runs(started_at)",
+    # v26: Scan History filters by source and by who asked, newest first.
+    "CREATE INDEX IF NOT EXISTS ix_drun_source ON discovery_runs(source, started_at)",
+    "CREATE INDEX IF NOT EXISTS ix_drun_tg ON discovery_runs(telegram_id, started_at)",
     # The results table, ordered the way the page reads it: qualified first,
     # best rank first, for one run.
     "CREATE INDEX IF NOT EXISTS ix_dwallet_run ON discovery_wallets(run_id, excluded, rank)",

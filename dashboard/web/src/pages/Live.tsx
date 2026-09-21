@@ -7,9 +7,9 @@
 import { useNavigate } from "react-router-dom";
 import ActivityFeed from "../components/ActivityFeed";
 import { useLive } from "../lib/refresh";
+import { MarketBadge, type MarketState } from "./Tokens";
 import {
   Action,
-  Badge,
   Body,
   Chain,
   Countdown,
@@ -37,8 +37,12 @@ interface W {
   mcap_change_pct: number | null;
   /** 5m / 1h / 24h price moves from the bot's own last market read, or null. */
   change: { m5: number | null; h1: number | null; h24: number | null } | null;
-  freshness: "LIVE" | "STALE" | "NOT_MEASURED";
+  freshness: "LIVE" | "PARTIAL" | "STALE" | "NOT_MEASURED";
   reading_age: number | null;
+  /** Market state, from the one contract every surface uses. The watch's
+   *  own state (active, time left) is a different fact, shown apart. */
+  market_state?: MarketState;
+  watch_state?: "ACTIVE" | "ENDED";
 }
 
 function Move({ v }: { v: number | null | undefined }) {
@@ -108,15 +112,11 @@ export default function Live() {
                   <div className="wcard-top">
                     <span className="wcard-sym">{w.symbol ?? short(w.mint, 6, 4)}</span>
                     <Chain chain={w.chain} />
-                    <Badge
-                      tone={w.freshness === "LIVE" ? "ok"
-                        : w.freshness === "STALE" ? "warn" : "muted"}
-                      title={w.reading_age == null
-                        ? "No market reading has been taken for this token yet."
-                        : `Last market reading ${ago(Date.now() / 1000 - w.reading_age)} ago.`}
-                    >
-                      {w.freshness === "NOT_MEASURED" ? "NO DATA" : w.freshness}
-                    </Badge>
+                    <span className="small muted" title="The watch itself: it runs until the countdown ends, whatever the market data says.">
+                      watch {w.watch_state === "ENDED" ? "ended" : "active"}
+                    </span>
+                    <span className="small muted">· market</span>
+                    <MarketBadge m={w.market_state} />
                     <span style={{ marginLeft: "auto" }}>
                       <Countdown until={w.until} />
                     </span>

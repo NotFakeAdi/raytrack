@@ -99,6 +99,21 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # rows still mean what they meant when they were written.
     ("discovery_runs", "ADD COLUMN usable INT_"),
     ("discovery_runs", "ADD COLUMN needs_evidence INT_"),
+    # v26: ONE scan/discovery ledger for both front ends. A Telegram /scan
+    # wrote only per-chat snapshots and the dashboard's Scans page read a
+    # `scans` table nothing wrote -- two histories, one of them empty. Every
+    # run now says where it came from and who asked; the Telegram user ID is
+    # the identity, the username only a label (it changes, or is absent).
+    ("discovery_runs", "ADD COLUMN source TEXT_"),
+    ("discovery_runs", "ADD COLUMN telegram_id INT_"),
+    ("discovery_runs", "ADD COLUMN telegram_username TEXT_"),
+    ("discovery_runs", "ADD COLUMN telegram_name TEXT_"),
+    ("discovery_runs", "ADD COLUMN chat_id INT_"),
+    ("discovery_runs", "ADD COLUMN chat_type TEXT_"),
+    ("discovery_runs", "ADD COLUMN holders_read INT_"),
+    ("discovery_runs", "ADD COLUMN notable INT_"),
+    ("discovery_runs", "ADD COLUMN enriched INT_"),
+    ("discovery_runs", "ADD COLUMN not_notable INT_"),
     # A2: facts the SOURCE already had, which enrichment must never have to
     # rediscover. `deploy_block` was captured by the mint scan and thrown
     # away on the way to the table -- so a candidate whose log window had

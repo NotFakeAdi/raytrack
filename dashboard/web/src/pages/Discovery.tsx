@@ -20,7 +20,9 @@ import { ApiError, api } from "../lib/api";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import { useSearchParams } from "react-router-dom";
 import { Segmented } from "../components/Segmented";
-import { WalletActions } from "../components/WalletActions";
+import { WalletActions, WalletRowActions } from "../components/WalletActions";
+import Pager from "../components/Pager";
+import { Changed, Who, type LedgerRun } from "./Scans";
 import { usePeek } from "../components/QuickView";
 import {
   Badge,
@@ -72,7 +74,20 @@ interface Run {
   error: string | null;
   stages?: Record<string, number>;
   token_context?: Record<string, unknown>;
+  /** The global ledger (.165): where the run came from and who asked, and
+   *  the counts kept apart -- read, notable, enriched, not notable. */
+  source?: string;
+  telegram_id?: number | null;
+  telegram_username?: string | null;
+  telegram_name?: string | null;
+  holders_read?: number | null;
+  notable?: number | null;
+  enriched?: number | null;
+  not_notable?: number | null;
+  what_changed?: LedgerRun["what_changed"];
 }
+
+const HISTORY_PAGE = 10;
 interface DWallet {
   wallet: string;
   chain: string;
@@ -190,14 +205,6 @@ function exportRun(id: number, rows: DWallet[]) {
   URL.revokeObjectURL(a.href);
 }
 
-function secs(s: number | null | undefined): string {
-  if (s === null || s === undefined) return "—";
-  if (s < 90) return `${Math.round(s)}s`;
-  if (s < 5400) return `${Math.round(s / 60)}m`;
-  if (s < 172800) return `${Math.round(s / 3600)}h`;
-  return `${Math.round(s / 86400)}d`;
-}
-
 export default function Discovery() {
   const nav = useNavigate();
   const [, peek] = usePeek();
@@ -218,12 +225,16 @@ export default function Discovery() {
 
   const [run, setRun] = useState<Run | null>(null);
   const [history, setHistory] = useState<Run[]>([]);
+  const [historyTotal, setHistoryTotal] = useState(0);
+  const [historyOffset, setHistoryOffset] = useUrlNumber("hoff", 0);
+  const [historySource, setHistorySource] = useUrlState<string>(
+    "src", "", ["", "TELEGRAM", "DASHBOARD"]);
   // The open run, its view and its sort live in the URL. Held in state
   // alone, opening a wallet and pressing Back returned to an empty page.
   const [runParam, setRunParam] = useUrlNumber("run", 0);
-  const [scope, setScope] = useUrlState<"qualified" | "excluded">(
-    "scope", "qualified", ["qualified", "excluded"]);
-  const [order, setOrder] = useUrlState<string>("sort", "rank");
+  const [scope, setScope] = useUrlState<"qualified" | "excluded" | "not_notable">(
+    "scope", "qualified", ["qualified", "excluded", "not_notable"]);
+  const [order] = useUrlState<string>("sort", "rank");
   const [rows, setRows] = useState<DWallet[]>([]);
   const [total, setTotal] = useState(0);
 
@@ -246,11 +257,20 @@ export default function Discovery() {
         else if (first) setChain(first.key);
       })
       .catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
-    api
-      .get<{ runs: Run[] }>("/discovery/runs?limit=25")
-      .then((d) => setHistory(d.runs))
-      .catch(() => undefined);
   }, []);
+
+  // The ledger, ten at a time, #1 first. Telegram and dashboard runs in one
+  // list; the source filter narrows it.
+  const loadHistory = useCallback(() => {
+    const q = new URLSearchParams({
+      limit: String(HISTORY_PAGE), offset: String(historyOffset), order: "asc" });
+    if (historySource) q.set("source", historySource);
+    return api
+      .get<{ runs: Run[]; total: number }>(`/discovery/runs?${q}`)
+      .then((d) => { setHistory(d.runs); setHistoryTotal(d.total ?? d.runs.length); })
+      .catch(() => undefined);
+  }, [historyOffset, historySource]);
+  useEffect(() => { loadHistory(); }, [loadHistory]);
 
   // Reopen the run named in the URL -- after Back, a refresh or a pasted link.
   useEffect(() => {
@@ -269,6 +289,7 @@ export default function Discovery() {
     if (maxBot) p.set("max_bot", maxBot);
     return p.toString();
   }, [scope, order, minAlpha, minTrust, minEarly, minSample, maxBot]);
+  void setMinAlpha; void setMinTrust; void setMinEarly; void setMinSample; void setMaxBot;
 
   const load = useCallback(
     async (runId: number, q: string) => {
@@ -305,8 +326,7 @@ export default function Discovery() {
       const full = await api.get<Run>(`/discovery/runs/${res.run_id}`);
       setRun(full);
       setRunParam(full.id);
-      const h = await api.get<{ runs: Run[] }>("/discovery/runs?limit=25");
-      setHistory(h.runs);
+      loadHistory();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
@@ -343,7 +363,7 @@ export default function Discovery() {
         title="Analyse a contract"
         note={
           vocab
-            ? `scans up to ${vocab.caps.max_holders} holders, then scores the ${vocab.caps.max_deep} largest positions on RayTrack's own history of each wallet`
+            ? `reads the top ${vocab.caps.max_holders} holders, keeps the notable ones (whale, freshie, dormant, early buyer, cluster), and enriches only those`
             : undefined
         }
       >
@@ -396,7 +416,13 @@ export default function Discovery() {
                 {typeof run.token_context?.name === "string" && (
                   <span className="dim">{run.token_context.name as string}</span>
                 )}{" "}
-                <span className="muted">run #{run.id}</span>
+                <span className="muted">run #{run.id}</span>{" "}
+                <Badge tone={run.source === "TELEGRAM" ? "info" : "muted"}>
+                  {run.source === "TELEGRAM" ? "Telegram" : "Dashboard"}
+                </Badge>{" "}
+                {run.source === "TELEGRAM" && (
+                  <span className="small dim">by <Who r={run as unknown as LedgerRun} /></span>
+                )}
               </h2>
               <div className="addr">
                 <Chain chain={run.chain} />
@@ -439,33 +465,35 @@ export default function Discovery() {
               `Needs more evidence` is the rest of it, named rather than
               folded in. Older runs have neither, and fall back rather than
               rendering a confident zero. */}
+          {/* The .165 workflow, counted apart: the top 50 read, the notable
+              ones among them, the ones enriched, and how the notable split.
+              Older runs recorded fewer of these and fall back to their stages
+              or say "not recorded" -- never a confident zero. */}
           <div className="stats" style={{ marginBottom: 12 }}>
-            {/* Part 15: how many holders the scan read, before any were
-                analysed -- the denominator every other number sits on. */}
-            <Stat label="Holders read"
-                  value={run.stages?.stage1_holders != null ? num(run.stages.stage1_holders) : "—"}
-                  hint="holders the scan returned for this contract; older runs did not record it" />
-            <Stat label="Wallets analysed" value={num(run.analysed)} big
-                  hint="every wallet this run looked at" />
+            <Stat label="Top holders read" big
+                  value={run.holders_read != null ? num(run.holders_read)
+                    : run.stages?.stage1_holders != null ? num(run.stages.stage1_holders) : "not recorded"}
+                  hint="the holders the scan read for this contract (top 50)" />
+            <Stat label="Notable"
+                  value={run.notable != null ? num(run.notable) : "not recorded"}
+                  hint="whale, freshie, dormant, early buyer, cluster — or flagged by the scanner" />
+            <Stat label="Enriched"
+                  value={run.enriched != null ? num(run.enriched) : "not recorded"}
+                  hint="only notable holders get the deeper profile" />
             {run.usable != null ? (
-              <>
-                <Stat label="Usable" value={num(run.usable)}
-                      hint="judged, kept, and with enough history to mean something" />
-                <Stat label="Needs more evidence"
-                      value={num(run.needs_evidence ?? 0)}
-                      hint="not rejected — there is simply too little record to judge them yet" />
-              </>
+              <Stat label="Usable" value={num(run.usable)}
+                    hint="notable, and with enough history to judge" />
             ) : (
               <Stat label="Not excluded (older run)" value={num(run.qualified)}
                     hint="run predates the usable / needs-evidence split, so this is the old combined count" />
             )}
+            <Stat label="Needs evidence" value={num(run.needs_evidence ?? 0)}
+                  hint="notable, but too little record to judge yet" />
             <Stat label="Excluded" value={num(run.excluded)}
-                  hint="a filter rejected these — bots, pools, exchanges, infrastructure" />
-            <Stat
-              label="High confidence"
-              value={num(run.high_confidence)}
-              hint="ELITE or STRONG — earned on a record, not on one trade"
-            />
+                  hint="a filter rejected these — exchange, pool, bot, dust" />
+            <Stat label="Read, not notable"
+                  value={run.not_notable != null ? num(run.not_notable) : "not recorded"}
+                  hint="read, with no whale / fresh / dormant / early / cluster signal — never enriched" />
           </div>
 
           {/* Part 42: who the run found, and how much of the holder list it
@@ -547,91 +575,68 @@ export default function Discovery() {
           )}
 
           <Panel
-            title={scope === "qualified" ? "Kept wallets" : "Excluded wallets"}
+            title={scope === "qualified" ? "Notable wallets"
+              : scope === "excluded" ? "Excluded wallets" : "Read, not notable"}
             note={scope === "qualified"
-              ? `${total} kept. Position, worth, PnL and track record are what the holder scan read. Alpha, early and trust are scored on RayTrack's own sightings of the wallet — INSUFFICIENT DATA means too few of those, not that nothing is known.`
-              : `${total} excluded — a filter rejected these`}
+              ? `${total} notable. Why each surfaced is the scanner's own evidence — the same labels the Telegram /scan card uses. Position, worth and PnL are what the scan read; "needs evidence" means RayTrack has too few of its own sightings to judge the wallet, not that nothing is known.`
+              : scope === "excluded"
+                ? `${total} excluded — a filter rejected these`
+                : `${total} read and not notable — no whale, fresh, dormant, early or cluster signal, so never enriched`}
             actions={
               <>
                 <Segmented value={scope}
-                           onChange={(v) => setScope(v as "qualified" | "excluded")}
-                           options={[["qualified", "Kept"], ["excluded", "Excluded"]]} />
+                           onChange={(v) => setScope(v as "qualified" | "excluded" | "not_notable")}
+                           options={[["qualified", "Notable"], ["excluded", "Excluded"],
+                                     ["not_notable", "Not notable"]]} />
                 <button onClick={() => exportRun(run.id, rows)} disabled={!rows.length}
                         title="The rows on screen, as CSV">
                   Export {num(rows.length)}
                 </button>
-                <select value={order} onChange={(e) => setOrder(e.target.value)}>
-                  {(vocab?.sorts ?? []).map((s) => (
-                    <option key={s} value={s}>
-                      sort: {s}
-                    </option>
-                  ))}
-                </select>
               </>
             }
           >
-            <div className="chips" style={{ marginBottom: 10 }}>
-              {(
-                [
-                  ["min alpha", minAlpha, setMinAlpha],
-                  ["min trust", minTrust, setMinTrust],
-                  ["min early", minEarly, setMinEarly],
-                  ["min sample", minSample, setMinSample],
-                  ["max bot", maxBot, setMaxBot],
-                ] as [string, string, (v: string) => void][]
-              ).map(([label, val, set]) => (
-                <label key={label} className="threshold">
-                  {label}
-                  <input
-                    type="number"
-                    value={val}
-                    placeholder="—"
-                    onChange={(e) => set(e.target.value)}
-                  />
-                </label>
-              ))}
-            </div>
-
             {scope === "qualified" ? (
               <Table
-                head={["#", "Wallet", "Label", "Position", "Worth", "PnL here",
-                       "Track record", "Alpha", "Early", "Trust", "Bot",
-                       "Seen", "Entry", "Actions"]}
+                head={["Wallet", "Category", "Why it surfaced", "Position", "Worth",
+                       "PnL here", "Track record", "Evidence", ""]}
                 onRow={(i) => peek("wallet", rows[i].chain, rows[i].wallet)}
-                rows={rows.map((w) => [
-                  w.rank ?? "—",
-                  <WalletLink chain={w.chain} address={w.wallet}
-                              from={run ? `discovery:${run}` : "discovery"} />,
-                  <Badge tone={LABEL_TONE[w.label ?? ""] ?? "muted"}
-                         title={w.label === THIN
-                           ? "RayTrack has too few of its own sightings of this wallet to score it. The scan's facts beside it are real."
-                           : undefined}>
-                    {w.label ?? "—"}
-                  </Badge>,
-                  usd((w.token_metrics?.usd as number) ?? null),
-                  usd(w.token_metrics?.scan?.worth_usd ?? null),
-                  <PnlHere w={w} />,
-                  <Record_ w={w} />,
-                  <Score v={w.alpha_quality} thin={w.label === THIN}
-                         hint={(w.evidence?.alpha ?? []).join(" · ")} />,
-                  <Score v={w.early_entry} thin={w.label === THIN}
-                         hint={(w.early?.evidence ?? []).join(" · ")} />,
-                  <Score v={w.trust_score} thin={w.label === THIN}
-                         hint={(w.evidence?.trust ?? []).join(" · ")} />,
-                  <Score v={w.bot_score} />,
-                  num(w.sample_size),
-                  secs(w.early?.timing?.median_sec ?? null),
-                  <WalletActions chain={w.chain} address={w.wallet} />,
-                ])}
+                empty={`${num(run.holders_read ?? run.analysed)} holders read, and none was notable.`}
+                rows={rows.map((w) => {
+                  const cats = (w.token_metrics?.categories as string[] | undefined) ?? [];
+                  const why = ((w.token_metrics?.scan as { reasons?: string[] } | undefined)?.reasons) ?? [];
+                  return [
+                    <WalletLink key="w" chain={w.chain} address={w.wallet}
+                                from={run ? `discovery:${run.id}` : "discovery"} />,
+                    cats.length
+                      ? <span key="c">{cats.map((c) => <Badge key={c} tone="info">{c.replace("_", " ")}</Badge>)}</span>
+                      : <span key="c" className="muted">flagged by scan</span>,
+                    why.length
+                      ? <span key="y" className="small">{why.slice(0, 2).join(" · ")}</span>
+                      : <span key="y" className="muted small">no reason recorded</span>,
+                    usd((w.token_metrics?.usd as number) ?? null),
+                    w.token_metrics?.scan?.worth_usd != null
+                      ? usd(w.token_metrics.scan.worth_usd)
+                      : <span key="wo" className="muted">not read</span>,
+                    <PnlHere key="p" w={w} />,
+                    <Record_ key="r" w={w} />,
+                    <Badge key="e" tone={LABEL_TONE[w.label ?? ""] ?? "muted"}
+                           title={w.label === THIN
+                             ? "RayTrack has too few of its own sightings of this wallet to judge it. The scan's facts beside it are real."
+                             : `sample: ${w.sample_size ?? 0} sightings`}>
+                      {w.label === THIN ? "needs evidence" : (w.label ?? "not computed").toLowerCase()}
+                    </Badge>,
+                    <WalletRowActions key="a" chain={w.chain} address={w.wallet} />,
+                  ];
+                })}
               />
             ) : (
               <Table
-                head={["Wallet", "Why excluded", "Reason", "Bot", "Position"]}
+                head={["Wallet", scope === "excluded" ? "Why excluded" : "State", "Reason", "Position"]}
                 rows={rows.map((w) => [
-                  <WalletLink chain={w.chain} address={w.wallet} />,
-                  <Badge tone="bad">{w.exclusion_code ?? "—"}</Badge>,
-                  <span className="small">{w.exclusion_reason ?? "—"}</span>,
-                  <Score v={w.bot_score} />,
+                  <WalletLink key="w" chain={w.chain} address={w.wallet} />,
+                  <Badge key="b" tone={scope === "excluded" ? "bad" : "muted"}>
+                    {(w.exclusion_code ?? "").replace("_", " ").toLowerCase() || "unknown"}</Badge>,
+                  <span key="r" className="small">{w.exclusion_reason ?? "no reason recorded"}</span>,
                   usd((w.token_metrics?.usd as number) ?? null),
                 ])}
               />
@@ -642,32 +647,50 @@ export default function Discovery() {
 
       <Panel
         title="Discovery runs"
-        note="every run is kept — a newer one never replaces an older one"
+        note="Telegram /scan and dashboard runs, one ledger, #1 first. Every run is kept — a newer one never replaces an older one. Opening one shows its stored result; it does not scan again."
+        actions={
+          <>
+            <Segmented value={historySource}
+                       onChange={(v) => { setHistoryOffset(0); setHistorySource(v); }}
+                       options={[["", "All"], ["TELEGRAM", "Telegram"], ["DASHBOARD", "Dashboard"]]} />
+            <Pager offset={historyOffset} limit={HISTORY_PAGE} total={historyTotal}
+                   onOffset={setHistoryOffset} />
+          </>
+        }
       >
         <Table
-          head={["Run", "Token", "Chain", "When", "Analysed", "Usable (+ needs evidence)",
-                 "Excluded", "Status", ""]}
+          head={["Run", "Token", "Chain", "When", "Top holders read", "Notable", "Usable",
+                 "Needs evidence", "Excluded", "Status", "Source", ""]}
+          empty={historySource === "TELEGRAM" ? "No Telegram scans yet. A /scan <CA> in any chat lands here."
+            : historySource === "DASHBOARD" ? "No dashboard scans yet. Run one above."
+              : "No discovery runs yet — run one above, or /scan a token in Telegram."}
           rows={history.map((r) => [
             `#${r.id}`,
             <span key="t" title={r.token}>
               {r.symbol ? <b>${r.symbol}</b> : <span className="muted">unnamed</span>}{" "}
               <span className="muted small mono">{short(r.token, 4, 4)}</span>
             </span>,
-            <Chain chain={r.chain} />,
+            <Chain key="c" chain={r.chain} />,
             `${ago(r.started_at)} ago`,
-            num(r.analysed),
-            r.usable != null
-              ? <span key="u">{num(r.usable)}<i className="muted"> +{num(r.needs_evidence ?? 0)} thin</i></span>
-              : num(r.qualified),
+            r.holders_read != null ? num(r.holders_read) : <span key="h" className="muted">not recorded</span>,
+            r.notable != null ? num(r.notable) : <span key="n" className="muted">not recorded</span>,
+            num(r.usable ?? r.qualified),
+            num(r.needs_evidence ?? 0),
             num(r.excluded),
-            r.status === "done" ? (
-              <span className="ok">done</span>
-            ) : (
-              <span className="muted">{r.status}</span>
-            ),
-            <button onClick={() => openRun(r.id)}>Open</button>,
+            r.status === "done" ? <span key="s" className="ok">done</span>
+              : r.status === "failed" ? <span key="s" className="bad" title={r.error ?? ""}>failed</span>
+                : <span key="s" className="muted">{r.status}</span>,
+            <span key="src">{r.source === "TELEGRAM" ? <>Telegram · <Who r={r as unknown as LedgerRun} /></> : "Dashboard"}</span>,
+            <button key="o" onClick={() => openRun(r.id)}>Open</button>,
           ])}
         />
+        {history.some((r) => r.what_changed) && (
+          <div className="small muted" style={{ marginTop: 6 }}>
+            Telegram runs also carry what changed since that chat's previous scan:{" "}
+            {history.filter((r) => r.what_changed).slice(0, 1).map((r) =>
+              <Changed key={r.id} r={r as unknown as LedgerRun} />)}
+          </div>
+        )}
       </Panel>
     </>
   );

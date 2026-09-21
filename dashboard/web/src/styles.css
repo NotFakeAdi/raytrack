@@ -1535,3 +1535,14 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 /* Badges that follow an entity, a link or another badge need air. Without it
    a role list reads as one word: "economic deployertransaction initiator". */
 .badge + .badge, .entity + .badge, .badge + .entity { margin-left: 4px; }
+
+/* OPEN + ••• row actions: the secondary actions in a popover, not the row. */
+.more-menu { position: relative; display: inline-block; }
+.more-menu > summary { list-style: none; cursor: pointer; padding: 0 6px; }
+.more-menu > summary::-webkit-details-marker { display: none; }
+.more-menu .more-pop {
+  position: absolute; right: 0; top: 100%; z-index: 20; margin-top: 4px;
+  background: var(--panel, #111); border: 1px solid var(--line, #333);
+  border-radius: 6px; padding: 6px; white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}

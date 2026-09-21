@@ -30,6 +30,13 @@ try:
     audit_cmd.investigate = _wallet_backfill.investigate
 except Exception:                                            # noqa: BLE001
     pass
+# One scan ledger: a Telegram /scan lands in the same discovery_runs the
+# dashboard writes, with the user and chat that asked.
+try:
+    from services import wallet_discovery as _wallet_discovery
+    audit_cmd.record_scan = _wallet_discovery.record_scan
+except Exception:                                            # noqa: BLE001
+    pass
 from services import deploy_status
 from services import deploy_settings
 from services import tracking_service
@@ -2077,9 +2084,15 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         # client is the app's long-lived one, so it outlives this request.
         notify.fire(client, tg, "scan", chat=chat, user=msg.get("from"),
                     detail=f"<code>{html.escape(args[0])}</code>")
+        _frm = msg.get("from") or {}
         asyncio.create_task(
             audit_cmd.run(client, chat_id, args[0], reply, tg, reply_to=mid,
-                          user_id=uid))
+                          user_id=uid, who={
+                              "username": _frm.get("username"),
+                              "name": " ".join(x for x in (
+                                  _frm.get("first_name"), _frm.get("last_name"))
+                                  if x) or None,
+                              "chat_type": chat.get("type")}))
 
     elif cmd in ("trackedwallets", "tracked", "following",
                  "walletalerts", "alerts"):

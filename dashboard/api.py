@@ -377,6 +377,7 @@ def watches(scope: str = Query("active"), chain: str | None = None,
     from audit import market as _market
     from data import repo as _repo
     from data.models import norm_address
+    from services import market_state as _ms
     rows = out.get("watches") or []
     snaps = _repo.latest_snapshots([(w["chain"], w["mint"]) for w in rows])
     now_ts = int(time.time())
@@ -392,7 +393,8 @@ def watches(scope: str = Query("active"), chain: str | None = None,
         w["market"] = ({"ts": s["ts"], "price_usd": s["price_usd"],
                         "mcap_usd": s["mcap_usd"],
                         "liquidity_usd": s["liquidity_usd"],
-                        "volume24h": s["volume24h"]} if s else None)
+                        "volume24h": s["volume24h"],
+                        "source": "stored snapshot"} if s else None)
         at = w.get("mcap_at_watch")
         now_mc = (s or {}).get("mcap_usd")
         # Part 22: price and the 5m/1h/24h moves. Read from the market
@@ -406,7 +408,8 @@ def watches(scope: str = Query("active"), chain: str | None = None,
                 "ts": int(hit[0]), "price_usd": row.get("priceUsd"),
                 "mcap_usd": row.get("marketCap") or row.get("fdv"),
                 "liquidity_usd": row.get("liquidityUsd"),
-                "volume24h": row.get("volume24h")}
+                "volume24h": row.get("volume24h"),
+                "source": row.get("source") or "market index"}
             now_mc = w["market"]["mcap_usd"]
             w["mcap_change_pct"] = (round((now_mc - at) / at * 100.0, 1)
                                     if at and now_mc and at > 0 else None)
@@ -415,10 +418,15 @@ def watches(scope: str = Query("active"), chain: str | None = None,
         # LIVE while the reading is younger than the tracking cadence, STALE
         # after, NOT_MEASURED with none. A price with no age is how a stale
         # number passes for a current one.
-        age = (now_ts - int(w["market"]["ts"])) if w["market"] else None
-        w["freshness"] = ("NOT_MEASURED" if age is None
-                          else "LIVE" if age <= WATCH_LIVE_SECONDS else "STALE")
-        w["reading_age"] = age
+        # Watch state (active, time left) and MARKET state are separate:
+        # `market_state` says whether the numbers on the card are current,
+        # partial, stale or absent, from the one rule every surface uses.
+        st = _ms.describe(w["market"], now=now_ts,
+                          live_seconds=WATCH_LIVE_SECONDS)
+        w["market_state"] = st
+        w["watch_state"] = "ACTIVE" if (w.get("seconds_left") or 0) > 0 else "ENDED"
+        w["freshness"] = _ms.legacy(st["state"])
+        w["reading_age"] = st["age_s"]
     return out
 
 
@@ -817,16 +825,18 @@ def scan_detail(chat_id: str, chain: str, token: str,
 
 
 @router.get("/scans")
-def scans(days: int = Query(30, ge=1, le=365), limit: int = Query(100, le=500),
+def scans(days: int = Query(30, ge=1, le=365), limit: int = Query(50, le=200),
+          offset: int = Query(0, ge=0),
           chain: str | None = None, telegram_id: int | None = None,
-          ok: bool | None = None,
+          ok: bool | None = None, source: str | None = None,
           authorization: str | None = Header(default=None)):
+    """Scan History: the same ledger Discovery reads, newest first. It read a
+    `scans` table nothing wrote, so it said "no scan recorded" while scans
+    ran every day."""
     _auth(authorization)
-    out = query_service.scans(limit=limit, days=days, chain=chain,
-                              telegram_id=telegram_id, ok=ok)
-    # A scan row stores the contract and never its name.
-    query_service.fill_symbols((out or {}).get("scans") or [])
-    return out
+    return query_service.scans(limit=limit, offset=offset, days=days,
+                               chain=chain, telegram_id=telegram_id, ok=ok,
+                               source=source)
 
 
 @router.get("/users/{telegram_id}")
@@ -2112,12 +2122,21 @@ def discovery_vocabulary(authorization: str | None = Header(default=None)):
 
 @router.get("/discovery/runs")
 def discovery_runs(chain: str | None = None, token: str | None = None,
-                   limit: int = Query(50, le=200),
+                   limit: int = Query(10, ge=1, le=200),
+                   offset: int = Query(0, ge=0),
+                   source: str | None = None, telegram_id: int | None = None,
+                   status: str | None = None, order: str = "asc",
                    authorization: str | None = Header(default=None)):
-    """Run history. SS24: a newer run never destroys an older one."""
+    """The global scan/discovery ledger -- Telegram and dashboard runs in one
+    table (SS24: a newer run never destroys an older one). Paged, #1 first by
+    default."""
     _auth(authorization)
-    return {"runs": wallet_discovery.runs(chain=chain, token=token,
-                                          limit=limit)}
+    page = wallet_discovery.runs_page(
+        chain=chain or None, token=token or None, source=source or None,
+        telegram_id=telegram_id, status=status or None, limit=limit,
+        offset=offset, order=order)
+    return {"runs": page["rows"], "total": page["total"],
+            "limit": limit, "offset": offset, "order": page["order"]}
 
 
 @router.get("/discovery/runs/{run_id}")
@@ -2204,7 +2223,7 @@ async def discovery_start(request: Request,
     run_id = wallet_discovery.start_run(
         ch.key, token, symbol=body.get("symbol"),
         requested_by=body.get("requested_by"),
-        token_context=body.get("token_context"))
+        token_context=body.get("token_context"), source="DASHBOARD")
     if not run_id:
         raise HTTPException(503, "the durable store is unavailable")
 

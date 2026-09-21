@@ -219,3 +219,30 @@ export function WalletActions({
     </span>
   );
 }
+
+/**
+ * OPEN + ••• (the .165 brief). A table row carried nine inline buttons --
+ * open, track, candidate, watcher, txt, csv, json, copy, explorer -- which
+ * was most of the row's width. Open stays; the rest sit behind one toggle.
+ * A native <details>, so there is no state to leak between rows.
+ */
+export function WalletRowActions({
+  chain, address, status, onDone,
+}: {
+  chain: string; address: string; status?: Status; onDone?: () => void;
+}) {
+  const nav = useNavigate();
+  return (
+    <span className="row-actions" onClick={(e) => e.stopPropagation()}>
+      <button className="tiny" onClick={() => nav(`/admin/wallets/${chain}/${address}`)}>
+        open
+      </button>
+      <details className="more-menu">
+        <summary className="tiny" title="More actions">•••</summary>
+        <div className="more-pop">
+          <WalletActions chain={chain} address={address} status={status} onDone={onDone} />
+        </div>
+      </details>
+    </span>
+  );
+}

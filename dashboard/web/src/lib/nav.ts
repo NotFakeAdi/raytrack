@@ -65,8 +65,8 @@ export const PAGES: PageDef[] = [
     keywords: ["watch", "watches", "market", "watchlist"] },
   { path: "alerts", title: "Wallet Alerts", icon: "bell", group: "Monitoring",
     keywords: ["alert", "buy", "dormant", "fresh", "whale"] },
-  { path: "scans", title: "Scans", icon: "scan", group: "Monitoring",
-    keywords: ["scan", "holders"] },
+  { path: "scans", title: "Scan History", icon: "scan", group: "Monitoring",
+    keywords: ["scan", "holders", "history", "telegram", "who scanned"] },
   { path: "watches", title: "Watches", icon: "eye", group: "Monitoring",
     keywords: ["watch", "tracking", "subscriptions"] },
 

@@ -445,8 +445,11 @@ def token_performance(limit: int = 50, chain: str | None = None,
     except Exception:                                        # noqa: BLE001
         snaps, names = {}, {}
     now = time.time()
+    from services import market_state as _ms
+    learned: list = []
     for r in rows:
         s = dict(snaps.get((r["chain"], r["token"])) or {})
+        s.setdefault("source", "stored snapshot" if s else None)
         # The bot's own newer reading wins, as on the token page and the
         # watchboard -- one rule for "latest", so the three never disagree.
         cached = _cached_market(r["token"])
@@ -461,9 +464,19 @@ def token_performance(limit: int = 50, chain: str | None = None,
                  "mcap_usd": (cached.get("mcap_usd") if cached.get("mcap_usd") is not None
                               else cached.get("fdv_usd")),
                  "liquidity_usd": cached.get("liquidity_usd"),
-                 "volume24h": cached.get("volume24h")}
+                 "price_usd": cached.get("price_usd"),
+                 "volume24h": cached.get("volume24h"),
+                 "source": cached.get("source")}
         t = names.get((r["chain"], r["token"])) or {}
+        # The name the token row stored; failing that, the name the bot's own
+        # market reading carried (never invented). A name learned that way is
+        # written back once, so the next page does not depend on the cache.
         r["name"] = t.get("name")
+        r["name_source"] = "token record" if r["name"] else None
+        if not r["name"] and cached and cached.get("name"):
+            r["name"], r["name_source"] = cached["name"], cached.get("source")
+            learned.append((r["chain"], r["token"], cached["name"],
+                            cached.get("symbol")))
         # Holders as the token row stored them; None when never read, which
         # the page shows as not measured rather than as zero holders.
         r["holder_count"] = t.get("holder_count")
@@ -472,12 +485,23 @@ def token_performance(limit: int = 50, chain: str | None = None,
         r["liquidity_usd"] = s.get("liquidity_usd")
         r["volume24h"] = s.get("volume24h")
         r["market_ts"] = s.get("ts")
-        age = (now - s["ts"]) if s.get("ts") else None
-        r["market_freshness"] = ("NOT_MEASURED" if age is None
-                                 else "LIVE" if age <= MARKET_LIVE_SECONDS
-                                 else "STALE")
+        # ONE state for every market surface (services/market_state): a
+        # young reading with no price, cap or liquidity is not LIVE.
+        st = _ms.describe(s if s.get("ts") else None, now=now,
+                          live_seconds=MARKET_LIVE_SECONDS,
+                          core=("mcap_usd", "liquidity_usd"))
+        r["market_state"] = st
+        r["market_freshness"] = _ms.legacy(st["state"])
         r["last_activity"] = max([x for x in (r.get("last_alert"), s.get("ts"))
                                   if x], default=None)
+    if learned:
+        try:
+            from data import repo as _repo
+            for c, a, nm, sym in learned[:50]:
+                _repo.upsert_token(c, a, name=nm,
+                                   **({"symbol": sym} if sym else {}))
+        except Exception:                                    # noqa: BLE001
+            pass
     _token_extras(rows)
     return {"ok": True, "tokens": rows, "orders": sorted(TOKEN_ORDERS),
             "total": total, "limit": limit, "offset": offset,
@@ -591,25 +615,25 @@ def commands(limit: int = 100, days: int = 7) -> dict:
 
 
 @_safe({"ok": False, "scans": []})
-def scans(limit: int = 100, days: int = 30, chain: str | None = None,
-          telegram_id: int | None = None, ok: bool | None = None) -> dict:
+def scans(limit: int = 50, days: int = 30, chain: str | None = None,
+          telegram_id: int | None = None, ok: bool | None = None,
+          source: str | None = None, offset: int = 0) -> dict:
+    """Scan History, from the ONE ledger (discovery_runs).
+
+    Every /scan (Telegram) and every dashboard run writes there; the legacy
+    `scans` table had no writer at all. Failed runs are included, and the
+    row carries what the scan-to-scan diff said when there was one.
+    """
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
-    where = ["ts>=?"]
-    args: list = [int(time.time()) - days * 86400]
-    if chain:
-        where.append("chain=?")
-        args.append(chain)
-    if telegram_id is not None:
-        where.append("telegram_id=?")
-        args.append(int(telegram_id))
-    if ok is not None:
-        where.append("ok=?")
-        args.append(1 if ok else 0)
-    return {"ok": True, "scans": engine.query(
-        f"SELECT chain, token, telegram_id, chat_id, holders_read, notable, "
-        f"duration_ms, ok, error, ts FROM scans WHERE {' AND '.join(where)} "
-        f"ORDER BY ts DESC LIMIT ?", (*args, limit))}
+    from services import wallet_discovery as _wd
+    page = _wd.runs_page(
+        chain=chain or None, source=source or None, telegram_id=telegram_id,
+        status=(None if ok is None else (_wd.DONE if ok else _wd.FAILED)),
+        since=int(time.time()) - days * 86400, limit=limit, offset=offset,
+        order="desc")
+    return {"ok": True, "scans": page["rows"], "total": page["total"],
+            "limit": limit, "offset": offset, "days": days}
 
 
 # ------------------------------------------------------------- wallets ----
@@ -958,7 +982,11 @@ def _cached_market(*keys: str) -> dict | None:
                     "fdv_usd": row.get("fdv"),
                     "liquidity_usd": row.get("liquidityUsd"),
                     "price_usd": row.get("priceUsd"),
-                    "volume24h": row.get("volume24h")}
+                    "volume24h": row.get("volume24h"),
+                    # Identity and provenance ride along: the same response
+                    # named the token and said which index answered.
+                    "name": row.get("name"), "symbol": row.get("symbol"),
+                    "source": row.get("source") or "market index"}
     return None
 
 

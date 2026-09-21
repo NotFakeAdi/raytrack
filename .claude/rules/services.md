@@ -118,3 +118,19 @@ database. A form somebody abandoned must not become a subscription, and one
 that survived a redeploy would be a subscription nobody pressed Save on.
 Losing a draft to a restart costs one re-open; the other failure costs
 provider calls forever.
+
+### One scan ledger, one market state (`.165`)
+
+`discovery_runs` is THE scan history: a Telegram `/scan` writes it through the
+`audit.command.record_scan` hook (`wallet_discovery.record_scan`, local reads
+only, after the card is sent; failed/timed-out scans recorded as FAILED), a
+dashboard run through the POST route. `source` is TELEGRAM or DASHBOARD;
+`telegram_id` is the identity, the username only a label. The legacy `scans`
+table has no writer -- never read it again. Discovery reads the top 50 holders
+and enriches NOTABLE holders only (cohort label or the scanner's `notable`);
+the rest are `NOT_NOTABLE` rows, never counted as excluded.
+
+Market data on every surface goes through `services/market_state.describe`:
+CURRENT (young and complete) / PARTIAL / STALE / UNAVAILABLE, with age,
+source and missing fields. Never decide "LIVE" from age alone, and keep the
+watch's own state (`watch_state`) apart from `market_state`.

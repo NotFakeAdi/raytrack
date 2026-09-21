@@ -1,50 +1,97 @@
+// Scan History: every scan, from Telegram or the dashboard, in ONE ledger.
+//
+// It read a `scans` table that nothing wrote, so it said "No scan recorded"
+// while /scan ran every day. It now reads discovery_runs -- the same rows
+// Discovery reads -- newest first, failed scans included. Opening a row shows
+// the STORED result; it never starts a new scan.
+
 import { useNavigate } from "react-router-dom";
+import Pager from "../components/Pager";
 import { REFRESH, useLive } from "../lib/refresh";
-import {
-  Body, Chain, Freshly, Panel, Table, TokenLink, ago, num, short,
-} from "../lib/ui";
+import { Badge, Body, Chain, Freshly, Panel, Table, TokenLink, ago, num, short } from "../lib/ui";
 import ChainOptions from "../components/ChainOptions";
-import { useUrlState } from "../lib/urlstate";
+import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import ClearFilters from "../components/ClearFilters";
 
-interface S {
-  chain: string; token: string; telegram_id: number | null;
-  chat_id: string | null;
-  holders_read: number | null; notable: number | null;
-  duration_ms: number | null; ok: number; error: string | null; ts: number;
+export interface LedgerRun {
+  id: number; chain: string; token: string; symbol: string | null;
+  started_at: number; status: string; source: string;
+  telegram_id: number | null; telegram_username: string | null;
+  telegram_name: string | null; chat_id: number | null; chat_type: string | null;
+  holders_read: number | null; notable: number | null; enriched: number | null;
+  usable: number | null; needs_evidence: number | null; excluded: number;
+  duration_ms: number | null; error: string | null;
+  what_changed?: { available: boolean; reason?: string | null;
+                   counts?: Record<string, number> } | null;
 }
 
-const FILTER_KEYS = ["chain", "result"] as const;
+const PAGE = 25;
+const FILTER_KEYS = ["chain", "result", "source"] as const;
+
+/** Who asked: the Telegram username when there is one, else the durable id. */
+export function Who({ r }: { r: LedgerRun }) {
+  if (r.source !== "TELEGRAM") return <span className="muted">dashboard</span>;
+  if (r.telegram_username) return <span title={`Telegram id ${r.telegram_id}`}>@{r.telegram_username}</span>;
+  if (r.telegram_name) return <span title={`Telegram id ${r.telegram_id}`}>{r.telegram_name}</span>;
+  return r.telegram_id
+    ? <span className="mono small">{r.telegram_id}</span>
+    : <span className="muted">unknown user</span>;
+}
+
+/** The scan-to-scan diff, in a few words. Only Telegram scans have one. */
+export function Changed({ r }: { r: LedgerRun }) {
+  const d = r.what_changed;
+  if (!d) return <span className="muted">not compared</span>;
+  if (!d.available) return <span className="muted" title={d.reason ?? ""}>first scan / baseline</span>;
+  const c = d.counts ?? {};
+  const bits = [["new", "+"], ["gone", "−"], ["upsized", "▲"], ["reduced", "▼"]]
+    .filter(([k]) => c[k]).map(([k, s]) => `${s}${c[k]} ${k}`);
+  return bits.length ? <span>{bits.join(" · ")}</span> : <span className="muted">no change</span>;
+}
 
 export default function Scans() {
   const nav = useNavigate();
   const [chain, setChain] = useUrlState<string>("chain", "");
   const [okOnly, setOkOnly] = useUrlState<string>("result", "");
-  const p = new URLSearchParams({ days: "30", limit: "150" });
+  const [source, setSource] = useUrlState<string>("source", "");
+  const [offset, setOffset] = useUrlNumber("offset", 0);
+  const p = new URLSearchParams({ days: "30", limit: String(PAGE), offset: String(offset) });
   if (chain) p.set("chain", chain);
   if (okOnly) p.set("ok", okOnly);
-  const live = useLive<{ scans: S[] }>(`/scans?${p}`, {
+  if (source) p.set("source", source);
+  const live = useLive<{ scans: LedgerRun[]; total: number }>(`/scans?${p}`, {
     interval: REFRESH.steady,
-    isEmpty: (d) => !(d as { scans: S[] }).scans?.length,
+    isEmpty: (d) => !(d as { scans: LedgerRun[] }).scans?.length,
   });
+  const empty = source === "TELEGRAM"
+    ? "No Telegram scans in the last 30 days. A /scan <CA> in any chat lands here."
+    : source === "DASHBOARD"
+      ? "No dashboard scans in the last 30 days. Run one from Discovery."
+      : "No scans in the last 30 days, from Telegram or the dashboard.";
 
   return (
     <>
       <div className="page-head">
-        <h1>Scans</h1>
-        <span className="sub">who scanned what, and how it went</span>
+        <h1>Scan History</h1>
+        <span className="sub">every scan — Telegram and dashboard — who asked, and what it found</span>
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
       </div>
 
       <div className="filters">
+        <label>Source</label>
+        <select value={source} onChange={(e) => { setOffset(0); setSource(e.target.value); }}>
+          <option value="">all</option>
+          <option value="TELEGRAM">Telegram</option>
+          <option value="DASHBOARD">Dashboard</option>
+        </select>
         <label>Chain</label>
-        <select value={chain} onChange={(e) => setChain(e.target.value)}>
+        <select value={chain} onChange={(e) => { setOffset(0); setChain(e.target.value); }}>
           <option value="">all</option>
           <ChainOptions />
         </select>
         <label>Result</label>
-        <select value={okOnly} onChange={(e) => setOkOnly(e.target.value)}>
+        <select value={okOnly} onChange={(e) => { setOffset(0); setOkOnly(e.target.value); }}>
           <option value="">any</option>
           <option value="true">succeeded</option>
           <option value="false">failed</option>
@@ -52,30 +99,32 @@ export default function Scans() {
         <ClearFilters keys={FILTER_KEYS} />
       </div>
 
-      <Panel title="Scan log"
-             note="Click a row to see what changed since that room's previous scan of the same token.">
-        <Body live={live} empty="No scan recorded in this window.">
+      <Panel title={`${num(live.data?.total)} scans`}
+             note="Opening a row shows the stored result. It never starts a new scan."
+             actions={<Pager offset={offset} limit={PAGE} total={live.data?.total ?? null}
+                             onOffset={setOffset} />}>
+        <Body live={live} empty={empty}>
           {(d) => (
             <Table
-              head={["When", "User", "Token", "Chain", "Holders", "Notable",
-                     "Took", "Result"]}
-              onRow={(i) => {
-                const s = d.scans[i];
-                nav(`/admin/scans/detail?chat_id=${encodeURIComponent(
-                  s.chat_id ?? "")}&chain=${s.chain}&token=${s.token}`);
-              }}
+              head={["Run", "When", "Source", "User", "Token", "Chain", "Status",
+                     "Holders read", "Notable", "Took", "What changed"]}
+              onRow={(i) => nav(`/admin/discovery?run=${d.scans[i].id}`)}
               rows={d.scans.map((s) => [
-                `${ago(s.ts)} ago`,
-                s.telegram_id
-                  ? <span className="mono small">{s.telegram_id}</span>
-                  : <span className="muted">—</span>,
-                <TokenLink chain={s.chain} token={s.token} symbol={(s as { symbol?: string | null }).symbol} />,
-                <Chain chain={s.chain} />,
-                num(s.holders_read),
-                num(s.notable),
-                s.duration_ms ? `${(s.duration_ms / 1000).toFixed(1)}s` : "—",
-                s.ok ? <span className="ok">ok</span>
-                  : <span className="bad">{short(s.error ?? "failed", 30, 0)}</span>,
+                `#${s.id}`,
+                `${ago(s.started_at)} ago`,
+                <Badge key="s" tone={s.source === "TELEGRAM" ? "info" : "muted"}>
+                  {s.source === "TELEGRAM" ? "Telegram" : "Dashboard"}</Badge>,
+                <Who key="w" r={s} />,
+                <TokenLink key="t" chain={s.chain} token={s.token} symbol={s.symbol} />,
+                <Chain key="c" chain={s.chain} />,
+                s.status === "done" ? <span className="ok">done</span>
+                  : s.status === "failed"
+                    ? <span className="bad" title={s.error ?? ""}>{short(s.error ?? "failed", 28, 0)}</span>
+                    : <span className="muted">{s.status}</span>,
+                s.holders_read != null ? num(s.holders_read) : <span className="muted">not read</span>,
+                s.notable != null ? num(s.notable) : <span className="muted">not recorded</span>,
+                s.duration_ms ? `${(s.duration_ms / 1000).toFixed(1)}s` : <span className="muted">not timed</span>,
+                <Changed key="ch" r={s} />,
               ])}
             />
           )}

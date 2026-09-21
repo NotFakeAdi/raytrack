@@ -71,8 +71,19 @@ from intel import funding as _funding
 # It is bounded rather than lazy: a run is a deliberate, once-per-contract
 # action, and the cap is what stops a token with two thousand holders becoming
 # the most expensive thing the bot does.
-MAX_HOLDERS = 200
-MAX_DEEP = 40
+# The workflow is CA -> the top 50 holders -> the notable ones -> enrich only
+# those. It read up to 200 and profiled the 40 largest, so "40 analysed" read
+# like a wallet database and a freshie with a small bag was never looked at.
+MAX_HOLDERS = 50
+MAX_DEEP = 50
+
+SOURCES = ("TELEGRAM", "DASHBOARD")
+# Read, and not notable: no whale / fresh / dormant / early / cluster signal
+# and the scanner did not flag it. Kept as a row so the run can say how many
+# it read, never shown as a candidate and never counted as "excluded" -- a
+# filter did not reject it; there was simply nothing to say about it.
+NOT_NOTABLE = "NOT_NOTABLE"
+NOT_PROFILED = "NOT_PROFILED"
 
 # Part 42. The deep shortlist used to be the forty largest positions -- so a
 # freshie, a dormant re-entry or an early buyer with a small bag was never
@@ -353,18 +364,29 @@ def _rank_key(row: dict):
 
 @safe(None)
 def start_run(chain: str, token: str, *, symbol=None, requested_by=None,
-              token_context=None) -> int | None:
+              token_context=None, source: str = "DASHBOARD",
+              identity: dict | None = None) -> int | None:
     """Open a run row before any work happens.
 
     Before, so a run that crashes half way is visible as a failed run rather
     than as nothing at all. A discovery pipeline that silently produces no row
     when it breaks is indistinguishable from one nobody started.
+
+    `source` is TELEGRAM or DASHBOARD; `identity` carries the Telegram user
+    and chat for a Telegram run. One table for both, so the history cannot
+    split in two again.
     """
+    who = identity or {}
+    src = source if source in SOURCES else "DASHBOARD"
     return engine.returning_id(
         "INSERT INTO discovery_runs(chain,token,symbol,started_at,status,"
-        "requested_by,token_context) VALUES(?,?,?,?,?,?,?)",
+        "requested_by,token_context,source,telegram_id,telegram_username,"
+        "telegram_name,chat_id,chat_type) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (chain, norm_address(chain, token), symbol, _now(), RUNNING,
-         requested_by, engine.encode(token_context or {})))
+         requested_by if requested_by is not None else who.get("telegram_id"),
+         engine.encode(token_context or {}), src, who.get("telegram_id"),
+         who.get("username"), who.get("name"), who.get("chat_id"),
+         who.get("chat_type")))
 
 
 @safe(False)
@@ -399,16 +421,20 @@ def finish_run(run_id: int, *, counts: dict, stages=None, provider_calls=0,
         "UPDATE discovery_runs SET finished_at=?, status=?, analysed=?, "
         "excluded=?, qualified=?, usable=?, needs_evidence=?, "
         "high_confidence=?, stages=?, "
-        "provider_calls=?, duration_ms=?, error=? WHERE id=?",
+        "provider_calls=?, duration_ms=?, error=?, holders_read=?, "
+        "notable=?, enriched=?, not_notable=? WHERE id=?",
         (_now(), status, counts.get("analysed", 0), counts.get("excluded", 0),
          counts.get("qualified", 0), counts.get("usable", 0),
          counts.get("needs_evidence", 0), counts.get("high_confidence", 0),
          engine.encode(stages or {}), provider_calls, duration_ms,
-         (error or None), run_id), write=True)
+         (error or None), counts.get("holders_read"), counts.get("notable"),
+         counts.get("enriched"), counts.get("not_notable"), run_id),
+        write=True)
 
 
 def analyse(chain: str, token: str, holders: list, *, run_id: int,
-            symbol=None, token_context=None, max_deep: int = MAX_DEEP) -> dict:
+            symbol=None, token_context=None, max_deep: int = MAX_DEEP,
+            extra_stages: dict | None = None) -> dict:
     """Stages 2-5. Pure over the holder list it is handed.
 
     `holders` is what a scanner already produced -- {address, labels, usd, qty,
@@ -485,10 +511,29 @@ def analyse(chain: str, token: str, holders: list, *, run_id: int,
     stages["stage3_dust_excluded"] = len(still) - len(kept)
     still = kept
 
-    # STAGE 4 -- deep profile, batched, and only for the shortlist: cohort
-    # members first (round-robin across cohorts, largest position first
-    # within one), then position size for whatever room is left.
-    by_size = sorted(still, key=lambda s: -(s["token_metrics"].get("usd") or 0))
+    # STAGE 3c -- notable or not. The same notion Telegram uses: a holder
+    # the scanner labelled whale / fresh / dormant / early / cluster, or one
+    # the scanner itself marked notable. Everything else was READ and is
+    # recorded as such -- it is not a candidate and costs nothing further.
+    def _is_notable(s):
+        return bool(s["cohorts"]) or bool((s["token_metrics"].get("scan")
+                                           or {}).get("notable"))
+
+    for s in still:
+        if not _is_notable(s):
+            rows.append({**s, "excluded": True, "exclusion_code": NOT_NOTABLE,
+                         "exclusion_reason": "read, not notable: no whale, "
+                                             "fresh, dormant, early or cluster "
+                                             "signal",
+                         "exclusion_confidence": "none"})
+    notable = [s for s in still if _is_notable(s)]
+    stages["stage3_not_notable"] = len(still) - len(notable)
+
+    # STAGE 4 -- deep profile for the NOTABLE ones only: cohort members first
+    # (round-robin across cohorts, largest position first within one), then
+    # those the scanner flagged without a cohort label. Nothing is profiled
+    # merely for holding a lot of the token.
+    by_size = sorted(notable, key=lambda s: -(s["token_metrics"].get("usd") or 0))
     queues = [[s for s in by_size if name in s["cohorts"]]
               for name, _ in COHORT_LABELS]
     deep, picked = [], set()
@@ -505,13 +550,14 @@ def analyse(chain: str, token: str, holders: list, *, run_id: int,
         if len(deep) >= max_deep:
             break
         if s["wallet"] not in picked:
-            s["selected_because"] = ["position size"]
+            s["selected_because"] = ["notable in the scan"]
             deep.append(s)
             picked.add(s["wallet"])
     thin = [s for s in by_size if s["wallet"] not in picked]
     stages["stage4_deep"] = len(deep)
-    stages["selection"] = ("cohort members first (freshie, dormant, early "
-                           "buyer, cluster, whale), then position size")
+    stages["selection"] = ("notable holders only: cohort members first "
+                           "(freshie, dormant, early buyer, cluster, whale), "
+                           "then others the scanner flagged")
     stages["cohorts_found"] = {name: sum(1 for s in still if name in s["cohorts"])
                                for name, _ in COHORT_LABELS}
 
@@ -524,6 +570,10 @@ def analyse(chain: str, token: str, holders: list, *, run_id: int,
 
     for s in deep:
         w = s["wallet"]
+        # Why it surfaced, stored WITH the row: the cohorts it belongs to and
+        # the scanner's own reasons -- the same words the Telegram card uses.
+        s["token_metrics"]["categories"] = s.get("cohorts") or []
+        s["token_metrics"]["selected_because"] = s.get("selected_because") or []
         o = obs.get(w, {})
         stats = _assemble(w, o, entries, scores.get(w, {}), s["token_metrics"])
         a = _alpha.score(stats)
@@ -600,10 +650,9 @@ def analyse(chain: str, token: str, holders: list, *, run_id: int,
     # -- SS20 forbids silently hiding wallets, and "we did not look at this
     # one" is a different statement from "we looked and it was poor".
     for s in thin:
-        rows.append({**s, "excluded": True, "exclusion_code": LOW_DATA,
-                     "exclusion_reason": f"not deep-profiled this run: outside "
-                                         f"the {max_deep} most notable (cohort "
-                                         f"members first, then position size)",
+        rows.append({**s, "excluded": True, "exclusion_code": NOT_PROFILED,
+                     "exclusion_reason": f"notable, but outside the {max_deep} "
+                                         "profiled this run",
                      "exclusion_confidence": "none"})
     stages["stage4_skipped"] = len(thin)
 
@@ -629,9 +678,15 @@ def analyse(chain: str, token: str, holders: list, *, run_id: int,
     def thin(r):
         return r.get("label") == INSUFFICIENT
 
+    def filtered(r):
+        return r.get("excluded") and r.get("exclusion_code") not in (
+            NOT_NOTABLE, NOT_PROFILED)
+
     counts = {
         "analysed": len(rows),
-        "excluded": sum(1 for r in rows if r.get("excluded")),
+        # A filter's rejections only (exchange, pool, bot, dust...). "Read,
+        # not notable" is its own count, never folded in here.
+        "excluded": sum(1 for r in rows if filtered(r)),
         # Kept, because it is a stored column and old rows mean what they
         # meant when they were written. It is no longer the headline.
         "qualified": sum(1 for r in rows if keep(r)),
@@ -653,7 +708,11 @@ def analyse(chain: str, token: str, holders: list, *, run_id: int,
         # stage4_skipped, not len(thin): `thin` is rebound to a helper above.
         "remaining": (max(0, len(holders or []) - stages["stage1_holders"])
                       + stages["stage4_skipped"]),
+        "notable": len(notable),
+        "enriched": stages["stage4_deep"],
+        "not_notable": stages["stage3_not_notable"],
     }
+    stages.update(extra_stages or {})
     stages["stage5_ranked"] = counts["usable"]
 
     _persist(run_id, chain, rows)
@@ -726,10 +785,16 @@ def run(run_id: int) -> dict | None:
     return r
 
 
-@safe([])
-def runs(chain: str | None = None, token: str | None = None,
-         limit: int = 50) -> list:
-    """Run history. SS24: older runs are never destroyed by a newer one."""
+RUN_COLUMNS = (
+    "id, chain, token, symbol, started_at, finished_at, status, analysed, "
+    "excluded, qualified, usable, needs_evidence, high_confidence, "
+    "duration_ms, error, COALESCE(source,'DASHBOARD') AS source, telegram_id, "
+    "telegram_username, telegram_name, chat_id, chat_type, holders_read, "
+    "notable, enriched, not_notable, stages")
+
+
+def _run_where(chain=None, token=None, source=None, telegram_id=None,
+               status=None, since=None) -> tuple[str, list]:
     where, args = [], []
     if chain:
         where.append("chain=?")
@@ -737,13 +802,76 @@ def runs(chain: str | None = None, token: str | None = None,
     if token:
         where.append("token=?")
         args.append(norm_address(chain or "solana", token))
-    clause = ("WHERE " + " AND ".join(where)) if where else ""
+    if source:
+        where.append("COALESCE(source,'DASHBOARD')=?")
+        args.append(source.upper())
+    if telegram_id is not None:
+        where.append("telegram_id=?")
+        args.append(int(telegram_id))
+    if status:
+        where.append("status=?")
+        args.append(status)
+    if since:
+        where.append("started_at>=?")
+        args.append(int(since))
+    return (("WHERE " + " AND ".join(where)) if where else ""), args
+
+
+def _shape_run(r: dict) -> dict:
+    st = engine.decode(r.pop("stages", None)) or {}
+    # Older runs predate the stored counts; their stages still say it.
+    if r.get("holders_read") is None:
+        r["holders_read"] = st.get("stage1_holders")
+    if r.get("enriched") is None:
+        r["enriched"] = st.get("stage4_deep")
+    r["categories"] = st.get("cohorts_found") or None
+    r["what_changed"] = st.get("diff")
+    return r
+
+
+@safe({"rows": [], "total": 0, "limit": 0, "offset": 0, "order": "asc"})
+def runs_page(*, chain=None, token=None, source=None, telegram_id=None,
+              status=None, since=None, limit: int = 10, offset: int = 0,
+              order: str = "asc") -> dict:
+    """One page of the ledger, with the total under the same filter.
+
+    Ascending by default -- #1, #2, #3 -- as asked; `order=desc` for newest
+    first (Scan History). One query for the page, one for the count.
+    """
+    clause, args = _run_where(chain, token, source, telegram_id, status, since)
+    direction = "DESC" if order == "desc" else "ASC"
     rows = engine.query(
-        f"SELECT id, chain, token, symbol, started_at, finished_at, status, "
-        f"analysed, excluded, qualified, usable, needs_evidence, "
-        f"high_confidence, duration_ms, error "
+        f"SELECT {RUN_COLUMNS} FROM discovery_runs {clause} "
+        f"ORDER BY id {direction} LIMIT ? OFFSET ?",
+        (*args, int(limit), int(offset))) or []
+    total = engine.scalar(f"SELECT COUNT(*) FROM discovery_runs {clause}",
+                          tuple(args), default=0) or 0
+    rows = [_shape_run(r) for r in rows]
+    _name_runs(rows)
+    return {"rows": rows, "total": int(total), "limit": limit,
+            "offset": offset, "order": order.lower()}
+
+
+def _name_runs(rows: list) -> None:
+    missing = [(r["chain"], r["token"]) for r in rows if not r.get("symbol")]
+    if missing:
+        from services import query_service as _qs
+        names = _qs.token_labels(missing)
+        for r in rows:
+            if not r.get("symbol"):
+                r["symbol"] = (names.get((r["chain"], r["token"])) or {}).get("symbol")
+
+
+@safe([])
+def runs(chain: str | None = None, token: str | None = None,
+         limit: int = 50) -> list:
+    """Run history. SS24: older runs are never destroyed by a newer one."""
+    clause, args = _run_where(chain, token)
+    rows = engine.query(
+        f"SELECT {RUN_COLUMNS} "
         f"FROM discovery_runs {clause} ORDER BY started_at DESC LIMIT ?",
         (*args, limit)) or []
+    rows = [_shape_run(r) for r in rows]
     # Runs recorded before the scan's ticker was kept have none. Resolved from
     # everything else the store knows about the contract, never guessed.
     missing = [(r["chain"], r["token"]) for r in rows if not r.get("symbol")]
@@ -771,7 +899,13 @@ def results(run_id: int, *, scope: str = "qualified", limit: int = 100,
     if scope == "qualified":
         where.append("excluded=0")
     elif scope == "excluded":
-        where.append("excluded=1")
+        # A filter's rejections. "Read, not notable" is its own scope: it was
+        # never a candidate, and listing it as EXCLUDED implied a judgement.
+        where.append("excluded=1 AND COALESCE(exclusion_code,'') NOT IN (?,?)")
+        args += [NOT_NOTABLE, NOT_PROFILED]
+    elif scope == "not_notable":
+        where.append("excluded=1 AND exclusion_code IN (?,?)")
+        args += [NOT_NOTABLE, NOT_PROFILED]
 
     f = filters or {}
     for key, col in (("min_alpha", "alpha_quality"),
@@ -868,8 +1002,15 @@ async def read_holders_and_token(chain: str, token: str, *,
     else:
         from audit.scan import run_scan
         result = await run_scan(token) or {}
+    return rows_from_scan(result)
 
-    for h in (result.get("holders") or []):
+
+def rows_from_scan(result: dict) -> tuple[list, dict]:
+    """A scan result, in the shape `analyse` wants. Shared by the dashboard
+    run above and a Telegram /scan (`record_scan`), so both read holders the
+    same way."""
+    rows: list = []
+    for h in ((result or {}).get("holders") or []):
         addr = h.get("owner") or h.get("address") or h.get("wallet")
         if not addr:
             continue
@@ -913,6 +1054,9 @@ async def read_holders_and_token(chain: str, token: str, *,
                 "first_ever_action": h.get("firstEverAction"),
                 "dormant_gap_days": h.get("dormantGapDays"),
                 "notable": h.get("notable"),
+                "reasons": (h.get("reasons") or [])[:4],
+                "position_usd": h.get("positionUsd"),
+                "entry_ts": h.get("entryTs"),
             },
         })
     summary = token_summary(result)
@@ -929,3 +1073,49 @@ def token_summary(result: dict) -> dict:
             "liquidity": market.get("liquidityUsd"),
             "price": market.get("priceUsd"),
             "holders": (result or {}).get("stats", {}).get("uniqueOwners")}
+
+
+@safe(None)
+def record_scan(result: dict | None, *, source: str, identity: dict | None = None,
+                duration_ms=None, ok: bool = True, error: str | None = None,
+                chain: str | None = None, token: str | None = None,
+                diff: dict | None = None) -> int | None:
+    """Put one finished (or failed) scan into the global ledger.
+
+    The Telegram /scan path calls this after its card is sent, through the
+    `audit.command.record_scan` hook. No provider is called here: the holders
+    are the ones the scan already read, and `analyse` is local reads only --
+    so recording a scan never spends a credit the scan did not already spend.
+    A failed or timed-out scan is recorded as FAILED with its error.
+    """
+    tok = (result or {}).get("token") or {}
+    chain = chain or tok.get("chain") or (result or {}).get("chain") or "solana"
+    token = token or tok.get("mint") or (result or {}).get("mint") or ""
+    if not token:
+        return None
+    run_id = start_run(chain, token, symbol=tok.get("symbol"), source=source,
+                       identity=identity)
+    if not run_id:
+        return None
+    if not ok or not result:
+        finish_run(run_id, counts={}, status=FAILED,
+                   error=str(error or "the scan did not finish")[:200],
+                   duration_ms=int(duration_ms) if duration_ms else None)
+        return run_id
+    holders, summary = rows_from_scan(result)
+    set_token(run_id, symbol=summary.get("symbol"),
+              token_context={k: v for k, v in summary.items() if v is not None})
+    extra = {}
+    if diff is not None:
+        extra["diff"] = {"available": bool(diff.get("available")),
+                         "reason": diff.get("reason"),
+                         "counts": {k: sum(1 for c in (diff.get("changes") or [])
+                                           if c.get("kind") == k)
+                                    for k in ("new", "gone", "upsized",
+                                              "reduced", "now_notable")}}
+    analyse(chain, token, holders[:MAX_HOLDERS], run_id=run_id,
+            symbol=summary.get("symbol"), token_context=summary,
+            extra_stages=extra)
+    set_cost(run_id, duration_ms=int(duration_ms or 0),
+             provider_calls=summary.get("provider_calls"))
+    return run_id

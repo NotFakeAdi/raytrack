@@ -444,11 +444,41 @@ async def quote_card(client: httpx.AsyncClient, chat_id: int, mint: str, reply, 
     await reply(client, chat_id, text, reply_to, kb)
 
 
+async def _record(result, *, mint, chat_id, user_id, who, began, ok=True,
+                  error=None) -> None:
+    """Hand a finished or failed scan to the global discovery ledger.
+
+    Through a hook (`record_scan`), because audit/ imports no service. Run in
+    a thread after the card is sent: recording is local reads and writes
+    only -- the holders are the ones this scan already read -- so it spends
+    no credit and must never delay the card or break the scan.
+    """
+    if record_scan is None:
+        return
+    w = who or {}
+    identity = {"telegram_id": user_id, "username": w.get("username"),
+                "name": w.get("name"), "chat_id": chat_id,
+                "chat_type": w.get("chat_type")}
+    chain = None
+    if result is None and str(mint).startswith("0x"):
+        chain = _evm.chain_of(mint) or "ethereum"
+    try:
+        await asyncio.to_thread(
+            record_scan, result, source="TELEGRAM", identity=identity,
+            duration_ms=int((time.time() - began) * 1000), ok=ok, error=error,
+            chain=chain, token=None if result else mint,
+            diff=(result or {}).get("diff"))
+    except Exception as e:                                   # noqa: BLE001
+        print("[scan ledger]", type(e).__name__, str(e)[:100])
+
+
 async def run(client: httpx.AsyncClient, chat_id: int, mint: str, reply, tg,
-              reply_to=None, top_n: int = 50, user_id=None):
+              reply_to=None, top_n: int = 50, user_id=None,
+              who: dict | None = None):
     """Runs a scan and posts the result. `reply` and `tg` come from commands.py
     so all Telegram I/O stays in one place."""
     global _waiting, _running_for
+    scan_began = time.time()
 
     running = _active.get(chat_id)
     if running:
@@ -601,6 +631,9 @@ async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n):
                          f"❌ This scan gave up after {HARD_TIMEOUT // 60} minutes. "
                          "Something upstream is not answering — try again, and if it "
                          "keeps happening the API keys or their quotas are the place to look.")
+        await _record(None, mint=mint, chat_id=chat_id, user_id=user_id,
+                      who=who, began=scan_began, ok=False,
+                      error=f"timed out after {HARD_TIMEOUT // 60} minutes")
         return
     except Exception as e:
         _running_for = None
@@ -609,6 +642,9 @@ async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n):
             dog.cancel()
         await settle()
         await _safe_edit(client, tg, chat_id, mid, f"❌ {e}")
+        await _record(None, mint=mint, chat_id=chat_id, user_id=user_id,
+                      who=who, began=scan_began, ok=False,
+                      error=f"{type(e).__name__}: {str(e)[:160]}")
         return
 
     finished[0] = True
@@ -637,6 +673,9 @@ async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n):
     sid = keep(result)
     await _safe_edit(client, tg, chat_id, mid, summary(result),
                      markup=tier_keyboard(result, sid))
+    # After the card, never before it: the ledger must not slow the answer.
+    await _record(result, mint=mint, chat_id=chat_id, user_id=user_id,
+                  who=who, began=scan_began)
 
 
 def _chain_of(result: dict) -> str:
@@ -826,7 +865,8 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
         # Detached, exactly as the command path starts one: this callback is
         # answered inside the webhook request and a scan takes minutes.
         asyncio.create_task(
-            run(client, chat_id, wanted, _reply_via(tg), tg))
+            run(client, chat_id, wanted, _reply_via(tg), tg, user_id=user_id,
+                who={"username": who}))
         return True
 
     # Which chain the pasted wallet meant. The address is not in the callback:
@@ -1040,7 +1080,8 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
                 await tg(client, "sendMessage", chat_id=chat_id,
                          text=quota.denied("scan"), parse_mode="HTML")
                 return True
-            asyncio.create_task(run(client, chat_id, mint, _reply_via(tg), tg))
+            asyncio.create_task(run(client, chat_id, mint, _reply_via(tg), tg,
+                                    user_id=user_id, who={"username": who}))
         return True
 
     if parts[1] == "W":
@@ -1214,6 +1255,11 @@ def _attach_record(report: dict) -> dict:
 # ledger of a wallet RayTrack has never followed, which is what made the card
 # and the dashboard disagree ("$148K, 31 positions" beside "0 trades").
 investigate = None
+
+# The global discovery ledger (services.wallet_discovery.record_scan), set by
+# commands.py like the two hooks above. None in tests and without a store: a
+# scan then works exactly as it always has and simply is not recorded.
+record_scan = None
 
 
 async def _attach(report: dict) -> dict:

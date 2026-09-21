@@ -17641,7 +17641,8 @@ def test_a_discovery_run_excludes_cex_infrastructure_and_bots():
     ds.repo.put_score("base", "0x" + f"{998:040x}", "market_maker", 88.0,
                       {"confidence": "high"})
     holders = ([{"address": w, "labels": [], "usd": 50_000 - i * 900,
-                 "rank": i + 1} for i, w in enumerate(good)]
+                 "rank": i + 1, "scan": {"notable": True}}
+                for i, w in enumerate(good)]
                + [{"address": "0x" + f"{999:040x}", "labels": [], "usd": 9e4},
                   {"address": "0x" + f"{998:040x}", "labels": [], "usd": 8e4},
                   {"address": "0x" + f"{777:040x}", "labels": ["exchange"],
@@ -17686,7 +17687,8 @@ def test_repeated_discovery_keeps_both_runs_and_the_rank_change():
     ds = _discovery_store("disc_repeat.db")
     good = _seed_discovery(ds, wallets=3, tokens=5)
     holders = [{"address": w, "labels": [], "usd": 50_000 - i * 900,
-                "rank": i + 1} for i, w in enumerate(good)]
+                "rank": i + 1, "scan": {"notable": True}}
+               for i, w in enumerate(good)]
     tok = "0x" + "aa" * 20
 
     r1 = wd.start_run("base", tok, symbol="TARGET")
@@ -17775,7 +17777,8 @@ def test_discovery_scores_are_frozen_at_discovery_time():
     ds = _discovery_store("disc_frozen.db")
     good = _seed_discovery(ds, wallets=2, tokens=5)
     tok = "0x" + "aa" * 20
-    holders = [{"address": w, "usd": 40_000, "labels": []} for w in good]
+    holders = [{"address": w, "usd": 40_000, "labels": [],
+                "scan": {"notable": True}} for w in good]
 
     rid = wd.start_run("base", tok, symbol="TARGET")
     wd.analyse("base", tok, holders, run_id=rid, symbol="TARGET")
@@ -17813,7 +17816,8 @@ def test_a_filtered_discovery_list_and_its_count_come_from_one_query():
     tok = "0x" + "aa" * 20
     rid = wd.start_run("base", tok, symbol="TARGET")
     wd.analyse("base", tok, [{"address": w, "usd": 50_000 - i * 800,
-                              "labels": []} for i, w in enumerate(good)],
+                              "labels": [], "scan": {"notable": True}}
+                             for i, w in enumerate(good)],
                run_id=rid, symbol="TARGET")
 
     everything = wd.results(rid, scope="qualified", limit=500)
@@ -29334,49 +29338,61 @@ def test_dormant_cohorts_need_evidence_before_a_verdict():
 
 
 def test_discovery_profiles_cohorts_not_just_the_biggest_bags():
-    """Part 42, the "50-wallet problem". The deep shortlist was the largest
-    positions, so on a token with many holders a freshie, a dormant re-entry
-    or an early buyer with a small bag was never profiled, and "40 analysed"
-    read like the whole holder population. Cohort members now get places
-    first; dust with no signal is excluded and said; the run reports holders
-    read, cohorts found and what remains unexamined."""
+    """Part 42, the "50-wallet problem", and the .165 brief's workflow: CA ->
+    the top 50 holders -> the NOTABLE ones -> enrich only those. It profiled
+    the largest positions, so a freshie, a dormant re-entry or an early buyer
+    with a small bag was never looked at, and "40 analysed" read like the
+    whole population. Now only notable holders are enriched, a plain holder
+    is "read, not notable" (never "excluded"), dust with no signal is
+    excluded with its reason, and the run reports each count apart."""
     from services import wallet_discovery as wd
     ds = _discovery_store("disc_cohorts.db")
     addr = lambda n: "0x" + f"{n:040x}"
     holders = [{"address": addr(1000 + i), "labels": [], "usd": 90_000 - i * 10,
-                "rank": i + 1} for i in range(80)]
+                "rank": i + 1} for i in range(40)]
     special = {addr(1): ["fresh"], addr(2): ["dormant_10d"], addr(3): ["sniper"],
                addr(4): ["bundle"]}
     holders += [{"address": a, "labels": l, "usd": 40.0} for a, l in special.items()]
     holders += [{"address": addr(9), "labels": [], "usd": 1.5},        # dust
                 {"address": addr(8), "labels": [], "usd": None}]       # unknown
+    holders += [{"address": addr(5000 + i), "labels": ["fresh"], "usd": 10.0}
+                for i in range(10)]     # 4 inside the top 50, 6 past it
     rid = wd.start_run("base", "0x" + "bb" * 20, symbol="MANY")
     out = wd.analyse("base", "0x" + "bb" * 20, holders, run_id=rid,
-                     symbol="MANY", max_deep=10)
-    deep = {r["wallet"]: r for r in out["rows"]
-            if r.get("selected_because")}
-    check("every small cohort member was deep-profiled",
+                     symbol="MANY")
+    deep = {r["wallet"]: r for r in out["rows"] if r.get("selected_because")}
+    check("every notable holder in the top 50 was enriched",
           all(a in deep for a in special), True)
-    check("and each says why it was chosen",
+    check("and nothing was enriched for its size alone",
+          (len(deep), any(r["selected_because"] == ["position size"]
+                          for r in deep.values())), (8, False))
+    check("each says why it was chosen",
           deep[addr(1)]["selected_because"], ["freshie"])
-    check("position size fills the rest", sum(
-        1 for r in deep.values() if r["selected_because"] == ["position size"]), 6)
     c = out["counts"]
+    check("only the top 50 are read",
+          (c["holders_read"], c["holders_available"]), (50, 56))
+    check("read / notable / enriched / not notable are separate counts",
+          (c["notable"], c["enriched"], c["not_notable"]), (8, 8, 41))
     check("cohorts found are reported",
           (c["freshies"], c["dormants"], c["early_buyers"],
-           c["cluster_participants"]), (1, 1, 1, 1))
-    check("holders read vs available", (c["holders_read"], c["holders_available"]),
-          (86, 86))
-    check("what was not examined closely is counted", c["remaining"], 75)
+           c["cluster_participants"]), (5, 1, 1, 1))
+    check("'excluded' is a filter's rejections only", c["excluded"], 1)
     excl = {r["wallet"]: r for r in out["rows"] if r.get("excluded")}
     check("dust with no signal is excluded, with the reason",
           "dust holding" in excl[addr(9)]["exclusion_reason"], True)
+    check("a plain holder is read, not notable -- not excluded",
+          excl[addr(1000)]["exclusion_code"], wd.NOT_NOTABLE)
     check("an unknown value is never treated as dust",
-          "dust" in (excl.get(addr(8)) or {}).get("exclusion_reason", ""), False)
+          excl[addr(8)]["exclusion_code"], wd.NOT_NOTABLE)
     check("the selection method is recorded",
-          "cohort members first" in out["stages"]["selection"], True)
-
-
+          "notable holders only" in out["stages"]["selection"], True)
+    run = wd.run(rid)
+    check("the counts are stored on the run",
+          (run["holders_read"], run["notable"], run["enriched"]), (50, 8, 8))
+    scopes = {sc: wd.results(rid, scope=sc)["total"]
+              for sc in ("qualified", "excluded", "not_notable")}
+    check("each scope lists its own", scopes,
+          {"qualified": 8, "excluded": 1, "not_notable": 41})
 def test_a_crashed_command_answers_briefly_and_never_with_the_error():
     """A command that raised used to answer with silence -- which looks exactly
     like a dead bot -- and the brief forbids the other extreme too: no
@@ -29728,6 +29744,151 @@ def test_scan_delta_leads_with_counts_and_a_first_scan_is_a_baseline():
     quiet = "\n".join(render.scan_changes({
         "available": True, "gap_seconds": 60, "changes": [], "market": {}}))
     check("no change says so", "No new activity since then" in quiet, True)
+
+
+def test_telegram_and_dashboard_scans_share_one_ledger():
+    """The .165 brief: a Telegram /scan wrote only per-chat snapshots, the
+    dashboard's Scans page read a `scans` table nothing wrote ("No scan
+    recorded in this window"), and Discovery only knew dashboard runs. Now
+    both write discovery_runs: source TELEGRAM or DASHBOARD, the Telegram user
+    ID as identity (username only a label), the counts, the notable wallets,
+    failed scans too -- and recording spends no provider call."""
+    import asyncio
+    import time
+    from audit import command as ac
+    from services import query_service
+    from services import wallet_discovery as wd
+    ds = _discovery_store("ledger.db")
+    good = _seed_discovery(ds, wallets=3, tokens=5)
+    mint = "0x" + "cc" * 20
+    result = {"token": {"mint": mint, "symbol": "LEDG", "chain": "base"},
+              "market": {"marketCap": 1_000_000.0},
+              "stats": {"scanned": 5, "uniqueOwners": 900, "apiCalls": 7},
+              "holders": ([{"owner": w, "labels": ["whale"], "notable": True,
+                            "positionUsd": 50_000.0, "reasons": ["$2M across holdings"]}
+                           for w in good]
+                          + [{"owner": "0x" + f"{n:040x}", "labels": [],
+                              "notable": False, "positionUsd": 900.0}
+                             for n in (71, 72)]),
+              "diff": {"available": False, "reason": "this is the first scan"}}
+    real = ac.record_scan
+    ac.record_scan = wd.record_scan
+    try:
+        asyncio.run(ac._record(result, mint=mint, chat_id=-100777, user_id=4242,
+                               who={"username": "alice", "name": "Alice A",
+                                    "chat_type": "supergroup"},
+                               began=time.time() - 3))
+        asyncio.run(ac._record(None, mint="0x" + "dd" * 20, chat_id=-100777,
+                               user_id=4242, who={"username": "alice"},
+                               began=time.time(), ok=False,
+                               error="timed out after 10 minutes"))
+    finally:
+        ac.record_scan = real
+    dash = wd.start_run("base", mint, symbol="LEDG", source="DASHBOARD")
+    wd.finish_run(dash, counts={"holders_read": 50, "notable": 0})
+
+    page = wd.runs_page()
+    rows = page["rows"]
+    check("three runs, #1 first", [r["id"] for r in rows], sorted(r["id"] for r in rows))
+    tg = rows[0]
+    check("the Telegram run says so, with the user ID as identity",
+          (tg["source"], tg["telegram_id"], tg["telegram_username"],
+           tg["chat_id"], tg["chat_type"]),
+          ("TELEGRAM", 4242, "alice", -100777, "supergroup"))
+    check("with the CA, chain and token name",
+          (tg["token"], tg["chain"], tg["symbol"]), (mint, "base", "LEDG"))
+    check("and its counts: read, notable, enriched",
+          (tg["holders_read"], tg["notable"], tg["enriched"],
+           tg["not_notable"]), (5, 3, 3, 2))
+    check("the notable wallets are stored for drill-down",
+          wd.results(tg["id"])["total"], 3)
+    check("and what the scan-to-scan diff said", tg["what_changed"]["available"],
+          False)
+    check("a failed Telegram scan is recorded as failed",
+          (rows[1]["status"], "timed out" in (rows[1]["error"] or "")),
+          (wd.FAILED, True))
+    check("the dashboard run is its own record, same CA",
+          (rows[2]["source"], rows[2]["token"]), ("DASHBOARD", mint))
+    check("source filters", [r["id"] for r in wd.runs_page(source="dashboard")["rows"]],
+          [dash])
+    check("and by who asked", wd.runs_page(telegram_id=4242)["total"], 2)
+    hist = query_service.scans(days=1)
+    check("Scan History reads the same ledger, newest first",
+          [r["id"] for r in hist["scans"]], [dash, rows[1]["id"], tg["id"]])
+    check("failed scans stay visible there",
+          query_service.scans(days=1, ok=False)["total"], 1)
+    check("ten to a page", wd.runs_page(limit=2)["total"], 3)
+    import inspect
+    src = inspect.getsource(wd.record_scan)
+    check("recording calls no provider",
+          any(w in src for w in ("read_holders", "run_scan", "httpx")), False)
+
+
+def test_one_market_state_for_every_surface_and_no_false_live():
+    """The .165 brief: Alerted Contracts and Active Watches each called a
+    reading LIVE from its age alone, so a minute-old reading with no price,
+    cap or liquidity was LIVE beside three NOT MEASURED cells; and a watch's
+    own state and its market data shared one badge. One contract now:
+    CURRENT / PARTIAL / STALE / UNAVAILABLE with age, source and what is
+    missing -- and watch state kept apart."""
+    import inspect
+    import time
+    from services import market_state as ms
+    now = time.time()
+    full = {"ts": now - 30, "price_usd": 1.0, "mcap_usd": 1e6,
+            "liquidity_usd": 5e4, "source": "dexscreener"}
+    check("no reading is UNAVAILABLE, not zero",
+          (ms.describe(None)["state"], ms.describe(None)["fields"]["mcap_usd"]),
+          ("UNAVAILABLE", "NOT_MEASURED"))
+    check("young and complete is CURRENT", ms.describe(full, now=now)["state"],
+          "CURRENT")
+    part = ms.describe({**full, "liquidity_usd": None}, now=now)
+    check("young with a core field missing is PARTIAL, naming it",
+          (part["state"], part["missing"]), ("PARTIAL", ["liquidity_usd"]))
+    empty = ms.describe({"ts": now - 5, "price_usd": None, "mcap_usd": None,
+                         "liquidity_usd": None}, now=now)
+    check("a young reading that carried nothing is not LIVE",
+          empty["state"], "UNAVAILABLE")
+    old = ms.describe({**full, "ts": now - 3600}, now=now)
+    check("an old reading is STALE, keeps its values' state and age",
+          (old["state"], old["fields"]["mcap_usd"], old["age_s"] >= 3600,
+           old["source"]), ("STALE", "STALE", True, "dexscreener"))
+    check("the old strings are derived, never decided separately",
+          [ms.legacy(x) for x in ("CURRENT", "PARTIAL", "STALE", "UNAVAILABLE")],
+          ["LIVE", "PARTIAL", "STALE", "NOT_MEASURED"])
+
+    # Alerted Contracts: the rows carry the state, and a blank name is filled
+    # from the bot's own cached reading (never invented) and written back.
+    from audit import market as _market
+    from data import engine
+    from services import query_service
+    _fresh_store()
+    tok = "So1Name" + "n" * 37
+    engine.execute("INSERT INTO alerts(chain,token,alert_type,triggered_at) "
+                   "VALUES(?,?,?,?)", ("solana", tok, "whale", int(now) - 60),
+                   write=True)
+    saved = dict(_market._cache)
+    _market._cache[tok] = (now - 20, {"name": "Named Coin", "symbol": "NMC",
+                                      "marketCap": 2e6, "liquidityUsd": None,
+                                      "priceUsd": 0.1, "source": "dexscreener"})
+    try:
+        rows = query_service.token_performance(limit=10)["tokens"]
+    finally:
+        _market._cache.clear()
+        _market._cache.update(saved)
+    r = next(x for x in rows if x["token"] == tok)
+    check("a young reading without liquidity is PARTIAL on the table",
+          (r["market_state"]["state"], r["market_freshness"]),
+          ("PARTIAL", "PARTIAL"))
+    check("the name comes from the reading, with its source",
+          (r["name"], r["name_source"]), ("Named Coin", "dexscreener"))
+    check("and is stored for next time",
+          engine.scalar("SELECT name FROM tokens WHERE address=?", (tok,)),
+          "Named Coin")
+    import dashboard.api as api
+    w = inspect.getsource(api.watches)
+    check("the watchboard uses the same contract",
+          "_ms.describe(" in w and 'w["watch_state"]' in w, True)
 
 
 @_restores_admin_env

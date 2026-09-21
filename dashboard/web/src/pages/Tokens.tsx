@@ -34,8 +34,11 @@ interface T {
   drawdown: number | null; best_mcap: number | null; watching: boolean;
   /** Holders as stored on the token row; null when never read. */
   holder_count: number | null;
-  /** LIVE / STALE / NOT_MEASURED for the market reading. */
+  /** LIVE / PARTIAL / STALE / NOT_MEASURED for the market reading. */
   market_freshness: string;
+  /** The one market-state contract (services/market_state). */
+  market_state?: MarketState;
+  name_source?: string | null;
   /** From the newest stored market reading; null when none was ever taken. */
   mcap_usd: number | null; liquidity_usd: number | null;
   /** "fdv" when no market cap was reported and FDV stands in for it. */
@@ -80,6 +83,32 @@ const OPTIONAL = new Set(["deployer", "launchpad", "wallets", "signal", "risk",
 const PAGE = 100;
 
 /** A stored reading, or an honest "not measured" -- never a zero. */
+export interface MarketState {
+  state: "CURRENT" | "PARTIAL" | "STALE" | "UNAVAILABLE";
+  age_s: number | null; source: string | null; missing: string[]; why: string;
+}
+
+const FIELD_NAME: Record<string, string> = {
+  price_usd: "price", mcap_usd: "market cap", liquidity_usd: "liquidity",
+};
+
+/** One compact badge for a market reading: its state, with age, source and
+ *  what is missing on hover. The same contract as the watch cards. */
+export function MarketBadge({ m }: { m?: MarketState | null }) {
+  if (!m) return <span className="muted small">no state</span>;
+  const age = m.age_s == null ? "" : m.age_s < 90 ? `${m.age_s}s` : m.age_s < 5400
+    ? `${Math.round(m.age_s / 60)}m` : `${Math.round(m.age_s / 3600)}h`;
+  const tone = m.state === "CURRENT" ? "ok" : m.state === "UNAVAILABLE" ? "muted" : "warn";
+  const label = m.state === "CURRENT" ? "LIVE" : m.state === "UNAVAILABLE" ? "NO DATA"
+    : m.state === "STALE" ? `STALE · ${age}` : "PARTIAL";
+  const title = [m.why || (m.state === "CURRENT" ? "current reading" : ""),
+    m.source ? `source: ${m.source}` : "",
+    age ? `age: ${age}` : "",
+    m.missing.length ? `missing: ${m.missing.map((k) => FIELD_NAME[k] ?? k).join(", ")}` : ""]
+    .filter(Boolean).join(" · ");
+  return <Badge tone={tone} title={title}>{label}</Badge>;
+}
+
 function Reading({ v, ts, fresh }: { v: number | null; ts: number | null; fresh?: string }) {
   if (v == null) return <DataState state="not_measured" />;
   return (
@@ -133,7 +162,12 @@ export default function Tokens() {
     { key: "token", label: "Token", orderKey: "token",
       cell: (t) => <TokenLink chain={t.chain} token={t.token} symbol={t.symbol} /> },
     { key: "name", label: "Name",
-      cell: (t) => t.name ? <span className="dim">{t.name}</span> : <span className="muted">—</span> },
+      cell: (t) => t.name
+        ? <span className="dim" title={t.name_source ? `from ${t.name_source}` : undefined}>{t.name}</span>
+        : <span className="muted small" title="No stored or cached reading has named this token.">not recorded</span> },
+    { key: "data", label: "Data",
+      hint: "The market reading's state: LIVE (current and complete), PARTIAL, STALE (last-known values, with age) or NO DATA. Watch status is a separate column.",
+      cell: (t) => <MarketBadge m={t.market_state} /> },
     { key: "chain", label: "Chain", orderKey: "chain", cell: (t) => <Chain chain={t.chain} /> },
     { key: "mcap", label: "Current MC", align: "right",
       hint: "The newest stored reading; hover for its age. Not sortable in the database: it lives in the snapshot store, not on the alert rows.",

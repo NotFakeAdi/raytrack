@@ -29465,6 +29465,53 @@ def test_tracking_that_stops_mid_check_sends_nothing():
         db._shared = saved
 
 
+def test_old_partials_are_scheduled_and_solscan_is_probed_once():
+    """Seen live after .155: PARTIAL 8 and queue depth 0 -- rows written before
+    resumption existed had no resume time, so the new rule never reached
+    them. The worker schedules those once at start, and leaves alone a row
+    that already stopped for a stated reason. And Solscan still read "ok"
+    because nothing had called it since the restart; one probe at boot
+    settles it, and costs nothing without a key or with a cached refusal."""
+    import asyncio
+    import os
+    from data import engine
+    from providers import solscan
+    from services import wallet_backfill as wb
+    _fresh_store()
+    for w, detail in (("Old1" + "o" * 40, None),
+                      ("Stop1" + "s" * 39, '{"resume": "stopped: ceiling"}')):
+        engine.execute(
+            "INSERT INTO wallet_backfills(chain,wallet,state,priority,"
+            "requested_ts,detail) VALUES(?,?,?,?,?,?)",
+            ("solana", w, wb.PARTIAL, 5, 1, detail), write=True)
+    ev = asyncio.Event()
+    ev.set()
+    asyncio.run(wb.worker(stop=ev))
+    due = {r["wallet"][:4]: r["next_run_ts"] for r in engine.query(
+        "SELECT wallet, next_run_ts FROM wallet_backfills")}
+    check("an old partial is scheduled to resume", bool(due["Old1"]), True)
+    check("one that stopped for a reason is not", due["Stop"], None)
+
+    real_env, marks = os.environ.pop("SOLSCAN_API_KEY", None), dict(
+        solscan.PROVIDER.unsupported)
+    try:
+        check("no key, no call", asyncio.run(solscan.probe_plan()), "unavailable")
+        os.environ["SOLSCAN_API_KEY"] = "test-only"
+        solscan.PROVIDER.mark_unsupported(solscan.PLAN_SCOPE, 60)
+        check("a cached refusal answers without calling",
+              asyncio.run(solscan.probe_plan()), "unsupported")
+    finally:
+        solscan.PROVIDER.unsupported.clear()
+        solscan.PROVIDER.unsupported.update(marks)
+        os.environ.pop("SOLSCAN_API_KEY", None)
+        if real_env is not None:
+            os.environ["SOLSCAN_API_KEY"] = real_env
+    import inspect
+    import app
+    check("the probe runs before the worker starts",
+          "probe_plan()" in inspect.getsource(app.backfill_worker), True)
+
+
 @_restores_admin_env
 def test_the_auth_check_says_yes_only_to_the_live_token():
     """The login gate asks /auth/check before it mounts the dashboard. It

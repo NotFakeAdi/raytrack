@@ -2025,6 +2025,14 @@ async def admin_spa(path: str = ""):
 async def backfill_worker() -> None:
     try:
         from services import wallet_backfill
+        # Learn Solscan's plan once, before the worker could need it: with
+        # Helius healthy nothing else ever calls Solscan, so its refusal was
+        # never seen and /health said "ok". Cached on disk for 6 hours.
+        try:
+            from providers import solscan as _solscan
+            print("[boot] solscan plan:", await _solscan.probe_plan())
+        except Exception as e:                               # noqa: BLE001
+            print("[boot] solscan probe", type(e).__name__)
         await wallet_backfill.worker()
     except asyncio.CancelledError:
         raise

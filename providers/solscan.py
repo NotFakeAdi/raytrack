@@ -62,6 +62,26 @@ async def _get(path: str, params: dict, *, feature: str, wallet: str,
     return r
 
 
+async def probe_plan() -> str:
+    """One call to learn whether this key's plan serves account endpoints.
+
+    Solscan is only the SECOND Solana index, so with Helius healthy nothing
+    ever called it, the refusal was never seen, and /health went on printing
+    "ok" for a provider that can answer nothing. A single cheap request at
+    boot settles it; the answer is cached on disk for six hours, so a crash
+    loop does not become a probe loop. No key, no call.
+    """
+    if not PROVIDER.configured:
+        return "unavailable"
+    if PROVIDER.is_unsupported(PLAN_SCOPE):
+        return "unsupported"
+    r = await _get("/account/transfer",
+                   {"address": "So11111111111111111111111111111111111111112",
+                    "page": "1", "page_size": "10"},
+                   feature="plan_probe", wallet="probe", priority=9)
+    return r.state
+
+
 async def defi_activities(wallet: str, *, before_ts: int | None = None,
                           priority: int = 5) -> Result:
     params = {"address": wallet, "page": "1", "page_size": str(PAGE),

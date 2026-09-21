@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.160",
+        "headline": "Wallet histories stuck at \"partial\" start filling in",
+        "fixed": [
+            "<b>Wallet histories read part-way before the last update</b> now "
+            "resume too — the earlier fix only reached new ones.",
+            "<b>Solscan shows its real state</b> from the first minute after a "
+            "restart, not only after something happened to call it.",
+        ],
+    },
+    {
         "version": "2026.09.22.159",
         "headline": "No stale tracking updates, and no silent failures",
         "fixed": [

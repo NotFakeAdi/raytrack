@@ -881,6 +881,17 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
     human would notice.
     """
     last_sweep = 0.0
+    # PARTIAL rows written before resumption existed have no resume time and
+    # would never be picked up -- the eight on /health. Scheduled once per
+    # process; a row that already stopped for a stated reason carries a
+    # `resume` note and is left alone.
+    try:
+        engine.execute(
+            "UPDATE wallet_backfills SET next_run_ts=? WHERE state=? AND "
+            "next_run_ts IS NULL AND COALESCE(detail,'') NOT LIKE ?",
+            (_now(), PARTIAL, '%"resume"%'), write=True)
+    except Exception as e:                                   # noqa: BLE001
+        print("[backfill] could not schedule old partials:", type(e).__name__)
     while not (stop and stop.is_set()):
         job = None
         try:

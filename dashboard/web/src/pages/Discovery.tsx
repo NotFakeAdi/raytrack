@@ -22,6 +22,7 @@ import { useSearchParams } from "react-router-dom";
 import { Segmented } from "../components/Segmented";
 import { WalletActions, WalletRowActions } from "../components/WalletActions";
 import { Who, type LedgerRun } from "./Scans";
+import Pager from "../components/Pager";
 import { usePeek } from "../components/QuickView";
 import {
   Badge,
@@ -223,6 +224,18 @@ export default function Discovery() {
   const [error, setError] = useState<string | null>(null);
 
   const [run, setRun] = useState<Run | null>(null);
+  // Previously scanned contracts -- one row each, the latest run -- so a CA
+  // scanned before is one click away (the per-run table was removed).
+  const [recent, setRecent] = useState<(Run & { scans?: number })[]>([]);
+  const [recentTotal, setRecentTotal] = useState(0);
+  const [recentOffset, setRecentOffset] = useUrlNumber("roff", 0);
+  const loadRecent = useCallback(() => {
+    api.get<{ rows: (Run & { scans?: number })[]; total: number }>(
+      `/discovery/contracts?limit=10&offset=${recentOffset}`)
+      .then((d) => { setRecent(d.rows); setRecentTotal(d.total); })
+      .catch(() => undefined);
+  }, [recentOffset]);
+  useEffect(() => { loadRecent(); }, [loadRecent]);
 
   // The open run, its view and its sort live in the URL. Held in state
   // alone, opening a wallet and pressing Back returned to an empty page.
@@ -317,10 +330,22 @@ export default function Discovery() {
       const full = await api.get<Run>(`/discovery/runs/${res.run_id}`);
       setRun(full);
       setRunParam(full.id);
+      loadRecent();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function openRun(id: number) {
+    setError(null);
+    try {
+      setRun(await api.get<Run>(`/discovery/runs/${id}`));
+      setRunParam(id);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
     }
   }
 
@@ -386,6 +411,37 @@ export default function Discovery() {
           </div>
         )}
         {error && <div className="gap-note">{error}</div>}
+      </Panel>
+
+      <Panel
+        title="Previously scanned"
+        note="Every contract scanned from Telegram or here, once each — its latest run. Open shows the stored result; it does not scan again."
+        actions={<Pager offset={recentOffset} limit={10} total={recentTotal}
+                        onOffset={setRecentOffset} />}
+      >
+        <Table
+          head={["Token", "Chain", "Last scanned", "By", "Scans", "Top wallets", ""]}
+          empty="Nothing scanned yet. Paste a contract above, or /scan one in Telegram."
+          rows={recent.map((r) => [
+            <span key="t" title={r.token}>
+              {r.symbol ? <b>${r.symbol}</b> : <span className="muted">unnamed</span>}{" "}
+              <span className="muted small mono">{r.token.slice(0, 4)}…{r.token.slice(-4)}</span>
+              {run?.chain === r.chain && run?.token === r.token && (
+                <Badge key="o" tone="info">open</Badge>)}
+            </span>,
+            <Chain key="c" chain={r.chain} />,
+            <span key="w">{stamp(r.started_at)}</span>,
+            <span key="b">{r.source === "TELEGRAM"
+              ? <>Telegram · <Who r={r as unknown as LedgerRun} /></> : "Dashboard"}</span>,
+            num(r.scans ?? 1),
+            r.notable != null
+              ? <b key="n">{num(r.notable)}</b>
+              : <button key="n" className="tiny" disabled={busy}
+                        title="Recorded before the top-wallet rule. Re-running reads the holders again (provider calls)."
+                        onClick={() => discover({ chain: r.chain, token: r.token })}>re-run</button>,
+            <button key="o" onClick={() => openRun(r.id)}>Open</button>,
+          ])}
+        />
       </Panel>
 
       {run && (

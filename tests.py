@@ -30072,6 +30072,34 @@ def test_discovery_top_wallets_get_their_history_read():
           "Reading this wallet's history" in page, True)
 
 
+def test_previously_scanned_contracts_stay_on_the_discovery_page():
+    """Reported: with the runs table removed, the Discovery page was empty --
+    no way back to a contract scanned before. It lists every contract once,
+    by its latest finished run, newest first, with how many times it was
+    scanned; Open reads the stored result and never scans again."""
+    import io
+    from services import wallet_discovery as wd
+    _discovery_store("disc_recent.db")
+    a, b = "0x" + "a1" * 20, "0x" + "b2" * 20
+    ids = []
+    for tok, src in ((a, "DASHBOARD"), (b, "TELEGRAM"), (a, "TELEGRAM")):
+        rid = wd.start_run("base", tok, symbol="X", source=src,
+                           identity={"telegram_id": 9} if src == "TELEGRAM" else None)
+        wd.finish_run(rid, counts={"holders_read": 50, "notable": 3})
+        ids.append(rid)
+    failed = wd.start_run("base", "0x" + "c3" * 20, source="DASHBOARD")
+    wd.finish_run(failed, counts={}, status=wd.FAILED, error="boom")
+    got = wd.recent_contracts()
+    check("one row per contract, latest run, newest first",
+          [(r["token"], r["id"]) for r in got["rows"]], [(a, ids[2]), (b, ids[1])])
+    check("with how many times each was scanned",
+          [r["scans"] for r in got["rows"]], [2, 1])
+    check("a failed scan is not listed as a scanned contract", got["total"], 2)
+    src = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    check("the page lists them", 'title="Previously scanned"' in src
+          and "/discovery/contracts" in src, True)
+
+
 @_restores_admin_env
 def test_the_auth_check_says_yes_only_to_the_live_token():
     """The login gate asks /auth/check before it mounts the dashboard. It

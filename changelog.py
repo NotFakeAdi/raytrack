@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.170",
+        "headline": "Previously scanned contracts are back on Discovery",
+        "added": [
+            "<b>Discovery lists every contract scanned before</b> — from "
+            "Telegram or the dashboard — once each, newest first, with when, "
+            "who, how many scans and its top-wallet count. Open shows the "
+            "stored result without scanning again.",
+        ],
+    },
+    {
         "version": "2026.09.22.169",
         "headline": "Discovery reads its top wallets' trade history",
         "fixed": [

@@ -2155,6 +2155,17 @@ def discovery_runs(chain: str | None = None, token: str | None = None,
             "limit": limit, "offset": offset, "order": page["order"]}
 
 
+@router.get("/discovery/contracts")
+def discovery_contracts(limit: int = Query(10, ge=1, le=100),
+                        offset: int = Query(0, ge=0),
+                        source: str | None = None,
+                        authorization: str | None = Header(default=None)):
+    """Previously scanned contracts, one row each (latest run), newest first."""
+    _auth(authorization)
+    return wallet_discovery.recent_contracts(limit=limit, offset=offset,
+                                             source=source or None)
+
+
 @router.get("/discovery/runs/{run_id}")
 def discovery_run(run_id: int,
                   authorization: str | None = Header(default=None)):

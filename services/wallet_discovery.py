@@ -957,6 +957,33 @@ def _name_runs(rows: list) -> None:
                 r["symbol"] = (names.get((r["chain"], r["token"])) or {}).get("symbol")
 
 
+@safe({"rows": [], "total": 0})
+def recent_contracts(*, limit: int = 10, offset: int = 0,
+                     source: str | None = None) -> dict:
+    """Every contract ever scanned, ONE row each -- its latest finished run,
+    newest first, with how many times it was scanned. What the Discovery
+    page lists so a previous CA is one click away, without a row per run.
+    """
+    where = ["status=?"]
+    args: list = [DONE]
+    if source:
+        where.append("COALESCE(source,'DASHBOARD')=?")
+        args.append(source.upper())
+    clause = " AND ".join(where)
+    rows = engine.query(
+        f"SELECT {RUN_COLUMNS}, g.scans FROM discovery_runs r JOIN "
+        f"(SELECT chain AS gc, token AS gt, MAX(id) AS gid, COUNT(*) AS scans "
+        f" FROM discovery_runs WHERE {clause} GROUP BY chain, token) g "
+        f"ON g.gid = r.id ORDER BY r.id DESC LIMIT ? OFFSET ?",
+        (*args, int(limit), int(offset))) or []
+    total = engine.scalar(
+        f"SELECT COUNT(*) FROM (SELECT 1 FROM discovery_runs WHERE {clause} "
+        f"GROUP BY chain, token) q", tuple(args), default=0) or 0
+    rows = [_shape_run(r) for r in rows]
+    _name_runs(rows)
+    return {"rows": rows, "total": int(total)}
+
+
 @safe([])
 def runs(chain: str | None = None, token: str | None = None,
          limit: int = 50) -> list:

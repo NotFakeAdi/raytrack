@@ -134,10 +134,29 @@ class Provider:
         return ours if theirs is None else min(ours, theirs)
 
     def mark_unsupported(self, scope: str, seconds: int = 86400) -> None:
-        self.unsupported[scope] = time.time() + seconds
+        until = time.time() + seconds
+        self.unsupported[scope] = until
+        # Remembered on disk as well. In memory only, every restart forgot it
+        # and /health printed Solscan as "ok" -- a key that authenticates and
+        # can answer nothing -- until something happened to call it again.
+        try:
+            from data import cache as _cache
+            _cache.put("*", self.name, "plan_refusal", scope, {"until": until},
+                       ttl=int(seconds))
+        except Exception:                                    # noqa: BLE001
+            pass
 
     def is_unsupported(self, scope: str) -> bool:
         until = self.unsupported.get(scope)
+        if until is None:
+            try:
+                from data import cache as _cache
+                hit = _cache.get("*", self.name, "plan_refusal", scope)
+                until = float((hit or {}).get("until") or 0) or None
+                if until:
+                    self.unsupported[scope] = until
+            except Exception:                                # noqa: BLE001
+                until = None
         return bool(until and until > time.time())
 
     def status(self) -> dict:
@@ -150,7 +169,11 @@ class Provider:
             "provider": self.name,
             "configured": self.configured,
             "env": list(self.env),
+            # A refused PLAN is the provider's state: configured, and able
+            # to answer nothing this bot asks. Narrower refusals (one chain)
+            # stay in `unsupported` beside an honest "ok".
             "state": (UNAVAILABLE if not self.configured else
+                      UNSUPPORTED if self.is_unsupported("plan") else
                       RATE_LIMITED if self.cooldown_until > now else OK),
             "cooldown_s": max(0, int(self.cooldown_until - now)) or None,
             "calls_today": self.calls_today,

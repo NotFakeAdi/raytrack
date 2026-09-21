@@ -836,7 +836,7 @@ KNOWN = ("help", "home", "info", "scan", "price", "holders", "holdercount", "wal
          "list", "top", "settings", "redeem", "add", "remove", "set",
          "newcode", "chats", "lock", "terminatebot", "selftest", "dmuser",
          "lockdown", "usage", "health", "announce",
-         "deployintel", "deploy", "deployments")
+         "deployintel", "deploy", "deployments", "bundle", "cluster")
 
 
 # Commands that work in a locked chat, because they are how it stops being one.
@@ -2022,6 +2022,32 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             audit_cmd.holder_report(client, chat_id, args[0], secs,
                                     args[1] if secs else None, reply, tg,
                                     reply_to=mid))
+
+    elif cmd in ("bundle", "bundles", "cluster", "clusters"):
+        # Deep dives on the coordination section of /scan. They read the
+        # holders the latest scan collected rather than starting one: a scan
+        # is rate-limited and takes minutes, and a deep dive that silently
+        # spent one would be a surprise on the daily quota.
+        which = "B" if cmd.startswith("bundle") else "K"
+        if not args or not CA.match(args[0]):
+            await reply(client, chat_id,
+                        f"usage: <code>/{'bundle' if which == 'B' else 'cluster'} "
+                        "&lt;ca&gt;</code>" + NL2
+                        + "<i>Bundle-like groups and funding clusters among the "
+                          "holders of the latest scan of that token. "
+                          "Experimental.</i>", mid)
+            return
+        hit = audit_cmd.latest_scan(args[0])
+        if not hit:
+            await reply(client, chat_id,
+                        "No scan of that token in the last hour." + NL2
+                        + f"<code>/scan {html.escape(args[0])}</code> <i>first — "
+                          "bundle and cluster analysis reads the holders a scan "
+                          "collects.</i>", mid)
+            return
+        sid, result = hit
+        text, kb = audit_cmd.coordination_view(sid, result, which)
+        await reply(client, chat_id, text, mid, markup=kb)
 
     elif cmd == "scan":
         # A scan is slow and spends a shared Helius quota, so it only ever runs

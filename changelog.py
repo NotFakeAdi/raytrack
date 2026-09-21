@@ -16,6 +16,28 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.21.155",
+        "headline": "Coordination on every scan, and wallet history that keeps filling in",
+        "added": [
+            "<b>/scan now has a COORDINATION section</b>: bundle-like groups "
+            "(same slot plus a shared funder), coordinated same-slot entries, "
+            "and funding clusters — marked experimental. Nothing is called a "
+            "verified bundle without proof, and known exchanges never form a "
+            "cluster.",
+            "<b>/bundle &lt;ca&gt;</b> and <b>/cluster &lt;ca&gt;</b> open the "
+            "detail from the latest scan: wallets, slot, combined capital, "
+            "and the evidence.",
+        ],
+        "fixed": [
+            "<b>Wallet history no longer stops at \"partial\".</b> A wallet "
+            "read part-way now continues on its own until its history starts, "
+            "the provider has no more, or a page ceiling is reached — and the "
+            "page says which.",
+            "<b>Solscan shows as unsupported</b> instead of \"ok\" — the key "
+            "works but its plan answers none of the calls RayTrack makes.",
+        ],
+    },
+    {
         "version": "2026.09.21.154",
         "headline": "Tracked wallets are now yours alone, and old updates stop replaying",
         "fixed": [

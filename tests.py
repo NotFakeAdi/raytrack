@@ -28928,6 +28928,205 @@ def test_re_enabling_tracking_never_replays_what_happened_while_it_was_off():
           'created_ts=f.get("created_ts")' in fw, True)
 
 
+def test_a_partial_backfill_resumes_instead_of_staying_partial_forever():
+    """Seen on /health: COMPLETE 3, PARTIAL 8, queue depth 0. next_job only
+    picked QUEUED and failed rows, so a backfill that hit its page budget was
+    never continued and those wallets said "cost unknown" for good.
+
+    A PARTIAL now carries a resume time and the worker takes it; it stops only
+    at a real boundary, each said differently: the history starts, the
+    provider has nothing more, or the total page ceiling (more exists)."""
+    import inspect
+    from data import engine
+    from services import wallet_backfill as wb
+    _fresh_store()
+    now = wb._now()
+    w = "0x" + "ab" * 20
+    engine.execute(
+        "INSERT INTO wallet_backfills(chain,wallet,state,priority,requested_ts,"
+        "next_run_ts,pages,attempts) VALUES(?,?,?,?,?,?,?,?)",
+        ("base", w, wb.PARTIAL, 3, now - 999, now - 1, 4, 3), write=True)
+    job = wb.next_job(now)
+    check("a due PARTIAL is picked up", (job or {}).get("wallet"), w)
+    check("and can be claimed", wb._claim("base", w, now), True)
+    engine.execute("UPDATE wallet_backfills SET state=?, next_run_ts=NULL "
+                   "WHERE wallet=?", (wb.PARTIAL, w), write=True)
+    check("a PARTIAL with no resume time is left alone",
+          wb.next_job(now), None)
+    src = inspect.getsource(wb.run)
+    for phrase in ('"unavailable"', "max_total_pages()", "RESUME_AFTER",
+                   '"beyond the age bound"'):
+        check(f"run() decides the next step: {phrase}", phrase in src, True)
+    check("progress resets the attempt count",
+          "attempts=CASE WHEN ? IN ('PARTIAL','COMPLETE')" in src, True)
+    check("the ceiling is configurable and bounded",
+          wb.max_total_pages() >= wb.max_pages(), True)
+
+
+def test_the_sweep_spends_idle_quota_on_wallets_worth_reading():
+    """Zerion 0/300 and Etherscan 0 of 90,000 today: every provider keyed and
+    nothing calling them, because a backfill only started when a person
+    opened a wallet. The idle worker now queues a few never-read wallets --
+    ones somebody tracks, and EVM wallets an alert just named -- and never
+    Solana alert wallets by default, because Solana history spends the Helius
+    key the webhook runs on."""
+    import os
+    from data import engine
+    from services import wallet_backfill as wb
+    _fresh_store()
+    personal, saved = _personal_sandbox()
+    now = wb._now()
+    mine = "So1Mine" + "m" * 37
+    personal.add(5, 5, mine, "mine")
+    personal.set_state(5, 5, mine, tracking=True)
+    evm = "0x" + "cd" * 20
+    sol = "So1Alrt" + "a" * 37
+    for chain, wallet in (("base", evm), ("solana", sol)):
+        engine.execute(
+            "INSERT INTO watch_events(chain,token,wallet,kind,labels,ts) "
+            "VALUES(?,?,?,?,?,?)", (chain, "T", wallet, "buy", "[]", now - 60),
+            write=True)
+    real = os.environ.pop("BACKFILL_SWEEP_SOLANA", None)
+    try:
+        check("it queues what somebody tracks and the EVM alert wallet",
+              wb.sweep(now=now), 2)
+        rows = {r["wallet"]: r for r in engine.query(
+            "SELECT wallet, priority, requested_by FROM wallet_backfills")}
+        check("tracked first, then the alert wallet",
+              (rows[mine]["priority"], rows[evm]["priority"]), (2, 3))
+        check("marked as the sweep's doing", rows[evm]["requested_by"], "sweep")
+        check("not the Solana alert wallet", sol in rows, False)
+        check("a second sweep queues nothing new", wb.sweep(now=now), 0)
+        os.environ["BACKFILL_SWEEP_SOLANA"] = "1"
+        check("unless Solana sweeping is switched on", wb.sweep(now=now), 1)
+        check("and it is bounded", wb.sweep(limit=0, now=now), 0)
+    finally:
+        os.environ.pop("BACKFILL_SWEEP_SOLANA", None)
+        if real is not None:
+            os.environ["BACKFILL_SWEEP_SOLANA"] = real
+        _personal_restore(saved)
+
+
+def test_a_refused_plan_is_the_providers_state_and_survives_a_restart():
+    """/health printed Solscan as state "ok": the key authenticates, and every
+    account endpoint answers "upgrade your api key level". The refusal was
+    only remembered in memory, so every restart forgot it until something
+    called Solscan again. It is the provider's state now, and on disk."""
+    import os
+    from providers import solscan
+    _fresh_store()
+    p = solscan.PROVIDER
+    real_env, real_marks = os.environ.get("SOLSCAN_API_KEY"), dict(p.unsupported)
+    os.environ["SOLSCAN_API_KEY"] = "test-only"
+    try:
+        p.unsupported.clear()
+        check("configured and not yet refused reads ok", p.status()["state"], "ok")
+        p.mark_unsupported(solscan.PLAN_SCOPE, 3600)
+        check("a refused plan is the state", p.status()["state"], "unsupported")
+        p.unsupported.clear()                       # a restart forgets memory
+        check("and is remembered across a restart",
+              p.status()["state"], "unsupported")
+    finally:
+        p.unsupported.clear()
+        p.unsupported.update(real_marks)
+        if real_env is None:
+            os.environ.pop("SOLSCAN_API_KEY", None)
+        else:
+            os.environ["SOLSCAN_API_KEY"] = real_env
+
+
+def test_coordination_never_calls_a_same_slot_collision_a_verified_bundle():
+    """/scan labelled wallets "bundle" when several entered in one slot window,
+    and nothing distinguished a proven bundle from a collision on a busy
+    launch. The coordination summary keeps them apart: VERIFIED needs proof
+    nothing here reads (always 0, with the reason), BUNDLE-LIKE needs a
+    shared non-service funder, and a bare same-slot group is only
+    COORDINATED ACTIVITY. A known exchange never forms a cluster."""
+    from audit import coordination
+    from audit.known_services import KNOWN_EXCHANGES
+    binance = sorted(KNOWN_EXCHANGES["solana"])[0]
+
+    def h(owner, slot, funder=None, cost=None):
+        return {"owner": owner, "entrySlot": slot, "funder": funder,
+                "entryTs": 1_700_000_000, "positionUsd": 100,
+                "pnl": {"costUsd": cost} if cost else None}
+
+    unrelated = [h("A1", 1000), h("A2", 1000), h("A3", 1001)]
+    c = coordination.summarize(unrelated)
+    check("same-slot strangers are coordinated activity, not a bundle",
+          (c["verified"], c["bundle_like"], c["coordinated"]), (0, 0, 1))
+    check("and the verified count says why it is zero",
+          "bundle-proof" in c["verified_why"], True)
+
+    via_exchange = [h("B1", 2000, binance), h("B2", 2000, binance),
+                    h("B3", 2001, binance)]
+    c = coordination.summarize(via_exchange)
+    check("an exchange as the common funder makes no bundle-like group",
+          c["bundle_like"], 0)
+    check("and no cluster", c["clusters"], 0)
+    check("and is counted as left out", c["services_excluded"], 1)
+
+    ring = [h("C1", 3000, "F", 500), h("C2", 3000, "F", 700),
+            h("C3", 3001, None), h("C4", 9000, "F")]
+    c = coordination.summarize(ring)
+    check("a shared funder in the slot window is bundle-like",
+          c["bundle_like"], 1)
+    g = c["largest"]
+    check("with the wallets, the capital and what is known of it",
+          (len(g["wallets"]), g["capital_usd"], g["capital_known"]), (3, 1200, 2))
+    k = c["cluster_rows"][0]
+    check("the funder's wallets form one cluster, entry-synchronised",
+          (k["type"], len(k["wallets"])), ("HYBRID", 3))
+    check("one token is at most a POSSIBLE cluster", k["state"],
+          "POSSIBLE CLUSTER")
+    check("an EVM scan is not measured, not clean",
+          coordination.summarize(ring, "base")["measured"], False)
+
+
+def test_scan_shows_coordination_and_deep_dives_fit_telegram():
+    """Asked for: /scan must carry a compact COORDINATION section with the
+    status on it, and /bundle, /cluster and the scan's buttons open the deep
+    dive -- inside Telegram's limits."""
+    import inspect
+    import commands
+    from audit import command as ac
+    from audit import render
+    holders = [{"owner": f"W{i}" + "x" * 40, "entrySlot": 5000 + (i % 2),
+                "funder": "Fund" + "f" * 40, "entryTs": 1_700_000_000,
+                "positionUsd": 1000, "pnl": {"costUsd": 250},
+                "labels": ["bundle"], "notable": True} for i in range(14)]
+    result = {"token": {"mint": "Mint" + "m" * 40, "symbol": "TST"},
+              "holders": holders}
+    from audit import coordination
+    block = "\n".join(render.coordination_block(coordination.summarize(holders)))
+    check("the section is on the summary", "COORDINATION" in block, True)
+    check("with its status", "EXPERIMENTAL / HEURISTIC" in block, True)
+    check("and the largest group", "Largest: 14 wallets" in block, True)
+    check("summary() adds it", "coordination_block(" in
+          inspect.getsource(render.summary), True)
+    sid = ac.keep(result)
+    for which in ("B", "K"):
+        text, kb = ac.coordination_view(sid, result, which, 0)
+        datas = [b["callback_data"] for r in kb["inline_keyboard"] for b in r]
+        check(f"{which} deep dive fits a message", len(text) <= 4096, True)
+        check(f"{which} callbacks fit", all(len(d.encode()) <= 64 for d in datas),
+              True)
+        check(f"{which} carries the disclaimer", "Heuristic" in text, True)
+    check("a 14-wallet group lists 8 and says how many more",
+          "…and 6 more" in ac.coordination_view(sid, result, "B", 0)[0], True)
+    check("the newest scan of a contract is found",
+          (ac.latest_scan(result["token"]["mint"].upper()) or ("",))[0], sid)
+    kb = ac.tier_keyboard(result, sid)
+    datas = [b["callback_data"] for r in kb["inline_keyboard"] for b in r]
+    check("the scan offers Bundles and Clusters",
+          (f"a:B:{sid}:0" in datas, f"a:K:{sid}:0" in datas), (True, True))
+    src = inspect.getsource(commands.handle)
+    check("/bundle and /cluster are routed",
+          'cmd in ("bundle", "bundles", "cluster", "clusters")' in src, True)
+    check("and they never start a scan by themselves",
+          "audit_cmd.latest_scan(args[0])" in src, True)
+
+
 @_restores_admin_env
 def test_the_auth_check_says_yes_only_to_the_live_token():
     """The login gate asks /auth/check before it mounts the dashboard. It

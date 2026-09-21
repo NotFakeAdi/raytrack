@@ -28,6 +28,8 @@ COMMANDS = [
     ("scan",           "who holds a token: /scan <ca>"),
     ("walletcheck",    "everything about a wallet: /walletcheck <address>"),
     ("holders",        "holder count and trend: /holders <ca> 14h"),
+    ("bundle",         "bundle-like groups from the last scan: /bundle <ca>"),
+    ("cluster",        "funding clusters from the last scan: /cluster <ca>"),
 
     # Point it at a token and walk away.
     ("watch",          "alert on whale, dormant or fresh buys: /watch <ca> 6h"),
@@ -84,9 +86,9 @@ SECTIONS = (
     ("Watch a token", ("watch", "unwatch", "watchlist", "dormantlist",
                        "dailyreport")),
     ("New launches", ("deployintel", "deployerstatus")),
-    ("Tracked wallets", ("trackedwallets", "status", "wallet",
-                         "settings", "set", "add", "remove", "flag",
-                         "unflag", "flaglist")),
+    ("Wallets & intelligence", ("trackedwallets", "status", "wallet",
+                                "settings", "set", "add", "remove", "flag",
+                                "unflag", "flaglist", "bundle", "cluster")),
     ("Getting started", ("help", "redeem")),
 )
 

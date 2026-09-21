@@ -59,3 +59,15 @@ COMPLETE, FAILED and RATE_LIMITED.
 **Priority 1 is an explicit investigation:** the dashboard button, or
 `/walletcheck`. Dashboard GETs never enqueue anything. The worker in `app.py`
 runs one job at a time.
+
+### Resume and sweep (`.155`)
+
+A PARTIAL backfill carries `next_run_ts` and `next_job` takes it; it stops at
+the history start, a pass that read nothing (`more_history: unavailable`), or
+`BACKFILL_MAX_TOTAL_PAGES` (`more_history: exists`). The idle worker runs
+`sweep()` every 30 min: personally tracked wallets (priority 2) and EVM
+wallets an alert named in the last day (3), never-read only. Solana alert
+wallets are NOT swept unless `BACKFILL_SWEEP_SOLANA=1` -- Solana history
+spends the Helius key the webhook runs on. A whole-plan refusal
+(`mark_unsupported("plan")`) is the provider's `state` and is cached on disk,
+so a restart does not print Solscan as "ok" again.

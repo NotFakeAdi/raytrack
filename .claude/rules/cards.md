@@ -53,3 +53,12 @@ pressed), so a forwarded button can only open the presser's own list. Group
 list alerts go to the owner's DM. Every wallet alert goes through
 `alerts.deliver`, which claims `db.notifications` (dedup on event_id) and
 records why anything was suppressed. `/list` and `/top` are admin-only.
+
+### Coordination (`.155`)
+
+`audit/coordination.py` is pure and reads scan holders only. VERIFIED is
+always 0 with `verified_why` (no bundle-proof source is read); BUNDLE-LIKE
+needs a shared non-service funder in the slot window; a bare same-slot group
+is COORDINATED ACTIVITY; a funding cluster from one scan is at most POSSIBLE
+CLUSTER. The service list is `audit/known_services.py` -- `intel/funding.py`
+imports it; never add a second list, and never add an address from volume.

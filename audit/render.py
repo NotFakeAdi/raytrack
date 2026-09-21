@@ -1081,11 +1081,123 @@ def summary(data: dict) -> str:
     if data.get("gmgnStatus"):
         L += ["", f"<i>Trader records unavailable: {esc(data['gmgnStatus'])}.</i>"]
 
+    # Bundle-like groups and funding clusters, compactly, with the status on
+    # the section itself. The deep dive is a button (and /bundle, /cluster).
+    from audit import coordination as _coord
+    L += coordination_block(_coord.summarize(data.get("holders") or [],
+                                             _coord_chain(data)))
+
     # What changed since this room last scanned this token. Reads the diff the
     # scan path attached and renders nothing at all without one, so a scan with
     # no durable store behind it is the card it has always been.
     L += scan_changes(data.get("diff"))
 
+    return fit(L)
+
+
+# ---------------- coordination (bundle-like, clusters) ----------------
+
+def _coord_chain(data: dict) -> str:
+    absent = data.get("absent") or {}
+    if "bundle" in absent:
+        return "evm"
+    return (data.get("chain") or (data.get("token") or {}).get("chain")
+            or "solana")
+
+
+def coordination_block(c: dict | None) -> list[str]:
+    """The compact COORDINATION section on the scan summary.
+
+    Counts first, the largest group in one line, and the status on every
+    rendering: this is a heuristic under test, and a count of "bundle-like"
+    groups read without that word is a verdict nobody made.
+    """
+    if not c:
+        return []
+    if not c.get("measured"):
+        return ["", "⚡ <b>COORDINATION</b> — <i>not measured: "
+                f"{esc(c.get('why') or 'unavailable')}</i>"]
+    L = ["", f"⚡ <b>COORDINATION</b>  <i>{esc(c['status'])}</i>",
+         f"Verified bundles: <b>0</b> <i>({esc(c['verified_why'])})</i>",
+         f"Bundle-like: <b>{c['bundle_like']}</b> · Coordinated: "
+         f"<b>{c['coordinated']}</b> · Funding clusters: <b>{c['clusters']}</b>"]
+    g = c.get("largest")
+    if g:
+        bits = [f"{len(g['wallets'])} wallets"]
+        if g.get("capital_usd"):
+            bits.append(f"{money(g['capital_usd'])} in"
+                        + ("" if g["capital_known"] == len(g["wallets"])
+                           else f" (cost known for {g['capital_known']})"))
+        bits.append("same slot" if g["same_slot"]
+                    else f"{len(g['slots'])} slots")
+        L.append(f"Largest: {' · '.join(bits)} — <i>{esc(g['kind'].lower())}</i>")
+    elif not c["clusters"]:
+        L.append(f"<i>No same-slot groups or shared funders among "
+                 f"{c['scanned']} scanned holders.</i>")
+    if c.get("services_excluded"):
+        L.append(f"<i>{c['services_excluded']} known exchange/service funder"
+                 f"{'' if c['services_excluded'] == 1 else 's'} left out of "
+                 "clusters.</i>")
+    return L
+
+
+def _wallet_lines(wallets: list[str], cap: int = 8) -> list[str]:
+    out = [f"<code>{esc(w)}</code>" for w in wallets[:cap]]
+    if len(wallets) > cap:
+        out.append(f"<i>…and {len(wallets) - cap} more</i>")
+    return out
+
+
+def coordination_card(c: dict, token: dict, which: str, i: int) -> str:
+    """One bundle-like group (`which`="B") or one cluster ("K"), deep dive."""
+    sym = esc((token or {}).get("symbol") or "token")
+    rows = c.get("groups" if which == "B" else "cluster_rows") or []
+    title = "⚡ <b>BUNDLES / COORDINATION</b>" if which == "B" \
+        else "🔗 <b>FUNDING CLUSTERS</b>"
+    L = [f"{title} · ${sym}", f"<i>{esc(c.get('status') or '')}</i>"]
+    if not c.get("measured"):
+        L += ["", f"Not measured: {esc(c.get('why') or 'unavailable')}"]
+        return fit(L)
+    if not rows:
+        L += ["", ("No same-slot groups among the scanned holders."
+                   if which == "B" else
+                   "No two scanned holders share a funder (known exchanges "
+                   "and services are left out)."),
+              "", f"<i>{esc(c['disclaimer'])}</i>"]
+        return fit(L)
+    i = max(0, min(int(i), len(rows) - 1))
+    r = rows[i]
+    L.append(f"{i + 1} of {len(rows)}")
+    if which == "B":
+        when = (f" · {_ago_short(int(time.time()) - r['entry_ts'])} ago"
+                if r.get("entry_ts") else "")
+        L += ["", f"<b>{esc(r['kind'])}</b>",
+              f"Wallets: <b>{len(r['wallets'])}</b>",
+              "Slot: " + (f"<code>{r['slots'][0]}</code> (same slot)" if r["same_slot"]
+                          else f"<code>{r['slots'][0]}</code>–<code>{r['slots'][-1]}</code>")
+              + when]
+        cap = ("unknown" if r.get("capital_usd") is None else
+               money(r["capital_usd"]) + ("" if r["capital_known"] == len(r["wallets"])
+                                          else f" (cost known for {r['capital_known']} "
+                                               f"of {len(r['wallets'])})"))
+        L.append(f"Combined entry capital: <b>{cap}</b>")
+        if r.get("holding_usd") is not None:
+            L.append(f"Holding now: <b>{money(r['holding_usd'])}</b>")
+        if r.get("shared_funders"):
+            L += ["", "<b>Shared funder</b>"] + _wallet_lines(r["shared_funders"], 3)
+    else:
+        L += ["", f"<b>{esc(r['type'])}</b> · {esc(r['state'])}",
+              f"Wallets: <b>{len(r['wallets'])}</b>",
+              "Funder:", f"<code>{esc(r['funder'])}</code>"]
+        if r.get("capital_usd") is not None:
+            L.append(f"Combined entry capital: <b>{money(r['capital_usd'])}</b>"
+                     + ("" if r["capital_known"] == len(r["wallets"])
+                        else f" (cost known for {r['capital_known']})"))
+    L += ["", "<b>Evidence</b>"] + [f"• {esc(e)}" for e in r.get("evidence") or []]
+    if r.get("why_not_stronger"):
+        L.append(f"<i>Why not stronger: {esc(r['why_not_stronger'])}.</i>")
+    L += ["", "<b>Wallets</b>"] + _wallet_lines(r["wallets"])
+    L += ["", f"<i>{esc(c['disclaimer'])}</i>"]
     return fit(L)
 
 

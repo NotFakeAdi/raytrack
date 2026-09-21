@@ -34,35 +34,15 @@ from data.models import norm_address
 #
 # Anything not listed is treated as an ordinary wallet, and `fan_out` is
 # recorded so a reviewer can spot a funder that should be added here.
-KNOWN_EXCHANGES = {
-    "ethereum": {
-        "0x28c6c06298d514db089934071355e5743bf21d60",   # Binance 14
-        "0x21a31ee1afc51d94c2efccaa2092ad1028285549",   # Binance 15
-        "0xdfd5293d8e347dfe59e90efd55b2956a1343963d",   # Binance 16
-        "0x56eddb7aa87536c09ccc2793473599fd21a8b17f",   # Binance 17
-        "0x9696f59e4d72e237be84ffd425dcad154bf96976",   # Binance 18
-        "0x4976a4a02f38326660d17bf34b431dc6e2eb2327",   # Binance 20
-        "0xd551234ae421e3bcba99a0da6d736074f22192ff",   # Binance 2
-        "0x46340b20830761efd32832a74d7169b29feb9758",   # Crypto.com
-        "0xa9d1e08c7793af67e9d92fe308d5697fb81d3e43",   # Coinbase 10
-        "0x71660c4005ba85c37ccec55d0c4493e66fe775d3",   # Coinbase 1
-        "0x503828976d22510aad0201ac7ec88293211d23da",   # Coinbase 2
-    },
-    "base": {
-        "0x4200000000000000000000000000000000000010",   # Base bridge
-    },
-    "bnb": set(),
-    "robinhood": set(),
-    "solana": {
-        "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9",  # Binance
-        "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM",  # Coinbase
-    },
-}
+# The list itself lives in audit/known_services.py so the scan (audit/) and
+# intelligence (here) read one list rather than two that drift.
+from audit.known_services import KNOWN_EXCHANGES, is_service  # noqa: E402
 
 
 def is_exchange(chain: str, address: str) -> bool:
-    return (address or "").lower() in {a.lower()
-                                       for a in KNOWN_EXCHANGES.get(chain, set())}
+    # Delegated, and no longer lower-cased on Solana: base58 is case-sensitive,
+    # so folding it could match an address that is not the exchange.
+    return is_service(chain, address)
 
 
 # Every address below goes through `norm_address`, which folds EVM and leaves

@@ -112,6 +112,8 @@ def _audit() -> list[str]:
         "they have done since",
         "<b>/walletcheck</b> &lt;address&gt; — net worth, holdings, win rate, "
         "best and worst trades",
+        "<b>/bundle</b> · <b>/cluster</b> &lt;ca&gt; — bundle-like groups and "
+        "funding clusters from the last scan <i>(experimental)</i>",
         "",
         f"<i>A scan reads holders worth {floor}+ and any fresh or dormant "
         "one, with each one's entry and record. 1–3 minutes, one at a "

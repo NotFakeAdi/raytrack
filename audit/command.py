@@ -106,6 +106,47 @@ def get_scan(sid: str) -> dict | None:
     return entry["result"] if entry else None
 
 
+def latest_scan(ca: str) -> tuple[str, dict] | None:
+    """The newest kept scan of this contract, for /bundle and /cluster.
+
+    Scans are kept for SCAN_TTL; past that the deep dive asks for a new scan
+    rather than describing holders from an hour ago as if they were now.
+    """
+    key = (ca or "").lower()
+    best = None
+    for sid, v in _scans.items():
+        mint = ((v.get("result") or {}).get("token") or {}).get("mint") or ""
+        if mint.lower() == key and time.time() - v["at"] <= SCAN_TTL:
+            if best is None or v["at"] > best[2]:
+                best = (sid, v["result"], v["at"])
+    return (best[0], best[1]) if best else None
+
+
+def coordination_keyboard(sid: str, which: str, i: int, total: int) -> dict:
+    rows = []
+    if total > 1:
+        rows.append([
+            {"text": "‹ Prev", "callback_data": f"a:{which}:{sid}:{(i - 1) % total}"},
+            {"text": f"{i + 1}/{total}", "callback_data": "a:noop"},
+            {"text": "Next ›", "callback_data": f"a:{which}:{sid}:{(i + 1) % total}"},
+        ])
+    other = "K" if which == "B" else "B"
+    rows.append([{"text": "🔗 Clusters" if other == "K" else "⚡ Bundles",
+                  "callback_data": f"a:{other}:{sid}:0"},
+                 {"text": "↩ Summary", "callback_data": f"a:s:{sid}"}])
+    return {"inline_keyboard": rows}
+
+
+def coordination_view(sid: str, result: dict, which: str, i: int = 0
+                      ) -> tuple[str, dict]:
+    from audit import coordination as _coord
+    from audit.render import _coord_chain, coordination_card
+    c = _coord.summarize(result.get("holders") or [], _coord_chain(result))
+    rows = c.get("groups" if which == "B" else "cluster_rows") or []
+    return (coordination_card(c, result.get("token") or {}, which, i),
+            coordination_keyboard(sid, which, i, len(rows)))
+
+
 def notable(result: dict) -> list[dict]:
     return [h for h in result["holders"] if h["notable"]]
 
@@ -146,6 +187,8 @@ def tier_keyboard(result: dict, sid: str) -> dict:
             row = []
     if row:
         rows.append(row)
+    rows.append([{"text": "⚡ Bundles", "callback_data": f"a:B:{sid}:0"},
+                 {"text": "🔗 Clusters", "callback_data": f"a:K:{sid}:0"}])
     rows.append([{"text": f"Page through all {len(shown)}", "callback_data": f"a:t:{sid}:all:0"}])
     rows.append([{"text": "📋 List them all at once", "callback_data": f"a:L:{sid}"}])
     return {"inline_keyboard": rows}
@@ -1080,6 +1123,16 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
             return True
         await _safe_edit(client, tg, chat_id, mid, summary(result),
                          markup=tier_keyboard(result, parts[2]))
+        return True
+
+    if parts[1] in ("B", "K"):
+        result = get_scan(parts[2])
+        if not result:
+            await _safe_edit(client, tg, chat_id, mid, "That scan has expired. Run it again.")
+            return True
+        idx = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
+        text, kb = coordination_view(parts[2], result, parts[1], idx)
+        await _safe_edit(client, tg, chat_id, mid, text, markup=kb)
         return True
 
     if parts[1] == "L":

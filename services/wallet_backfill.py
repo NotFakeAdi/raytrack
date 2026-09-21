@@ -58,6 +58,12 @@ CHAINS = ("solana", "ethereum", "base", "bnb", "robinhood")
 REFRESH_AFTER = 6 * 3600          # a finished backfill is not re-run sooner
 STALE_RUNNING = 15 * 60           # a RUNNING row this old died with its process
 MAX_ATTEMPTS = 5
+# A PARTIAL backfill used to be final: nothing ever picked it up again, so
+# eight wallets sat at "partial" with history the providers could still serve.
+# Now it resumes, older each time from its cursor, gently and bounded:
+RESUME_AFTER = 10 * 60            # between passes over one wallet
+SWEEP_EVERY = 30 * 60             # how often an idle worker looks for work
+SWEEP_BATCH = 8                   # wallets queued per sweep, at most
 
 
 def _int_env(name: str, default: int) -> int:
@@ -70,6 +76,12 @@ def _int_env(name: str, default: int) -> int:
 
 def max_pages() -> int:
     return _int_env("BACKFILL_MAX_PAGES", 6)
+
+
+def max_total_pages() -> int:
+    """The ceiling across every pass over one wallet. Past it the backfill
+    stays PARTIAL and says more history exists -- never an unlimited crawl."""
+    return _int_env("BACKFILL_MAX_TOTAL_PAGES", 60)
 
 
 def max_days() -> int:
@@ -189,19 +201,20 @@ def next_job(now: int | None = None) -> dict | None:
     return engine.one(
         "SELECT * FROM wallet_backfills WHERE "
         "(state=? OR (state IN (?,?) AND attempts<? AND "
-        "COALESCE(next_run_ts,0)<=?) OR (state=? AND started_ts<?)) "
+        "COALESCE(next_run_ts,0)<=?) OR (state=? AND started_ts<?) "
+        "OR (state=? AND next_run_ts IS NOT NULL AND next_run_ts<=?)) "
         "ORDER BY priority ASC, requested_ts ASC LIMIT 1",
         (QUEUED, FAILED, RATE_LIMITED, MAX_ATTEMPTS, now, RUNNING,
-         now - STALE_RUNNING))
+         now - STALE_RUNNING, PARTIAL, now))
 
 
 def _claim(chain: str, addr: str, now: int) -> bool:
     return bool(engine.affected(
         "UPDATE wallet_backfills SET state=?, started_ts=?, "
         "attempts=attempts+1, error=NULL WHERE chain=? AND wallet=? AND "
-        "(state IN (?,?,?) OR (state=? AND started_ts<?))",
-        (RUNNING, now, chain, addr, QUEUED, FAILED, RATE_LIMITED, RUNNING,
-         now - STALE_RUNNING)))
+        "(state IN (?,?,?,?) OR (state=? AND started_ts<?))",
+        (RUNNING, now, chain, addr, QUEUED, FAILED, RATE_LIMITED, PARTIAL,
+         RUNNING, now - STALE_RUNNING)))
 
 
 # ----------------------------------------------------------------- writer --
@@ -813,6 +826,27 @@ async def run(chain: str, wallet: str, *, pages: int | None = None) -> dict:
         detail["age_bounded"] = True
     attempts = int(row.get("attempts") or 1)
     retry = now + min(3600, 120 * (2 ** max(0, attempts - 1)))
+    # Whether there is more, said explicitly. A PARTIAL resumes until the
+    # history starts, the pass reads nothing new (the provider has no more),
+    # or the total page ceiling -- and each of those is a different sentence.
+    resume_at = None
+    total_pages = int(row.get("pages") or 0) + int(pages or 0)
+    if state == PARTIAL:
+        if not seen:
+            detail["more_history"] = "unavailable"
+            detail["resume"] = "stopped: the last pass read nothing new"
+        elif total_pages >= max_total_pages():
+            detail["more_history"] = "exists"
+            detail["resume"] = (f"stopped at the {max_total_pages()}-page "
+                                "ceiling; more history exists")
+        else:
+            resume_at = now + RESUME_AFTER
+            detail["more_history"] = "exists"
+            detail["resume"] = "continues automatically"
+    elif state == COMPLETE:
+        detail["more_history"] = ("beyond the age bound" if
+                                  detail.get("age_bounded") else "none")
+        detail.pop("resume", None)
     detail.update({"stopped": stopped or ("page_budget" if state == PARTIAL
                                           else None),
                    "tried": tried, "holdings": holdings,
@@ -823,14 +857,17 @@ async def run(chain: str, wallet: str, *, pages: int | None = None) -> dict:
         "provider=?, cursor=?, newest_ref=?, pages=pages+?, tx_seen=tx_seen+?, "
         "trades_new=trades_new+?, transfers_new=transfers_new+?, "
         "funding_new=funding_new+?, oldest_ts=?, newest_ts=?, reached_start=?, "
-        "holdings_ts=COALESCE(?, holdings_ts), error=?, detail=? "
+        "holdings_ts=COALESCE(?, holdings_ts), error=?, detail=?, "
+        # A pass that made progress is not a failed attempt; without this a
+        # wallet resumed five times would be refused as "out of retries".
+        "attempts=CASE WHEN ? IN ('PARTIAL','COMPLETE') THEN 0 ELSE attempts END "
         "WHERE chain=? AND wallet=?",
-        (state, _now(), retry if state in (FAILED, RATE_LIMITED) else None,
+        (state, _now(), retry if state in (FAILED, RATE_LIMITED) else resume_at,
          provider_used or row.get("provider"), cursor, newest_ref, pages, seen,
          counts["trades"], counts["transfers"], counts["funding"], oldest,
          newest, 1 if reached_start else 0,
          holdings.get("at") if holdings.get("state") == "ok" else None,
-         error, engine.encode(detail), chain, addr), write=True)
+         error, engine.encode(detail), state, chain, addr), write=True)
     return status(chain, addr)
 
 
@@ -843,6 +880,7 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
     parallel would spend the day's Zerion calls twice as fast for nothing a
     human would notice.
     """
+    last_sweep = 0.0
     while not (stop and stop.is_set()):
         job = None
         try:
@@ -850,6 +888,13 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
         except Exception:                                    # noqa: BLE001
             job = None
         if not job:
+            if time.time() - last_sweep >= SWEEP_EVERY:
+                last_sweep = time.time()
+                try:
+                    if queued := sweep():
+                        print(f"[backfill] sweep queued {queued}")
+                except Exception as e:                       # noqa: BLE001
+                    print("[backfill sweep]", type(e).__name__, str(e)[:100])
             await asyncio.sleep(poll)
             continue
         try:
@@ -867,6 +912,53 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
             except Exception:                                # noqa: BLE001
                 pass
         await asyncio.sleep(0.5)
+
+
+def sweep(limit: int = SWEEP_BATCH, now: int | None = None) -> int:
+    """Queue wallets worth reconstructing that have never been read.
+
+    The providers' free quotas were configured and spending nothing, because
+    a backfill only ever started when somebody opened a wallet. This is the
+    missing caller, bounded on every side: a handful of wallets per sweep,
+    only ones with no backfill row at all (a PARTIAL resumes on its own), in
+    priority order --
+
+      2  wallets somebody is personally tracking
+      3  EVM wallets an alert named in the last day
+
+    Solana wallets an alert named are NOT swept by default: Solana history is
+    read through the Helius key, which also carries the webhook and has run
+    out once already. `BACKFILL_SWEEP_SOLANA=1` opts in.
+    """
+    now = now or _now()
+    cands: list[tuple[str, str, int, str]] = []
+    try:
+        import personal
+        cands += [("solana", a, 2, "tracked by somebody")
+                  for a in sorted(personal.tracked_addresses("solana"))]
+    except Exception:                                        # noqa: BLE001
+        pass
+    solana_ok = os.environ.get("BACKFILL_SWEEP_SOLANA", "").strip() == "1"
+    rows = engine.query(
+        "SELECT e.chain, e.wallet, MAX(e.ts) AS ts FROM watch_events e "
+        "LEFT JOIN wallet_backfills b ON b.chain=e.chain AND b.wallet=e.wallet "
+        "WHERE e.ts>? AND b.wallet IS NULL GROUP BY e.chain, e.wallet "
+        "ORDER BY ts DESC LIMIT ?", (now - 86400, limit * 4)) or []
+    cands += [(r["chain"], r["wallet"], 3, "named by an alert in the last day")
+              for r in rows if r["chain"] != "solana" or solana_ok]
+    n = 0
+    for chain, wallet, priority, why in cands:
+        if n >= limit:
+            break
+        if chain not in CHAINS:
+            continue
+        addr = norm_address(chain, wallet)
+        if not addr or get(chain, addr):
+            continue
+        request(chain, addr, priority=priority, reason=why,
+                requested_by="sweep")
+        n += 1
+    return n
 
 
 # ---------------------------------------------------------------- metrics --

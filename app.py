@@ -796,6 +796,75 @@ def drain_untracked_followups(limit: int = 200) -> int:
     return n
 
 
+# Every active watch gets a market reading at least this often, and at most
+# this many are read per pass (oldest reading first). DexScreener, Jupiter and
+# GeckoTerminal are keyless and free; thirty reads every five minutes is a
+# rounding error on any of them.
+WATCH_MARKET_EVERY = 300
+WATCH_MARKET_CAP = 30
+# When a read last FAILED, per mint. A token no index knows stores nothing,
+# so without this it looked never-read on every pass and took a slot ahead
+# of every readable token. In-process: a restart simply tries it again.
+_watch_market_failed: dict[str, float] = {}
+
+
+async def refresh_watch_markets(client, market_for, *, now: float | None = None,
+                                every: int = WATCH_MARKET_EVERY,
+                                cap: int = WATCH_MARKET_CAP) -> dict:
+    """A stored market reading for every running watch, every few minutes.
+
+    Reported with two screenshots: all six watchboard cards STALE or NO DATA,
+    Change NOT MEASURED, and a watched token's own page with no current MC,
+    no liquidity and an empty chart -- three days into a seven-day watch.
+    Nothing re-read a watched token's market: readings were stored by scans,
+    alert follow-ups and /track subscriptions only, so a watch that had not
+    alerted kept the cap it was watched at and nothing else. The one token
+    checked answered DexScreener at once.
+
+    A token whose latest stored reading is younger than `every` is skipped --
+    whoever stored it (a scan, a follow-up, this) -- so a restart does not
+    re-read the board. A failed read stores nothing, never a zero.
+    `market_for` is passed in so this is testable without a network.
+    """
+    from data import repo as _repo
+    from services import watch_service as _ws
+    now = now or time.time()
+    rows = [w for w in (_ws.listing().get("watches") or [])
+            if (w.get("seconds_left") or 0) > 0 or (w.get("until") or 0) > now]
+    if not rows:
+        return {"due": 0, "stored": 0, "failed": 0}
+    snaps = _repo.latest_snapshots([(w["chain"], w["mint"]) for w in rows]) or {}
+    from data.models import norm_address as _norm
+
+    def last(w):
+        s = snaps.get((w["chain"], _norm(w["chain"], w["mint"])))
+        return max((s or {}).get("ts") or 0,
+                   _watch_market_failed.get(w["mint"]) or 0)
+
+    due = sorted((w for w in rows if now - last(w) >= every), key=last)[:cap]
+    if not due:
+        return {"due": 0, "stored": 0, "failed": 0}
+    got = await asyncio.gather(*(market_for(client, w["mint"]) for w in due),
+                               return_exceptions=True)
+    stored = failed = 0
+    for w, m in zip(due, got):
+        if not isinstance(m, dict) or (m.get("priceUsd") is None
+                                       and m.get("marketCap") is None
+                                       and m.get("fdv") is None):
+            failed += 1
+            _watch_market_failed[w["mint"]] = now
+            continue
+        _watch_market_failed.pop(w["mint"], None)
+        _repo.snapshot_token(
+            w["chain"], w["mint"], price_usd=m.get("priceUsd"),
+            mcap_usd=(m.get("marketCap") if m.get("marketCap") is not None
+                      else m.get("fdv")),
+            liquidity_usd=m.get("liquidityUsd"), volume24h=m.get("volume24h"),
+            source=m.get("source") or "watch sweep")
+        stored += 1
+    return {"due": len(due), "stored": stored, "failed": failed}
+
+
 async def run_tracking(client, market_for, send, limit: int = 25) -> dict:
     """One pass of the tracking scheduler. The only recurring paid work left.
 
@@ -1311,6 +1380,18 @@ async def followup_worker() -> None:
                           f"calls={t['calls']} expired={t['expired']}")
             except Exception as e:
                 print("[tracking]", type(e).__name__, str(e)[:90])
+
+            # Running watches: a stored market reading every few minutes, so
+            # the watchboard and the token page say what the token is worth
+            # now rather than what it was worth when somebody typed /watch.
+            try:
+                t = await asyncio.wait_for(
+                    refresh_watch_markets(client, audit_market.market_for), 45)
+                if t.get("failed"):
+                    print(f"[watch-market] due={t['due']} stored={t['stored']} "
+                          f"failed={t['failed']}")
+            except Exception as e:
+                print("[watch-market]", type(e).__name__, str(e)[:90])
 
             # Wallet subscriptions. Free by construction -- every event is a
             # read of a row the bot already wrote -- so this runs on every

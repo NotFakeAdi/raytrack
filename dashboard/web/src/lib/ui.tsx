@@ -19,16 +19,47 @@ export function num(v: number | null | undefined, digits = 0): string {
   });
 }
 
+const SUB = "₀₁₂₃₄₅₆₇₈₉";
+
+/** A number under 1 to four significant figures. Four or more zeros after
+ *  the point are written as a subscript count -- 0.0₄3816 -- the way trading
+ *  screens do, because "$0.00039" dropped half the digits a sub-cent price
+ *  is read by, and eight zeros cannot be counted at a glance. */
+function small(a: number, sig = 4): string {
+  const [mant, exp] = a.toExponential(sig - 1).split("e");
+  const zeros = -Number(exp) - 1;
+  if (zeros < 0) return String(Number(a.toPrecision(sig)));
+  const digits = mant.replace(".", "").replace(/0+$/, "") || "0";
+  if (zeros >= 4) {
+    return `0.0${String(zeros).split("").map((d) => SUB[Number(d)]).join("")}${digits}`;
+  }
+  return `0.${"0".repeat(zeros)}${digits}`;
+}
+
+/** Money. K/M/B above a thousand; cents under a hundred; four significant
+ *  figures under a dollar. */
 export function usd(v: number | null | undefined): string {
   if (v === null || v === undefined || Number.isNaN(v)) return "—";
   const s = v < 0 ? "-" : "";
   const a = Math.abs(v);
-  if (a >= 1_000_000_000) return `${s}$${(a / 1_000_000_000).toFixed(2)}b`;
-  if (a >= 1_000_000) return `${s}$${(a / 1_000_000).toFixed(2)}m`;
-  if (a >= 1_000) return `${s}$${(a / 1_000).toFixed(1)}k`;
-  if (a >= 1) return `${s}$${a.toFixed(0)}`;
+  if (a >= 1_000_000_000) return `${s}$${(a / 1_000_000_000).toFixed(2)}B`;
+  if (a >= 1_000_000) return `${s}$${(a / 1_000_000).toFixed(2)}M`;
+  if (a >= 1_000) return `${s}$${(a / 1_000).toFixed(1)}K`;
+  if (a >= 100) return `${s}$${a.toFixed(0)}`;
+  if (a >= 1) return `${s}$${a.toFixed(2)}`;
   if (a === 0) return "$0";
-  return `${s}$${a.toPrecision(2)}`;
+  return `${s}$${small(a)}`;
+}
+
+/** A token's unit price: always four significant figures, never K/M. */
+export function price(v: number | null | undefined): string {
+  if (v === null || v === undefined || Number.isNaN(v)) return "—";
+  const a = Math.abs(v);
+  if (a === 0) return "$0";
+  const s = v < 0 ? "-" : "";
+  if (a >= 1000) return `${s}$${a.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+  if (a >= 1) return `${s}$${Number(a.toPrecision(4))}`;
+  return `${s}$${small(a)}`;
 }
 
 export function pct(v: number | null | undefined): string {
@@ -69,14 +100,16 @@ export function Countdown({ until }: { until: number | null | undefined }) {
   if (!until) return <span className="muted">—</span>;
   const left = Math.max(0, until - Math.floor(Date.now() / 1000));
   if (left === 0) return <span className="bad">ended</span>;
-  const h = Math.floor(left / 3600);
+  const d = Math.floor(left / 86400);
+  const h = Math.floor((left % 86400) / 3600);
   const m = Math.floor((left % 3600) / 60);
   const s = left % 60;
   const urgent = left < 300;
+  const p = (n: number) => String(n).padStart(2, "0");
+  // Days past a day: "141:05:37" read as a clock time, not as six days left.
   return (
-    <span className={`mono countdown ${urgent ? "warn" : ""}`}>
-      {String(h).padStart(2, "0")}:{String(m).padStart(2, "0")}:
-      {String(s).padStart(2, "0")}
+    <span className={`mono countdown ${urgent ? "warn" : ""}`} title="time left">
+      {d > 0 ? `${d}d ${h}h ${p(m)}m` : `${p(h)}:${p(m)}:${p(s)}`}
     </span>
   );
 }

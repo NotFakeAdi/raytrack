@@ -13,13 +13,14 @@ import {
   Body,
   Chain,
   Countdown,
-  DataState,
   Freshly,
   Missing,
   Panel,
   Stat,
   ago,
   num,
+  pct,
+  price,
   short,
   usd,
 } from "../lib/ui";
@@ -45,9 +46,18 @@ interface W {
   watch_state?: "ACTIVE" | "ENDED";
 }
 
-function Move({ v }: { v: number | null | undefined }) {
-  if (v == null) return <span className="muted">—</span>;
-  return <span className={v >= 0 ? "ok" : "bad"}>{v > 0 ? "+" : ""}{v}%</span>;
+function Move({ v, why = "the last reading carried no move for this window" }: {
+  v: number | null | undefined; why?: string;
+}) {
+  if (v == null) return <span className="muted" title={why}>—</span>;
+  return <span className={v >= 0 ? "ok" : "bad"}>{pct(v)}</span>;
+}
+
+/** A figure the card has no reading for. Short, because a third of a card
+ *  cannot hold NOT MEASURED -- it was clipped to "NOT MEASUR" -- with the
+ *  reason on hover. */
+function NoRead({ why }: { why: string }) {
+  return <i className="wcard-none" title={why}>no reading</i>;
 }
 
 function span(started: number | null, until: number): string {
@@ -109,86 +119,86 @@ export default function Live() {
                   key={w.mint}
                   className={`wcard ${w.seconds_left < 600 ? "ending" : ""}`}
                 >
+                  {/* Two rows: the name and the time left, then the states.
+                      On one row the symbol was the only thing allowed to
+                      shrink, and it shrank to nothing -- cards showed "|". */}
                   <div className="wcard-top">
-                    <span className="wcard-sym">{w.symbol ?? short(w.mint, 6, 4)}</span>
-                    <Chain chain={w.chain} />
-                    <span className="small muted" title="The watch itself: it runs until the countdown ends, whatever the market data says.">
-                      watch {w.watch_state === "ENDED" ? "ended" : "active"}
+                    <span className="wcard-sym" title={w.name ?? undefined}>
+                      {w.symbol || short(w.mint, 6, 4)}
                     </span>
-                    <span className="small muted">· market</span>
-                    <MarketBadge m={w.market_state} />
                     <span style={{ marginLeft: "auto" }}>
                       <Countdown until={w.until} />
                     </span>
                   </div>
-                  <div className="addr mono small muted">{short(w.mint, 10, 8)}</div>
+                  <div className="wcard-meta">
+                    <Chain chain={w.chain} />
+                    <span className="small muted" title="The watch itself: it runs until the countdown ends, whatever the market data says.">
+                      {span(w.started, w.until)} watch{w.watch_state === "ENDED" ? " · ended" : ""}
+                    </span>
+                    <MarketBadge m={w.market_state} />
+                    <span className="addr mono small muted" style={{ marginLeft: "auto" }}>
+                      {short(w.mint, 6, 6)}
+                    </span>
+                  </div>
 
                   {/* §10. What a trader looks at, from STORED readings.
                       Every figure is dated, because a stored price without
                       its age is a stale number wearing a current label. */}
                   <div className="wcard-grid">
                     <div className="wcard-cell">
-                      <b className="small">
+                      <b>
                         {w.market?.mcap_usd != null
                           ? usd(w.market.mcap_usd)
-                          : <DataState state="not_measured" />}
+                          : <NoRead why="no market reading is stored for this token yet" />}
                       </b>
-                      <span>mc now</span>
+                      {/* "now" only while it is: a 25-hour-old cap is not. */}
+                      <span>{w.market && w.freshness !== "LIVE" ? `mc · ${ago(w.market.ts)} ago` : "mc now"}</span>
                     </div>
                     <div className="wcard-cell">
-                      <b className="small">{usd(w.mcap_at_watch)}</b>
+                      <b>{w.mcap_at_watch != null ? usd(w.mcap_at_watch)
+                        : <NoRead why="no cap was read when the watch started" />}</b>
                       <span>mc at watch</span>
                     </div>
                     <div className="wcard-cell">
-                      <b className={`small ${(w.mcap_change_pct ?? 0) >= 0 ? "ok" : "bad"}`}>
+                      <b className={(w.mcap_change_pct ?? 0) >= 0 ? "ok" : "bad"}>
                         {w.mcap_change_pct == null
-                          ? <DataState state="not_measured" />
-                          : `${w.mcap_change_pct > 0 ? "+" : ""}${w.mcap_change_pct}%`}
+                          ? <NoRead why="needs both a cap at watch and a current cap" />
+                          : pct(w.mcap_change_pct)}
                       </b>
-                      <span>change</span>
+                      <span>since watch</span>
                     </div>
                     <div className="wcard-cell">
-                      <b className="small">
+                      <b>
                         {w.market?.liquidity_usd != null
                           ? usd(w.market.liquidity_usd)
-                          : <DataState state="not_measured" />}
+                          : <NoRead why="the last reading carried no liquidity" />}
                       </b>
                       <span>liquidity</span>
                     </div>
                     <div className="wcard-cell">
-                      <b className="small">
+                      <b title={w.market?.price_usd != null ? `$${w.market.price_usd}` : undefined}>
                         {w.market?.price_usd != null
-                          ? usd(w.market.price_usd)
-                          : <DataState state="not_measured" />}
+                          ? price(w.market.price_usd)
+                          : <NoRead why="the last reading carried no price" />}
                       </b>
                       <span>price</span>
-                    </div>
-                    <div className="wcard-cell">
-                      <b className="small"><Move v={w.change?.m5} /></b>
-                      <span>5m</span>
-                    </div>
-                    <div className="wcard-cell">
-                      <b className="small"><Move v={w.change?.h1} /></b>
-                      <span>1h</span>
-                    </div>
-                    <div className="wcard-cell">
-                      <b className="small"><Move v={w.change?.h24} /></b>
-                      <span>24h</span>
                     </div>
                     <div className="wcard-cell">
                       <b>{num(w.alerts)}</b>
                       <span>alerts</span>
                     </div>
-                    <div className="wcard-cell">
-                      <b className="small">{span(w.started, w.until)}</b>
-                      <span>duration</span>
+                    <div className="wcard-cell wcard-moves">
+                      <b>
+                        <span><em>5m</em> <Move v={w.change?.m5} /></span>
+                        <span><em>1h</em> <Move v={w.change?.h1} /></span>
+                        <span><em>24h</em> <Move v={w.change?.h24} /></span>
+                      </b>
                     </div>
                   </div>
-                  {w.market && (
-                    <span className="small muted" title="The bot's last reading. Opening this page does not fetch a new one.">
-                      read {ago(w.market.ts)} ago · {num(w.rooms)} room{w.rooms === 1 ? "" : "s"}
-                    </span>
-                  )}
+                  <span className="small muted" title="The bot's last reading. Opening this page does not fetch a new one.">
+                    {w.market ? `read ${ago(w.market.ts)} ago` : "never read"}
+                    {" · "}{num(w.rooms)} room{w.rooms === 1 ? "" : "s"}
+                  </span>
 
                   <Missing signals={w.missing_signals} />
 

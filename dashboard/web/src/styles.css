@@ -573,8 +573,26 @@ button.danger:hover { background: rgba(248, 113, 113, 0.14); border-color: var(-
 .wcard-cell b { display: block; font-size: 15px; font-weight: 700;
   font-variant-numeric: tabular-nums; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
-.wcard-cell span { font-size: 10px; color: var(--muted); text-transform: uppercase;
+/* `>`: the label only. A descendant rule also caught the NOT MEASURED badge
+   inside the figure -- a span too -- and clipped it to "NOT MEASUR". */
+.wcard-cell > span { font-size: 10px; color: var(--muted); text-transform: uppercase;
   letter-spacing: 0.8px; }
+.wcard-none { font-style: normal; font-size: 12px; font-weight: 500; color: var(--muted); }
+.wcard-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0;
+  margin-top: -4px; }
+.wcard-top .wcard-sym { flex: 1 1 auto; }
+.wcard-moves { grid-column: 1 / -1; }
+.wcard-moves b { display: flex; gap: 18px; font-size: 13px; }
+.wcard-moves em { font-style: normal; font-size: 10px; color: var(--muted);
+  text-transform: uppercase; letter-spacing: 0.8px; margin-right: 4px; }
+/* Two columns in a narrow CARD: a third of a 340px card cut "$0.0003912"
+   to "$0.0003..." -- precision lost to layout. The card's own width, not the
+   page's: a tablet shows two narrow cards on a wide page. After the base
+   rule, so it wins. */
+.wcard { container: wcard / inline-size; }
+@container wcard (max-width: 380px) {
+  .wcard-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .wcard-foot { display: flex; align-items: center; gap: 8px; margin-top: auto;
   padding-top: 8px; border-top: 1px solid var(--line-soft); flex-wrap: wrap; }
 .countdown { font-size: 14px; font-weight: 650; letter-spacing: 0.5px; }

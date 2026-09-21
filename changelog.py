@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.174",
+        "headline": "Watches keep a current market reading; cleaner numbers",
+        "fixed": [
+            "<b>Every running watch is re-read every five minutes</b>, so the "
+            "Watchboard and the token page show the cap, price and liquidity "
+            "now — not what they were when the watch started, or nothing.",
+            "<b>Change since watch</b> is shown whenever both caps are known.",
+        ],
+        "changed": [
+            "<b>Numbers read like a trading screen</b>: $386.9K, $2.07M; "
+            "prices to four figures ($0.0003912, $0.0₄3816); countdowns past "
+            "a day in days (5d 21h 05m); a short \"no reading\" instead of a "
+            "clipped badge.",
+        ],
+    },
+    {
         "version": "2026.09.22.173",
         "headline": "Entry and exit market cap on every priced trade",
         "fixed": [

@@ -427,8 +427,11 @@ def watches(scope: str = Query("active"), chain: str | None = None,
                 "volume24h": row.get("volume24h"),
                 "source": row.get("source") or "market index"}
             now_mc = w["market"]["mcap_usd"]
-            w["mcap_change_pct"] = (round((now_mc - at) / at * 100.0, 1)
-                                    if at and now_mc and at > 0 else None)
+        # From whichever reading won, the stored one included. It was only
+        # set in the cache branch, so a card with MC now $386.9k and MC at
+        # watch $474.5k said Change NOT MEASURED beside the two numbers.
+        w["mcap_change_pct"] = (round((now_mc - at) / at * 100.0, 1)
+                                if at and now_mc and at > 0 else None)
         w["change"] = ({"m5": row.get("change5m"), "h1": row.get("change1h"),
                         "h24": row.get("change24h")} if row else None)
         # LIVE while the reading is younger than the tracking cadence, STALE

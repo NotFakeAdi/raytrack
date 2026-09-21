@@ -30352,6 +30352,104 @@ def test_wins_and_losses_show_entry_and_exit_mc_without_a_market_reading():
 
 
 @_restores_admin_env
+def test_running_watches_get_a_market_reading_every_few_minutes():
+    """Reported with two screenshots: every watchboard card STALE or NO DATA,
+    "NOT MEASUR" clipped in half the cells, Change NOT MEASURED beside MC now
+    $386.9k and MC at watch $474.5k, countdowns like 141:05:37, a price of
+    $0.00039, and a watched token's own page with no current MC or liquidity
+    three days into its watch. Nothing re-read a watched token's market, and
+    the change was only worked out when the reading came from the cache.
+
+    Now a pass stores a reading for each running watch whose latest one is
+    older than five minutes (oldest first, capped), a failed read stores
+    nothing, the change comes from whichever reading won, and the card
+    formats: K/M/B, four significant figures on a price, days on a countdown,
+    and a short "no reading" instead of a clipped badge."""
+    import asyncio
+    import io
+    import os
+    import app
+    from audit import market as am
+    from data import engine, repo
+    from services import watch_service as ws
+    _fresh_store()
+    now = int(time.time())
+    A, B, C = ("WatchA" + "a" * 38, "WatchB" + "b" * 38, "WatchC" + "c" * 38)
+    rows = [{"mint": m, "chain": "solana", "symbol": None, "name": None,
+             "pool": None, "until": now + 3 * 86400, "seconds_left": 3 * 86400,
+             "started": now - 4 * 86400, "alerts": 0, "mcap_at_watch": 474_500.0,
+             "rooms": 1, "chats": [1], "missing_signals": []} for m in (A, B, C)]
+    repo.snapshot_token("solana", B, price_usd=0.001, mcap_usd=1_000_000.0)
+    asked = []
+
+    async def market_for(client, mint):
+        asked.append(mint)
+        if mint == C:
+            return None                        # the index had nothing
+        return {"priceUsd": 0.000386, "marketCap": 386_900.0,
+                "liquidityUsd": 96_400.0, "source": "dexscreener"}
+
+    saved = ws.listing
+    ws.listing = lambda chat_id=None: {"ok": True, "watches": [dict(r) for r in rows]}
+    app._watch_market_failed.clear()
+    try:
+        got = asyncio.run(app.refresh_watch_markets(None, market_for, now=now))
+        check("only watches with no fresh reading are read",
+              (sorted(asked), got), (sorted([A, C]),
+                                     {"due": 2, "stored": 1, "failed": 1}))
+        check("a failed read stores nothing, never a zero",
+              engine.query("SELECT COUNT(*) AS n FROM token_performance_snapshots "
+                           "WHERE token=?", (C,))[0]["n"], 0)
+        asked.clear()
+        again = asyncio.run(app.refresh_watch_markets(None, market_for,
+                                                      now=now + 60))
+        check("a second pass inside five minutes reads nothing -- not even the "
+              "failure, which cools down instead of taking a slot every pass",
+              (asked, again["due"]), ([], 0))
+        asked.clear()
+        app._watch_market_failed[C] = now + 1000     # failed most recently
+        engine.execute("UPDATE token_performance_snapshots SET ts=? WHERE token=?",
+                       (now - 600, B), write=True)     # B read before A
+        asyncio.run(app.refresh_watch_markets(None, market_for, cap=1,
+                                              now=now + 3600))
+        check("the cap takes the oldest attempt first", asked, [B])
+
+        # The route: Change from a STORED reading, not only a cached one.
+        os.environ["ADMIN_API_TOKEN"] = "watch-mkt-token"
+        for m in (A, B, C):
+            am._cache.pop(m, None)
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from dashboard import api as dapi
+        dapi._RESPONSE_CACHE.clear()
+        web = FastAPI()
+        web.include_router(dapi.router)
+        body = TestClient(web).get(
+            "/admin/api/watches",
+            headers={"Authorization": "Bearer watch-mkt-token"}).json()
+        card = next(w for w in body["watches"] if w["mint"] == A)
+        check("the change is worked out from the stored reading",
+              (card["market"]["mcap_usd"], card["mcap_change_pct"]),
+              (386_900.0, -18.5))
+    finally:
+        ws.listing = saved
+    src = io.open("app.py", encoding="utf-8").read()
+    check("and the worker runs the pass",
+          "refresh_watch_markets(client, audit_market.market_for)" in src, True)
+    ui = io.open("dashboard/web/src/lib/ui.tsx", encoding="utf-8").read()
+    check("money uses K/M/B and a price keeps four figures",
+          ("toFixed(2)}M`" in ui, "export function price(" in ui,
+           "0.0${" in ui), (True, True, True))
+    check("a countdown past a day is in days", "`${d}d ${h}h ${p(m)}m`" in ui, True)
+    page = io.open("dashboard/web/src/pages/Live.tsx", encoding="utf-8").read()
+    check("the card prices with price() and never draws a clipped badge",
+          ("price(w.market.price_usd)" in page, "DataState" in page), (True, False))
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    check("the cell label rule no longer reaches the figure",
+          (".wcard-cell > span" in css, ".wcard-cell span {" in css), (True, False))
+
+
+@_restores_admin_env
 def test_the_auth_check_says_yes_only_to_the_live_token():
     """The login gate asks /auth/check before it mounts the dashboard. It
     must answer exactly as every guarded route does: 401 with no or a wrong

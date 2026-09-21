@@ -29512,6 +29512,67 @@ def test_old_partials_are_scheduled_and_solscan_is_probed_once():
           "probe_plan()" in inspect.getsource(app.backfill_worker), True)
 
 
+def test_wallet_dna_is_descriptive_and_behaviour_is_against_its_own_baseline():
+    """Parts 24 and 25. The fingerprint carries its sample on every line and
+    states what it cannot measure; it does not re-measure what the ledger's
+    behaviour section already does (entry cap, size, hold). Behaviour change
+    compares the latest week with THIS wallet's history and reports baseline,
+    current, deviation and sample -- never an intent, and nothing at all on
+    too thin a baseline."""
+    import time
+    from data import engine
+    from services import wallet_dna
+    _fresh_store()
+    now = int(time.time())
+    day = 86400
+    W = "DnaWallet" + "d" * 35
+    n = [0]
+
+    def trade(tok, side, usd, ago_days):
+        n[0] += 1
+        engine.execute(
+            "INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,price_usd,"
+            "ts,source) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("solana", f"t{n[0]}", W, tok, side, 1, usd, usd, now - ago_days * day,
+             "test"), write=True)
+
+    for i in range(8):
+        trade(f"T{i}", "buy", 100.0, 60 - i * 5)
+    trade("T0", "sell", 150.0, 18)
+    trade("T0", "buy", 90.0, 15)                    # re-entry after selling out
+    trade("BIG", "buy", 1000.0, 2)                   # 10x its median buy
+
+    d = wallet_dna.dna("solana", W)
+    check("re-entries come from the trade sequence", d["reentries"]["value"], 1)
+    check("every line carries its sample", d["reentries"]["sample"], 11)
+    check("what it cannot join says so",
+          (d["launchpads"]["state"], bool(d["launchpads"]["why"])),
+          ("insufficient", True))
+    check("it does not re-measure the ledger's behaviour",
+          any(k in d for k in ("entry_mcap", "position_size_usd", "hold_days")),
+          False)
+    check("there is no score", any("score" in k for k in d), False)
+
+    b = wallet_dna.behaviour("solana", W)
+    big = [c for c in b["changes"] if c["kind"] == "unusually large buy"]
+    check("a buy 10x its own median is flagged", len(big), 1)
+    check("with baseline, current, deviation and sample",
+          (big[0]["baseline"], big[0]["current"], big[0]["deviation"],
+           big[0]["sample"]), ("median buy $100", "$1,000", "10.0x", 9))
+    check("and no claim of intent",
+          any(w in str(b).lower() for w in ("insider", "manipulat", "dump")),
+          False)
+    _fresh_store()
+    thin = wallet_dna.behaviour("solana", W)
+    check("too thin a baseline says so and flags nothing",
+          (thin["state"], thin["changes"]), ("insufficient", []))
+    import inspect
+    from services import wallet_terminal
+    src = inspect.getsource(wallet_terminal.intelligence)
+    check("the wallet page carries both",
+          ('out["dna"]' in src, 'out["behaviour_change"]' in src), (True, True))
+
+
 @_restores_admin_env
 def test_the_auth_check_says_yes_only_to_the_live_token():
     """The login gate asks /auth/check before it mounts the dashboard. It

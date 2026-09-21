@@ -1284,3 +1284,61 @@ export function Activity({ chain, a, kind, onKind }: {
     </Panel>
   );
 }
+
+function share(l: { value: number | null; why: string; sample: number }) {
+  return l.value == null
+    ? <span className="muted" title={l.why}>{l.why || "not measured"}</span>
+    : <span>{(l.value * 100).toFixed(0)}% <span className="muted">of {l.sample}</span></span>;
+}
+
+/** Part 24: how it trades, beside the entry/exit behaviour. No score. */
+export function WalletDNAPanel({ d }: { d?: import("../lib/walletintel").WalletDNA }) {
+  if (!d) return null;
+  return (
+    <Panel title="Wallet DNA" note={d.note}>
+      <div className="stats tight">
+        <Stat label="Builds positions (DCA)" value={share(d.dca_share)}
+              hint="share of positions bought in more than one buy" />
+        <Stat label="Sells in parts" value={share(d.partial_exit_share)}
+              hint="of positions it has sold from, the share still partly held" />
+        <Stat label="Re-entries" value={num(d.reentries.value)}
+              hint="buys of a token after selling out of it" />
+        <Stat label="Concentration"
+              value={d.concentration.value == null
+                ? <span className="muted">{d.concentration.why}</span>
+                : `${(d.concentration.value * 100).toFixed(0)}% in one`}
+              hint="largest open position's cost over all open cost" />
+        <Stat label="Recent activity"
+              value={`${num(d.recent.trades_7d)} / ${num(d.recent.trades_30d)}`}
+              hint="trades in the last 7 / 30 days" />
+        <Stat label="Chains" value={d.chains.map((c) => `${c.chain} ${c.trades}`).join(" · ") || "—"} />
+        <Stat label="Funding"
+              value={d.funding.edges
+                ? `${num(d.funding.edges)} in · ${num(d.funding.from_exchange)} from exchanges`
+                : <span className="muted">no funding recorded</span>} />
+        <Stat label="Launchpads" value={<span className="muted">{d.launchpads.why}</span>} />
+      </div>
+    </Panel>
+  );
+}
+
+/** Part 25: the latest activity against its own baseline. */
+export function BehaviourChangePanel({ b }: { b?: import("../lib/walletintel").BehaviourChange }) {
+  if (!b) return null;
+  return (
+    <Panel title="Behaviour change" note={b.note}>
+      {b.changes.length ? (
+        <Table
+          dense
+          head={["What changed", "Baseline", "Now", "Deviation", "Sample", "When"]}
+          rows={b.changes.map((c) => [
+            c.kind, c.baseline, c.current, <b key="d">{c.deviation}</b>,
+            num(c.sample), `${ago(c.ts)} ago`,
+          ])}
+        />
+      ) : (
+        <p className="muted">{b.why}</p>
+      )}
+    </Panel>
+  );
+}

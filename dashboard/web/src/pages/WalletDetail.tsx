@@ -37,10 +37,10 @@ import { Meter } from "../lib/charts";
 import { Term } from "../lib/glossary";
 import { Dossier, Tracking, exportWallet, type Status } from "../lib/intel";
 import {
-  Activity, AlertHistory, Behaviour, Coverage, Deployments, DormantEvidence,
+  Activity, AlertHistory, Behaviour, BehaviourChangePanel, Coverage, Deployments, DormantEvidence,
   FinancialSnapshot, FoundBecause, FreshieEvidence, Funding, Inflows, Outcomes,
   Performance, Positions, ReconciliationNotes, Replay, TokenPerformance,
-  TopHoldings, TradeLedger, dur,
+  TopHoldings, TradeLedger, WalletDNAPanel, dur,
 } from "../components/WalletIntel";
 import { api } from "../lib/api";
 import Pager from "../components/Pager";
@@ -348,6 +348,10 @@ export default function WalletDetail() {
 
             <section id="behaviour">
               <Behaviour b={w.behaviour} />
+              <div className="grid two">
+                <WalletDNAPanel d={w.dna} />
+                <BehaviourChangePanel b={w.behaviour_change} />
+              </div>
             </section>
 
             <section id="network">

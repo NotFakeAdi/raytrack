@@ -16,6 +16,19 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.161",
+        "headline": "Wallet DNA and behaviour changes on every wallet page",
+        "added": [
+            "<b>Wallet DNA</b> on the dashboard's wallet page: how often it "
+            "builds positions in several buys, sells in parts, re-enters, how "
+            "concentrated it is, its chains, recent activity and funding — "
+            "each with its sample, and no score.",
+            "<b>Behaviour change</b>: an unusually large buy, a burst of "
+            "trading, a return after a long gap or a new chain, each shown "
+            "against the wallet's own history — never a guess at intent.",
+        ],
+    },
+    {
         "version": "2026.09.22.160",
         "headline": "Wallet histories stuck at \"partial\" start filling in",
         "fixed": [

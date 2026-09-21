@@ -387,6 +387,10 @@ export interface Intel {
     summary: Record<string, number | null>;
     state: string; why?: string; note?: string;
   };
+  /** Parts 24/25: descriptive fingerprint and deviations from its own
+   *  baseline. Optional: older API responses have neither. */
+  dna?: WalletDNA;
+  behaviour_change?: BehaviourChange;
   behaviour: {
     entry: Record<string, unknown> & {
       measured: number; median_mcap: number | null; avg_mcap: number | null;
@@ -554,4 +558,35 @@ export interface Reconciliation {
     value: number | null; source?: string | null; at?: number | null;
     age?: number | null; coverage?: string | null; state?: string | null;
   } | null>;
+}
+
+export interface DNALine {
+  value: number | null;
+  sample: number;
+  unit: string;
+  state: string;
+  why: string;
+}
+
+export interface WalletDNA {
+  sample: { trades: number; buys: number; positions: number; closed: number };
+  dca_share: DNALine;
+  reentries: DNALine;
+  partial_exit_share: DNALine;
+  concentration: DNALine;
+  chains: { chain: string; trades: number }[];
+  recent: { trades_7d: number; trades_30d: number };
+  funding: { edges: number; from_exchange: number;
+             first: { src: string; usd: number | null; ts: number } | null };
+  launchpads: DNALine;
+  note: string;
+}
+
+export interface BehaviourChange {
+  changes: { kind: string; baseline: string; current: string;
+             deviation: string; sample: number; ts: number; token?: string }[];
+  baseline_buys: number;
+  state: string;
+  why: string;
+  note?: string;
 }

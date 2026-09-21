@@ -45,7 +45,7 @@ SECTIONS = (
     "profile", "discovery", "financials", "performance", "holdings",
     "positions", "outcomes", "tokens", "trades", "activity", "freshie",
     "dormant", "inflows", "behaviour", "funding", "relationships",
-    "deployments", "alerts", "coverage",
+    "deployments", "alerts", "coverage", "dna", "behaviour_change",
 )
 
 # Bounds. One wallet, opened deliberately, may be expensive; it may not be
@@ -1570,6 +1570,14 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
         out["inflows"] = inflows(chain, addr, book)
     if "behaviour" in want:
         out["behaviour"] = ledger.behaviour(book)
+    # Parts 24/25: how it trades, and whether it just stopped trading like
+    # itself. Read from stored rows only -- no provider call.
+    if "dna" in want or "behaviour_change" in want:
+        from services import wallet_dna as _dna
+        if "dna" in want:
+            out["dna"] = _dna.dna(chain, addr)
+        if "behaviour_change" in want:
+            out["behaviour_change"] = _dna.behaviour(chain, addr)
     if "funding" in want:
         out["funding"] = funding(chain, addr)
     if "relationships" in want:

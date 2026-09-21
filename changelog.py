@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.159",
+        "headline": "No stale tracking updates, and no silent failures",
+        "fixed": [
+            "<b>Stopping or changing tracking while a check is running</b> no "
+            "longer lets that check send its update.",
+            "<b>A command that fails now says so</b> in one short line, "
+            "instead of silence — and never shows the error itself.",
+        ],
+    },
+    {
         "version": "2026.09.22.158",
         "headline": "Alerts lead with what happened; Discovery looks past the biggest bags",
         "changed": [

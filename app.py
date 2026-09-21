@@ -898,6 +898,32 @@ async def run_tracking(client, market_for, send, limit: int = 25) -> dict:
             continue
 
         out["events"] += 1
+        # The final recheck, one step before the send (Part 69). The check
+        # above can take seconds; a room that pressed Stop, or saved new
+        # settings, in that time has a different subscription now, and the
+        # old one must not speak. `starts_at` IS the version: every save
+        # stamps a new one.
+        version = int(sub.get("starts_at") or 0)
+        eid = f"tracking:{sub['id']}:{version}:{int(time.time()) // 60}"
+        ledger = dict(entity=sub["token"], subscription=f"tracking:{sub['id']}",
+                      version=version)
+        try:
+            live_sub = tracking_service.dt.get(sub["chat_id"], sub["chain"],
+                                               sub["token"]) or {}
+        except Exception:                                    # noqa: BLE001
+            live_sub = {}
+        if (live_sub.get("status") != tracking_service.ACTIVE
+                or int(live_sub.get("starts_at") or 0) != version):
+            db.notify_skip(sub["chat_id"], eid, "tracking",
+                           "stopped or changed before send", **ledger)
+            tracking_service.record_check(
+                sub, result=tracking_service.EVENT_TRIGGERED, next_check_ts=nxt,
+                provider_calls=calls, events=[e.get("event") for e in events],
+                detail="superseded before send")
+            continue
+        nid = db.notify_claim(sub["chat_id"], eid, "tracking", **ledger)
+        if not nid:
+            continue
         text = audit_render.tracking_update(sub, events, market)
         ok = False
         try:
@@ -917,6 +943,10 @@ async def run_tracking(client, market_for, send, limit: int = 25) -> dict:
             ok = bool((sent or {}).get("ok"))
         except Exception as e:
             print("[tracking send]", type(e).__name__, str(e)[:90])
+        if ok:
+            db.notify_sent(nid)
+        else:
+            db.notify_suppressed(nid, "telegram refused")
         if ok:
             out["sent"] += 1
             # A crossing is remembered only once it has actually been told to
@@ -1204,6 +1234,9 @@ async def followup_worker() -> None:
                 # as a failure would put a phantom error on /health.
                 if not tracking_service.wants(f["chat_id"], "solana", f["mint"],
                                               created_ts=f.get("created_ts")):
+                    db.notify_skip(f["chat_id"], f"followup:{fid}", "followup",
+                                   "not tracked, or queued before tracking "
+                                   "was switched on", entity=f["mint"])
                     db.followup_untracked(fid)
                     print(f"[followup] id={fid} mint={f['mint'][:10]} "
                           f"chat={f['chat_id']} closed: nobody tracks it")
@@ -1226,6 +1259,17 @@ async def followup_worker() -> None:
                     # never fired on a refusal and the finally marked the
                     # follow-up done -- the update vanished with no log line at
                     # all. This is the whole bug.
+                    # Ledgered per attempt: the follow-up table already
+                    # guarantees once-only, and a retry must not be refused
+                    # as its own duplicate.
+                    nid = db.notify_claim(f["chat_id"], f"followup:{fid}:{attempts}",
+                                          "followup", entity=f["mint"])
+                    if nid:
+                        if (sent or {}).get("ok"):
+                            db.notify_sent(nid)
+                        else:
+                            db.notify_suppressed(nid, str((sent or {}).get(
+                                "description") or "telegram refused")[:120])
                     if (sent or {}).get("ok"):
                         db.followup_sent(fid)
                     else:
@@ -1813,6 +1857,24 @@ def _fresh_update(upd: dict) -> bool:
     return True
 
 
+FAILURE_TEXT = ("⚠️ <b>UNAVAILABLE</b>\n\nThat did not work on my side, and "
+                "nothing was changed.\n<i>Try again in a moment. The error is "
+                "logged for the owner.</i>")
+
+
+async def _tell_failure(client, upd: dict) -> None:
+    """A command that crashed answers in one compact line -- never silence
+    (which looks exactly like a dead bot) and never the exception, whose text
+    can carry a provider URL, a key or a stack of internals."""
+    try:
+        m = upd.get("message") or upd.get("edited_message") or {}
+        chat_id = (m.get("chat") or {}).get("id")
+        if chat_id and str(m.get("text") or "").startswith("/"):
+            await commands.reply(client, chat_id, FAILURE_TEXT, m.get("message_id"))
+    except Exception as e:                                   # noqa: BLE001
+        print("[telegram] could not report the failure:", type(e).__name__)
+
+
 @app.post("/telegram")
 async def telegram(req: Request):
     if TG_SECRET and not hmac.compare_digest(
@@ -1838,6 +1900,7 @@ async def telegram(req: Request):
     except Exception as e:                # a bad update must never 500 Telegram
         ok, err = False, type(e).__name__
         print("[telegram]", type(e).__name__, e)
+        await _tell_failure(client, upd)
     # Who used what, recorded here rather than inside the router.
     #
     # The router has around thirty early returns -- a locked chat, a gate

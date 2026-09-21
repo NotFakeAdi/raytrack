@@ -29377,6 +29377,94 @@ def test_discovery_profiles_cohorts_not_just_the_biggest_bags():
           "cohort members first" in out["stages"]["selection"], True)
 
 
+def test_a_crashed_command_answers_briefly_and_never_with_the_error():
+    """A command that raised used to answer with silence -- which looks exactly
+    like a dead bot -- and the brief forbids the other extreme too: no
+    traceback, no AttributeError, no provider URL on Telegram. One compact
+    UNAVAILABLE line, and the exception stays in the log."""
+    import asyncio
+    import app
+    import commands
+    sent = []
+    real = commands.reply
+
+    async def fake_reply(client, chat_id, text, reply_to=None, markup=None):
+        sent.append((chat_id, text))
+
+    commands.reply = fake_reply
+    try:
+        asyncio.run(app._tell_failure(None, {"message": {
+            "chat": {"id": 5}, "message_id": 1, "text": "/add something"}}))
+        check("the person is told it failed", len(sent), 1)
+        check("in the compact form", "UNAVAILABLE" in sent[0][1], True)
+        check("with no exception text",
+              any(w in sent[0][1] for w in ("Error", "Traceback", "http")), False)
+        sent.clear()
+        asyncio.run(app._tell_failure(None, {"message": {
+            "chat": {"id": 5}, "message_id": 2, "text": "just chatting"}}))
+        check("plain chat that failed is not answered", sent, [])
+    finally:
+        commands.reply = real
+    import inspect
+    check("the dispatcher calls it on failure",
+          "await _tell_failure(client, upd)" in inspect.getsource(app.telegram),
+          True)
+
+
+def test_tracking_that_stops_mid_check_sends_nothing():
+    """Part 69: TRACK -> check running -> STOP TRACKING -> the check finishes:
+    NO SEND. And a settings change that re-saves the subscription while the
+    old check runs must not let the OLD rule speak. The final recheck reads
+    the live row one step before the send; the notification ledger says why
+    it was suppressed."""
+    import asyncio
+    import os
+    import sqlite3
+    import tempfile
+    import time
+    import db
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "trk.db"))
+    from data import engine, tracking as dt
+    from services import tracking_service as ts
+    import app as appmod
+    saved = db._shared
+    db._shared = sqlite3.connect(os.path.join(tempfile.mkdtemp(), "l.db"),
+                                 check_same_thread=False)
+    db._shared.row_factory = sqlite3.Row
+    db._shared.executescript(db.SCHEMA)
+    CHAT, TOK = -1005, "So1TrkStop" + "p" * 34
+    try:
+        ts.enable(CHAT, "solana", TOK, duration="7d", intervals=["15m"],
+                  events=["liquidity_move"], thresholds={"liquidity_pct": 25.0})
+        row = dt.get(CHAT, "solana", TOK)
+        ts.set_baseline(row["id"], ts.baseline_from(
+            {"priceUsd": 1.0, "marketCap": 826_000.0, "liquidityUsd": 98_600.0}))
+        engine.execute("UPDATE tracking SET next_check_ts=? WHERE id=?",
+                       (int(time.time()) - 5, row["id"]), write=True)
+        sent = []
+
+        async def send(**kw):
+            sent.append(kw)
+            return {"ok": True, "result": {"message_id": 1}}
+
+        async def market(client, token):
+            # The room presses Stop while the market read is in flight.
+            ts.stop_for(CHAT, "solana", TOK)
+            return {"priceUsd": 0.5, "marketCap": 413_000.0,
+                    "liquidityUsd": 49_300.0}
+
+        out = asyncio.run(appmod.run_tracking(None, market, send))
+        check("a subscription stopped mid-check sends nothing", sent, [])
+        check("and the pass counts no send", out["sent"], 0)
+        rows = db.notifications(chat_id=CHAT)
+        check("the ledger says why it was suppressed",
+              [r["suppression_reason"] for r in rows],
+              ["stopped or changed before send"])
+    finally:
+        db._shared = saved
+
+
 @_restores_admin_env
 def test_the_auth_check_says_yes_only_to_the_live_token():
     """The login gate asks /auth/check before it mounts the dashboard. It

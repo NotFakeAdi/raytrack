@@ -16,6 +16,25 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.21.154",
+        "headline": "Tracked wallets are now yours alone, and old updates stop replaying",
+        "fixed": [
+            "<b>Your tracked wallets are private to you.</b> Everyone starts "
+            "with an empty list. In a group, each person has their own list — "
+            "nobody else can see it, count it, or get its alerts — and alerts "
+            "for it arrive in your DM.",
+            "<b>The old default list of 89 wallets is no longer tracked for "
+            "anybody.</b> What RayTrack recorded about them is kept.",
+            "<b>/add &lt;wallet&gt; &lt;name&gt;</b> saves a named wallet. It "
+            "gets no tier, and nothing is sent until you switch its alerts "
+            "on. Switching alerts on never replays what the wallet did "
+            "before.",
+            "<b>Re-enabling tracking on a token no longer replays old "
+            "updates.</b> It used to send everything since the last time it "
+            "was on, and measured moves from the old starting price.",
+        ],
+    },
+    {
         "version": "2026.09.18.153",
         "headline": "The dashboard sign-in checks the token before letting you in",
         "fixed": [

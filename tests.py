@@ -2173,103 +2173,6 @@ def test_the_deployintel_panel_says_what_it_actually_sends():
           and "Solana today" not in text, True)
 
 
-def test_a_chat_can_remove_all_its_tracked_wallets_and_only_its_own():
-    """Asked for: one button on /trackedwallets that removes them all.
-
-    THIS chat only. The panel already says "Removing only affects this chat",
-    and /remove works that way; a button that emptied the shared registry
-    would silence every other room and take the wallets off the webhook.
-
-    It also exposed a bug: the alerts switch went through onboard(), which
-    resets the list to "follow all" -- so turning alerts off after removing
-    everything silently re-followed all of them.
-    """
-    import asyncio
-    import commands
-    import store
-    import tracked
-    import trackprefs
-
-    reg = {"W1": {"tier": "A"}, "W2": {"tier": "B"}, "W3": {"tier": "B"}}
-    removed = []
-    real = (store.all, store.get, store.remove, dict(trackprefs._db))
-    store.all = lambda: dict(reg)
-    store.get = lambda a: reg.get(a)
-    store.remove = lambda a: removed.append(a) or (True, "removed")
-    trackprefs._db = {
-        "111": {"mode": trackprefs.ALL, "alerts": True, "onboarded": True},
-        "222": {"mode": trackprefs.CUSTOM, "wallets": ["W1", "W2"],
-                "alerts": True, "onboarded": True}}
-
-    sent = []
-
-    class Resp:
-        status_code = 200
-
-        def json(self):
-            return {"ok": True, "result": {"message_id": 1}}
-
-    class Client:
-        async def post(self, url, **kw):
-            sent.append((url, kw.get("json") or {}))
-            return Resp()
-
-        async def get(self, url, **kw):
-            return Resp()
-
-    def press(data, chat=111):
-        sent.clear()
-        asyncio.run(commands.handle_callback(Client(), {
-            "id": "cb", "data": data, "from": {"id": 42, "username": "tester"},
-            "message": {"chat": {"id": chat, "type": "supergroup"},
-                        "message_id": 9}}))
-        edits = [b for u, b in sent if u.endswith("/editMessageText")]
-        return edits[-1] if edits else {}
-
-    try:
-        text, kb = tracked.panel(111)
-        datas = [b["callback_data"] for r in kb["inline_keyboard"] for b in r]
-        check("the panel offers Remove all", "tw|rmq|0" in datas, True)
-        check("every callback fits", all(len(d.encode()) <= 64 for d in datas),
-              True)
-
-        body = press("tw|rmq|0")
-        check("it asks first", "Remove all tracked wallets" in body.get("text", ""),
-              True)
-        check("says how many, and that other chats keep theirs",
-              "all <b>3</b>" in body["text"] and "Other chats keep theirs"
-              in body["text"], True)
-        check("asking changes nothing", trackprefs.followed(111), None)
-
-        body = press("tw|rma|0")
-        check("yes removes every wallet here", trackprefs.followed(111), [])
-        check("and this chat hears none of them",
-              any(trackprefs.follows(111, w) for w in reg), False)
-        check("another chat keeps its own list",
-              trackprefs.followed(222), ["W1", "W2"])
-        check("and still follows them", trackprefs.follows(222, "W1"), True)
-        check("the shared registry is untouched", removed, [])
-        check("the panel says what happened and who did it",
-              "Removed all 3" in body.get("text", "") and "@tester" in body["text"],
-              True)
-        kb = str(body.get("reply_markup"))
-        check("and offers the way back", "tw|all|keep" in kb, True)
-        check("with nothing left to remove", "tw|rmq|0" in kb, False)
-
-        press("tw|off|keep")
-        check("turning alerts off keeps the list as it is",
-              trackprefs.followed(111), [])
-        check("and does turn them off", trackprefs.wants_alerts(111), False)
-        press("tw|on|keep")
-        check("turning them back on does not re-follow everything",
-              trackprefs.followed(111), [])
-
-        press("tw|all|keep")
-        check("Follow all brings them all back", trackprefs.followed(111), None)
-    finally:
-        store.all, store.get, store.remove, trackprefs._db = real
-
-
 def test_the_alert_mode_can_be_changed_from_telegram():
     """Final diagnostic: "send intelligence-only launches from other chains"
     existed only on the dashboard, so a Telegram room with every chain ticked
@@ -6840,53 +6743,6 @@ def test_a_scan_does_not_pay_a_call_per_wallet_for_a_batchable_fact():
     en = inspect.getsource(solana.SolanaAdapter.enrich)
     check("firstSig is only set when the whole history was read",
           '"firstSig": oldest["signature"] if exact else None' in en, True)
-
-
-def test_remove_does_not_claim_to_have_removed_a_token_it_never_tracked():
-    """Reported with a screenshot: "/remove <mint>" on a watched token answered
-    "no longer followed here", and /watchlist then showed the token still
-    there. The command reported an outcome that had not happened.
-
-    Two things made it possible. trackprefs.follows() returns True for ANY
-    string when a chat follows everything -- a token mint included -- so the
-    "somebody still wants this" test passed on an address that was never a
-    wallet. And nothing checked the wallet registry first, so the branch that
-    prints "no longer followed here" was reached without anything being
-    unfollowed.
-
-    /remove and /unwatch take the same shaped address and do different jobs,
-    which is how a person ends up here at all -- so the one that cannot help
-    now names the one that can.
-    """
-    import inspect
-    import trackprefs
-    import commands
-
-    # The false positive underneath it, asserted directly.
-    trackprefs._db = {"-1": {"mode": trackprefs.ALL, "alerts": True,
-                             "onboarded": True}}
-    check("a chat following everything 'follows' a token mint too",
-          trackprefs.follows(-1, "SomeTokenMintThatIsNotAWallet"), True)
-    check("which is why the registry has to be asked first, not this",
-          trackprefs.follows(-1, "literally anything"), True)
-
-    src = inspect.getsource(commands.handle)
-    where = src.index('elif cmd == "remove":')
-    seg = src[where:where + 4000]
-    check("the registry is checked before anything is reported",
-          seg.index("target not in store.all()") < seg.index("still_wanted"), True)
-    check("a watched token is sent to /unwatch",
-          "watch.is_watching(target, chat_id)" in seg and "/unwatch" in seg, True)
-    check("and an address that is neither says nothing was changed",
-          "Nothing was changed" in seg, True)
-    check("the reply reflects whether the unfollow did anything",
-          "was not followed here anyway" in seg, True)
-
-    # The mirror, reachable the same way. It lives in the watch command rather
-    # than the main router.
-    useg = inspect.getsource(commands._watch_command)
-    check("/unwatch on a tracked wallet points at /remove",
-          "mint in store.all()" in useg and "/remove" in useg, True)
 
 
 def test_a_dead_explorer_is_not_a_verdict_on_the_token():
@@ -26355,16 +26211,21 @@ def test_walletcheck_shows_what_raytrack_already_holds():
 def test_the_tracked_tab_counts_every_tracked_wallet():
     """Part 19. TRACKED is the webhook list, a different store from the
     registry. The tab lists every tracked address, with or without a wallets
-    row, and its count is that list's length -- on Solana, and zero elsewhere."""
-    import store as _tracked
+    row, and its count is that list's length -- on Solana, and zero elsewhere.
+
+    Since .154 the webhook list is what people personally track (personal.py),
+    not the old default registry."""
     from data import registry
     from services import wallet_intel
     _fresh_store()
     have = "So1Trk" + "a" * 38
     bare = "So1Trk" + "b" * 38
     registry.observe("solana", have, source="TEST")
-    real = _tracked._cache
-    _tracked._cache = {have: {"tier": "A"}, bare: {"tier": "B"}}
+    personal, saved = _personal_sandbox()
+    for owner, addr in ((1, have), (2, bare)):
+        personal.add(owner, owner, addr, "t")
+        personal.set_state(owner, owner, addr, tracking=True)
+    personal.add(3, 3, "So1Trk" + "c" * 38, "named only")
     try:
         rows = wallet_intel.candidates(tab="tracked")
         counts = wallet_intel.candidate_counts()
@@ -26375,8 +26236,10 @@ def test_the_tracked_tab_counts_every_tracked_wallet():
         check("the tab is offered on the page",
               '["tracked", "Tracked"' in __import__("io").open(
                   "dashboard/web/src/pages/Candidates.tsx", encoding="utf-8").read(), True)
+        check("a wallet only named, not tracked, is not a row",
+              ("So1Trk" + "c" * 38) in [r["address"] for r in rows], False)
     finally:
-        _tracked._cache = real
+        _personal_restore(saved)
 
 
 def test_search_finds_a_launchpad_by_name_and_never_a_retired_one():
@@ -28739,6 +28602,330 @@ def test_cash_in_a_wallet_is_not_a_holding_of_unknown_cost():
     check("a token with no recorded buy is still unknown", states["MEME"],
           "not_measured")
     check("and only tokens are counted as cost-unknown", h["counts"]["cost_unknown"], 1)
+
+
+def _personal_sandbox():
+    """An empty personal store that cannot touch the real file."""
+    import personal
+    import pathlib
+    import tempfile
+    saved = (personal.FILE, personal._db)
+    personal.FILE = pathlib.Path(tempfile.mkdtemp()) / "personal_wallets.json"
+    personal._db = {}
+    return personal, saved
+
+
+def _personal_restore(saved):
+    import personal
+    personal.FILE, personal._db = saved
+
+
+def test_tracked_wallets_belong_to_one_person_in_one_chat():
+    """Reported: a new member of a group saw -- and was alerted by -- wallets
+    somebody else had added, the list started from a default of eighty-nine
+    nobody chose, and "Follow all 84" was one tap away for everybody.
+
+    Now the owner is (chat, user). User A's wallet is invisible to user B in
+    the same group: not listed, not counted, not named, not alerted. A new
+    person starts with zero. And a button that reaches somebody else can only
+    ever act on that person's own list."""
+    import asyncio
+    import access
+    import commands
+    import tracked
+    personal, saved = _personal_sandbox()
+    real_allowed = access.is_allowed
+    access.is_allowed = lambda chat_id: True
+    G, A, B = -100500, 11, 22
+    W = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+    sent = []
+
+    class Resp:
+        status_code = 200
+
+        def json(self):
+            return {"ok": True, "result": {"message_id": 1}}
+
+    class Client:
+        async def post(self, url, **kw):
+            sent.append((url, kw.get("json") or {}))
+            return Resp()
+
+        async def get(self, url, **kw):
+            return Resp()
+
+    try:
+        check("a new person starts with nothing", personal.listing(G, B), [])
+        ok, outcome, e = personal.add(G, A, W, "Zq9Whale")
+        check("/add saves a named wallet", (ok, outcome, e["name"]),
+              (True, "added", "Zq9Whale"))
+        check("with no tier", "tier" in e, False)
+        check("and neither tracking nor alerts until asked",
+              (e["tracking"], e["alerts"]), (False, False))
+        check("adding again is idempotent", personal.add(G, A, W)[1], "unchanged")
+        check("a new name renames it", personal.add(G, A, W, "Zq9")[1], "renamed")
+        check("an EVM address is lower-cased",
+              personal.add(G, A, "0x" + "AB" * 20, "evm")[2]["chain"], "evm")
+        check("garbage is refused", personal.add(G, A, "not-a-wallet")[0], False)
+
+        text_b, kb_b = tracked.panel(G, B)
+        check("user B's list in the same group is empty",
+              personal.listing(G, B), [])
+        check("and B's screen shows none of A's wallet",
+              (W in text_b, "Zq9" in text_b), (False, False))
+        check("A's DM list is a different list", personal.listing(A, A), [])
+        text_a, kb_a = tracked.panel(G, A)
+        check("A sees it in the group list", W in text_a, True)
+        check("with no tier and no inherited count",
+              ("tier" in text_a.lower().replace("no tier", ""),
+               "Follow all" in text_a), (False, False))
+        datas = [b.get("callback_data", "") for r in kb_a["inline_keyboard"]
+                 for b in r]
+        check("every callback fits in 64 bytes",
+              all(len(d.encode()) <= 64 for d in datas), True)
+        labels = [b["text"] for r in kb_a["inline_keyboard"] for b in r]
+        check("no button label is long enough to render as '...'",
+              all(len(t) <= tracked.LABEL_MAX + 5 for t in labels), True)
+        check("no row holds more than three buttons",
+              max(len(r) for r in kb_a["inline_keyboard"]) <= 3, True)
+
+        # B presses A's button (a forwarded or scrolled-back message): it can
+        # only act on B's own list, which is empty.
+        open_a = next(d for d in datas if d.startswith(f"tw|{G}|o|"))
+        toggle = open_a.replace("|o|", "|a|")
+        t, _ = tracked.handle(G, B, "a", toggle.split("|")[3], toggle.split("|")[4])
+        check("B's press cannot switch on A's alerts",
+              personal.get(G, A, W)["alerts"], False)
+        check("B is told the list changed, not shown A's wallet",
+              (W in t, "changed" in t), (False, True))
+
+        # A presses in the GROUP: the group message is never edited with a
+        # personal list; the list goes to A's DM instead.
+        sent.clear()
+        asyncio.run(commands.handle_callback(Client(), {
+            "id": "cb", "data": toggle, "from": {"id": A, "username": "a"},
+            "message": {"chat": {"id": G, "type": "supergroup"},
+                        "message_id": 9}}))
+        edits = [b for u, b in sent if u.endswith("/editMessageText")]
+        dms = [b for u, b in sent if u.endswith("/sendMessage")
+               and b.get("chat_id") == A]
+        check("a press in the group edits nothing there", edits, [])
+        check("the list is sent to the presser's DM", len(dms) >= 1, True)
+        check("and a press in the group changes nothing",
+              personal.get(G, A, W)["alerts"], False)
+
+        # Alerts: on for A, delivered to A's DM, never the group, never before
+        # A switched them on.
+        personal.set_state(G, A, W, alerts=True)
+        act = personal.get(G, A, W)["activated"]
+        rec = personal.recipients(W, ts=act + 5)
+        check("an alert for a group list goes to its owner's DM",
+              [(r["deliver_to"], r["chat_id"]) for r in rec], [(A, G)])
+        check("nothing that happened before alerts were switched on",
+              personal.recipients(W, ts=act - 3600), [])
+        check("switching alerts on also tracks it",
+              W in personal.tracked_addresses("solana"), True)
+        personal.set_state(G, A, W, alerts=False)
+        check("the final recheck refuses once alerts are off",
+              personal.still_wants(rec[0], W), False)
+        personal.set_state(G, A, W, tracking=False)
+        check("stopping tracking takes it off the webhook set",
+              W in personal.tracked_addresses("solana"), False)
+
+        check("B removing all leaves A's list alone",
+              (personal.remove_all(G, B), len(personal.listing(G, A))), (0, 2))
+        check("the aggregate count names nobody",
+              sorted(personal.counts()), ["alerting", "owners", "tracking",
+                                          "wallets"])
+    finally:
+        access.is_allowed = real_allowed
+        _personal_restore(saved)
+
+
+def test_remove_only_touches_the_senders_own_list():
+    """/remove used to unfollow for the whole ROOM and then drop the wallet
+    from the shared registry when no room was left -- one person's command
+    changing what everybody else heard. And /remove on a watched token once
+    answered "no longer followed here" while changing nothing.
+
+    Now it removes from the sender's own list, says so only if it did, and
+    points a watched token at /unwatch."""
+    import inspect
+    import commands
+    src = inspect.getsource(commands.handle)
+    seg = src[src.index('elif cmd == "remove":'):][:3000]
+    check("it removes from the sender's list only",
+          "personal.remove(chat_id, uid, target)" in seg, True)
+    check("and never touches the shared registry",
+          ("store.remove" in seg, "still_wanted" in seg), (False, False))
+    check("a watched token is sent to /unwatch",
+          "watch.is_watching(target, chat_id)" in seg and "/unwatch" in seg, True)
+    check("anything else says nothing was changed",
+          "Nothing was changed" in seg, True)
+    useg = inspect.getsource(commands._watch_command)
+    check("/unwatch on the sender's tracked wallet points at /remove",
+          "personal.get(chat_id, uid, mint)" in useg and "/remove" in useg, True)
+    add = src[src.index('if cmd == "add":'):][:2500]
+    check("/add no longer writes the registry or a tier",
+          ("store.add" in add, "trackprefs.follow" in add), (False, False))
+    lst = src[src.index('elif cmd in ("list", "top") and not access.is_admin(uid)'):]
+    check("the system registry is admin-only", "admin-only" in lst[:600], True)
+
+
+def test_the_webhook_streams_only_what_somebody_tracks():
+    """The Helius webhook carried every one of the eighty-nine default wallets
+    -- 112 addresses -- and each of their swaps was a delivery no alert used.
+    It is built from personal tracking plus watched pools now, and the
+    webhook reader matches the same set."""
+    import inspect
+    import app
+    import commands
+    # Read from the file: other tests replace commands.sync_webhook with a
+    # stub, and getsource would describe the stub.
+    text = open(commands.__file__, encoding="utf-8").read()
+    i = text.index("async def sync_webhook(")
+    sync = text[i:text.index("\nasync def ", i + 10)]
+    check("the webhook is built from personal tracking",
+          'personal.tracked_addresses("solana")' in sync, True)
+    check("not from the old registry", "store.all()" in sync, False)
+    check("and an empty set is not pushed", "nothing tracked or watched" in sync,
+          True)
+    body = inspect.getsource(app)
+    check("the reader matches the same set",
+          body.count('personal.tracked_addresses("solana")') >= 2
+          and "flows.read(tx, store.all())" not in body, True)
+
+
+def test_wallet_alerts_go_only_to_people_who_asked_through_one_gate():
+    """Every wallet alert is claimed in the notification ledger before it is
+    sent. The same event reaches a person once, however often it is reported;
+    a paused chat, or a subscription switched off while the card was being
+    built, is recorded as suppressed with its reason rather than sent."""
+    import asyncio
+    import pathlib
+    import sqlite3
+    import tempfile
+    import alerts
+    import alertprefs
+    import db
+    import trackprefs
+    saved = (db._shared, db.DB_PATH if hasattr(db, "DB_PATH") else None,
+             alerts.TELEGRAM_TOKEN, alertprefs.awake, trackprefs.passes)
+    path = pathlib.Path(tempfile.mkdtemp()) / "n.db"
+    db._shared = sqlite3.connect(str(path), check_same_thread=False)
+    db._shared.row_factory = sqlite3.Row
+    db._shared.executescript(db.SCHEMA)
+    alerts.TELEGRAM_TOKEN = "t"
+    paused = set()
+    alertprefs.awake = lambda chats: [c for c in chats if c not in paused]
+    trackprefs.passes = lambda *a, **k: True
+    posts = []
+
+    class Resp:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"ok": True, "result": {"message_id": 7}}
+
+    class Client:
+        async def post(self, url, **kw):
+            posts.append(kw["json"])
+            return Resp()
+
+    r_dm = {"deliver_to": 11, "chat_id": 11, "user_id": 11, "name": "Uncle",
+            "v": 3, "activated": 1}
+    r_grp = {"deliver_to": 22, "chat_id": -100, "user_id": 22, "name": "",
+             "v": 1, "activated": 1}
+    try:
+        run = lambda recips, eid, **k: asyncio.run(alerts.deliver(
+            Client(), "<b>BUY</b>", "MINT", recips, event_id=eid, kind="buy",
+            wallet="W", **k))
+        got = run([r_dm, r_grp], "buy:sig1:W")
+        check("both people who asked get it, each in their DM",
+              sorted(p["chat_id"] for p in posts), [11, 22])
+        check("the group list's alert names where it came from",
+              "from a group list" in next(p["text"] for p in posts
+                                          if p["chat_id"] == 22), True)
+        check("landed is reported", len(got), 2)
+        posts.clear()
+        run([r_dm, r_grp], "buy:sig1:W")
+        check("the same event twice is one notification", posts, [])
+        paused.add(11)
+        run([r_dm], "buy:sig2:W")
+        check("a paused chat is not sent to", posts, [])
+        paused.clear()
+        run([r_dm], "buy:sig3:W", recheck=lambda r: False)
+        check("a subscription switched off mid-build is not sent to", posts, [])
+        rows = {r["event_id"]: r for r in db.notifications(chat_id=11)}
+        check("the ledger says why each was suppressed",
+              (rows["buy:sig2:W"]["suppression_reason"],
+               rows["buy:sig3:W"]["suppression_reason"]),
+              ("paused", "tracking or alerts changed before send"))
+        check("and when the sent one went",
+              bool(rows["buy:sig1:W"]["sent_at"]), True)
+        check("with the subscription and its version",
+              (rows["buy:sig1:W"]["subscription"],
+               rows["buy:sig1:W"]["subscription_version"]), ("11:11", 3))
+    finally:
+        db._shared = saved[0]
+        alerts.TELEGRAM_TOKEN, alertprefs.awake, trackprefs.passes = saved[2:]
+
+
+def test_the_alert_path_asks_who_tracks_the_wallet_not_its_tier():
+    """The single-wallet alert used to fire only for an "A-tier" registry
+    wallet, and a cluster card named every member to every room. Now the
+    trade reaches the people tracking that wallet with alerts on since before
+    it happened, and a cluster card is built per person from their own
+    wallets -- so nobody learns what somebody else tracks."""
+    import inspect
+    import app
+    ev = inspect.getsource(app.evaluate)
+    check("no tier gate", 'w.get("tier") != "A"' in ev, False)
+    check("recipients are asked with the trade's time",
+          "personal.recipients(wallet, ts=ts)" in ev, True)
+    check("cluster cards are built per person",
+          'slot["members"]' in ev and "alerts.cluster(own" in ev, True)
+    check("both paths go through the ledgered gate",
+          ev.count("alerts.deliver(") >= 2 and "alerts.send(" not in ev, True)
+    check("with a final recheck before each send",
+          ev.count("personal.still_wants") >= 2, True)
+
+
+def test_re_enabling_tracking_never_replays_what_happened_while_it_was_off():
+    """Reported: switching a token's 24h/holding updates on delivered a burst
+    of old ones. The upsert kept the previous subscription's `last_check_ts`,
+    and the check read `last_check_ts or starts_at` -- so the first check after
+    re-enabling read every event since a check days earlier. The old baseline
+    survived too, so "since tracking started" meant the first time.
+
+    And a follow-up queued under the old activation was still delivered if
+    the room re-enabled between two drains."""
+    import inspect
+    from data import tracking as dt
+    from services import tracking_service as ts
+    up = inspect.getsource(dt.upsert)
+    check("a save clears the old check stamp", "last_check_ts=NULL" in up, True)
+    check("and does not keep the old baseline",
+          "COALESCE(excluded.baseline, tracking.baseline)" in up, False)
+    ev = inspect.getsource(ts.evaluate)
+    check("the window never starts before the activation",
+          'max(int(sub.get("last_check_ts") or 0)' in ev, True)
+    real = dt.get
+    now = ts._now()
+    dt.get = lambda *a: {"status": ts.ACTIVE, "expires_at": now + 999,
+                         "starts_at": now - 10, "events": ["dca"]}
+    try:
+        check("a follow-up queued before this activation is refused",
+              ts.wants(1, "solana", "M", created_ts=now - 3600), False)
+        check("one queued after it is allowed",
+              ts.wants(1, "solana", "M", created_ts=now - 5), True)
+    finally:
+        dt.get = real
+    import app
+    fw = inspect.getsource(app.followup_worker)
+    check("the follow-up worker passes the row's creation time",
+          'created_ts=f.get("created_ts")' in fw, True)
 
 
 @_restores_admin_env

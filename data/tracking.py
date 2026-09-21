@@ -186,7 +186,12 @@ def upsert(chat_id: int, chain: str, token: str, *, symbol=None,
         "expires_at=excluded.expires_at, status=excluded.status, "
         "intervals=excluded.intervals, events=excluded.events, "
         "thresholds=excluded.thresholds, "
-        "baseline=COALESCE(excluded.baseline, tracking.baseline), "
+        # Every save is a new activation, so nothing from the previous one may
+        # carry over. Keeping `last_check_ts` and the old baseline is what
+        # replayed history: tracking re-enabled today read every event since
+        # the check it last ran days ago, and measured "since tracking
+        # started" from the price it started at the FIRST time.
+        "baseline=excluded.baseline, last_check_ts=NULL, "
         "next_check_ts=excluded.next_check_ts, last_error=NULL",
         (chat_id, chain, token, symbol, now, now, starts_at, expires_at,
          status, engine.encode(intervals or []), engine.encode(events or []),

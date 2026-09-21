@@ -40,3 +40,16 @@ payload carries everything a card needs (`MIN_GRADED` rides in
 The dormancy reclassification (RE-ENTRY / INFREQUENT TRADER / ACTIVE
 ROTATOR) reads the assessment's own `headline`; the vocabulary lives in
 `intel/dormancy.py`.
+
+### Tracked wallets are per person (`.154`)
+
+`personal.py` owns manual wallet tracking, keyed `chat_id:user_id`. Never read
+`store.all()` (the old 89-wallet registry) to decide who tracks what, who is
+alerted, or what the Helius webhook streams: `personal.tracked_addresses()` is
+the webhook set and `personal.recipients(wallet, ts=)` is the audience. A
+personal screen is never drawn in a group -- `commands._private` sends it to
+the owner's DM -- and a `tw|<scope>|...` button acts on (scope, whoever
+pressed), so a forwarded button can only open the presser's own list. Group
+list alerts go to the owner's DM. Every wallet alert goes through
+`alerts.deliver`, which claims `db.notifications` (dedup on event_id) and
+records why anything was suppressed. `/list` and `/top` are admin-only.

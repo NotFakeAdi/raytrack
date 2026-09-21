@@ -29,6 +29,16 @@ CREATE TABLE IF NOT EXISTS followups (
   done INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS ix_followups_due ON followups(done, due_ts);
+CREATE TABLE IF NOT EXISTS notifications (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id INTEGER NOT NULL, user_id INTEGER, entity TEXT, type TEXT NOT NULL,
+  subscription TEXT, subscription_version INTEGER, event_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL, sent_at INTEGER, suppressed_at INTEGER,
+  suppression_reason TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_notifications_event
+  ON notifications(chat_id, event_id);
+CREATE INDEX IF NOT EXISTS ix_notifications_created ON notifications(created_at);
 """
 
 # Columns added after the first release; ALTER is a no-op when present.
@@ -442,3 +452,54 @@ def stats(hours: int = 24):
         ev = c.execute("SELECT COUNT(*) n FROM events WHERE ts>=?", (cutoff,)).fetchone()["n"]
         al = c.execute("SELECT COUNT(*) n FROM alerts WHERE ts>=?", (cutoff,)).fetchone()["n"]
     return {"events": ev, "alerts": al, "hours": hours}
+
+
+# --- the notification ledger -------------------------------------------------
+#
+# Every unsolicited message is claimed here before it is sent, and the row says
+# afterwards whether it went and, if not, why. Two questions nobody could answer
+# before: "why did this send?" and "why did that one not?". The unique key on
+# (chat_id, event_id) is also the dedup: one semantic event reaches a chat once,
+# however many providers or retries report it.
+
+def notify_claim(chat_id, event_id: str, kind: str, *, entity=None,
+                 user_id=None, subscription=None, version=None) -> int | None:
+    """Claim the right to send `event_id` to `chat_id`. None if already claimed."""
+    now = int(time.time())
+    with _lock, conn() as c:
+        cur = c.execute(
+            "INSERT OR IGNORE INTO notifications(chat_id,user_id,entity,type,"
+            "subscription,subscription_version,event_id,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (int(chat_id), user_id, entity, kind, subscription, version,
+             str(event_id), now))
+        return cur.lastrowid if cur.rowcount else None
+
+
+def notify_sent(nid: int) -> None:
+    with _lock, conn() as c:
+        c.execute("UPDATE notifications SET sent_at=? WHERE id=?",
+                  (int(time.time()), nid))
+
+
+def notify_suppressed(nid: int, reason: str) -> None:
+    with _lock, conn() as c:
+        c.execute("UPDATE notifications SET suppressed_at=?, suppression_reason=? "
+                  "WHERE id=?", (int(time.time()), str(reason)[:200], nid))
+
+
+def notify_skip(chat_id, event_id: str, kind: str, reason: str, **kw) -> None:
+    """Record a notification that was decided against before any claim."""
+    nid = notify_claim(chat_id, event_id, kind, **kw)
+    if nid:
+        notify_suppressed(nid, reason)
+
+
+def notifications(limit: int = 100, chat_id=None) -> list[dict]:
+    q = "SELECT * FROM notifications"
+    args: tuple = ()
+    if chat_id is not None:
+        q, args = q + " WHERE chat_id=?", (int(chat_id),)
+    with _lock, conn() as c:
+        rows = c.execute(q + " ORDER BY id DESC LIMIT ?", args + (int(limit),))
+        return [dict(r) for r in rows.fetchall()]

@@ -1,0 +1,238 @@
+"""Manually tracked wallets, owned by ONE person in ONE chat.
+
+Replaces the per-chat follow list in `trackprefs`, which was a subscription
+to a shared registry of eighty-nine wallets somebody else picked. Three things
+were wrong with that and all three were reported:
+
+* Ownership was the ROOM. A new member of a group saw -- and was alerted by --
+  whatever anybody else in it had added, and "Follow all 84" was one tap away
+  for everybody.
+* A new chat started from the registry, not from nothing, so the default was
+  somebody else's list.
+* `/add` put the wallet into the shared registry with a tier, which made a
+  name somebody typed look like a quality judgement.
+
+Now the key is `chat_id:user_id`. In a DM those are the same person; in a group
+each member has a separate list that nobody else in the group can list, count,
+name or be alerted by. Everything starts empty, and nothing here ever reads
+the old registry to decide what somebody tracks.
+
+A wallet here is a NAMED WALLET. It has no tier: identity somebody typed and a
+classification the bot derived are different facts, and this file only holds
+the first. Tracking and alerts are separate switches and both start OFF --
+naming a wallet is not asking to be interrupted by it.
+
+Alerts for a list kept in a group are delivered to the owner's DM. A message
+posted in the group would show everybody else in it the wallet, its name and
+what it did, which is exactly what per-person ownership exists to prevent.
+
+`activated` is stamped whenever alerts are switched on, and `v` bumps on every
+change. Delivery refuses anything that happened before the activation, so
+switching alerts on never replays what the wallet did while they were off.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import time
+
+import config
+
+FILE = config.DATA_DIR / "personal_wallets.json"
+NAME_MAX = 32
+
+B58 = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+EVM = re.compile(r"^0x[0-9a-fA-F]{40}$")
+
+_lock = threading.Lock()
+_db: dict[str, dict[str, dict]] = {}
+
+
+def _load() -> dict:
+    try:
+        with open(FILE, encoding="utf-8") as f:
+            return json.load(f) or {}
+    except Exception:
+        return {}
+
+
+def _save() -> None:
+    try:
+        tmp = FILE.with_suffix(".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(_db, f, indent=1)
+        os.replace(tmp, FILE)
+    except Exception as e:
+        print("[personal] could not save:", type(e).__name__, str(e)[:80])
+
+
+_db = _load()
+
+
+def reload() -> None:
+    global _db
+    with _lock:
+        _db = _load()
+
+
+def key(chat_id, user_id) -> str:
+    return f"{int(chat_id)}:{int(user_id)}"
+
+
+def chain_of(address: str) -> str | None:
+    """`solana`, `evm`, or None for something that is not an address.
+
+    An EVM address is the same on all four EVM chains this bot covers, so it
+    is stored as `evm` rather than guessed at.
+    """
+    a = (address or "").strip()
+    if EVM.match(a):
+        return "evm"
+    if B58.match(a):
+        return "solana"
+    return None
+
+
+def norm(address: str) -> str:
+    """EVM lower-cased, Solana never (it is case-sensitive base58)."""
+    a = (address or "").strip()
+    return a.lower() if EVM.match(a) else a
+
+
+def clean_name(raw) -> str:
+    name = " ".join(str(raw or "").split())[:NAME_MAX]
+    # Angle brackets and ampersands would be HTML on a card. Escaped at render
+    # too; stripped here so a stored name is never markup.
+    return name.replace("<", "").replace(">", "").replace("&", "and")
+
+
+def listing(chat_id, user_id) -> list[tuple[str, dict]]:
+    """This person's wallets in this chat, oldest first."""
+    own = _db.get(key(chat_id, user_id)) or {}
+    return sorted(own.items(), key=lambda kv: (kv[1].get("added") or 0, kv[0]))
+
+
+def get(chat_id, user_id, address: str) -> dict | None:
+    return (_db.get(key(chat_id, user_id)) or {}).get(norm(address))
+
+
+def add(chat_id, user_id, address: str, name=None) -> tuple[bool, str, dict | None]:
+    """Save or rename a named wallet. Idempotent.
+
+    Returns (ok, outcome, entry) where outcome is `added`, `renamed`,
+    `unchanged` or the reason it was refused.
+    """
+    chain = chain_of(address)
+    if not chain:
+        return False, "not a Solana or EVM address", None
+    addr = norm(address)
+    name = clean_name(name)
+    with _lock:
+        own = _db.setdefault(key(chat_id, user_id), {})
+        cur = own.get(addr)
+        if cur is None:
+            own[addr] = {"name": name, "chain": chain, "tracking": False,
+                         "alerts": False, "added": int(time.time()),
+                         "activated": None, "v": 1}
+            _save()
+            return True, "added", dict(own[addr])
+        if name and name != cur.get("name"):
+            cur["name"] = name
+            cur["v"] = int(cur.get("v") or 0) + 1
+            _save()
+            return True, "renamed", dict(cur)
+        return True, "unchanged", dict(cur)
+
+
+def remove(chat_id, user_id, address: str) -> bool:
+    with _lock:
+        own = _db.get(key(chat_id, user_id)) or {}
+        if own.pop(norm(address), None) is None:
+            return False
+        if not own:
+            _db.pop(key(chat_id, user_id), None)
+        _save()
+        return True
+
+
+def remove_all(chat_id, user_id) -> int:
+    with _lock:
+        n = len(_db.pop(key(chat_id, user_id), None) or {})
+        if n:
+            _save()
+        return n
+
+
+def set_state(chat_id, user_id, address: str, *, tracking=None,
+              alerts=None) -> dict | None:
+    """Flip tracking and/or alerts. Alerts need tracking; stopping tracking
+    stops alerts. Switching alerts ON stamps a new activation."""
+    with _lock:
+        cur = (_db.get(key(chat_id, user_id)) or {}).get(norm(address))
+        if cur is None:
+            return None
+        if tracking is not None:
+            cur["tracking"] = bool(tracking)
+            if not tracking:
+                cur["alerts"] = False
+        if alerts is not None:
+            if alerts and not cur.get("alerts"):
+                cur["activated"] = int(time.time())
+            cur["alerts"] = bool(alerts)
+            if alerts:
+                cur["tracking"] = True
+        cur["v"] = int(cur.get("v") or 0) + 1
+        _save()
+        return dict(cur)
+
+
+def tracked_addresses(chain: str | None = "solana") -> set[str]:
+    """Every address somebody is actively tracking. Feeds the webhook."""
+    out = set()
+    for own in _db.values():
+        for addr, e in own.items():
+            if e.get("tracking") and (chain is None or e.get("chain") == chain):
+                out.add(addr)
+    return out
+
+
+def recipients(address: str, ts: int | None = None) -> list[dict]:
+    """Who should hear about `address`, one entry per delivery chat.
+
+    Only entries with tracking AND alerts on, and -- when `ts` is given --
+    only those whose alerts were switched on before the event happened.
+    A person tracking the same wallet in a DM and in a group hears it once.
+    """
+    addr = norm(address)
+    out: dict[int, dict] = {}
+    for k, own in _db.items():
+        e = own.get(addr)
+        if not e or not (e.get("tracking") and e.get("alerts")):
+            continue
+        if ts is not None and int(e.get("activated") or 0) > int(ts):
+            continue
+        chat_id, user_id = (int(x) for x in k.split(":"))
+        deliver = chat_id if chat_id == user_id else user_id
+        out.setdefault(deliver, {"deliver_to": deliver, "chat_id": chat_id,
+                                 "user_id": user_id, "name": e.get("name") or "",
+                                 "v": e.get("v"), "activated": e.get("activated")})
+    return list(out.values())
+
+
+def still_wants(r: dict, address: str) -> bool:
+    """The final recheck, one step before the send: is the entry that made
+    this recipient still there, still alerting, and the same activation?"""
+    e = get(r["chat_id"], r["user_id"], address)
+    return bool(e and e.get("tracking") and e.get("alerts")
+                and e.get("activated") == r.get("activated"))
+
+
+def counts() -> dict:
+    """Aggregate only -- for the admin view and /health. Never per person."""
+    lists = [own for own in _db.values() if own]
+    entries = [e for own in lists for e in own.values()]
+    return {"owners": len(lists), "wallets": len(entries),
+            "tracking": sum(1 for e in entries if e.get("tracking")),
+            "alerting": sum(1 for e in entries if e.get("alerts"))}

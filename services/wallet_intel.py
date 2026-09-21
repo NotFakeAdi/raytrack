@@ -514,12 +514,16 @@ CANDIDATE_TABS = {"suggested": None, "all": None, "candidate": "CANDIDATE",
 def _tracked_rows(limit: int, chain: str | None) -> list:
     """The webhook-tracked wallets, as candidate rows. Every tracked address
     is a row, with or without a `wallets` record -- a count of 84 over a list
-    of 60 is exactly the drift Part 19 forbids."""
+    of 60 is exactly the drift Part 19 forbids.
+
+    "Tracked" is what somebody is personally tracking now (`personal`), the
+    same set the webhook streams -- not the old default registry, which
+    nobody chose. Aggregate only: an admin view, naming no owner."""
     if chain and chain != "solana":
         return []
     try:
-        import store as _tracked
-        addrs = sorted(_tracked.all())
+        import personal as _tracked
+        addrs = sorted(_tracked.tracked_addresses("solana"))
     except Exception:                                        # noqa: BLE001
         return []
     if not addrs:

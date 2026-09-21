@@ -48,9 +48,11 @@ bottom of each.
 open) the card has no RayTrack section -- never "not in RayTrack", which
 would be a claim made from our own failure.
 
-**"Tracked" is `store.py`, not the registry.** The webhook list lives in
-`wallets.json`; `wallet_status` has no TRACKED status. Candidates' Tracked
-tab and its count both come from `_tracked_rows`.
+**Manual tracking is `personal.py`, not `store.py` (`.154`).** `store.py`
+(`wallets.json`) is now only the system registry of records; the webhook set
+and alert audience come from `personal`. A test that touches it uses
+`_personal_sandbox()` so it never writes the real file. `wallet_status` has no
+TRACKED status; Candidates' Tracked tab and its count come from `_tracked_rows`.
 
 **An export takes the page's whole filter set.** `/deployments/export` passes
 every list filter to `deploy_store.recent_alerts(**filters)`, which reuses

@@ -41,15 +41,13 @@ COMMANDS = [
     ("deployerstatus", "is the launch feed live; mute launchpads"),
 
     # The tracked wallets.
-    ("trackedwallets", "tracked-wallet alerts here: on, off, pause"),
-    ("status",         "what's tracked, and the last 24h"),
-    ("list",           "tracked wallets: /list a | /list b"),
-    ("top",            "best tracked wallets by profit"),
+    ("trackedwallets", "your own tracked wallets: tracking, alerts"),
+    ("status",         "what's running, and the last 24h"),
     ("wallet",         "one tracked wallet: /wallet <address>"),
     ("settings",       "this chat's alert thresholds"),
     ("set",            "change a threshold: /set <key> <value>"),
-    ("add",            "follow a wallet here: /add <address> [A|B]"),
-    ("remove",         "stop following it: /remove <address>"),
+    ("add",            "save a named wallet: /add <wallet> <name>"),
+    ("remove",         "drop it from your list: /remove <wallet>"),
     ("flag",           "label a wallet: /flag <address> kol|bot|mm"),
     ("unflag",         "remove a label: /unflag <address>"),
     ("flaglist",       "every flagged wallet, with buttons"),
@@ -73,6 +71,8 @@ ADMIN_COMMANDS = [
     ("health",         "lockdown, group reach, storage, release"),
     ("selftest",       "probe every dependency"),
     ("usage",          "Helius spend this month"),
+    ("list",           "the system wallet registry: /list a | /list b"),
+    ("top",            "registry wallets by profit"),
 ]
 
 
@@ -84,7 +84,7 @@ SECTIONS = (
     ("Watch a token", ("watch", "unwatch", "watchlist", "dormantlist",
                        "dailyreport")),
     ("New launches", ("deployintel", "deployerstatus")),
-    ("Tracked wallets", ("trackedwallets", "status", "list", "top", "wallet",
+    ("Tracked wallets", ("trackedwallets", "status", "wallet",
                          "settings", "set", "add", "remove", "flag",
                          "unflag", "flaglist")),
     ("Getting started", ("help", "redeem")),

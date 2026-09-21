@@ -49,8 +49,7 @@ def _home() -> list[str]:
     return [
         "<b>Phooka Wallets — Help</b>",
         "",
-        "📡 <b>Tracking</b> — follows wallets proven profitable on-chain and "
-        "alerts on their buys",
+        "📡 <b>Tracking</b> — your own named wallets, alerted when they trade",
         "🔍 <b>Auditing</b> — checks any token or wallet when you ask",
         "👀 <b>Watching</b> — watches one token for whale, dormant and fresh "
         "buyers",
@@ -72,19 +71,20 @@ def _flag_kinds() -> str:
 
 def _track() -> list[str]:
     return [
-        "📡 <b>TRACKING</b> — runs by itself",
+        "📡 <b>TRACKING</b> — your own list, private to you",
         "",
-        "Follows wallets proven profitable on-chain. A-tier buys alert on "
-        "their own; B-tier only when several buy one token at once.",
+        "<b>/add</b> &lt;wallet&gt; &lt;name&gt; — save a named wallet",
+        "<i>e.g.</i> <code>/add 7xKX…9fGh UncleWhale</code>",
+        "<b>/trackedwallets</b> — your list: tracking and alerts per wallet",
+        "<b>/remove</b> &lt;wallet&gt; — drop one from your list",
         "",
-        "<b>/trackedwallets</b> — alerts here on or off, or pause them",
-        "<b>/status</b> — what's tracked, and the last 24h",
-        "<b>/list</b> [a|b] · <b>/top</b> [n] — the wallets; the best by profit",
+        "<i>Everyone starts empty. In a group each person has their own list "
+        "and alerts arrive in your DM, so nobody else sees them. Nothing is "
+        "sent until you switch alerts on, and nothing earlier is replayed.</i>",
+        "",
         "<b>/wallet</b> &lt;address&gt; — one wallet's stats",
         "<b>/settings</b> · <b>/set</b> &lt;key&gt; &lt;value&gt; — this chat's "
         "thresholds",
-        "<b>/add</b> · <b>/remove</b> &lt;address&gt; — follow or drop a "
-        "wallet here",
         "",
         "<b>Flags</b>",
         f"<b>/flag</b> &lt;address&gt; {html.escape(_flag_kinds())} — say what "
@@ -248,6 +248,8 @@ def _admin() -> list[str]:
         "<b>⏳ Terminate</b> schedules the bot out",
         "<b>/dmuser</b> — the same list, on the DM page",
         "<b>/newcode</b> — mint an access code",
+        "<b>/list</b> [a|b] · <b>/top</b> [n] — the system wallet registry "
+        "(intelligence records, not anybody's tracking)",
         "<b>/lock</b> &lt;chat id&gt; — revoke a chat",
         "<b>/lockdown</b> — stop the bot everywhere but here; "
         "<code>/lockdown off</code> resumes",

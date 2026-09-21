@@ -499,7 +499,7 @@ def checks(tracking_id: int, limit: int = 50) -> list[dict]:
 # ------------------------------------------------ the notification policy --
 
 def wants(chat_id: int, chain: str, token: str,
-          event: str | None = None) -> bool:
+          event: str | None = None, *, created_ts: int | None = None) -> bool:
     """The central gate: may the bot send an unsolicited follow-up here?
 
     SS21 asks for this to be enforced in one place, and this is the place.
@@ -518,6 +518,11 @@ def wants(chat_id: int, chain: str, token: str,
     if not sub or sub.get("status") != ACTIVE:
         return False
     if (sub.get("expires_at") or 0) <= _now():
+        return False
+    # Something queued before THIS activation belongs to an earlier one. A
+    # room that stopped and re-enabled between two drains got yesterday's
+    # queued 24h update the moment it switched tracking back on.
+    if created_ts is not None and int(created_ts) < int(sub.get("starts_at") or 0):
         return False
     if event is None:
         return True
@@ -751,7 +756,11 @@ def evaluate(sub: dict, market: dict | None = None) -> dict:
 
     Nothing is sent from here. This decides; the worker delivers.
     """
-    since = int(sub.get("last_check_ts") or sub.get("starts_at") or 0)
+    # Never earlier than the activation. `last_check_ts or starts_at` read a
+    # stale check stamp in preference to the start, so a re-enabled
+    # subscription delivered what happened while nobody had asked.
+    since = max(int(sub.get("last_check_ts") or 0),
+                int(sub.get("starts_at") or 0))
     events = (_wallet_events(sub, since) + _trade_events(sub, since)
               + _market_events(sub, market) + _position_cross(sub, market))
     if not events:

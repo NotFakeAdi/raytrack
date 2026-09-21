@@ -1,205 +1,222 @@
-"""The /trackedwallets panel, and the question a chat is asked when it unlocks.
+"""/trackedwallets: the list ONE person keeps in ONE chat.
 
-Kept out of commands.py, which is already the longest file in the project and
-is a router rather than a place to draw things.
+Kept out of commands.py, which is a router rather than a place to draw things.
+
+Every screen here is built for an owner -- (scope chat, user) -- and never
+reads anybody else's list. The old panel read the shared registry and printed
+"Following 1 of 89" with a "Follow all 84" button; a new member of a group saw
+somebody else's wallets and could subscribe the whole room to them in one tap.
+
+Callback data is `tw|<scope>|<action>|<arg>|<check>`. The OWNER is always the
+scope in the data plus the id of whoever pressed the button -- never the
+message's author -- so a button that ends up in front of somebody else can
+only ever open that person's own list. `check` is the first six characters of
+the address, so a list that changed between drawing and tapping cannot flip
+the wrong wallet.
 """
-import html
+from __future__ import annotations
 
-import alertprefs
-import store
-import trackprefs
+import html
+import time
+
+import personal
+from audit.render import fit
 
 CAP = 4096
+PER_PAGE = 6
+LABEL_MAX = 14          # a button label longer than this renders as "…" on phones
 
 
 def esc(s) -> str:
     return html.escape(str(s), quote=False)
 
 
-PER_PAGE = 8
+def _date(ts) -> str:
+    return time.strftime("%b %d, %Y", time.gmtime(int(ts))) if ts else "unknown"
 
 
-def _stamp(ts) -> str:
-    import time
-    return time.strftime("%H:%M UTC on %b %d", time.gmtime(int(ts)))
+def _label(n: int, name: str, addr: str) -> str:
+    base = name or f"{addr[:4]}…{addr[-4:]}"
+    if len(base) > LABEL_MAX:
+        base = base[:LABEL_MAX - 1].rstrip() + "…"
+    return f"{n} · {base}"
 
 
-def onboard_card(count: int) -> tuple[str, dict]:
-    """Asked once, when a chat first unlocks.
-
-    The bot arrives already following eighty-four wallets somebody else chose.
-    Assuming a new room wants all of them, and wants to be interrupted by them,
-    is two assumptions -- so it asks both in one card rather than starting to
-    talk and waiting to be told to stop.
-    """
-    text = "\n".join([
-        "📡 <b>Tracked wallets</b>",
-        "",
-        f"I follow <b>{count} wallets</b> and message when they buy. That list "
-        "came with me — you did not pick it.",
-        "",
-        "<b>Keep it and get alerts</b> — messages here when those wallets buy.",
-        "<b>Keep it, stay quiet</b> — the list stays, no messages. "
-        "<code>/trackedwallets</code> turns them on later.",
-        "<b>Start empty</b> — follow nothing, add your own with "
-        "<code>/add &lt;address&gt;</code>.",
-        "",
-        "<i>Auditing works either way: /scan, /walletcheck and /watch never "
-        "depended on this.</i>",
-    ])
-    # "setup" rather than the panel's own on/off, which carry the same words and
-    # would otherwise send somebody toggling alerts back to a first-run screen.
-    kb = {"inline_keyboard": [
-        [{"text": "✅ Keep them, alerts on", "callback_data": "tw|setup|on|keep"}],
-        [{"text": "🔕 Keep them, stay quiet", "callback_data": "tw|setup|off|keep"}],
-        [{"text": "🧹 Start empty", "callback_data": "tw|setup|off|empty"}],
-    ]}
-    return text, kb
+def _cb(scope, action: str, arg="", check="") -> str:
+    return f"tw|{int(scope)}|{action}|{arg}|{check}"
 
 
-def panel(chat_id, page: int = 0, note: str | None = None) -> tuple[str, dict]:
-    """What this chat follows, and the switches for changing it.
+def _state_line(e: dict) -> str:
+    if e.get("chain") != "solana":
+        return "Saved · live alerts not available on EVM"
+    return (f"Tracking <b>{'ON' if e.get('tracking') else 'OFF'}</b> · "
+            f"Alerts <b>{'ON' if e.get('alerts') else 'OFF'}</b>")
 
-    `note` is one line of trusted HTML under the title -- what the last button
-    did, and who pressed it, for the buttons that change the whole room.
-    """
-    everything = sorted(store.all())
-    own = trackprefs.followed(chat_id)
-    following = everything if own is None else [w for w in own if w in everything]
-    p = trackprefs.prefs(chat_id)
-    on = trackprefs.wants_alerts(chat_id)
 
-    L = ["📡 <b>TRACKED WALLETS</b>", ""]
+def panel(scope, user_id, page: int = 0, note: str | None = None,
+          where: str | None = None) -> tuple[str, dict]:
+    """The owner's list, one page of it. `where` names a group list's chat."""
+    rows = personal.listing(scope, user_id)
+    L = ["👤 <b>MY TRACKED WALLETS</b>"]
+    L.append(f"<i>Your private list for {esc(where)}.</i>" if where
+             else "<i>Only you can see this list.</i>")
     if note:
-        L += [note, ""]
-    if own is None:
-        L.append(f"Following <b>all {len(everything)}</b>, including any added later.")
-    else:
-        L.append(f"Following <b>{len(following)}</b> of {len(everything)}, "
-                 "picked by this chat.")
-    # Two different offs, and the card has to keep them apart: switched off is a
-    # decision, paused is a timer. They were separate commands until they were
-    # not, and one panel that says "off" for both would make the timer invisible.
-    until = alertprefs.paused_until(chat_id)
-    if not on:
-        L.append("Alerts are <b>off</b> here.")
-    elif until is None:
-        L.append("Alerts are <b>on</b> here.")
-    elif not until:
-        L.append("Alerts are on, but <b>paused</b> until you resume them.")
-    else:
-        L.append(f"Alerts are on, but <b>paused</b> until {_stamp(until)}.")
+        L += ["", note]
+    kb: list[list[dict]] = []
+    if not rows:
+        L += ["", "Nothing saved yet.", "",
+              "Add one with <code>/add &lt;address&gt; &lt;name&gt;</code>",
+              "<i>e.g.</i> <code>/add 7xKX…9fGh UncleWhale</code>", "",
+              "<i>Naming a wallet does not start alerts — you choose that "
+              "after saving it.</i>"]
+        kb.append([{"text": "🏠 Home", "callback_data": "h|home"}])
+        return fit(L), {"inline_keyboard": kb}
 
-    if not following:
-        L += ["", "<i>Nothing followed yet. Add one with</i> "
-                  "<code>/add &lt;address&gt;</code>"]
-    else:
-        pages = max(1, (len(following) + PER_PAGE - 1) // PER_PAGE)
-        page = max(0, min(page, pages - 1))
-        chunk = following[page * PER_PAGE:(page + 1) * PER_PAGE]
-        L += ["", f"<i>{page * PER_PAGE + 1}–{page * PER_PAGE + len(chunk)} "
-                  f"of {len(following)}</i>"]
-        for addr in chunk:
-            w = store.get(addr) or {}
-            tier = w.get("tier", "?")
-            pnl = w.get("realized_sol_pnl")
-            note = f" · {pnl:+,.1f} SOL" if isinstance(pnl, (int, float)) and pnl else ""
-            L.append(f"<b>{tier}</b>{note}")
-            L.append(f"<code>{esc(addr)}</code>")
+    pages = max(1, (len(rows) + PER_PAGE - 1) // PER_PAGE)
+    page = max(0, min(int(page), pages - 1))
+    start = page * PER_PAGE
+    chunk = rows[start:start + PER_PAGE]
+    alerting = sum(1 for _, e in rows if e.get("alerts"))
+    L.append(f"{len(rows)} saved · {alerting} with alerts on")
+    for i, (addr, e) in enumerate(chunk, start=start):
+        L += ["", f"<b>{i + 1}. {esc(e.get('name') or 'Unnamed')}</b>",
+              f"<code>{esc(addr)}</code>", _state_line(e)]
+    L += ["", "<i>Tap a wallet to change its tracking or alerts.</i>"]
 
-    L += ["", "<i>Add with</i> <code>/add &lt;address&gt;</code><i>, drop one with</i> "
-              "<code>/remove &lt;address&gt;</code><i>. Removing only affects this "
-              "chat.</i>"]
-
-    rows = [[{"text": "🔕 Turn alerts off" if on else "🔔 Turn alerts on",
-              "callback_data": f"tw|{'off' if on else 'on'}|keep"}]]
-    # Pausing only makes sense while they are on. Offering "pause" beside "off"
-    # to somebody who already turned them off is two words for nothing.
-    if on and until is None:
-        rows.append([{"text": f"⏸ {label}", "callback_data": f"tw|pause|{secs}"}
-                     for label, secs in alertprefs.OFFERS])
-    elif on:
-        rows.append([{"text": "▶ Resume now", "callback_data": "tw|resume|0"}])
-    # Remove all is THIS chat only, like /remove: the wallets stay tracked for
-    # every other room, and "Follow all" is the way back. It asks first
-    # (tw|rmq) because one tap silences the room's wallet alerts.
-    tail = []
-    if own is not None:
-        tail.append({"text": f"📋 Follow all {len(everything)}",
-                     "callback_data": "tw|all|keep"})
-    if following:
-        tail.append({"text": "🗑 Remove all", "callback_data": "tw|rmq|0"})
-    if tail:
-        rows.append(tail)
-    if following and len(following) > PER_PAGE:
-        pages = (len(following) + PER_PAGE - 1) // PER_PAGE
-        rows.append([
-            {"text": "‹ Prev", "callback_data": f"tw|page|{(page - 1) % pages}"},
-            {"text": f"{page + 1}/{pages}", "callback_data": "tw|noop|0"},
-            {"text": "Next ›", "callback_data": f"tw|page|{(page + 1) % pages}"},
+    btns = [{"text": _label(i + 1, e.get("name") or "", addr),
+             "callback_data": _cb(scope, "o", i, addr[:6])}
+            for i, (addr, e) in enumerate(chunk, start=start)]
+    kb += [btns[j:j + 2] for j in range(0, len(btns), 2)]
+    if pages > 1:
+        kb.append([
+            {"text": "‹ Prev", "callback_data": _cb(scope, "p", (page - 1) % pages)},
+            {"text": f"{page + 1}/{pages}", "callback_data": _cb(scope, "noop")},
+            {"text": "Next ›", "callback_data": _cb(scope, "p", (page + 1) % pages)},
         ])
-    return "\n".join(L)[:CAP], {"inline_keyboard": rows}
+    kb.append([{"text": "🗑 Remove all", "callback_data": _cb(scope, "xq")},
+               {"text": "🏠 Home", "callback_data": "h|home"}])
+    return fit(L), {"inline_keyboard": kb}
 
 
-def remove_all_confirm(chat_id) -> tuple[str, dict]:
-    """Asked before a chat stops following every tracked wallet."""
-    everything = sorted(store.all())
-    own = trackprefs.followed(chat_id)
-    n = len(everything) if own is None else len([w for w in own if w in everything])
-    text = "\n".join([
-        "🗑 <b>Remove all tracked wallets from this chat?</b>",
-        "",
-        f"This chat stops following all <b>{n}</b>, and their buy alerts stop "
-        "here.",
-        "",
-        "<i>Other chats keep theirs, and the wallets stay tracked. "
-        "📋 Follow all brings them back in one tap.</i>",
-    ])
-    kb = {"inline_keyboard": [[
-        {"text": "🗑 Yes, remove all", "callback_data": "tw|rma|0"},
-        {"text": "↩ Keep them", "callback_data": "tw|page|0"},
-    ]]}
-    return text, kb
+def _at(scope, user_id, idx, check) -> tuple[str, dict] | None:
+    rows = personal.listing(scope, user_id)
+    try:
+        addr, e = rows[int(idx)]
+    except (ValueError, IndexError):
+        return None
+    return (addr, e) if addr.startswith(check or "") else None
 
 
-def remove_all(chat_id) -> int:
-    """Stop following every wallet HERE. Returns how many were followed.
+def detail(scope, user_id, idx, check) -> tuple[str, dict] | None:
+    hit = _at(scope, user_id, idx, check)
+    if not hit:
+        return None
+    addr, e = hit
+    page = int(idx) // PER_PAGE
+    sol = e.get("chain") == "solana"
+    L = [f"👤 <b>{esc(e.get('name') or 'Unnamed wallet')}</b>",
+         f"<code>{esc(addr)}</code>", "",
+         f"Chain: <b>{'Solana' if sol else 'EVM (Ethereum · Base · BNB · Robinhood)'}</b>",
+         f"Saved: {_date(e.get('added'))}"]
+    if sol:
+        L += [f"Tracking: <b>{'ON' if e.get('tracking') else 'OFF'}</b>"
+              + (" — its trades are recorded" if e.get("tracking") else ""),
+              f"Alerts: <b>{'ON' if e.get('alerts') else 'OFF'}</b>"
+              + (f" — since {_date(e.get('activated'))}" if e.get("alerts") else "")]
+        if e.get("alerts"):
+            L.append("<i>Only what it does from now on is sent. Nothing earlier "
+                     "is replayed.</i>")
+    else:
+        # A switch that cannot fire must not exist: nothing streams EVM wallet
+        # trades live, so there is no alert toggle to offer here.
+        L += ["Live alerts: <b>not available</b> — EVM wallets are not streamed.",
+              "<i>Investigate it any time with</i> "
+              f"<code>/walletcheck {esc(addr)}</code>"]
+    L += ["", "<i>No tier: a name you chose is not a rating.</i>"]
+    kb = []
+    if sol:
+        kb.append([
+            {"text": "⏹ Stop tracking" if e.get("tracking") else "▶ Track",
+             "callback_data": _cb(scope, "t", idx, addr[:6])},
+            {"text": "🔕 Alerts off" if e.get("alerts") else "🔔 Alerts on",
+             "callback_data": _cb(scope, "a", idx, addr[:6])},
+        ])
+    kb.append([{"text": "🗑 Remove", "callback_data": _cb(scope, "rq", idx, addr[:6])},
+               {"text": "‹ Back", "callback_data": _cb(scope, "p", page)}])
+    return fit(L), {"inline_keyboard": kb}
 
-    The shared registry is not touched -- the same rule /remove follows, and
-    the one the panel states. Emptying the registry would silence every other
-    room and take the wallets off the webhook.
-    """
-    everything = set(store.all())
-    own = trackprefs.followed(chat_id)
-    n = len(everything) if own is None else len([w for w in own if w in everything])
-    trackprefs.set_prefs(chat_id, mode=trackprefs.CUSTOM, wallets=[],
-                         onboarded=True)
-    return n
+
+def remove_confirm(scope, user_id, idx, check) -> tuple[str, dict] | None:
+    hit = _at(scope, user_id, idx, check)
+    if not hit:
+        return None
+    addr, e = hit
+    text = "\n".join([f"🗑 <b>Remove {esc(e.get('name') or 'this wallet')}?</b>",
+                      f"<code>{esc(addr)}</code>", "",
+                      "<i>Only your list changes. What RayTrack already recorded "
+                      "about the wallet is kept.</i>"])
+    return text, {"inline_keyboard": [[
+        {"text": "🗑 Yes, remove", "callback_data": _cb(scope, "r", idx, addr[:6])},
+        {"text": "‹ Keep it", "callback_data": _cb(scope, "o", idx, addr[:6])}]]}
 
 
-def landing(chat_id) -> tuple[str, dict]:
-    """Where to go now that setup is done.
+def remove_all_confirm(scope, user_id) -> tuple[str, dict]:
+    n = len(personal.listing(scope, user_id))
+    text = "\n".join([f"🗑 <b>Remove all {n} of your saved wallets?</b>", "",
+                      "<i>Only your list is emptied. Nobody else's changes, and "
+                      "recorded history is kept.</i>"])
+    return text, {"inline_keyboard": [[
+        {"text": "🗑 Yes, remove all", "callback_data": _cb(scope, "xa")},
+        {"text": "‹ Keep them", "callback_data": _cb(scope, "p", 0)}]]}
 
-    Answering the last question used to drop you straight into the wallet list,
-    which is one of three things you might have wanted and the least likely of
-    them. Somebody who has just read three pages about a bot mostly wants to
-    look around it.
-    """
-    on = trackprefs.wants_alerts(chat_id)
-    own = trackprefs.followed(chat_id)
-    kept = "following all of them" if own is None else f"following {len(own)}"
 
-    text = '\n'.join([
-        "✅ <b>All set.</b>",
-        "",
-        f"Tracked wallets: {kept}. Alerts are <b>{'on' if on else 'off'}</b>"
-        + (" — nothing arrives unless you turn them on." if not on else " here."),
-        "",
-        "<b>Where do you want to start?</b>",
-    ])
-    kb = {"inline_keyboard": [
-        [{"text": "📖 Show me around", "callback_data": "go|home"}],
-        [{"text": "🔍 Audit something", "callback_data": "go|audit"},
-         {"text": "📡 Tracked wallets", "callback_data": "go|track"}],
-    ]}
-    return text, kb
+def added_card(entry: dict, address: str, outcome: str, scope,
+               user_id) -> tuple[str, dict]:
+    """What /add answers, privately. Offers tracking; starts nothing."""
+    name = esc(entry.get("name") or "Unnamed")
+    head = {"added": "✅ <b>Saved</b>", "renamed": "✏️ <b>Renamed</b>",
+            "unchanged": "ℹ️ <b>Already saved</b>"}.get(outcome, "✅ <b>Saved</b>")
+    L = [f"{head} · {name}", f"<code>{esc(address)}</code>", "",
+         _state_line(entry)]
+    kb = []
+    idx = next((i for i, (a, _) in enumerate(
+        personal.listing(scope, user_id)) if a == address), None)
+    if entry.get("chain") == "solana" and not entry.get("alerts") and idx is not None:
+        L += ["", "<i>Nothing is sent until you turn alerts on.</i>"]
+        kb.append([{"text": "🔔 Track + alerts",
+                    "callback_data": _cb(scope, "a", idx, address[:6])},
+                   {"text": "▶ Track only",
+                    "callback_data": _cb(scope, "t", idx, address[:6])}])
+    kb.append([{"text": "👤 My tracked wallets", "callback_data": _cb(scope, "p", 0)}])
+    return fit(L), {"inline_keyboard": kb}
+
+
+def handle(scope, user_id, action: str, arg: str, check: str,
+           where: str | None = None) -> tuple[str, dict]:
+    """One button press, for its owner. Always returns a screen to draw."""
+    note = None
+    if action in ("o", "t", "a", "rq", "r"):
+        hit = _at(scope, user_id, arg, check)
+        if not hit:
+            return panel(scope, user_id, where=where, note="⚠️ <i>That list changed — here "
+                                              "it is as it is now.</i>")
+        addr, e = hit
+        if action == "t":
+            personal.set_state(scope, user_id, addr, tracking=not e.get("tracking"))
+        elif action == "a":
+            personal.set_state(scope, user_id, addr, alerts=not e.get("alerts"))
+        elif action == "rq":
+            return remove_confirm(scope, user_id, arg, check)
+        elif action == "r":
+            personal.remove(scope, user_id, addr)
+            return panel(scope, user_id, int(arg) // PER_PAGE, where=where,
+                         note=f"🗑 <i>Removed {esc(e.get('name') or addr[:6])}.</i>")
+        return (detail(scope, user_id, arg, check)
+                or panel(scope, user_id, where=where))
+    if action == "xq":
+        return remove_all_confirm(scope, user_id)
+    if action == "xa":
+        n = personal.remove_all(scope, user_id)
+        note = f"🗑 <i>Removed all {n}.</i>"
+    page = int(arg) if action == "p" and str(arg).lstrip("-").isdigit() else 0
+    return panel(scope, user_id, page, note=note, where=where)

@@ -11,6 +11,7 @@ Formatting rules learned from live use:
 import html, math, sys, time, httpx
 from config import TELEGRAM_TOKEN, CHAT_IDS
 import enrich, store
+import db
 import alertprefs
 import trackprefs
 import access
@@ -115,9 +116,12 @@ def _wallet_block(wallet: str) -> list[str]:
     """
     w = store.get(wallet) or {}
     out = [f"👤 <b>Buyer</b>  <code>{wallet}</code>"]
-    tag = f"{w.get('tier', '?')}-tier"
+    # No tier. These alerts are for wallets somebody named and chose to hear
+    # about; printing "B-tier" beside a name they typed made their choice look
+    # like the bot's rating of it.
     st = stats_line(w)
-    out.append(f"{tag}  ·  {st}" if st else tag)
+    if st:
+        out.append(st)
     return out
 
 
@@ -133,8 +137,8 @@ def _wallet_block(wallet: str) -> list[str]:
 # On every card rather than in the help text, because the person acting on an
 # alert at speed is exactly the person who has not gone looking for a caveat.
 TESTING_NOTICE = (
-    "⚠️ <i>These wallets are still being tested. Do not treat this as a "
-    "signal or advice — do your own research before buying.</i>"
+    "⚠️ <i>This reports what a wallet did, not advice. Do your own research "
+    "before buying.</i>"
 )
 
 
@@ -199,6 +203,69 @@ async def send(client: httpx.AsyncClient, text: str, mint: str,
                 print(f"[alert] chat {chat_id} -> {r.status_code} {r.text[:160]}")
         except Exception as e:
             print(f"[alert] chat {chat_id} exception", type(e).__name__, e)
+    return landed
+
+
+async def deliver(client: httpx.AsyncClient, text: str, mint: str,
+                  recipients: list[dict], *, event_id: str, kind: str,
+                  wallet: str | None = None, leg: dict | None = None,
+                  cluster_n: int = 0, cluster_sol: float = 0.0,
+                  recheck=None) -> list[tuple[int, int]]:
+    """Send a tracked-wallet alert to exactly the people who asked for it.
+
+    Every recipient goes through the same gate, in this order, and every
+    decision lands in the notification ledger (db.notifications), so "why did
+    this send?" and "why did that not?" both have an answer:
+
+      paused -> below this chat's threshold -> already sent (dedup on
+      event_id) -> subscription changed while the card was being built
+      (`recheck`) -> Telegram refused.
+
+    `recipients` come from personal.recipients(), which has already dropped
+    anybody whose alerts were switched on after the event happened.
+    """
+    left = store.muted()
+    if left or not TELEGRAM_TOKEN:
+        return []
+    body = text.rstrip() + "\n\n" + TESTING_NOTICE
+    landed = []
+    for r in recipients:
+        to = r["deliver_to"]
+        sub = f"{r['chat_id']}:{r['user_id']}"
+        common = dict(entity=wallet or mint, user_id=r["user_id"],
+                      subscription=sub, version=r.get("v"))
+        if not alertprefs.awake({to: None}):
+            db.notify_skip(to, event_id, kind, "paused", **common)
+            continue
+        if not trackprefs.passes(r["chat_id"], leg, cluster_n, cluster_sol):
+            db.notify_skip(to, event_id, kind, "below this chat's threshold",
+                           **common)
+            continue
+        nid = db.notify_claim(to, event_id, kind, **common)
+        if not nid:
+            continue                     # the same event already reached them
+        if recheck is not None and not recheck(r):
+            db.notify_suppressed(nid, "tracking or alerts changed before send")
+            continue
+        name = html.escape(r.get("name") or "")
+        where = "" if r["chat_id"] == r["user_id"] else " · from a group list"
+        head = (f"👤 <b>{name}</b> · your tracked wallet{where}\n"
+                if name else f"👤 <i>Your tracked wallet{where}</i>\n")
+        try:
+            resp = await client.post(API.format(TELEGRAM_TOKEN), timeout=20, json={
+                "chat_id": to, "text": head + body, "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+                "reply_markup": {"inline_keyboard":
+                                 enrich.links(mint) + _track_row(to, mint)}})
+            if resp.status_code == 200:
+                db.notify_sent(nid)
+                landed.append((to, (resp.json().get("result") or {})
+                               .get("message_id")))
+            else:
+                db.notify_suppressed(nid, f"telegram {resp.status_code}: "
+                                          f"{resp.text[:120]}")
+        except Exception as e:
+            db.notify_suppressed(nid, f"{type(e).__name__}")
     return landed
 
 

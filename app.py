@@ -20,6 +20,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 
 import config, db, alerts, enrich, store, commands
+import personal
 import flows
 import os
 
@@ -441,7 +442,7 @@ def parse(tx: dict) -> list[dict]:
     sized a $14,000 buy at sixty-six cents on the alert path, here quietly
     setting a position's cost basis.
     """
-    return flows.legs(tx, store.all())
+    return flows.legs(tx, personal.tracked_addresses("solana"))
 
 
 def cooling(mint: str) -> bool:
@@ -531,6 +532,7 @@ async def evaluate(leg: dict) -> None:
     mint, wallet, side = leg["mint"], leg["wallet"], leg["side"]
     sol, qty = leg["sol"], leg.get("qty") or 0.0
 
+    ts = int(leg.get("ts") or time.time())
     if side == "buy":
         members = db.cluster_for(mint, config.CLUSTER_WINDOW_MIN,
                                  config.CLUSTER_MIN_SOL)
@@ -540,32 +542,52 @@ async def evaluate(leg: dict) -> None:
             seen_n = prev["wallets"] if prev and prev["kind"] == "cluster" else 0
             escalate = n >= config.CLUSTER_ESCALATE_AT and n > seen_n
             if escalate or not cooling(mint):
-                tok = await enrich.token(client, mint)
-                px = await enrich.sol_price(client)
-                text = alerts.cluster(members, tok, px, escalate,
-                                      db.first_seen(mint),
-                                      intel=_cluster_intel(members, tok, px))
-                landed = await alerts.send(
-                    client, text, mint, [m["wallet"] for m in members],
-                    cluster_n=n, cluster_sol=sum(m["sol"] for m in members))
-                if landed:
+                # Per person, from THEIR wallets only. A cluster card names
+                # every member, and the members come from several people's
+                # private lists -- one card for everybody would show each of
+                # them the wallets the others track.
+                mine: dict[int, dict] = {}
+                for m in members:
+                    for r in personal.recipients(m["wallet"], ts=ts):
+                        slot = mine.setdefault(r["deliver_to"],
+                                               {"r": r, "members": []})
+                        slot["members"].append(m)
+                sent_any = []
+                tok = px = None
+                bucket = ts // max(60, config.CLUSTER_WINDOW_MIN * 60)
+                for to, slot in mine.items():
+                    own = slot["members"]
+                    if len(own) < config.CLUSTER_MIN_WALLETS:
+                        continue
+                    if tok is None:
+                        tok = await enrich.token(client, mint)
+                        px = await enrich.sol_price(client)
+                    text = alerts.cluster(own, tok, px, escalate,
+                                          db.first_seen(mint),
+                                          intel=_cluster_intel(own, tok, px))
+                    wallets = [m["wallet"] for m in own]
+                    sent_any += await alerts.deliver(
+                        client, text, mint, [slot["r"]],
+                        event_id=f"cluster:{mint}:{len(own)}:{bucket}",
+                        kind="cluster", leg=leg, cluster_n=len(own),
+                        cluster_sol=sum(m["sol"] for m in own),
+                        recheck=lambda r, ws=wallets: any(
+                            personal.still_wants(r, w) for w in ws))
+                if sent_any:
                     db.log_alert(mint, "cluster", n)
-                    _schedule(landed, mint, "cluster", tok, None,
+                    _schedule(sent_any, mint, "cluster", tok, None,
                               sum(m["sol"] for m in members))
-                return
+                    return
 
-    w = store.get(wallet) or {}
-    if w.get("tier") != "A":
-        return  # B-tier is cluster-only by design
-    # The size gates used to be decided here, once, for everybody. They are
-    # applied per chat at the send now, so a room that wants every two-SOL buy
-    # and a room that only wants the big ones can share one pipeline. What stays
-    # here is the floor below which nothing is worth building a card for at all.
+    # Somebody switched alerts on for this wallet before this trade happened,
+    # or nobody hears about it. That replaces the old tier gate ("A-tier
+    # alerts, B-tier is cluster-only"), which decided on a rating nobody here
+    # asked for.
+    recips = personal.recipients(wallet, ts=ts)
+    if not recips:
+        return
     floor = min(config.MIN_BUY_SOL, config.MIN_SELL_SOL, 0.1)
     if sol < floor:
-        return
-    if side == "sell" and not any(
-            trackprefs.setting(c, "alert_a_sells") for c in CHAT_IDS)             and not config.ALERT_A_SELLS:
         return
     if cooling(mint):
         return
@@ -578,7 +600,10 @@ async def evaluate(leg: dict) -> None:
     vname = enrich.venue(leg.get("venue"))
     build = alerts.sell_card if side == "sell" else alerts.buy_card
     text = build(wallet, tok, sol, sol * px, qty, vname, pos, held, seen, px)
-    landed = await alerts.send(client, text, mint, [wallet], leg=leg)
+    landed = await alerts.deliver(
+        client, text, mint, recips, event_id=f"{side}:{leg.get('sig')}:{wallet}",
+        kind=side, wallet=wallet, leg=leg,
+        recheck=lambda r: personal.still_wants(r, wallet))
     if landed:
         db.log_alert(mint, side, 1)
         if side == "buy":
@@ -1177,7 +1202,8 @@ async def followup_worker() -> None:
                 # and the row is closed as `untracked` rather than failed: it
                 # is a policy decision, not a delivery problem, and filing it
                 # as a failure would put a phantom error on /health.
-                if not tracking_service.wants(f["chat_id"], "solana", f["mint"]):
+                if not tracking_service.wants(f["chat_id"], "solana", f["mint"],
+                                              created_ts=f.get("created_ts")):
                     db.followup_untracked(fid)
                     print(f"[followup] id={fid} mint={f['mint'][:10]} "
                           f"chat={f['chat_id']} closed: nobody tracks it")
@@ -1540,7 +1566,9 @@ async def hook(req: Request):
         # what the tracked-wallet alerts have always run on; the transfers and
         # funding are what used to be dropped, which is why two tables in the
         # schema had no writer and an airdrop was invisible.
-        read = flows.read(tx, store.all())
+        # Only wallets somebody is tracking. The old registry of eighty-nine
+        # is kept as records but no longer read here -- nobody chose it.
+        read = flows.read(tx, personal.tracked_addresses("solana"))
         for leg in read["legs"]:
             db.record(leg["sig"], leg["wallet"], leg["mint"], leg["side"],
                       leg["sol"], leg["ts"], leg.get("qty") or 0.0,

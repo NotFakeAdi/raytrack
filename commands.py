@@ -50,6 +50,7 @@ import quota
 import selftest
 import trackprefs
 import tracked
+import personal
 from config import CHAT_IDS, ADMIN_IDS, TELEGRAM_TOKEN, short
 from config import BOT_OWNER as OWNER
 
@@ -216,7 +217,12 @@ async def sync_webhook(client: httpx.AsyncClient) -> str:
     # Tracked wallets and watched pools share one webhook. Helius takes a flat
     # address list and does not care what each address is, so a watch costs a
     # slot rather than a second integration.
-    addrs = sorted(set(store.all()) | set(watch.pools()))
+    # The registry of eighty-nine wallets is NOT here any more: nobody chose
+    # them, and every one of their swaps was a Helius delivery that no alert
+    # used. What streams is what somebody is tracking, plus watched pools.
+    addrs = sorted(personal.tracked_addresses("solana") | set(watch.pools()))
+    if not addrs:
+        return "webhook not synced (nothing tracked or watched)"
     base = f"https://api.helius.xyz/v0/webhooks?api-key={config.HELIUS_KEY}"
     try:
         cur = (await client.get(base, timeout=40)).json()
@@ -235,6 +241,48 @@ async def sync_webhook(client: httpx.AsyncClient) -> str:
             else f"webhook sync failed: {r.status_code}"
     except Exception as e:
         return f"webhook sync error: {type(e).__name__}"
+
+
+def _scope_title(scope, uid) -> str | None:
+    """The group a personal list belongs to, for the heading. None for a DM."""
+    if int(scope) == int(uid or 0):
+        return None
+    for c in access.chats():
+        if str(c.get("id")) == str(scope):
+            return c.get("title") or c.get("name") or "a group"
+    return "a group"
+
+
+async def _private(client, chat: dict, uid, text: str, kb: dict | None,
+                   mid=None, *, ack: str = "👤 <i>Sent to you privately.</i>") -> None:
+    """Show a personal screen to its owner and nobody else.
+
+    In a group, a reply is seen by every member -- the wallet, its name and
+    its state included -- so a personal screen goes to the owner's DM. If the
+    owner has never opened a DM with the bot, Telegram refuses, and the group
+    is told only that the list is private, with a link to open the DM.
+    """
+    if chat.get("type") == "private" or not uid:
+        await reply(client, chat.get("id"), text, mid, markup=kb)
+        return
+    r = await tg(client, "sendMessage", chat_id=uid, text=text,
+                 parse_mode="HTML", disable_web_page_preview=True,
+                 reply_markup=kb or {"inline_keyboard": []})
+    if (r or {}).get("ok"):
+        await reply(client, chat.get("id"), ack, mid)
+        return
+    link = (f"https://t.me/{config.BOT_USERNAME}?start=tw_{chat.get('id')}"
+            if config.BOT_USERNAME else None)
+    await reply(client, chat.get("id"),
+                "👤 <b>Tracked wallets are private.</b>" + NL2
+                + "<i>Open a DM with me once, then it works from here.</i>", mid,
+                markup=({"inline_keyboard": [[{"text": "💬 Open DM", "url": link}]]}
+                        if link else None))
+
+
+async def _resync_if_changed(client, before: set) -> None:
+    if personal.tracked_addresses("solana") != before:
+        print("[tracked]", await sync_webhook(client))
 
 
 PAGE = 12          # full addresses are long; keep under Telegram's 4096 cap
@@ -619,12 +667,8 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
                           + "Everything works from here. <code>/help</code> "
                             "for what it can do.",
                      parse_mode="HTML", reply_markup={"inline_keyboard": []})
-            # Now the one question that decides whether it ever speaks first.
-            if not trackprefs.is_onboarded(chat_id):
-                text, kb = tracked.onboard_card(len(store.all()))
-                await tg(client, "sendMessage", chat_id=chat_id, text=text,
-                         parse_mode="HTML", disable_web_page_preview=True,
-                         reply_markup=kb)
+            # No "keep the eighty-four?" question any more: a new chat starts
+            # with nothing tracked, and nothing to inherit.
             return
         page = int(parts[2]) if len(parts) > 2 else 0
         await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
@@ -636,7 +680,12 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
     if data.startswith("go|"):
         where = data.split("|", 1)[1]
         if where == "track":
-            text, kb = tracked.panel(chat_id)
+            uid = ((cq.get("from") or {}).get("id"))
+            if chat_id != uid:
+                text, kb = tracked.panel(chat_id, uid, where=_scope_title(chat_id, uid))
+                await _private(client, msg.get("chat") or {}, uid, text, kb)
+                return
+            text, kb = tracked.panel(chat_id, uid)
         else:
             uid = ((cq.get("from") or {}).get("id"))
             which = "audit" if where == "audit" else "home"
@@ -648,54 +697,35 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
         return
 
     if data.startswith("tw|"):
-        parts = data.split("|")
-        if parts[1] == "noop":
+        parts = (data.split("|") + ["", "", "", ""])[:5]
+        uid = ((cq.get("from") or {}).get("id"))
+        if not uid:
             return
-        # The first-run answer lands somewhere friendlier than the wallet list.
-        if parts[1] == "setup":
-            trackprefs.onboard(chat_id, keep=(parts[3] == "keep"),
-                               alerts=(parts[2] == "on"), seed=[])
-            text, kb = tracked.landing(chat_id)
-            await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
-                     text=text, parse_mode="HTML", disable_web_page_preview=True,
-                     reply_markup=kb)
-            return
-
-        if parts[1] == "rmq":
-            # Asked first: one tap here silences the room's wallet alerts.
-            text, kb = tracked.remove_all_confirm(chat_id)
-            await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
-                     text=text, parse_mode="HTML", disable_web_page_preview=True,
-                     reply_markup=kb)
-            return
-
-        page, note = 0, None
-        if parts[1] == "page":
-            page = int(parts[2])
-        elif parts[1] == "rma":
-            n = tracked.remove_all(chat_id)
-            note = (f"🗑 <i>Removed all {n} from this chat — by "
-                    f"{pressed_by}.</i>")
-        elif parts[1] == "pause":
-            alertprefs.pause(chat_id, int(parts[2]))
-        elif parts[1] == "resume":
-            alertprefs.resume(chat_id)
-        elif parts[1] == "all":
-            trackprefs.set_prefs(chat_id, mode=trackprefs.ALL, onboarded=True)
-        elif trackprefs.is_onboarded(chat_id):
-            # The panel's alerts switch. It went through onboard(), which also
-            # reset the list to "follow all" -- so a chat that had picked its
-            # own wallets, or removed them all, was quietly following every
-            # one again after turning alerts off. Now it flips alerts only.
-            trackprefs.set_prefs(chat_id, alerts=(parts[1] == "on"))
+        scope_raw = parts[1]
+        if not scope_raw.lstrip("-").isdigit():
+            # A card from before per-person lists (tw|setup, tw|all, tw|on...).
+            # "Follow all" and the shared list no longer exist, so every old
+            # button opens the presser's own list rather than doing nothing.
+            scope, action, arg, check = chat_id, "p", "0", ""
         else:
-            # A first-run card from before the "setup" prefix still means setup.
-            trackprefs.onboard(chat_id, keep=(parts[2] == "keep"),
-                               alerts=(parts[1] == "on"), seed=[])
-        text, kb = tracked.panel(chat_id, page, note=note)
+            scope, action, arg, check = int(scope_raw), parts[2], parts[3], parts[4]
+        if action == "noop":
+            return
+        before = personal.tracked_addresses("solana")
+        where = _scope_title(scope, uid)
+        # The owner is (scope, whoever pressed). Never drawn inside a group:
+        # editing the group's message with a personal list would show it to
+        # the room, so a press there changes nothing and opens the presser's
+        # own list in their DM instead.
+        if chat_id != uid:
+            text, kb = tracked.panel(scope, uid, where=where)
+            await _private(client, msg.get("chat") or {}, uid, text, kb)
+            return
+        text, kb = tracked.handle(scope, uid, action, arg, check, where=where)
         await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
                  text=text, parse_mode="HTML", disable_web_page_preview=True,
                  reply_markup=kb)
+        await _resync_if_changed(client, before)
         return
 
     # Deployment intelligence settings. Its own prefix and its own module:
@@ -727,7 +757,10 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
             alertprefs.pause(chat_id, int(parts[2]))
         else:
             alertprefs.resume(chat_id)
-        text, kb = tracked.panel(chat_id)
+        uid = ((cq.get("from") or {}).get("id"))
+        if chat_id != uid:
+            return
+        text, kb = tracked.panel(chat_id, uid)
         await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
                  text=text, parse_mode="HTML", disable_web_page_preview=True,
                  reply_markup=kb)
@@ -856,7 +889,10 @@ ADMIN_UNLOCK_CMDS = {"newcode", "chats", "lock", "terminatebot", "selftest",
 # thresholds sit -- so the room decides, not the bot's owner.
 ADMIN_ONLY = {"lockdown", "newcode", "chats", "lock", "terminatebot", "selftest", "dmuser",
               "usage", "credits", "health", "state", "announce", "post",
-              "dmusers", "users", "leavein", "diagnose", "checkup"}
+              "dmusers", "users", "leavein", "diagnose", "checkup",
+              # The system registry. Shown to everybody it read as "the
+              # wallets you track" -- the inheritance per-person lists end.
+              "list", "top"}
 
 NOT_ADMIN_DAILY = (
     "🔒 <b>Not that part.</b>" + '\n\n'
@@ -1081,14 +1117,16 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
         # The mirror of the /remove case, and reachable the same way: these two
         # commands take the same shaped address and do different jobs, so the
         # one that cannot help says which one can rather than a flat refusal.
-        if mint in store.all():
+        # The SENDER's own list: whether somebody else tracks it is not
+        # theirs to learn from a hint.
+        if uid and personal.get(chat_id, uid, mint):
             await reply(client, chat_id,
-                        f"⚠️ <code>{short(mint, 5)}</code> is a <b>tracked "
-                        "wallet</b>, not a watched token." + NL2
-                        + "<i>Stop following it with</i> "
+                        f"⚠️ <code>{short(mint, 5)}</code> is one of your "
+                        "<b>tracked wallets</b>, not a watched token." + NL2
+                        + "<i>Remove it with</i> "
                           f"<code>/remove {html.escape(mint)}</code>"
-                          "<i>, or see them all with</i> "
-                          "<code>/tracked</code><i>.</i>", mid)
+                          "<i>, or see yours with</i> "
+                          "<code>/trackedwallets</code><i>.</i>", mid)
             return
         await reply(client, chat_id, "That token is not being watched here.", mid)
         return
@@ -1463,6 +1501,17 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         await reply(client, chat_id, intro.NUDGE, mid, markup=intro.nudge_keyboard())
         return
 
+    if cmd == "start" and args and args[0].startswith("tw_") \
+            and chat.get("type") == "private":
+        # The "Open DM" link a group posts when somebody's list is private.
+        # Only ever the presser's own list for that group -- knowing a group
+        # id reveals nothing, because the other half of the key is you.
+        scope = args[0][3:]
+        if scope.lstrip("-").isdigit():
+            text, kb = tracked.panel(int(scope), uid,
+                                     where=_scope_title(int(scope), uid))
+            await reply(client, chat_id, text, mid, markup=kb)
+            return
     if cmd in ("start", "help"):
         await reply(client, chat_id,
                     helpmenu.panel("home", is_admin=uid in ADMIN_IDS)
@@ -1494,6 +1543,14 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             lines += ["", f"today: <b>{s_left}</b> scans and <b>{w_left}</b> wallet "
                       f"checks left · resets in {quota.until_reset()}"]
         await reply(client, chat_id, "\n".join(lines), mid)
+
+    elif cmd in ("list", "top") and not access.is_admin(uid):
+        # The registry is the SYSTEM's list, not anybody's own. Shown to
+        # everybody it read as "the wallets you track", which is the
+        # inheritance per-person lists exist to end.
+        await reply(client, chat_id,
+                    "🔒 The system wallet registry is admin-only." + NL2
+                    + "<i>Your own list:</i> <code>/trackedwallets</code>", mid)
 
     elif cmd in ("list", "top"):
         tier, page = _page_args(args)
@@ -1993,8 +2050,8 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
 
     elif cmd in ("trackedwallets", "tracked", "following",
                  "walletalerts", "alerts"):
-        text, kb = tracked.panel(chat_id)
-        await reply(client, chat_id, text, mid, markup=kb)
+        text, kb = tracked.panel(chat_id, uid, where=_scope_title(chat_id, uid))
+        await _private(client, chat, uid, text, kb, mid)
 
     elif cmd in ("deployerstatus", "deploystatus", "feedstatus"):
         # §10. NOT a wallet command despite the name, and not /health either:
@@ -2030,83 +2087,67 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
     elif cmd in ("add", "remove", "set"):
 
         if cmd == "add":
-            if not args or not B58.match(args[0]):
-                await reply(client, chat_id, "usage: /add &lt;address&gt; [A|B]", mid); return
-            tier = args[1].upper() if len(args) > 1 and args[1].upper() in ("A", "B") else "B"
-            ok, why = store.add(args[0], tier)
-            # Following it here too, so adding a wallet in a room that picked a
-            # subset actually makes that room hear about it.
-            trackprefs.follow(chat_id, args[0])
-            note = await sync_webhook(client) if ok else ""
-            await reply(client, chat_id,
-                        f"{'✅' if ok else '⚠️'} <code>{short(args[0], 5)}</code> {why}"
-                        + (f"\n{note}" if note else ""), mid)
+            # /add <wallet> <name>. A NAMED wallet in the sender's own list for
+            # this chat: no tier, no shared registry, and nothing tracked or
+            # alerted until they choose it on the card that comes back.
+            if not args or not personal.chain_of(args[0]):
+                await reply(client, chat_id,
+                            "⚠️ <b>Usage</b>" + NL2
+                            + "<code>/add &lt;wallet&gt; &lt;name&gt;</code>" + NL2
+                            + "<i>e.g.</i> <code>/add 7xKX…9fGh UncleWhale</code>"
+                            + NL2 + "<i>Solana or EVM (0x…) addresses.</i>", mid)
+                return
+            rest = args[1:]
+            legacy_tier = len(rest) == 1 and rest[0].upper() in ("A", "B")
+            name = "" if legacy_tier else " ".join(rest)
+            if not uid:
+                await reply(client, chat_id, "⚠️ Could not tell who sent that.", mid)
+                return
+            ok, outcome, entry = personal.add(chat_id, uid, args[0], name)
+            if not ok:
+                await reply(client, chat_id, f"⚠️ {html.escape(outcome)}", mid)
+                return
+            addr = personal.norm(args[0])
+            text, kb = tracked.added_card(entry, addr, outcome, chat_id, uid)
+            if legacy_tier:
+                text += (NL2 + "<i>Tiers are not set by /add any more — a name "
+                         "is not a rating. Rename with</i> "
+                         f"<code>/add {html.escape(addr)} &lt;name&gt;</code>")
+            await _private(client, chat, uid, text, kb, mid,
+                           ack="✅ <i>Saved to your private list.</i>")
 
         elif cmd == "remove":
             if not args:
-                await reply(client, chat_id, "usage: /remove &lt;address&gt;", mid); return
-            target = args[0]
-
-            # Is this a tracked wallet at all? Asked FIRST, because everything
-            # below assumes it is.
-            #
-            # Reported: "/remove <mint>" on a watched token answered "no longer
-            # followed here" and changed nothing. Two things made that possible.
-            # trackprefs.follows() returns True for ANY string when a chat
-            # follows everything -- a mint included -- so the "somebody still
-            # wants it" test passed on an address that was never a wallet. And
-            # nothing checked the registry, so the reply described an outcome
-            # that had not happened.
-            if target not in store.all():
-                # If it is a token being watched here, say the command they
-                # actually want rather than a bare refusal. /remove and
-                # /unwatch take the same shaped address and do different jobs,
-                # which is exactly how this was reached.
-                if watch.is_watching(target, chat_id):
-                    await reply(client, chat_id,
-                                f"⚠️ <code>{short(target, 5)}</code> is a "
-                                "<b>watched token</b>, not a tracked wallet."
-                                + NL2
-                                + "<i>Stop watching it with</i> "
-                                  f"<code>/unwatch {html.escape(target)}</code>"
-                                  "<i>, or see them all with</i> "
-                                  "<code>/watchlist</code><i>.</i>", mid)
-                    return
                 await reply(client, chat_id,
-                            f"⚠️ <code>{short(target, 5)}</code> is not a "
-                            "tracked wallet." + NL2
-                            + "<i>Nothing was changed.</i> <code>/tracked</code>"
-                              "<i> lists what is, and</i> <code>/watchlist</code>"
-                              "<i> lists watched tokens.</i>", mid)
+                            "usage: <code>/remove &lt;wallet&gt;</code>", mid)
                 return
-
-            # Unfollowed here first. A wallet is only dropped from the shared
-            # registry -- and from the webhook -- when no chat is left following
-            # it, because one room losing interest is not the same as everybody
-            # losing interest.
-            dropped_here = trackprefs.unfollow(chat_id, target, sorted(store.all()))
-            # Every chat that could hear this wallet: the same audience the
-            # alert pipeline sends to (alerts.py) -- the rooms named in the
-            # environment AND every room that unlocked itself with a code.
-            # Asking CHAT_IDS alone let one room drop a wallet from the shared
-            # registry while an unlocked room was still following it.
-            audience = set(CHAT_IDS) | {int(c["id"]) for c in access.chats()
-                                        if str(c["id"]).lstrip("-").isdigit()}
-            still_wanted = any(trackprefs.follows(c, target) for c in audience)
-            if still_wanted:
-                # Said as what happened, not as a fixed sentence. This printed
-                # "no longer followed here" even when the unfollow had done
-                # nothing at all, which is how a command that changed nothing
-                # read like a command that worked.
-                ok, why = dropped_here, ("no longer followed here"
-                                         if dropped_here
-                                         else "was not followed here anyway")
-            else:
-                ok, why = store.remove(target)
-            note = await sync_webhook(client) if ok else ""
+            target = args[0]
+            before = personal.tracked_addresses("solana")
+            if uid and personal.remove(chat_id, uid, target):
+                await _private(client, chat, uid,
+                               f"🗑 Removed <code>{html.escape(personal.norm(target))}"
+                               "</code> from your list." + NL2
+                               + "<i>What RayTrack recorded about it is kept.</i>",
+                               None, mid, ack="🗑 <i>Removed from your list.</i>")
+                await _resync_if_changed(client, before)
+                return
+            # /remove and /unwatch take the same shaped address and do
+            # different jobs; a watched token gets pointed at the right one.
+            if watch.is_watching(target, chat_id):
+                await reply(client, chat_id,
+                            f"⚠️ <code>{short(target, 5)}</code> is a "
+                            "<b>watched token</b>, not a tracked wallet."
+                            + NL2
+                            + "<i>Stop watching it with</i> "
+                              f"<code>/unwatch {html.escape(target)}</code>"
+                              "<i>, or see them all with</i> "
+                              "<code>/watchlist</code><i>.</i>", mid)
+                return
             await reply(client, chat_id,
-                        f"{'✅' if ok else '⚠️'} <code>{short(target, 5)}</code> {why}"
-                        + (f"\n{note}" if note else ""), mid)
+                        f"⚠️ <code>{short(target, 5)}</code> is not in your "
+                        "tracked wallets." + NL2
+                        + "<i>Nothing was changed.</i> <code>/trackedwallets</code>"
+                          "<i> lists yours.</i>", mid)
 
         elif cmd == "set":
             if len(args) < 2:

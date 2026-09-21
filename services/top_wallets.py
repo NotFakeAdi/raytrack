@@ -1,0 +1,166 @@
+"""Top Wallets: wallets with strong OBSERVED performance, per period.
+
+Separate from Rankings, which grade the bot's own alerts ("did the token go
+up after we saw this wallet buy"). This page asks what the wallet itself made
+or lost, from the RayTrack ledger -- the same `wallet_ledger.ledger` and
+`horizons` the wallet page and /walletcheck read, so a wallet's 30D here is
+its 30D there. There is no second P&L formula in this file, and no combined
+"best wallet" score: each column is one measured fact, sorted on the server
+over the WHOLE filtered set, never the visible page.
+
+The universe is stated, not implied. Rebuilding a ledger costs a query per
+wallet, so the candidates are the wallets with the most recorded trades (at
+least MIN_TRADES, at most MAX_CANDIDATES), and the response says how many
+qualified and how many were considered. A wallet outside that set is not
+"not a top wallet"; it was not examined.
+
+A period the ledger cannot cover (a wallet seen for eight days has no 30D)
+keeps its horizon state -- `insufficient` -- and its figures are excluded from
+the period's ordering rather than ranked as if they were a full period.
+"""
+from __future__ import annotations
+
+import threading
+import time
+
+from data import engine
+from services import wallet_ledger as wl
+
+PERIODS = ("30d", "60d", "90d", "180d", "1y", "all")
+MIN_TRADES = 3
+MAX_CANDIDATES = 200
+CACHE_TTL = 600
+SORTABLE = ("total_pnl_usd", "realised_usd", "unrealised_usd", "roi_pct",
+            "win_rate", "trades", "capital_usd", "volume_usd",
+            "open_positions", "graded_sells")
+
+_cache: dict[tuple, tuple[float, dict]] = {}
+_lock = threading.Lock()
+
+
+def _candidates(chain: str | None) -> tuple[list[dict], int]:
+    where, args = "", []
+    if chain:
+        where, args = "WHERE chain=?", [chain]
+    rows = engine.query(
+        f"SELECT chain, wallet, COUNT(*) AS n, MAX(ts) AS last_ts FROM trades "
+        f"{where} GROUP BY chain, wallet HAVING COUNT(*) >= ? "
+        f"ORDER BY n DESC LIMIT ?", tuple(args + [MIN_TRADES, MAX_CANDIDATES])) or []
+    total = engine.scalar(
+        f"SELECT COUNT(*) FROM (SELECT 1 FROM trades {where} GROUP BY chain, "
+        f"wallet HAVING COUNT(*) >= ?) q", tuple(args + [MIN_TRADES])) or 0
+    return rows, int(total)
+
+
+def _capital(chain: str | None, cut: int | None) -> dict:
+    """Buy capital per wallet in the period, one GROUP BY for all of them."""
+    where, args = ["side='buy'", "usd IS NOT NULL"], []
+    if chain:
+        where.append("chain=?")
+        args.append(chain)
+    if cut:
+        where.append("ts>=?")
+        args.append(cut)
+    rows = engine.query(
+        "SELECT chain, wallet, SUM(usd) AS usd FROM trades WHERE "
+        + " AND ".join(where) + " GROUP BY chain, wallet", tuple(args)) or []
+    return {(r["chain"], r["wallet"]): float(r["usd"] or 0) for r in rows}
+
+
+def _build(chain: str | None, period: str) -> dict:
+    now = int(time.time())
+    span = wl.HORIZONS.get(period)
+    cut = (now - span) if span else None
+    cands, qualified = _candidates(chain)
+    capital = _capital(chain, cut)
+    rows = []
+    for c in cands:
+        try:
+            book = wl.ledger(c["chain"], c["wallet"])
+            h = (wl.horizons(book, wanted=(period,)) or {}).get(period) or {}
+        except Exception:                                    # noqa: BLE001
+            continue
+        t = book.get("totals") or {}
+        cap = capital.get((c["chain"], c["wallet"]))
+        total = h.get("total_pnl_usd")
+        trades = (h.get("buys") or 0) + (h.get("sells") or 0)
+        rows.append({
+            "chain": c["chain"], "wallet": c["wallet"],
+            "state": h.get("state") or "not_measured",
+            "why": h.get("why") or "",
+            "days_covered": h.get("days_covered"),
+            "realised_usd": h.get("realised_usd"),
+            "realised_state": h.get("realised_state"),
+            "unrealised_usd": h.get("unrealised_usd"),
+            "unrealised_state": h.get("unrealised_state"),
+            "total_pnl_usd": total,
+            "capital_usd": round(cap, 2) if cap else None,
+            "roi_pct": (round(100.0 * total / cap, 1)
+                        if (total is not None and cap) else None),
+            "win_rate": h.get("win_rate"),
+            "graded_sells": h.get("graded_sells") or 0,
+            "trades": trades, "buys": h.get("buys") or 0,
+            "sells": h.get("sells") or 0,
+            "volume_usd": h.get("volume_usd"),
+            "open_positions": t.get("open_positions"),
+            "last_ts": c.get("last_ts"),
+            # Not derivable from the ledger alone: an "early" entry needs the
+            # token's launch time beside each buy. Said, not left blank.
+            "early_entries": None,
+            "early_entries_state": "not_measured",
+        })
+    return {"rows": rows, "qualified": qualified, "considered": len(cands),
+            "built_at": now}
+
+
+def top_wallets(*, chain: str | None = None, period: str = "30d",
+                min_sample: int = 3, order_by: str = "total_pnl_usd",
+                order_dir: str = "desc", limit: int = 50, offset: int = 0,
+                measured_only: bool = True) -> dict:
+    period = period if period in PERIODS else "30d"
+    order_by = order_by if order_by in SORTABLE else "total_pnl_usd"
+    key = (chain or "", period)
+    with _lock:
+        hit = _cache.get(key)
+    if not hit or time.time() - hit[0] > CACHE_TTL:
+        built = _build(chain, period)
+        with _lock:
+            _cache[key] = (time.time(), built)
+    else:
+        built = hit[1]
+    rows = [r for r in built["rows"] if r["trades"] >= int(min_sample or 0)]
+    insufficient = [r for r in rows if r["state"] == "insufficient"]
+    if measured_only:
+        rows = [r for r in rows if r["state"] != "insufficient"]
+    # Unknown sorts LAST in either direction: an unmeasured value is not the
+    # smallest value, and ranking it below a real loss would be a claim.
+    known = [r for r in rows if r.get(order_by) is not None]
+    unknown = [r for r in rows if r.get(order_by) is None]
+    known.sort(key=lambda r: r[order_by], reverse=(order_dir != "asc"))
+    ordered = known + unknown
+    return {
+        "rows": ordered[offset:offset + limit],
+        "total": len(ordered), "period": period, "order_by": order_by,
+        "order_dir": "asc" if order_dir == "asc" else "desc",
+        "sortable": list(SORTABLE), "periods": list(PERIODS),
+        "universe": {
+            "qualified": built["qualified"], "considered": built["considered"],
+            "min_trades": MIN_TRADES, "cap": MAX_CANDIDATES,
+            "insufficient_period": len(insufficient),
+            "built_at": built["built_at"],
+            "note": (f"{built['considered']} of {built['qualified']} wallets with "
+                     f"{MIN_TRADES}+ recorded trades examined (the most active "
+                     f"first). {len(insufficient)} were seen for less than the "
+                     "period and are "
+                     + ("left out rather than ranked on a partial period."
+                        if measured_only else "shown with their real span.")),
+        },
+        "early_entries_note": "Early entries are not measured from the ledger "
+                              "yet: it needs each token's launch time beside "
+                              "each buy.",
+    }
+
+
+def clear_cache() -> None:
+    with _lock:
+        _cache.clear()

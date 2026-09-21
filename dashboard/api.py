@@ -1716,6 +1716,23 @@ def intel_wallet_export(chain: str, address: str, fmt: str = Query("txt"),
         "Content-Disposition": f'attachment; filename="{filename}"'})
 
 
+@router.get("/intel/top-wallets")
+def intel_top_wallets(chain: str | None = None, period: str = "30d",
+                      min_sample: int = Query(3, ge=1, le=1000),
+                      order_by: str = "total_pnl_usd", order_dir: str = "desc",
+                      limit: int = Query(50, le=200), offset: int = Query(0, ge=0),
+                      include_partial: int = 0,
+                      authorization: str | None = Header(default=None)):
+    """Top Wallets (Part 44): ledger P&L per period, sorted server-side over
+    the whole filtered set. See services/top_wallets.py for the universe."""
+    _auth(authorization)
+    from services import top_wallets as _tw
+    return _tw.top_wallets(chain=chain or None, period=period,
+                           min_sample=min_sample, order_by=order_by,
+                           order_dir=order_dir, limit=limit, offset=offset,
+                           measured_only=not include_partial)
+
+
 @router.get("/intel/rankings")
 def intel_rankings_index(authorization: str | None = Header(default=None)):
     """Which rankings exist, and the floor each enforces."""

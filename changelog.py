@@ -16,6 +16,30 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.21.156",
+        "headline": "Top Wallets on the dashboard, and a simpler /settings",
+        "added": [
+            "<b>Top Wallets</b> on the dashboard: what wallets made or lost over "
+            "30D, 60D, 90D, 180D, 1Y or all time, from RayTrack's own ledger, "
+            "sorted across every matching wallet. A wallet seen for less than "
+            "the period is left out rather than ranked on part of it.",
+            "<b>New /flag kinds</b>: arb, mev, sniper, deployer, funding, "
+            "bridge, lp and airdrop. A sniper is no longer filed as a bot.",
+        ],
+        "changed": [
+            "<b>The dashboard sidebar is regrouped</b>: Monitoring, "
+            "Intelligence, Wallets, Deployments, then System.",
+            "<b>/settings shows values first</b>; the explanations are behind "
+            "Advanced.",
+            "<b>/dormantlist says \"0 wallets\"</b> instead of a dash, busiest "
+            "token first.",
+        ],
+        "fixed": [
+            "<b>/settings showed the defaults in every chat</b> instead of the "
+            "chat's own values.",
+        ],
+    },
+    {
         "version": "2026.09.21.155",
         "headline": "Coordination on every scan, and wallet history that keeps filling in",
         "added": [

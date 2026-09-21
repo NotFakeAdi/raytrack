@@ -4154,8 +4154,10 @@ def test_dormant_buyers_are_listed_longest_asleep_first():
     labels = [b["text"] for r in kb["inline_keyboard"] for b in r]
     check("the count is on the button, not behind it",
           any("4" in l and "TOAD" in l for l in labels), True)
+    # "0 wallets", not a dash (.156): zero is measured here, a dash read as
+    # unknown.
     check("a token with none says so on its button",
-          any("PURR" in l and "—" in l for l in labels), True)
+          any("PURR" in l and "0 wallets" in l for l in labels), True)
 
     sent = []
 
@@ -4183,7 +4185,7 @@ def test_dormant_buyers_are_listed_longest_asleep_first():
 
     asyncio.run(press("a:D:-"))
     check("and the back button returns to the picker",
-          "across 2 watched" in sent[-1]["text"], True)
+          "2 watched tokens" in sent[-1]["text"], True)
 
     import inspect
     src = inspect.getsource(watch.judge)
@@ -26668,9 +26670,13 @@ def test_the_dashboard_shell_goes_home_from_the_mark_and_backs_out_of_a_detail()
     check("launchpads is a route", 'path: "launchpads"' in main, True)
     check("and a tab of deployment intel in the registry",
           'tabOf: { path: "deployments", tab: "launchpads" }' in nav, True)
+    # Part 84 (the .156 brief) regrouped them: Monitoring and Intelligence
+    # replace Market and Analytics, and System stays last.
     check("the six groups are the brief's",
-          all(g in nav for g in ('"Home"', '"Deployments"', '"Market"', '"Wallets"',
-                                 '"Analytics"', '"System"')), True)
+          all(g in nav for g in ('"Home"', '"Monitoring"', '"Intelligence"',
+                                 '"Wallets"', '"Deployments"', '"System"')), True)
+    check("and the old two are gone",
+          ('"Market"' in nav, '"Analytics"' in nav), (False, False))
     check("back is a button with a destination", 'className="back-btn"' in crumbs, True)
     check("the stack compares paths, not full urls", "pathOf(top) === pathOf(here)" in crumbs, True)
     check("the trail starts at home", "crumb-home" in crumbs, True)
@@ -29125,6 +29131,133 @@ def test_scan_shows_coordination_and_deep_dives_fit_telegram():
           'cmd in ("bundle", "bundles", "cluster", "clusters")' in src, True)
     check("and they never start a scan by themselves",
           "audit_cmd.latest_scan(args[0])" in src, True)
+
+
+def test_settings_shows_this_chats_own_values_compactly():
+    """/settings called _settings_card(store.current_settings()) -- a dict
+    where the chat id belongs -- so no room ever saw its own overrides. And
+    the one screen explained every row inline, which was most of a phone
+    before the first number. Values first now; the explanations are behind
+    Advanced."""
+    import inspect
+    import commands
+    import trackprefs
+    real = dict(trackprefs._db)
+    trackprefs._db = {"-77": {"settings": {"min_buy_sol": 9.5}}}
+    try:
+        src = inspect.getsource(commands.handle)
+        check("the card is built for THIS chat",
+              "_settings_card(chat_id)" in src
+              and "_settings_card(store.current_settings())" not in src, True)
+        main = commands._settings_card(-77)
+        adv = commands._settings_card(-77, advanced=True)
+        check("the chat's own value is shown", "9.5" in main, True)
+        check("and marked as its own", "yours" in main, True)
+        check("the main view is shorter than the advanced one",
+              len(main.splitlines()) < len(adv.splitlines()), True)
+        kb = commands._settings_keyboard(False)
+        datas = [b["callback_data"] for r in kb["inline_keyboard"] for b in r]
+        check("Advanced and Home are offered", datas, ["st|adv", "h|home"])
+    finally:
+        trackprefs._db = real
+
+
+def test_flags_are_classifications_and_sniper_is_its_own():
+    """Asked for: arb, sniper, deployer, funding, bridge, lp, mev and
+    airdrop/distribution as flags. "sniper" used to be an alias for "bot",
+    which silenced a sniper -- a different thing from automation."""
+    import flags
+    for k in ("arb", "sniper", "deployer", "funding", "bridge", "lp", "mev",
+              "airdrop"):
+        v = flags.KINDS.get(k) or {}
+        check(f"{k} is a kind with a label, a name and help",
+              all(v.get(f) for f in ("label", "name", "help")), True)
+    check("sniper is not bot", flags.normalise("sniper"), "sniper")
+    check("distribution means airdrop", flags.normalise("distribution"),
+          "airdrop")
+    check("a sniper is not silenced", flags.KINDS["sniper"]["quiet"], False)
+    check("an LP's balance is inventory, so it is",
+          flags.KINDS["lp"]["quiet"], True)
+
+
+def test_the_dormant_list_says_zero_not_a_dash():
+    """The /dormantlist buttons printed "TOKEN · —" for a token no dormant
+    wallet had bought, which reads as unknown. Zero is a measured answer
+    there, so it says "0 wallets", and the busiest token comes first."""
+    from audit import render
+    rows = [{"mint": "A" * 44, "symbol": "AAA"}, {"mint": "B" * 44, "symbol": "BBB"}]
+    text, kb = render.dormant_picker(rows, {"B" * 44: 3})
+    labels = [b["text"] for r in kb["inline_keyboard"] for b in r]
+    check("no dash", any("—" in l for l in labels), False)
+    check("the busiest first, then zero said as zero",
+          [l.split(" · ")[1] for l in labels], ["3 wallets", "0 wallets"])
+    check("the header counts re-entries and tokens",
+          "3 re-entries · 2 watched tokens" in text, True)
+
+
+def test_top_wallets_sorts_the_whole_set_from_the_ledger():
+    """Part 44: a Top Wallets page, separate from Rankings, sorted over the
+    FULL filtered set on the server. Its money comes from wallet_ledger (the
+    wallet page's own numbers), a wallet seen for less than the period is
+    left out rather than ranked on a partial period, and nothing is a
+    combined score."""
+    import time
+    from data import engine
+    from services import top_wallets as tw
+    _fresh_store()
+    tw.clear_cache()
+    now = int(time.time())
+    day = 86400
+
+    def trade(w, tok, side, qty, usd, ago_days, n):
+        engine.execute(
+            "INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,price_usd,"
+            "ts,source) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("solana", f"{w}-{n}", w, tok, side, qty, usd, usd / qty,
+             now - ago_days * day, "test"), write=True)
+
+    for w, proceeds in (("WinnerAAA", 300.0), ("SmallBBB", 120.0)):
+        trade(w, "TokA", "buy", 10, 100.0, 40, 1)
+        trade(w, "TokB", "buy", 1, 10.0, 50, 2)
+        trade(w, "TokA", "sell", 10, proceeds, 5, 3)
+    for n in range(3):
+        trade("NewbieCCC", "TokC", "buy", 1, 50.0, 2, n)
+
+    got = tw.top_wallets(period="30d", min_sample=1)
+    wallets = [r["wallet"] for r in got["rows"]]
+    check("ordered by total P&L over the whole set",
+          wallets, ["WinnerAAA", "SmallBBB"])
+    check("the realised figure is the ledger's",
+          got["rows"][0]["realised_usd"], 200.0)
+    check("a wallet seen for two days has no 30D and is left out",
+          "NewbieCCC" in wallets, False)
+    check("and the page says how many were left out",
+          got["universe"]["insufficient_period"], 1)
+    page2 = tw.top_wallets(period="30d", min_sample=1, limit=1, offset=1)
+    check("page two is the second of the whole set, not a re-sort of page one",
+          [r["wallet"] for r in page2["rows"]], ["SmallBBB"])
+    check("the total counts every match", page2["total"], 2)
+    asc = tw.top_wallets(period="30d", min_sample=1, order_dir="asc")
+    check("ascending is the reverse", [r["wallet"] for r in asc["rows"]][0],
+          "SmallBBB")
+    part = tw.top_wallets(period="30d", min_sample=1, measured_only=False)
+    check("partial periods can be shown when asked",
+          "NewbieCCC" in [r["wallet"] for r in part["rows"]], True)
+    check("an unknown value sorts last, never as the smallest",
+          [r["wallet"] for r in part["rows"]][-1], "NewbieCCC")
+    check("early entries say not measured, never zero",
+          (got["rows"][0]["early_entries"],
+           got["rows"][0]["early_entries_state"]), (None, "not_measured"))
+    check("there is no combined score", any("score" in k for k in got["rows"][0]),
+          False)
+    check("the default floor needs three trades in the period",
+          tw.top_wallets(period="30d")["total"], 0)
+    import io
+    nav = io.open("dashboard/web/src/lib/nav.ts", encoding="utf-8").read()
+    main = io.open("dashboard/web/src/main.tsx", encoding="utf-8").read()
+    check("the page is in the sidebar and routed",
+          ('path: "top-wallets"' in nav, 'path: "top-wallets"' in main),
+          (True, True))
 
 
 @_restores_admin_env

@@ -32,12 +32,16 @@ export interface PageDef {
   tabOf?: { path: string; tab: string };
 }
 
+// Part 84: monitoring what is happening, then the intelligence built from it,
+// then the wallet tools, then launches, then the system -- which is last and
+// collapsible, because it is where an operator goes when something is wrong,
+// not where they start.
 export const GROUP_ORDER = [
   "Home",
-  "Deployments",
-  "Market",
+  "Monitoring",
+  "Intelligence",
   "Wallets",
-  "Analytics",
+  "Deployments",
   "System",
 ] as const;
 
@@ -55,24 +59,26 @@ export const PAGES: PageDef[] = [
                "jupiter studio"],
     tabOf: { path: "deployments", tab: "launchpads" } },
 
-  { path: "tokens", title: "Tokens", icon: "coins", group: "Market",
+  { path: "tokens", title: "Tokens", icon: "coins", group: "Monitoring",
     keywords: ["token", "contract", "ca", "market cap"] },
-  { path: "live", title: "Watchboard", icon: "eye", group: "Market",
+  { path: "live", title: "Watchboard", icon: "eye", group: "Monitoring",
     keywords: ["watch", "watches", "market", "watchlist"] },
-  { path: "alerts", title: "Wallet Alerts", icon: "bell", group: "Market",
+  { path: "alerts", title: "Wallet Alerts", icon: "bell", group: "Monitoring",
     keywords: ["alert", "buy", "dormant", "fresh", "whale"] },
-  { path: "scans", title: "Scans", icon: "scan", group: "Market",
+  { path: "scans", title: "Scans", icon: "scan", group: "Monitoring",
     keywords: ["scan", "holders"] },
-  { path: "watches", title: "Watches", icon: "eye", group: "Market",
+  { path: "watches", title: "Watches", icon: "eye", group: "Monitoring",
     keywords: ["watch", "tracking", "subscriptions"] },
 
-  { path: "discovery", title: "Discovery", icon: "compass", group: "Wallets",
+  { path: "discovery", title: "Discovery", icon: "compass", group: "Intelligence",
     keywords: ["find", "analyse", "holders", "run scan"] },
   { path: "wallets", title: "Wallets", icon: "wallet", group: "Wallets",
     keywords: ["wallet", "address"] },
-  { path: "dormant", title: "Dormant", icon: "moon", group: "Wallets",
+  { path: "top-wallets", title: "Top Wallets", icon: "trophy", group: "Intelligence",
+    keywords: ["best", "pnl", "profit", "performance", "30d", "60d", "winners"] },
+  { path: "dormant", title: "Dormant", icon: "moon", group: "Intelligence",
     keywords: ["woke", "sleeper", "gap", "re-entry"] },
-  { path: "candidates", title: "Candidates", icon: "usercheck", group: "Wallets",
+  { path: "candidates", title: "Candidates", icon: "usercheck", group: "Intelligence",
     keywords: ["suggested", "approve", "promote", "lifecycle"] },
   { path: "watchers", title: "Watchers", icon: "binoculars", group: "Wallets",
     keywords: ["monitoring", "approved"] },
@@ -81,11 +87,12 @@ export const PAGES: PageDef[] = [
   { path: "compare", title: "Compare", icon: "columns", group: "Wallets",
     keywords: ["versus", "side by side"] },
 
-  { path: "alpha", title: "Alpha", icon: "sparkles", group: "Analytics",
+  { path: "alpha", title: "Alpha", icon: "sparkles", group: "Intelligence",
     keywords: ["alpha feed", "events", "interesting", "high value"] },
-  { path: "performance", title: "Performance", icon: "chart", group: "Analytics",
-    keywords: ["roi", "outcome", "signal", "horizon"] },
-  { path: "intelligence", title: "Behaviour", icon: "cpu", group: "Analytics",
+  { path: "performance", title: "Signal Outcomes", icon: "chart", group: "Intelligence",
+    keywords: ["roi", "outcome", "signal", "horizon", "performance", "alpha decay",
+               "shadow", "postmortem"] },
+  { path: "intelligence", title: "Behaviour", icon: "cpu", group: "Intelligence",
     keywords: ["bot", "automation", "intelligence", "style"] },
 
   { path: "activity", title: "Activity", icon: "pulse", group: "System",

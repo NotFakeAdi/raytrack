@@ -2109,8 +2109,9 @@ def dormant_picker(rows: list[dict], counts: dict) -> tuple[str, dict | None]:
                 "<i>Start with</i> <code>/watch &lt;mint&gt;</code>", None)
 
     total = sum(counts.get(t["mint"], 0) for t in rows)
-    L = [f"<b>😴 DORMANT BUYERS</b> <i>— {total} across "
-         f"{len(rows)} watched token{'' if len(rows) == 1 else 's'}</i>", ""]
+    L = ["<b>😴 DORMANT RE-ENTRIES</b>",
+         f"{total} re-entr{'y' if total == 1 else 'ies'} · {len(rows)} "
+         f"watched token{'' if len(rows) == 1 else 's'}", ""]
     if total:
         L.append("<i>Wallets that had been silent for a week or more, then "
                  "woke up for one of these. Pick one to see who, longest "
@@ -2120,11 +2121,13 @@ def dormant_picker(rows: list[dict], counts: dict) -> tuple[str, dict | None]:
                  "started watching. That is a real answer, not a missing "
                  "one.</i>")
 
+    # Most re-entries first. A bare "—" for zero read as "unknown"; zero is a
+    # measured answer here (the alerts this room received), so it says 0.
     buttons = []
-    for t in rows:
+    for t in sorted(rows, key=lambda t: -counts.get(t["mint"], 0)):
         n = counts.get(t["mint"], 0)
         sym = _ticker(t.get("symbol")) if t.get("symbol") else t["mint"][:4]
-        buttons.append({"text": f"{sym} · {n}" if n else f"{sym} · —",
+        buttons.append({"text": f"{sym} · {n} wallet{'' if n == 1 else 's'}",
                         "callback_data": f"a:D:{t['mint']}"})
     kb = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
     return fit(L), {"inline_keyboard": kb}

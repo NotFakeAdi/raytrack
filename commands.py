@@ -696,6 +696,13 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
                  reply_markup=kb)
         return
 
+    if data.startswith("st|"):
+        adv = data == "st|adv"
+        await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
+                 text=_settings_card(chat_id, advanced=adv), parse_mode="HTML",
+                 disable_web_page_preview=True, reply_markup=_settings_keyboard(adv))
+        return
+
     if data.startswith("tw|"):
         parts = (data.split("|") + ["", "", "", ""])[:5]
         uid = ((cq.get("from") or {}).get("id"))
@@ -2104,7 +2111,11 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         await _watch_command(client, cmd, args, chat, uid, mid)
 
     elif cmd == "settings":
-        await reply(client, chat_id, _settings_card(store.current_settings()), mid)
+        # It passed store.current_settings() -- a dict -- as the chat id, so
+        # the card read no chat's overrides and every room saw the defaults
+        # and never its own "← yours".
+        await reply(client, chat_id, _settings_card(chat_id), mid,
+                    markup=_settings_keyboard(False))
 
     # ---- mutating ---------------------------------------------------------
     elif cmd in ("flag", "unflag", "flags", "flagged", "flaglist"):
@@ -2239,17 +2250,27 @@ SETTING_GROUPS = [
 ]
 
 
-def _settings_card(chat_id) -> str:
+def _settings_keyboard(advanced: bool) -> dict:
+    return {"inline_keyboard": [[
+        {"text": "‹ Main" if advanced else "⚙️ Advanced",
+         "callback_data": "st|main" if advanced else "st|adv"},
+        {"text": "🏠 Home", "callback_data": "h|home"}]]}
+
+
+def _settings_card(chat_id, advanced: bool = False) -> str:
     """This chat's alert thresholds, and which of them it chose itself.
 
     Per chat, because they are set per chat now. One global set meant tuning for
     one room retuned every other one -- silently, and with no way for those
     rooms to see it had happened.
+
+    The main view is values only; what each one means, and the values shared
+    by every chat, are behind Advanced. The one screen with an explanation
+    under every row was most of a phone before the first number.
     """
     own = trackprefs.overrides(chat_id)
-    L = ["⚙️ <b>ALERT THRESHOLDS</b> — <i>this chat</i>",
-         "<i>These decide when a tracked wallet's trade is worth telling you "
-         "about. Tracking only — audits ignore them entirely.</i>"]
+    L = ["⚙️ <b>SETTINGS</b> — <i>this chat</i>",
+         "<i>When a tracked wallet's trade is worth a message.</i>"]
 
     for heading, keys in SETTING_GROUPS:
         rows = [k for k in keys if k in trackprefs.PER_CHAT_KEYS]
@@ -2259,9 +2280,14 @@ def _settings_card(chat_id) -> str:
         for k in rows:
             label, why = SETTING_HELP.get(k, (k, ""))
             mark = "  ← <i>yours</i>" if k in own else ""
-            L.append(f"<b>{label}</b> — <code>{trackprefs.setting(chat_id, k)}</code>{mark}")
-            if why:
+            L.append(f"{label}: <code>{trackprefs.setting(chat_id, k)}</code>{mark}")
+            if why and advanced:
                 L.append(f"<i>{why}</i>")
+
+    if not advanced:
+        L += ["", "<code>/set &lt;key&gt; &lt;value&gt;</code> <i>changes one "
+                  "here;</i> <code>default</code> <i>puts it back.</i>"]
+        return '\n'.join(L)
 
     shared = [k for _, keys in SETTING_GROUPS for k in keys
               if k not in trackprefs.PER_CHAT_KEYS and k in config.TUNABLE]

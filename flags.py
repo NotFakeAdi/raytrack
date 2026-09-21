@@ -44,13 +44,36 @@ KINDS: dict[str, dict] = {
                  "help": "the project's own wallet"},
     "scam":     {"label": "scam", "name": "Scam", "quiet": True,
                  "help": "known bad — silenced"},
+    # Classifications, not tiers. Each says what a wallet DOES; whoever sets
+    # one is named on every card that shows it, so an uncertain call reads as
+    # somebody's call rather than as a fact the bot measured.
+    "arb":      {"label": "arb", "name": "Arbitrage", "quiet": True,
+                 "help": "trades price gaps between pools — silenced"},
+    "mev":      {"label": "mev", "name": "MEV", "quiet": True,
+                 "help": "sandwiches or back-runs other trades — silenced"},
+    "sniper":   {"label": "sniper", "name": "Sniper", "quiet": False,
+                 "help": "buys in the first blocks of a launch"},
+    "deployer": {"label": "deployer", "name": "Deployer", "quiet": False,
+                 "help": "launches tokens"},
+    "funding":  {"label": "funding", "name": "Funding wallet", "quiet": False,
+                 "help": "sends the money other wallets trade with"},
+    "bridge":   {"label": "bridge", "name": "Bridge", "quiet": True,
+                 "help": "a bridge or service address — silenced"},
+    "lp":       {"label": "lp", "name": "Liquidity provider", "quiet": True,
+                 "help": "its balance is pool inventory — silenced"},
+    "airdrop":  {"label": "airdrop", "name": "Airdrop / distribution",
+                 "quiet": True,
+                 "help": "hands a token out to many wallets — silenced"},
 }
 
 ALIASES = {
     "influencer": "kol", "caller": "kol", "smartmoney": "smart", "smart_money": "smart",
     "marketmaker": "mm", "market_maker": "mm", "maker": "mm",
     "cex": "exchange", "dex": "exchange", "bundler": "insider", "dev": "team",
-    "rug": "scam", "scammer": "scam", "automated": "bot", "sniper": "bot",
+    "rug": "scam", "scammer": "scam", "automated": "bot",
+    "arbitrage": "arb", "sandwich": "mev", "deployer_wallet": "deployer",
+    "dev_wallet": "deployer", "funder": "funding", "liquidity": "lp",
+    "distribution": "airdrop", "distributor": "airdrop",
 }
 
 _db: dict = {}

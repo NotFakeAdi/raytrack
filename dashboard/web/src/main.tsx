@@ -25,6 +25,7 @@ import Intelligence from "./pages/Intelligence";
 import Candidates from "./pages/Candidates";
 import Watchers from "./pages/Watchers";
 import Rankings from "./pages/Rankings";
+import TopWallets from "./pages/TopWallets";
 import Compare from "./pages/Compare";
 import Alpha from "./pages/Alpha";
 import Dormant from "./pages/Dormant";
@@ -89,6 +90,7 @@ const router = createBrowserRouter([
       { path: "candidates", element: <Candidates /> },
       { path: "watchers", element: <Watchers /> },
       { path: "rankings", element: <Rankings /> },
+      { path: "top-wallets", element: <TopWallets /> },
       { path: "compare", element: <Compare /> },
       { path: "alpha", element: <Alpha /> },
       { path: "dormant", element: <Dormant /> },

@@ -16,6 +16,21 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.158",
+        "headline": "Alerts lead with what happened; Discovery looks past the biggest bags",
+        "changed": [
+            "<b>Buy alerts lead with the facts</b> — who bought what, how much, "
+            "at what market cap — then <b>why RayTrack alerted</b>. The signal "
+            "score moved below them as a summary.",
+            "<b>A wallet with no profile is no longer shown as \"weak\".</b> "
+            "The score now says it only rates the buy against the token.",
+            "<b>Discovery profiles freshies, dormant wallets, early buyers and "
+            "cluster members first</b>, not just the largest holders, drops "
+            "dust with no signal, and shows how many holders it did not "
+            "examine closely.",
+        ],
+    },
+    {
         "version": "2026.09.22.157",
         "headline": "Best, Good and Bad dormant wallets",
         "added": [

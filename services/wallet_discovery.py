@@ -74,6 +74,23 @@ from intel import funding as _funding
 MAX_HOLDERS = 200
 MAX_DEEP = 40
 
+# Part 42. The deep shortlist used to be the forty largest positions -- so a
+# freshie, a dormant re-entry or an early buyer with a small bag was never
+# profiled, and "40 analysed" read as if it were the holder population. The
+# cohorts a holder list already names get their places FIRST, round-robin so
+# no one cohort crowds out the rest, and position size fills what is left.
+# Every deep row records why it was chosen.
+COHORT_LABELS = (
+    ("freshie", {"fresh"}),
+    ("dormant", {"dormant_7d", "dormant_10d"}),
+    ("early_buyer", {"sniper", "early"}),
+    ("cluster", {"bundle", "insider_linked", "team"}),
+    ("whale", {"whale", "rich"}),
+)
+# A holding this small, with no cohort signal at all, is not worth a place in
+# the deep stage. Only a KNOWN value counts: an unknown one is never dust.
+DUST_USD = 5.0
+
 # Exclusion codes, and the order they are tested in -- cheapest first. The
 # strings are what the UI shows in the EXCLUDED tab (SS20), so they are
 # written once here and never re-spelled in TypeScript.
@@ -452,15 +469,51 @@ def analyse(chain: str, token: str, holders: list, *, run_id: int,
             still.append(s)
     stages["stage3_scored_excluded"] = len(survivors) - len(still)
 
-    # STAGE 4 -- deep profile, batched, and only for the shortlist.
-    #
-    # Ordered by what the holder list already says before the cap is applied,
-    # so the wallets that get the expensive treatment are the ones most worth
-    # it rather than the first forty in address order.
-    still.sort(key=lambda s: -(s["token_metrics"].get("usd") or 0))
-    deep = still[:max_deep]
-    thin = still[max_deep:]
+    # STAGE 3b -- dust with no cohort signal. Excluded, and said.
+    kept = []
+    for s in still:
+        s["cohorts"] = [name for name, labels in COHORT_LABELS
+                        if labels & set(s.get("labels") or [])]
+        usd = s["token_metrics"].get("usd")
+        if usd is not None and float(usd) < DUST_USD and not s["cohorts"]:
+            rows.append({**s, "excluded": True, "exclusion_code": LOW_DATA,
+                         "exclusion_reason": f"dust holding (${float(usd):.2f}) "
+                                             "with no cohort signal",
+                         "exclusion_confidence": "high"})
+        else:
+            kept.append(s)
+    stages["stage3_dust_excluded"] = len(still) - len(kept)
+    still = kept
+
+    # STAGE 4 -- deep profile, batched, and only for the shortlist: cohort
+    # members first (round-robin across cohorts, largest position first
+    # within one), then position size for whatever room is left.
+    by_size = sorted(still, key=lambda s: -(s["token_metrics"].get("usd") or 0))
+    queues = [[s for s in by_size if name in s["cohorts"]]
+              for name, _ in COHORT_LABELS]
+    deep, picked = [], set()
+    while len(deep) < max_deep and any(queues):
+        for q in queues:
+            while q and q[0]["wallet"] in picked:
+                q.pop(0)
+            if q and len(deep) < max_deep:
+                s = q.pop(0)
+                s["selected_because"] = s["cohorts"]
+                deep.append(s)
+                picked.add(s["wallet"])
+    for s in by_size:
+        if len(deep) >= max_deep:
+            break
+        if s["wallet"] not in picked:
+            s["selected_because"] = ["position size"]
+            deep.append(s)
+            picked.add(s["wallet"])
+    thin = [s for s in by_size if s["wallet"] not in picked]
     stages["stage4_deep"] = len(deep)
+    stages["selection"] = ("cohort members first (freshie, dormant, early "
+                           "buyer, cluster, whale), then position size")
+    stages["cohorts_found"] = {name: sum(1 for s in still if name in s["cohorts"])
+                               for name, _ in COHORT_LABELS}
 
     obs = _observation_stats(chain, [s["wallet"] for s in deep])
     entries = _entries(chain, [s["wallet"] for s in deep])
@@ -548,8 +601,9 @@ def analyse(chain: str, token: str, holders: list, *, run_id: int,
     # one" is a different statement from "we looked and it was poor".
     for s in thin:
         rows.append({**s, "excluded": True, "exclusion_code": LOW_DATA,
-                     "exclusion_reason": f"outside the top {max_deep} by "
-                                         f"position size — not deep-profiled",
+                     "exclusion_reason": f"not deep-profiled this run: outside "
+                                         f"the {max_deep} most notable (cohort "
+                                         f"members first, then position size)",
                      "exclusion_confidence": "none"})
     stages["stage4_skipped"] = len(thin)
 
@@ -585,6 +639,20 @@ def analyse(chain: str, token: str, holders: list, *, run_id: int,
         "needs_evidence": sum(1 for r in rows if keep(r) and thin(r)),
         "high_confidence": sum(1 for r in rows if keep(r)
                                and (r.get("label") in ("ELITE", "STRONG"))),
+        # Part 42: what was read against what exists, and who was found. The
+        # holder list a scanner hands over can be longer than MAX_HOLDERS;
+        # "remaining" is everything nobody looked at closely this run.
+        "holders_available": len(holders or []),
+        "holders_read": stages["stage1_holders"],
+        "candidates": len(still),
+        "whales": stages["cohorts_found"]["whale"],
+        "freshies": stages["cohorts_found"]["freshie"],
+        "dormants": stages["cohorts_found"]["dormant"],
+        "early_buyers": stages["cohorts_found"]["early_buyer"],
+        "cluster_participants": stages["cohorts_found"]["cluster"],
+        # stage4_skipped, not len(thin): `thin` is rebound to a helper above.
+        "remaining": (max(0, len(holders or []) - stages["stage1_holders"])
+                      + stages["stage4_skipped"]),
     }
     stages["stage5_ranked"] = counts["usable"]
 

@@ -2379,9 +2379,12 @@ def watch_dca(hit: dict) -> str:
     L = [f"{head} · <b>{esc(' · '.join(tiers))}</b> · "
          f"<b>{esc(_ticker(hit.get('symbol')))}</b>"]
 
-    banner = _signal_banner(intel) + _conviction_banner(intel)
-    if banner:
-        L += ["", RULE] + banner + [RULE]
+    # Part 63: who and what first. The conviction banner says what the add
+    # did to the position, which is the event; the signal score is secondary
+    # and comes after the facts it summarises.
+    conv_banner = _conviction_banner(intel)
+    if conv_banner:
+        L += ["", RULE] + conv_banner + [RULE]
 
     L += [f"🪙 <b>CA</b> <code>{esc(hit.get('mint') or '')}</code>",
           f"👤 <b>Buyer</b> <code>{esc(hit.get('owner') or '?')}</code>"]
@@ -2404,6 +2407,7 @@ def watch_dca(hit: dict) -> str:
     L += _position_change_block(intel)
     L += _significance_block(intel)
     L += _wallet_block(intel)
+    L += _secondary_score(intel)
     L += _why_conviction(intel)
     L += _legs_block(hit, intel)
     L += _connections_block(intel)
@@ -2713,7 +2717,15 @@ def _signal_banner(intel: dict) -> list[str]:
     # A weak score is never allowed to read as a verdict on the wallet. It is a
     # statement about how much this BUY moves relative to the token, and a $200
     # buy from an excellent wallet lands here.
-    if score < 55:
+    #
+    # And with no wallet profile at all, the score says only that. Reported:
+    # "weak score" followed by "No profile computed" read as a low opinion of
+    # the wallet, when nothing about the wallet had been measured.
+    profiled = bool(((intel or {}).get("quality") or {}).get("available"))
+    if not profiled:
+        line += ("\n<i>Scores this buy against the token only — the wallet "
+                 "has no profile yet, so this says nothing about it</i>")
+    elif score < 55:
         line += ("\n<i>Low significance buy — the alert still fired on its "
                  "own merits</i>")
     axes = sig.get("axes_missing") or []
@@ -2721,6 +2733,30 @@ def _signal_banner(intel: dict) -> list[str]:
         line += (f"\n<i>Scored without {esc(', '.join(axes))} — "
                  "not enough was readable</i>")
     return [line]
+
+
+def _secondary_score(intel: dict) -> list[str]:
+    """The signal score, labelled as what it is: a summary, after the facts."""
+    banner = _signal_banner(intel)
+    if not banner:
+        return []
+    return ["", "<i>Summary score</i>", quoted(banner)]
+
+
+def _why_this_one(hit: dict) -> list[str]:
+    """WHY THIS ONE: the evidence each label was given, as a list."""
+    # The size reason says exactly what the "Wallet worth" line already said,
+    # and the badge said before that. What belongs here is the detail a badge
+    # cannot carry: how long it slept, how old it is, who it is.
+    reasons = hit.get("reasons") or []
+    why = [r for r in reasons if not r.startswith("wallet holds $")]
+    # ...unless that leaves nothing. Dropping the size reason is right when
+    # something else explains the alert; when it is the ONLY reason, dropping it
+    # removes the whole section and the card stops saying why it fired.
+    why = why or reasons
+    if not why:
+        return []
+    return ["", "<b>WHY THIS ONE</b>", quoted([f"• {esc(r)}" for r in why])]
 
 
 def _significance_block(intel: dict) -> list[str]:
@@ -3160,7 +3196,11 @@ def watch_alert(hit: dict) -> str:
     # and left the reader to work out whether the dollar figure was a lot --
     # the one question it had every number needed to answer. Absent when there
     # is no enrichment, so a card without it is the card this bot always sent.
-    banner = _signal_banner(intel) + _dormancy_banner(intel)
+    # Part 60: the event first. The dormancy banner (how long it slept, how
+    # sure that is) IS the event on a dormant buy, so it stays here; the
+    # signal score moved below the facts it summarises -- it had been the
+    # first thing read, above who bought what at what cap.
+    banner = _dormancy_banner(intel)
     if banner:
         L += ["", RULE] + banner + [RULE]
 
@@ -3252,6 +3292,10 @@ def watch_alert(hit: dict) -> str:
     # sold out an hour ago is the most interesting of the three.
     L.append(worth_line(read))
 
+    # Part 36: why RayTrack alerted, straight after what happened -- the
+    # evidence that made this buy pass the filter, not a weighted score.
+    L += _why_this_one(hit)
+
     # The three intelligence blocks, in the order a reader needs them: how
     # significant the buy is, who the buyer is, and the arithmetic behind the
     # score at the top. All three render nothing when the enrichment did not
@@ -3266,20 +3310,8 @@ def watch_alert(hit: dict) -> str:
     L += _freshness_block(intel)
     L += _connections_block(intel)
     L += _history_block(intel)
+    L += _secondary_score(intel)
     L += _why_scored(intel)
-
-    # The size reason says exactly what the "Wallet worth" line two rows up
-    # already said, and the badge said before that. What belongs here is the
-    # detail a badge cannot carry: how long it slept, how old it is, who it is.
-    reasons = hit.get("reasons") or []
-    why = [r for r in reasons if not r.startswith("wallet holds $")]
-    # ...unless that leaves nothing. Dropping the size reason is right when
-    # something else explains the alert; when it is the ONLY reason, dropping it
-    # removes the whole section and the card stops saying why it fired.
-    why = why or reasons
-    if why:
-        L += ["", "<b>WHY THIS ONE</b>"]
-        L.append(quoted([f"• {esc(r)}" for r in why]))
 
     # Whether this wallet has ever been right. Cached where possible, and simply
     # absent when it is not — a missing record is never dressed up as a finding.

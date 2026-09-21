@@ -11895,8 +11895,12 @@ def test_a_low_score_never_takes_the_alert_away():
     card = render.watch_alert({**weak, "intel": intel})
     check("the card is still rendered", len(card) > 400, True)
     check("it still carries the judge's label", "FRESH" in card.upper(), True)
+    # .157: with no wallet profile the explanation says the score is about
+    # the buy only -- "Low significance" beside "No profile computed" read as
+    # a low opinion of a wallet nobody had measured.
     check("and the low score is explained rather than hidden",
-          "Low significance buy" in card, True)
+          ("Low significance buy" in card
+           or "the wallet has no profile yet" in card), True)
     check("it does not call the wallet bad",
           "bad wallet" in card.lower(), False)
 
@@ -12043,8 +12047,14 @@ def test_the_card_leads_with_the_score_and_says_why():
     check("a signal score is produced", intel["signal"]["score"] is not None, True)
     check("and a buy significance", intel["buy"]["score"] is not None, True)
     check("the card shows the signal", "SIGNAL" in card, True)
-    check("above the buy significance",
-          card.index("SIGNAL") < card.index("BUY SIGNIFICANCE"), True)
+    # Part 60/63 (.157) reversed this: the facts lead and the score is a
+    # summary after them, so it now comes AFTER the buy significance and the
+    # wallet block rather than above them.
+    check("after the buy significance",
+          card.index("BUY SIGNIFICANCE") < card.index("SIGNAL"), True)
+    check("and after why it fired",
+          card.index("WHY THIS ONE") < card.index("SIGNAL")
+          if "WHY THIS ONE" in card else True, True)
     check("which is above the wallet block",
           card.index("BUY SIGNIFICANCE") < card.index("WALLET INTELLIGENCE"), True)
 
@@ -14083,12 +14093,16 @@ def test_every_card_renderer_is_reachable_from_production():
     summary = inspect.getsource(render.summary)
     worker = inspect.getsource(app.followup_worker)
 
-    for fn in ("_signal_banner", "_dormancy_banner", "_activity_block",
+    # _signal_banner reaches the card through _secondary_score since .157,
+    # which puts the score after the facts it summarises.
+    for fn in ("_secondary_score", "_dormancy_banner", "_activity_block",
                "_significance_block", "_wallet_block", "_freshness_block",
                "_connections_block", "_history_block", "_why_scored",
-               "_reclassify"):
+               "_reclassify", "_why_this_one"):
         check(f"{fn} is used by the first-buy card", f"{fn}(" in watch_alert,
               True)
+    check("and the score is still drawn, as a summary",
+          "_signal_banner(" in inspect.getsource(render._secondary_score), True)
 
     for fn in ("_conviction_banner", "_position_change_block", "_why_conviction",
                "_legs_block", "_significance_block", "_wallet_block",
@@ -29317,6 +29331,50 @@ def test_dormant_cohorts_need_evidence_before_a_verdict():
           ("market outcome" in got["note"], "not anybody's tracked" in got["note"]),
           (True, True))
     check("capital is the re-entries' buys", by["Best1"]["capital_usd"], 4000.0)
+
+
+def test_discovery_profiles_cohorts_not_just_the_biggest_bags():
+    """Part 42, the "50-wallet problem". The deep shortlist was the largest
+    positions, so on a token with many holders a freshie, a dormant re-entry
+    or an early buyer with a small bag was never profiled, and "40 analysed"
+    read like the whole holder population. Cohort members now get places
+    first; dust with no signal is excluded and said; the run reports holders
+    read, cohorts found and what remains unexamined."""
+    from services import wallet_discovery as wd
+    ds = _discovery_store("disc_cohorts.db")
+    addr = lambda n: "0x" + f"{n:040x}"
+    holders = [{"address": addr(1000 + i), "labels": [], "usd": 90_000 - i * 10,
+                "rank": i + 1} for i in range(80)]
+    special = {addr(1): ["fresh"], addr(2): ["dormant_10d"], addr(3): ["sniper"],
+               addr(4): ["bundle"]}
+    holders += [{"address": a, "labels": l, "usd": 40.0} for a, l in special.items()]
+    holders += [{"address": addr(9), "labels": [], "usd": 1.5},        # dust
+                {"address": addr(8), "labels": [], "usd": None}]       # unknown
+    rid = wd.start_run("base", "0x" + "bb" * 20, symbol="MANY")
+    out = wd.analyse("base", "0x" + "bb" * 20, holders, run_id=rid,
+                     symbol="MANY", max_deep=10)
+    deep = {r["wallet"]: r for r in out["rows"]
+            if r.get("selected_because")}
+    check("every small cohort member was deep-profiled",
+          all(a in deep for a in special), True)
+    check("and each says why it was chosen",
+          deep[addr(1)]["selected_because"], ["freshie"])
+    check("position size fills the rest", sum(
+        1 for r in deep.values() if r["selected_because"] == ["position size"]), 6)
+    c = out["counts"]
+    check("cohorts found are reported",
+          (c["freshies"], c["dormants"], c["early_buyers"],
+           c["cluster_participants"]), (1, 1, 1, 1))
+    check("holders read vs available", (c["holders_read"], c["holders_available"]),
+          (86, 86))
+    check("what was not examined closely is counted", c["remaining"], 75)
+    excl = {r["wallet"]: r for r in out["rows"] if r.get("excluded")}
+    check("dust with no signal is excluded, with the reason",
+          "dust holding" in excl[addr(9)]["exclusion_reason"], True)
+    check("an unknown value is never treated as dust",
+          "dust" in (excl.get(addr(8)) or {}).get("exclusion_reason", ""), False)
+    check("the selection method is recorded",
+          "cohort members first" in out["stages"]["selection"], True)
 
 
 @_restores_admin_env

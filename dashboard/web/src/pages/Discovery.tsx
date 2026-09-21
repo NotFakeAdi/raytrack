@@ -468,6 +468,25 @@ export default function Discovery() {
             />
           </div>
 
+          {/* Part 42: who the run found, and how much of the holder list it
+              did NOT examine closely -- so "40 analysed" is never read as the
+              whole population. Older runs recorded no cohorts and show none. */}
+          {(() => {
+            const st = (run.stages ?? {}) as Record<string, unknown>;
+            const c = st.cohorts_found as Record<string, number> | undefined;
+            if (!c) return null;
+            return (
+              <div className="gap-note">
+                Found among candidates: <b>{num(c.whale)}</b> whales ·{" "}
+                <b>{num(c.freshie)}</b> freshies · <b>{num(c.dormant)}</b> dormants ·{" "}
+                <b>{num(c.early_buyer)}</b> early buyers · <b>{num(c.cluster)}</b> cluster
+                participants. Deep-profiled <b>{num(st.stage4_deep as number)}</b>; not
+                examined closely this run: <b>{num(st.stage4_skipped as number)}</b>.{" "}
+                <span className="muted">Selection: {String(st.selection ?? "")}.</span>
+              </div>
+            );
+          })()}
+
           {/* §32: "why this wallet?" is one of the most prominent things on
               the page, not something behind a click. */}
           {top.length === 0 && rows.some((r) => !r.excluded) && (

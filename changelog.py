@@ -16,6 +16,19 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.168",
+        "headline": "Discovery: readable reasons, no runs table",
+        "fixed": [
+            "<b>Discovery's \"why it surfaced\" column printed "
+            "\"[object Object]\"</b>. It shows the reason in words now, for "
+            "older runs too.",
+        ],
+        "removed": [
+            "<b>The Discovery runs table.</b> Past runs — Telegram and "
+            "dashboard — are in Scan History, which opens them.",
+        ],
+    },
+    {
         "version": "2026.09.22.167",
         "headline": "Discovery keeps top wallets only",
         "changed": [

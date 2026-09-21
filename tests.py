@@ -29985,6 +29985,29 @@ def test_dashboard_requests_are_measured_and_cancelled_when_unread():
     check("switching period does not rebuild the ledgers", len(builds), 1)
 
 
+def test_discovery_why_is_text_and_the_runs_table_is_gone():
+    """Reported with a screenshot: the Why column printed "[object Object]" --
+    the classifier's reasons are {label, text} objects and were stored whole.
+    They are stored as text now, and the page reads either shape for runs
+    already recorded. And the Discovery runs table was removed on request:
+    past runs live in Scan History, which opens them."""
+    import io
+    from services import wallet_discovery as wd
+    rows, _ = wd.rows_from_scan({"holders": [{
+        "owner": "W" + "x" * 43, "labels": ["whale"], "notable": True,
+        "reasons": [{"label": "whale", "text": "$339.6k across all holdings"},
+                    "a plain string reason"]}]})
+    check("reasons are stored as text",
+          rows[0]["scan"]["reasons"],
+          ["$339.6k across all holdings", "a plain string reason"])
+    src = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    check("the page reads the text of either shape",
+          "(r as { text?: unknown }).text" in src, True)
+    check("the Discovery runs table is gone", 'title="Discovery runs"' in src, False)
+    check("and Scan History is named as where past runs live",
+          "Scan History" in src, True)
+
+
 @_restores_admin_env
 def test_the_auth_check_says_yes_only_to_the_live_token():
     """The login gate asks /auth/check before it mounts the dashboard. It

@@ -21,8 +21,7 @@ import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import { useSearchParams } from "react-router-dom";
 import { Segmented } from "../components/Segmented";
 import { WalletActions, WalletRowActions } from "../components/WalletActions";
-import Pager from "../components/Pager";
-import { Changed, Who, type LedgerRun } from "./Scans";
+import { Who, type LedgerRun } from "./Scans";
 import { usePeek } from "../components/QuickView";
 import {
   Badge,
@@ -32,9 +31,7 @@ import {
   Stat,
   Table,
   WalletLink,
-  ago,
   num,
-  short,
   stamp,
   usd,
 } from "../lib/ui";
@@ -87,7 +84,6 @@ interface Run {
   what_changed?: LedgerRun["what_changed"];
 }
 
-const HISTORY_PAGE = 10;
 interface DWallet {
   wallet: string;
   chain: string;
@@ -227,11 +223,7 @@ export default function Discovery() {
   const [error, setError] = useState<string | null>(null);
 
   const [run, setRun] = useState<Run | null>(null);
-  const [history, setHistory] = useState<Run[]>([]);
-  const [historyTotal, setHistoryTotal] = useState(0);
-  const [historyOffset, setHistoryOffset] = useUrlNumber("hoff", 0);
-  const [historySource, setHistorySource] = useUrlState<string>(
-    "src", "", ["", "TELEGRAM", "DASHBOARD"]);
+
   // The open run, its view and its sort live in the URL. Held in state
   // alone, opening a wallet and pressing Back returned to an empty page.
   const [runParam, setRunParam] = useUrlNumber("run", 0);
@@ -265,18 +257,6 @@ export default function Discovery() {
       .catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
   }, []);
 
-  // The ledger, ten at a time, #1 first. Telegram and dashboard runs in one
-  // list; the source filter narrows it.
-  const loadHistory = useCallback(() => {
-    const q = new URLSearchParams({
-      limit: String(HISTORY_PAGE), offset: String(historyOffset), order: "asc" });
-    if (historySource) q.set("source", historySource);
-    return api
-      .get<{ runs: Run[]; total: number }>(`/discovery/runs?${q}`)
-      .then((d) => { setHistory(d.runs); setHistoryTotal(d.total ?? d.runs.length); })
-      .catch(() => undefined);
-  }, [historyOffset, historySource]);
-  useEffect(() => { loadHistory(); }, [loadHistory]);
 
   // Reopen the run named in the URL -- after Back, a refresh or a pasted link.
   useEffect(() => {
@@ -337,21 +317,10 @@ export default function Discovery() {
       const full = await api.get<Run>(`/discovery/runs/${res.run_id}`);
       setRun(full);
       setRunParam(full.id);
-      loadHistory();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
       setBusy(false);
-    }
-  }
-
-  async function openRun(id: number) {
-    setError(null);
-    try {
-      setRun(await api.get<Run>(`/discovery/runs/${id}`));
-      setRunParam(id);
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
     }
   }
 
@@ -365,9 +334,9 @@ export default function Discovery() {
       <div className="page-head">
         <h1>Discovery</h1>
         <span className="sub">
-          A contract's top 50 holders, the notable ones among them, and why each
-          surfaced. Telegram /scan runs land here too. Insufficient data is never
-          called qualified.
+          A contract's top 50 holders and the top wallets among them, with why each
+          surfaced. Past runs — Telegram /scan and dashboard — are in{" "}
+          <a href="/admin/scans" onClick={(e) => { e.preventDefault(); nav("/admin/scans"); }}>Scan History</a>.
         </span>
       </div>
 
@@ -630,7 +599,13 @@ export default function Discovery() {
                 rows={rows.map((w) => {
                   const cats = (w.token_metrics?.categories as string[] | undefined) ?? [];
                   const because = (w.token_metrics?.selected_because as string[] | undefined) ?? [];
-                  const reasons = ((w.token_metrics?.scan as { reasons?: string[] } | undefined)?.reasons) ?? [];
+                  // Runs recorded in .165-.167 stored the classifier's
+                  // {label, text} objects; newer ones store the text.
+                  const raw = ((w.token_metrics?.scan as { reasons?: unknown[] } | undefined)?.reasons) ?? [];
+                  const reasons = raw
+                    .map((r) => (typeof r === "string" ? r
+                      : r && typeof r === "object" ? String((r as { text?: unknown }).text ?? "") : ""))
+                    .filter(Boolean);
                   const why = reasons.length ? reasons : because.filter((b) => b.startsWith("top wallet"));
                   return [
                     <WalletLink key="w" chain={w.chain} address={w.wallet}
@@ -675,53 +650,6 @@ export default function Discovery() {
         </>
       )}
 
-      <Panel
-        title="Discovery runs"
-        note="Telegram /scan and dashboard runs, one ledger, #1 first. Every run is kept — a newer one never replaces an older one. Opening one shows its stored result; it does not scan again."
-        actions={
-          <>
-            <Segmented value={historySource}
-                       onChange={(v) => { setHistoryOffset(0); setHistorySource(v); }}
-                       options={[["", "All"], ["TELEGRAM", "Telegram"], ["DASHBOARD", "Dashboard"]]} />
-            <Pager offset={historyOffset} limit={HISTORY_PAGE} total={historyTotal}
-                   onOffset={setHistoryOffset} />
-          </>
-        }
-      >
-        <Table
-          head={["Run", "Token", "Chain", "When", "Top holders read", "Notable", "Usable",
-                 "Needs evidence", "Excluded", "Status", "Source", ""]}
-          empty={historySource === "TELEGRAM" ? "No Telegram scans yet. A /scan <CA> in any chat lands here."
-            : historySource === "DASHBOARD" ? "No dashboard scans yet. Run one above."
-              : "No discovery runs yet — run one above, or /scan a token in Telegram."}
-          rows={history.map((r) => [
-            `#${r.id}`,
-            <span key="t" title={r.token}>
-              {r.symbol ? <b>${r.symbol}</b> : <span className="muted">unnamed</span>}{" "}
-              <span className="muted small mono">{short(r.token, 4, 4)}</span>
-            </span>,
-            <Chain key="c" chain={r.chain} />,
-            `${ago(r.started_at)} ago`,
-            r.holders_read != null ? num(r.holders_read) : <span key="h" className="muted">not recorded</span>,
-            r.notable != null ? num(r.notable) : <span key="n" className="muted">not recorded</span>,
-            num(r.usable ?? r.qualified),
-            num(r.needs_evidence ?? 0),
-            num(r.excluded),
-            r.status === "done" ? <span key="s" className="ok">done</span>
-              : r.status === "failed" ? <span key="s" className="bad" title={r.error ?? ""}>failed</span>
-                : <span key="s" className="muted">{r.status}</span>,
-            <span key="src">{r.source === "TELEGRAM" ? <>Telegram · <Who r={r as unknown as LedgerRun} /></> : "Dashboard"}</span>,
-            <button key="o" onClick={() => openRun(r.id)}>Open</button>,
-          ])}
-        />
-        {history.some((r) => r.what_changed) && (
-          <div className="small muted" style={{ marginTop: 6 }}>
-            Telegram runs also carry what changed since that chat's previous scan:{" "}
-            {history.filter((r) => r.what_changed).slice(0, 1).map((r) =>
-              <Changed key={r.id} r={r as unknown as LedgerRun} />)}
-          </div>
-        )}
-      </Panel>
     </>
   );
 }

@@ -1122,7 +1122,12 @@ def rows_from_scan(result: dict) -> tuple[list, dict]:
                 "first_ever_action": h.get("firstEverAction"),
                 "dormant_gap_days": h.get("dormantGapDays"),
                 "notable": h.get("notable"),
-                "reasons": (h.get("reasons") or [])[:4],
+                # Text only. The classifier's reasons are {label, text}
+                # objects, and storing them whole put "[object Object]" in
+                # the dashboard's Why column.
+                "reasons": [(r.get("text") if isinstance(r, dict) else str(r))
+                            for r in (h.get("reasons") or [])
+                            if (r.get("text") if isinstance(r, dict) else r)][:4],
                 "position_usd": h.get("positionUsd"),
                 "stable_usd": (h.get("stableUsd")
                                if h.get("usdKnown", True) else None),

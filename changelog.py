@@ -16,6 +16,19 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.173",
+        "headline": "Entry and exit market cap on every priced trade",
+        "fixed": [
+            "<b>Wins and losses show Entry MC and Exit MC</b> for tokens "
+            "RayTrack never sampled: each trade's price times the token's "
+            "supply, read from the same Helius call that names the token. "
+            "Marked ~ as worked out, not a recorded reading.",
+            "<b>Holdings show MC now</b> the same way where no market reading "
+            "is stored. Tokens already in wallet histories get their supply on "
+            "the next restart.",
+        ],
+    },
+    {
         "version": "2026.09.22.172",
         "headline": "Top wallets on the Wallets page; a one-screen wallet summary",
         "added": [

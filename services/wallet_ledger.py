@@ -175,6 +175,30 @@ def market_map(chain: str, tokens: list) -> dict:
         row["supply_implied"] = (
             row["mcap_usd"] / row["price_usd"]
             if row.get("mcap_usd") and row.get("price_usd") else None)
+    # The supply on record for the token (Helius DAS, kept by the backfill),
+    # for tokens no stored reading gives a cap for. A token with no reading at
+    # all gets a supply-only row: no price, so it values nothing, but its
+    # trades can still be put on a market-cap scale.
+    try:
+        marks2 = ",".join("?" for _ in uniq)
+        for r in engine.query(
+                f"SELECT address, supply FROM tokens WHERE chain=? AND "
+                f"address IN ({marks2}) AND supply IS NOT NULL",
+                (chain, *uniq)) or []:
+            try:
+                sup = float(r["supply"])
+            except (TypeError, ValueError):
+                continue
+            if sup <= 0:
+                continue
+            row = out.setdefault(r["address"], {
+                "price_usd": None, "mcap_usd": None, "liq_usd": None,
+                "ts": None, "source": None, "age": None,
+                "state": "unavailable", "usable": False,
+                "supply_implied": None})
+            row["supply_onchain"] = sup
+    except Exception:                                        # noqa: BLE001
+        pass
     return out
 
 
@@ -245,15 +269,21 @@ def _trade_market(trade: dict, market: dict) -> dict:
                 "basis": trade.get("market_basis") or "recorded",
                 "kind": "recorded"}
     price = _price_of(trade)
-    supply = (market.get(trade.get("token")) or {}).get("supply_implied")
+    m = market.get(trade.get("token")) or {}
+    # The token's own supply on record first -- it is a fact about the token,
+    # where the implied one is arithmetic on a reading -- then the implied.
+    supply, source = ((m.get("supply_onchain"), "the token's supply on record")
+                      if m.get("supply_onchain")
+                      else (m.get("supply_implied"),
+                            "the supply the latest stored reading implies"))
     got = derived_mcap(price, supply)
     if got is None:
         return {"mcap_usd": None, "liq_usd": None, "at": None,
-                "basis": "no market reading was stored for this trade",
+                "basis": ("no priced trade" if not price
+                          else "no supply on record for this token yet"),
                 "kind": "unknown"}
     return {"mcap_usd": got, "liq_usd": None, "at": trade.get("ts"),
-            "basis": "derived: this trade's price times the supply the latest "
-                     "stored reading implies",
+            "basis": f"derived: this trade's price times {source}",
             "kind": "derived"}
 
 
@@ -1156,7 +1186,10 @@ def canonical_holdings(book: dict, balances: list, meta: dict, *,
             "price_age": row_age,
             "price_source": (m.get("source") if fresher
                              else f"{src} balance read"),
-            "mcap_usd": (b or {}).get("mcap_usd") or m.get("mcap_usd"),
+            # No stored cap: the row's own price times the token's supply on
+            # record, so "MC now" is filled for tokens nobody sampled.
+            "mcap_usd": ((b or {}).get("mcap_usd") or m.get("mcap_usd")
+                         or derived_mcap(price, m.get("supply_onchain"))),
             "liq_usd": (b or {}).get("liq_usd") or m.get("liq_usd"),
             "held_state": "held", "held_note": None,
             "cost_basis_usd": None, "avg_entry_usd": None,

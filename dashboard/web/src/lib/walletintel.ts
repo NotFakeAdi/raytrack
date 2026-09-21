@@ -218,6 +218,7 @@ export interface OutcomeRow {
   entry_mcap: number | null;
   entry_mcap_basis: string | null;
   exit_mcap: number | null;
+  exit_mcap_basis?: string | null;
   peak_mcap: number | null;
   peak_mcap_note: string | null;
   hold_seconds: number | null;
@@ -375,7 +376,8 @@ export interface Intel {
               roi_pct: number | null; buys: number; sells: number;
               first_buy_ts: number | null; last_sell_ts: number | null;
               hold_seconds: number | null; entry_mcap: number | null;
-              exit_mcap: number | null }[];
+              exit_mcap: number | null;
+              entry_mcap_basis?: string | null; exit_mcap_basis?: string | null }[];
     holding_verified: boolean;
   };
   outcomes: { wins: OutcomeRow[]; losses: OutcomeRow[]; order_by: string;

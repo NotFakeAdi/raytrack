@@ -59,11 +59,26 @@ async def history_page(wallet: str, *, before: str | None = None,
 
 
 async def symbols(mints: list) -> Result:
-    """{mint: symbol} for up to 200 mints, in ONE DAS call (`getAssetBatch`).
+    """{mint: symbol}. A thin view of `assets`, which reads more from the same
+    call."""
+    r = await assets(mints)
+    if not r.ok:
+        return r
+    return Result(OK, {m: a["symbol"] for m, a in (r.data or {}).items()
+                       if a.get("symbol")}, provider="helius")
+
+
+async def assets(mints: list) -> Result:
+    """{mint: {symbol, supply, decimals}} for up to 200 mints, in ONE DAS call
+    (`getAssetBatch`). `supply` is in whole tokens (decimals applied).
+
+    The supply rides in the same response as the symbol, and it is what puts
+    a trade's price on a market-cap scale: without it a backfilled wallet's
+    wins table showed Entry MC and Exit MC as dashes on every row.
 
     A backfilled wallet's trades name mints the bot has never described, and
     a wins table of bare addresses is a table nobody reads. One batched call
-    per run, only for mints the store has no symbol for.
+    per run, only for mints the store has no symbol or supply for.
     """
     ids = [m for m in dict.fromkeys(mints or []) if m][:200]
     if not ids:
@@ -81,10 +96,18 @@ async def symbols(mints: list) -> Result:
     for a in res if isinstance(res, list) else []:
         if not isinstance(a, dict) or not a.get("id"):
             continue
-        sym = ((a.get("token_info") or {}).get("symbol")
+        ti = a.get("token_info") or {}
+        sym = (ti.get("symbol")
                or ((a.get("content") or {}).get("metadata") or {}).get("symbol"))
-        if sym:
-            out[a["id"]] = str(sym)[:32]
+        supply = None
+        try:
+            if ti.get("supply") is not None and ti.get("decimals") is not None:
+                supply = float(ti["supply"]) / (10 ** int(ti["decimals"]))
+        except (TypeError, ValueError):
+            supply = None
+        out[a["id"]] = {"symbol": str(sym)[:32] if sym else None,
+                        "supply": supply if supply and supply > 0 else None,
+                        "decimals": ti.get("decimals")}
     return Result(OK, out, provider="helius")
 
 

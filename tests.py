@@ -27791,7 +27791,7 @@ def _patch_backfill(pages, holdings_rows=None, fail=None):
     import providers.prices as pp
     import providers.solana_history as sh
     from providers.core import Result
-    saved = (sh.history_page, sh.holdings, sh.symbols, pp.native_prices)
+    saved = (sh.history_page, sh.holdings, sh.symbols, sh.assets, pp.native_prices)
     calls = []
 
     async def history_page(wallet, before=None, limit=100):
@@ -27813,14 +27813,22 @@ def _patch_backfill(pages, holdings_rows=None, fail=None):
     async def symbols(mints):
         return Result("ok", {m: "SYM" for m in mints}, provider="helius")
 
+    # The backfill names tokens through `assets` since .173 (symbol and
+    # supply from one call); `symbols` stays stubbed for anything else.
+    async def assets(mints):
+        return Result("ok", {m: {"symbol": "SYM", "supply": None,
+                                 "decimals": None} for m in mints},
+                      provider="helius")
+
     async def native_prices(chain, timestamps):
         return {int(t): 100.0 for t in timestamps}
 
     sh.history_page, sh.holdings, sh.symbols = history_page, holdings, symbols
+    sh.assets = assets
     pp.native_prices = native_prices
 
     def restore():
-        sh.history_page, sh.holdings, sh.symbols, pp.native_prices = saved
+        sh.history_page, sh.holdings, sh.symbols, sh.assets, pp.native_prices = saved
     return calls, restore
 
 
@@ -30228,6 +30236,119 @@ def test_the_wallets_page_opens_on_discoverys_top_wallets():
           'section id="details"' in wp and 'section id="lifecycle"' not in wp, True)
     disc = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
     check("every previously scanned contract can be rescanned", "↻ Rescan" in disc, True)
+
+
+def test_wins_and_losses_show_entry_and_exit_mc_without_a_market_reading():
+    """Reported with a screenshot, "still no info about entries": a backfilled
+    wallet's Top wins and losses showed Entry MC, Peak MC and Exit MC as
+    dashes on every row. A trade's cap was only ever derived from a STORED
+    market reading's implied supply, and the tokens a history read turns up
+    (STONK, CATE...) were never sampled, so there was nothing to derive from.
+
+    Helius's asset batch -- the call that already names those tokens -- also
+    carries each token's supply. It is now kept, the ledger puts every priced
+    trade on that supply (labelled derived), holdings get an MC now from it,
+    and tokens already in the ledger get theirs on the next worker start."""
+    import asyncio
+    import os
+    import time
+    import audit.helius as ah
+    from data import engine, repo
+    from providers import solana_history as sh
+    from services import wallet_backfill as wb
+    from services import wallet_ledger as wl
+    _fresh_store()
+    now = int(time.time())
+    W, T, U = "SupW" + "w" * 40, "SupTok" + "t" * 38, "NoSup" + "u" * 39
+    n = [0]
+
+    def trade(tok, side, qty, usd, ago):
+        n[0] += 1
+        engine.execute(
+            "INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,price_usd,ts,"
+            "source) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("solana", f"s{n[0]}", W, tok, side, qty, usd,
+             (usd / qty) if usd else None, now - ago, "t"), write=True)
+
+    trade(T, "buy", 1_000_000, 100.0, 5 * 86400)    # 0.0001 each
+    trade(T, "sell", 1_000_000, 300.0, 2 * 86400)   # 0.0003 each
+    trade(U, "buy", 10, 5.0, 4 * 86400)
+    trade(U, "sell", 10, 9.0, 3 * 86400)
+
+    # The asset batch: symbol, raw supply and decimals, in one response.
+    seen = []
+
+    class FakeHelius:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def rpc(self, method, params):
+            seen.append((method, list(params["ids"])))
+            return [{"id": T, "token_info": {"symbol": "SUP",
+                                             "supply": 1_000_000_000_000_000,
+                                             "decimals": 6}},
+                    {"id": U, "content": {"metadata": {"symbol": "NOS"}}}]
+
+    old_h, old_key = ah.Helius, os.environ.get("HELIUS_API_KEY")
+    ah.Helius = FakeHelius
+    os.environ["HELIUS_API_KEY"] = "test-key"
+    try:
+        got = asyncio.run(sh.assets([T, U]))
+        check("the asset batch reads supply in whole tokens",
+              (got.data[T]["symbol"], got.data[T]["supply"]),
+              ("SUP", 1_000_000_000.0))
+        check("and a token with no supply in the response has none, not zero",
+              got.data[U]["supply"], None)
+        check("symbols() still answers from the same call",
+              asyncio.run(sh.symbols([T, U])).data, {T: "SUP", U: "NOS"})
+        seen.clear()
+        filled = asyncio.run(wb.supply_catchup())
+        check("the catch-up reads the ledger's tokens with no supply, in one call",
+              (filled, len(seen), sorted(seen[0][1])), (2, 1, sorted([T, U])))
+        seen.clear()
+        asyncio.run(wb.supply_catchup())
+        check("and asks again only for the one Helius gave no supply for",
+              seen and seen[0][1], [U])
+    finally:
+        ah.Helius = old_h
+        if old_key is None:
+            os.environ.pop("HELIUS_API_KEY", None)
+        else:
+            os.environ["HELIUS_API_KEY"] = old_key
+    row = engine.query("SELECT symbol, supply FROM tokens WHERE chain='solana' "
+                       "AND address=?", (T,))[0]
+    check("the token row keeps symbol and supply", (row["symbol"], float(row["supply"])),
+          ("SUP", 1_000_000_000.0))
+
+    book = wl.ledger("solana", W)
+    o = wl.outcomes(book)
+    win = next(r for r in o["wins"] if r["token"] == T)
+    check("entry and exit MC come from the trade's price times the supply",
+          (round(win["entry_mcap"]), round(win["exit_mcap"])), (100_000, 300_000))
+    check("and say they were derived from the supply on record",
+          "supply on record" in (win["entry_mcap_basis"] or ""), True)
+    other = next(r for r in o["wins"] + o["losses"] if r["token"] == U)
+    check("a token with no supply on record stays blank and says why",
+          (other["entry_mcap"], other["entry_mcap_basis"]),
+          (None, "no supply on record for this token yet"))
+
+    # A supply alone is not a price: it scales trades, it values nothing.
+    repo.upsert_token("solana", U, supply="5000")
+    m = wl.market_map("solana", [U])
+    check("a token with a supply and no reading values nothing",
+          (m[U]["price_usd"], m[U]["usable"], m[U]["supply_onchain"]),
+          (None, False, 5000.0))
+    h = wl.canonical_holdings(book, [{"token": T, "qty": 10.0, "usd": 0.004,
+                                      "price": 0.0004, "symbol": "SUP"}],
+                              {"age": 60, "source": "test"})
+    check("a holding with no stored cap gets MC now from the supply",
+          round(h["rows"][0]["mcap_usd"]), 400_000)
 
 
 @_restores_admin_env

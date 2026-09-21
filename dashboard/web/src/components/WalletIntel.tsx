@@ -90,10 +90,13 @@ export function Cap({ value, basis, kind }: {
   if (value === null || value === undefined) {
     return <span className="muted" title={basis ?? "no reading stored"}>—</span>;
   }
+  // A cap worked out from a trade's price and a supply is marked "~", and
+  // its basis says which supply -- it is arithmetic, not a reading.
+  const derived = kind === "derived" || (!kind && !!basis?.startsWith("derived"));
   return (
-    <span title={basis ?? undefined} className={kind === "derived" ? "derived" : ""}>
+    <span title={basis ?? undefined} className={derived ? "derived" : ""}>
       {usd(value)}
-      {kind === "derived" && <i className="muted"> ~</i>}
+      {derived && <i className="muted"> ~</i>}
     </span>
   );
 }
@@ -607,8 +610,8 @@ export function Positions({ chain, p, onReplay }: {
                    missing="no sell of this position could be priced" />,
             r.roi_pct != null ? pct(r.roi_pct) : "—",
             dur(r.hold_seconds),
-            <Cap value={r.entry_mcap} basis="reading recorded at the buy" />,
-            <Cap value={r.exit_mcap} basis="reading recorded at the sell" />,
+            <Cap value={r.entry_mcap} basis={r.entry_mcap_basis ?? "reading recorded at the buy"} />,
+            <Cap value={r.exit_mcap} basis={r.exit_mcap_basis ?? "reading recorded at the sell"} />,
             num(r.buys), num(r.sells),
           ])}
           empty="No position has closed."
@@ -664,7 +667,7 @@ export function Outcomes({ chain, o: stored, order, onOrder, address }: {
         r.roi_pct != null ? pct(r.roi_pct) : "—",
         <Cap value={r.entry_mcap} basis={r.entry_mcap_basis} />,
         <Cap value={r.peak_mcap} basis={r.peak_mcap_note ?? undefined} />,
-        <Cap value={r.exit_mcap} basis="reading recorded at the sell" />,
+        <Cap value={r.exit_mcap} basis={r.exit_mcap_basis ?? "reading recorded at the sell"} />,
         dur(r.hold_seconds), num(r.buys), num(r.sells),
       ])}
       empty={empty}

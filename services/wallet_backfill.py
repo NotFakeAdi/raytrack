@@ -291,20 +291,54 @@ async def _name_tokens(chain: str, tokens) -> int:
         return 0
     toks = list(tokens)[:400]
     marks = ",".join("?" for _ in toks)
-    named = {r["address"] for r in engine.query(
+    # Named AND sized: a token with a symbol but no supply cannot have its
+    # trades put on a market-cap scale, which is every Entry/Exit MC dash.
+    done = {r["address"] for r in engine.query(
         f"SELECT address FROM tokens WHERE chain=? AND address IN ({marks}) "
-        f"AND symbol IS NOT NULL", (chain, *toks)) or []}
-    missing = [t for t in toks if t not in named]
+        f"AND symbol IS NOT NULL AND supply IS NOT NULL", (chain, *toks)) or []}
+    return await _describe_tokens(chain, [t for t in toks if t not in done])
+
+
+async def _describe_tokens(chain: str, missing: list) -> int:
+    """Symbol, decimals and supply for `missing`, 200 mints per Helius call.
+    Stops at the first failed call; what was read is kept."""
     if not missing:
         return 0
     from data import repo
     from providers import solana_history
-    r = await solana_history.symbols(missing)
-    if not r.ok:
-        return 0
-    for mint, sym in (r.data or {}).items():
-        repo.upsert_token(chain, mint, symbol=sym)
-    return len(r.data or {})
+    n = 0
+    for i in range(0, len(missing), 200):
+        r = await solana_history.assets(missing[i:i + 200])
+        if not r.ok:
+            break
+        for mint, a in (r.data or {}).items():
+            fields = {k: v for k, v in (("symbol", a.get("symbol")),
+                                        ("decimals", a.get("decimals")),
+                                        ("supply", (repr(a["supply"])
+                                                    if a.get("supply") else None)))
+                      if v is not None}
+            if fields:
+                repo.upsert_token(chain, mint, **fields)
+                n += 1
+    return n
+
+
+SUPPLY_CATCHUP = 2000       # tokens per process start, 200 per Helius call
+
+
+async def supply_catchup(limit: int = SUPPLY_CATCHUP) -> int:
+    """Once per process: supply for Solana tokens already in the ledger.
+
+    Wallets backfilled before supplies were kept have trades in tokens with
+    no supply on record, so their Entry and Exit MC stay dashes forever
+    otherwise. Bounded (ten calls at most) and skipped entirely without a
+    Helius key.
+    """
+    rows = engine.query(
+        "SELECT DISTINCT t.token FROM trades t LEFT JOIN tokens k "
+        "ON k.chain=t.chain AND k.address=t.token WHERE t.chain='solana' "
+        "AND (k.supply IS NULL) LIMIT ?", (int(limit),)) or []
+    return await _describe_tokens("solana", [r["token"] for r in rows])
 
 
 def _need_prices(read: dict) -> list:
@@ -889,6 +923,11 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
     human would notice.
     """
     last_sweep = 0.0
+    try:
+        if n := await supply_catchup():
+            print(f"[backfill] recorded supply for {n} tokens")
+    except Exception as e:                                   # noqa: BLE001
+        print("[backfill] supply catch-up:", type(e).__name__)
     # PARTIAL rows written before resumption existed have no resume time and
     # would never be picked up -- the eight on /health. Scheduled once per
     # process; a row that already stopped for a stated reason carries a

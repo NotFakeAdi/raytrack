@@ -391,6 +391,7 @@ export interface Intel {
    *  baseline. Optional: older API responses have neither. */
   dna?: WalletDNA;
   behaviour_change?: BehaviourChange;
+  leader_follower?: LeaderFollower;
   behaviour: {
     entry: Record<string, unknown> & {
       measured: number; median_mcap: number | null; avg_mcap: number | null;
@@ -589,4 +590,14 @@ export interface BehaviourChange {
   state: string;
   why: string;
   note?: string;
+}
+
+export interface LeaderFollower {
+  followers: { wallet: string; shared_tokens: number; median_delay_s: number;
+               consistency: number | null; label: string }[];
+  leaders: { wallet: string; shared_tokens: number; median_delay_s: number;
+             consistency: number | null; label: string }[];
+  tokens_examined: number;
+  min_shared: number;
+  note: string;
 }

@@ -16,6 +16,20 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.163",
+        "headline": "Postmortems for poor signals, and follower patterns",
+        "added": [
+            "<b>Postmortem</b> on the dashboard's alert page when an alert did "
+            "badly: liquidity collapsed, the alerted wallet sold, no follow-"
+            "through, or too little data — only what the record shows, never "
+            "a guessed cause.",
+            "<b>Leader / follower</b> on the wallet page: wallets that "
+            "repeatedly bought the same tokens shortly after (or before) this "
+            "one, on 3+ tokens. Shown as an observed pattern — not a claim "
+            "that anyone is copying or controlling anyone.",
+        ],
+    },
+    {
         "version": "2026.09.22.162",
         "headline": "Consensus and early buyers on every token page",
         "added": [

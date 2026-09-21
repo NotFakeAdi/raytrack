@@ -40,7 +40,7 @@ import {
   Activity, AlertHistory, Behaviour, BehaviourChangePanel, Coverage, Deployments, DormantEvidence,
   FinancialSnapshot, FoundBecause, FreshieEvidence, Funding, Inflows, Outcomes,
   Performance, Positions, ReconciliationNotes, Replay, TokenPerformance,
-  TopHoldings, TradeLedger, WalletDNAPanel, dur,
+  TopHoldings, TradeLedger, WalletDNAPanel, LeaderFollowerPanel, dur,
 } from "../components/WalletIntel";
 import { api } from "../lib/api";
 import Pager from "../components/Pager";
@@ -356,6 +356,7 @@ export default function WalletDetail() {
 
             <section id="network">
               <Funding chain={w.chain} f={w.funding} r={w.relationships} />
+              <LeaderFollowerPanel chain={w.chain} l={w.leader_follower} />
             </section>
 
             <section id="alerts">

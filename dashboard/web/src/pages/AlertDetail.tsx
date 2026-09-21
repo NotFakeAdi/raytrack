@@ -67,6 +67,14 @@ interface Alert {
                  measured_at: number | null }[];
   neighbours: { id: number; alert_type: string; triggered_at: number;
                 peak_roi_pct: number | null }[];
+  /** Part 38: evidence-only postmortem. Absent on older API responses. */
+  postmortem?: {
+    available: boolean; poor_outcome?: boolean; why?: string;
+    outcome?: { pct_24h: number | null; peak_roi_pct: number | null;
+                horizons_measured: number };
+    findings?: { kind: string; evidence: string }[];
+    note?: string;
+  };
   token_row: { symbol: string | null; name: string | null } | null;
   wallet_scores: Record<string, Record<string, { score: number }>>;
   intel: Intel | null;
@@ -357,6 +365,25 @@ export default function AlertDetail() {
                   <Field label="Max drawdown" value={pct(a.max_drawdown_pct)} />
                 </div>
               </Panel>
+
+              {a.postmortem?.available && (
+                <Panel title={a.postmortem.poor_outcome ? "Postmortem" : "Postmortem — outcome was not poor"}
+                       note={a.postmortem.note}>
+                  {a.postmortem.findings?.length ? (
+                    <ul className="plain">
+                      {a.postmortem.findings.map((f) => (
+                        <li key={f.kind}><b>{f.kind}</b> — {f.evidence}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="muted">
+                      {a.postmortem.poor_outcome
+                        ? "No finding the stored record supports — nothing is guessed."
+                        : "Nothing to explain: the outcome was not poor."}
+                    </p>
+                  )}
+                </Panel>
+              )}
 
               <Panel title="Wallet outcome"
                      note="What the buyer did, which is not what the chart did.">

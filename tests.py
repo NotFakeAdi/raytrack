@@ -29633,6 +29633,79 @@ def test_token_consensus_and_early_cohorts_state_their_coverage():
           ('"consensus"' in src, '"early_cohorts"' in src), (True, True))
 
 
+def test_postmortems_and_follower_patterns_claim_only_the_evidence():
+    """Part 38: a poor outcome lists only the findings the stored record
+    supports (liquidity collapse, the alerted wallet selling, no
+    follow-through, insufficient data) and supplies no cause it cannot show.
+    Part 27: repeated buy timing is an OBSERVED FOLLOWER PATTERN on 3+
+    shared tokens -- never an ownership claim -- and known exchanges are
+    left out."""
+    import time
+    from data import engine
+    from services import signal_review as sr
+    from audit.known_services import KNOWN_EXCHANGES
+    _fresh_store()
+    now = int(time.time())
+    engine.execute(
+        "INSERT INTO alerts(id,chain,token,alert_type,triggered_at,"
+        "trigger_liquidity,peak_roi_pct) VALUES(?,?,?,?,?,?,?)",
+        (1, "solana", "TokPM", "whale", now - 86400, 100_000.0, 4.0), write=True)
+    for h, pctc, liq in (("1h", -20.0, 70_000.0), ("24h", -60.0, 30_000.0)):
+        engine.execute(
+            "INSERT INTO alert_performance(alert_id,horizon,due_ts,pct_change,"
+            "liquidity_usd,status) VALUES(?,?,?,?,?,?)",
+            (1, h, now, pctc, liq, "ok"), write=True)
+    engine.execute("INSERT INTO wallet_observations(chain,wallet,token,alert_id,"
+                   "observed_at,source) VALUES(?,?,?,?,?,?)",
+                   ("solana", "Whale1", "TokPM", 1, now - 86400, "alert"),
+                   write=True)
+    engine.execute(
+        "INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,ts,source) "
+        "VALUES(?,?,?,?,?,?,?,?,?)",
+        ("solana", "s1", "Whale1", "TokPM", "sell", 1, 10.0, now - 80000, "t"),
+        write=True)
+    pm = sr.postmortem(1)
+    kinds = {f["kind"] for f in pm["findings"]}
+    check("a poor outcome is recognised", pm["poor_outcome"], True)
+    check("the supported findings are listed",
+          {"liquidity collapse", "wallet exit"} <= kinds, True)
+    check("and nothing the record does not show",
+          kinds - {"liquidity collapse", "wallet exit", "no follow-through",
+                   "insufficient data", "provider error"}, set())
+    check("an alert with nothing measured says so",
+          [f["kind"] for f in sr.postmortem(1)["findings"]
+           if f["kind"] == "insufficient data"], [])
+
+    binance = sorted(KNOWN_EXCHANGES["solana"])[0]
+    n = [0]
+
+    def buy(w, tok, ts):
+        n[0] += 1
+        engine.execute(
+            "INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,ts,source)"
+            " VALUES(?,?,?,?,?,?,?,?,?)",
+            ("solana", f"b{n[0]}", w, tok, "buy", 1, 10.0, ts, "t"), write=True)
+
+    for i in range(4):
+        t0 = now - (10 - i) * 86400
+        buy("Lead", f"LT{i}", t0)
+        buy("Copy", f"LT{i}", t0 + 600)             # 10 min later, 4 times
+        buy(binance, f"LT{i}", t0 + 300)             # a service, every time
+    buy("Once", "LT0", now - 10 * 86400 + 900)       # a single coincidence
+    lf = sr.leader_follower("solana", "Lead")
+    got = {r["wallet"]: r for r in lf["followers"]}
+    check("the repeated follower is found", sorted(got), ["Copy"])
+    check("with its shared tokens and median delay",
+          (got["Copy"]["shared_tokens"], got["Copy"]["median_delay_s"]), (4, 600))
+    check("labelled as an observed pattern only",
+          got["Copy"]["label"], "OBSERVED FOLLOWER PATTERN")
+    check("the note refuses an ownership claim",
+          "not evidence of copying" in lf["note"], True)
+    check("and Copy sees Lead as its leader",
+          [r["wallet"] for r in sr.leader_follower("solana", "Copy")["leaders"]],
+          ["Lead"])
+
+
 @_restores_admin_env
 def test_the_auth_check_says_yes_only_to_the_live_token():
     """The login gate asks /auth/check before it mounts the dashboard. It

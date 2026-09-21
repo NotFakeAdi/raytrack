@@ -1503,6 +1503,10 @@ def alert_context(alert_id: int) -> dict:
     from . import watch_service
     live = watch_service.one(token)
     a["watch"] = live.get("watch") if live.get("ok") else None
+    # Part 38: what the stored record says about a poor outcome -- evidence
+    # only, never a cause the data does not show.
+    from . import signal_review
+    a["postmortem"] = signal_review.postmortem(alert_id)
     return {"ok": True, "alert": a}
 
 

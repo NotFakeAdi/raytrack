@@ -46,6 +46,7 @@ SECTIONS = (
     "positions", "outcomes", "tokens", "trades", "activity", "freshie",
     "dormant", "inflows", "behaviour", "funding", "relationships",
     "deployments", "alerts", "coverage", "dna", "behaviour_change",
+    "leader_follower",
 )
 
 # Bounds. One wallet, opened deliberately, may be expensive; it may not be
@@ -1578,6 +1579,9 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
             out["dna"] = _dna.dna(chain, addr)
         if "behaviour_change" in want:
             out["behaviour_change"] = _dna.behaviour(chain, addr)
+    if "leader_follower" in want:
+        from services import signal_review as _sr
+        out["leader_follower"] = _sr.leader_follower(chain, addr)
     if "funding" in want:
         out["funding"] = funding(chain, addr)
     if "relationships" in want:

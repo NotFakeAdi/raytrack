@@ -1342,3 +1342,29 @@ export function BehaviourChangePanel({ b }: { b?: import("../lib/walletintel").B
     </Panel>
   );
 }
+
+/** Part 27: repeated timing, labelled as an observed pattern -- nothing more. */
+export function LeaderFollowerPanel({ chain, l }: {
+  chain: string; l?: import("../lib/walletintel").LeaderFollower;
+}) {
+  if (!l) return null;
+  const rows = [
+    ...l.followers.map((r) => ({ ...r, dir: "follows it" })),
+    ...l.leaders.map((r) => ({ ...r, dir: "it follows" })),
+  ];
+  return (
+    <Panel title="Leader / follower" note={l.note}>
+      <Table
+        dense
+        head={["Wallet", "Pattern", "Shared tokens", "Median delay", "Consistency"]}
+        rows={rows.map((r) => [
+          <WalletLink key="w" chain={chain} address={r.wallet} from="Leader/follower" />,
+          <span key="p">{r.dir} <span className="muted">· observed</span></span>,
+          num(r.shared_tokens), dur(r.median_delay_s),
+          r.consistency != null ? `${(r.consistency * 100).toFixed(0)}%` : "—",
+        ])}
+        empty={`No wallet repeated the timing on ${l.min_shared}+ of the ${l.tokens_examined} tokens examined.`}
+      />
+    </Panel>
+  );
+}

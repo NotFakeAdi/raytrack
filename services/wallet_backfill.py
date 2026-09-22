@@ -83,13 +83,13 @@ DISCOVERY_PASS_PAGES = 3          # pages per pass for a Discovery wallet
 def solana_background_pages_per_hour() -> int:
     """Helius history pages an hour for reads nobody is waiting on (priority
     3 and below). Each page is two Helius calls: signatures, then parse."""
-    return _int_env("BACKFILL_SOLANA_PAGES_PER_HOUR", 40)
+    return _int_env("BACKFILL_SOLANA_PAGES_PER_HOUR", 20)
 
 
 def discovery_max_total_pages() -> int:
     """The ceiling across every pass over one Discovery wallet -- opening
     the wallet (an investigation) reads past it."""
-    return _int_env("DISCOVERY_BACKFILL_MAX_PAGES", 20)
+    return _int_env("DISCOVERY_BACKFILL_MAX_PAGES", 9)
 
 
 _bg_pages: list = []              # (ts, pages) of background Solana reads
@@ -252,9 +252,13 @@ def next_job(now: int | None = None) -> dict | None:
         "((state=? AND COALESCE(next_run_ts,0)<=?) OR (state IN (?,?) AND attempts<? AND "
         "COALESCE(next_run_ts,0)<=?) OR (state=? AND started_ts<?) "
         "OR (state=? AND next_run_ts IS NOT NULL AND next_run_ts<=?)) "
-        "ORDER BY priority ASC, requested_ts ASC LIMIT 1",
+        # A first read before a resume at the same priority: on .186's first
+        # boot, 36 old partial reads took the hour's whole allowance and the
+        # run somebody had just scanned waited behind them.
+        "ORDER BY priority ASC, CASE WHEN state=? THEN 1 ELSE 0 END ASC, "
+        "requested_ts ASC LIMIT 1",
         (QUEUED, now, FAILED, RATE_LIMITED, MAX_ATTEMPTS, now, RUNNING,
-         now - STALE_RUNNING, PARTIAL, now))
+         now - STALE_RUNNING, PARTIAL, now, PARTIAL))
 
 
 def _claim(chain: str, addr: str, now: int) -> bool:
@@ -1074,11 +1078,12 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
                         print(f"[backfill] sweep queued {queued}")
                 except Exception as e:                       # noqa: BLE001
                     print("[backfill sweep]", type(e).__name__, str(e)[:100])
-            # Past runs are queued only while this hour has room and the
-            # queue is short -- queuing faster than the allowance reads would
-            # only grow a list nobody is served from.
+            # Past runs are queued while the queue is short -- queuing faster
+            # than the allowance reads would only grow a list nobody is
+            # served from. Not gated on the hour's room: a queued wallet says
+            # "queued" on the page and waits its turn; an unqueued one says
+            # "not read" and would wait for nothing.
             if (time.time() - last_discovery >= DISCOVERY_SWEEP_EVERY
-                    and background_room() > 0
                     and _queued_discovery() < 2 * DISCOVERY_SWEEP_BATCH):
                 last_discovery = time.time()
                 try:

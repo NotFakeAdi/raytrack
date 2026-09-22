@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.187",
+        "headline": "Discovery history reads: newest scans first",
+        "fixed": [
+            "A newly scanned run's wallets are read before older wallets' "
+            "deeper reads, and they show as queued straight away — on the "
+            "first start of the previous release the older reads took the "
+            "hour's reading allowance and the new run waited.",
+        ],
+    },
+    {
         "version": "2026.09.22.186",
         "headline": "Discovery reads every top wallet's history",
         "changed": [

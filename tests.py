@@ -29558,6 +29558,14 @@ def test_every_top_wallet_of_every_run_gets_its_history_read():
                        (int(time.time()) + 600,), write=True)
         check("a held-back job is not handed out before its time", bf.next_job(), None)
         bf._bg_pages[:] = []
+        # Seen live on .186's first boot: 36 old partial reads took the whole
+        # hour and the run just scanned waited behind them.
+        engine.execute("UPDATE wallet_backfills SET state='PARTIAL', requested_ts=1, "
+                       "next_run_ts=1 WHERE wallet=?", ("Rich" + "r" * 40,), write=True)
+        engine.execute("UPDATE wallet_backfills SET next_run_ts=0, requested_ts=? "
+                       "WHERE wallet=?", (int(time.time()), "Old" + "o" * 41), write=True)
+        check("a first read goes before a resume at the same priority",
+              bf.next_job()["wallet"], "Old" + "o" * 41)
         src = inspect.getsource(bf.run)
         check("a Discovery read resumes until its own ceiling",
               'row.get("requested_by") == "discovery"' in src

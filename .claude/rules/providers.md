@@ -79,14 +79,17 @@ runs. So EVERY top wallet of a run is queued (priority 3,
 `requested_by="discovery"`; `DISCOVERY_BACKFILL_CAP` default 100),
 Telegram-recorded runs included (`DISCOVERY_BACKFILL_TELEGRAM=0` turns that
 off), and past runs are queued by `wallet_discovery.history_sweep` from the
-idle worker (newest runs first, never-read wallets only, only while the hour
-has room and fewer than 24 Discovery jobs wait). A Discovery PARTIAL resumes
+idle worker (newest runs first, never-read wallets only, while fewer than
+24 Discovery jobs wait -- not gated on the hour's room, so the page says
+"queued" rather than "not read"). A Discovery PARTIAL resumes
 (`DISCOVERY_PASS_PAGES` per pass) up to `DISCOVERY_BACKFILL_MAX_PAGES`
-(default 20); other priority-3+ reads still get one pass.
+(default 9); other priority-3+ reads still get one pass. A first read
+goes before a resume at the same priority (`next_job` order): on `.186`'s
+first boot 36 old partials took the hour and the new run waited.
 
 **The Helius allowance is what makes that safe.** Background Solana reads
 (priority >= 3) get `BACKFILL_SOLANA_PAGES_PER_HOUR` pages an hour (default
-40; each page is a signatures call plus an enhanced parse). Past it the job
+20; each page is a signatures call plus an enhanced parse). Past it the job
 waits (`next_run_ts`, which QUEUED rows now honour) and anything more urgent
 runs first; investigations and tracked wallets are never held back. Raise the
 allowance only after checking Helius's 429 count on /health.

@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.176",
+        "headline": "Wallets tracked in a group stay in the group",
+        "changed": [
+            "<b>In a group, /add, /remove and /trackedwallets answer in the "
+            "group</b>, the list is edited right there, and alerts for a wallet "
+            "tracked in a group post in that group — not in DMs.",
+            "Each list is still one person's: only its owner can change it. "
+            "Tapping someone else's list opens your own.",
+            "Wallet buttons are one per row, so names are not cut off.",
+        ],
+    },
+    {
         "version": "2026.09.22.175",
         "headline": "Telegram scans reach Scan History; alerts lead with the buy",
         "fixed": [

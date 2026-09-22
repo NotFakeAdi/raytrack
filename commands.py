@@ -688,11 +688,7 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
         where = data.split("|", 1)[1]
         if where == "track":
             uid = ((cq.get("from") or {}).get("id"))
-            if chat_id != uid:
-                text, kb = tracked.panel(chat_id, uid, where=_scope_title(chat_id, uid))
-                await _private(client, msg.get("chat") or {}, uid, text, kb)
-                return
-            text, kb = tracked.panel(chat_id, uid)
+            text, kb = tracked.panel(chat_id, uid, where=_scope_title(chat_id, uid))
         else:
             uid = ((cq.get("from") or {}).get("id"))
             which = "audit" if where == "audit" else "home"
@@ -711,10 +707,11 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
         return
 
     if data.startswith("tw|"):
-        parts = (data.split("|") + ["", "", "", ""])[:5]
+        parts = (data.split("|") + ["", "", "", "", ""])[:6]
         uid = ((cq.get("from") or {}).get("id"))
         if not uid:
             return
+        owner = parts[5]
         scope_raw = parts[1]
         if not scope_raw.lstrip("-").isdigit():
             # A card from before per-person lists (tw|setup, tw|all, tw|on...).
@@ -727,13 +724,13 @@ async def handle_callback(client: httpx.AsyncClient, cq: dict) -> None:
             return
         before = personal.tracked_addresses("solana")
         where = _scope_title(scope, uid)
-        # The owner is (scope, whoever pressed). Never drawn inside a group:
-        # editing the group's message with a personal list would show it to
-        # the room, so a press there changes nothing and opens the presser's
-        # own list in their DM instead.
-        if chat_id != uid:
+        # In the group itself (.176): the card is edited where it is. The
+        # list is (scope, owner); a member pressing someone else's card gets
+        # THEIR own list as a new message here, and the owner's card is left
+        # alone -- a press must never draw one person's list over another's.
+        if owner.isdigit() and int(owner) and int(owner) != int(uid):
             text, kb = tracked.panel(scope, uid, where=where)
-            await _private(client, msg.get("chat") or {}, uid, text, kb)
+            await reply(client, chat_id, text, None, markup=kb)
             return
         text, kb = tracked.handle(scope, uid, action, arg, check, where=where)
         await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
@@ -2107,8 +2104,10 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
 
     elif cmd in ("trackedwallets", "tracked", "following",
                  "walletalerts", "alerts"):
+        # Answered in the chat it was asked in (.176): a group's list is
+        # shown in the group, where its alerts now post too.
         text, kb = tracked.panel(chat_id, uid, where=_scope_title(chat_id, uid))
-        await _private(client, chat, uid, text, kb, mid)
+        await reply(client, chat_id, text, mid, markup=kb)
 
     elif cmd in ("deployerstatus", "deploystatus", "feedstatus"):
         # §10. NOT a wallet command despite the name, and not /health either:
@@ -2174,8 +2173,7 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                 text += (NL2 + "<i>Tiers are not set by /add any more — a name "
                          "is not a rating. Rename with</i> "
                          f"<code>/add {html.escape(addr)} &lt;name&gt;</code>")
-            await _private(client, chat, uid, text, kb, mid,
-                           ack="✅ <i>Saved to your private list.</i>")
+            await reply(client, chat_id, text, mid, markup=kb)
 
         elif cmd == "remove":
             if not args:
@@ -2185,11 +2183,10 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
             target = args[0]
             before = personal.tracked_addresses("solana")
             if uid and personal.remove(chat_id, uid, target):
-                await _private(client, chat, uid,
-                               f"🗑 Removed <code>{html.escape(personal.norm(target))}"
-                               "</code> from your list." + NL2
-                               + "<i>What RayTrack recorded about it is kept.</i>",
-                               None, mid, ack="🗑 <i>Removed from your list.</i>")
+                await reply(client, chat_id,
+                            f"🗑 Removed <code>{html.escape(personal.norm(target))}"
+                            "</code> from your list." + NL2
+                            + "<i>What RayTrack recorded about it is kept.</i>", mid)
                 await _resync_if_changed(client, before)
                 return
             # /remove and /unwatch take the same shaped address and do

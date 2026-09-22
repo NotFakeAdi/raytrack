@@ -46,11 +46,14 @@ ROTATOR) reads the assessment's own `headline`; the vocabulary lives in
 `personal.py` owns manual wallet tracking, keyed `chat_id:user_id`. Never read
 `store.all()` (the old 89-wallet registry) to decide who tracks what, who is
 alerted, or what the Helius webhook streams: `personal.tracked_addresses()` is
-the webhook set and `personal.recipients(wallet, ts=)` is the audience. A
-personal screen is never drawn in a group -- `commands._private` sends it to
-the owner's DM -- and a `tw|<scope>|...` button acts on (scope, whoever
-pressed), so a forwarded button can only open the presser's own list. Group
-list alerts go to the owner's DM. Every wallet alert goes through
+the webhook set and `personal.recipients(wallet, ts=)` is the audience. **A
+group list lives in the group (`.176`, the owner's decision):** `/add`,
+`/remove` and `/trackedwallets` answer in the chat they were typed in, the
+list card is edited in place there, and a group list's alerts post to that
+group (`deliver_to` = the chat). It is still ONE person's list: every `tw|`
+button carries its owner (`tw|scope|action|arg|check|owner`), and a member
+pressing someone else's card gets their own list as a new message -- the
+owner's card is never edited by another member. Every wallet alert goes through
 `alerts.deliver`, which claims `db.notifications` (dedup on event_id) and
 records why anything was suppressed. `/list` and `/top` are admin-only.
 

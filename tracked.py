@@ -24,7 +24,9 @@ from audit.render import fit
 
 CAP = 4096
 PER_PAGE = 6
-LABEL_MAX = 14          # a button label longer than this renders as "…" on phones
+# One wallet per row (.176): two per row clipped "1 · chonketha whale" to
+# "1 · chonketha wha…". A full-width button holds about this much on a phone.
+LABEL_MAX = 28
 
 
 def esc(s) -> str:
@@ -42,8 +44,10 @@ def _label(n: int, name: str, addr: str) -> str:
     return f"{n} · {base}"
 
 
-def _cb(scope, action: str, arg="", check="") -> str:
-    return f"tw|{int(scope)}|{action}|{arg}|{check}"
+def _cb(scope, owner, action: str, arg="", check="") -> str:
+    """The owner rides on the button: in a group everyone sees the card, and
+    only the person whose list it is may change it (commands.py checks)."""
+    return f"tw|{int(scope)}|{action}|{arg}|{check}|{int(owner or 0)}"
 
 
 def _state_line(e: dict) -> str:
@@ -58,7 +62,10 @@ def panel(scope, user_id, page: int = 0, note: str | None = None,
     """The owner's list, one page of it. `where` names a group list's chat."""
     rows = personal.listing(scope, user_id)
     L = ["👤 <b>MY TRACKED WALLETS</b>"]
-    L.append(f"<i>Your private list for {esc(where)}.</i>" if where
+    # A group list lives in the group (.176): it is shown there and its
+    # alerts post there. Still one person's list -- only they can change it.
+    L.append(f"<i>Your list in {esc(where)} — alerts post here. "
+             f"Only you can change it.</i>" if where
              else "<i>Only you can see this list.</i>")
     if note:
         L += ["", note]
@@ -84,16 +91,16 @@ def panel(scope, user_id, page: int = 0, note: str | None = None,
     L += ["", "<i>Tap a wallet to change its tracking or alerts.</i>"]
 
     btns = [{"text": _label(i + 1, e.get("name") or "", addr),
-             "callback_data": _cb(scope, "o", i, addr[:6])}
+             "callback_data": _cb(scope, user_id, "o", i, addr[:6])}
             for i, (addr, e) in enumerate(chunk, start=start)]
-    kb += [btns[j:j + 2] for j in range(0, len(btns), 2)]
+    kb += [[b] for b in btns]
     if pages > 1:
         kb.append([
-            {"text": "‹ Prev", "callback_data": _cb(scope, "p", (page - 1) % pages)},
-            {"text": f"{page + 1}/{pages}", "callback_data": _cb(scope, "noop")},
-            {"text": "Next ›", "callback_data": _cb(scope, "p", (page + 1) % pages)},
+            {"text": "‹ Prev", "callback_data": _cb(scope, user_id, "p", (page - 1) % pages)},
+            {"text": f"{page + 1}/{pages}", "callback_data": _cb(scope, user_id, "noop")},
+            {"text": "Next ›", "callback_data": _cb(scope, user_id, "p", (page + 1) % pages)},
         ])
-    kb.append([{"text": "🗑 Remove all", "callback_data": _cb(scope, "xq")},
+    kb.append([{"text": "🗑 Remove all", "callback_data": _cb(scope, user_id, "xq")},
                {"text": "🏠 Home", "callback_data": "h|home"}])
     return fit(L), {"inline_keyboard": kb}
 
@@ -137,12 +144,12 @@ def detail(scope, user_id, idx, check) -> tuple[str, dict] | None:
     if sol:
         kb.append([
             {"text": "⏹ Stop tracking" if e.get("tracking") else "▶ Track",
-             "callback_data": _cb(scope, "t", idx, addr[:6])},
+             "callback_data": _cb(scope, user_id, "t", idx, addr[:6])},
             {"text": "🔕 Alerts off" if e.get("alerts") else "🔔 Alerts on",
-             "callback_data": _cb(scope, "a", idx, addr[:6])},
+             "callback_data": _cb(scope, user_id, "a", idx, addr[:6])},
         ])
-    kb.append([{"text": "🗑 Remove", "callback_data": _cb(scope, "rq", idx, addr[:6])},
-               {"text": "‹ Back", "callback_data": _cb(scope, "p", page)}])
+    kb.append([{"text": "🗑 Remove", "callback_data": _cb(scope, user_id, "rq", idx, addr[:6])},
+               {"text": "‹ Back", "callback_data": _cb(scope, user_id, "p", page)}])
     return fit(L), {"inline_keyboard": kb}
 
 
@@ -156,8 +163,8 @@ def remove_confirm(scope, user_id, idx, check) -> tuple[str, dict] | None:
                       "<i>Only your list changes. What RayTrack already recorded "
                       "about the wallet is kept.</i>"])
     return text, {"inline_keyboard": [[
-        {"text": "🗑 Yes, remove", "callback_data": _cb(scope, "r", idx, addr[:6])},
-        {"text": "‹ Keep it", "callback_data": _cb(scope, "o", idx, addr[:6])}]]}
+        {"text": "🗑 Yes, remove", "callback_data": _cb(scope, user_id, "r", idx, addr[:6])},
+        {"text": "‹ Keep it", "callback_data": _cb(scope, user_id, "o", idx, addr[:6])}]]}
 
 
 def remove_all_confirm(scope, user_id) -> tuple[str, dict]:
@@ -166,13 +173,13 @@ def remove_all_confirm(scope, user_id) -> tuple[str, dict]:
                       "<i>Only your list is emptied. Nobody else's changes, and "
                       "recorded history is kept.</i>"])
     return text, {"inline_keyboard": [[
-        {"text": "🗑 Yes, remove all", "callback_data": _cb(scope, "xa")},
-        {"text": "‹ Keep them", "callback_data": _cb(scope, "p", 0)}]]}
+        {"text": "🗑 Yes, remove all", "callback_data": _cb(scope, user_id, "xa")},
+        {"text": "‹ Keep them", "callback_data": _cb(scope, user_id, "p", 0)}]]}
 
 
 def added_card(entry: dict, address: str, outcome: str, scope,
                user_id) -> tuple[str, dict]:
-    """What /add answers, privately. Offers tracking; starts nothing."""
+    """What /add answers, where it was asked. Offers tracking; starts nothing."""
     name = esc(entry.get("name") or "Unnamed")
     head = {"added": "✅ <b>Saved</b>", "renamed": "✏️ <b>Renamed</b>",
             "unchanged": "ℹ️ <b>Already saved</b>"}.get(outcome, "✅ <b>Saved</b>")
@@ -184,10 +191,10 @@ def added_card(entry: dict, address: str, outcome: str, scope,
     if entry.get("chain") == "solana" and not entry.get("alerts") and idx is not None:
         L += ["", "<i>Nothing is sent until you turn alerts on.</i>"]
         kb.append([{"text": "🔔 Track + alerts",
-                    "callback_data": _cb(scope, "a", idx, address[:6])},
+                    "callback_data": _cb(scope, user_id, "a", idx, address[:6])},
                    {"text": "▶ Track only",
-                    "callback_data": _cb(scope, "t", idx, address[:6])}])
-    kb.append([{"text": "👤 My tracked wallets", "callback_data": _cb(scope, "p", 0)}])
+                    "callback_data": _cb(scope, user_id, "t", idx, address[:6])}])
+    kb.append([{"text": "👤 My tracked wallets", "callback_data": _cb(scope, user_id, "p", 0)}])
     return fit(L), {"inline_keyboard": kb}
 
 

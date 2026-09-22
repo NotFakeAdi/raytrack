@@ -203,7 +203,11 @@ def recipients(address: str, ts: int | None = None) -> list[dict]:
 
     Only entries with tracking AND alerts on, and -- when `ts` is given --
     only those whose alerts were switched on before the event happened.
-    A person tracking the same wallet in a DM and in a group hears it once.
+
+    Delivered where the wallet was tracked (.176): a DM entry to the DM, a
+    group entry to the GROUP. It went to the owner's DM, and the owner asked
+    for the group -- "if I track a wallet in a group, it works in the group".
+    Two members tracking one wallet in one group make one message there.
     """
     addr = norm(address)
     out: dict[int, dict] = {}
@@ -214,7 +218,7 @@ def recipients(address: str, ts: int | None = None) -> list[dict]:
         if ts is not None and int(e.get("activated") or 0) > int(ts):
             continue
         chat_id, user_id = (int(x) for x in k.split(":"))
-        deliver = chat_id if chat_id == user_id else user_id
+        deliver = chat_id
         out.setdefault(deliver, {"deliver_to": deliver, "chat_id": chat_id,
                                  "user_id": user_id, "name": e.get("name") or "",
                                  "v": e.get("v"), "activated": e.get("activated")})

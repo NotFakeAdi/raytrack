@@ -28733,7 +28733,8 @@ def test_tracked_wallets_belong_to_one_person_in_one_chat():
 
         # B presses A's button (a forwarded or scrolled-back message): it can
         # only act on B's own list, which is empty.
-        open_a = next(d for d in datas if d.startswith(f"tw|{G}|o|"))
+        open_a = next(d for d in datas if d.startswith(f"tw|{G}|o|")
+                      and d.split("|")[4] == W[:6])
         toggle = open_a.replace("|o|", "|a|")
         t, _ = tracked.handle(G, B, "a", toggle.split("|")[3], toggle.split("|")[4])
         check("B's press cannot switch on A's alerts",
@@ -28741,8 +28742,9 @@ def test_tracked_wallets_belong_to_one_person_in_one_chat():
         check("B is told the list changed, not shown A's wallet",
               (W in t, "changed" in t), (False, True))
 
-        # A presses in the GROUP: the group message is never edited with a
-        # personal list; the list goes to A's DM instead.
+        # .176, as asked: "if I track a wallet in a group, all the commands
+        # work in the group itself, not DMs". A presses A's own card in the
+        # GROUP: the card is edited there and A's alerts change.
         sent.clear()
         asyncio.run(commands.handle_callback(Client(), {
             "id": "cb", "data": toggle, "from": {"id": A, "username": "a"},
@@ -28751,18 +28753,34 @@ def test_tracked_wallets_belong_to_one_person_in_one_chat():
         edits = [b for u, b in sent if u.endswith("/editMessageText")]
         dms = [b for u, b in sent if u.endswith("/sendMessage")
                and b.get("chat_id") == A]
-        check("a press in the group edits nothing there", edits, [])
-        check("the list is sent to the presser's DM", len(dms) >= 1, True)
-        check("and a press in the group changes nothing",
-              personal.get(G, A, W)["alerts"], False)
+        check("the owner's press edits the card in the group",
+              [b.get("chat_id") for b in edits], [G])
+        check("and nothing goes to a DM", dms, [])
+        check("the press does what it says", personal.get(G, A, W)["alerts"], True)
+        personal.set_state(G, A, W, alerts=False)
 
-        # Alerts: on for A, delivered to A's DM, never the group, never before
-        # A switched them on.
+        # B presses A's card in the group: B's OWN list opens as a new message
+        # there; A's card is not edited and A's list does not change.
+        sent.clear()
+        asyncio.run(commands.handle_callback(Client(), {
+            "id": "cb", "data": toggle, "from": {"id": B, "username": "b"},
+            "message": {"chat": {"id": G, "type": "supergroup"},
+                        "message_id": 9}}))
+        edits = [b for u, b in sent if u.endswith("/editMessageText")]
+        posts = [b for u, b in sent if u.endswith("/sendMessage")]
+        check("another member's press never edits the owner's card", edits, [])
+        check("it opens their own list in the group, without A's wallet",
+              [(b.get("chat_id"), W in (b.get("text") or "")) for b in posts],
+              [(G, False)])
+        check("and A's list is untouched", personal.get(G, A, W)["alerts"], False)
+
+        # Alerts: on for A, delivered to the GROUP it was tracked in, never
+        # before A switched them on.
         personal.set_state(G, A, W, alerts=True)
         act = personal.get(G, A, W)["activated"]
         rec = personal.recipients(W, ts=act + 5)
-        check("an alert for a group list goes to its owner's DM",
-              [(r["deliver_to"], r["chat_id"]) for r in rec], [(A, G)])
+        check("an alert for a group list posts in that group",
+              [(r["deliver_to"], r["chat_id"], r["user_id"]) for r in rec], [(G, G, A)])
         check("nothing that happened before alerts were switched on",
               personal.recipients(W, ts=act - 3600), [])
         check("switching alerts on also tracks it",
@@ -28877,18 +28895,19 @@ def test_wallet_alerts_go_only_to_people_who_asked_through_one_gate():
 
     r_dm = {"deliver_to": 11, "chat_id": 11, "user_id": 11, "name": "Uncle",
             "v": 3, "activated": 1}
-    r_grp = {"deliver_to": 22, "chat_id": -100, "user_id": 22, "name": "",
+    # .176: a group list's alert posts in the group it was tracked in.
+    r_grp = {"deliver_to": -100, "chat_id": -100, "user_id": 22, "name": "",
              "v": 1, "activated": 1}
     try:
         run = lambda recips, eid, **k: asyncio.run(alerts.deliver(
             Client(), "<b>BUY</b>", "MINT", recips, event_id=eid, kind="buy",
             wallet="W", **k))
         got = run([r_dm, r_grp], "buy:sig1:W")
-        check("both people who asked get it, each in their DM",
-              sorted(p["chat_id"] for p in posts), [11, 22])
-        check("the group list's alert names where it came from",
-              "from a group list" in next(p["text"] for p in posts
-                                          if p["chat_id"] == 22), True)
+        check("both get it: the DM list in the DM, the group list in the group",
+              sorted(p["chat_id"] for p in posts), [-100, 11])
+        check("the group's alert says it was tracked there, not 'your'",
+              "Tracked in this group" in next(p["text"] for p in posts
+                                              if p["chat_id"] == -100), True)
         check("landed is reported", len(got), 2)
         posts.clear()
         run([r_dm, r_grp], "buy:sig1:W")

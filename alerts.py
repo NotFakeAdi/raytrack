@@ -248,9 +248,12 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
             db.notify_suppressed(nid, "tracking or alerts changed before send")
             continue
         name = html.escape(r.get("name") or "")
-        where = "" if r["chat_id"] == r["user_id"] else " · from a group list"
-        head = (f"👤 <b>{name}</b> · your tracked wallet{where}\n"
-                if name else f"👤 <i>Your tracked wallet{where}</i>\n")
+        # A group list alerts the group now (.176), so "your" is wrong there:
+        # the room reads it. Named for where it was tracked instead.
+        what = ("your tracked wallet" if r["chat_id"] == r["user_id"]
+                else "tracked in this group")
+        head = (f"👤 <b>{name}</b> · {what}\n"
+                if name else f"👤 <i>{what[0].upper() + what[1:]}</i>\n")
         try:
             resp = await client.post(API.format(TELEGRAM_TOKEN), timeout=20, json={
                 "chat_id": to, "text": head + body, "parse_mode": "HTML",

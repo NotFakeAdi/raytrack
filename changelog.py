@@ -16,7 +16,7 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
-        "version": "2026.09.23.193",
+        "version": "2026.09.23.194",
         "headline": "Cards with cents in them stopped arriving, and the idle providers now work",
         "fixed": [
             "<b>A card with any amount under a dollar in it never arrived.</b> "
@@ -41,6 +41,11 @@ RELEASES = [
             "<b>And those providers stop before their daily limit</b>, so a "
             "wallet nobody could read today waits for tomorrow instead of "
             "being marked unreadable.",
+            "<b>Four of these release notes never reached you.</b> The notes "
+            "for 22 September (.177, .179, .182 and .189) each wrote "
+            "<i>P&amp;L</i> with a bare &amp;, which Telegram cannot parse, "
+            "so it refused those messages whole and nothing said so. Every "
+            "release note is now checked before it is written.",
         ],
     },
     {
@@ -89,7 +94,7 @@ RELEASES = [
             "<b>An early buy has an entry MC</b>: a wallet that bought on the "
             "launch curve — before the pool the price index covers existed — "
             "is priced from its own buy (the SOL it paid at that hour's SOL "
-            "price). Its P&L follows. Applies to new scans.",
+            "price). Its P&amp;L follows. Applies to new scans.",
         ],
         "changed": [
             "<b>Airdropped and transferred wallets are named</b>: 🪂 airdropped "
@@ -190,7 +195,7 @@ RELEASES = [
             "at $20K too. Older runs show the new categories without a rescan.",
             "<b>Discovery shows a record per window</b> — 7D · 30D · 120D · 360D: "
             "average entry MC and exit MC on the token, realised (RPNL) and "
-            "unrealised (UPNL) P&L across the top wallets, win rate, and each "
+            "unrealised (UPNL) P&amp;L across the top wallets, win rate, and each "
             "wallet's wins/losses, RPNL, UPNL and history state.",
         ],
         "fixed": [
@@ -227,7 +232,7 @@ RELEASES = [
         "headline": "Wallet page cards are back, shorter",
         "changed": [
             "<b>The wallet page is cards again</b> — found because, most "
-            "recently seen, money, P&L and holdings — each figure with its "
+            "recently seen, money, P&amp;L and holdings — each figure with its "
             "context line, in a smaller size. A figure RayTrack cannot know is "
             "left out instead of drawn as a dash; notes are one line.",
             "<b>Transfers under $10 are not listed</b> (dust and spam "
@@ -255,7 +260,7 @@ RELEASES = [
         "headline": "A one-screen wallet page; Discovery categories up front",
         "changed": [
             "<b>The wallet page fits on a screen</b>: why this wallet is one "
-            "row (token, CA, why, entry MC, position now); money and P&L are "
+            "row (token, CA, why, entry MC, position now); money and P&amp;L are "
             "compact strips; holdings are a table; empty columns are gone; the "
             "header is three buttons and a menu.",
             "<b>Discovery shows its categories first</b> — 🐋 Whales, 💤 "

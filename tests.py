@@ -15137,6 +15137,30 @@ def test_the_panel_says_when_the_price_half_runs_slower_than_the_cadence():
           "no lookups" in render.tracking_panel(free, "x", "TOK"), True)
 
 
+def test_every_release_note_is_html_telegram_accepts():
+    """Four release announcements never arrived (.193). `.177`, `.179`,
+    `.182` and `.189` each wrote "P&L" in a note, and a bare & is an entity
+    Telegram cannot parse, so it refused the whole message -- the release
+    posted nothing to the room and nothing said so.
+
+    Same family as the "<$1" card refusal fixed in .192, and the same lesson:
+    a card is only as good as the parser's opinion of it, so every card that
+    goes out unasked gets checked by the parser here. This one walks the
+    WHOLE list because the notes are written by hand, one release at a time,
+    and the next & will be typed the same way."""
+    import changelog
+    bad = {r["version"]: _tg_html_errors(changelog.card(r))
+           for r in changelog.RELEASES
+           if _tg_html_errors(changelog.card(r))}
+    check("every release card is HTML Telegram accepts", bad, {})
+    check("and there are releases to check", len(changelog.RELEASES) > 100, True)
+    # The exact shape that was refused, so the escape cannot quietly go back.
+    check("a bare ampersand is what it refused",
+          _tg_html_errors("money and P&L are compact") != [], True)
+    check("and the escaped form is accepted",
+          _tg_html_errors("money and P&amp;L are compact"), [])
+
+
 def test_no_changelog_section_is_silently_dropped():
     """Nine releases wrote a "notes" list that card() never rendered.
 

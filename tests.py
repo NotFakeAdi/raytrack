@@ -30650,6 +30650,50 @@ def test_alerts_lead_with_the_event():
           "Topped up $298" in dplain[1] and "entry MC" in dplain[1], True)
 
 
+def test_an_alert_card_is_short_with_its_detail_folded():
+    """Reported with a screenshot of a whale top-up alert: "They look ugly
+    and too big for an alert card" -- eleven stacked sections and a
+    three-line tracking footer, a phone screen and a half. Now the event, the
+    buyer (a short link), the CA (whole, tap-to-copy) and a small glance box
+    are all that shows; the why, the score's working, the 30-day record, the
+    position and the other holdings fold into ONE expandable quote, nothing
+    dropped, the buyer's full address at its end; the footer is one line."""
+    import re
+    from audit import render
+    W = "Buyer" + "b" * 39
+    hit = {**_hit(), "owner": W, "priorTxs": 1, "labels": ["whale"],
+           "reasons": ["GMGN tags it as an arbitrageur"],
+           "gmgn": {"winRate": 24, "tokens": 69, "netUsd": -84_900},
+           "positions": [{"symbol": "USDC", "usd": 117_000}],
+           "intel": {"quality": {"available": False},
+                     "buy": {"score": 55, "band": "weak", "ratios": {"mcap": 0.0005}},
+                     "signal": {"score": 60, "band": "moderate", "confidence": "medium",
+                                "reasons": [{"sign": "+", "text": "whale buyer"}]}}}
+    for name, card in (("first-buy", render.watch_alert(hit)),
+                       ("top-up", render.watch_dca({**hit, "kind": "dca", "nth": 2}))):
+        shown = card.split("<blockquote expandable>")[0]
+        lines = [l for l in re.sub(r"<[^>]+>", "", shown).split(chr(10)) if l.strip()]
+        check(f"{name}: what shows before the fold is short ({len(lines)} lines)",
+              len(lines) <= 10, True)
+        check(f"{name}: the rest is one expandable quote", card.count("<blockquote expandable>"), 1)
+        check(f"{name}: no quote inside a quote, and Telegram accepts it",
+              _tg_html_errors(card), [])
+        check(f"{name}: the buyer is a short link, its full address folded",
+              (f"<code>{W}</code>" in shown, f"Buyer <code>{W}</code>" in card), (False, True))
+        check(f"{name}: both scores in one glance line",
+              "🎯 Buy <b>55</b>/100" in shown and "◆ Signal <b>60</b>/100" in shown, True)
+    first = render.watch_alert(hit)
+    fold = first.split("<blockquote expandable>")[1]
+    check("the why, the record and the holdings are still on the card, folded",
+          all(x in fold for x in ("WHY THIS ONE", "GMGN tags it as an arbitrageur",
+                                  "ITS LAST 30 DAYS", "ALSO HOLDS", "USDC")), True)
+    check("the why is first in the fold, so it shows while collapsed",
+          fold.split(chr(10))[1], "<b>WHY THIS ONE</b>")
+    check("the tracking footer is one line",
+          (len(render.track_offer({"tracking": True, "expires_in": 3600})),
+           len(render.track_offer({"tracking": False}))), (1, 1))
+
+
 def test_tracking_updates_are_self_contained_events():
     """Hardening brief, Part 6: a tracking update read "Whale buy $2.5k" over
     a bare address, and one trade arriving from two feeds printed as two

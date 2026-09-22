@@ -16,6 +16,19 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.185",
+        "headline": "Alert cards: short, with the detail folded",
+        "changed": [
+            "<b>Buy and top-up alerts fit on one screen</b>: the buy with its "
+            "entry MC, the buyer (a short link), the CA, then a small box with "
+            "the move since you started watching, the market, what the wallet "
+            "is worth and both scores. Why it fired, the score's working, the "
+            "30-day record, its position and its other holdings are in one "
+            "Details block — tap to expand; nothing was removed. The tracking "
+            "footer is one line.",
+        ],
+    },
+    {
         "version": "2026.09.22.184",
         "headline": "/scan with a chart, cards in Telegram's own blocks",
         "changed": [

@@ -95,3 +95,11 @@ The /scan chart is the message's LINK PREVIEW (`link_preview_options` url,
 anyone could make the server call GeckoTerminal. Needs `PUBLIC_URL`; a
 refused preview is retried without it (`_safe_edit`).
 
+**An alert is short (`.185`, "too big for an alert card").** `watch_alert`
+and `watch_dca` show the event line, Buyer (short link), CA (whole), the
+dormancy/conviction banner and ONE glance quote (move since watch, market,
+worth, `_score_glance`); every other block goes through `_alert_details`,
+which flattens them (a quote cannot hold a quote) into one expandable quote,
+budgeted by `ALERT_DETAIL_ROOM`, ending with the buyer's full address. New
+alert detail goes into that fold, never above it. `track_offer` is one line.
+

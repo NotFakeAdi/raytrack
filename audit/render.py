@@ -2603,8 +2603,10 @@ def watch_dca(hit: dict) -> str:
     # happened. "LIGHT TOP-UP" and "HEAVY ACCUMULATION" are different events
     # and both used to render as "added to".
     head = conv.get("headline") or "➕ ADD"
+    chain = hit.get("chain")
     L = [f"{head} · <b>{esc(' · '.join(tiers))}</b> · "
-         f"<b>{esc(_ticker(hit.get('symbol')))}</b>"]
+         f'<a href="{_link(chain, "chart", hit.get("mint"))}">'
+         f"<b>{esc(_ticker(hit.get('symbol')))}</b></a>"]
 
     # The EVENT first (hardening brief, Part 3): how much was added and at
     # what cap, on the line under the headline. Then who and which token --
@@ -2618,35 +2620,34 @@ def watch_dca(hit: dict) -> str:
              # not mistaken for a single order.
              + (f" — <i>{hit['buys']} buys, now {nth} in total</i>"
                 if (hit.get("buys") or 1) > 1 else f" — <i>buy {nth}</i>"))
-    L += [f"👤 <b>Buyer</b> <code>{esc(hit.get('owner') or '?')}</code>",
+    # The CA is what gets copied, so it is the full address; the buyer is a
+    # short link here and its full address closes the folded details (.185).
+    L += [f"👤 <b>Buyer</b> {_addr_link(chain, hit.get('owner') or '')}",
           f"🪙 <b>CA</b> <code>{esc(hit.get('mint') or '')}</code>"]
     conv_banner = _conviction_banner(intel)
     if conv_banner:
-        L += ["", RULE] + conv_banner + [RULE]
-    L.append("")
+        L.append(quoted(conv_banner))
+    glance = []
     if line := _token_line(hit):
-        L.append(f"<i>{line}</i>")
+        glance.append(line)
     if len(hit.get("clips") or []) > 1:
-        L.append(_clips(hit["clips"]))
+        glance.append(_clips(hit["clips"]))
+    glance.append(_score_glance(intel))
+    L.append(quoted([g for g in glance if g]) if any(glance) else "")
 
-    L += _position_change_block(intel)
-    L += _significance_block(intel)
-    L += _wallet_block(intel)
-    L += _secondary_score(intel)
-    L += _why_conviction(intel)
-    L += _legs_block(hit, intel)
-    L += _connections_block(intel)
-    L += _history_block(intel)
-
+    detail = (_position_change_block(intel) + _significance_block(intel)
+              + _wallet_block(intel) + _secondary_score(intel)
+              + _why_conviction(intel) + _legs_block(hit, intel)
+              + _connections_block(intel) + _history_block(intel))
     # The old position block, only when the new one did not run -- otherwise
     # the same position is stated twice in two shapes.
     if not (conv.get("metrics") or {}):
-        L += _position_block(hit)
+        detail += _position_block(hit)
+    L.append(_alert_details("Details", detail, hit.get("owner")))
 
-    chain = hit.get("chain")
-    L += ["", f'<a href="{_link(chain, "chart", hit.get("mint"))}">Chart</a>'
-              f' · <a href="{_link(chain, "address", hit.get("owner") or "")}">Wallet</a>']
-    return fit(L)
+    L.append(f'<a href="{_link(chain, "chart", hit.get("mint"))}">Chart</a>'
+             f' · <a href="{_link(chain, "address", hit.get("owner") or "")}">Wallet</a>')
+    return blocks(L)
 
 
 def _token_line(hit: dict) -> str | None:
@@ -2695,6 +2696,63 @@ def _token_line(hit: dict) -> str | None:
 # The bar drawn between sections. One string, so the card cannot end up with
 # three different rules in it.
 RULE = "━━━━━━━━━━━━━━"
+
+_QUOTE_TAG = _re.compile(r"</?blockquote(?: expandable)?>")
+
+
+def _flat(lines: list) -> list[str]:
+    """Card lines with their quotes and spacing taken out, for the folded
+    details. Telegram cannot put a quote inside a quote, so every block the
+    alert used to stack becomes plain rows under its own bold heading."""
+    out = []
+    for line in lines or []:
+        if not line or line == RULE:
+            continue
+        for part in _QUOTE_TAG.sub("\n", line).split("\n"):
+            if part.strip():
+                out.append(part)
+    return out
+
+
+def _score_glance(intel: dict) -> str | None:
+    """The two scores in one line for the top of an alert; their working is
+    in the details."""
+    bits = []
+    buy = (intel or {}).get("buy") or {}
+    if buy.get("score") is not None:
+        bits.append(f"🎯 Buy <b>{buy['score']:.0f}</b>/100"
+                    + (f" <i>{esc(buy.get('band') or '')}</i>" if buy.get("band") else ""))
+    sig = (intel or {}).get("signal") or {}
+    if sig.get("score") is not None:
+        bits.append(f"◆ Signal <b>{sig['score']:.0f}</b>/100"
+                    + (f" <i>{esc((sig.get('band') or '').lower())}</i>" if sig.get("band") else ""))
+    return " · ".join(bits) or None
+
+
+def _alert_details(title: str, blocks_: list, buyer: str | None) -> str:
+    """Everything below the glance, folded behind Telegram's "show more"
+    (.185). Reported with a screenshot of a whale top-up alert: "They look
+    ugly and too big for an alert card" -- eleven stacked sections, a phone
+    screen and a half. Nothing is dropped: the why, the score's working, the
+    30-day record, the position and the other holdings are one tap away, and
+    the buyer's full address is at the end, tap to copy."""
+    rows, used, cut = [], 0, 0
+    # One element for fit(), so it is budgeted here: whole rows, and the count
+    # of any left out, rather than the card losing the whole fold at the cap.
+    for r in _flat(blocks_):
+        if cut or used + len(r) > ALERT_DETAIL_ROOM:
+            cut += 1
+            continue
+        rows.append(r)
+        used += len(r) + 1
+    if cut:
+        rows.append(f"<i>…and {cut} more on the wallet page</i>")
+    if buyer:
+        rows.append(f"Buyer <code>{esc(buyer)}</code>")
+    return quoted([f"🔎 <b>{esc(title)}</b>", *rows], expandable=True) if rows else ""
+
+
+ALERT_DETAIL_ROOM = 2600
 
 
 # The badge text a dormant label produces today. Swapped for the assessment's
@@ -3434,8 +3492,10 @@ def watch_alert(hit: dict) -> str:
     icon = ("💤" if any(k in joined for k in ("DORMANT", "RE-ENTRY", "INFREQUENT"))
             else "🐋" if "WHALE" in joined
             else "🟢" if "FRESH" in joined else "🚨")
+    chain = hit.get("chain")
     L = [f"{icon} <b>{esc(' · '.join(tiers))}</b> {verb} "
-         f"<b>{esc(_ticker(hit.get('symbol')))}</b>"]
+         f'<a href="{_link(chain, "chart", hit.get("mint"))}">'
+         f"<b>{esc(_ticker(hit.get('symbol')))}</b></a>"]
 
     # The headline: how much, at what market cap. Both, because "$4k in" reads
     # very differently at a $200k cap than at $40m.
@@ -3488,56 +3548,47 @@ def watch_alert(hit: dict) -> str:
     else:
         bought += " <i>· entry MC unavailable</i>"
     L.append(bought)
-    if hit.get("qty"):
-        L.append(f"{_amount(hit['qty'])} {esc(hit.get('symbol') or 'tokens')}"
-                 + (f" — {hit['supplyPct']:.2f}% of supply" if hit.get("supplyPct") else ""))
-    # Full addresses, after the event rather than before it: they are what a
-    # reader copies, not what they read first, and two 44-character lines
-    # above the buy pushed the buy below the fold on a phone.
-    L.append(f"👤 <b>Buyer</b> <code>{esc(addr)}</code>")
+    # The CA is what a reader copies, so it stays whole and tap-to-copy; the
+    # buyer is a short link to its page here, and its full address closes the
+    # folded details (.185: "too big for an alert card").
+    L.append(f"👤 <b>Buyer</b> {_addr_link(chain, addr or '')}")
     L.append(f"🪙 <b>CA</b> <code>{esc(hit.get('mint') or '')}</code>")
     banner = _dormancy_banner(intel)
     if banner:
-        L += ["", RULE] + banner + [RULE]
+        L.append(quoted(banner))
+
+    # At a glance: the few lines that decide whether to open anything else.
+    glance = []
     if hit.get("mcapAtWatch") and hit.get("mcap"):
         delta = (hit["mcap"] / hit["mcapAtWatch"] - 1) * 100
         if abs(delta) >= 5:
-            L.append(f"<i>{_delta(delta)} since you started watching "
-                     f"({money(hit['mcapAtWatch'])})</i>")
-    L.append("")
+            glance.append(f"{_delta(delta)} since you started watching "
+                          f"({money(hit['mcapAtWatch'])})")
     if line := _token_line(hit):
-        L.append(f"<i>{line}</i>")
-
+        glance.append(line)
+    if hit.get("qty"):
+        glance.append(f"Got {_amount(hit['qty'])} {esc(hit.get('symbol') or 'tokens')}"
+                      + (f" — {hit['supplyPct']:.2f}% of supply" if hit.get("supplyPct") else ""))
     if hit.get("heldBefore"):
-        L.append(f"<i>Already held about {money(hit['heldBefore'])} of it before this "
-                 f"— not a new position</i>")
+        glance.append(f"<i>Already held about {money(hit['heldBefore'])} of it before "
+                      f"this — not a new position</i>")
     # Always a line here. An absent one is indistinguishable from a card that
-    # rendered wrong, and this is the field a reader checks first.
-    # Three different states, and they were being printed as two. A wallet
-    # that holds nothing is not a wallet that could not be read, and one that
-    # sold out an hour ago is the most interesting of the three.
-    L.append(worth_line(read))
+    # rendered wrong, and this is the field a reader checks first. Three
+    # states, not two: a wallet that holds nothing is not one that could not
+    # be read, and one that sold out an hour ago is the most interesting.
+    glance.append(worth_line(read))
+    glance.append(_score_glance(intel))
+    L.append(quoted([g for g in glance if g]))
 
-    # Part 36: why RayTrack alerted, straight after what happened -- the
-    # evidence that made this buy pass the filter, not a weighted score.
-    L += _why_this_one(hit)
-
-    # The three intelligence blocks, in the order a reader needs them: how
-    # significant the buy is, who the buyer is, and the arithmetic behind the
-    # score at the top. All three render nothing when the enrichment did not
-    # run, which is what keeps this additive.
-    # How this wallet normally spends its time, next to what it just did.
-    # These are the numbers that make a dormancy claim checkable rather than
-    # assertable -- "silent 14 days" is enormous for one wallet and a Tuesday
-    # for another, and only the comparison says which.
-    L += _activity_block(intel)
-    L += _significance_block(intel)
-    L += _wallet_block(intel)
-    L += _freshness_block(intel)
-    L += _connections_block(intel)
-    L += _history_block(intel)
-    L += _secondary_score(intel)
-    L += _why_scored(intel)
+    # Everything else, folded (see _alert_details): why RayTrack alerted --
+    # the evidence that made this buy pass the filter -- then how the wallet
+    # normally spends its time, how significant the buy is, who the buyer is,
+    # the score's working, its 30-day record, its position here and what else
+    # it holds. Each block renders nothing when its data did not arrive.
+    detail = (_why_this_one(hit) + _activity_block(intel) + _significance_block(intel)
+              + _wallet_block(intel) + _freshness_block(intel)
+              + _connections_block(intel) + _history_block(intel)
+              + _secondary_score(intel) + _why_scored(intel))
 
     # Whether this wallet has ever been right. Cached where possible, and simply
     # absent when it is not — a missing record is never dressed up as a finding.
@@ -3570,8 +3621,7 @@ def watch_alert(hit: dict) -> str:
                     + ". This is not the same as having none.</i>")
         else:
             said = "<i>No trading record found for this wallet</i>"
-        L += ["", "<b>ITS LAST 30 DAYS</b> <i>— every token, not just this one</i>",
-              quoted([said])]
+        detail += ["<b>ITS LAST 30 DAYS</b> <i>— every token, not just this one</i>", said]
     if g:
         # Always, never conditionally. Skipping the line when there is no win
         # rate left a record block that opened on "Net -$172" with no hint that
@@ -3588,34 +3638,30 @@ def watch_alert(hit: dict) -> str:
                  if t.replace(" ", "_") not in ("top_followed", "top_copytraded", "kol")]
         if spare:
             rec.append(f"Tagged <b>{esc(', '.join(spare))}</b>")
-        if rec:
-            L += ["", "<b>ITS LAST 30 DAYS</b> <i>— every token, not just this one</i>", quoted(rec)]
+        detail += ["<b>ITS LAST 30 DAYS</b> <i>— every token, not just this one</i>",
+                   " · ".join(rec)]
 
+    detail += _position_block(hit)
     # "Also" means other than this one. The token just bought is the subject of
     # the alert, and listing it here read as a second, separate position.
     this = (hit.get("symbol") or "").strip().lower()
-    L += _position_block(hit)
-
     held = [p for p in (hit.get("positions") or [])
             if p["usd"] >= 1000 and p["symbol"].strip().lower() != this][:3]
     if held:
-        L += ["", "<b>ALSO HOLDS</b>"]
-        for p in held:
-            L.append(f"{esc(p['symbol'].strip() or '?')} — {money(p['usd'])}")
+        detail += ["<b>ALSO HOLDS</b>",
+                   " · ".join(f"{esc(p['symbol'].strip() or '?')} — {money(p['usd'])}"
+                              for p in held)]
+    L.append(_alert_details("Details", detail, addr))
 
-    # No /scan and /walletcheck lines: both spelled the two addresses out in
-    # full a second time, and both are already tap-to-copy at the top of the
-    # card. Three links on one row instead.
     # Per chain, not per hope. All three of these were hardcoded to Solana, so
     # every Base alert offered a Solscan page for a transaction Solscan has
     # never heard of, a DexScreener path under /solana/, and a GMGN wallet page
     # for a chain it does not index -- three dead links on a card that was
     # otherwise correct, and judge_base had been setting "chain" all along.
-    chain = hit.get("chain")
-    L += ["", f'<a href="{_link(chain, "chart", hit.get("mint"))}">Chart</a>'
-              f' · <a href="{_link(chain, "tx", hit.get("sig") or "")}">Transaction</a>'
-              f' · <a href="{_link(chain, "address", addr)}">Wallet</a>']
-    return fit(L)
+    L.append(f'<a href="{_link(chain, "chart", hit.get("mint"))}">Chart</a>'
+             f' · <a href="{_link(chain, "tx", hit.get("sig") or "")}">Transaction</a>'
+             f' · <a href="{_link(chain, "address", addr)}">Wallet</a>')
+    return blocks(L)
 
 
 def _amount(n) -> str:
@@ -3821,12 +3867,11 @@ def track_offer(state: dict | None = None) -> list[str]:
     opens a form rather than switching something on.
     """
     st = state or {}
+    # One line (.185, "too big for an alert card"): it was a rule, the state
+    # and a sentence -- three lines to say on or off.
     if st.get("tracking"):
-        return ["", RULE, tracking_line(st),
-                "<i>Follow-ups for this token come to this chat.</i>"]
-    return ["", RULE, tracking_line(st),
-            "<i>This alert is a one-off. Turn tracking on to be told what "
-            "happens next.</i>"]
+        return [tracking_line(st) + " · <i>follow-ups come here</i>"]
+    return [tracking_line(st) + " · <i>a one-off — turn tracking on to follow it</i>"]
 
 
 def track_keyboard(chain: str, token: str, state: dict | None = None) -> dict:

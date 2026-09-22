@@ -109,8 +109,7 @@ def panel(chat_id) -> tuple[str, dict]:
     th = s["thresholds"]
 
     picked = [c for c in chains.ALL if c.key in s["chains"]]
-    L = ["💰 <b>DEPLOYMENT INTEL</b>",
-         f"Status: {'🟢 ON' if on else '🔴 OFF'}", ""]
+    L = [f"💰 <b>DEPLOYMENT INTEL</b> · {'🟢 <b>ON</b>' if on else '🔴 <b>OFF</b>'}", ""]
 
     # What this is, once, at the top. The panel used to open straight into
     # four checkbox groups, which tells somebody who has never seen it what
@@ -141,10 +140,10 @@ def panel(chat_id) -> tuple[str, dict]:
     L.append("")
 
     L.append("<b>Thresholds</b>")
-    L.append(f"Wealth: {_money(th['min_wealth'])} · "
-             f"Funding: {_money(th['min_funding'])}")
-    L.append(f"Dormant: {int(th['dormant_days'])}d · "
-             f"Signal: {int(th['min_score'])}")
+    L.append(f"Min deployer wealth <b>{_money(th['min_wealth'])}</b> · "
+             f"min funding <b>{_money(th['min_funding'])}</b>")
+    L.append(f"Dormant after <b>{int(th['dormant_days'])}d</b> · "
+             f"min signal <b>{int(th['min_score'])}</b>")
     L.append("")
 
     L.append("<b>Filters</b>")
@@ -180,7 +179,37 @@ def panel(chat_id) -> tuple[str, dict]:
     # dashboard-only. It is shown and changed here now (🔁 Change mode).
     L.append("")
     L += _mode_lines(s)
-    return "\n".join(L), keyboard(chat_id, s)
+    return _sectioned(L), keyboard(chat_id, s)
+
+
+_SECTION_ICON = {"Chains": "⛓", "Triggers": "🎯", "Thresholds": "🎚",
+                 "Filters": "🧹", "Launchpads": "🚀", "Alert mode": "🔁"}
+
+
+def _sectioned(lines: list) -> str:
+    """The panel as the one card format (.190): every "<b>Title</b>" block
+    becomes a quote headed by its icon and a CAPS title; the rest stays."""
+    paras, cur = [], []
+    for line in lines:
+        if line == "":
+            if cur:
+                paras.append(cur)
+                cur = []
+        else:
+            cur.append(line)
+    if cur:
+        paras.append(cur)
+    out = []
+    for para in paras:
+        head = para[0]
+        title = head[3:-4] if head.startswith("<b>") and head.endswith("</b>") else None
+        if title in _SECTION_ICON and len(para) > 1:
+            out.append("<blockquote>" + chr(10).join(
+                [f"{_SECTION_ICON[title]} <b>{title.upper()}</b>", *para[1:]])
+                + "</blockquote>")
+        else:
+            out.extend(para)
+    return chr(10).join(out)
 
 
 MODES = (("actionable_only", "ACTIONABLE ONLY"),

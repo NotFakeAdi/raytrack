@@ -2172,43 +2172,39 @@ def watch_list(rows: list[dict], cap: int = 10) -> str:
             "<i>Paste a contract address, or send</i> <code>/watch &lt;mint&gt; 6h</code>",
         ])
 
-    L = [f"<b>👀 WATCHLIST</b> <i>— {len(rows)} of {cap}</i>", ""]
+    # One quote per watch (.190, the one card format): the token, how long is
+    # left and its chain on the first row, the market and alerts under it,
+    # tracking, then the tap-to-copy address -- values bold.
+    L = [f"👀 <b>WATCHLIST</b> <i>· {len(rows)} of {cap}</i>"]
     for t in rows:
         left = max(0, (t.get("until") or 0) - int(time.time()))
-        L.append(f"<b>{esc(t.get('symbol') or '?')}</b> — {_left(left)} left")
-
+        # The chain, on the first row, because this list spans five of them
+        # and a row that does not say which one leaves the reader to guess
+        # from the address shape -- which does not tell Ethereum from Base.
+        Q = [f"<b>{esc(t.get('symbol') or '?')}</b> · {_chain_name(t.get('chain'))}"
+             f" · <b>{_left(left)}</b> left"]
         line = []
-        # The chain, first, because this list spans five of them and a row
-        # that does not say which one leaves the reader to guess from the
-        # address shape -- which does not distinguish Ethereum from Base from
-        # BNB at all.
-        line.append(_chain_name(t.get("chain")))
         if t.get("mcap"):
-            line.append(f"{money(t['mcap'])} mc")
+            bit = f"MC <b>{money(t['mcap'])}</b>"
             # Only when it has actually moved. "+0.0% since watched" on a watch
-            # set four minutes ago is a line that says nothing.
-            # Per chat: watching() puts this room's own starting cap on the
-            # row, because the move is about the room reading the list.
+            # set four minutes ago is a line that says nothing. Per chat:
+            # watching() puts this room's own starting cap on the row.
             started = t.get("mcapAtWatch")
             if started:
                 delta = (t["mcap"] / started - 1) * 100
                 if abs(delta) >= 1:
-                    line.append(f"{moved(delta)} since watched")
+                    bit += f" · {moved(delta)} since watched"
+            line.append(bit)
         hits = t.get("alerts") or 0
-        line.append(f"{hits} alert{'' if hits == 1 else 's'}" if hits else "nothing yet")
-        L.append("<i>" + " · ".join(line) + "</i>")
+        line.append(f"<b>{hits}</b> alert{'' if hits == 1 else 's'}" if hits else "nothing yet")
+        Q.append(" · ".join(line))
         # Watching and tracking are different things and the list has to say
-        # which is which (SS19). Watching is "tell me when a wallet trips a
-        # signal"; tracking is "keep checking and tell me what happens after".
-        # A row that showed only one of them would let somebody believe the
-        # bot is doing work it is not.
+        # which is which (SS19). A row that showed only one of them would let
+        # somebody believe the bot is doing work it is not.
         if (tr := t.get("tracking")) is not None:
             if tr.get("tracking"):
-                # The same expiry bug `tracking_line` carried, in a second
-                # renderer: `_expiry_words` returns "expired" at or below
-                # zero, and this wrapped it as "expired left". A subscription
-                # with no recorded expiry took the same path, so "we do not
-                # know when this ends" and "this has ended" read identically.
+                # `_expiry_words` returns "expired" at or below zero; a
+                # subscription with no recorded expiry must not read as ended.
                 raw = tr.get("expires_in")
                 if raw is None:
                     when = ""
@@ -2216,13 +2212,13 @@ def watch_list(rows: list[dict], cap: int = 10) -> str:
                     when = " · expiring now"
                 else:
                     when = f" · {esc(_expiry_words(raw))} left"
-                L.append(f"<i>🔔 tracking{when}"
+                Q.append(f"🔔 tracking{when}"
                          + (f" · {esc(' · '.join(tr.get('intervals') or []))}"
-                            if tr.get("intervals") else "") + "</i>")
+                            if tr.get("intervals") else ""))
             else:
-                L.append("<i>🔕 tracking off</i>")
-        L.append(f"<code>{esc(t['mint'])}</code>")
-        L.append("")
+                Q.append("🔕 tracking off")
+        Q.append(f"<code>{esc(t['mint'])}</code>")
+        L.append(quoted(Q))
 
     L.append("<i>Tap a token below to set alerts, or stop one with</i> "
              "<code>/unwatch &lt;mint&gt;</code>")
@@ -2455,7 +2451,16 @@ def dormant_card(symbol, mint: str, rows: list[dict],
             # buying" over a reasons block that had said nothing of the kind.
             bits.append(f"moved {_span_words(r['wokeSec'])} before buying")
         if r.get("at"):
-            bits.append(_stamp(r["at"]))
+            bits.append(f"bought {_stamp(r['at'])}")
+        # The four times a dormant row is about, each named (.190): when it
+        # was last active, how long it slept (the headline), when it moved
+        # again, and when it bought. "Last active" is the buy, less the wake
+        # delay, less the gap -- the gap is measured to before it woke.
+        if r.get("at") and r.get("gapSec"):
+            bits.insert(0, "last active " + _stamp(r["at"] - (r.get("wokeSec") or 0)
+                                                   - r["gapSec"]))
+        # In time order: last active, woke, bought -- then how many buys since.
+        bits.sort(key=lambda b: b.endswith("buys since"))
         if bits:
             line.append("<i>" + " · ".join(bits) + "</i>")
         # Where the wallet stands on this token: what it paid, what the bag is
@@ -2475,10 +2480,10 @@ def dormant_card(symbol, mint: str, rows: list[dict],
         # lets the card say honestly how many wallets it left out, because by
         # the time fit() drops a line it is counting lines and the reader is
         # asking about wallets.
-        cost = sum(len(x) + 1 for x in line) + 1
+        cost = sum(len(x) + 1 for x in line) + 26       # + the quote's tags
         if used + cost > ROOM:
             break
-        head += line + [""]
+        head.append(quoted(line))       # one quote per wallet, the one card format
         used += cost
         shown += 1
 
@@ -4488,7 +4493,9 @@ def deploy_alert(a: dict) -> str:
     if a.get("worth") is None and head.startswith("RICH"):
         head = head[len("RICH "):].strip() or "DEPLOY"
 
-    L = [_DEPLOY_RULE, f"{emoji} {esc(head)}", _DEPLOY_RULE, ""]
+    # One header line, not a rule above and below it (.190, the one card
+    # format): three lines of chrome before the token was a phone line lost.
+    L = [f"{emoji} <b>{esc(head)}</b>", ""]      # its own line, outside any quote
 
     # --- the token ---------------------------------------------------------
     sym = ev.get("symbol")
@@ -4645,7 +4652,38 @@ def deploy_alert(a: dict) -> str:
     # apart instead of assuming full coverage.
     L.append("")
     L.append(f"<i>via {esc(ev.get('source') or 'unknown source')}</i>")
-    return fit(L)
+    return fit(_boxed(L))
+
+
+# A section head the cards share: an icon, then a bold CAPS title.
+_SECTION_HEAD = _re.compile(r"^\S{1,3} <b>[A-Z]")
+# A heading that is one bold phrase and nothing else ("<b>🔥 Top accumulation</b>").
+_BOLD_HEAD = _re.compile(r"^<b>[^<]+</b>:?$")
+
+
+def _boxed(lines: list, bold_heads: bool = False) -> list:
+    """A card written as blank-line paragraphs, with every paragraph that
+    opens on a section head (icon + bold CAPS) made one quote (.190) -- the
+    deployment card's DEPLOYER, history, FUNDED BY, SIGNAL and WHY -- and the
+    blank lines between them dropped. Everything else stays as it was."""
+    paras, cur = [], []
+    for line in lines:
+        if line == "":
+            if cur:
+                paras.append(cur)
+                cur = []
+        else:
+            cur.append(line)
+    if cur:
+        paras.append(cur)
+    out = []
+    for para in paras:
+        if len(para) > 1 and (_SECTION_HEAD.match(para[0])
+                              or (bold_heads and _BOLD_HEAD.match(para[0]))):
+            out.append(quoted(para))
+        else:
+            out.extend(para)
+    return out
 
 
 def deploy_keyboard(a: dict) -> dict:
@@ -4814,7 +4852,7 @@ def deployer_status(snap: dict, page: str = "home",
                  "anything was seen, which is a different question.</i>")
 
     if page == "home" or page == "chains":
-        L += ["", RULE, "<b>CHAINS</b>"]
+        L += ["", "⛓ <b>CHAINS</b>"]
         for c in s.get("chains") or []:
             feeds = []
             if c.get("pool_feed"):
@@ -4838,7 +4876,7 @@ def deployer_status(snap: dict, page: str = "home",
                              f"{esc(_lag_words(c.get('enrichment_lag')))}</i>")
 
     if page == "home" or page == "launchpads":
-        L += ["", RULE, "<b>LAUNCHPADS</b>"]
+        L += ["", "🚀 <b>LAUNCHPADS</b>"]
         rows = s.get("protocols") or []
         shown = rows if page == "launchpads" else [
             p for p in rows if p["detected"] or p["state"] == "LIVE"][:6]
@@ -4897,7 +4935,7 @@ def deployer_status(snap: dict, page: str = "home",
                          "stops them all.</i>")
 
     if page == "health":
-        L += ["", RULE, "<b>PROVIDERS</b>"]
+        L += ["", "🔌 <b>PROVIDERS</b>"]
         for name, p in (s.get("providers") or {}).items():
             if name.endswith("_cooldown") or not isinstance(p, dict):
                 continue
@@ -4909,14 +4947,14 @@ def deployer_status(snap: dict, page: str = "home",
                      f"fallbacks in use</i>")
 
     if page == "recent":
-        L += ["", RULE, "<b>WHERE THEY CAME FROM</b>"]
+        L += ["", "🧭 <b>WHERE THEY CAME FROM</b>"]
         for src, d in (s.get("sources") or {}).items():
             L.append(f"• {esc(src)} · {_count(d.get('detected'))} · "
                      f"newest {esc(_lag_words(d.get('lag')))}")
 
     # The queue and the last alert now live in the ENRICHMENT and ALERTING
     # sections at the top, on every page, instead of trailing at the bottom.
-    return fit(L)
+    return fit(_boxed(L))    # each section one quote (.190)
 
 
 def deployer_status_keyboard(page: str = "home", snap: dict | None = None,
@@ -5244,7 +5282,8 @@ def daily_report(snap: dict) -> list[str]:
                      "<i>Tracking is off by default. Turn it on for a token "
                      "from its card or the watchlist.</i>"])]
 
-    parts: list[str] = ["\n".join(_report_summary(snap))]
+    # Each section one quote, the one card format (.190).
+    parts: list[str] = ["\n".join(_boxed(_report_summary(snap), bold_heads=True))]
 
     loud = [t for t in (snap.get("tokens") or [])
             if t["verdict"]["decision"] != QUIET_DECISION]
@@ -5254,7 +5293,7 @@ def daily_report(snap: dict) -> list[str]:
     cur: list[str] = []
     used = 0
     for t in loud[:MAX_REPORT_SECTIONS]:
-        sec = _token_section(t)
+        sec = _boxed(_token_section(t), bold_heads=True)
         cost = sum(len(x) + 1 for x in sec)
         if cur and used + cost > ROOM:
             parts.append("\n".join(cur))
@@ -5277,7 +5316,7 @@ def daily_report(snap: dict) -> list[str]:
                  f"detailed here.</i>"]
     tail += _leaderboard_block(snap)
     if tail:
-        parts.append(fit([l for l in tail if l is not None]))
+        parts.append(fit(_boxed([l for l in tail if l is not None], bold_heads=True)))
     return [p for p in parts if p.strip()]
 
 

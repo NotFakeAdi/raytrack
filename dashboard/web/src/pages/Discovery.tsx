@@ -18,6 +18,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useNavigate } from "react-router-dom";
 import { ApiError, api } from "../lib/api";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
+import { useRefresh } from "../lib/refresh";
 import { useSearchParams } from "react-router-dom";
 import { Segmented } from "../components/Segmented";
 import { WalletActions, WalletRowActions } from "../components/WalletActions";
@@ -360,7 +361,11 @@ export default function Discovery() {
       .then((d) => { setRecent(d.rows); setRecentTotal(d.total); })
       .catch(() => undefined);
   }, [recentOffset]);
-  useEffect(() => { loadRecent(); }, [loadRecent]);
+  // "Refresh now" reaches this page too (.190): its reads are its own, not
+  // the live store's, so they follow the store's tick -- the rows on screen
+  // stay until the new ones land, and the URL (run, tab, window) is untouched.
+  const { tick } = useRefresh();
+  useEffect(() => { loadRecent(); }, [loadRecent, tick]);
 
   // The open run, its view and its sort live in the URL. Held in state
   // alone, opening a wallet and pressing Back returned to an empty page.
@@ -443,12 +448,12 @@ export default function Discovery() {
 
   useEffect(() => {
     if (run) load(run.id, query);
-  }, [run, query, load]);
+  }, [run, query, load, tick]);
   useEffect(() => {
     if (!run) return;
     api.get<Records>(`/discovery/runs/${run.id}/records?days=${recDays}`)
       .then(setRecords).catch(() => setRecords(null));
-  }, [run, recDays]);
+  }, [run, recDays, tick]);
 
   const selected = vocab?.chains.find((c) => c.key === chain);
 

@@ -2165,7 +2165,7 @@ def test_the_deployintel_panel_says_what_it_actually_sends():
     from services import deploy_settings as st
 
     text, _kb = m.panel(8181)
-    check("the panel names the alert mode", "<b>Alert mode</b>" in text, True)
+    check("the panel names the alert mode", "<b>ALERT MODE</b>" in text, True)
     check("and by default says actionable only, Solana today",
           "✅ ACTIONABLE ONLY" in text and "Solana today" in text
           and "not sent" in text, True)
@@ -6324,7 +6324,8 @@ def test_a_long_card_comes_back_short_never_broken():
     for n in (7, 12, 94):
         text, kb = render.dormant_card("ZCAT", "So1Mint" + "z" * 30,
                                        [row(i) for i in range(n)])
-        shown = len(re.findall(r"(?m)^\d+\. ", text))
+        # Each wallet is a quote since .190, so a row opens with the tag.
+        shown = len(re.findall(r"(?m)^(?:<blockquote>)?\d+\. ", text))
         check(f"{n} dormant buyers still render", balanced(text), True)
         check(f"{n} fits inside Telegram's limit", len(text) <= render.CAP, True)
         check(f"{n} shows at least some of them", shown >= 7, True)
@@ -18439,11 +18440,12 @@ def test_the_deployment_card_cannot_say_rich_about_an_unread_wallet():
     unread = render.deploy_alert({**base, "worth": None})
     known = render.deploy_alert({**base, "worth": 8.4e6})
     check("no RICH in the headline when worth was never read",
-          "RICH" in unread.split("\n")[1], False)
+          "RICH" in unread.split("\n")[0], False)
+    # The headline is the first line since .190 (no rule above it).
     check("but the deployment is still reported",
-          "FIRST DEPLOY" in unread.split("\n")[1], True)
+          "FIRST DEPLOY" in unread.split("\n")[0], True)
     check("RICH returns once the wallet is priced",
-          "RICH" in known.split("\n")[1], True)
+          "RICH" in known.split("\n")[0], True)
     check("an unreadable chain says so rather than printing $0",
           "not readable on this chain" in unread, True)
     check("and $0 never appears", "Worth: $0" in unread, False)
@@ -31357,6 +31359,77 @@ def test_a_cluster_card_shows_its_share_and_common_funding_source():
           any(b.get("copy_text") == {"text": F} for r in kb["inline_keyboard"] for b in r), True)
     check("and it is HTML Telegram accepts", _tg_html_errors(text), [])
     del D
+
+
+def test_every_command_card_is_one_format_telegram_accepts():
+    """The hardening brief (.190): every command and alert should read as one
+    product -- sections as quotes, values bold, the event first -- and every
+    one must still be HTML Telegram accepts (a quote inside a quote, or an
+    unbalanced tag, loses the whole message). Renders each card converted in
+    this pass and checks both."""
+    import time
+    import alerts
+    import commands
+    import deployintel_menu as dm
+    from audit import render
+    from intel import deploy_history as dh, deploy_score as ds
+    now = int(time.time())
+    W, M = "Wal" + "w" * 41, "Min" + "m" * 41
+    tok = {"symbol": "GO", "mint": M, "price_usd": 0.00038, "mcap": 380_000, "supply": 1e9}
+    buy = alerts.buy_card(W, tok, 1.5, 225.0, 600_000.0, "PumpSwap", {"buys": 2, "avg_cost_sol": 2e-6},
+                          500_000.0, now - 3600, 150.0)
+    sell = alerts.sell_card(W, tok, 1.0, 150.0, 400_000.0, "PumpSwap",
+                            {"buy_qty": 600_000.0, "sell_qty": 400_000.0, "sold_pct": 66,
+                             "realized_sol": 0.3, "avg_cost_sol": 2e-6}, 200_000.0, None, 150.0)
+    clus = alerts.cluster([{"wallet": W, "sol": 1.2, "ts": now - 200},
+                           {"wallet": "X" + W[1:], "sol": 2.0, "ts": now - 100}], tok, 150.0)
+    check("a tracked buy leads with the trade and its entry MC",
+          "at <b>$" in buy.split(chr(10))[1] and "entry MC" in buy.split(chr(10))[1], True)
+    check("a sell with its exit MC", "exit MC" in sell.split(chr(10))[1], True)
+    check("a cluster has no tier letters, and its buyers are rows",
+          ("-tier" not in clus and "tiers" not in clus and "1. <b>1.2 SOL</b>" in clus), True)
+    hist = dh.classify([], now)
+    dep = render.deploy_alert({
+        "event": {"chain": "solana", "token": M, "symbol": "GO", "age_seconds": 60,
+                  "fdv_usd": 60000, "liq_usd": 20000, "source": "geckoterminal/new_pools"},
+        "resolution": {"deployer": W, "quality": "high"}, "history": hist,
+        "funding": {"funder": "F" + W[1:], "usd": 50_000, "gap_seconds": 600},
+        "score": ds.score(history=hist, token={"liq_usd": 20000, "fdv_usd": 60000}),
+        "trigger": "first_deploy", "worth": 2e6})
+    check("a deployment card opens on its headline, no rule above it",
+          dep.split(chr(10))[0].startswith(("💰", "🛌", "🆕", "🚀")) and "━" not in dep.split(chr(10))[0], True)
+    cards = {
+        "tracked buy": buy, "tracked sell": sell, "cluster": clus, "deployment": dep,
+        "watchlist": render.watch_list([{"symbol": "GO", "mint": M, "chain": "solana",
+                                         "until": now + 3600, "mcap": 4e5, "mcapAtWatch": 3e5,
+                                         "alerts": 2, "tracking": {"tracking": True, "expires_in": 7200}}]),
+        "dormant list": render.dormant_card("GO", M, [{"wallet": W, "gapSec": 40 * 86400,
+                                                       "buyUsd": 900.0, "at": now - 60,
+                                                       "wokeSec": 600}])[0],
+        "settings": commands._settings_card(-5),
+        "settings advanced": commands._settings_card(-5, advanced=True),
+        "deployintel": dm.panel(-5)[0],
+        "deployer status": render.deployer_status({"chains": {}, "totals": {}}),
+    }
+    for name, text in cards.items():
+        check(f"{name}: HTML Telegram accepts", _tg_html_errors(text), [])
+        check(f"{name}: sections are quotes", "<blockquote" in text, True)
+    check("settings says values in words, never a raw False",
+          ("False" not in cards["settings"] and "SOL</b>" in cards["settings"]), True)
+
+
+def test_refresh_now_reaches_the_discovery_page():
+    """Measured in the browser for the hardening pass (.190): "Refresh now"
+    refetched /health and nothing else on Discovery, because that page reads
+    its runs, wallets and records itself rather than through the live store.
+    Its reads follow the store's tick now, so one press refreshes them (once
+    each; a double tap is one render) and the rows stay until new ones land."""
+    import io
+    page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    check("Discovery reads the refresh tick",
+          "const { tick } = useRefresh();" in page, True)
+    for dep in ("[loadRecent, tick]", "[run, query, load, tick]", "[run, recDays, tick]"):
+        check(f"and its reads follow it: {dep}", dep in page, True)
 
 
 def test_a_refused_card_keeps_its_formatting():

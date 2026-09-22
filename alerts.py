@@ -107,24 +107,6 @@ def _market(tok: dict, seen_ts: int | None) -> str:
     return "  ·  ".join(bits)
 
 
-def _wallet_block(wallet: str) -> list[str]:
-    """Who bought, labelled.
-
-    Two bare base58 strings on one card -- the wallet at the top and the mint
-    at the bottom -- are indistinguishable from each other at a glance, and
-    somebody pasted the wrong one. Both are named now.
-    """
-    w = store.get(wallet) or {}
-    out = [f"👤 <b>Buyer</b>  <code>{wallet}</code>"]
-    # No tier. These alerts are for wallets somebody named and chose to hear
-    # about; printing "B-tier" beside a name they typed made their choice look
-    # like the bot's rating of it.
-    st = stats_line(w)
-    if st:
-        out.append(st)
-    return out
-
-
 # Appended to every tracked-wallet alert.
 #
 # The 84 wallets are a list under evaluation, not a vetted one: they were picked
@@ -272,54 +254,71 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
     return landed
 
 
+def _mc_at(price: float, tok: dict) -> float | None:
+    """The market cap at a trade's own price: price x supply. None when the
+    supply is not known -- never the current MC passed off as the entry."""
+    try:
+        return float(price) * float(tok["supply"]) if price and tok.get("supply") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _quoted(rows: list[str]) -> str:
+    rows = [r for r in rows if r]
+    return ("<blockquote>" + "\n".join(rows) + "</blockquote>") if rows else ""
+
+
 def buy_card(wallet: str, tok: dict, sol: float, usd: float, qty: float,
              venue: str, pos: dict, held: float, seen_ts: int | None,
              sol_px: float) -> str:
+    """A tracked wallet's buy, event first (.190, the hardening brief's rule:
+    who, which token, what, how much, at what MC -- before anything else).
+    The trade is one line with its ENTRY MC (the trade's own price times the
+    supply); the position and what the wallet has done here sit in one quote
+    under the addresses."""
     sym = html.escape(tok["symbol"])
-    head = f"🟢 <b>BUY  ${sym}</b>" + (f"  ·  {venue}" if venue else "")
-    out = [head, ""] + _wallet_block(wallet) + [""]
-
     price = (usd / qty) if qty else tok.get("price_usd") or 0
-    out.append(f"💱  <b>{sol:.3g} SOL</b> ({fmt_usd(usd)})  →  "
-               f"<b>{fmt_qty(qty)}</b> {sym}")
-    out.append(f"📊  entry {fmt_usd(price)}")
+    mc = _mc_at(price, tok)
+    head = f"🟢 <b>BUY · ${sym}</b>" + (f" · {html.escape(venue)}" if venue else "")
+    event = (f"<b>{sol:.3g} SOL</b> ({fmt_usd(usd)}) → <b>{fmt_qty(qty)}</b> {sym}"
+             + (f" at <b>{fmt_usd(mc)}</b> entry MC" if mc else f" at {fmt_usd(price)}"))
+    box = []
     mkt = _market(tok, seen_ts)
     if mkt:
-        out.append(f"🌐  {mkt}")
-
+        box.append(mkt[:1].upper() + mkt[1:])
     # Holdings come from chain; cost basis only from trades we have watched.
     if held > 0:
-        line = f"💼  Holds <b>{fmt_qty(held)}</b> {sym}"
+        line = f"Holds <b>{fmt_qty(held)}</b> {sym}"
         if tok.get("supply"):
-            line += f"  ({100 * held / tok['supply']:.2f}% of supply)"
-        out += ["", line]
+            line += f" ({100 * held / tok['supply']:.2f}% of supply)"
         if tok.get("price_usd"):
-            out.append(f"      worth {fmt_usd(held * tok['price_usd'])}")
+            line += f" · worth {fmt_usd(held * tok['price_usd'])}"
+        box.append(line)
         if pos.get("buys", 0) > 1 and pos.get("avg_cost_sol"):
             avg_usd = pos["avg_cost_sol"] * sol_px
             delta = ((price / avg_usd - 1) * 100) if avg_usd else 0
-            out.append(f"      avg {fmt_usd(avg_usd)} over {pos['buys']} buys "
-                       f"({delta:+.1f}%)  <i>watched only</i>")
-
-    out += ["", f"🪙 <b>CA</b>  <code>{tok['mint']}</code>"]
-    return "\n".join(out)
+            box.append(f"Avg {fmt_usd(avg_usd)} over {pos['buys']} buys "
+                       f"({delta:+.1f}%) <i>watched only</i>")
+    stats = stats_line(store.get(wallet) or {})
+    if stats:
+        box.append(f"<i>{stats}</i>")
+    out = [head, event, f"👤 <b>Buyer</b>  <code>{wallet}</code>",
+           f"🪙 <b>CA</b>  <code>{tok['mint']}</code>", _quoted(box)]
+    return "\n".join(x for x in out if x)
 
 
 def sell_card(wallet: str, tok: dict, sol: float, usd: float, qty: float,
               venue: str, pos: dict, held: float, seen_ts: int | None,
               sol_px: float) -> str:
+    """A tracked wallet's sell, event first: what it sold, for how much, at
+    what MC, then its P&L on the position RayTrack watched it open."""
     sym = html.escape(tok["symbol"])
-    head = f"🔴 <b>SELL  ${sym}</b>" + (f"  ·  {venue}" if venue else "")
-    out = [head, ""] + _wallet_block(wallet) + [""]
-
     price = (usd / qty) if qty else tok.get("price_usd") or 0
-    out.append(f"💱  <b>{fmt_qty(qty)}</b> {sym} ({fmt_usd(usd)})  →  "
-               f"<b>{sol:.3g} SOL</b>")
-    out.append(f"📊  exit {fmt_usd(price)}")
-    mkt = _market(tok, seen_ts)
-    if mkt:
-        out.append(f"🌐  {mkt}")
-
+    mc = _mc_at(price, tok)
+    head = f"🔴 <b>SELL · ${sym}</b>" + (f" · {html.escape(venue)}" if venue else "")
+    event = (f"<b>{fmt_qty(qty)}</b> {sym} ({fmt_usd(usd)}) → <b>{sol:.3g} SOL</b>"
+             + (f" at <b>{fmt_usd(mc)}</b> exit MC" if mc else f" at {fmt_usd(price)}"))
+    box = []
     # Only claim a P&L when we actually watched the buy that opened it.
     if pos.get("buy_qty", 0) > 0:
         sold_pct = min(100.0, pos.get("sold_pct", 0))
@@ -327,49 +326,66 @@ def sell_card(wallet: str, tok: dict, sol: float, usd: float, qty: float,
         cost = pos["avg_cost_sol"] * min(pos["sell_qty"], pos["buy_qty"])
         pct = (realized / cost * 100) if cost else 0
         icon = "🟩" if realized >= 0 else "🟥"
-        out += ["", f"📉  Sold <b>{sold_pct:.0f}%</b> of watched position",
-                f"{icon}  P&L <b>{realized:+.3g} SOL</b> "
+        box += [f"📉 Sold <b>{sold_pct:.0f}%</b> of watched position",
+                f"{icon} P&amp;L <b>{realized:+.3g} SOL</b> "
                 f"({fmt_usd(realized * sol_px)}, {pct:+.1f}%)"]
         if held > 0:
-            out.append(f"💼  Still holds {fmt_qty(held)} {sym}")
+            box.append(f"Still holds {fmt_qty(held)} {sym}")
     elif held > 0:
-        out += ["", f"💼  Still holds {fmt_qty(held)} {sym}",
-                "      <i>bought before tracking — no cost basis</i>"]
+        box += [f"Still holds {fmt_qty(held)} {sym}",
+                "<i>bought before tracking — no cost basis</i>"]
     else:
-        out += ["", "📉  Position closed  <i>(opened before tracking)</i>"]
-
-    out += ["", f"🪙 <b>CA</b>  <code>{tok['mint']}</code>"]
-    return "\n".join(out)
+        box.append("📉 Position closed <i>(opened before tracking)</i>")
+    mkt = _market(tok, seen_ts)
+    if mkt:
+        box.append(mkt[:1].upper() + mkt[1:])
+    out = [head, event, f"👤 <b>Seller</b>  <code>{wallet}</code>",
+           f"🪙 <b>CA</b>  <code>{tok['mint']}</code>", _quoted(box)]
+    return "\n".join(x for x in out if x)
 
 
 def cluster(members: list[dict], tok: dict, sol_px: float,
             escalated: bool = False, seen_ts: int | None = None,
             intel: dict | None = None) -> str:
+    """Several tracked wallets buying one token, event first (.190): how
+    many, how much, over how long, at what MC; then each buyer as one row.
+    No tier letters -- these are wallets somebody chose to hear about, and
+    "ABB" beside them read as the bot's rating of that choice. Each buyer is
+    a short link; the full addresses fold at the foot, tap to copy."""
     sym = html.escape(tok["symbol"])
     n = len(members)
     total = sum(m["sol"] for m in members)
     span = max(1, int((time.time() - min(m["ts"] for m in members)) / 60))
-    tiers = "".join(sorted((store.get(m["wallet"]) or {}).get("tier", "?")
-                           for m in members))
-    head = "🔥🔥 <b>CONVICTION ESCALATED</b>" if escalated else "🔥 <b>CONVICTION</b>"
-    out = [f"{head}  ·  <b>{n} wallets</b>  ·  <b>${sym}</b>", ""]
-    out.append(f"💱  <b>{total:.3g} SOL</b> ({fmt_usd(total * sol_px)}) "
-               f"in {span}m  ·  tiers {tiers}")
+    head = "🔥🔥 <b>CONVICTION ESCALATED" if escalated else "🔥 <b>CONVICTION"
+    out = [f"{head} · {n} wallets · ${sym}</b>",
+           f"<b>{total:.3g} SOL</b> ({fmt_usd(total * sol_px)}) in <b>{span}m</b>"
+           + (f" at <b>{fmt_usd(tok['mcap'])}</b> MC" if tok.get("mcap") else "")]
+    rows = []
+    for i, m in enumerate(members[:8], 1):
+        a = m["wallet"]
+        rows.append(f"{i}. <b>{m['sol']:.3g} SOL</b> ({fmt_usd(m['sol'] * sol_px)}) · "
+                    f"{_ago(m['ts'])} · "
+                    f'<a href="https://gmgn.ai/sol/address/{a}">{a[:6]}…{a[-4:]}</a>')
+    if n > 8:
+        rows.append(f"<i>…and {n - 8} more</i>")
+    out.append(_quoted(["👥 <b>BUYERS</b>"] + rows))
+    intel_rows = [x for x in _cluster_intel_block(intel) if x]
+    if intel_rows:
+        out.append(_quoted(intel_rows))
     mkt = _market(tok, seen_ts)
+    out.append(f"🪙 <b>CA</b>  <code>{tok['mint']}</code>")
     if mkt:
-        out.append(f"🌐  {mkt}")
-    out += _cluster_intel_block(intel)
-    out += ["", "<b>BUYERS</b>"]
-    for m in members[:6]:
-        w = store.get(m["wallet"]) or {}
-        out += ["",
-                f"{w.get('tier', '?')}-tier  ·  <b>{m['sol']:.3g} SOL</b> "
-                f"({fmt_usd(m['sol'] * sol_px)})  ·  {_ago(m['ts'])}",
-                f"<code>{m['wallet']}</code>"]
-    if n > 6:
-        out += ["", f"…and {n - 6} more"]
-    out += ["", f"🪙 <b>CA</b>  <code>{tok['mint']}</code>"]
-    return "\n".join(out)
+        out.append(f"<i>{mkt[:1].upper() + mkt[1:]}</i>")
+    out.append(_quoted_fold(["📋 <b>Wallets</b> <i>· tap to copy</i>"]
+                            + [f"<code>{m['wallet']}</code>" for m in members[:12]]))
+    return NL.join(x for x in out if x)
+
+
+NL = chr(10)
+
+
+def _quoted_fold(rows: list[str]) -> str:
+    return "<blockquote expandable>" + NL.join(rows) + "</blockquote>"
 
 
 def _cluster_intel_block(intel: dict | None) -> list[str]:

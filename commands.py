@@ -2269,11 +2269,11 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
 # only knobs anyone tunes.
 SETTING_HELP = {
     "min_buy_sol": ("Buy size floor",
-                    "An A-tier wallet buying at least this much SOL alerts on its own."),
+                    "A tracked wallet buying at least this much SOL alerts on its own."),
     "min_sell_sol": ("Sell size floor",
                      "A sell has to be at least this big to be worth a message."),
     "alert_a_sells": ("Alert on sells",
-                      "Whether A-tier sells alert at all, or only buys do."),
+                      "Whether a tracked wallet's sells alert at all, or only its buys."),
     "cluster_window_min": ("Cluster window",
                            "Buys this many minutes apart still count as the same move."),
     "cluster_min_wallets": ("Cluster size",
@@ -2319,40 +2319,69 @@ def _settings_card(chat_id, advanced: bool = False) -> str:
     under every row was most of a phone before the first number.
     """
     own = trackprefs.overrides(chat_id)
-    L = ["⚙️ <b>SETTINGS</b> — <i>this chat</i>",
+    # The one card format (.190): each group is a quote, every value bold and
+    # in words -- "1.0 SOL", "On", "30 min" -- where it was a monospace
+    # `1.0` and a Python `False`.
+    L = ["⚙️ <b>SETTINGS</b> <i>· this chat</i>",
          "<i>When a tracked wallet's trade is worth a message.</i>"]
-
+    try:
+        until = alertprefs.paused_until(chat_id)
+    except Exception:                                        # noqa: BLE001
+        until = None
+    L.append("🔔 Notifications " + (
+        "<b>paused</b>" + (f" <i>until {time.strftime('%b %d %H:%M UTC', time.gmtime(until))}</i>"
+                           if until and until < 4e9 else "")
+        if until else "<b>on</b>"))
+    titles = {"When one wallet alerts on its own": ("👛", "WALLET ALERTS"),
+              "When several wallets together alert": ("👥", "CLUSTER ALERTS"),
+              "Noise control": ("🔕", "COOLDOWNS")}
     for heading, keys in SETTING_GROUPS:
         rows = [k for k in keys if k in trackprefs.PER_CHAT_KEYS]
         if not rows:
             continue
-        L += ["", f"<b>{heading}</b>"]
+        icon, title = titles.get(heading, ("•", heading.upper()))
+        Q = [f"{icon} <b>{title}</b>"]
         for k in rows:
             label, why = SETTING_HELP.get(k, (k, ""))
-            mark = "  ← <i>yours</i>" if k in own else ""
-            L.append(f"{label}: <code>{trackprefs.setting(chat_id, k)}</code>{mark}")
+            mark = " <i>← yours</i>" if k in own else ""
+            Q.append(f"{label} <b>{_setting_words(k, trackprefs.setting(chat_id, k))}</b>{mark}")
             if why and advanced:
-                L.append(f"<i>{why}</i>")
+                Q.append(f"<i>{why}</i>")
+        L.append("<blockquote>" + chr(10).join(Q) + "</blockquote>")
 
     if not advanced:
-        L += ["", "<code>/set &lt;key&gt; &lt;value&gt;</code> <i>changes one "
-                  "here;</i> <code>default</code> <i>puts it back.</i>"]
-        return '\n'.join(L)
+        L.append("<code>/set &lt;key&gt; &lt;value&gt;</code> <i>changes one "
+                 "here;</i> <code>default</code> <i>puts it back.</i>")
+        return chr(10).join(L)
 
     shared = [k for _, keys in SETTING_GROUPS for k in keys
               if k not in trackprefs.PER_CHAT_KEYS and k in config.TUNABLE]
     if shared:
-        L += ["", "<b>Shared by every chat</b>",
-              "<i>Worked out once before any chat is considered, so they cannot "
-              "differ per room.</i>"]
+        Q = ["🌐 <b>SHARED BY EVERY CHAT</b>",
+             "<i>Worked out once before any chat is considered, so they cannot "
+             "differ per room.</i>"]
         for k in shared:
             label, _why = SETTING_HELP.get(k, (k, ""))
             attr, _cast = config.TUNABLE[k]
-            L.append(f"{label} — <code>{getattr(config, attr)}</code>")
+            Q.append(f"{label} <b>{_setting_words(k, getattr(config, attr))}</b>")
+        L.append("<blockquote>" + chr(10).join(Q) + "</blockquote>")
 
-    L += ["", "<code>/set min_buy_sol 2.5</code> <i>changes one here.</i>",
+    L += ["<code>/set min_buy_sol 2.5</code> <i>changes one here.</i>",
           "<code>/set min_buy_sol default</code> <i>puts it back.</i>"]
-    return '\n'.join(L)
+    return chr(10).join(L)
+
+
+def _setting_words(key: str, value) -> str:
+    """A setting's value as a reader says it: On/Off, SOL, minutes, wallets."""
+    if isinstance(value, bool):
+        return "On" if value else "Off"
+    if key.endswith("_sol"):
+        return f"{value:g} SOL" if isinstance(value, (int, float)) else f"{value} SOL"
+    if key.endswith("_min"):
+        return f"{value:g} min" if isinstance(value, (int, float)) else f"{value} min"
+    if key in ("cluster_min_wallets", "cluster_escalate_at"):
+        return f"{value} wallets"
+    return str(value)
 
 
 # --------------------------------------------------------------- tracking --

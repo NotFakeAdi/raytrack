@@ -16,6 +16,27 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.190",
+        "headline": "Every card in the same layout; tracked alerts event-first",
+        "changed": [
+            "<b>Tracked-wallet buy and sell alerts lead with the trade</b>: "
+            "amount, tokens and the entry (or exit) market cap on the second "
+            "line, then the addresses, then the position and P&amp;L in one box.",
+            "<b>Conviction (cluster) alerts</b>: one row per buyer with its size "
+            "and time, no tier letters, full addresses folded to copy.",
+            "/watchlist, /dormantlist (each wallet now shows when it was last "
+            "active, when it woke and when it bought), /settings (values in "
+            "words: \"1 SOL\", \"Off\"), /deployintel, /deployerstatus, the daily "
+            "report and deployment alerts use the same sectioned layout.",
+            "Dashboard: Refresh now also refreshes the Discovery page, keeping "
+            "the open run, tab and window.",
+        ],
+        "fixed": [
+            "A tracked sell alert could carry an unescaped \"&amp;\" (P&amp;L) that "
+            "Telegram may refuse.",
+        ],
+    },
+    {
         "version": "2026.09.22.189",
         "headline": "Early buys priced, airdrops named",
         "fixed": [

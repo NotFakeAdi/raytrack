@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.188",
+        "headline": "Discovery history reads: queued even while busy",
+        "fixed": [
+            "Past and new runs' wallets are queued for their history read on "
+            "a steady schedule, even while older reads are running — before, "
+            "they were only queued when nothing else was being read.",
+        ],
+    },
+    {
         "version": "2026.09.22.187",
         "headline": "Discovery history reads: newest scans first",
         "fixed": [

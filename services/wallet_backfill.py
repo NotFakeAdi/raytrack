@@ -1055,6 +1055,21 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
     except Exception as e:                                   # noqa: BLE001
         print("[backfill] could not resume discovery partials:", type(e).__name__)
     while not (stop and stop.is_set()):
+        # Past runs' never-read top wallets, queued on their own clock rather
+        # than only when idle: resumes that were due kept the worker busy, so
+        # the sweep never ran and a run just scanned was never queued (.187).
+        # Queued while the queue is short -- faster than the allowance reads
+        # would only grow a list nobody is served from -- and not gated on the
+        # hour's room: a queued wallet says "queued" and waits its turn.
+        if (time.time() - last_discovery >= DISCOVERY_SWEEP_EVERY
+                and _queued_discovery() < 2 * DISCOVERY_SWEEP_BATCH):
+            last_discovery = time.time()
+            try:
+                from services import wallet_discovery as _wd
+                if queued := _wd.history_sweep(DISCOVERY_SWEEP_BATCH):
+                    print(f"[backfill] discovery sweep queued {queued}")
+            except Exception as e:                           # noqa: BLE001
+                print("[backfill discovery sweep]", type(e).__name__, str(e)[:100])
         job = None
         try:
             job = next_job()
@@ -1078,20 +1093,6 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
                         print(f"[backfill] sweep queued {queued}")
                 except Exception as e:                       # noqa: BLE001
                     print("[backfill sweep]", type(e).__name__, str(e)[:100])
-            # Past runs are queued while the queue is short -- queuing faster
-            # than the allowance reads would only grow a list nobody is
-            # served from. Not gated on the hour's room: a queued wallet says
-            # "queued" on the page and waits its turn; an unqueued one says
-            # "not read" and would wait for nothing.
-            if (time.time() - last_discovery >= DISCOVERY_SWEEP_EVERY
-                    and _queued_discovery() < 2 * DISCOVERY_SWEEP_BATCH):
-                last_discovery = time.time()
-                try:
-                    from services import wallet_discovery as _wd
-                    if queued := _wd.history_sweep(DISCOVERY_SWEEP_BATCH):
-                        print(f"[backfill] discovery sweep queued {queued}")
-                except Exception as e:                       # noqa: BLE001
-                    print("[backfill discovery sweep]", type(e).__name__, str(e)[:100])
             await asyncio.sleep(poll)
             continue
         if _held_back(job):

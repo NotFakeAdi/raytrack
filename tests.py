@@ -30781,14 +30781,16 @@ def test_no_core_module_uses_a_name_it_never_defined():
     check("no core module uses a name it never defined", bad, [])
 
 
-def test_the_wallet_page_is_one_compact_screen():
-    """Reported with screenshots: the wallet page "occupies the whole space
-    with big fonts" for information "not that big a deal" -- two half-page
-    sighting panels, 24px figure cards, five holding cards with a paragraph
-    each, a Peak MC column of dashes, and an eleven-control header. The eye
-    goes to the CA, the wallet, the market cap and the why first. And the
-    sighting's "Entry MC" of a scanned whale was the cap AT THE SCAN ($910K)
-    where the wallet bought at $250K."""
+def test_the_wallet_page_keeps_the_layout_the_owner_chose():
+    """The owner's call, after three redesigns (.177 compact strips and
+    tables, .179 shortened cards): "from prev, this was good ... make it
+    precise". The .176 page is the layout -- Found because / Most recently
+    seen cards, the money cards with their context lines, "Why these numbers
+    differ" as a panel, eight-field holding cards, the wins/losses tables and
+    the full header -- and only data precision is added to it: the scan's
+    holding in the capital slot, the scan's category, named tokens, the
+    costed share, price ages in words. And a scanned whale's Entry MC is
+    never the cap at the scan ($910K where it bought at $250K)."""
     import io
     from services import wallet_terminal as wt
     scan = wt._observation_row({"source": "discovery", "alert_type": "wallet_discovery",
@@ -30801,28 +30803,18 @@ def test_the_wallet_page_is_one_compact_screen():
                                  "evidence": {}, "token_context": {"mcap": 500_000.0}})
     check("an alert sighting still does -- it fired at the buy",
           alert["entry_mcap"], 500_000.0)
-    # .179, on request ("the previous cards were good, just too long"):
-    # the cards are back, shorter -- a figure the ledger cannot know is left
-    # out rather than drawn as a dash, one-line notes, no button rows.
     comp = io.open("dashboard/web/src/components/WalletIntel.tsx", encoding="utf-8").read()
-    fb = comp[comp.index("export function FoundBecause"):comp.index("// ----------------------------------------------------------- the money row --")]
-    check("the sightings are cards again, with the scan's holding and a named token",
-          ('title="Found because"' in fb and "Held at scan" in fb
-           and "<TokenLink chain={chain} token={f.token} symbol={f.symbol} />" in fb
-           and "The alert →" not in fb), True)
-    money = comp[comp.index("export function FinancialSnapshot"):comp.index("export function Performance(")]
-    check("money is the card row with its context lines", "fin-hero" in money, True)
-    hold = comp[comp.index("export function TopHoldings"):comp.index("export function ReconciliationNotes")]
-    check("holdings are cards that leave out what the ledger cannot know",
-          ("holding-cards" in hold and "...(noBuy || cash ? [] : [" in hold
-           and "Token →" not in hold), True)
-    check("an all-empty Peak MC column is dropped",
-          "...(hasPeak ? [\"Peak MC\"] : [])" in comp, True)
-    check("and the provenance notes fold away", 'className="fold-note"' in comp, True)
+    check("the chosen layout: sighting cards, money cards, differ panel, holding cards",
+          ('title="Found because"' in comp and 'title="Most recently seen"' in comp
+           and 'className="fin-hero"' in comp and 'title="Why these numbers differ"' in comp
+           and 'className="holding-cards"' in comp and 'className="kpi-strip"' not in comp), True)
+    check("with precision only: the scan's holding, its category, the costed share",
+          ("Held at scan" in comp and "(f.categories ?? []).length" in comp
+           and "% costed" in comp and "`read ${dur(age)} ago`" in comp), True)
     page = io.open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()
-    head = page[page.index('<div className="detail-actions">'):page.index('<nav className="section-jump"')]
-    check("the header is a few buttons and one menu",
-          head.index('className="more-menu"') < head.index("<StatusControl"), True)
+    check("and the full header of the chosen page",
+          ("<StatusControl" in page and "<ExportMenu" in page and "<PinButton" in page
+           and 'className="more-menu"' not in page), True)
 
 
 def test_an_open_tab_says_when_the_server_has_moved_on():
@@ -30915,10 +30907,9 @@ def test_a_scanned_wallet_page_uses_what_the_scan_read():
     comp = io.open("dashboard/web/src/components/WalletIntel.tsx", encoding="utf-8").read()
     check("a price age reads in words, not seconds",
           "`read ${dur(age)} ago`" in comp and "`${age}s`" not in comp, True)
-    check("holdings say 'cost unknown' once, not in every cell",
-          ">cost unknown</Badge>" in comp and "no buy seen" not in comp[comp.index("export function TopHoldings"):comp.index("export function ReconciliationNotes")], True)
     check("and unrealised names the share it is measured over",
           "% costed" in comp, True)
+    # (.179's "cost unknown once" was reverted with the layout, on request.)
 
 
 def test_dust_transfers_are_counted_not_listed():

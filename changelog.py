@@ -16,6 +16,17 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.180",
+        "headline": "The wallet page is back to the layout you chose",
+        "changed": [
+            "<b>The wallet page is back as it was before .177</b> — the same "
+            "cards, panels, tables and header. Only the data in them is more "
+            "precise: named tokens, what the holder scan saw it holding when no "
+            "buy was recorded, the scan's category, entry MC and holding age "
+            "from the scan, the costed share on unrealised, ages in words.",
+        ],
+    },
+    {
         "version": "2026.09.22.179",
         "headline": "Wallet page cards are back, shorter",
         "changed": [

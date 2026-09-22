@@ -160,3 +160,15 @@ token, and never let each panel surface its own 401.
 
 To verify a UI change in a real browser, use the `verify-dashboard`
 skill (seeded store, stubbed workers, QA-only token).
+
+**The wallet page's layout is the owner's choice -- do not redesign it.**
+Three redesigns in a row (`.177` compact strips and tables, `.179` shortened
+cards) were each reverted on request; `.180` restored the `.176` page: the
+full header, Found because / Most recently seen cards, the money cards with
+their context lines, "Why these numbers differ" as a panel, eight-field
+holding cards, the wins/losses tables. Improve it only by filling slots that
+already exist with better data (`wallet_terminal.scan_entries`, named
+tokens, costed share, ages in words), never by moving, merging, hiding or
+restyling them. `test_the_wallet_page_keeps_the_layout_the_owner_chose`
+pins it.
+

@@ -127,12 +127,16 @@ only, after the card is sent; failed/timed-out scans recorded as FAILED), a
 dashboard run through the POST route. `source` is TELEGRAM or DASHBOARD;
 `telegram_id` is the identity, the username only a label. The legacy `scans`
 table has no writer -- never read it again. Discovery reads the top 50 holders
-and keeps TOP WALLETS only (`wallet_discovery.notable_reason`, .167): a
-freshie, dormant wallet or whale always; anyone else only with $100K+
-(`TOP_WALLET_USD`) in the wallet, the holding or stablecoins -- the scanner's
-`notable` flag alone no longer qualifies. The rest are `NOT_NOTABLE` rows,
-never counted as excluded and never enriched. A run recorded before the rule
-(`notable IS NULL`) is displayed through it; its rows are never rewritten.
+and keeps TOP WALLETS only, by the owner's categories (`.182`,
+`wallet_discovery.category_of`): size from dollars -- whale $100K+, rich
+$20K-$100K, the largest of the wallet, stablecoins or any holding
+(`size_tier`) -- crossed with behaviour (dormant, freshie): whales, rich,
+dormant rich, dormant whales, dormants, freshies, freshie rich, freshie
+whales. /scan's classifier uses the same bands (`richUsd` 20000). The rest
+are `NOT_NOTABLE` rows, never counted as excluded and never enriched. Every
+read (`results`) applies today's rule to what each stored row proves; stored
+rows are never rewritten. Per-window records (7/30/120/360D) come from
+`run_records`, read from the ledger.
 
 Market data on every surface goes through `services/market_state.describe`:
 CURRENT (young and complete) / PARTIAL / STALE / UNAVAILABLE, with age,

@@ -28242,7 +28242,7 @@ def test_the_backfill_worker_runs_the_urgent_job_first_and_survives_a_crash():
     order = []
     saved = wb.run
 
-    async def fake_run(chain, wallet):
+    async def fake_run(chain, wallet, pages=None):
         order.append(wallet)
         if wallet == b:
             raise RuntimeError("provider exploded")
@@ -29480,6 +29480,104 @@ def test_discovery_shows_four_groups_not_eight_combinations():
            and '"Freshie rich"' not in page and "group_counts" in page), True)
 
 
+def test_every_top_wallet_of_every_run_gets_its_history_read():
+    """Reported with a screenshot of a $BRRR run: one row with a record and
+    the rest "no trades recorded / no sells / not priced / not read" -- "I
+    need all entries filled dig deep. fix it for all ca's in future and past
+    scanned". Only the 10 largest of a dashboard run were ever read, a
+    Telegram run's none, and a Discovery read stopped after one pass. Now
+    every top wallet of every run is queued (past runs by a sweep, newest
+    first), a Discovery read resumes, an hourly Helius allowance paces the
+    background reads, and until the ledger has a wallet the cells show what
+    the scan read, each with its source."""
+    import inspect
+    import io
+    import os
+    import time
+    from data import engine
+    from services import wallet_backfill as bf, wallet_discovery as wd
+    _discovery_store("disc_history.db")
+    saved = {k: os.environ.pop(k, None) for k in
+             ("DISCOVERY_BACKFILL_CAP", "DISCOVERY_BACKFILL_TELEGRAM",
+              "BACKFILL_SOLANA_PAGES_PER_HOUR")}
+    try:
+        check("all top wallets of a run are queued, not the largest 10",
+              wd.discovery_backfill_cap() >= 100, True)
+        check("Telegram-recorded runs read history too, unless switched off",
+              wd.telegram_runs_read_history(), True)
+        rid = engine.returning_id(
+            "INSERT INTO discovery_runs(chain,token,started_at,status) VALUES(?,?,?,?)",
+            ("solana", "Hist" + "h" * 40, 1, "done"))
+        rows = [("Rich" + "r" * 40, 0, None, {"usd": 50, "scan": {
+                    "worth_usd": 40_000, "gmgn_win_rate": 24, "gmgn_tokens": 69,
+                    "gmgn_realised_usd": -84_900, "net_usd": 300.0, "realised_usd": 100.0,
+                    "buys": 2, "sells": 1}}),
+                ("Old" + "o" * 41, 1, wd.NOT_NOTABLE, {"usd": 25_000}),   # rich by today's rule
+                ("Dust" + "d" * 40, 1, wd.NOT_NOTABLE, {"usd": 5})]
+        for w, ex, code, tm in rows:
+            engine.execute(
+                "INSERT INTO discovery_wallets(run_id,chain,wallet,excluded,exclusion_code,"
+                "token_metrics,observed_at) VALUES(?,?,?,?,?,?,?)",
+                (rid, "solana", w, ex, code, engine.encode(tm), 1), write=True)
+        wd._records_cache.clear()          # keyed by run id, which a fresh store reuses
+        check("a past run's top wallets are queued by the sweep, by today's rule",
+              wd.history_sweep(10), 2)
+        job = bf.get("solana", "Rich" + "r" * 40)
+        check("at Discovery priority, marked as Discovery's",
+              (job["state"], job["priority"], job["requested_by"]),
+              (bf.QUEUED, wd.DISCOVERY_BACKFILL_PRIORITY, "discovery"))
+        check("and a wallet already queued is not queued twice", wd.history_sweep(10), 0)
+        check("a dust holder is not queued", bf.get("solana", "Dust" + "d" * 40), None)
+
+        r30 = wd.run_records(rid, 30)
+        a = r30["rows"]["Rich" + "r" * 40]
+        check("the records cover the run's top wallets by today's rule",
+              sorted(r30["rows"]), sorted(["Rich" + "r" * 40, "Old" + "o" * 41]))
+        check("with no ledger yet, GMGN's 30 days fill the 30D window, labelled as GMGN's",
+              (a["gmgn_30d"]["win_rate"], a["gmgn_30d"]["tokens"], a["realised_usd"]),
+              (24.0, 69, None))
+        check("and never another window",
+              wd.run_records(rid, 7)["rows"]["Rich" + "r" * 40]["gmgn_30d"], None)
+        check("this token's open P&L at the scan, from an older row (net minus realised)",
+              (a["token_unrealised_usd"], a["token_realised_usd"], a["token_buys"]),
+              (200.0, 100.0, 2))
+        check("kept apart from the ledger's totals",
+              (r30["summary"]["unrealised_usd"], r30["summary"]["token_unrealised_usd"]),
+              (None, 200.0))
+        check("and the summary counts the wallets being read", r30["summary"]["queued"], 2)
+
+        # The allowance: background Solana reads wait for the next hour.
+        os.environ["BACKFILL_SOLANA_PAGES_PER_HOUR"] = "5"
+        bf._bg_pages[:] = [(time.time(), 5)]
+        check("a spent hour holds back a Discovery read",
+              bf._held_back({"chain": "solana", "priority": 3}), True)
+        check("never an investigation or a tracked wallet",
+              (bf._held_back({"chain": "solana", "priority": 1}),
+               bf._held_back({"chain": "solana", "priority": 2})), (False, False))
+        engine.execute("UPDATE wallet_backfills SET next_run_ts=? WHERE requested_by='discovery'",
+                       (int(time.time()) + 600,), write=True)
+        check("a held-back job is not handed out before its time", bf.next_job(), None)
+        bf._bg_pages[:] = []
+        src = inspect.getsource(bf.run)
+        check("a Discovery read resumes until its own ceiling",
+              'row.get("requested_by") == "discovery"' in src
+              and "discovery_max_total_pages()" in src, True)
+        check("the worker sweeps past runs and paces the pages",
+              all(x in inspect.getsource(bf.worker)
+                  for x in ("history_sweep(", "_held_back(job)", "background_room()")), True)
+        page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+        check("the page shows those figures with their source, and 'reading' while read",
+              all(x in page for x in ("<Src>GMGN 30D</Src>", "<Src>this token</Src>",
+                                      '"reading history…"')), True)
+    finally:
+        bf._bg_pages[:] = []
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 def test_an_older_run_is_shown_through_the_top_wallet_rule():
     """Reported with a screenshot: run #3, recorded before the rule, listed
     all 40 kept holders under "Notable" with no reason. Every run is shown
@@ -30116,19 +30214,20 @@ def test_discovery_top_wallets_get_their_history_read():
     out = wd.analyse("base", "0x" + "ee" * 20, holders, run_id=rid)
     jobs = {r["wallet"]: r for r in engine.query(
         "SELECT wallet, priority, requested_by, state FROM wallet_backfills")}
-    check("the run queued history reads for its top wallets, capped",
+    # .186: every top wallet, not the largest ten ("I need all entries filled").
+    check("the run queued history reads for all its top wallets",
           (out["counts"]["history_queued"], len(jobs)),
-          (10, 10))
-    check("the largest first", addr(20) in jobs and addr(1) not in jobs, True)
+          (20, 20))
+    check("the largest and the smallest", addr(20) in jobs and addr(1) in jobs, True)
     check("never for a holder that is not a top wallet", addr(900) in jobs, False)
     check("at discovery priority, named as discovery's",
           {(j["priority"], j["requested_by"]) for j in jobs.values()},
           {(3, "discovery")})
     check("the count is kept on the run",
-          wd.run(rid)["stages"]["history_queued"], 10)
+          wd.run(rid)["stages"]["history_queued"], 20)
     src = inspect.getsource(wb.run)
-    check("a discovery read gets one pass; investigations resume",
-          "elif priority > RESUME_UP_TO_PRIORITY:" in src
+    check("a discovery read resumes to its own ceiling; investigations resume",
+          'row.get("requested_by") == "discovery"' in src
           and wb.RESUME_UP_TO_PRIORITY == 2, True)
     engine.execute("UPDATE wallet_backfills SET state='PARTIAL' WHERE wallet=?",
                    (addr(20),), write=True)
@@ -30144,9 +30243,17 @@ def test_discovery_top_wallets_get_their_history_read():
         wd.record_scan({"token": {"mint": "0x" + "ef" * 20, "chain": "base"},
                         "holders": [{"owner": addr(700), "labels": ["whale"],
                                      "positionUsd": 5e5}]}, source="TELEGRAM")
-        check("a Telegram scan queues no history read by default",
+        check("a Telegram scan queues its top wallets too, by default (.186)",
+              engine.scalar("SELECT COUNT(*) FROM wallet_backfills"), before + 1)
+        os.environ["DISCOVERY_BACKFILL_TELEGRAM"] = "0"
+        before = engine.scalar("SELECT COUNT(*) FROM wallet_backfills")
+        wd.record_scan({"token": {"mint": "0x" + "e0" * 20, "chain": "base"},
+                        "holders": [{"owner": addr(701), "labels": ["whale"],
+                                     "positionUsd": 5e5}]}, source="TELEGRAM")
+        check("and none when switched off",
               engine.scalar("SELECT COUNT(*) FROM wallet_backfills"), before)
     finally:
+        os.environ.pop("DISCOVERY_BACKFILL_TELEGRAM", None)
         if real is not None:
             os.environ["DISCOVERY_BACKFILL_TELEGRAM"] = real
     page = io.open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()

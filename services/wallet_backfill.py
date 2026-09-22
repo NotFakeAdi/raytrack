@@ -66,6 +66,54 @@ RESUME_UP_TO_PRIORITY = 2         # investigations and tracked wallets resume
 SWEEP_EVERY = 30 * 60             # how often an idle worker looks for work
 SWEEP_BATCH = 8                   # wallets queued per sweep, at most
 
+# Discovery's top wallets are read in full over time (.186, asked with a
+# screenshot of a run's table: "I need all entries filled dig deep. fix it
+# for all ca's in future and past scanned"). Every top wallet of every run is
+# queued, past runs by `wallet_discovery.history_sweep`, and a Discovery read
+# RESUMES (it used to get one pass) until it covers the longest record window
+# or hits its own page ceiling. What keeps that affordable is the allowance
+# below: background Solana reads spend the Helius key the webhook runs on, so
+# they get a fixed number of pages an hour and wait for the next hour past it.
+# An investigation (priority 1) and a tracked wallet (2) are never held back.
+DISCOVERY_SWEEP_EVERY = 10 * 60   # how often idle workers queue past runs
+DISCOVERY_SWEEP_BATCH = 12        # top wallets queued per discovery sweep
+DISCOVERY_PASS_PAGES = 3          # pages per pass for a Discovery wallet
+
+
+def solana_background_pages_per_hour() -> int:
+    """Helius history pages an hour for reads nobody is waiting on (priority
+    3 and below). Each page is two Helius calls: signatures, then parse."""
+    return _int_env("BACKFILL_SOLANA_PAGES_PER_HOUR", 40)
+
+
+def discovery_max_total_pages() -> int:
+    """The ceiling across every pass over one Discovery wallet -- opening
+    the wallet (an investigation) reads past it."""
+    return _int_env("DISCOVERY_BACKFILL_MAX_PAGES", 20)
+
+
+_bg_pages: list = []              # (ts, pages) of background Solana reads
+
+
+def background_room(now: float | None = None) -> int:
+    """Pages left in this hour's background Solana allowance."""
+    now = now or time.time()
+    _bg_pages[:] = [(t, n) for t, n in _bg_pages if now - t < 3600]
+    return max(0, solana_background_pages_per_hour() - sum(n for _, n in _bg_pages))
+
+
+@safe(0)
+def _queued_discovery() -> int:
+    return engine.scalar(
+        "SELECT COUNT(*) FROM wallet_backfills WHERE state=? AND "
+        "requested_by='discovery'", (QUEUED,), default=0) or 0
+
+
+def _held_back(job: dict) -> bool:
+    """A Solana read nobody is waiting on, in a spent hour."""
+    return (job.get("chain") == "solana" and int(job.get("priority") or 5) >= 3
+            and background_room() <= 0)
+
 
 def _int_env(name: str, default: int) -> int:
     try:
@@ -201,11 +249,11 @@ def next_job(now: int | None = None) -> dict | None:
     now = now or _now()
     return engine.one(
         "SELECT * FROM wallet_backfills WHERE "
-        "(state=? OR (state IN (?,?) AND attempts<? AND "
+        "((state=? AND COALESCE(next_run_ts,0)<=?) OR (state IN (?,?) AND attempts<? AND "
         "COALESCE(next_run_ts,0)<=?) OR (state=? AND started_ts<?) "
         "OR (state=? AND next_run_ts IS NOT NULL AND next_run_ts<=?)) "
         "ORDER BY priority ASC, requested_ts ASC LIMIT 1",
-        (QUEUED, FAILED, RATE_LIMITED, MAX_ATTEMPTS, now, RUNNING,
+        (QUEUED, now, FAILED, RATE_LIMITED, MAX_ATTEMPTS, now, RUNNING,
          now - STALE_RUNNING, PARTIAL, now))
 
 
@@ -880,6 +928,8 @@ async def run(chain: str, wallet: str, *, pages: int | None = None) -> dict:
             limited = failed.state == "rate_limited"
         break
 
+    if chain == "solana" and priority >= 3 and pages:
+        _bg_pages.append((time.time(), int(pages)))
     rebuild_positions(chain, addr, touched)
     await _name_tokens(chain, touched)
     elapsed = round(time.time() - t0, 2)
@@ -908,6 +958,18 @@ async def run(chain: str, wallet: str, *, pages: int | None = None) -> dict:
         if not seen:
             detail["more_history"] = "unavailable"
             detail["resume"] = "stopped: the last pass read nothing new"
+        elif row.get("requested_by") == "discovery" and priority > RESUME_UP_TO_PRIORITY:
+            # A Discovery top wallet keeps reading, older each pass, until its
+            # history covers the longest record window (the age bound) or it
+            # reaches its own ceiling; the hourly allowance paces the spend.
+            if total_pages >= discovery_max_total_pages():
+                detail["more_history"] = "exists"
+                detail["resume"] = (f"stopped at the {discovery_max_total_pages()}-page "
+                                    "ceiling for a Discovery wallet; opening it reads further")
+            else:
+                resume_at = now + RESUME_AFTER
+                detail["more_history"] = "exists"
+                detail["resume"] = "continues automatically"
         elif priority > RESUME_UP_TO_PRIORITY:
             # A discovery or sweep read gets one bounded pass. Resuming every
             # one of them would spend the Helius key on wallets nobody has
@@ -962,6 +1024,7 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
     """
     last_sweep = 0.0
     last_describe = 0.0
+    last_discovery = 0.0
     try:
         if n := await supply_catchup():
             print(f"[backfill] recorded supply for {n} tokens")
@@ -978,6 +1041,15 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
             (_now(), PARTIAL, '%"resume"%'), write=True)
     except Exception as e:                                   # noqa: BLE001
         print("[backfill] could not schedule old partials:", type(e).__name__)
+    # Discovery reads that stopped after their one pass (before .186) carry
+    # that as their reason; they resume under the new rule.
+    try:
+        engine.execute(
+            "UPDATE wallet_backfills SET next_run_ts=? WHERE state=? AND "
+            "requested_by='discovery' AND COALESCE(detail,'') LIKE ?",
+            (_now(), PARTIAL, '%one bounded pass%'), write=True)
+    except Exception as e:                                   # noqa: BLE001
+        print("[backfill] could not resume discovery partials:", type(e).__name__)
     while not (stop and stop.is_set()):
         job = None
         try:
@@ -1002,10 +1074,41 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
                         print(f"[backfill] sweep queued {queued}")
                 except Exception as e:                       # noqa: BLE001
                     print("[backfill sweep]", type(e).__name__, str(e)[:100])
+            # Past runs are queued only while this hour has room and the
+            # queue is short -- queuing faster than the allowance reads would
+            # only grow a list nobody is served from.
+            if (time.time() - last_discovery >= DISCOVERY_SWEEP_EVERY
+                    and background_room() > 0
+                    and _queued_discovery() < 2 * DISCOVERY_SWEEP_BATCH):
+                last_discovery = time.time()
+                try:
+                    from services import wallet_discovery as _wd
+                    if queued := _wd.history_sweep(DISCOVERY_SWEEP_BATCH):
+                        print(f"[backfill] discovery sweep queued {queued}")
+                except Exception as e:                       # noqa: BLE001
+                    print("[backfill discovery sweep]", type(e).__name__, str(e)[:100])
+            await asyncio.sleep(poll)
+            continue
+        if _held_back(job):
+            # This hour's background allowance is spent: the job waits for
+            # the next hour and anything more urgent goes first meanwhile.
+            try:
+                engine.execute(
+                    "UPDATE wallet_backfills SET next_run_ts=? WHERE chain=? "
+                    "AND wallet=?", (_now() + 600, job["chain"], job["wallet"]),
+                    write=True)
+            except Exception:                                # noqa: BLE001
+                pass
             await asyncio.sleep(poll)
             continue
         try:
-            await run(job["chain"], job["wallet"])
+            pages = None
+            if job.get("chain") == "solana" and int(job.get("priority") or 5) >= 3:
+                pages = max(1, min(background_room(), max_pages(),
+                                   DISCOVERY_PASS_PAGES
+                                   if job.get("requested_by") == "discovery"
+                                   else max_pages()))
+            await run(job["chain"], job["wallet"], pages=pages)
         except asyncio.CancelledError:
             raise
         except Exception as e:                               # noqa: BLE001

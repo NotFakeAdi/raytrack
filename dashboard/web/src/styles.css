@@ -1606,3 +1606,8 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 .reported-line { font-size: 13px; }
 
 .holding-note { margin: 0; line-height: 1.35; }
+
+/* A figure from the scan rather than RayTrack's ledger (Discovery, .186). */
+.src-tag { display: inline-block; font-size: 10px; line-height: 14px; padding: 0 5px;
+  border-radius: 6px; color: var(--muted); border: 1px solid var(--line);
+  white-space: nowrap; vertical-align: 1px; }

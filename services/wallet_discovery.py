@@ -183,11 +183,13 @@ DISCOVERY_BACKFILL_PRIORITY = 3
 
 
 def discovery_backfill_cap() -> int:
-    """How many top wallets per run get a history read (default 10)."""
+    """How many top wallets per run get a history read -- all of them by
+    default (.186: "I need all entries filled"); the backfill's hourly
+    allowance paces the spend, not a cut-off here."""
     try:
-        return max(0, int(os.environ.get("DISCOVERY_BACKFILL_CAP", "10")))
+        return max(0, int(os.environ.get("DISCOVERY_BACKFILL_CAP", "100")))
     except ValueError:
-        return 10
+        return 100
 
 
 def telegram_runs_read_history() -> bool:
@@ -195,7 +197,9 @@ def telegram_runs_read_history() -> bool:
     Solana history reads would multiply Helius spend by the scan count, so
     they only do when switched on (DISCOVERY_BACKFILL_TELEGRAM=1); dashboard
     runs -- somebody investigating -- always do."""
-    return os.environ.get("DISCOVERY_BACKFILL_TELEGRAM", "").strip() == "1"
+    # On by default since .186 ("fix it for all ca's ... scanned"): the
+    # backfill's hourly Solana allowance bounds the spend. "0" switches off.
+    return os.environ.get("DISCOVERY_BACKFILL_TELEGRAM", "").strip() != "0"
 
 
 def _top_wallet_basis(token_metrics: dict) -> tuple[str, float] | None:
@@ -1040,6 +1044,42 @@ def _name_runs(rows: list) -> None:
                 r["symbol"] = (names.get((r["chain"], r["token"])) or {}).get("symbol")
 
 
+def _num(v):
+    try:
+        return None if v is None else float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+@safe(0)
+def history_sweep(limit: int = 12, runs: int = 40) -> int:
+    """Queue history reads for past runs' top wallets never read (.186).
+
+    Newest runs first, the run's own rule deciding who is a top wallet
+    (`results`), only wallets with no backfill row at all -- a read in
+    progress resumes by itself. Queued at Discovery priority; the backfill's
+    hourly allowance paces how fast they are read.
+    """
+    from services import wallet_backfill as _bf
+    recent = engine.query(
+        "SELECT id, chain FROM discovery_runs ORDER BY id DESC LIMIT ?",
+        (int(runs),)) or []
+    n = 0
+    for run in recent:
+        if run["chain"] not in _bf.CHAINS:
+            continue
+        rows = results(run["id"], scope="qualified", limit=500).get("rows") or []
+        for r in rows:
+            if n >= limit:
+                return n
+            if _bf.get(run["chain"], r["wallet"]):
+                continue
+            _bf.request(run["chain"], r["wallet"], priority=DISCOVERY_BACKFILL_PRIORITY,
+                        reason=f"discovery run #{run['id']}", requested_by="discovery")
+            n += 1
+    return n
+
+
 RECORD_WINDOWS = (7, 30, 120, 360)
 _records_cache: dict = {}
 
@@ -1068,9 +1108,9 @@ def run_records(run_id: int, days: int = 30) -> dict:
     if not run:
         return {"rows": {}, "summary": {}, "days": days}
     chain, token = run["chain"], run["token"]
-    kept = engine.query(
-        "SELECT wallet, token_metrics FROM discovery_wallets "
-        "WHERE run_id=? AND excluded=0", (run_id,)) or []
+    # The run's top wallets by TODAY's rule, as the table lists them -- a
+    # rich holder an older rule discarded is on the table, so it has a record.
+    kept = results(run_id, scope="qualified", limit=500).get("rows") or []
     wallets = [r["wallet"] for r in kept]
     history = {}
     if wallets:
@@ -1084,9 +1124,12 @@ def run_records(run_id: int, days: int = 30) -> dict:
     entries, exits = [], []
     rp = up = 0.0
     rp_n = up_n = wins = graded = 0
+    tok_rp = tok_up = 0.0
+    tok_rp_n = tok_up_n = 0
     for r in kept:
         w = r["wallet"]
-        tm = engine.decode(r.get("token_metrics")) or {}
+        tm = r.get("token_metrics")
+        tm = (engine.decode(tm) if isinstance(tm, str) else tm) or {}
         sc = tm.get("scan") or {}
         try:
             book = _wl.ledger(chain, w)
@@ -1101,6 +1144,20 @@ def run_records(run_id: int, days: int = 30) -> dict:
         exit_ = (b.get("exit_market") or {}).get("mcap_usd")
         h = history.get(w) or {}
         n_trades = len(book.get("trades") or []) if book else 0
+        # What the scan itself read, for every cell the ledger cannot answer
+        # yet (.186: "I need all entries filled") -- each with its source, and
+        # never summed into the ledger's totals: GMGN's 30 days only in the
+        # 30D window, and this token's realised/open P&L at the scan.
+        tok_real = _num(sc.get("realised_usd"))
+        tok_open = _num(sc.get("floating_usd"))
+        if tok_open is None and _num(sc.get("net_usd")) is not None:
+            tok_open = _num(sc.get("net_usd")) - (tok_real or 0.0)
+        gm = None
+        if days == 30 and sc.get("gmgn_win_rate") is not None:
+            gm = {"win_rate": _num(sc.get("gmgn_win_rate")),
+                  "tokens": sc.get("gmgn_tokens"),
+                  "realised_usd": _num(sc.get("gmgn_realised_usd")),
+                  "unrealised_usd": _num(sc.get("gmgn_unrealised_usd"))}
         rows[w] = {
             "realised_usd": win.get("realised_usd"),
             "unrealised_usd": win.get("unrealised_usd"),
@@ -1113,7 +1170,17 @@ def run_records(run_id: int, days: int = 30) -> dict:
             "history": h.get("state") or "NOT_STARTED",
             "history_tx": h.get("tx_seen"),
             "ledger_trades": n_trades,
+            "gmgn_30d": gm,
+            "token_realised_usd": tok_real,
+            "token_unrealised_usd": tok_open,
+            "token_buys": sc.get("buys"), "token_sells": sc.get("sells"),
         }
+        if tok_real is not None:
+            tok_rp += tok_real
+            tok_rp_n += 1
+        if tok_open is not None:
+            tok_up += tok_open
+            tok_up_n += 1
         if entry is not None:
             entries.append(float(entry))
         if exit_ is not None:
@@ -1137,6 +1204,10 @@ def run_records(run_id: int, days: int = 30) -> dict:
         "win_rate": (100.0 * wins / graded) if graded else None,
         "graded": graded,
         "read": sum(1 for x in rows.values() if x["history"] in ("COMPLETE", "PARTIAL")),
+        "queued": sum(1 for x in rows.values() if x["history"] in ("QUEUED", "RUNNING")),
+        # This token only, from the scan, kept apart from the ledger's totals.
+        "token_realised_usd": tok_rp if tok_rp_n else None, "token_realised_wallets": tok_rp_n,
+        "token_unrealised_usd": tok_up if tok_up_n else None, "token_unrealised_wallets": tok_up_n,
     }}
     _records_cache[key] = (_time.time(), out)
     if len(_records_cache) > 200:
@@ -1486,6 +1557,8 @@ def rows_from_scan(result: dict) -> tuple[list, dict]:
                 "pnl_pct": h.get("pnlPct"),
                 "net_usd": pnl.get("netUsd"),
                 "realised_usd": pnl.get("realisedUsd"),
+                "floating_usd": pnl.get("floatingUsd"),
+                "open_cost_usd": pnl.get("openCostUsd"),
                 "has_sold": pnl.get("hasSold"),
                 "record_closes": rec.get("closes"),
                 "record_wins": rec.get("wins"),
@@ -1494,6 +1567,8 @@ def rows_from_scan(result: dict) -> tuple[list, dict]:
                 "gmgn_win_rate": gm.get("winRate"),
                 "gmgn_tokens": gm.get("tokens"),
                 "gmgn_realised_usd": gm.get("realisedUsd"),
+                "gmgn_unrealised_usd": gm.get("unrealisedUsd"),
+                "gmgn_net_usd": gm.get("netUsd"),
                 "first_ever_action": h.get("firstEverAction"),
                 "dormant_gap_days": h.get("dormantGapDays"),
                 "notable": h.get("notable"),

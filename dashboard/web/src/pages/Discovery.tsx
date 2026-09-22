@@ -149,6 +149,12 @@ interface WRecord {
   entry_mcap: number | null; entry_from: "ledger" | "scan" | null;
   exit_mcap: number | null; history: string; history_tx: number | null;
   ledger_trades: number;
+  /** What the scan read, for cells the ledger cannot answer yet (.186) --
+   *  each shown with its source, never mixed into the ledger's figures. */
+  gmgn_30d?: { win_rate: number | null; tokens: number | null;
+               realised_usd: number | null; unrealised_usd: number | null } | null;
+  token_realised_usd?: number | null; token_unrealised_usd?: number | null;
+  token_buys?: number | null; token_sells?: number | null;
 }
 interface Records {
   days: number;
@@ -157,7 +163,9 @@ interface Records {
              avg_exit_mcap: number | null; exits: number;
              realised_usd: number | null; realised_wallets: number;
              unrealised_usd: number | null; unrealised_wallets: number;
-             win_rate: number | null; graded: number; read: number };
+             win_rate: number | null; graded: number; read: number; queued?: number;
+             token_realised_usd?: number | null; token_realised_wallets?: number;
+             token_unrealised_usd?: number | null; token_unrealised_wallets?: number };
 }
 const WINDOWS: [string, string][] = [["7", "7D"], ["30", "30D"], ["120", "120D"], ["360", "360D"]];
 const HISTORY_WORD: Record<string, [string, "ok" | "info" | "warn" | "muted" | "bad"]> = {
@@ -200,21 +208,53 @@ function reasonsOf(w: DWallet): string[] {
     .filter(Boolean);
 }
 
-/** Entry MC, the window's record, RPNL, UPNL and history for one wallet. */
-function recordCells(r: WRecord | undefined, w: DWallet) {
+/** A figure from somewhere other than the ledger, with its source beside
+ *  it -- so a GMGN 30-day number or a scan-time figure on this token is never
+ *  read as RayTrack's own record for the window. */
+const Src = ({ children }: { children: string }) => <span className="src-tag">{children}</span>;
+
+/** Entry MC, the window's record, RPNL, UPNL and history for one wallet.
+ *  The ledger first; where its history is not read yet, what the scan read
+ *  (GMGN's 30 days in the 30D window, this token's own P&L), labelled (.186:
+ *  "I need all entries filled"); and a wallet still being read says so. */
+function recordCells(r: WRecord | undefined, _w: DWallet) {
   if (!r) return ["", "", "", "", <span key="h" className="muted small">loading…</span>];
   const [word, tone] = HISTORY_WORD[r.history] ?? [r.history.toLowerCase(), "muted"];
   const graded = r.wins + r.losses;
+  const reading = r.history === "QUEUED" || r.history === "RUNNING";
+  const read = r.history === "COMPLETE" || r.history === "PARTIAL";
+  const waiting = reading ? "reading history…" : read ? "no trades in window" : "history not read yet";
+  const gm = r.gmgn_30d;
+  const record = graded
+    ? <span key="r"><b>{r.wins}W / {r.losses}L</b> <span className="muted small">{r.win_rate != null ? `${r.win_rate.toFixed(0)}%` : ""}</span></span>
+    : gm && gm.win_rate != null
+      ? <span key="r" title="GMGN's own 30-day record for this wallet, every token"><b>{gm.win_rate.toFixed(0)}%</b>{gm.tokens != null ? <span className="muted small"> of {gm.tokens}</span> : null} <Src>GMGN 30D</Src></span>
+      : r.buys || r.sells
+        ? <span key="r" className="muted small">{`${r.buys}b / ${r.sells}s, no graded exit`}</span>
+        : r.token_buys != null
+          ? <span key="r" title="Its trades on this token, from the scan"><b>{r.token_buys}b / {r.token_sells ?? 0}s</b> <Src>this token</Src></span>
+          : <span key="r" className="muted small">{waiting}</span>;
+  const realised = r.realised_usd != null
+    ? pnl(r.realised_usd, "")
+    : gm && gm.realised_usd != null
+      ? <>{pnl(gm.realised_usd, "")} <Src>GMGN 30D</Src></>
+      : r.token_realised_usd != null && (r.token_sells ?? 0) > 0
+        ? <>{pnl(r.token_realised_usd, "")} <Src>this token</Src></>
+        : <span className="muted small">{r.sells ? "cost unknown" : read ? "no sells" : (r.token_sells === 0 ? "no sells here" : waiting)}</span>;
+  const unrealised = r.unrealised_usd != null
+    ? pnl(r.unrealised_usd, "")
+    : r.token_unrealised_usd != null
+      ? <span title="Its open position on this token, at the scan">{pnl(r.token_unrealised_usd, "")} <Src>this token</Src></span>
+      : gm && gm.unrealised_usd != null
+        ? <>{pnl(gm.unrealised_usd, "")} <Src>GMGN 30D</Src></>
+        : <span className="muted small">{read ? "not priced" : waiting}</span>;
   return [
     r.entry_mcap != null
       ? <span key="e" title={r.entry_from === "scan" ? "the holder scan's first buy" : "RayTrack's ledger"}>{usd(r.entry_mcap)}{r.entry_from === "scan" ? <i className="muted"> ~</i> : null}</span>
-      : <span key="e" className="muted small">not read</span>,
-    graded
-      ? <span key="r" title={w.token_metrics?.scan?.gmgn_win_rate != null ? `GMGN 30d: ${w.token_metrics.scan.gmgn_win_rate.toFixed(0)}%` : undefined}>
-          <b>{r.wins}W / {r.losses}L</b> <span className="muted small">{r.win_rate != null ? `${r.win_rate.toFixed(0)}%` : ""}</span></span>
-      : <span key="r" className="muted small">{r.buys || r.sells ? `${r.buys}b / ${r.sells}s, no graded exit` : r.ledger_trades ? "no trades in window" : "no trades recorded"}</span>,
-    <span key="rp">{pnl(r.realised_usd, r.sells ? "cost unknown" : "no sells")}</span>,
-    <span key="up">{pnl(r.unrealised_usd, "not priced")}</span>,
+      : <span key="e" className="muted small">{read ? "not priced" : waiting}</span>,
+    record,
+    <span key="rp">{realised}</span>,
+    <span key="up">{unrealised}</span>,
     <Badge key="h" tone={tone} title={r.history_tx ? `${r.history_tx} transactions read · ${r.ledger_trades} trades recorded` : `${r.ledger_trades} trades recorded`}>
       {word}{r.ledger_trades ? ` · ${r.ledger_trades}` : ""}
     </Badge>,
@@ -727,6 +767,8 @@ export default function Discovery() {
                 <span className="muted small">
                   from the trades RayTrack recorded for these {num(records.summary.wallets)} wallets ·{" "}
                   {num(records.summary.read)} with their history read
+                  {records.summary.queued ? ` · ${num(records.summary.queued)} being read now` : ""}
+                  {" "}· a <span className="src-tag">tagged</span> figure comes from the scan, not the ledger
                 </span>
               </div>
               <div className="kpi-strip">
@@ -739,11 +781,18 @@ export default function Discovery() {
                 <Kpi label={`RPNL · ${recDays}D`}
                      tone={(records.summary.realised_usd ?? 0) >= 0 ? "ok" : "bad"}
                      value={records.summary.realised_usd != null ? usd(records.summary.realised_usd) : "no graded sells"}
-                     hint={`realised, summed over ${records.summary.realised_wallets} wallets with a sell of known cost`} />
+                     hint={`realised, summed over ${records.summary.realised_wallets} wallets with a sell of known cost`
+                           + (records.summary.token_realised_usd != null
+                              ? ` · this token, at the scan: ${usd(records.summary.token_realised_usd)} over ${records.summary.token_realised_wallets}`
+                              : "")} />
                 <Kpi label="UPNL · now"
-                     tone={(records.summary.unrealised_usd ?? 0) >= 0 ? "ok" : "bad"}
-                     value={records.summary.unrealised_usd != null ? usd(records.summary.unrealised_usd) : "not priced"}
-                     hint={`unrealised, summed over ${records.summary.unrealised_wallets} wallets with a priced open position`} />
+                     tone={(records.summary.unrealised_usd ?? records.summary.token_unrealised_usd ?? 0) >= 0 ? "ok" : "bad"}
+                     value={records.summary.unrealised_usd != null ? usd(records.summary.unrealised_usd)
+                            : records.summary.token_unrealised_usd != null ? `${usd(records.summary.token_unrealised_usd)} · this token`
+                            : "not priced"}
+                     hint={records.summary.unrealised_usd != null
+                           ? `unrealised, summed over ${records.summary.unrealised_wallets} wallets with a priced open position`
+                           : `no ledger figure yet; their open positions on this token at the scan, over ${records.summary.token_unrealised_wallets ?? 0} wallets`} />
                 <Kpi label={`Win rate · ${recDays}D`}
                      value={records.summary.win_rate != null ? `${records.summary.win_rate.toFixed(0)}%` : "no graded exits"}
                      hint={`${records.summary.graded} exits with a known cost`} />

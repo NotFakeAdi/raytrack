@@ -16,6 +16,21 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.186",
+        "headline": "Discovery reads every top wallet's history",
+        "changed": [
+            "<b>Every top wallet of every Discovery run gets its trade history "
+            "read</b> — past runs too, newest first, and Telegram /scan runs "
+            "as well as dashboard ones. Reads keep going deeper until they "
+            "cover the 360-day window, at a steady hourly pace that leaves the "
+            "alert feed alone.",
+            "Until a wallet's history is in, its Record, RPNL and UPNL cells "
+            "show what the scan already read, tagged with the source — GMGN's "
+            "30-day record in the 30D view, or its own trades on this token — "
+            "and a wallet being read says so instead of \"no trades recorded\".",
+        ],
+    },
+    {
         "version": "2026.09.22.185",
         "headline": "Alert cards: short, with the detail folded",
         "changed": [

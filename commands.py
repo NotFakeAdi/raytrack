@@ -94,6 +94,9 @@ TG_CHAT_GONE = "chat_gone"            # chat not found / bot removed
 TG_RATE_LIMITED = "rate_limited"      # 429, with retry_after
 TG_TOO_LONG = "too_long"              # our fault: the card did not fit
 TG_BAD_MARKUP = "bad_markup"          # our fault: keyboard or HTML rejected
+# The last few refusals, for /health: what Telegram said and when.
+import collections as _collections
+TG_REFUSALS: "_collections.deque" = _collections.deque(maxlen=8)
 TG_BAD_REQUEST = "bad_request"        # some other 400 we have not named
 TG_SERVER = "server"                  # 5xx at Telegram's end; retryable
 TG_NETWORK = "network"                # never reached Telegram; retryable
@@ -198,6 +201,13 @@ async def tg(client: httpx.AsyncClient, method: str, **payload):
     body.setdefault("ok", False)
     body["kind"] = kind
     body.setdefault("error_code", r.status_code)
+    # A card Telegram refused is recorded -- method, reason, when, length;
+    # never the text -- and shown on /health, so the next "why has this card
+    # lost its formatting" has an answer instead of a guess.
+    if kind == TG_BAD_MARKUP:
+        TG_REFUSALS.append({"at": int(time.time()), "method": method,
+                            "why": redact(str(body.get("description") or ""))[:160],
+                            "length": len(str(payload.get("text") or ""))})
     # A re-tap is not an error and must not read like one in the log; it is
     # the single most common "failure" the bot sees.
     if kind != TG_NOT_MODIFIED:
@@ -213,7 +223,26 @@ async def reply(client, chat_id, text, reply_to=None, markup=None):
         p["reply_to_message_id"] = reply_to
     if markup:
         p["reply_markup"] = markup
-    return await tg(client, "sendMessage", **p)
+    got = await tg(client, "sendMessage", **p)
+    # Refused HTML: repair it and keep the formatting; only then plain text.
+    # A refused reply used to vanish -- the command simply never answered.
+    if not (got or {}).get("ok") and _markup_refused(got):
+        fixed = audit_render.repair_html(text)
+        if fixed != text:
+            again = await tg(client, "sendMessage", **{**p, "text": fixed})
+            if (again or {}).get("ok"):
+                return again
+        plain = re.sub(r"<[^>]+>", "", text)
+        plain = (plain.replace("&lt;", "<").replace("&gt;", ">")
+                      .replace("&amp;", "&").replace("&quot;", '"'))
+        q = {k: v for k, v in p.items() if k != "parse_mode"}
+        return await tg(client, "sendMessage", **{**q, "text": plain[:4000]})
+    return got
+
+
+def _markup_refused(got: dict | None) -> bool:
+    d = str((got or {}).get("description") or "").lower()
+    return "entit" in d or "can't parse" in d or "tag" in d
 
 
 async def sync_webhook(client: httpx.AsyncClient) -> str:

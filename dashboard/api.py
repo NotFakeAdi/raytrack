@@ -2248,6 +2248,15 @@ def discovery_runs(chain: str | None = None, token: str | None = None,
             "limit": limit, "offset": offset, "order": page["order"]}
 
 
+@router.get("/discovery/runs/{run_id}/records")
+def discovery_run_records(run_id: int, days: int = Query(30, ge=1, le=400),
+                          authorization: str | None = Header(default=None)):
+    """Each top wallet's own record over 7/30/120/360 days, and the run's
+    averages and totals -- from the ledger, no provider called."""
+    _auth(authorization)
+    return wallet_discovery.run_records(run_id, days)
+
+
 @router.get("/discovery/wallets")
 def discovery_wallets(chain: str | None = None, order: str = "recent",
                       limit: int = Query(50, ge=1, le=200),

@@ -91,8 +91,10 @@ DEFAULTS = {
     "insiderMaxHops": 3,
     # Size is dollars held across the whole wallet, not share of this one token.
     # Bands are contiguous and must ascend.
-    "fishUsd": 20000,
-    "richUsd": 50000,
+    # Rich from $20K (.182, the owner's bands): whale $100K+, rich $20K to
+    # $100K -- the same words the dashboard's Discovery uses.
+    "fishUsd": 5000,
+    "richUsd": 20000,
     "whaleUsd": 100000,
     # Exchange is a pure size test. Transaction count saturates at the
     # enrichment ceiling, so a rule built on it is broken in both directions:

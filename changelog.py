@@ -16,6 +16,27 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.182",
+        "headline": "Whales, rich, dormant and freshie tiers; records per window",
+        "changed": [
+            "<b>Top wallets use your categories</b>: whale $100K+, rich "
+            "$20K–$100K (in the wallet, stablecoins or any holding), crossed "
+            "with behaviour — whales, rich, dormant rich, dormant whales, "
+            "dormants, freshies, freshie rich, freshie whales. Under $20K and "
+            "neither dormant nor fresh is discarded. /scan's rich now starts "
+            "at $20K too. Older runs show the new categories without a rescan.",
+            "<b>Discovery shows a record per window</b> — 7D · 30D · 120D · 360D: "
+            "average entry MC and exit MC on the token, realised (RPNL) and "
+            "unrealised (UPNL) P&L across the top wallets, win rate, and each "
+            "wallet's wins/losses, RPNL, UPNL and history state.",
+        ],
+        "fixed": [
+            "A card Telegram refused (like a /walletcheck without its bold and "
+            "sections) is repaired and resent formatted instead of as plain "
+            "text; a refused reply is no longer lost.",
+        ],
+    },
+    {
         "version": "2026.09.22.181",
         "headline": "Telegram cards you can read at a glance",
         "changed": [

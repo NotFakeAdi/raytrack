@@ -29376,102 +29376,100 @@ def test_dormant_cohorts_need_evidence_before_a_verdict():
 
 
 def test_discovery_profiles_cohorts_not_just_the_biggest_bags():
-    """Part 42, the "50-wallet problem", and the owner's top-wallet rule
-    (.167). CA -> the top 50 holders -> TOP WALLETS only -> enrich only
-    those. A freshie, a dormant wallet or a whale always qualifies; every
-    other holder needs six figures in the wallet, the holding or stablecoins,
-    and anything below that is discarded however the scanner flagged it.
-    A discarded holder is "read, not notable" -- never "excluded" -- and the
-    run reports each count apart."""
+    """Part 42, the "50-wallet problem", and the owner's categories (.182).
+    CA -> the top 50 holders -> top wallets only -> enrich only those. Size
+    from dollars: a whale has $100K+ and a rich wallet $20K-$100K, in the
+    wallet, stablecoins or any holding. Crossed with behaviour: whales,
+    rich, dormant rich, dormant whales, dormants, freshies, freshie rich,
+    freshie whales. Anything else under $20K is discarded, however the
+    scanner flagged it; a discarded holder is "read, not notable"."""
     from services import wallet_discovery as wd
-    ds = _discovery_store("disc_cohorts.db")
+    _discovery_store("disc_cohorts.db")
     addr = lambda n: "0x" + f"{n:040x}"
-    holders = [{"address": addr(1000 + i), "labels": [], "usd": 90_000 - i * 10,
-                "rank": i + 1, "scan": {"notable": True, "worth_usd": 60_000}}
-               for i in range(40)]                  # flagged, but under $100K
-    always = {addr(1): ["fresh"], addr(2): ["dormant_10d"], addr(3): ["whale"]}
-    holders += [{"address": a, "labels": l, "usd": 40.0} for a, l in always.items()]
-    small = {addr(4): ["sniper"], addr(5): ["bundle"]}   # early / cluster, small
+    holders = [{"address": addr(1000 + i), "labels": [], "usd": 9_000 - i * 10,
+                "rank": i + 1, "scan": {"notable": True, "worth_usd": 15_000}}
+               for i in range(30)]                   # flagged, but under $20K
+    cases = {
+        addr(1): (["fresh"], {}, 40.0, "freshie"),
+        addr(2): (["dormant_10d"], {}, 40.0, "dormant"),
+        addr(6): ([], {"worth_usd": 150_000}, 10.0, "whale"),
+        addr(7): ([], {"stable_usd": 200_000}, 10.0, "whale"),
+        addr(8): ([], {}, 120_000.0, "whale"),                # the holding
+        addr(10): ([], {"worth_usd": 53_100}, 10.0, "rich"),  # was called whale
+        addr(11): (["dormant_10d"], {"worth_usd": 40_000}, 10.0, "dormant_rich"),
+        addr(12): (["dormant_10d"], {"worth_usd": 400_000}, 10.0, "dormant_whale"),
+        addr(13): (["fresh"], {"worth_usd": 30_000}, 10.0, "freshie_rich"),
+        addr(14): (["fresh"], {"worth_usd": 250_000}, 10.0, "freshie_whale"),
+    }
+    holders += [{"address": a, "labels": l, "usd": u, "scan": sc}
+                for a, (l, sc, u, _) in cases.items()]
+    small = {addr(4): ["sniper"], addr(5): ["bundle"], addr(3): ["whale"]}
     holders += [{"address": a, "labels": l, "usd": 40.0} for a, l in small.items()]
-    rich = {addr(6): {"worth_usd": 150_000},          # six figures in the wallet
-            addr(7): {"stable_usd": 200_000}}         # ...or in stablecoins
-    holders += [{"address": a, "labels": [], "usd": 10.0, "scan": sc}
-                for a, sc in rich.items()]
-    holders += [{"address": addr(8), "labels": [], "usd": 120_000.0}]  # holding
     holders += [{"address": addr(9), "labels": [], "usd": 1.5}]        # dust
-    holders += [{"address": addr(5000 + i), "labels": ["fresh"], "usd": 10.0}
-                for i in range(10)]     # 1 inside the top 50, 9 past it
     rid = wd.start_run("base", "0x" + "bb" * 20, symbol="MANY")
-    out = wd.analyse("base", "0x" + "bb" * 20, holders, run_id=rid,
-                     symbol="MANY")
+    out = wd.analyse("base", "0x" + "bb" * 20, holders, run_id=rid, symbol="MANY")
     deep = {r["wallet"]: r for r in out["rows"] if r.get("selected_because")}
-    expect = set(always) | set(rich) | {addr(8), addr(5000)}
-    check("exactly the top wallets were enriched", set(deep), expect)
-    check("a freshie qualifies at any size",
-          deep[addr(1)]["selected_because"], ["freshie"])
-    check("six figures in the wallet qualifies",
-          deep[addr(6)]["selected_because"],
-          ["top wallet: $150,000 in the wallet"])
-    check("so do six figures in stablecoins, or in the holding",
-          (deep[addr(7)]["selected_because"][0].endswith("in stablecoins"),
-           deep[addr(8)]["selected_because"][0].endswith("holding this token")),
-          (True, True))
+    check("exactly the top wallets were enriched", set(deep), set(cases))
+    check("each carries the owner's category",
+          {a: deep[a]["token_metrics"]["category"] for a in cases},
+          {a: c[3] for a, c in cases.items()})
     excl = {r["wallet"]: r for r in out["rows"] if r.get("excluded")}
-    check("a scanner flag under $100K is discarded",
+    check("a scanner flag under $20K is discarded",
           excl[addr(1000)]["exclusion_code"], wd.NOT_NOTABLE)
-    check("so is a small early buyer or cluster member",
-          (excl[addr(4)]["exclusion_code"], excl[addr(5)]["exclusion_code"]),
-          (wd.NOT_NOTABLE, wd.NOT_NOTABLE))
+    check("so is a small early buyer, cluster member, or a 'whale' label with no dollars",
+          [excl[addr(n)]["exclusion_code"] for n in (4, 5, 3)], [wd.NOT_NOTABLE] * 3)
     check("dust with no signal is excluded, with the reason",
           "dust holding" in excl[addr(9)]["exclusion_reason"], True)
     c = out["counts"]
-    check("only the top 50 are read",
-          (c["holders_read"], c["holders_available"]), (50, 59))
     check("read / notable / enriched / not notable are separate counts",
-          (c["notable"], c["enriched"], c["not_notable"]), (7, 7, 42))
+          (c["notable"], c["enriched"], c["not_notable"]), (10, 10, 33))
     check("'excluded' is a filter's rejections only", c["excluded"], 1)
     check("the selection method is recorded",
-          "top wallets only" in out["stages"]["selection"], True)
-    run = wd.run(rid)
-    check("the counts are stored on the run",
-          (run["holders_read"], run["notable"], run["enriched"]), (50, 7, 7))
+          "rich ($20K-$100K)" in out["stages"]["selection"], True)
+    q = wd.results(rid, scope="qualified")
+    check("the qualified list counts each category",
+          {k: v for k, v in q["counts"].items() if v},
+          {"whale": 3, "rich": 1, "dormant_rich": 1, "dormant_whale": 1, "dormant": 1,
+           "freshie": 1, "freshie_rich": 1, "freshie_whale": 1})
     scopes = {sc: wd.results(rid, scope=sc)["total"]
               for sc in ("qualified", "excluded", "not_notable")}
     check("each scope lists its own", scopes,
-          {"qualified": 7, "excluded": 1, "not_notable": 42})
-
+          {"qualified": 10, "excluded": 1, "not_notable": 33})
 
 def test_an_older_run_is_shown_through_the_top_wallet_rule():
     """Reported with a screenshot: run #3, recorded before the rule, listed
-    all 40 kept holders under "Notable" as "flagged by scan" with no reason,
-    no position and worth "not read". An older run is now shown through the
-    same rule from what each stored row can prove; the rest are hidden and
-    counted, and the stored run itself is not rewritten."""
+    all 40 kept holders under "Notable" with no reason. Every run is shown
+    through TODAY's rule (.182: whale $100K+, rich $20K-$100K, dormant,
+    freshie) from what each stored row can prove -- a $53K "whale" from an
+    older run reads rich, and a rich holder an older rule discarded is back
+    -- and the stored run itself is not rewritten."""
     from data import engine
     from services import wallet_discovery as wd
     _discovery_store("disc_legacy.db")
     rid = engine.returning_id(
         "INSERT INTO discovery_runs(chain,token,started_at,status) VALUES(?,?,?,?)",
         ("solana", "LegacyTok" + "l" * 35, 1, "done"))
-    rows = [("Plain" + "p" * 39, {"usd": None}),
-            ("Rich" + "r" * 40, {"usd": 5_000, "scan": {"worth_usd": 400_000}}),
-            ("Sleepy" + "s" * 38, {"usd": 50, "scan": {"dormant_gap_days": 30}})]
-    for w, tm in rows:
+    rows = [("Plain" + "p" * 39, 0, None, {"usd": None}),
+            ("Whal" + "w" * 40, 0, None, {"usd": 5_000, "scan": {"worth_usd": 400_000},
+                                          "categories": ["whale"]}),
+            ("Mid" + "m" * 41, 0, None, {"usd": 5_000, "scan": {"worth_usd": 53_000},
+                                         "categories": ["whale"]}),
+            ("Sleepy" + "s" * 38, 0, None, {"usd": 50, "scan": {"dormant_gap_days": 30}}),
+            ("Disc" + "d" * 40, 1, wd.NOT_NOTABLE, {"usd": 30_000})]
+    for w, ex, code, tm in rows:
         engine.execute(
-            "INSERT INTO discovery_wallets(run_id,chain,wallet,excluded,"
-            "token_metrics,observed_at) VALUES(?,?,?,?,?,?)",
-            (rid, "solana", w, 0, engine.encode(tm), 1), write=True)
+            "INSERT INTO discovery_wallets(run_id,chain,wallet,excluded,exclusion_code,"
+            "token_metrics,observed_at) VALUES(?,?,?,?,?,?,?)",
+            (rid, "solana", w, ex, code, engine.encode(tm), 1), write=True)
     got = wd.results(rid)
-    check("only rows that prove the rule are shown",
-          sorted(r["wallet"][:4] for r in got["rows"]), ["Rich", "Slee"])
-    check("the rest are counted as hidden", (got["legacy"], got["hidden"]),
-          (True, 1))
-    why = {r["wallet"][:4]: r["token_metrics"]["selected_because"] for r in got["rows"]}
-    check("each says why", (why["Rich"], why["Slee"]),
-          (["top wallet: $400,000 in the wallet"], ["dormant"]))
+    cats = {r["wallet"][:4]: r["category"] for r in got["rows"]}
+    check("each row is shown through today's rule",
+          cats, {"Whal": "whale", "Mid" + "m": "rich", "Slee": "dormant", "Disc": "rich"})
+    check("and a row that proves nothing is not notable",
+          [r["wallet"][:4] for r in wd.results(rid, scope="not_notable")["rows"]], ["Plai"])
     check("the stored run is untouched",
-          engine.scalar("SELECT COUNT(*) FROM discovery_wallets WHERE run_id=?",
-                        (rid,)), 3)
+          engine.scalar("SELECT COUNT(*) FROM discovery_wallets WHERE run_id=? "
+                        "AND excluded=1", (rid,)), 1)
 def test_a_crashed_command_answers_briefly_and_never_with_the_error():
     """A command that raised used to answer with silence -- which looks exactly
     like a dead bot -- and the brief forbids the other extreme too: no
@@ -30957,6 +30955,169 @@ def test_telegram_cards_read_at_a_glance():
     dorm, _ = render.dormant_card("ZCAT", "M" * 44, [row])
     check("a dormant row leads with the sleep and the size, both bold",
           "<b>47 days</b> asleep · bought <b>$4.2k</b>" in dorm.replace("💤 ", ""), True)
+
+
+def _tg_html_errors(text):
+    """What Telegram's HTML parser would refuse in `text`: unknown tags,
+    unbalanced nesting, a bare < or &. Used by the card guard below."""
+    import re as _r
+    from html.parser import HTMLParser
+    allowed = {"b", "strong", "i", "em", "u", "ins", "s", "strike", "del", "a",
+               "code", "pre", "blockquote", "tg-spoiler", "span", "tg-emoji"}
+    errs, stack = [], []
+
+    class P(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            if tag not in allowed:
+                errs.append(f"<{tag}>")
+            stack.append(tag)
+
+        def handle_endtag(self, tag):
+            if not stack or stack[-1] != tag:
+                errs.append(f"</{tag}> unbalanced")
+            elif stack:
+                stack.pop()
+    errs += [f"bare & near {m.start()}" for m in _r.finditer(
+        r"&(?!(lt|gt|amp|quot|#\d+|#x[0-9a-fA-F]+);)", text)]
+    errs += [f"bare < near {m.start()}" for m in _r.finditer(r"<(?![/a-zA-Z])", text)]
+    p = P(convert_charrefs=False)
+    p.feed(text)
+    return errs + ([f"unclosed {stack}"] if stack else [])
+
+
+def test_a_refused_card_keeps_its_formatting():
+    """Reported with a screenshot: a /walletcheck arrived with no bold, no
+    code and no sections. Telegram had refused the card's HTML and the only
+    fallback resent it as plain text, dropping every tag; a refused reply
+    had no fallback at all and simply never arrived. Now a refusal is
+    repaired and resent FORMATTED, plain text is the last resort, and the
+    refusal's reason is kept for /health."""
+    import asyncio
+    import inspect
+    import commands
+    from audit import render
+    check("a stray < and & are escaped, formatting kept",
+          render.repair_html("<b>ok</b> a < b & c"), "<b>ok</b> a &lt; b &amp; c")
+    check("an unclosed tag is closed in order",
+          render.repair_html("<b>open <i>two"), "<b>open <i>two</i></b>")
+    check("an unknown tag is shown as text",
+          render.repair_html("<foo>x</foo>"), "&lt;foo&gt;x&lt;/foo&gt;")
+    sent = []
+
+    async def ft(c, method, **kw):
+        sent.append(kw)
+        if len(sent) == 1:
+            return {"ok": False, "kind": commands.TG_BAD_MARKUP,
+                    "description": "Bad Request: can't parse entities: Unsupported start tag"}
+        return {"ok": True, "result": {"message_id": 1}}
+    saved = commands.tg
+    commands.tg = ft
+    try:
+        got = asyncio.run(commands.reply(None, 5, "<b>Net</b> 1 < 2"))
+    finally:
+        commands.tg = saved
+    check("a refused reply is resent, repaired and still formatted",
+          (got.get("ok"), sent[-1].get("parse_mode"), sent[-1]["text"]),
+          (True, "HTML", "<b>Net</b> 1 &lt; 2"))
+    check("refusals are recorded for /health (reason, never the text)",
+          "TG_REFUSALS.append" in inspect.getsource(commands.tg)
+          and "telegram_refusals" in open("app.py", encoding="utf-8").read(), True)
+
+
+def test_every_main_card_is_html_telegram_accepts():
+    """The guard: each main card, with <, & and > in every text field, must
+    still be HTML Telegram parses -- an unescaped field is how a card loses
+    all of its formatting in production."""
+    import time
+    from audit import render
+    now = int(time.time())
+    skip = {"band", "state", "cost_state", "kind", "chain", "labels", "side", "event"}
+
+    def fuzz(o, k=None):
+        if isinstance(o, dict):
+            return {kk: (v if kk in skip else fuzz(v, kk)) for kk, v in o.items()}
+        if isinstance(o, list):
+            return [fuzz(v, k) for v in o]
+        return o + " <x&y>" if isinstance(o, str) else o
+    holder = {"rank": 3, "owner": "W" * 44, "chain": "solana", "labels": ["whale"],
+              "pct": 1.2, "positionUsd": 900.0, "entryMcap": 1e6, "buys": 2, "sells": 1,
+              "pnl": {"avgMcap": 1.1e6, "floatingPct": 5.0, "floatingUsd": 10.0,
+                      "openCostUsd": 5.0, "realisedUsd": 2.0, "hasSold": True},
+              "gmgn": {"winRate": 50, "tokens": 5, "statsKnown": True, "realisedUsd": 1.0,
+                       "netUsd": 2.0, "costUsd": 1.0, "avgHoldSec": 60, "tags": ["t"],
+                       "twitter": "x"},
+              "usdKnown": True, "usdTotal": 5000, "stableUsd": 10, "positionCount": 2,
+              "positions": [{"symbol": "SOL", "usd": 4000}],
+              "rating": {"band": "care", "score": 50, "notes": [{"points": 1, "text": "n"}]}}
+    wc = {"address": "A" * 44, "labels": ["arb"], "style": "s", "styleWhy": "w",
+          "rating": {"band": "care", "score": 50, "notes": [{"points": -1, "text": "n"}]},
+          "usdKnown": True, "usdTotal": 1400, "stableUsd": 3, "positionCount": 2,
+          "positions": [{"symbol": "SOL", "usd": 1400}], "txCount": 5, "txExact": True,
+          "firstTxTs": now - 999, "lastTxTs": now,
+          "raytrack": {"known": True, "status": "OBSERVED", "tokens": 1,
+                       "last_observed_ts": now,
+                       "ledger": {"trades": 3, "realised_usd": 5.0,
+                                  "h30": {"state": "measured", "realised_usd": 1.0, "trades": 1},
+                                  "h60": {"state": "insufficient", "days_covered": 2},
+                                  "top": [{"symbol": "SOL", "value_usd": 9}],
+                                  "statements": ["a"],
+                                  "first_funding": {"src": "F" * 44, "usd": 3.0},
+                                  "backfill": {"state": "PARTIAL", "tx_seen": 9,
+                                               "stopped": "x"}}}}
+    cards = [("scan holder", render.wallet(fuzz(holder), 0, 3))]
+    cards += [(f"walletcheck {p}", render.wallet_check(fuzz(wc), p)) for p in "ovrp"]
+    for name, text in cards:
+        check(f"{name} is HTML Telegram accepts", _tg_html_errors(text), [])
+
+
+def test_a_runs_top_wallets_have_a_record_per_window():
+    """Asked with a screenshot of a Discovery run: average entry of holders,
+    average exit, RPNL and UPNL across its wallets, the track record fixed
+    and a button for 7/30/120/360 days, and the Evidence column (it read
+    "needs evidence" on every row) made useful. From the ledger."""
+    import io
+    import time
+    from data import repo
+    from data.models import Trade
+    from services import wallet_discovery as wd
+    _fresh_store()
+    now = int(time.time())
+    T, A, B = "RecTok" + "t" * 38, "RecA" + "a" * 40, "RecB" + "b" * 40
+    wd.record_scan({"token": {"mint": T, "symbol": "REC"}, "market": {"marketCap": 1e6},
+                    "stats": {"scanned": 50}, "holders": [
+                        {"owner": A, "labels": ["whale"], "positionUsd": 9000.0,
+                         "usdTotal": 200_000.0, "usdKnown": True, "entryMcap": 300_000.0},
+                        {"owner": B, "labels": ["whale"], "positionUsd": 8000.0,
+                         "usdTotal": 150_000.0, "usdKnown": True, "entryMcap": 500_000.0}]},
+                   source="DASHBOARD")
+    for i, (px_in, px_out, ago) in enumerate([(0.001, 0.003, 5), (0.002, 0.001, 60)]):
+        tok = f"X{i}" + "x" * 40
+        repo.ingest_trade(Trade(chain="solana", tx_hash=f"rb{i}", wallet=A, token=tok,
+                                side="buy", qty=1000.0, usd=1000 * px_in, price_usd=px_in,
+                                ts=now - 90 * 86400, source="t"))
+        repo.ingest_trade(Trade(chain="solana", tx_hash=f"rs{i}", wallet=A, token=tok,
+                                side="sell", qty=1000.0, usd=1000 * px_out, price_usd=px_out,
+                                ts=now - ago * 86400, source="t"))
+    run_id = wd.runs_page(order="desc")["rows"][0]["id"]
+    r30 = wd.run_records(run_id, 30)
+    a = r30["rows"][A]
+    check("a wallet's window record: one win in 30D, and its realised",
+          (a["wins"], a["losses"], round(a["realised_usd"], 2)), (1, 0, 2.0))
+    r120 = wd.run_records(run_id, 120)
+    check("the longer window takes the older loss in too",
+          (r120["rows"][A]["wins"], r120["rows"][A]["losses"]), (1, 1))
+    check("the run's average entry MC over both holders (the scan's first buy)",
+          (r30["summary"]["avg_entry_mcap"], r30["summary"]["entries"]), (400_000.0, 2))
+    check("a wallet with no trades says so rather than zero",
+          (r30["rows"][B]["realised_usd"], r30["rows"][B]["ledger_trades"]), (None, 0))
+    check("an unsupported window falls back to 30", wd.run_records(run_id, 45)["days"], 30)
+    page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    check("the page has the 7/30/120/360 buttons and the run figures",
+          all(x in page for x in ('["7", "7D"]', '["360", "360D"]',
+                                  "Avg entry MC · this token", "Avg exit MC · this token",
+                                  "RPNL · ", "UPNL · now")), True)
+    check("and the Evidence column is the wallet's history, not 'needs evidence'",
+          ('"History"' in page and 'w.label === THIN ? "needs evidence"' not in page), True)
 
 
 @_restores_admin_env

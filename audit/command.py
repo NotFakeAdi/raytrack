@@ -742,6 +742,20 @@ async def _safe_edit(client, tg, chat_id, mid, text, markup=None):
 
     print(f"[edit] refused: {why[:120]} (len={len(text)})")
 
+    # Repair the markup first and keep the formatting: the plain fallback
+    # below drops every tag, and a /walletcheck arrived with no bold, no
+    # code and no sections because a refusal went straight to it.
+    if "entit" in why.lower() or "tag" in why.lower():
+        from .render import repair_html
+        fixed = repair_html(text)
+        if fixed != text:
+            try:
+                got = await tg(client, "editMessageText", **{**payload, "text": fixed}) or {}
+            except Exception:                                # noqa: BLE001
+                got = {}
+            if got.get("ok"):
+                return True
+
     # A refusal is usually the text: an entity Telegram will not parse, or a
     # length its own counting makes longer than ours. Neither is worth a dead
     # button, so fall back to the same card as plain text -- no parse_mode, no

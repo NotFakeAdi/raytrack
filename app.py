@@ -2179,6 +2179,10 @@ async def health():
     state = {
         "release":     changelog.RELEASES[0]["version"] if changelog.RELEASES else None,
         "lockdown":    access.lockdown_on(),
+        # Cards Telegram refused (reason, method, length -- never the text).
+        # A refused card is repaired and resent formatted, so this is how the
+        # cause of a card that lost its formatting gets found.
+        "telegram_refusals": list(getattr(commands, "TG_REFUSALS", []))[-5:],
         # False means Telegram only delivers commands addressed as
         # /cmd@thebot in groups -- privacy mode, fixed by making the bot an
         # admin of the group rather than by anything in here.

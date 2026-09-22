@@ -1580,7 +1580,7 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fold-note { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
 /* Discovery's three categories (.177): tiles, first thing under the run. */
-.cat-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+.cat-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
   gap: 8px; margin: 0 0 12px; }
 .cat-tile { display: flex; align-items: center; gap: 8px; padding: 9px 12px;
   border: 1px solid var(--line); border-radius: 8px; background: rgba(5, 9, 18, 0.6);

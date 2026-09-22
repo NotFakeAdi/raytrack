@@ -17,6 +17,7 @@ interface Row {
   chain: string; wallet: string; run_id: number;
   found_on: { token: string; symbol: string | null };
   found_at: number; runs: number; categories: string[]; because: string | null;
+  category?: string | null;
   worth_usd: number | null; position_usd: number | null; stable_usd: number | null;
   trades: number; last_trade_ts: number | null; realised_usd: number | null;
   open_positions: number | null; history: string; evidence: string | null;
@@ -51,9 +52,9 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
         </span>
       ) },
     { key: "why", label: "Why",
-      cell: (r) => r.categories.length
-        ? <span>{r.categories.map((c) => <Badge key={c} tone="info">{c.replace("_", " ")}</Badge>)}</span>
-        : <Badge tone="ok" title={r.because ?? ""}>top wallet</Badge> },
+      cell: (r) => r.category
+        ? <Badge tone="info" title={r.because ?? ""}>{r.category.replace(/_/g, " ")}</Badge>
+        : <span className="muted small" title="under $20K, and not dormant or fresh, by today's rule">not a top wallet</span> },
     { key: "found", label: "Found on",
       cell: (r) => (
         <span>

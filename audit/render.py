@@ -11,6 +11,7 @@ characters escaped where HTML needs three, and addresses, dollar amounts and
 percentages contain most of the fifteen.
 """
 import html
+import re as _re
 import time
 
 from .classify import NOISE_TAGS
@@ -1223,6 +1224,54 @@ def coordination_card(c: dict, token: dict, which: str, i: int) -> str:
 
 
 # ---------------- one wallet ----------------
+
+TG_TAGS = {"b", "strong", "i", "em", "u", "ins", "s", "strike", "del", "a",
+           "code", "pre", "blockquote", "tg-spoiler", "span", "tg-emoji"}
+_TG_TOKEN = _re.compile(
+    r"<(/?)([a-zA-Z][\w-]*)([^<>]*)>"
+    r"|&(?:lt|gt|amp|quot|#\d+|#x[0-9a-fA-F]+);"
+    r"|[<>&]")
+
+
+def repair_html(text: str) -> str:
+    """The card, made into HTML Telegram will accept -- formatting kept.
+
+    Reported: a /walletcheck arrived with no bold, no code and no sections.
+    Telegram had refused the HTML and the fallback resent the card as plain
+    text, dropping every tag. Now a refusal is repaired first: a stray `<`,
+    `>` or `&` is escaped, a tag Telegram does not know is shown as text,
+    a close with no open is dropped, and every open tag is closed in order.
+    Plain text is the last resort, not the first.
+    """
+    out, stack, pos = [], [], 0
+    for m in _TG_TOKEN.finditer(text or ""):
+        out.append(text[pos:m.start()])
+        pos = m.end()
+        tok = m.group(0)
+        if m.group(2):
+            close, name = m.group(1), m.group(2).lower()
+            if name not in TG_TAGS:
+                out.append(tok.replace("&", "&amp;").replace("<", "&lt;")
+                           .replace(">", "&gt;"))
+            elif not close:
+                stack.append(name)
+                out.append(tok)
+            elif name in stack:
+                while stack:
+                    t = stack.pop()
+                    out.append(f"</{t}>")
+                    if t == name:
+                        break
+            # a close with nothing open is dropped
+        elif len(tok) > 1:
+            out.append(tok)                      # a valid entity
+        else:
+            out.append({"<": "&lt;", ">": "&gt;", "&": "&amp;"}[tok])
+    out.append((text or "")[pos:])
+    while stack:
+        out.append(f"</{stack.pop()}>")
+    return "".join(out)
+
 
 def sec(icon: str, title: str, scope: str | None = None) -> str:
     """A section header every card shares: icon, BOLD CAPS, italic scope.

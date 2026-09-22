@@ -24,7 +24,10 @@ import httpx
 # Matplotlib writes a font cache on first use and warns loudly if it cannot.
 os.environ.setdefault("MPLCONFIGDIR", os.path.join(tempfile.gettempdir(), "mpl"))
 
-HOST = "https://api.geckoterminal.com/api/v2/networks/solana/pools"
+# Every chain GeckoTerminal indexes (`chains.Chain.gecko`), not Solana alone:
+# the /scan card carries a chart on the EVM chains too (.184).
+GT = "https://api.geckoterminal.com/api/v2/networks"
+HOST = f"{GT}/solana/pools"
 TIMEOUT = 8.0
 CANDLES = 120          # a readable number of candles at any width
 
@@ -48,11 +51,12 @@ def _step(age_seconds):
     return "day", 1, "1d"
 
 
-async def candles(client: httpx.AsyncClient, pool: str, age) -> tuple[list, str]:
+async def candles(client: httpx.AsyncClient, pool: str, age,
+                  network: str = "solana") -> tuple[list, str]:
     """Up to CANDLES full OHLCV rows, oldest first."""
     tf, aggregate, label = _step(age)
     try:
-        r = await client.get(f"{HOST}/{pool}/ohlcv/{tf}",
+        r = await client.get(f"{GT}/{network}/pools/{pool}/ohlcv/{tf}",
                              params={"aggregate": aggregate, "limit": CANDLES,
                                      "currency": "usd"},
                              headers={"accept": "application/json"}, timeout=TIMEOUT)
@@ -77,7 +81,8 @@ async def candles(client: httpx.AsyncClient, pool: str, age) -> tuple[list, str]
     return out, label
 
 
-async def top_pool(client: httpx.AsyncClient, mint: str) -> str | None:
+async def top_pool(client: httpx.AsyncClient, mint: str,
+                   network: str = "solana") -> str | None:
     """The token's deepest pool, asked of GeckoTerminal directly.
 
     Needed when the market data came from Jupiter, whose firstPool id for a
@@ -87,8 +92,7 @@ async def top_pool(client: httpx.AsyncClient, mint: str) -> str | None:
     """
     try:
         r = await client.get(
-            "https://api.geckoterminal.com/api/v2/networks/solana/tokens/"
-            f"{mint}/pools", params={"page": 1},
+            f"{GT}/{network}/tokens/{mint}/pools", params={"page": 1},
             headers={"accept": "application/json"}, timeout=TIMEOUT)
         if r.status_code != 200:
             return None
@@ -118,7 +122,7 @@ def _compact(v, _=None) -> str:
     return f"{v:.4g}"
 
 
-def _draw(rows: list, symbol: str, label: str, supply):
+def _draw(rows: list, symbol: str, label: str, supply, stamp: str | None = None):
     """Candles and volume, on the dark ground the chat is already using.
 
     Priced in market cap rather than dollars per token wherever the float is
@@ -184,7 +188,11 @@ def _draw(rows: list, symbol: str, label: str, supply):
                 bbox=dict(boxstyle="round,pad=0.28", fc=line, ec="none"))
 
     what = "market cap" if supply else "price"
-    ax.set_title(f"{symbol}  ·  {label}  ·  {what}  ·  {move:+.1f}% over the window",
+    # `stamp` says WHEN the picture was taken: a /scan card's chart is the
+    # market at the scan, and without the time a card read tomorrow would pass
+    # yesterday's candles off as now.
+    ax.set_title(f"{symbol}  ·  {label}  ·  {what}  ·  {move:+.1f}% over the window"
+                 + (f"  ·  {stamp}" if stamp else ""),
                  color=TEXT, fontsize=10, loc="left", pad=8)
     ax.text(0.5, 0.5, "@phookabot", transform=ax.transAxes, color=TEXT,
             fontsize=22, alpha=0.07, ha="center", va="center")
@@ -202,7 +210,8 @@ def _draw(rows: list, symbol: str, label: str, supply):
     return buf.getvalue()
 
 
-async def render_market(client: httpx.AsyncClient, market: dict | None):
+async def render_market(client: httpx.AsyncClient, market: dict | None,
+                        network: str = "solana", stamp: str | None = None):
     """A PNG from the market data alone.
 
     Everything the picture needs -- the pool, the symbol, the age, the market
@@ -216,24 +225,27 @@ async def render_market(client: httpx.AsyncClient, market: dict | None):
         age = max(0, int(time.time() - m["pairCreatedAt"] / 1000))
     return await render(client, {"market": m, "symbol": m.get("symbol"),
                                  "mint": m.get("mint"),
-                                 "ageSeconds": age, "found": bool(m)})
+                                 "ageSeconds": age, "found": bool(m)},
+                        network=network, stamp=stamp)
 
 
-async def render(client: httpx.AsyncClient, q: dict):
+async def render(client: httpx.AsyncClient, q: dict, network: str = "solana",
+                 stamp: str | None = None):
     """A PNG for this quote, or None if anything at all is missing."""
     m = q.get("market") or {}
     pool = m.get("pairAddress")
     if not pool:
         return None
-    rows, label = await candles(client, pool, q.get("ageSeconds"))
+    rows, label = await candles(client, pool, q.get("ageSeconds"), network)
     if len(rows) < 5:
         # Either the pool id was not one GeckoTerminal knows, or that pool has
         # no candles yet. Ask which pool it should have been -- one call, and
         # only on the tokens that would otherwise have no chart.
-        found = await top_pool(client, q.get("mint") or (m.get("baseMint") or ""))
+        found = await top_pool(client, q.get("mint") or (m.get("baseMint") or ""),
+                               network)
         if not found or found == pool:
             return None
-        rows, label = await candles(client, found, q.get("ageSeconds"))
+        rows, label = await candles(client, found, q.get("ageSeconds"), network)
         if len(rows) < 5:
             return None
 
@@ -250,7 +262,67 @@ async def render(client: httpx.AsyncClient, q: dict):
         # Drawing is CPU work, and on the event loop it would stall every other
         # update the bot is handling while it ran.
         return await asyncio.wait_for(
-            asyncio.to_thread(_draw, rows, q.get("symbol") or "?", label, supply), 15.0)
+            asyncio.to_thread(_draw, rows, q.get("symbol") or "?", label, supply,
+                              stamp), 15.0)
     except Exception as e:
         print("[chart]", type(e).__name__, e)
         return None
+
+
+# ---------------- the /scan card's chart (.184) ----------------
+#
+# A photo caption holds 1,024 characters and the scan card is longer, so the
+# chart rides as the message's LINK PREVIEW instead: large, above the text
+# (`link_preview_options.show_above_text`), with the card and its buttons
+# intact. Telegram fetches the picture from us, so the PNG drawn at the scan
+# is kept here under a random key and served by `/chart/{key}.png`.
+#
+# Only a picture this process drew is ever served. The route never draws on
+# request -- otherwise anyone could make the server call GeckoTerminal and
+# spend CPU on matplotlib for any address they liked.
+
+import secrets
+
+SHOT_TTL = 6 * 3600      # Telegram fetches within seconds; this covers retries
+SHOT_MAX = 64            # about 5 MB of PNGs at the most
+_shots: dict[str, tuple[float, bytes]] = {}
+
+
+def keep_shot(png: bytes) -> str:
+    """Keep a drawn chart and return the key it is served under."""
+    now = time.time()
+    for k in [k for k, (at, _) in _shots.items() if now - at > SHOT_TTL]:
+        del _shots[k]
+    while len(_shots) >= SHOT_MAX:
+        del _shots[min(_shots, key=lambda k: _shots[k][0])]
+    key = secrets.token_urlsafe(12)
+    _shots[key] = (now, png)
+    return key
+
+
+def shot(key: str) -> bytes | None:
+    """A kept chart, or None when it was never drawn here or has expired."""
+    hit = _shots.get(key or "")
+    if not hit or time.time() - hit[0] > SHOT_TTL:
+        return None
+    return hit[1]
+
+
+async def scan_shot(client: httpx.AsyncClient, market: dict | None,
+                    network: str | None) -> str | None:
+    """Draw the market as it is at this scan and keep it; the key, or None.
+
+    None for a chain GeckoTerminal does not index, a token with no pool or
+    candles, or a draw that failed -- the card then goes out without a
+    chart, exactly as before.
+    """
+    if not market or not network:
+        return None
+    import datetime as dt
+    stamp = "at scan " + dt.datetime.now(dt.timezone.utc).strftime("%H:%M UTC")
+    try:
+        png = await render_market(client, market, network=network, stamp=stamp)
+    except Exception as e:
+        print("[scan chart]", type(e).__name__, str(e)[:80])
+        return None
+    return keep_shot(png) if png else None

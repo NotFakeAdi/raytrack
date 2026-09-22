@@ -6711,8 +6711,8 @@ def test_a_scan_does_not_pay_a_call_per_wallet_for_a_batchable_fact():
     # Both funder paths must decide it the same way, or the batch is a
     # different answer rather than a cheaper one.
     check("one function decides who the funder is",
-          "funder_from(" in inspect.getsource(solana.SolanaAdapter.enrich)
-          and "funder_from(" in inspect.getsource(solana.resolve_funders), True)
+          "funding_from(" in inspect.getsource(solana.SolanaAdapter.enrich)
+          and "funding_from(" in inspect.getsource(solana.resolve_funders), True)
 
     tx = {"signature": "sigA",
           "nativeTransfers": [{"toUserAccount": "ME", "fromUserAccount": "SMALL",
@@ -29162,14 +29162,15 @@ def test_scan_shows_coordination_and_deep_dives_fit_telegram():
     from audit import coordination
     block = "\n".join(render.coordination_block(coordination.summarize(holders)))
     check("the section is on the summary", "COORDINATION" in block, True)
-    check("with its status", "EXPERIMENTAL / HEURISTIC" in block, True)
-    check("and the largest group", "Largest: 14 wallets" in block, True)
-    check("summary() adds it", "coordination_block(" in
+    check("with its status", "experimental / heuristic" in block, True)
+    check("and the largest group", "Largest group: 14 wallets" in block, True)
+    check("summary() adds it", "coordination_rows(" in
           inspect.getsource(render.summary), True)
     sid = ac.keep(result)
     for which in ("B", "K"):
         text, kb = ac.coordination_view(sid, result, which, 0)
-        datas = [b["callback_data"] for r in kb["inline_keyboard"] for b in r]
+        datas = [b["callback_data"] for r in kb["inline_keyboard"] for b in r
+                 if "callback_data" in b]
         check(f"{which} deep dive fits a message", len(text) <= 4096, True)
         check(f"{which} callbacks fit", all(len(d.encode()) <= 64 for d in datas),
               True)
@@ -29179,7 +29180,7 @@ def test_scan_shows_coordination_and_deep_dives_fit_telegram():
     check("the newest scan of a contract is found",
           (ac.latest_scan(result["token"]["mint"].upper()) or ("",))[0], sid)
     kb = ac.tier_keyboard(result, sid)
-    datas = [b["callback_data"] for r in kb["inline_keyboard"] for b in r]
+    datas = [b.get("callback_data") for r in kb["inline_keyboard"] for b in r]
     check("the scan offers Bundles and Clusters",
           (f"a:B:{sid}:0" in datas, f"a:K:{sid}:0" in datas), (True, True))
     src = inspect.getsource(commands.handle)
@@ -29860,7 +29861,7 @@ def test_scan_delta_leads_with_counts_and_a_first_scan_is_a_baseline():
     first = "\n".join(render.scan_changes({
         "available": False,
         "reason": "this is the first scan of this token in this chat"}))
-    check("a first scan is a baseline", "baseline established" in first, True)
+    check("a first scan is a baseline", "baseline established" in first.lower(), True)
     quiet = "\n".join(render.scan_changes({
         "available": True, "gap_seconds": 60, "changes": [], "market": {}}))
     check("no change says so", "No new activity since then" in quiet, True)
@@ -30547,7 +30548,7 @@ def test_bundle_and_cluster_run_without_a_prior_scan():
         return {"token": {"mint": mint, "symbol": "BND"}, "holders": [],
                 "stats": {}, "market": {}}
 
-    async def fake_edit(client, tg, chat_id, mid, text, markup=None):
+    async def fake_edit(client, tg, chat_id, mid, text, markup=None, preview=None):
         edits.append((text, markup))
 
     async def fake_reply(client, chat_id, text, mid=None, markup=None):
@@ -31026,6 +31027,103 @@ def _tg_html_errors(text):
     p = P(convert_charrefs=False)
     p.feed(text)
     return errs + ([f"unclosed {stack}"] if stack else [])
+
+
+def test_the_scan_card_is_telegram_sections_with_a_chart_above():
+    """Reported with a screenshot of the /scan card: "format it in the
+    neatest way possible, add chart at the current scan time and fix using
+    the best things telegram provides ... use it for all cards". Sections are
+    quotes, the caveats fold into one expandable Notes quote, the symbol
+    links to its chart, the chart drawn at the scan rides as the message's
+    large link preview ABOVE the text, and the keyboard has Telegram's own
+    Chart (url) and Copy CA (copy_text) buttons."""
+    import asyncio
+    import inspect
+    import time
+    from audit import chart, command as ac, render
+    now = int(time.time())
+    data = {"token": {"mint": "Scan" + "s" * 40, "symbol": "GO", "mintedTs": now - 3600,
+                      "mintAuthority": None, "freezeAuthority": None},
+            "market": {"marketCap": 380_000, "liquidityUsd": 59_100, "volume24h": 1.1e6},
+            "stats": {"uniqueOwners": 1071, "pooledPct": 9.8, "scanned": 50, "notable": 11,
+                      "notablePct": 13.22, "flaggedPct": 0, "entryUnknown": 2},
+            "entry": {"priced": 10, "of": 11, "missing": 1, "missReason": "older than price history",
+                      "avgMcap": 277_000, "avgPriceUsd": 0.000277, "meanPriceUsd": 0.000382,
+                      "sinceAvgPct": 37},
+            "holders": []}
+    card = render.summary(data)
+    check("each section is a quote",
+          all(f"<blockquote>{x}" in card for x in ("🪙 <b>TOKEN</b>", "👥 <b>TOP HOLDERS</b>")), True)
+    check("the caveats fold into one expandable Notes quote at the foot",
+          card.rstrip().endswith("</blockquote>") and "<blockquote expandable>ℹ️ <b>Notes</b>" in card
+          and "10 of 11 notable holders" in card.split("expandable>")[-1], True)
+    check("the symbol opens its chart and the address is tap-to-copy",
+          ('href="https://dexscreener.com/solana/' in card.split("\n")[0]
+           and "<code>Scan" in card), True)
+    check("and it is HTML Telegram accepts", _tg_html_errors(card), [])
+    check("the chart is the link preview, large and above the text",
+          ac.preview_options("https://x/chart/k.png"),
+          {"url": "https://x/chart/k.png", "prefer_large_media": True, "show_above_text": True})
+    check("with no chart the preview stays off", ac.preview_options(None), {"is_disabled": True})
+    src = inspect.getsource(ac._run_inner)
+    check("the chart is drawn while the scan runs and sent with the summary",
+          ("create_task(_scan_chart(client, mint))" in src
+           and 'preview=preview' in src), True)
+    check("going back to the summary keeps it",
+          'preview=result.get("chartUrl")' in inspect.getsource(ac), True)
+    key = chart.keep_shot(b"\x89PNGfake")
+    check("a kept chart is served", chart.shot(key), b"\x89PNGfake")
+    check("anything else is not, and nothing is drawn on request",
+          (chart.shot("guess"), "render" in inspect.getsource(
+              __import__("app").scan_chart)), (None, False))
+    kb = ac.tier_keyboard(data, ac.keep(data))["inline_keyboard"][-1]
+    check("Telegram's own buttons: open the chart, copy the address",
+          ([b.get("url", "")[:30] for b in kb], kb[1].get("copy_text")),
+          (["https://dexscreener.com/solana", ""], {"text": data["token"]["mint"]}))
+
+
+def test_a_cluster_card_shows_its_share_and_common_funding_source():
+    """Asked with a screenshot of the funding-cluster card (four wrapped
+    addresses and a funder): "format it properly, add cluster percentage and
+    comon funding source as well". The cluster carries its share of the
+    supply and the funding source's footprint -- SOL sent, when, whether it
+    is the deployer or a holder itself -- read from the transactions the scan
+    already parsed; the card is sectioned, addresses are short links, and a
+    Copy funder button copies the full one."""
+    from audit import coordination, command as ac, solana
+    tx = {"timestamp": 1_700_000_000, "nativeTransfers": [
+        {"toUserAccount": "ME", "fromUserAccount": "SMALL", "amount": 5_000},
+        {"toUserAccount": "ME", "fromUserAccount": "BIG", "amount": 2_500_000_000}]}
+    check("the funding read keeps the amount and the time",
+          solana.funding_from(tx, "ME"), ("BIG", 2.5, 1_700_000_000))
+    F, D = "Fund" + "f" * 40, "Dep" + "d" * 41
+    holders = [{"owner": f"W{i}" + "w" * 40, "funder": F, "fundedSol": 2.0 + i,
+                "fundedTs": 1_700_000_000 + i, "pct": 1.0 + i / 2, "positionUsd": 1000.0,
+                "rank": 4 + i} for i in range(3)]
+    holders.append({"owner": F, "pct": 2.25, "positionUsd": 900.0, "rank": 2})
+    c = coordination.summarize(holders, deployer=F)
+    k = c["cluster_rows"][0]
+    check("the cluster's share of the supply, and how much is known",
+          (k["pct"], k["pct_known"], c["cluster_pct"]), (4.5, 3, 4.5))
+    check("the funding source's footprint",
+          (k["funded_sol"], k["funded_known"], k["funded_first_ts"], k["funder_is_deployer"],
+           k["funder_holder"]["rank"]), (9.0, 3, 1_700_000_000, True, 2))
+    check("and both say so in the evidence",
+          ("the funder is the token's deployer" in k["evidence"]
+           and "the funder holds this token itself" in k["evidence"]), True)
+    result = {"token": {"mint": "Mint" + "m" * 40, "symbol": "GO", "deployer": F},
+              "holders": holders}
+    text, kb = ac.coordination_view(ac.keep(result), result, "K", 0)
+    check("the card has the share and the common funding source",
+          all(x in text for x in ("hold <b>4.50%</b> of supply", "🏦 <b>COMMON FUNDING SOURCE</b>",
+                                  "Sent <b>9.00 SOL</b>", "The token's deployer",
+                                  "Holds this token itself: #2")), True)
+    check("addresses are short links, the full ones folded and copyable",
+          ("W0wwww…wwww</a>" in text and "<blockquote expandable>📋 <b>Addresses</b>" in text), True)
+    check("with a Copy funder button",
+          any(b.get("copy_text") == {"text": F} for r in kb["inline_keyboard"] for b in r), True)
+    check("and it is HTML Telegram accepts", _tg_html_errors(text), [])
+    del D
 
 
 def test_a_refused_card_keeps_its_formatting():

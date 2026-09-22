@@ -16,6 +16,24 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.184",
+        "headline": "/scan with a chart, cards in Telegram's own blocks",
+        "changed": [
+            "<b>/scan opens with a chart</b> of the token at the moment of the "
+            "scan, large above the card. The card is sectioned — TOKEN, TOP "
+            "HOLDERS, COORDINATION — the symbol opens the chart, and every "
+            "caveat is folded into one Notes block you can expand. New buttons: "
+            "📈 Chart and 📋 Copy CA.",
+            "<b>Funding clusters show their share and their source</b>: the "
+            "percentage of supply the cluster holds, and the common funder — "
+            "how much SOL it sent, when, and whether it is the deployer or a "
+            "holder itself. Short wallet links, the full addresses folded, and "
+            "a 📋 Copy funder button.",
+            "The holder cards and all four /walletcheck pages use the same "
+            "sectioned layout.",
+        ],
+    },
+    {
         "version": "2026.09.22.183",
         "headline": "Discovery: four categories",
         "changed": [

@@ -2148,6 +2148,18 @@ def _provider_health() -> dict:
         return {"error": type(e).__name__}
 
 
+@app.get("/chart/{key}.png")
+async def scan_chart(key: str):
+    """The chart a /scan drew, for Telegram to fetch as the card's preview
+    (.184). Serves only what this process drew and kept -- never draws on
+    request, so the route cannot be used to make the server call providers."""
+    png = audit_chart.shot(key)
+    if not png:
+        return Response(status_code=404)
+    return Response(png, media_type="image/png",
+                    headers={"Cache-Control": "public, max-age=21600"})
+
+
 @app.get("/health")
 async def health():
     """Liveness plus a config audit -- booleans only, never values."""

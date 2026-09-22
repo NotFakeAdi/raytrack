@@ -75,3 +75,23 @@ beside an italic value (reported: "I have to read each and everything").
 The event or the main number leads; the verdict closes in 2-3 terse lines.
 `test_telegram_cards_read_at_a_glance` pins the holder card and dormant rows.
 
+### Telegram's own pieces (`.184`)
+
+Asked for: "the neatest way possible ... using the best things telegram
+provides ... use it for all cards". A section is a QUOTE: `render.section(icon,
+TITLE, rows, scope)` (one element for `fit()`, empty rows = no section); the
+caveats fold into ONE expandable quote at the foot (`render.folded(notes)`);
+a card of sections ends with `render.blocks(parts)`. The token line is
+`render.token_title` (symbol links to its chart, `<code>` address below).
+Buttons: `url` for the chart and `copy_text` for an address -- neither costs a
+callback, and a keyboard may now hold buttons with NO `callback_data`, so
+code iterating buttons must use `.get("callback_data")`.
+
+The /scan chart is the message's LINK PREVIEW (`link_preview_options` url,
+`prefer_large_media`, `show_above_text`), not a photo: a caption stops at
+1,024 characters. `audit.command._scan_chart` draws it while the scan runs,
+`audit.chart.keep_shot` keeps the PNG under a random key, and
+`/chart/{key}.png` serves ONLY kept shots -- it never draws on request, or
+anyone could make the server call GeckoTerminal. Needs `PUBLIC_URL`; a
+refused preview is retried without it (`_safe_edit`).
+

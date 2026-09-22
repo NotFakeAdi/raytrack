@@ -44,6 +44,25 @@ class HolderPage:
 
 
 
+def funding_from(parsed: dict | None, owner: str
+                 ) -> tuple[str | None, float | None, int | None]:
+    """Who paid for this wallet's first transaction, how much SOL, and when.
+
+    The amount and the time ride along for the cluster card's COMMON FUNDING
+    SOURCE (.184): "one address funded these four" is a pattern, "it sent
+    them 12 SOL an hour before launch" is what makes it worth a look. Read
+    from the same parsed transaction, so it costs no call.
+    """
+    inbound = [t for t in ((parsed or {}).get("nativeTransfers") or [])
+               if t.get("toUserAccount") == owner]
+    if not inbound:
+        return None, None, None
+    t = max(inbound, key=lambda t: t.get("amount") or 0)
+    lam = t.get("amount")
+    return (t.get("fromUserAccount"), round(lam / 1e9, 4) if lam else None,
+            (parsed or {}).get("timestamp"))
+
+
 def funder_from(parsed: dict | None, owner: str) -> str | None:
     """Who paid for this wallet's first transaction.
 
@@ -80,7 +99,10 @@ async def resolve_funders(helius, wallets: list[dict]) -> None:
     for tx in parsed or []:
         w = want.get(tx.get("signature"))
         if w:
-            w["funder"] = funder_from(tx, w.get("address") or w.get("owner") or "")
+            f, sol, ts = funding_from(tx, w.get("address") or w.get("owner") or "")
+            w["funder"] = f
+            if f:
+                w["fundedSol"], w["fundedTs"] = sol, ts
 
 
 class SolanaAdapter:
@@ -269,7 +291,7 @@ class SolanaAdapter:
             # asks about a single wallet and keeps the simple path.
             try:
                 parsed = await self.h.parse_transactions([oldest["signature"]])
-                funder = funder_from(parsed[0] if parsed else None, owner)
+                funder = funding_from(parsed[0] if parsed else None, owner)[0]
             except Exception:
                 pass  # non-fatal: the wallet just has no traceable funder
 

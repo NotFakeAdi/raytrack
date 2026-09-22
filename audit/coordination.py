@@ -40,8 +40,15 @@ def _cost(h: dict):
     return float(c) if c else None
 
 
+def _num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
 def summarize(holders: list[dict], chain: str = "solana",
-              params: dict | None = None) -> dict:
+              params: dict | None = None, deployer: str | None = None) -> dict:
     """Groups and clusters, most significant first. See the module docstring."""
     if chain != "solana":
         return {"measured": False, "status": STATUS,
@@ -65,6 +72,7 @@ def summarize(holders: list[dict], chain: str = "solana",
         slots = sorted({int(h["entrySlot"]) for h in g})
         costs = [c for c in (_cost(h) for h in g) if c]
         held = [float(h["positionUsd"]) for h in g if h.get("positionUsd")]
+        pcts = [p for p in (_num(h.get("pct")) for h in g) if p is not None]
         kind = "BUNDLE-LIKE" if shared else "COORDINATED ACTIVITY"
         evidence = [f"{len(g)} wallets entered within {win} slot"
                     f"{'' if win == 1 else 's'}"
@@ -82,6 +90,12 @@ def summarize(holders: list[dict], chain: str = "solana",
             "capital_usd": round(sum(costs)) if costs else None,
             "capital_known": len(costs),
             "holding_usd": round(sum(held)) if held else None,
+            "pct": round(sum(pcts), 3) if pcts else None,
+            "pct_known": len(pcts),
+            "members": [{"wallet": h["owner"], "pct": _num(h.get("pct")),
+                         "usd": _num(h.get("positionUsd")),
+                         "sol": _num(h.get("fundedSol")), "rank": h.get("rank")}
+                        for h in g],
             "shared_funders": shared, "evidence": evidence,
         })
     groups.sort(key=lambda x: (x["kind"] != "BUNDLE-LIKE", -len(x["wallets"])))
@@ -97,6 +111,7 @@ def summarize(holders: list[dict], chain: str = "solana",
             continue
         by_funder.setdefault(f, []).append(h)
     in_group = {w for g in groups for w in g["wallets"]}
+    by_owner = {h.get("owner"): h for h in holders or []}
     clusters = []
     for funder, members in by_funder.items():
         if len(members) < 2:
@@ -104,19 +119,49 @@ def summarize(holders: list[dict], chain: str = "solana",
         wallets = [h["owner"] for h in members]
         synced = sum(1 for w in wallets if w in in_group)
         costs = [c for c in (_cost(h) for h in members) if c]
+        # The cluster's share of the supply and the funding source's own
+        # footprint (.184, asked for with a screenshot of the cluster card:
+        # "add cluster percentage and common funding source"). Sums over what
+        # each member's row KNOWS, with the count known beside it.
+        pcts = [p for p in (_num(h.get("pct")) for h in members) if p is not None]
+        held = [p for p in (_num(h.get("positionUsd")) for h in members) if p]
+        sent = [p for p in (_num(h.get("fundedSol")) for h in members) if p]
+        when = [int(h["fundedTs"]) for h in members if h.get("fundedTs")]
+        own = by_owner.get(funder)
+        is_deployer = bool(deployer and funder == deployer)
+        evidence = [f"{len(wallets)} holders funded by the same address"]
+        if synced >= 2:
+            evidence.append(f"{synced} of them also entered in the same slot window")
+        if is_deployer:
+            evidence.append("the funder is the token's deployer")
+        if own:
+            evidence.append("the funder holds this token itself")
         clusters.append({
             "type": "HYBRID" if synced >= 2 else "FUNDING",
             "state": "POSSIBLE CLUSTER",
             "funder": funder, "wallets": wallets,
             "capital_usd": round(sum(costs)) if costs else None,
             "capital_known": len(costs),
-            "evidence": ([f"{len(wallets)} holders funded by the same address"]
-                         + ([f"{synced} of them also entered in the same slot "
-                             "window"] if synced >= 2 else [])),
+            "pct": round(sum(pcts), 3) if pcts else None,
+            "pct_known": len(pcts),
+            "holding_usd": round(sum(held)) if held else None,
+            "funded_sol": round(sum(sent), 3) if sent else None,
+            "funded_known": len(sent),
+            "funded_first_ts": min(when) if when else None,
+            "funded_last_ts": max(when) if when else None,
+            "funder_is_deployer": is_deployer,
+            "funder_holder": ({"rank": own.get("rank"), "pct": _num(own.get("pct")),
+                               "usd": _num(own.get("positionUsd"))} if own else None),
+            "members": [{"wallet": h["owner"], "pct": _num(h.get("pct")),
+                         "usd": _num(h.get("positionUsd")),
+                         "sol": _num(h.get("fundedSol")), "rank": h.get("rank")}
+                        for h in members],
+            "evidence": evidence,
             "why_not_stronger": "one token is one observation; repetition "
                                 "across launches is not tracked from a scan",
         })
-    clusters.sort(key=lambda c: (c["type"] != "HYBRID", -len(c["wallets"])))
+    clusters.sort(key=lambda c: (c["type"] != "HYBRID", -len(c["wallets"]),
+                                 -(c["pct"] or 0)))
 
     largest = groups[0] if groups else None
     return {
@@ -127,6 +172,8 @@ def summarize(holders: list[dict], chain: str = "solana",
         "coordinated": sum(1 for g in groups
                            if g["kind"] == "COORDINATED ACTIVITY"),
         "clusters": len(clusters),
+        "cluster_pct": (round(sum(c["pct"] for c in clusters if c["pct"]), 3)
+                        if any(c["pct"] for c in clusters) else None),
         "groups": groups, "cluster_rows": clusters,
         "largest": largest,
         "services_excluded": len(excluded),

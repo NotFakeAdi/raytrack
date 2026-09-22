@@ -206,15 +206,52 @@ def moved(pct) -> str:
     return f"{'+' if pct >= 0 else ''}{pct:.1f}%" if abs(pct) < 10 else f"{'+' if pct >= 0 else ''}{pct:.0f}%"
 
 
-def quoted(lines: list[str]) -> str:
+def quoted(lines: list[str], expandable: bool = False) -> str:
     """A block Telegram draws a rule beside.
 
     <blockquote> is the only real container in Telegram's HTML — <pre> renders
     as a code widget with a guessed language label, which is why it is not used
     anywhere here. It takes inline formatting and newlines but no block tags, so
     it is built from finished lines and emitted as one string.
+
+    `expandable` folds it to its first lines behind Telegram's own "show
+    more" -- for the caveats and methodology a reader wants available, not
+    in the way (.184).
     """
-    return "<blockquote>" + '\n'.join(l for l in lines if l is not None) + "</blockquote>"
+    tag = "<blockquote expandable>" if expandable else "<blockquote>"
+    return tag + '\n'.join(l for l in lines if l is not None) + "</blockquote>"
+
+
+def section(icon: str, title: str, rows: list, scope: str | None = None,
+            expandable: bool = False) -> str:
+    """One card section as a quote: the `sec` header, then its rows (.184).
+
+    Asked for with a screenshot of the /scan card: "format it in the neatest
+    way possible ... using the best things telegram provides". A quote is
+    Telegram's only box: each section reads as one block with a rule beside
+    it instead of a run of lines, and it stays ONE element for `fit()`, which
+    can drop a whole section but never cut into one. Nothing to say, no
+    section: an empty box is noise.
+    """
+    rows = [r for r in rows if r]
+    return quoted([sec(icon, title, scope), *rows], expandable) if rows else ""
+
+
+def folded(rows: list, title: str = "Notes") -> str:
+    """The card's caveats, folded into ONE expandable quote at its foot.
+
+    Every "priced for 10 of 11", "no bundle-proof source is read" and
+    "exchange funder left out" used to be an italic paragraph between the
+    facts, so the numbers had to be dug out from between the disclaimers.
+    They are still on the card -- a claim keeps its limits -- one tap away.
+    """
+    rows = [r for r in rows if r]
+    return quoted([f"ℹ️ <b>{esc(title)}</b>", *rows], expandable=True) if rows else ""
+
+
+def blocks(parts: list, note: str | None = None) -> str:
+    """A card made of sections: empty parts dropped, then `fit()`."""
+    return fit([p for p in parts if p], note=note)
 
 
 # Badges that lead, in this order, whatever order the labels arrived in.
@@ -751,40 +788,47 @@ def price_keyboard(mint: str, market: dict | None = None) -> dict:
 # ---------------- the scan summary ----------------
 
 
-def _entry_block(e: dict | None) -> list[str]:
-    """The average entry line, or nothing at all.
+def _entry_rows(e: dict | None) -> tuple[list[str], list[str]]:
+    """The average entry as card rows, and its coverage as notes.
 
     Nothing at all is the common case on an old token and it is not a failure:
     GeckoTerminal keeps about 190 days of candles, so a holder who bought a
     year ago has no price to look up and never will. A block that printed
     "average entry unknown" on every mature token would be noise; a block that
-    printed a number over two holders out of forty would be worse.
+    printed a number over two holders out of forty would be worse -- so the
+    coverage always goes with it, in the notes.
     """
     if not e or not e.get("priced"):
-        return []
-
-    lead = (f"<b>Average entry</b> {money(e['avgMcap'])} mc" if e.get("avgMcap")
-            else f"<b>Average entry</b> {token_price(e['avgPriceUsd'])}")
+        return [], []
+    lead = (f"Avg entry <b>{money(e['avgMcap'])}</b> MC" if e.get("avgMcap")
+            else f"Avg entry <b>{token_price(e['avgPriceUsd'])}</b>")
+    if e.get("sinceAvgPct") is not None:
+        lead += f" → now <b>{moved(e['sinceAvgPct'])}</b>"
+    notes = []
     # Weighted against plain. They only diverge when one large holder is
     # dragging the average, and that divergence is the interesting part.
     if e.get("meanPriceUsd") and e.get("avgPriceUsd"):
         gap = abs(e["meanPriceUsd"] / e["avgPriceUsd"] - 1)
         if gap >= 0.25:
-            lead += (" <i>— weighted by size; unweighted it is "
-                     + (f"{money(e['meanPriceUsd'] * (e['avgMcap'] / e['avgPriceUsd']))} mc"
-                        if e.get("avgMcap") else token_price(e["meanPriceUsd"]))
-                     + "</i>")
-
-    out = [lead]
-    if e.get("sinceAvgPct") is not None:
-        out.append(f"<b>They are</b> {moved(e['sinceAvgPct'])} on that, at today's price")
+            notes.append("Average entry is weighted by size; unweighted it is "
+                         + (f"{money(e['meanPriceUsd'] * (e['avgMcap'] / e['avgPriceUsd']))} MC"
+                            if e.get("avgMcap") else token_price(e["meanPriceUsd"])) + ".")
     # The coverage, always. This is the line that stops the average being read
     # as a statement about everybody.
-    cover = f"<i>Across {e['priced']} of {e['of']} notable holders"
+    cover = f"Entry priced across {e['priced']} of {e['of']} notable holders"
     if e.get("missing"):
         cover += f" — {e['missing']} had no price: {esc(e['missReason'])}"
-    out.append(cover + "</i>")
-    return ["", *out]
+    notes.append(cover + ".")
+    return [lead], notes
+
+
+def _entry_block(e: dict | None) -> list[str]:
+    """The average entry and its coverage as plain lines (the EVM scan and
+    older callers); the scan card itself uses `_entry_rows`."""
+    rows, notes = _entry_rows(e)
+    if not rows:
+        return []
+    return ["", *rows, *[f"<i>{n}</i>" for n in notes]]
 
 # The order changes are read in: arrivals and departures first, because they
 # answer "is this a different set of people", then size, then everything that
@@ -824,15 +868,14 @@ def scan_changes(diff: dict) -> list[str]:
         # Part 54: a first scan is a baseline, said as one -- not a blank
         # section a reader has to decode.
         if reason and "first scan" in reason:
-            return ["", "<b>FIRST SCAN</b> — <i>baseline established. This is "
-                        "the first scan of this token here, so the next /scan "
-                        "shows what changed since now.</i>"]
-        return ["", "<b>SINCE YOUR LAST SCAN</b>",
-                quoted([f"<i>{esc(reason)}</i>"])] if reason else []
+            return ["🆕 <b>Baseline established</b> <i>— the first scan of this "
+                    "token here; the next /scan shows what changed.</i>"]
+        return [section("🔄", "SINCE YOUR LAST SCAN", [f"<i>{esc(reason)}</i>"])] \
+            if reason else []
 
     changes = diff.get("changes") or []
     mkt = diff.get("market") or {}
-    L = ["", f"<b>SINCE YOUR LAST SCAN</b> <i>— {_ago_short(diff.get('gap_seconds'))} ago</i>"]
+    L = [sec("🔄", "SINCE YOUR LAST SCAN", f"{_ago_short(diff.get('gap_seconds'))} ago")]
 
     # The token's own move first. A position that grew 30% while the token grew
     # 30% is a wallet that did nothing, and without this line every row below
@@ -876,7 +919,7 @@ def scan_changes(diff: dict) -> list[str]:
             lines.append(_diff_row(kind, c))
         if len(rows) > _DIFF_ROWS:
             lines.append(f"<i>…and {len(rows) - _DIFF_ROWS} more</i>")
-        L += ["", _DIFF_HEAD[kind], quoted(lines)]
+        L += [_DIFF_HEAD[kind], quoted(lines)]
     return L
 
 
@@ -1024,56 +1067,73 @@ def _ago_short(seconds) -> str:
     return f"{round(s / 86400)}d"
 
 
+def _scan_chain(data: dict) -> str:
+    t = data.get("token") or {}
+    return data.get("chain") or t.get("chain") or "solana"
+
+
+def token_link(t: dict, chain: str) -> str:
+    """The token's symbol, bold, opening its chart."""
+    sym = esc(t.get("symbol") or "unknown")
+    url = _link(chain, "chart", t.get("mint") or t.get("address") or "")
+    return f'<a href="{url}"><b>{sym}</b></a>'
+
+
+def token_title(t: dict, chain: str, mcap=None, icon: str = "🪙") -> str:
+    """The first line of a token card: the symbol linking to its chart, the
+    market cap bold, the chain small. One definition, every token card."""
+    cap = f"<b>{money(mcap)}</b> MC" if mcap else miss("no market")
+    return f"{icon} {token_link(t, chain)} · {cap} · <i>{esc(chains.get(chain).name)}</i>"
+
+
 def summary(data: dict) -> str:
-    """The scan's first card: the token, then its top holders, then what
-    changed -- sectioned like every card (`sec`, values bold), because a
-    paragraph of facts had to be read end to end to find any one of them."""
+    """The scan's first card, built from Telegram's own pieces (.184).
+
+    Reported with a screenshot: "format it in the neatest way possible ...
+    using the best things telegram provides". The token line links to its
+    chart and the address is tap-to-copy; TOKEN, TOP HOLDERS and
+    COORDINATION are each one quote (`section`) of short bold-valued rows;
+    every caveat that used to sit between the facts is folded into one
+    expandable Notes quote at the foot. The chart itself is the message's
+    link preview, above the text (`audit.command._scan_chart`).
+    """
     t, m, s = data["token"], data.get("market") or {}, data["stats"]
-    L = [
-        f"<b>{esc(t.get('symbol') or 'unknown')}</b> · "
-        + (f"<b>{money(m['marketCap'])}</b> MC" if m.get("marketCap") else miss("no market")),
-        f"<code>{esc(t['mint'])}</code>",
-        "",
-        sec("🪙", "TOKEN"),
-    ]
+    chain = _scan_chain(data)
+    notes: list[str] = []
+    L = [token_title(t, chain, m.get("marketCap")), f"<code>{esc(t['mint'])}</code>"]
+
+    tok = []
     facts = []
     if t.get("mintedTs"):
         facts.append(f"Age <b>{_ago(t['mintedTs'])}</b>")
     facts.append(f"Holders <b>{s['uniqueOwners']:,}</b>")
-    facts.append(f"Pooled or burned <b>{s['pooledPct']:.1f}%</b>")
-    L.append(" · ".join(facts))
+    tok.append(" · ".join(facts))
     mk = []
     if m.get("liquidityUsd"):
         mk.append(f"Liquidity <b>{money(m['liquidityUsd'])}</b>")
     if m.get("volume24h"):
-        mk.append(f"24h volume <b>{money(m['volume24h'])}</b>")
+        mk.append(f"Vol 24h <b>{money(m['volume24h'])}</b>")
     if mk:
-        L.append(" · ".join(mk))
+        tok.append(" · ".join(mk))
+    tok.append(f"Pooled or burned <b>{s['pooledPct']:.1f}%</b>")
     # The two authorities are the first thing to check on any token -- on a
     # chain that has them. _authorities answers a different question on an
     # ERC-20, because "both revoked" over a token with no authorities at all is
     # a reassurance nobody earned.
     if t.get("authorityModel") == "erc20":
-        L.append(_authorities(t) or "")
+        tok.append(_authorities(t) or "")
     else:
         live = [n for n, v in (("mint", t.get("mintAuthority")),
                                ("freeze", t.get("freezeAuthority"))) if v]
-        L.append(f"⚠️ <b>{' and '.join(live)} authority still live</b>" if live
-                 else "✅ Mint and freeze authority both revoked")
+        tok.append(f"⚠️ <b>{' and '.join(live)} authority still live</b>" if live
+                   else "✅ Mint and freeze revoked")
+    L.append(section("🪙", "TOKEN", tok))
 
-    L += ["", sec("👥", "TOP HOLDERS", f"{s['scanned']} scanned"),
-          f"Notable <b>{s['notable']}</b> of {s['scanned']}"
-          f" · holding <b>{s['notablePct']}%</b> of circulating supply"]
-
-    # What those holders paid, averaged, with the coverage stated on the same
-    # line. An entry price goes missing for real reasons -- no indexed pool, or
-    # a buy older than the roughly 190 days of candles the index keeps -- and on
-    # some tokens that is most of the list. "Average entry $2.1M mc" over 6 of
-    # 40 holders is a different claim from the same words over 39 of 40, and
-    # only the count tells them apart.
-    L += _entry_block(data.get("entry"))
-    L.append("")
-
+    hold = [f"Notable <b>{s['notable']}</b> of {s['scanned']}"
+            f" · hold <b>{s['notablePct']}%</b> of supply"]
+    rows, more = _entry_rows(data.get("entry"))
+    hold += rows
+    notes += more
     # A green light only where somebody actually looked.
     #
     # "No wallets matched the insider or bundle flags" is a finding, and on a
@@ -1085,36 +1145,39 @@ def summary(data: dict) -> str:
     absent = data.get("absent") or {}
     if s["flaggedPct"] > 0:
         tone = "🔴" if s["flaggedPct"] >= 20 else "🟡" if s["flaggedPct"] >= 7 else "🟢"
-        L.append(f"{tone} Insider or bundled wallets hold <b>{s['flaggedPct']}%</b> of circulating supply.")
+        hold.append(f"{tone} Insider or bundled wallets hold <b>{s['flaggedPct']}%</b>")
     elif "insider" in absent or "bundle" in absent:
-        L.append("⚪ <b>Insider and bundle checks did not run</b> — "
-                 "<i>both are measured in Solana slots, which this chain does "
-                 "not have. Not a clean result: an unasked question.</i>")
+        hold.append("⚪ Insider and bundle checks <b>did not run</b>")
+        notes.append("Insider and bundle checks are measured in Solana slots, "
+                     "which this chain does not have. Not a clean result: an "
+                     "unasked question.")
     else:
-        L.append("🟢 No wallets matched the insider or bundle flags.")
-
-    # And how much of the holder detail was readable, when some of it was not.
-    unknown = s.get("entryUnknown") or 0
-    if unknown:
-        L.append(f"<i>{unknown} of {s['scanned']} wallets kept more transfer "
-                 "history than could be read back, so no entry point — and no "
-                 "dormancy — is claimed for those.</i>")
-
-    if data.get("gmgnStatus"):
-        L += ["", f"<i>Trader records unavailable: {esc(data['gmgnStatus'])}.</i>"]
+        hold.append("🟢 No insider or bundle flags")
+    L.append(section("👥", "TOP HOLDERS", hold, scope=f"{s['scanned']} scanned"))
 
     # Bundle-like groups and funding clusters, compactly, with the status on
     # the section itself. The deep dive is a button (and /bundle, /cluster).
     from audit import coordination as _coord
-    L += coordination_block(_coord.summarize(data.get("holders") or [],
-                                             _coord_chain(data)))
+    scope, rows, more = coordination_rows(_coord.summarize(
+        data.get("holders") or [], _coord_chain(data), deployer=t.get("deployer")))
+    L.append(section("⚡", "COORDINATION", rows, scope=scope))
+    notes += more
+
+    # And how much of the holder detail was readable, when some of it was not.
+    unknown = s.get("entryUnknown") or 0
+    if unknown:
+        notes.append(f"{unknown} of {s['scanned']} wallets kept more transfer "
+                     "history than could be read back, so no entry point — and "
+                     "no dormancy — is claimed for those.")
+    if data.get("gmgnStatus"):
+        notes.append(f"Trader records unavailable: {esc(data['gmgnStatus'])}.")
 
     # What changed since this room last scanned this token. Reads the diff the
     # scan path attached and renders nothing at all without one, so a scan with
     # no durable store behind it is the card it has always been.
     L += scan_changes(data.get("diff"))
-
-    return fit(L)
+    L.append(folded(notes))
+    return blocks(L)
 
 
 # ---------------- coordination (bundle-like, clusters) ----------------
@@ -1127,22 +1190,32 @@ def _coord_chain(data: dict) -> str:
             or "solana")
 
 
-def coordination_block(c: dict | None) -> list[str]:
-    """The compact COORDINATION section on the scan summary.
+def coordination_rows(c: dict | None) -> tuple[str | None, list[str], list[str]]:
+    """The scan card's COORDINATION section: (scope, rows, notes).
 
-    Counts first, the largest group in one line, and the status on every
-    rendering: this is a heuristic under test, and a count of "bundle-like"
-    groups read without that word is a verdict nobody made.
+    Counts first, then the largest cluster with its share of the supply and
+    the largest group, and the status on the section itself: this is a
+    heuristic under test, and a count of "bundle-like" groups read without
+    that word is a verdict nobody made.
     """
     if not c:
-        return []
+        return None, [], []
     if not c.get("measured"):
-        return ["", "⚡ <b>COORDINATION</b> — <i>not measured: "
-                f"{esc(c.get('why') or 'unavailable')}</i>"]
-    L = ["", f"⚡ <b>COORDINATION</b>  <i>{esc(c['status'])}</i>",
-         f"Verified bundles: <b>0</b> <i>({esc(c['verified_why'])})</i>",
-         f"Bundle-like: <b>{c['bundle_like']}</b> · Coordinated: "
-         f"<b>{c['coordinated']}</b> · Funding clusters: <b>{c['clusters']}</b>"]
+        return "not measured", [f"<i>{esc(c.get('why') or 'unavailable')}</i>"], []
+    rows = [f"Bundles <b>0</b> verified · <b>{c['bundle_like']}</b> bundle-like"
+            f" · <b>{c['coordinated']}</b> coordinated",
+            f"Funding clusters <b>{c['clusters']}</b>"
+            + (f" · holding <b>{c['cluster_pct']:.2f}%</b> of supply combined"
+               if c.get("cluster_pct") and c["clusters"] > 1 else "")]
+    k = (c.get("cluster_rows") or [None])[0]
+    if k:
+        bits = [f"<b>{len(k['wallets'])}</b> wallets"]
+        if k.get("pct"):
+            bits.append(f"<b>{k['pct']:.2f}%</b>")
+        if k.get("funded_sol"):
+            bits.append(f"funded <b>{k['funded_sol']:,.2f} SOL</b>")
+        rows.append("Largest cluster: " + " · ".join(bits)
+                    + (" — <i>funded by the deployer</i>" if k.get("funder_is_deployer") else ""))
     g = c.get("largest")
     if g:
         bits = [f"{len(g['wallets'])} wallets"]
@@ -1152,15 +1225,23 @@ def coordination_block(c: dict | None) -> list[str]:
                            else f" (cost known for {g['capital_known']})"))
         bits.append("same slot" if g["same_slot"]
                     else f"{len(g['slots'])} slots")
-        L.append(f"Largest: {' · '.join(bits)} — <i>{esc(g['kind'].lower())}</i>")
+        rows.append(f"Largest group: {' · '.join(bits)} — <i>{esc(g['kind'].lower())}</i>")
     elif not c["clusters"]:
-        L.append(f"<i>No same-slot groups or shared funders among "
-                 f"{c['scanned']} scanned holders.</i>")
+        rows.append(f"<i>No same-slot groups or shared funders among "
+                    f"{c['scanned']} scanned holders.</i>")
+    notes = [f"Verified bundles are 0: {esc(c['verified_why'])}."]
     if c.get("services_excluded"):
-        L.append(f"<i>{c['services_excluded']} known exchange/service funder"
-                 f"{'' if c['services_excluded'] == 1 else 's'} left out of "
-                 "clusters.</i>")
-    return L
+        notes.append(f"{c['services_excluded']} known exchange/service funder"
+                     f"{'' if c['services_excluded'] == 1 else 's'} left out of "
+                     "clusters.")
+    return str(c.get("status") or "").lower() or None, rows, notes
+
+
+def coordination_block(c: dict | None) -> list[str]:
+    """The COORDINATION section and its notes, as card parts."""
+    scope, rows, notes = coordination_rows(c)
+    return [p for p in (section("⚡", "COORDINATION", rows, scope=scope),
+                        folded(notes)) if p]
 
 
 def _wallet_lines(wallets: list[str], cap: int = 8) -> list[str]:
@@ -1170,57 +1251,129 @@ def _wallet_lines(wallets: list[str], cap: int = 8) -> list[str]:
     return out
 
 
+def _addr_link(chain: str, a: str) -> str:
+    """A short address that opens the wallet's page: the full 44 characters
+    wrapped onto two lines on a phone and a card of them was mostly address."""
+    return f'<a href="{_link(chain, "address", a)}">{esc(_short_addr(a))}</a>'
+
+
 def coordination_card(c: dict, token: dict, which: str, i: int) -> str:
-    """One bundle-like group (`which`="B") or one cluster ("K"), deep dive."""
-    sym = esc((token or {}).get("symbol") or "token")
+    """One bundle-like group (`which`="B") or one cluster ("K"), deep dive.
+
+    Sections as quotes (.184). A cluster shows its share of the supply and
+    its COMMON FUNDING SOURCE -- who funded the wallets, how much SOL, when,
+    and whether that address is the deployer or a holder itself (asked with
+    a screenshot: "format it properly, add cluster percentage and common
+    funding source"). Addresses are short links; the full ones are folded
+    at the foot, tap to copy.
+    """
+    token = token or {}
+    chain = token.get("chain") or "solana"
+    sym = token_link(token, chain)
     rows = c.get("groups" if which == "B" else "cluster_rows") or []
-    title = "⚡ <b>BUNDLES / COORDINATION</b>" if which == "B" \
-        else "🔗 <b>FUNDING CLUSTERS</b>"
-    L = [f"{title} · ${sym}", f"<i>{esc(c.get('status') or '')}</i>"]
+    title = "⚡ <b>BUNDLE-LIKE GROUPS</b>" if which == "B" else "🔗 <b>FUNDING CLUSTERS</b>"
+    status = esc(str(c.get("status") or "").lower())
     if not c.get("measured"):
-        L += ["", f"Not measured: {esc(c.get('why') or 'unavailable')}"]
-        return fit(L)
+        return blocks([f"{title} · {sym}",
+                       section("⚪", "NOT MEASURED", [esc(c.get("why") or "unavailable")])])
     if not rows:
-        L += ["", ("No same-slot groups among the scanned holders."
-                   if which == "B" else
-                   "No two scanned holders share a funder (known exchanges "
-                   "and services are left out)."),
-              "", f"<i>{esc(c['disclaimer'])}</i>"]
-        return fit(L)
+        return blocks([f"{title} · {sym}", f"<i>{status}</i>",
+                       section("✅", "NONE FOUND", [
+                           "No same-slot groups among the scanned holders."
+                           if which == "B" else
+                           "No two scanned holders share a funder (known "
+                           "exchanges and services are left out)."]),
+                       folded([esc(c.get("disclaimer") or "")])])
     i = max(0, min(int(i), len(rows) - 1))
     r = rows[i]
-    L.append(f"{i + 1} of {len(rows)}")
+    L = [f"{title} · {sym}", f"<i>{i + 1} of {len(rows)} · {status}</i>"]
+    notes = []
+
+    def members_block(members):
+        out = []
+        for n, mm in enumerate(members[:8], 1):
+            bits = [_addr_link(chain, mm["wallet"])]
+            if mm.get("pct") is not None:
+                bits.append(f"<b>{mm['pct']:.2f}%</b>")
+            if mm.get("usd"):
+                bits.append(money(mm["usd"]))
+            if mm.get("sol"):
+                bits.append(f"{mm['sol']:,.2f} SOL in")
+            out.append(f"{n}. " + " · ".join(bits))
+        if len(members) > 8:
+            out.append(f"<i>…and {len(members) - 8} more</i>")
+        return out
+
     if which == "B":
         when = (f" · {_ago_short(int(time.time()) - r['entry_ts'])} ago"
                 if r.get("entry_ts") else "")
-        L += ["", f"<b>{esc(r['kind'])}</b>",
-              f"Wallets: <b>{len(r['wallets'])}</b>",
-              "Slot: " + (f"<code>{r['slots'][0]}</code> (same slot)" if r["same_slot"]
-                          else f"<code>{r['slots'][0]}</code>–<code>{r['slots'][-1]}</code>")
-              + when]
-        cap = ("unknown" if r.get("capital_usd") is None else
-               money(r["capital_usd"]) + ("" if r["capital_known"] == len(r["wallets"])
-                                          else f" (cost known for {r['capital_known']} "
-                                               f"of {len(r['wallets'])})"))
-        L.append(f"Combined entry capital: <b>{cap}</b>")
-        if r.get("holding_usd") is not None:
-            L.append(f"Holding now: <b>{money(r['holding_usd'])}</b>")
+        size = [f"Wallets <b>{len(r['wallets'])}</b>"
+                + (f" · hold <b>{r['pct']:.2f}%</b> of supply" if r.get("pct") else ""),
+                "Slot " + (f"<code>{r['slots'][0]}</code> <i>(same slot)</i>" if r["same_slot"]
+                           else f"<code>{r['slots'][0]}</code>–<code>{r['slots'][-1]}</code>")
+                + when]
+        cap = ("unknown" if r.get("capital_usd") is None else money(r["capital_usd"]))
+        size.append(f"Entry capital <b>{cap}</b>"
+                    + ("" if r.get("capital_usd") is None
+                       or r["capital_known"] == len(r["wallets"])
+                       else f" <i>(cost known for {r['capital_known']} of "
+                            f"{len(r['wallets'])})</i>")
+                    + (f" · holding <b>{money(r['holding_usd'])}</b>"
+                       if r.get("holding_usd") is not None else ""))
+        L.append(section("📦", r["kind"], size))
         if r.get("shared_funders"):
-            L += ["", "<b>Shared funder</b>"] + _wallet_lines(r["shared_funders"], 3)
+            L.append(section("🏦", "SHARED FUNDER",
+                             [_addr_link(chain, f) for f in r["shared_funders"][:3]]))
+        members = r.get("members") or [{"wallet": w} for w in r["wallets"]]
     else:
-        L += ["", f"<b>{esc(r['type'])}</b> · {esc(r['state'])}",
-              f"Wallets: <b>{len(r['wallets'])}</b>",
-              "Funder:", f"<code>{esc(r['funder'])}</code>"]
-        if r.get("capital_usd") is not None:
-            L.append(f"Combined entry capital: <b>{money(r['capital_usd'])}</b>"
-                     + ("" if r["capital_known"] == len(r["wallets"])
-                        else f" (cost known for {r['capital_known']})"))
-    L += ["", "<b>Evidence</b>"] + [f"• {esc(e)}" for e in r.get("evidence") or []]
-    if r.get("why_not_stronger"):
-        L.append(f"<i>Why not stronger: {esc(r['why_not_stronger'])}.</i>")
-    L += ["", "<b>Wallets</b>"] + _wallet_lines(r["wallets"])
-    L += ["", f"<i>{esc(c['disclaimer'])}</i>"]
-    return fit(L)
+        k = r
+        size = [f"Wallets <b>{len(k['wallets'])}</b>"
+                + (f" · hold <b>{k['pct']:.2f}%</b> of supply" if k.get("pct") is not None
+                   else " · " + miss("share not read"))]
+        money_bits = []
+        if k.get("holding_usd"):
+            money_bits.append(f"Worth now <b>{money(k['holding_usd'])}</b>")
+        if k.get("capital_usd") is not None:
+            money_bits.append(f"entry capital <b>{money(k['capital_usd'])}</b>"
+                              + ("" if k["capital_known"] == len(k["wallets"])
+                                 else f" <i>(cost known for {k['capital_known']})</i>"))
+        if money_bits:
+            size.append(" · ".join(money_bits))
+        L.append(section("📦", "CLUSTER", size, scope=f"{k['type'].lower()} · "
+                                                        f"{k['state'].lower()}"))
+        src = [_addr_link(chain, k["funder"])]
+        if k.get("funded_sol"):
+            line = f"Sent <b>{k['funded_sol']:,.2f} SOL</b> to these wallets"
+            if k["funded_known"] < len(k["wallets"]):
+                line += f" <i>({k['funded_known']} of {len(k['wallets'])} read)</i>"
+            src.append(line)
+        else:
+            src.append(miss("amounts not read on this scan"))
+        if k.get("funded_first_ts"):
+            first = _ago_short(int(time.time()) - k["funded_first_ts"])
+            last = _ago_short(int(time.time()) - (k.get("funded_last_ts") or k["funded_first_ts"]))
+            src.append(f"Funded <b>{first}</b> ago" + (f" → <b>{last}</b> ago" if last != first else ""))
+        if k.get("funder_is_deployer"):
+            src.append("⚠️ <b>The token's deployer</b>")
+        fh = k.get("funder_holder")
+        if fh:
+            src.append("👤 Holds this token itself"
+                       + (f": #{fh['rank']}" if fh.get("rank") else "")
+                       + (f" · <b>{fh['pct']:.2f}%</b>" if fh.get("pct") is not None else ""))
+        L.append(section("🏦", "COMMON FUNDING SOURCE", src))
+        members = k.get("members") or [{"wallet": w} for w in k["wallets"]]
+        if k.get("why_not_stronger"):
+            notes.append(f"Why not stronger: {esc(k['why_not_stronger'])}.")
+
+    L.append(section("🧾", "EVIDENCE", [f"• {esc(e)}" for e in r.get("evidence") or []]))
+    L.append(section("👛", "WALLETS", members_block(members)))
+    addrs = [f"<code>{esc(mm['wallet'])}</code>" for mm in members[:12]]
+    if which == "K":
+        addrs = [f"Funder <code>{esc(r['funder'])}</code>"] + addrs
+    L.append(quoted(["📋 <b>Addresses</b> <i>· tap to copy</i>", *addrs], expandable=True))
+    notes.append(esc(c.get("disclaimer") or ""))
+    L.append(folded(notes))
+    return blocks(L)
 
 
 # ---------------- one wallet ----------------
@@ -1300,7 +1453,8 @@ def miss(why: str) -> str:
 def wallet(h: dict, index: int, total: int) -> str:
     """One holder of a scanned token: who, what it holds here, how it trades
     everywhere, what it is worth, and whether to trust it -- four labelled
-    sections of one-line facts, values in bold, so it reads at a glance."""
+    sections of one-line facts, values in bold, so it reads at a glance.
+    Each section is a Telegram quote (`section`, .184), like every card."""
     L = []
     tiers = _badges(h.get("labels") or [])
     # Every one of these was a hard subscript, and any of them missing
@@ -1311,10 +1465,10 @@ def wallet(h: dict, index: int, total: int) -> str:
     L.append(f"{head} · <b>{esc(' · '.join(tiers))}</b>" if tiers else head)
     # Full address, alone, in a code span. Telegram makes those tap-to-copy, and
     # a truncated one copies as "FZ8p…eBeZ" — useless the moment you paste it.
-    L += [f"<code>{esc(h.get('owner') or 'address not recorded')}</code>", ""]
+    L += [f"<code>{esc(h.get('owner') or 'address not recorded')}</code>"]
 
     # ---- ON THIS TOKEN ------------------------------------------------------
-    L.append(sec("📍", "ON THIS TOKEN"))
+    T: list[str] = []
     if h.get("positionUsd") is None:
         # A bare dash reads as a bug. It means the token has no market price to
         # multiply the balance by, which is a fact about the token.
@@ -1324,7 +1478,7 @@ def wallet(h: dict, index: int, total: int) -> str:
         holds = f"<b>{money(h['positionUsd'])}</b>" + (f" <i>({share})</i>" if share else "")
     fl = (f" · <b>{h['pct']:.2f}%</b> of float"
           if isinstance(h.get("pct"), (int, float)) else "")
-    L.append(f"Holds {holds}{fl}")
+    T.append(f"Holds {holds}{fl}")
     # First entry, and what everything after it averaged out to. A wallet
     # that bought 34 times has one first entry, which says little about what
     # the position cost; the average (every buy at its own price) says that.
@@ -1334,14 +1488,14 @@ def wallet(h: dict, index: int, total: int) -> str:
         since = h.get("pnlPct")
         # The move only when there is one: moved(None) printed a dash in the
         # middle of the sentence.
-        L.append(("Entry <i>first</i> " if first else "Entry ")
+        T.append(("Entry <i>first</i> " if first else "Entry ")
                  + f"<b>{money(h['entryMcap'])}</b> MC"
                  + (f" · <b>{moved(since)}</b> since" if since is not None else ""))
     else:
-        L.append("Entry " + miss(h.get("entryPriceMiss") or "not priced"))
+        T.append("Entry " + miss(h.get("entryPriceMiss") or "not priced"))
     if avg and (h.get("buys") or 1) > 1:
         since = (h.get("pnl") or {}).get("floatingPct")
-        L.append(f"Avg entry <b>{money(avg)}</b> MC <i>across {h['buys']} buys</i>"
+        T.append(f"Avg entry <b>{money(avg)}</b> MC <i>across {h['buys']} buys</i>"
                  + (f" · <b>{moved(since)}</b> on what it still holds"
                     if since is not None else ""))
     if h.get("buys") is not None:
@@ -1349,20 +1503,20 @@ def wallet(h: dict, index: int, total: int) -> str:
         sold = ("never sold" if h.get("sells") == 0
                 else "sold once" if h.get("sells") == 1
                 else f"sold {h.get('sells')} times")
-        L.append(f"Trades <b>{bought}, {sold}</b>")
+        T.append(f"Trades <b>{bought}, {sold}</b>")
     if any(l in TIMING for l in (h.get("labels") or [])):
         if h.get("dormantGapSec"):
             idle = f"Idle <b>{_idle_for(h['dormantGapSec'])}</b> before buying"
             if h.get("lastActiveBeforeTs"):
                 idle += f" <i>· last active {_stamp(h['lastActiveBeforeTs'])}</i>"
-            L.append(idle)
+            T.append(idle)
             if (h.get("wokeSec") or 0) >= 60:
                 # The gap is measured to before the wallet woke; say what it
                 # did once awake, or "idle 15 days" sits beside activity twenty
                 # minutes before the buy and reads as a contradiction.
-                L.append(f"Woke <b>{_idle_for(h['wokeSec'])}</b> before the buy")
+                T.append(f"Woke <b>{_idle_for(h['wokeSec'])}</b> before the buy")
         elif h.get("firstEverAction"):
-            L.append("Idle " + miss("this token was the first thing the wallet ever did"))
+            T.append("Idle " + miss("this token was the first thing the wallet ever did"))
     # Floating profit on this token, at the price this scan ran at.
     p = h.get("pnl")
     if p:
@@ -1371,13 +1525,13 @@ def wallet(h: dict, index: int, total: int) -> str:
                 f" <i>· paid {money(p['openCostUsd'])} for what it holds</i>")
         if p.get("hasSold"):
             line += f" <i>· banked {money(p['realisedUsd'])}</i>"
-        L.append(line)
+        T.append(line)
+    L.append(section("📍", "ON THIS TOKEN", T))
 
     # ---- EVERY TOKEN, LAST 30 DAYS ------------------------------------------
     # Boxed: a report on a different subject -- every token the wallet has
     # touched, in USD, from its trading record -- apart from this token's rows.
     g = h.get("gmgn")
-    L += ["", sec("📊", "LAST 30 DAYS", "every token")]
     Q: list[str] = []
     if g:
         Q.append(_winrate(g))
@@ -1402,54 +1556,57 @@ def wallet(h: dict, index: int, total: int) -> str:
                      f' · {g.get("followers") or 0:,} followers')
     else:
         Q.append(miss("No cross-token record for this wallet."))
-    L.append(quoted(Q))
+    L.append(section("📊", "LAST 30 DAYS", Q, scope="every token"))
 
     if SHOW_TRADES and h.get("tradeDays"):
-        L += ["", sec("🧾", "WHAT THEY DID")]
+        D: list[str] = []
         for d in h["tradeDays"][:5]:
             what = ", ".join(x for x in [
                 f"bought {money(d['boughtUsd'])}" if d["boughtUsd"] > 0 else "",
                 f"sold {money(d['soldUsd'])}" if d["soldUsd"] > 0 else "",
             ] if x)
-            L.append(f"{_day(d['day'])} — <b>{what}</b>"
+            D.append(f"{_day(d['day'])} — <b>{what}</b>"
                      + (f" <i>at {money(d['mcap'])} mc</i>" if d.get("mcap") else ""))
+        L.append(section("🧾", "WHAT THEY DID", D))
 
     # ---- WALLET -------------------------------------------------------------
     # Priced from the wallet's own holdings, so this still reads when the
     # scanned token has no pool and every token-relative number is missing.
-    L += ["", sec("💰", "WALLET")]
+    W: list[str] = []
     _w = _worth.reading(h)
     if _w["kind"] == "exact":
         _n = h.get("positionCount") or 0
-        L.append(f"Net worth <b>{money(h.get('usdTotal') or 0)}</b>"
+        W.append(f"Net worth <b>{money(h.get('usdTotal') or 0)}</b>"
                  f" <i>· {_n} priced position{'' if _n == 1 else 's'}</i>")
         if (h.get("stableUsd") or 0) > 0 and (h.get("usdTotal") or 0) > 0:
             pct = round(h["stableUsd"] / h["usdTotal"] * 100)
-            L.append(f"In stables <b>{money(h['stableUsd'])}</b>"
+            W.append(f"In stables <b>{money(h['stableUsd'])}</b>"
                      + (f" <i>· {pct}% of it</i>" if pct else ""))
     else:
         # Three readings, as on an alert card: sold out is not unreadable.
-        L.append("Net worth " + _worth_tail(_w))
+        W.append("Net worth " + _worth_tail(_w))
     held, hidden = _holdings(h.get("positions"), h.get("usdTotal"),
                              h.get("positionCount"))
     if held:
         top = " · ".join(f"<b>{esc(p['symbol'].strip() or '?')} {money(p['usd'])}</b>"
                          for p in held)
-        L.append(f"Holds {top}" + (f" <i>· and {hidden} smaller</i>" if hidden > 0 else ""))
+        W.append(f"Holds {top}" + (f" <i>· and {hidden} smaller</i>" if hidden > 0 else ""))
+    L.append(section("💰", "WALLET", W))
 
     # ---- VERDICT --------------------------------------------------------------
     if h.get("rating"):
-        L += [""] + verdict(h["rating"])
+        V = verdict(h["rating"])
         for n in h["rating"]["notes"][:3]:
-            L.append(f"{'+' if n['points'] >= 0 else '−'} {esc(n['text'])}")
+            V.append(f"{'+' if n['points'] >= 0 else '−'} {esc(n['text'])}")
+        L.append(section("⚖️", "VERDICT", V))
 
     # Per chain: a scan of an Ethereum token once offered a Solscan page for
     # every holder, because the link was right only for its old caller.
     _chain = h.get("chain")
-    L += ["", f'<a href="{_link(_chain, "address", h.get("owner") or "")}">'
-              f'Open in {esc(chains.get(_chain).name)} explorer</a>'
-              f' · wallet {index + 1} of {total}']
-    return fit(L)
+    L.append(f'<a href="{_link(_chain, "address", h.get("owner") or "")}">'
+             f'Open in {esc(chains.get(_chain).name)} explorer</a>'
+             f' · wallet {index + 1} of {total}')
+    return blocks(L)
 
 
 # ---------------- progress ----------------
@@ -1612,9 +1769,9 @@ def check_keyboard(sid: str, page: str) -> dict:
 
 
 def _check_head(r: dict, brief: bool = True) -> list[str]:
-    """Who this is, in three lines, on every page."""
+    """Who this is, in two or three lines, on every page."""
     tiers = _badges(r.get("labels") or [])
-    L = [f"<b>WALLET</b> · {esc(' · '.join(tiers))}" if tiers else "<b>WALLET</b>",
+    L = [f"🪪 <b>WALLET</b> · {esc(' · '.join(tiers))}" if tiers else "🪪 <b>WALLET</b>",
          f"<code>{esc(r.get('address') or 'address not recorded')}</code>"]
     if not brief:
         return L
@@ -1630,7 +1787,17 @@ def _check_head(r: dict, brief: bool = True) -> list[str]:
         bits.append(f"worth {money(r.get('usdTotal') or 0)}")
     if not bits:
         return L
-    return L + ["", "<i>" + " · ".join(bits) + "</i>"]
+    return L + ["<i>" + " · ".join(bits) + "</i>"]
+
+
+def _explorer_line(r: dict, gmgn_on_solana: bool = False) -> str:
+    """The wallet's page, per chain. Hardcoded Solscan links offered a Solana
+    page for Base and Ethereum wallets once /walletcheck accepted them."""
+    _chain = r.get("chain")
+    url = _link(_chain, "address", r.get("address") or "")
+    if gmgn_on_solana and chains.get(_chain).key == "solana":
+        return f'<a href="{url}">Open in GMGN</a>'
+    return f'<a href="{url}">Open in {esc(chains.get(_chain).name)} explorer</a>'
 
 
 def wallet_check(r: dict, page: str = "o") -> str:
@@ -1645,61 +1812,59 @@ def wallet_check(r: dict, page: str = "o") -> str:
 
 def _check_main(r: dict) -> str:
     """Page one: what this wallet is. Present state only — worth, holdings, and
-    how far back the chain data actually goes."""
+    how far back the chain data actually goes. Sections are quotes (.184)."""
     L = _check_head(r, brief=False)
 
-    L.append("")
-    if r.get("rating"):
-        L += verdict(r["rating"])
+    who = verdict(r["rating"]) if r.get("rating") else []
     # Only when there is a style to name. It is derived from a trading record,
     # which covers Solana only, so on an EVM wallet this printed a bare
     # em-dash with nothing on either side of it.
     if r.get("style"):
-        L.append(f"{esc(r['style'])} — {esc(r['styleWhy'])}"
-                 if r.get("styleWhy") else esc(r["style"]))
+        who.append(f"{esc(r['style'])} — <i>{esc(r['styleWhy'])}</i>"
+                   if r.get("styleWhy") else esc(r["style"]))
+    L.append(quoted(who) if who else "")
 
-    L += ["", "<b>💰 MONEY</b>"]
+    M: list[str] = []
     _w = _worth.reading(r)
     if _w["kind"] == "exact":
-        L.append(f"Net worth <b>{money(r.get('usdTotal') or 0)}</b> <i>· "
+        M.append(f"Net worth <b>{money(r.get('usdTotal') or 0)}</b> <i>· "
                  f"{r.get('positionCount') or 0} priced position"
                  f"{'' if (r.get('positionCount') or 0) == 1 else 's'}</i>")
         if (r.get("stableUsd") or 0) > 0:
             pct = (round((r.get("stableUsd") or 0) / r["usdTotal"] * 100)
                    if r.get("usdTotal") else 0)
-            L.append(f"In stables <b>{money(r.get('stableUsd') or 0)}</b>"
+            M.append(f"In stables <b>{money(r.get('stableUsd') or 0)}</b>"
                      + (f" <i>· {pct}% of it</i>" if pct else ""))
     else:
-        L.append("Net worth " + _worth_tail(_w))
-
+        M.append("Net worth " + _worth_tail(_w))
     held, hidden = _holdings(r.get("positions"), r.get("usdTotal"),
                              r.get("positionCount"))
     if held:
-        L += ["", "<b>🎒 HOLDINGS</b>"]
-        for p in held:
-            L.append(f"{esc(p['symbol'].strip() or '?')} <b>{money(p['usd'])}</b>")
-        if hidden > 0:
-            L.append(f"<i>and {hidden} smaller</i>")
+        M.append("Holds " + " · ".join(
+            f"{esc(p['symbol'].strip() or '?')} <b>{money(p['usd'])}</b>" for p in held)
+            + (f" <i>· and {hidden} smaller</i>" if hidden > 0 else ""))
+    L.append(section("💰", "MONEY", M))
 
-    L += ["", "<b>🕐 ACTIVITY</b>"]
+    A: list[str] = []
     if r.get("firstTxTs"):
-        L.append(f"First seen <b>{_stamp(r['firstTxTs'])}</b>" if r.get("txExact")
+        A.append(f"First seen <b>{_stamp(r['firstTxTs'])}</b>" if r.get("txExact")
                  else f"Active since at least <b>{_stamp(r['firstTxTs'])}</b>")
     if r.get("lastTxTs"):
-        L.append(f"Last active <b>{_stamp(r['lastTxTs'])}</b>")
+        A.append(f"Last active <b>{_stamp(r['lastTxTs'])}</b>")
     if r.get("txCount") is not None:
         _exact = r.get("txExact") is not False
-        L.append(f"Transactions <b>{r['txCount']:,}{'' if _exact else '+'}</b>"
+        A.append(f"Transactions <b>{r['txCount']:,}{'' if _exact else '+'}</b>"
                  + ("" if _exact else " <i>— older history not read</i>"))
+    L.append(section("🕐", "ACTIVITY", A))
 
     # Part 41: what RayTrack itself holds. Absent (None) when the store could
     # not be read -- then there is no section, because "not in RayTrack" would
     # be a claim about the wallet made from a failure of ours.
     rec = r.get("raytrack")
     if isinstance(rec, dict):
-        L += ["", "<b>🗂 IN RAYTRACK</b>"]
+        R: list[str] = []
         if not rec.get("known"):
-            L.append("<i>Not in RayTrack's records yet.</i>")
+            R.append("<i>Not in RayTrack's records yet.</i>")
         else:
             # The dashboard calls REVIEWED "approved"; one word for one state.
             shown = {"REVIEWED": "APPROVED"}.get(str(rec.get("status") or ""),
@@ -1710,7 +1875,7 @@ def _check_main(r: dict) -> str:
                                          if rec.get("tier") else ""))
             if rec.get("watcher"):
                 head.append(f"watcher {esc(str(rec['watcher']))}")
-            L.append(" · ".join(head))
+            R.append(" · ".join(head))
             facts = []
             n_tok = rec.get("tokens")
             if n_tok is not None:
@@ -1721,20 +1886,17 @@ def _check_main(r: dict) -> str:
             if rec.get("discovery_value") is not None:
                 facts.append(f"discovery {float(rec['discovery_value']):.0f}")
             if facts:
-                L.append(" · ".join(facts))
+                R.append(" · ".join(facts))
             if rec.get("last_observed_ts"):
-                L.append(f"Last observed <b>{_stamp(rec['last_observed_ts'])}</b>")
-        L += _ledger_lines(rec.get("ledger"))
+                R.append(f"Last observed <b>{_stamp(rec['last_observed_ts'])}</b>")
+        L.append(section("🗂", "IN RAYTRACK", R))
+        # The ledger's own lines, boxed: its header comes off, the rows stay.
+        led = [x for x in _ledger_lines(rec.get("ledger"))
+               if x and x != "<b>💰 LEDGER</b>"]
+        L.append(section("📒", "LEDGER", led))
 
-    # Per chain. This was hardcoded to Solscan and was correct for exactly as
-    # long as /walletcheck refused EVM addresses at the door -- the moment it
-    # accepted them, every Base and Ethereum wallet card offered a Solscan page
-    # for an address Solscan has never heard of. The alert card learned this
-    # first; this is the same lesson arriving at the second renderer.
-    _chain = r.get("chain")
-    L += ["", f'<a href="{_link(_chain, "address", r.get("address") or "")}">'
-              f'Open in {esc(chains.get(_chain).name)} explorer</a>']
-    return fit(L)
+    L.append(_explorer_line(r))
+    return blocks(L)
 
 
 def _check_verdict(r: dict) -> str:
@@ -1746,30 +1908,24 @@ def _check_verdict(r: dict) -> str:
     """
     L = _check_head(r)
     rating = r.get("rating") or {}
-
-    L.append("")
     # The band and its reasons, and nothing else -- what kind of trader it is
-    # is page one's job.
-    L += verdict(rating, wide=True)
-
+    # is page one's job. The meter's scale goes to the notes.
+    wide = verdict(rating, wide=True)
+    L.append(quoted(["⚖️ <b>VERDICT</b>"] + [x for x in wide if x and not x.startswith("<i>")]))
     plus = [n for n in rating.get("notes", []) if n["points"] >= 0]
     minus = [n for n in rating.get("notes", []) if n["points"] < 0]
-
-    if minus:
-        L += ["", "<b>AGAINST</b>"]
-        L.append(quoted([f"− {esc(n['text'])}" for n in minus]))
-    if plus:
-        L += ["", "<b>IN FAVOUR</b>"]
-        L.append(quoted([f"+ {esc(n['text'])}" for n in plus]))
+    L.append(section("🔻", "AGAINST", [f"− {esc(n['text'])}" for n in minus]))
+    L.append(section("🔺", "IN FAVOUR", [f"+ {esc(n['text'])}" for n in plus]))
+    notes = [x[3:-4] for x in wide if x.startswith("<i>") and x.endswith("</i>")]
     # Only when there IS a rating but nothing moved it. With no rating at all,
     # the verdict block has already said so and saying it twice reads as a bug.
     if rating and not rating.get("notes"):
-        L += ["", "<i>Nothing found that moves it either way, so it sits at the "
-                  "starting 50.</i>"]
-
-    L += ["", "<i>A verdict on the wallet, not on any one token. It weighs age, "
-               "what the money is spread across, and the cross-token record.</i>"]
-    return fit(L)
+        L.append("<i>Nothing found that moves it either way, so it sits at the "
+                 "starting 50.</i>")
+    notes.append("A verdict on the wallet, not on any one token. It weighs age, "
+                 "what the money is spread across, and the cross-token record.")
+    L.append(folded(notes))
+    return blocks(L)
 
 
 def _check_record(r: dict) -> str:
@@ -1778,7 +1934,6 @@ def _check_record(r: dict) -> str:
     g = r.get("gmgn") or {}
     L = _check_head(r)
 
-    L += ["", "<b>📊 TRACK RECORD</b> <i>— last 30 days, every token</i>"]
     Q: list[str] = []
     if not g:
         # The reason, when there is one. "No cross-token record" covers a
@@ -1792,33 +1947,31 @@ def _check_record(r: dict) -> str:
         Q.append(_winrate(g))
         parts = []
         if g.get("realisedUsd") is not None:
-            parts.append(f"Realised {signed(g['realisedUsd'])}")
+            parts.append(f"Realised <b>{signed(g['realisedUsd'])}</b>")
         if g.get("unrealisedUsd") is not None:
-            parts.append(f"unrealised {signed(g['unrealisedUsd'])}")
+            parts.append(f"unrealised <b>{signed(g['unrealisedUsd'])}</b>")
         if parts:
             Q.append(" · ".join(parts))
         if g.get("netUsd") is not None:
             Q.append(f"Net <b>{signed(g['netUsd'])}</b>")
-    L.append(quoted(Q))
+    L.append(section("📊", "TRACK RECORD", Q, scope="last 30 days, every token"))
     # Outside the box, because the box is headed "last 30 days" and this is not.
     if g.get("allTimeRealisedUsd") is not None:
         L.append(f"<i>All time, since the wallet began: "
-                 f"{signed(g['allTimeRealisedUsd'])} realised</i>")
+                 f"<b>{signed(g['allTimeRealisedUsd'])}</b> realised</i>")
 
     if g.get("statsKnown"):
         rows = []
         if g.get("avgHoldSec"):
-            rows.append(f"Average hold {_hold(g['avgHoldSec'])}")
+            rows.append(f"Average hold <b>{_hold(g['avgHoldSec'])}</b>")
         graded = sum(g.get(k) or 0 for k in ("rugged", "losers", "small", "good", "moon"))
         if graded:
-            rows += ["", "<i>How its positions ended</i>",
-                     f"Over 5x — {g.get('moon') or 0}",
-                     f"2x to 5x — {g.get('good') or 0}",
-                     f"Flat to 2x — {g.get('small') or 0}",
-                     f"Down, not wiped — {g.get('losers') or 0}",
-                     f"Below −50% — {g.get('rugged') or 0}"]
-        if rows:
-            L += ["", "<b>HOW IT TRADES</b>"] + rows
+            rows += ["<i>How its positions ended</i>",
+                     f"Over 5x <b>{g.get('moon') or 0}</b> · 2x–5x <b>{g.get('good') or 0}</b>"
+                     f" · flat–2x <b>{g.get('small') or 0}</b>",
+                     f"Down, not wiped <b>{g.get('losers') or 0}</b>"
+                     f" · below −50% <b>{g.get('rugged') or 0}</b>"]
+        L.append(section("🧭", "HOW IT TRADES", rows))
 
     who = []
     if _shown_tags(g):
@@ -1827,20 +1980,15 @@ def _check_record(r: dict) -> str:
         who.append(f'<a href="https://x.com/{esc(g["twitter"])}">@{esc(g["twitter"])}</a>'
                    f' · {g.get("followers") or 0:,} followers')
     if g.get("createdTokens"):
-        who.append(f"Deployed {g['createdTokens']} token"
+        who.append(f"Deployed <b>{g['createdTokens']}</b> token"
                    f"{'' if g['createdTokens'] == 1 else 's'} of its own")
-    if who:
-        L += ["", "<b>WHO IT IS</b>"] + who
+    L.append(section("👤", "WHO IT IS", who))
 
-    # The fourth renderer to hardcode a Solana destination. GMGN is where a
-    # Solana record comes from, so it is the right place to send somebody
-    # looking at one -- and it indexes no other chain, so on an EVM wallet it
-    # is a link to a page about nothing. Sent to that chain's explorer instead.
-    _chain = r.get("chain")
-    L += ["", f'<a href="{_link(_chain, "address", r.get("address") or "")}">'
-              + ("Open in GMGN</a>" if chains.get(_chain).key == "solana"
-                 else f'Open in {esc(chains.get(_chain).name)} explorer</a>')]
-    return fit(L)
+    # GMGN is where a Solana record comes from, so it is the right place to
+    # send somebody looking at one -- and it indexes no other chain, so on an
+    # EVM wallet the link goes to that chain's explorer instead.
+    L.append(_explorer_line(r, gmgn_on_solana=True))
+    return blocks(L)
 
 
 def _check_performance(r: dict) -> str:
@@ -1850,39 +1998,36 @@ def _check_performance(r: dict) -> str:
     history would be dozens of throttled calls.
     """
     L = _check_head(r)
-
-    L += ["", "<b>🎯 RECENT TRADES</b> <i>— profit actually taken</i>"]
+    seen = r.get("tradesSeen") or 0
     if not (r.get("wins") or r.get("losses")):
-        L.append("<i>No closed trades in the recent activity read. A wallet that "
-                 "has only been buying has nothing realised to show.</i>")
-        return fit(L)
+        L.append(section("🎯", "RECENT TRADES", [
+            "<i>No closed trades in the recent activity read. A wallet that "
+            "has only been buying has nothing realised to show.</i>"],
+            scope="profit actually taken"))
+        return blocks(L)
 
-    L.append("<b>Best</b>")
-    L.append(quoted([f"{esc(t['symbol'].strip() or '?')} {signed(t['pnl'])}"
-                     for t in (r.get("wins") or [])[:5]]
-                    or ["<i>none in the trades seen</i>"]))
-    L += ["", "<b>Worst</b>"]
-    L.append(quoted([f"{esc(t['symbol'].strip() or '?')} {signed(t['pnl'])}"
-                     for t in (r.get("losses") or [])[:5]]
-                    or ["<i>none in the trades seen</i>"]))
+    L.append(section("🟢", "BEST", [
+        f"{esc(t['symbol'].strip() or '?')} <b>{signed(t['pnl'])}</b>"
+        for t in (r.get("wins") or [])[:5]] or ["<i>none in the trades seen</i>"],
+        scope="profit actually taken"))
+    L.append(section("🔴", "WORST", [
+        f"{esc(t['symbol'].strip() or '?')} <b>{signed(t['pnl'])}</b>"
+        for t in (r.get("losses") or [])[:5]] or ["<i>none in the trades seen</i>"]))
 
     c = r.get("cycle") or {}
     if c.get("known"):
         # The evidence behind the bot call, shown rather than asserted. Buys per
         # token is the whole distinction: a person adds to a position, a script
         # buys once and moves on.
-        L += ["", "<b>TRADING PATTERN</b>"]
-        L.append(quoted([
-            f"{c['buysPerToken']:.1f} buys per token · {c['buys']} buys, {c['sells']} sells",
-            f"Averages in on {round(c['dcaShare'] * 100)}% of positions",
+        L.append(section("🔁", "TRADING PATTERN", [
+            f"<b>{c['buysPerToken']:.1f}</b> buys per token · {c['buys']} buys, {c['sells']} sells",
+            f"Averages in on <b>{round(c['dcaShare'] * 100)}%</b> of positions",
             "<i>Buys once and sells once — a repeating cycle</i>" if c.get("cycling")
             else "<i>Adds to positions, so it is not running a fixed cycle</i>",
         ]))
-
-    seen = r.get("tradesSeen") or 0
-    L += ["", f"<i>From the {seen} token{'' if seen == 1 else 's'} in its recent "
-              "activity, not its whole history.</i>"]
-    return fit(L)
+    L.append(f"<i>From the {seen} token{'' if seen == 1 else 's'} in its recent "
+             "activity, not its whole history.</i>")
+    return blocks(L)
 
 
 # ---------------- /watch ----------------

@@ -122,7 +122,11 @@ def latest_scan(ca: str) -> tuple[str, dict] | None:
     return (best[0], best[1]) if best else None
 
 
-def coordination_keyboard(sid: str, which: str, i: int, total: int) -> dict:
+def coordination_keyboard(sid: str, which: str, i: int, total: int,
+                          copy: str | None = None) -> dict:
+    """Pager, the other deep dive, back -- and on a cluster a Copy funder
+    button (Telegram's `copy_text`, .184): the address is a short link on the
+    card, and copying it should not need the folded list."""
     rows = []
     if total > 1:
         rows.append([
@@ -131,6 +135,8 @@ def coordination_keyboard(sid: str, which: str, i: int, total: int) -> dict:
             {"text": "Next ›", "callback_data": f"a:{which}:{sid}:{(i + 1) % total}"},
         ])
     other = "K" if which == "B" else "B"
+    if copy:
+        rows.append([{"text": "📋 Copy funder", "copy_text": {"text": copy}}])
     rows.append([{"text": "🔗 Clusters" if other == "K" else "⚡ Bundles",
                   "callback_data": f"a:{other}:{sid}:0"},
                  {"text": "↩ Summary", "callback_data": f"a:s:{sid}"}])
@@ -141,10 +147,14 @@ def coordination_view(sid: str, result: dict, which: str, i: int = 0
                       ) -> tuple[str, dict]:
     from audit import coordination as _coord
     from audit.render import _coord_chain, coordination_card
-    c = _coord.summarize(result.get("holders") or [], _coord_chain(result))
+    c = _coord.summarize(result.get("holders") or [], _coord_chain(result),
+                         deployer=(result.get("token") or {}).get("deployer"))
     rows = c.get("groups" if which == "B" else "cluster_rows") or []
+    funder = None
+    if which == "K" and rows:
+        funder = rows[max(0, min(int(i), len(rows) - 1))].get("funder")
     return (coordination_card(c, result.get("token") or {}, which, i),
-            coordination_keyboard(sid, which, i, len(rows)))
+            coordination_keyboard(sid, which, i, len(rows), copy=funder))
 
 
 def notable(result: dict) -> list[dict]:
@@ -191,6 +201,15 @@ def tier_keyboard(result: dict, sid: str) -> dict:
                  {"text": "🔗 Clusters", "callback_data": f"a:K:{sid}:0"}])
     rows.append([{"text": f"Page through all {len(shown)}", "callback_data": f"a:t:{sid}:all:0"}])
     rows.append([{"text": "📋 List them all at once", "callback_data": f"a:L:{sid}"}])
+    # Telegram's own buttons for the two things everybody does next (.184):
+    # open the chart, copy the address. A URL button and `copy_text` cost no
+    # callback and no round trip to the bot.
+    mint = (result.get("token") or {}).get("mint")
+    if mint:
+        from . import chains as _chains
+        ch = _chains.get((result.get("token") or {}).get("chain") or _chain_of(result))
+        rows.append([{"text": "📈 Chart", "url": ch.chart_url.format(mint)},
+                     {"text": "📋 Copy CA", "copy_text": {"text": mint}}])
     return {"inline_keyboard": rows}
 
 
@@ -622,6 +641,10 @@ async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n,
             # Started inside the lock: a scan waiting its turn is not slow, and
             # warning about it would be a lie.
             dog = asyncio.create_task(watchdog())
+            # The card's chart, drawn WHILE the scan runs (.184) -- at the
+            # moment it starts, not when it was queued -- so it costs the
+            # answer nothing and shows the market at this scan.
+            shot = asyncio.create_task(_scan_chart(client, mint))
             try:
                 # Which scanner, by what the address is. The EVM one produces
                 # the same result shape and the same cards; it reads different
@@ -639,6 +662,7 @@ async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n,
         finished[0] = True
         if dog:
             dog.cancel()
+        _cancel(locals().get("shot"))
         await settle()
         await _safe_edit(client, tg, chat_id, mid,
                          f"❌ This scan gave up after {HARD_TIMEOUT // 60} minutes. "
@@ -653,6 +677,7 @@ async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n,
         finished[0] = True
         if dog:
             dog.cancel()
+        _cancel(locals().get("shot"))
         await settle()
         await _safe_edit(client, tg, chat_id, mid, f"❌ {e}")
         await _record(None, mint=mint, chat_id=chat_id, user_id=user_id,
@@ -683,12 +708,21 @@ async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n,
     except Exception as e:
         print("[scan diff]", type(e).__name__, str(e)[:100])
 
+    # A few seconds' grace for the chart, never more: the card does not wait
+    # on a picture, and one that is not ready goes out without it.
+    try:
+        result["chartUrl"] = await asyncio.wait_for(shot, timeout=6)
+    except Exception:                                        # noqa: BLE001
+        result["chartUrl"] = None
+
     sid = keep(result)
     if view in ("B", "K"):
         text, kb = coordination_view(sid, result, view)
+        preview = None
     else:
         text, kb = summary(result), tier_keyboard(result, sid)
-    await _safe_edit(client, tg, chat_id, mid, text, markup=kb)
+        preview = result.get("chartUrl")
+    await _safe_edit(client, tg, chat_id, mid, text, markup=kb, preview=preview)
     # After the card, never before it: the ledger must not slow the answer.
     await _record(result, mint=mint, chat_id=chat_id, user_id=user_id,
                   who=who, began=scan_began)
@@ -705,11 +739,47 @@ def _chain_of(result: dict) -> str:
     return _evm.chain_of(mint) or "solana" if mint.startswith("0x") else "solana"
 
 
-async def _safe_edit(client, tg, chat_id, mid, text, markup=None):
+def _cancel(task) -> None:
+    if task is not None and not task.done():
+        task.cancel()
+
+
+async def _scan_chart(client, mint: str) -> str | None:
+    """The public URL of this scan's chart, or None (.184).
+
+    The chart is the card's LINK PREVIEW, large and above the text -- a photo
+    caption stops at 1,024 characters and the scan card is longer. Telegram
+    fetches it from `/chart/{key}.png`, so there is no chart without a
+    PUBLIC_URL for it to fetch from.
+    """
+    import config
+    if not config.PUBLIC_URL:
+        return None
+    try:
+        from . import chains as _chains
+        m = await market_for(client, mint)
+        ch = _chains.from_index((m or {}).get("chainId")) if m else None
+        key = await chart.scan_shot(client, m, ch.gecko if ch else None)
+    except Exception as e:                                   # noqa: BLE001
+        print("[scan chart]", type(e).__name__, str(e)[:80])
+        return None
+    return f"{config.PUBLIC_URL}/chart/{key}.png" if key else None
+
+
+def preview_options(url: str | None) -> dict:
+    """A chart as the message's preview: large, ABOVE the card (.184). With
+    no url the preview is off, as on every other card."""
+    if not url:
+        return {"is_disabled": True}
+    return {"url": url, "prefer_large_media": True, "show_above_text": True}
+
+
+async def _safe_edit(client, tg, chat_id, mid, text, markup=None,
+                     preview: str | None = None):
     if not mid:
         return
     payload = {"chat_id": chat_id, "message_id": mid, "text": text,
-               "parse_mode": "HTML", "link_preview_options": {"is_disabled": True}}
+               "parse_mode": "HTML", "link_preview_options": preview_options(preview)}
     if markup:
         payload["reply_markup"] = markup
     try:
@@ -741,6 +811,17 @@ async def _safe_edit(client, tg, chat_id, mid, text, markup=None):
         return True          # the card already says this. Nothing failed.
 
     print(f"[edit] refused: {why[:120]} (len={len(text)})")
+
+    # A refused preview must not cost the card: the same text again, with no
+    # picture, before anything is done to the text itself.
+    if preview and not ("entit" in why.lower() or "tag" in why.lower()):
+        payload["link_preview_options"] = preview_options(None)
+        try:
+            got = await tg(client, "editMessageText", **payload) or {}
+        except Exception:                                    # noqa: BLE001
+            got = {}
+        if got.get("ok"):
+            return True
 
     # Repair the markup first and keep the formatting: the plain fallback
     # below drops every tag, and a /walletcheck arrived with no bold, no
@@ -1174,7 +1255,8 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
             await _safe_edit(client, tg, chat_id, mid, "That scan has expired. Run it again.")
             return True
         await _safe_edit(client, tg, chat_id, mid, summary(result),
-                         markup=tier_keyboard(result, parts[2]))
+                         markup=tier_keyboard(result, parts[2]),
+                         preview=result.get("chartUrl"))
         return True
 
     if parts[1] in ("B", "K"):

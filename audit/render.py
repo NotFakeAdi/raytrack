@@ -149,8 +149,16 @@ def money(n) -> str:
     # "$0", which is how a card came to read "Wallet holds at least $0" and how
     # a holdings list came to show four rows of "$0" that were really cents.
     # A true zero still prints as $0; a small amount says it is small.
+    #
+    # ESCAPED, because every card this returns into is HTML: a bare "<$1" is a
+    # start tag named "$1" to Telegram's parser, which rejects the WHOLE
+    # message -- seen live on .191 twice in five minutes ("Unsupported start
+    # tag \"$1\" at byte offset 1672", 2,142 characters that never arrived).
+    # It only bites a card carrying a sub-dollar row, which is why it sat here
+    # unnoticed from the day it was added. Nothing esc()s money(), so this
+    # cannot double-escape; the HTML guard test now walks every card for it.
     if a and round(a) == 0:
-        return f"{sign}<$1"
+        return f"{sign}&lt;$1"
     return f"{sign}${round(a)}"
 
 

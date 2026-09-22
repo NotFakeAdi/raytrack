@@ -115,6 +115,31 @@ def _held_back(job: dict) -> bool:
             and background_room() <= 0)
 
 
+def _fallback_ok(job: dict) -> bool:
+    """Whether a held-back read can go to a provider that is not Helius (.192).
+
+    Measured on production: the Solana allowance is spent within the hour, so
+    every Discovery job parked for 600s and the next one parked too -- 51 jobs
+    queued, the oldest waiting seven and a half hours -- while Zerion sat at
+    0 of its 300 calls for the day and covers Solana. Waiting on a spent
+    budget while an idle one goes unused is the thing to fix; the hourly
+    allowance exists to protect the key the WEBHOOK runs on, not to stop the
+    wallet being read at all.
+
+    Only for a wallet Helius has not checkpointed. A cursor belongs to the
+    provider that wrote it (`detail.provider`), so two providers taking turns
+    on one wallet would reset each other's place every hour and neither would
+    ever reach older history. The queued backlog is never-read wallets, which
+    is exactly the case this serves.
+    """
+    from providers import registry
+    detail = engine.decode(job.get("detail")) or {}
+    if detail.get("provider") == "helius" and job.get("cursor"):
+        return False
+    return any(p["usable"] and p["provider"] != "helius"
+               for p in registry.plan(job.get("chain") or "", "history"))
+
+
 def _int_env(name: str, default: int) -> int:
     try:
         v = int(os.environ.get(name) or default)
@@ -441,12 +466,17 @@ def _need_prices(read: dict) -> list:
 
 # ---------------------------------------------------------------- holdings --
 
-async def snapshot_holdings(chain: str, wallet: str, *, priority: int = 1) -> dict:
+async def snapshot_holdings(chain: str, wallet: str, *, priority: int = 1,
+                            skip: set | tuple = ()) -> dict:
     """Read what the wallet holds NOW, once, and let every feature reuse it.
 
     Stored twice, both as side effects of one call: as a portfolio entry the
     wallet page reads (`backfill` / `portfolio`), and as `prices` rows so the
     ledger values the positions it holds with a reading that has an age.
+
+    `skip` drops providers from the plan for this read. Used when the Helius
+    hour is spent: Alchemy's portfolio answers Solana priced in one call, and
+    a read from the second-choice provider beats no read at all.
     """
     from providers import alchemy, registry, solana_history, solscan, zerion
     tried = []
@@ -454,6 +484,10 @@ async def snapshot_holdings(chain: str, wallet: str, *, priority: int = 1) -> di
     if reused:
         return reused
     for p in registry.plan(chain, "holdings"):
+        if p["provider"] in skip:
+            tried.append({"provider": p["provider"], "state": "skipped",
+                          "why": "its budget for this hour is spent"})
+            continue
         if not p["usable"]:
             tried.append({"provider": p["provider"], "state": "unavailable",
                           "why": p["why"]})
@@ -829,11 +863,17 @@ async def investigate(chain: str, wallet: str, *, wait: float = 20.0,
     return got
 
 
-async def run(chain: str, wallet: str, *, pages: int | None = None) -> dict:
+async def run(chain: str, wallet: str, *, pages: int | None = None,
+              skip: set | tuple = ()) -> dict:
     """One bounded pass over one wallet. Safe to call again at any time.
 
     `pages` narrows the page budget below `BACKFILL_MAX_PAGES` for an inline
     read; it can never widen it.
+
+    `skip` drops providers from both plans for this pass (`.192`). The worker
+    passes {"helius"} when the hour's background Solana allowance is spent, so
+    the read goes to a provider whose own budget is idle instead of the job
+    waiting another hour. See `_fallback_ok`.
     """
     budget = min(pages, max_pages()) if pages else max_pages()
     from providers import prices as _prices, registry
@@ -848,7 +888,8 @@ async def run(chain: str, wallet: str, *, pages: int | None = None) -> dict:
     priority = int(row.get("priority") or 5)
     t0 = time.time()
 
-    holdings = await snapshot_holdings(chain, addr, priority=priority)
+    holdings = await snapshot_holdings(chain, addr, priority=priority,
+                                       skip=skip)
     counts = {"trades": 0, "transfers": 0, "funding": 0}
     touched: set = set()
     tried = []
@@ -867,6 +908,10 @@ async def run(chain: str, wallet: str, *, pages: int | None = None) -> dict:
     bound = now - max_days() * 86400
 
     for p in registry.plan(chain, "history"):
+        if p["provider"] in skip:
+            tried.append({"provider": p["provider"], "state": "skipped",
+                          "why": "its budget for this hour is spent"})
+            continue
         if not p["usable"]:
             tried.append({"provider": p["provider"], "state": "unavailable",
                           "why": p["why"]})
@@ -932,7 +977,10 @@ async def run(chain: str, wallet: str, *, pages: int | None = None) -> dict:
             limited = failed.state == "rate_limited"
         break
 
-    if chain == "solana" and priority >= 3 and pages:
+    # Only Helius pages spend the Helius allowance (.192). Charging Zerion's
+    # to it would close the hour on the very fallback that exists to survive
+    # the hour being closed.
+    if chain == "solana" and priority >= 3 and pages and provider_used == "helius":
         _bg_pages.append((time.time(), int(pages)))
     rebuild_positions(chain, addr, touched)
     await _name_tokens(chain, touched)
@@ -1095,26 +1143,39 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
                     print("[backfill sweep]", type(e).__name__, str(e)[:100])
             await asyncio.sleep(poll)
             continue
+        skip: set = set()
         if _held_back(job):
-            # This hour's background allowance is spent: the job waits for
-            # the next hour and anything more urgent goes first meanwhile.
-            try:
-                engine.execute(
-                    "UPDATE wallet_backfills SET next_run_ts=? WHERE chain=? "
-                    "AND wallet=?", (_now() + 600, job["chain"], job["wallet"]),
-                    write=True)
-            except Exception:                                # noqa: BLE001
-                pass
-            await asyncio.sleep(poll)
-            continue
+            if _fallback_ok(job):
+                # The hour's Helius allowance is spent, so this pass goes to
+                # the provider whose budget is not (.192). Zerion's history
+                # is classified and carries the USD value AT THE TIME on
+                # every transfer, which is what an entry price needs.
+                skip = {"helius"}
+            else:
+                # Nothing else can answer: the job waits for the next hour and
+                # anything more urgent goes first meanwhile.
+                try:
+                    engine.execute(
+                        "UPDATE wallet_backfills SET next_run_ts=? WHERE "
+                        "chain=? AND wallet=?",
+                        (_now() + 600, job["chain"], job["wallet"]), write=True)
+                except Exception:                            # noqa: BLE001
+                    pass
+                await asyncio.sleep(poll)
+                continue
         try:
             pages = None
-            if job.get("chain") == "solana" and int(job.get("priority") or 5) >= 3:
+            if (job.get("chain") == "solana" and not skip
+                    and int(job.get("priority") or 5) >= 3):
                 pages = max(1, min(background_room(), max_pages(),
                                    DISCOVERY_PASS_PAGES
                                    if job.get("requested_by") == "discovery"
                                    else max_pages()))
-            await run(job["chain"], job["wallet"], pages=pages)
+            elif skip:
+                # Not Helius pages, so not the Helius allowance. Zerion's own
+                # daily budget and its reserve are what bound this.
+                pages = DISCOVERY_PASS_PAGES
+            await run(job["chain"], job["wallet"], pages=pages, skip=skip)
         except asyncio.CancelledError:
             raise
         except Exception as e:                               # noqa: BLE001

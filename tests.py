@@ -5075,7 +5075,9 @@ def test_a_holdings_list_shows_holdings():
     from audit.render import _holdings, money
 
     check("a true zero is still zero", money(0), "$0")
-    check("but cents are not zero", money(0.004), "<$1")
+    # HTML-escaped since .192: a bare "<$1" is a start tag to Telegram and
+    # kills the whole message. See test_a_sub_dollar_row_does_not_kill_the_card.
+    check("but cents are not zero", money(0.004), "&lt;$1")
     check("and real money is unchanged", money(1500), "$1.5k")
 
     real = [{"symbol": f"T{i}", "usd": v}
@@ -6676,7 +6678,7 @@ def test_the_average_entry_says_how_many_holders_it_covers():
     check("a sub-cent price keeps its digits",
           render.token_price(0.0000023).startswith("$0.0000023"), True)
     check("and money() is still the wrong tool for it",
-          render.money(0.0000023), "<$1")
+          render.money(0.0000023), "&lt;$1")   # escaped since .192
 
     # One helper, both chains. Two would drift.
     import inspect
@@ -28244,7 +28246,7 @@ def test_the_backfill_worker_runs_the_urgent_job_first_and_survives_a_crash():
     order = []
     saved = wb.run
 
-    async def fake_run(chain, wallet, pages=None):
+    async def fake_run(chain, wallet, pages=None, skip=()):
         order.append(wallet)
         if wallet == b:
             raise RuntimeError("provider exploded")
@@ -28493,7 +28495,7 @@ def test_an_investigation_reads_a_little_now_and_hands_the_rest_on():
     seen = {}
     saved = wb.run
 
-    async def fake_run(chain, wallet, *, pages=None):
+    async def fake_run(chain, wallet, *, pages=None, skip=()):
         seen["pages"] = pages
         from data import engine
         engine.execute("UPDATE wallet_backfills SET state='PARTIAL', "
@@ -29575,6 +29577,31 @@ def test_every_top_wallet_of_every_run_gets_its_history_read():
         check("the worker sweeps past runs and paces the pages",
               all(x in inspect.getsource(bf.worker)
                   for x in ("history_sweep(", "_held_back(job)", "background_room()")), True)
+
+        # .192: a spent hour sends the read to a provider whose budget is not
+        # spent, instead of parking it. Measured on production first: 51 jobs
+        # queued, the oldest waiting 7.5 hours, while Zerion sat at 0 of 300.
+        os.environ["ZERION_API_KEY"] = "set-so-the-plan-counts-it-usable"
+        try:
+            fresh = {"chain": "solana", "priority": 3, "cursor": None,
+                     "detail": None}
+            check("a never-read wallet falls through to Zerion",
+                  bf._fallback_ok(fresh), True)
+            mid = {"chain": "solana", "priority": 3, "cursor": "sig123",
+                   "detail": engine.encode({"provider": "helius"})}
+            check("but a wallet Helius is part-way through waits for Helius",
+                  bf._fallback_ok(mid), False)
+            check("the worker asks before it parks, and skips only Helius",
+                  all(x in inspect.getsource(bf.worker)
+                      for x in ("_fallback_ok(job)", 'skip = {"helius"}')), True)
+            check("and both plans honour the skip",
+                  ('p["provider"] in skip' in inspect.getsource(bf.run)
+                   and 'p["provider"] in skip'
+                   in inspect.getsource(bf.snapshot_holdings)), True)
+            check("only Helius pages spend the Helius allowance",
+                  'provider_used == "helius"' in inspect.getsource(bf.run), True)
+        finally:
+            os.environ.pop("ZERION_API_KEY", None)
         page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
         check("the page shows those figures with their source, and 'reading' while read",
               all(x in page for x in ("<Src>GMGN 30D</Src>", "<Src>this token</Src>",
@@ -31416,6 +31443,51 @@ def test_every_command_card_is_one_format_telegram_accepts():
         check(f"{name}: sections are quotes", "<blockquote" in text, True)
     check("settings says values in words, never a raw False",
           ("False" not in cards["settings"] and "SOL</b>" in cards["settings"]), True)
+
+
+def test_a_sub_dollar_row_does_not_kill_the_card():
+    """Seen on production, .191, twice inside five minutes: Telegram refused
+    two cards of 2,142 and 2,241 characters with "can't parse entities:
+    Unsupported start tag \\"$1\\" at byte offset 1672". money() rendered
+    anything under a dollar as a bare "<$1", and to an HTML parser that is a
+    start tag named "$1" -- so a single dust row silently deleted the WHOLE
+    message, which from the outside is a button that does nothing.
+
+    The card guard could always have caught it (it looks for a bare <); no
+    fixture happened to carry a sub-dollar value, which is also why this sat
+    unnoticed from the day the "<$1" branch was added. These fixtures carry
+    one."""
+    import time
+    from audit import render
+    now = int(time.time())
+    W, M = "Dust" + "d" * 40, "Mint" + "m" * 40
+
+    check("cents render escaped", render.money(0.004), "&lt;$1")
+    check("and signed cents too", render.signed(-0.004), "−&lt;$1")
+    for v in (0.004, -0.004, 0.49, 0, 1500, -2.5e6):
+        check(f"money({v}) is HTML Telegram accepts",
+              _tg_html_errors(render.money(v)), [])
+
+    # And in the cards themselves. A holder card whose wallet is worth cents
+    # is exactly the shape that went out: money() reaches it through the
+    # WALLET section's worth, its stables and its holdings row.
+    holder = render.wallet({"owner": W, "chain": "solana", "usdKnown": True,
+                            "usdTotal": 0.004, "stableUsd": 0.002,
+                            "positionCount": 2,
+                            "positions": [{"symbol": "DUST", "usd": 0.004}]}, 0, 1)
+    check("a holder card worth cents is HTML Telegram accepts",
+          _tg_html_errors(holder), [])
+    check("and it still says the amount is small", "&lt;$1" in holder, True)
+
+    dormant = render.dormant_card("GO", M, [{"wallet": W, "gapSec": 40 * 86400,
+                                             "buyUsd": 0.004, "at": now - 60,
+                                             "wokeSec": 600}])[0]
+    check("a dust buy in a dormant list does not lose the card",
+          _tg_html_errors(dormant), [])
+
+    # The guard itself: if money() ever loses the escape again, this fails.
+    check("an unescaped <$1 is what Telegram refused",
+          _tg_html_errors("Holds <b>DUST <$1</b>") != [], True)
 
 
 def test_refresh_now_reaches_the_discovery_page():

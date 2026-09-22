@@ -16,6 +16,31 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.23.192",
+        "headline": "Cards with cents in them stopped arriving, and the idle providers now work",
+        "fixed": [
+            "<b>A card with any amount under a dollar in it never arrived.</b> "
+            "Amounts below $1 were written as <code>&lt;$1</code>, and "
+            "Telegram reads that as the start of a tag called <code>$1</code> "
+            "— so it refused the whole message rather than the one line. From "
+            "the outside that is a button that does nothing. Seen twice in "
+            "five minutes on the last release; every card is checked for it "
+            "now.",
+        ],
+        "added": [
+            "<b>Wallet histories no longer wait hours for a free slot.</b> "
+            "Reading a Solana wallet's past is paced so it cannot disturb the "
+            "alert stream, and once that hour's pages were spent every queued "
+            "wallet simply waited — 51 of them, the oldest for seven and a "
+            "half hours. Those reads now go to Zerion and Alchemy, which were "
+            "sitting completely unused, so the queue keeps moving all day.",
+            "<b>Better entry prices as a result.</b> Zerion returns each "
+            "transfer with what it was worth at the time, so wallets read "
+            "that way get their entry priced instead of showing "
+            "<i>not priced</i>.",
+        ],
+    },
+    {
         "version": "2026.09.23.191",
         "headline": "Repository cleanup",
         "fixed": [

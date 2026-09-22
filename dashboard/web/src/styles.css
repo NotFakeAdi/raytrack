@@ -1493,12 +1493,12 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 /* holdings ------------------------------------------------------------- */
 .holding-cards { display: grid; gap: 10px;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); }
-.holding { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px;
+.holding { display: flex; flex-direction: column; gap: 6px; padding: 9px 12px;
   border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); }
 .holding-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .holding-head .rank { font-size: 11px; font-weight: 800; color: var(--muted); }
 .holding-value { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
-  font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .holding-figures { display: grid; gap: 4px 12px; margin: 0;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 96px), 1fr)); }
 .holding-figures > div { display: flex; flex-direction: column; }
@@ -1594,13 +1594,15 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 .nowrap { white-space: nowrap; }
 .fin-hero { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
             gap: 10px; margin-bottom: 10px; }
-.fin-big { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px;
+.fin-big { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px;
            background: rgba(5, 9, 18, 0.45); border: 1px solid var(--line-soft);
            border-radius: 8px; }
 .fin-label { font-size: 11px; letter-spacing: .06em; text-transform: uppercase;
              color: var(--muted, #8a97b1); }
-.fin-value { font-size: 24px; font-weight: 700; line-height: 1.15; }
+.fin-value { font-size: 19px; font-weight: 700; line-height: 1.15; }
 .fin-line { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: baseline;
             padding: 8px 2px; border-top: 1px solid var(--line-soft); }
 .fin-kv { white-space: nowrap; }
 .reported-line { font-size: 13px; }
+
+.holding-note { margin: 0; line-height: 1.35; }

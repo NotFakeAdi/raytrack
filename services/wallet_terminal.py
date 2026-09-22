@@ -442,7 +442,18 @@ def _opened_from(chain: str, addr: str, source: str | None) -> dict:
     return out
 
 
-@safe({})
+# A transfer or a funding counterparty worth less than this is dust: spam
+# airdrops and rent-sized SOL moves. Listed, they buried the transfers that
+# say something ("if it's $5, $10, don't add it"). Counted and dropped from
+# the LISTS; the totals still include them, so no dollar goes missing.
+DUST_USD = 10.0
+
+
+def _is_dust(*values) -> bool:
+    known = [float(v) for v in values if v is not None]
+    return bool(known) and max(known) < DUST_USD
+
+
 @safe({})
 def scan_entries(chain: str, addr: str, tokens) -> dict:
     """What the latest holder scan of each token read about this wallet.
@@ -825,6 +836,7 @@ def inflows(chain: str, addr: str, book: dict, limit: int = MAX_TRANSFERS) -> di
     free_unpriced = 0
     transferred_in = 0.0
     out = []
+    dust = 0
     for r in rows:
         inbound = r.get("to_address") == addr
         m = market.get(r["token"]) or {}
@@ -845,7 +857,10 @@ def inflows(chain: str, addr: str, book: dict, limit: int = MAX_TRANSFERS) -> di
             "why": r.get("note"), "confidence": r.get("confidence"),
             "recipients": r.get("recipients"),
         }
-        out.append(row)
+        if _is_dust(row["value_at_event_usd"], row["current_value_usd"]):
+            dust += 1
+        else:
+            out.append(row)
         if inbound and row["kind"] in ("airdrop", "claim", "mint"):
             free_value += r.get("usd") or 0.0
             if now_usd is None:
@@ -858,6 +873,7 @@ def inflows(chain: str, addr: str, book: dict, limit: int = MAX_TRANSFERS) -> di
     unbacked = (book.get("totals") or {}).get("unbacked_proceeds_usd")
     return {
         "rows": out,
+        "dust_hidden": dust, "dust_under_usd": DUST_USD,
         "state": "measured",
         "summary": {
             "free_value_received_usd": free_value or None,
@@ -920,6 +936,7 @@ def funding(chain: str, addr: str) -> dict:
 
     labels = _counterparty_labels(chain, [k[0] for k in agg])
     parties = []
+    dust_parties = 0
     for (other, direction), a in agg.items():
         a["assets"] = sorted(a["assets"])
         a["usd"] = a["usd"] or None
@@ -930,12 +947,19 @@ def funding(chain: str, addr: str) -> dict:
                              if a["is_exchange"] else
                              "funded this wallet" if direction == "in"
                              else "was funded by this wallet")
+        # Dust counterparties (every transfer priced, under $10 in all) are
+        # counted, not listed. One unpriced transfer keeps it listed.
+        if not a["usd_partial"] and _is_dust(a["usd"]):
+            dust_parties += 1
+            continue
         parties.append(a)
     parties.sort(key=lambda p: -(p["usd"] or 0))
 
     first = min(rows, key=lambda r: r["ts"] or 0) if rows else None
     return {
-        "rows": rows[:50], "counterparties": parties, "state": "measured",
+        "rows": [r for r in rows if not _is_dust(r.get("usd"))][:50],
+        "counterparties": parties, "state": "measured",
+        "dust_hidden": dust_parties, "dust_under_usd": DUST_USD,
         "first_funding": (dict(first) if first and first["dst"] == addr else None),
         "note": ("A shared exchange funder relates millions of wallets. It is "
                  "marked and excluded from every relationship built below."),

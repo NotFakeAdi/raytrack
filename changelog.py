@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.179",
+        "headline": "Wallet page cards are back, shorter",
+        "changed": [
+            "<b>The wallet page is cards again</b> — found because, most "
+            "recently seen, money, P&L and holdings — each figure with its "
+            "context line, in a smaller size. A figure RayTrack cannot know is "
+            "left out instead of drawn as a dash; notes are one line.",
+            "<b>Transfers under $10 are not listed</b> (dust and spam "
+            "airdrops) — counted, and still in the totals.",
+        ],
+    },
+    {
         "version": "2026.09.22.178",
         "headline": "Wallet pages fill in what the holder scan read",
         "fixed": [

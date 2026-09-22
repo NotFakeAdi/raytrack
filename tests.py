@@ -30801,19 +30801,21 @@ def test_the_wallet_page_is_one_compact_screen():
                                  "evidence": {}, "token_context": {"mcap": 500_000.0}})
     check("an alert sighting still does -- it fired at the buy",
           alert["entry_mcap"], 500_000.0)
+    # .179, on request ("the previous cards were good, just too long"):
+    # the cards are back, shorter -- a figure the ledger cannot know is left
+    # out rather than drawn as a dash, one-line notes, no button rows.
     comp = io.open("dashboard/web/src/components/WalletIntel.tsx", encoding="utf-8").read()
     fb = comp[comp.index("export function FoundBecause"):comp.index("// ----------------------------------------------------------- the money row --")]
-    check("why-this-wallet is one table led by token and CA, why and entry MC",
-          ('title="Why this wallet"' in fb and '"Token · CA", "Why", "When", "Bought / held", "Entry MC"' in fb),
-          True)
+    check("the sightings are cards again, with the scan's holding and a named token",
+          ('title="Found because"' in fb and "Held at scan" in fb
+           and "<TokenLink chain={chain} token={f.token} symbol={f.symbol} />" in fb
+           and "The alert →" not in fb), True)
     money = comp[comp.index("export function FinancialSnapshot"):comp.index("export function Performance(")]
-    pnl = comp[comp.index("export function PnlPanel"):]
-    check("money and P&L use the compact strip, not the 24px cards",
-          ("kpi-strip" in money and "fin-hero" not in money
-           and "kpi-strip" in pnl and "fin-hero" not in pnl), True)
+    check("money is the card row with its context lines", "fin-hero" in money, True)
     hold = comp[comp.index("export function TopHoldings"):comp.index("export function ReconciliationNotes")]
-    check("holdings are a table with their notes on hover",
-          ("<Table" in hold and "holding-cards" not in hold and "title={note}" in hold), True)
+    check("holdings are cards that leave out what the ledger cannot know",
+          ("holding-cards" in hold and "...(noBuy || cash ? [] : [" in hold
+           and "Token →" not in hold), True)
     check("an all-empty Peak MC column is dropped",
           "...(hasPeak ? [\"Peak MC\"] : [])" in comp, True)
     check("and the provenance notes fold away", 'className="fold-note"' in comp, True)
@@ -30914,9 +30916,20 @@ def test_a_scanned_wallet_page_uses_what_the_scan_read():
     check("a price age reads in words, not seconds",
           "`read ${dur(age)} ago`" in comp and "`${age}s`" not in comp, True)
     check("holdings say 'cost unknown' once, not in every cell",
-          ">cost unknown</Badge>" in comp and '"no buy seen" : "—"' not in comp, True)
+          ">cost unknown</Badge>" in comp and "no buy seen" not in comp[comp.index("export function TopHoldings"):comp.index("export function ReconciliationNotes")], True)
     check("and unrealised names the share it is measured over",
           "% costed" in comp, True)
+
+
+def test_dust_transfers_are_counted_not_listed():
+    """Asked with a screenshot: "for transfers etc. see the amount, if it's
+    $5, $10 then don't add it -- it looks so vague". Transfers and funding
+    counterparties worth under $10 are counted and left out of the lists;
+    the totals still include them, and one unpriced transfer keeps a row."""
+    from services import wallet_terminal as wt
+    check("under $10 is dust", (wt._is_dust(5.0), wt._is_dust(9.99, None)), (True, True))
+    check("$10 and up is listed", wt._is_dust(12.0, 3.0), False)
+    check("an unpriced transfer is not called dust", wt._is_dust(None, None), False)
 
 
 @_restores_admin_env

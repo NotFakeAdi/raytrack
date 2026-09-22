@@ -114,3 +114,19 @@ trades RayTrack had never seen. Nothing joined them. The rules now:
   A checksummed write was a read the page could never find.
 - **Falsy zero:** `age or 1 << 30` made a read 0 seconds old the stalest.
   Write `age is None`.
+
+### What the page knows about a wallet's entry (`.178`)
+
+- **One resolver for a scanned wallet's entry:** `wallet_terminal.scan_entries`
+  reads the latest holder scan of each token for the wallet (position, value,
+  entry MC at first buy, first-buy time, category, reasons). The sightings AND
+  the holdings read it; the page showed "not read" in both while the scan had
+  every figure. Scan-sourced figures say so in their basis.
+- **A scan sighting's token context is the market AT THE SCAN**, never the
+  wallet's entry (`_observation_row`, `.177`).
+- **A page never shows a bare address it could name, and never calls a
+  provider to name it:** `_name_rows` asks `query_service.token_labels`, and
+  queues the rest with `wallet_backfill.want_described`; the worker's
+  `describe_pass` names and sizes them (Helius DAS, 200 per call) and also
+  sweeps unnamed Solana tokens in runs, sightings and trades every 15 minutes.
+

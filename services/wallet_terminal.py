@@ -443,6 +443,133 @@ def _opened_from(chain: str, addr: str, source: str | None) -> dict:
 
 
 @safe({})
+@safe({})
+def scan_entries(chain: str, addr: str, tokens) -> dict:
+    """What the latest holder scan of each token read about this wallet.
+
+    ONE place for it, read by the sightings AND the holdings (a wallet page
+    showed "not read" in both while the scan had the wallet's position, its
+    value and the market cap at its first buy). {token: facts}; a token the
+    wallet was never scanned on is absent. Local reads only.
+    """
+    toks = [t for t in dict.fromkeys(tokens or []) if t]
+    if not toks:
+        return {}
+    marks = ",".join("?" for _ in toks)
+    rows = engine.query(
+        f"SELECT r.token, r.symbol, d.token_metrics, d.observed_at, d.run_id "
+        f"FROM discovery_wallets d JOIN discovery_runs r ON r.id = d.run_id "
+        f"WHERE d.chain=? AND d.wallet=? AND r.token IN ({marks}) "
+        f"ORDER BY d.run_id DESC", (chain, addr, *toks)) or []
+    out: dict = {}
+    for r in rows:
+        if r["token"] in out:
+            continue
+        tm = engine.decode(r.get("token_metrics")) or {}
+        sc = tm.get("scan") or {}
+        out[r["token"]] = {
+            "symbol": r.get("symbol"), "read_at": r.get("observed_at"),
+            "run_id": r.get("run_id"),
+            "qty": tm.get("qty"), "position_usd": tm.get("usd"),
+            "share_pct": tm.get("share_pct"),
+            "entry_mcap": sc.get("entry_mcap"), "entry_ts": sc.get("entry_ts"),
+            "worth_usd": sc.get("worth_usd"), "pnl_pct": sc.get("pnl_pct"),
+            "categories": tm.get("categories") or [],
+            "reasons": [x for x in (sc.get("reasons") or []) if isinstance(x, str)],
+        }
+    return out
+
+
+def _name_rows(chain: str, rows: list) -> None:
+    """Symbols for rows that have a token and no symbol, from everything the
+    store knows (`query_service.token_labels`); the rest are queued for the
+    worker to name. A page never shows a bare address it could have named,
+    and never calls a provider to name it."""
+    missing = [r for r in rows if r and r.get("token") and not r.get("symbol")]
+    if not missing:
+        return
+    try:
+        from services import query_service as _qs
+        labels = _qs.token_labels([(chain, r["token"]) for r in missing])
+        for r in missing:
+            got = labels.get((chain, norm_address(chain, r["token"]))) or {}
+            if got.get("symbol"):
+                r["symbol"] = got["symbol"]
+        still = [r["token"] for r in missing if not r.get("symbol")]
+        if still:
+            from services import wallet_backfill as _wb
+            _wb.want_described(chain, still)
+    except Exception:                                        # noqa: BLE001
+        pass
+
+
+def _fill_from_scan(disc: dict, scans: dict, canon: dict | None) -> None:
+    """A sighting's blanks, from the holder scan and the balances."""
+    held = {r.get("token"): r for r in ((canon or {}).get("all") or [])
+            if r.get("token")}
+    for key in ("found", "latest"):
+        f = disc.get(key)
+        tok = (f or {}).get("token")
+        if not tok:
+            continue
+        se = scans.get(tok) or {}
+        filled = []
+        if se:
+            f["scan_read"] = {"held_qty": se.get("qty"),
+                              "held_usd": se.get("position_usd"),
+                              "share_pct": se.get("share_pct"),
+                              "read_at": se.get("read_at"),
+                              "run_id": se.get("run_id")}
+            if f.get("entry_mcap") is None and se.get("entry_mcap") is not None:
+                f["entry_mcap"] = se["entry_mcap"]
+                f["entry_mcap_basis"] = ("the holder scan's read of the market "
+                                         "cap at this wallet's first buy")
+                filled.append("entry MC")
+            if f.get("entry_ts") is None and se.get("entry_ts"):
+                f["entry_ts"] = se["entry_ts"]
+            if f.get("worth_usd") is None and se.get("worth_usd") is not None:
+                f["worth_usd"] = se["worth_usd"]
+            if not f.get("symbol") and se.get("symbol"):
+                f["symbol"] = se["symbol"]
+            # WHY, in the scan's words: the sighting said only "wallet
+            # discovery" while the scan had recorded "whale" and "holds $240k".
+            if not f.get("reasons") and se.get("reasons"):
+                f["reasons"] = se["reasons"]
+            if se.get("categories"):
+                f["categories"] = se["categories"]
+        h = held.get(tok)
+        if not f.get("position_now") and h:
+            f["position_now"] = {
+                "qty": h.get("qty"), "value_usd": h.get("value_usd"),
+                "cost_basis_usd": h.get("cost_basis_usd"),
+                "unrealised_usd": h.get("unrealised_usd"), "realised_usd": None,
+                "buys": h.get("buys"), "sells": h.get("sells"), "open": True,
+                "source": "balance read"}
+            filled.append("position now (balance read)")
+        if filled:
+            f["filled_from"] = "; ".join(
+                x for x in (f.get("filled_from"), ", ".join(filled) + " from the "
+                            "holder scan and the wallet's balances") if x)
+
+
+def _fill_holdings_from_scan(canon: dict, scans: dict) -> None:
+    """Entry MC and time held, for holdings the ledger has no buy for, from
+    the holder scan -- labelled, never passed off as the ledger's."""
+    import time as _time
+    now = int(_time.time())
+    for r in ((canon or {}).get("all") or []):
+        se = scans.get(r.get("token")) or {}
+        if not se:
+            continue
+        if r.get("entry_mcap") is None and se.get("entry_mcap") is not None:
+            r["entry_mcap"] = se["entry_mcap"]
+            r["entry_mcap_basis"] = ("holder scan: the market cap at this "
+                                     "wallet's first buy")
+        if r.get("age_seconds") is None and se.get("entry_ts"):
+            r["age_seconds"] = max(0, now - int(se["entry_ts"]))
+            r["age_basis"] = "since its first buy, per the holder scan"
+
+
 def _fill_found(disc: dict, book: dict) -> None:
     """Amount, capital and entry price for a sighting that did not record a
     buy -- a holder scan sees a balance, not a trade -- from the wallet's OWN
@@ -1617,6 +1744,16 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
     disc = discovery(chain, addr, source) if "discovery" in want else {}
     if disc:
         _fill_found(disc, book)
+    # One read of what the holder scans knew, for the sightings and the
+    # holdings alike -- then names for every token the page will show.
+    scans = scan_entries(chain, addr, [
+        *[(disc.get(k) or {}).get("token") for k in ("found", "latest")],
+        *[r.get("token") for r in (canon.get("all") or [])]])
+    if disc:
+        _fill_from_scan(disc, scans, canon)
+    _fill_holdings_from_scan(canon, scans)
+    _name_rows(chain, [disc.get("found"), disc.get("latest"),
+                       *(canon.get("all") or [])])
 
     if "profile" in want:
         out["profile"] = prof

@@ -60,8 +60,10 @@ export function PriceAge({ state, age, source }: {
 }) {
   const s = stateOf(state);
   if (s === "live") {
+    // Words, not seconds: "read 509s ago" was the reading's age as a raw
+    // number of seconds.
     return <span className="muted small" title={source ?? undefined}>
-      read {age != null ? `${age}s` : "just now"} ago
+      {age == null || age < 30 ? "just read" : `read ${dur(age)} ago`}
     </span>;
   }
   return <DataState state={s} note={
@@ -144,7 +146,7 @@ export function FoundBecause({ chain, d }: {
            actions={from.label ? <Badge tone="info" title={from.source}>opened from {from.label}</Badge> : undefined}>
       <Table
         dense
-        head={["", "Token · CA", "Why", "When", "Bought", "Entry MC", "Entry price", "Position now", ""]}
+        head={["", "Token · CA", "Why", "When", "Bought / held", "Entry MC", "Entry price", "Position now", ""]}
         rows={rows.map(([label, x]) => {
           const why = (x.reasons ?? [])[0];
           const tx = x.tx_hash ? explorer(chain, "tx", x.tx_hash) : null;
@@ -159,26 +161,37 @@ export function FoundBecause({ chain, d }: {
               </span>
             ) : <span key="t" className="muted small">no token</span>,
             <span key="w" title={(x.reasons ?? []).join(" · ") || undefined}>
-              <Badge tone="warn">{(x.signal ?? x.found_from_type ?? "sighting").replace(/_/g, " ").toLowerCase()}</Badge>
+              {/* The category the scan gave it (whale, dormant, freshie)
+                  when there is one -- "wallet discovery" said only where. */}
+              {(x.categories ?? []).length
+                ? (x.categories ?? []).map((c) => <Badge key={c} tone="warn">{c.replace(/_/g, " ")}</Badge>)
+                : <Badge tone="warn">{(x.signal ?? x.found_from_type ?? "sighting").replace(/_/g, " ").toLowerCase()}</Badge>}
               {x.action && <>{" "}<Badge tone="info">{x.action}</Badge></>}
               {why && <span className="small"> {why}</span>}
             </span>,
             <span key="a" className="nowrap">{x.detected_at ? `${ago(x.detected_at)} ago` : "—"}</span>,
             <span key="b" className="nowrap" title={x.filled_from ?? undefined}>
-              {x.capital_usd != null ? <b>{usd(x.capital_usd)}</b> : <span className="muted small">unpriced</span>}
-              {x.amount != null && <span className="muted small"> · {num(x.amount)}</span>}
+              {/* The buy when one was priced; otherwise what the holder scan
+                  saw it holding -- said as a holding, not passed off as a buy. */}
+              {x.capital_usd != null ? <><b>{usd(x.capital_usd)}</b>
+                {x.amount != null && <span className="muted small"> · {num(x.amount)}</span>}</>
+                : x.scan_read?.held_usd != null
+                  ? <span title={x.scan_read.read_at ? `the holder scan, ${ago(x.scan_read.read_at)} ago` : undefined}>
+                      held <b>{usd(x.scan_read.held_usd)}</b>
+                      <span className="muted small"> at scan{x.scan_read.share_pct != null ? ` · ${x.scan_read.share_pct.toFixed(2)}%` : ""}</span></span>
+                  : <span className="muted small">no buy recorded</span>}
             </span>,
             x.entry_mcap != null ? <Cap key="m" value={x.entry_mcap} basis={x.entry_mcap_basis} />
               : <span key="m" className="muted small">not read</span>,
             x.entry_price_usd != null ? <span key="p">{price(x.entry_price_usd)}</span>
-              : <span key="p" className="muted small">no priced buy</span>,
+              : <span key="p" className="muted small" title="no buy of this token with a price is recorded">—</span>,
             now ? (
               <span key="n" className="small nowrap">
                 {now.open ? <>holds <b>{now.value_usd != null ? usd(now.value_usd) : num(now.qty)}</b></> : "closed"}
                 {now.unrealised_usd != null && <span className={now.unrealised_usd >= 0 ? "ok" : "bad"}> · {usd(now.unrealised_usd)} unreal.</span>}
                 {now.realised_usd != null && <span className={now.realised_usd >= 0 ? "ok" : "bad"}> · {usd(now.realised_usd)} real.</span>}
               </span>
-            ) : <span key="n" className="muted small">not read</span>,
+            ) : <span key="n" className="muted small" title="not in its latest balance read">not held</span>,
             <span key="x" className="nowrap small">
               {x.alert_id ? <Link to={`/admin/alerts/${x.alert_id}`}>alert</Link> : null}
               {x.alert_id && tx ? " · " : ""}
@@ -422,18 +435,29 @@ export function TopHoldings({ chain, h, address, onRefreshed }: {
             .filter(Boolean).join(" · ");
           const noBuy = r.cost_state === "not_measured";
           const na = r.cost_state === "not_applicable";
-          const dash = (why: string) => <span className="muted small" title={why}>{na ? "n/a" : noBuy ? "no buy seen" : "—"}</span>;
+          // Said once per row, not in seven cells: "no buy seen" repeated
+          // across a row read as seven findings when it is one.
+          const dash = (why: string) => <span className="muted small" title={why}>{na ? "n/a" : "—"}</span>;
+          const cov = r.cost_coverage;
           return [
             <span key="t" className="nowrap">
               <span className="muted small">#{i + 1} </span>
               {r.token ? <TokenLink chain={chain} token={r.token} symbol={r.symbol} /> : <b>{r.symbol ?? "native"}</b>}
               {r.portfolio_pct != null && <span className="muted small"> {r.portfolio_pct.toFixed(0)}%</span>}
+              {noBuy && <>{" "}<Badge tone="muted" title={r.cost_why ?? "no buy of this token is in RayTrack's ledger — its value is real, its cost unknown"}>cost unknown</Badge></>}
+              {na && <>{" "}<Badge tone="muted" title={r.cost_why ?? undefined}>cash</Badge></>}
             </span>,
             <span key="v" className="nowrap">
               <b><Money value={r.value_usd} missing="no stored price for this token" /></b>{" "}
               <PriceAge state={r.price_state} age={r.price_age} source={r.price_source} />
             </span>,
-            r.unrealised_usd != null ? <Money key="u" value={r.unrealised_usd} tone /> : dash("needs a known cost and a price"),
+            r.unrealised_usd != null ? (
+              <span key="u" className="nowrap">
+                <Money value={r.unrealised_usd} tone />
+                {/* Over the costed share only: -$305 on 3% of a bag is not
+                    the bag's loss, and must not read as one. */}
+                {cov != null && cov < 0.95 && <span className="muted small"> on {Math.max(1, Math.round(cov * 100))}% costed</span>}
+              </span>) : dash("needs a known cost and a price"),
             r.roi_pct != null ? <span key="r" className={r.roi_pct >= 0 ? "ok" : "bad"}>{pct(r.roi_pct)}</span> : dash("needs a known cost"),
             r.cost_basis_usd != null ? usd(r.cost_basis_usd) : dash("cost unknown"),
             r.avg_entry_usd != null ? price(r.avg_entry_usd) : dash("no priced buy"),
@@ -441,7 +465,7 @@ export function TopHoldings({ chain, h, address, onRefreshed }: {
             r.entry_mcap != null ? <Cap key="e" value={r.entry_mcap} basis={r.entry_mcap_basis} /> : dash("no entry priced"),
             r.mcap_usd != null ? <Cap key="m" value={r.mcap_usd} basis="latest reading" />
               : <span key="m" className="muted small" title="Press Refresh prices">not read</span>,
-            r.age_seconds != null ? dur(r.age_seconds) : dash("no buy seen"),
+            r.age_seconds != null ? <span key="a" title={r.age_basis ?? undefined}>{dur(r.age_seconds)}</span> : dash("no buy seen"),
             note ? <span key="n" className="muted" title={note} style={{ cursor: "help" }}>ⓘ</span> : <span key="n" />,
           ];
         })}

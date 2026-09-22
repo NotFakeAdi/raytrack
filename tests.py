@@ -30804,7 +30804,7 @@ def test_the_wallet_page_is_one_compact_screen():
     comp = io.open("dashboard/web/src/components/WalletIntel.tsx", encoding="utf-8").read()
     fb = comp[comp.index("export function FoundBecause"):comp.index("// ----------------------------------------------------------- the money row --")]
     check("why-this-wallet is one table led by token and CA, why and entry MC",
-          ('title="Why this wallet"' in fb and '"Token · CA", "Why", "When", "Bought", "Entry MC"' in fb),
+          ('title="Why this wallet"' in fb and '"Token · CA", "Why", "When", "Bought / held", "Entry MC"' in fb),
           True)
     money = comp[comp.index("export function FinancialSnapshot"):comp.index("export function Performance(")]
     pnl = comp[comp.index("export function PnlPanel"):]
@@ -30835,6 +30835,88 @@ def test_an_open_tab_says_when_the_server_has_moved_on():
     bar = io.open("dashboard/web/src/components/StatusBar.tsx", encoding="utf-8").read()
     check("the status bar compares it with the release the tab loaded",
           "d.release !== loadedRelease" in bar and "window.location.reload()" in bar, True)
+
+
+def test_a_scanned_wallet_page_uses_what_the_scan_read():
+    """Reported twice with screenshots: a wallet opened from Discovery showed
+    its first sighting as a bare address ("Hg5Ja55T...pump") with Capital
+    unpriced, Entry MC not read and Position not read -- and its holdings as
+    seven "no buy seen" cells a row -- while the holder scan had recorded
+    the wallet's position, its value and the market cap at its first buy.
+    One resolver (`scan_entries`) now fills the sightings AND the holdings
+    from the scan, labelled as the scan's; a token nobody could name is
+    queued for the worker to name, never looked up by the page."""
+    import asyncio
+    import io
+    import time
+    from providers import solana_history as sh
+    from providers.core import Result
+    from services import wallet_backfill as wb
+    from services import wallet_discovery as wd
+    from services import wallet_terminal as wt
+    _fresh_store()
+    now = int(time.time())
+    W, T = "ScanW" + "w" * 39, "Hg5Ja55T" + "p" * 32 + "pump"
+    wd.record_scan({"token": {"mint": T}, "market": {"marketCap": 900_000.0},
+                    "stats": {"scanned": 50}, "holders": [{
+                        "owner": W, "labels": ["whale"], "positionUsd": 12_300.0,
+                        "uiAmount": 14_900_000.0, "usdTotal": 240_000.0,
+                        "usdKnown": True, "entryMcap": 410_000.0,
+                        "entryTs": now - 12 * 86400,
+                        "reasons": [{"text": "holds $240k"}]}]},
+                   source="DASHBOARD")
+    scans = wt.scan_entries("solana", W, [T])
+    check("the resolver reads the holder scan's facts for this wallet",
+          (scans[T]["position_usd"], scans[T]["entry_mcap"], scans[T]["qty"]),
+          (12_300.0, 410_000.0, 14_900_000.0))
+    disc = {"found": {"token": T, "symbol": None, "entry_mcap": None,
+                      "capital_usd": None, "position_now": None}}
+    canon = {"all": [{"token": T, "symbol": None, "qty": 14_900_000.0,
+                      "value_usd": 12_300.0, "entry_mcap": None,
+                      "age_seconds": None, "cost_state": "not_measured"}]}
+    wt._fill_from_scan(disc, scans, canon)
+    f = disc["found"]
+    check("the sighting gets its entry MC, labelled as the scan's",
+          (f["entry_mcap"], "holder scan" in f["entry_mcap_basis"]), (410_000.0, True))
+    check("what the scan saw it holding",
+          (f["scan_read"]["held_usd"], f["scan_read"]["held_qty"]), (12_300.0, 14_900_000.0))
+    check("and its position now, from the balance read",
+          (f["position_now"]["value_usd"], f["position_now"]["source"]),
+          (12_300.0, "balance read"))
+    wt._fill_holdings_from_scan(canon, scans)
+    h = canon["all"][0]
+    check("a holding the ledger has no buy for gets the scan's entry MC and age",
+          (h["entry_mcap"], round(h["age_seconds"] / 86400), "holder scan" in h["entry_mcap_basis"]),
+          (410_000.0, 12, True))
+
+    wb._describe_queue.clear()
+    wt._name_rows("solana", [disc["found"], h])
+    check("a token no record names is queued for the worker, not fetched",
+          T in wb._describe_queue, True)
+    saved = sh.assets
+    asked = []
+
+    async def assets(mints):
+        asked.append(list(mints))
+        return Result("ok", {m: {"symbol": "HGS", "supply": 1e9, "decimals": 6}
+                             for m in mints}, provider="helius")
+    sh.assets = assets
+    try:
+        asyncio.run(wb.describe_pass())
+    finally:
+        sh.assets = saved
+    check("the worker names it on its next pass", T in (asked[0] if asked else []), True)
+    again = [{"token": T, "symbol": None}]
+    wt._name_rows("solana", again)
+    check("and the page shows the name from then on", again[0]["symbol"], "HGS")
+
+    comp = io.open("dashboard/web/src/components/WalletIntel.tsx", encoding="utf-8").read()
+    check("a price age reads in words, not seconds",
+          "`read ${dur(age)} ago`" in comp and "`${age}s`" not in comp, True)
+    check("holdings say 'cost unknown' once, not in every cell",
+          ">cost unknown</Badge>" in comp and '"no buy seen" : "—"' not in comp, True)
+    check("and unrealised names the share it is measured over",
+          "% costed" in comp, True)
 
 
 @_restores_admin_env

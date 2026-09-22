@@ -72,6 +72,12 @@ export interface FoundContext {
   reasons?: string[] | null;
   /** Which figures came from the wallet's own buy in the ledger (.171). */
   filled_from?: string | null;
+  /** What the holder scan read about this wallet on this token (.178). */
+  scan_read?: { held_qty: number | null; held_usd: number | null;
+                share_pct: number | null; read_at: number | null;
+                run_id: number | null } | null;
+  entry_ts?: number | null;
+  categories?: string[] | null;
   /** The wallet's position in this token today, from the ledger. */
   position_now?: {
     qty: number | null; value_usd: number | null; cost_basis_usd: number | null;
@@ -121,6 +127,8 @@ export interface HorizonRow {
 }
 
 export interface Holding {
+  /** Where a held-for figure came from when the ledger has no buy (.178). */
+  age_basis?: string | null;
   // null for the chain's own coin (SOL/ETH/BNB): a real holding, not a token.
   token: string | null;
   native?: boolean;

@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.178",
+        "headline": "Wallet pages fill in what the holder scan read",
+        "fixed": [
+            "<b>A wallet found by a holder scan shows what the scan read</b>: "
+            "what it held, the market cap at its first buy, how long it has "
+            "held, and why it qualified (whale, dormant, freshie) — on its "
+            "sightings and its holdings. They said \"not read\".",
+            "<b>Tokens are named</b>: any token a page shows as a bare address "
+            "is named in the background within minutes, and every page picks "
+            "the name up.",
+            "Holdings say \"cost unknown\" once instead of in every column; an "
+            "unrealised figure over part of a bag says what share it covers; "
+            "price ages read \"8m\", not \"509s\".",
+        ],
+    },
+    {
         "version": "2026.09.22.177",
         "headline": "A one-screen wallet page; Discovery categories up front",
         "changed": [

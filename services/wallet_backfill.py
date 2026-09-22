@@ -324,6 +324,44 @@ async def _describe_tokens(chain: str, missing: list) -> int:
 
 
 SUPPLY_CATCHUP = 2000       # tokens per process start, 200 per Helius call
+DESCRIBE_EVERY = 900        # seconds between passes over unnamed tokens
+_describe_queue: set = set()
+
+
+def want_described(chain: str, tokens) -> int:
+    """Ask for tokens to be named and sized, later, by the worker.
+
+    For pages: a GET never calls a provider, so a token shown as a bare
+    address is queued here and named on the worker's next pass (one Helius
+    DAS call per 200). Solana only -- EVM scans carry their own symbols.
+    Bounded, so a page cannot grow it without limit.
+    """
+    if chain != "solana":
+        return 0
+    before = len(_describe_queue)
+    for t in tokens or []:
+        if t and len(_describe_queue) < 2000:
+            _describe_queue.add(t)
+    return len(_describe_queue) - before
+
+
+async def describe_pass(limit: int = 400) -> int:
+    """Name and size what pages asked for, then any Solana token the store
+    references without a symbol (discovery runs, sightings, trades)."""
+    todo = list(_describe_queue)[:limit]
+    for t in todo:
+        _describe_queue.discard(t)
+    if len(todo) < limit:
+        rows = engine.query(
+            "SELECT DISTINCT x.token FROM ("
+            "  SELECT token FROM discovery_runs WHERE chain='solana' "
+            "  UNION SELECT token FROM wallet_observations WHERE chain='solana' "
+            "  UNION SELECT token FROM trades WHERE chain='solana') x "
+            "LEFT JOIN tokens k ON k.chain='solana' AND k.address=x.token "
+            "WHERE x.token IS NOT NULL AND (k.symbol IS NULL OR k.supply IS NULL) "
+            "LIMIT ?", (limit - len(todo),)) or []
+        todo += [r["token"] for r in rows if r["token"] not in todo]
+    return await _name_tokens("solana", todo) if todo else 0
 
 
 async def supply_catchup(limit: int = SUPPLY_CATCHUP) -> int:
@@ -923,6 +961,7 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
     human would notice.
     """
     last_sweep = 0.0
+    last_describe = 0.0
     try:
         if n := await supply_catchup():
             print(f"[backfill] recorded supply for {n} tokens")
@@ -946,6 +985,16 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
         except Exception:                                    # noqa: BLE001
             job = None
         if not job:
+            # Names and supplies for tokens pages showed as bare addresses
+            # (hardening follow-up: "first seen needs a token name I can
+            # navigate to"). Queued by the page, or found unnamed in the store.
+            if _describe_queue or time.time() - last_describe >= DESCRIBE_EVERY:
+                last_describe = time.time()
+                try:
+                    if named := await describe_pass():
+                        print(f"[backfill] named/sized {named} tokens")
+                except Exception as e:                       # noqa: BLE001
+                    print("[backfill describe]", type(e).__name__, str(e)[:100])
             if time.time() - last_sweep >= SWEEP_EVERY:
                 last_sweep = time.time()
                 try:

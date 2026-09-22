@@ -132,12 +132,38 @@ def _fallback_ok(job: dict) -> bool:
     ever reach older history. The queued backlog is never-read wallets, which
     is exactly the case this serves.
     """
-    from providers import registry
     detail = engine.decode(job.get("detail")) or {}
     if detail.get("provider") == "helius" and job.get("cursor"):
         return False
-    return any(p["usable"] and p["provider"] != "helius"
-               for p in registry.plan(job.get("chain") or "", "history"))
+    return bool(_spare_providers(job.get("chain") or ""))
+
+
+def _spare_providers(chain: str) -> list:
+    """Non-Helius history providers with budget to spare right now (.192).
+
+    `usable` in the plan means CONFIGURED, which is not the same as affordable.
+    Zerion is 300 calls a day and keeps its last 40 for investigations, and a
+    call past that returns RATE_LIMITED -- which the caller records as a failed
+    read, burning one of the job's attempts and eventually marking a wallet
+    FAILED. A wallet nobody could read today is not a wallet that cannot be
+    read; it should go back to waiting for the Helius hour, which is what
+    returning nothing here does.
+    """
+    from providers import registry
+    out = []
+    for p in registry.plan(chain, "history"):
+        if not p["usable"] or p["provider"] == "helius":
+            continue
+        prov = registry.PROVIDERS.get(p["provider"])
+        if prov is None:
+            continue
+        left = prov.remaining()
+        if prov.cooldown_until > time.time():
+            continue
+        if left is not None and left <= prov.reserve:
+            continue
+        out.append(p["provider"])
+    return out
 
 
 def _int_env(name: str, default: int) -> int:

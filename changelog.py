@@ -16,7 +16,7 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
-        "version": "2026.09.23.192",
+        "version": "2026.09.23.193",
         "headline": "Cards with cents in them stopped arriving, and the idle providers now work",
         "fixed": [
             "<b>A card with any amount under a dollar in it never arrived.</b> "
@@ -38,6 +38,9 @@ RELEASES = [
             "transfer with what it was worth at the time, so wallets read "
             "that way get their entry priced instead of showing "
             "<i>not priced</i>.",
+            "<b>And those providers stop before their daily limit</b>, so a "
+            "wallet nobody could read today waits for tomorrow instead of "
+            "being marked unreadable.",
         ],
     },
     {

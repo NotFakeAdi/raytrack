@@ -29591,6 +29591,18 @@ def test_every_top_wallet_of_every_run_gets_its_history_read():
                    "detail": engine.encode({"provider": "helius"})}
             check("but a wallet Helius is part-way through waits for Helius",
                   bf._fallback_ok(mid), False)
+            # Affordable, not merely configured: a call past Zerion's reserve
+            # comes back RATE_LIMITED, which the caller counts as a failed
+            # read and eventually marks the wallet FAILED. Waiting for the
+            # Helius hour is the right answer, not failing.
+            from providers import registry as _reg
+            _z = _reg.PROVIDERS["zerion"]
+            _spent, _z.calls_today = _z.calls_today, (_z.day_budget or 300) - 1
+            try:
+                check("a provider down to its reserve is not a fallback",
+                      bf._fallback_ok(fresh), False)
+            finally:
+                _z.calls_today = _spent
             check("the worker asks before it parks, and skips only Helius",
                   all(x in inspect.getsource(bf.worker)
                       for x in ("_fallback_ok(job)", 'skip = {"helius"}')), True)

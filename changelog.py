@@ -16,6 +16,25 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.189",
+        "headline": "Early buys priced, airdrops named",
+        "fixed": [
+            "<b>An early buy has an entry MC</b>: a wallet that bought on the "
+            "launch curve — before the pool the price index covers existed — "
+            "is priced from its own buy (the SOL it paid at that hour's SOL "
+            "price). Its P&L follows. Applies to new scans.",
+        ],
+        "changed": [
+            "<b>Airdropped and transferred wallets are named</b>: 🪂 airdropped "
+            "(one transaction to 3+ wallets) or received by transfer, with the "
+            "sender — on the /scan holder card and in Discovery — instead of "
+            "\"no entry priced\".",
+            "Discovery's category tables show an <b>Also</b> column only with "
+            "what distinguishes a wallet (rich, whale, dormant, freshie, "
+            "airdropped) — no more \"no $20K+ seen\" on every row.",
+        ],
+    },
+    {
         "version": "2026.09.22.188",
         "headline": "Discovery history reads: queued even while busy",
         "fixed": [

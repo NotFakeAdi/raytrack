@@ -46,3 +46,15 @@ GeckoTerminal's `/networks/{net}/tokens/multi/{addrs}` **is** a real batch —
 one entry per token, up to 30, no pair budget, and it agreed with DexScreener
 on BONK to within 0.05%. That is the one to reach for, bearing in mind it is a
 different index from the one the cards read first.
+
+### A scan's entry price (`.189`)
+
+Candles first (`audit/prices.entry_prices`: the deepest pool, then the
+earliest). A buy the candles do not reach -- a launch-curve buy, before the
+pool the index covers existed -- is priced from ITS OWN transaction:
+`activity.net_events` reads the leg with `flows.read` (SOL + stables paid,
+fee included), and `scan._price_entries` values the SOL at that hour from
+`SOL_USDC_POOL`'s candles. `entryPriceBasis` says "candles" or "the buy".
+A wallet whose first acquisition was not a trade is `entryHow` "airdrop"
+(one tx to 3+ wallets) or "transfer" (with `entryFrom`), and has NO entry
+price -- said as what it was, never "no entry priced".

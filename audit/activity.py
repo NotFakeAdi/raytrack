@@ -31,6 +31,17 @@ def net_events(parsed: list[dict], owner: str, mint: str) -> list[dict]:
     wallet shuffling tokens between its own accounts a non-event, which is right:
     it did not buy or sell anything.
     """
+    # What each movement WAS, read from the transaction itself (.189):
+    # the SOL or stables paid for a buy -- so a buy the pool's candles do not
+    # reach (a launch-curve buy, before the pool the index knows existed)
+    # still has a price -- and, for tokens that arrived without a trade,
+    # whether it was an airdrop (one transaction handing the token to three
+    # or more wallets) or a plain transfer, and from whom. Imported here, not
+    # at the top: flows imports audit.watch.
+    try:
+        import flows as _flows
+    except Exception:                                        # noqa: BLE001
+        _flows = None
     events = []
     for tx in parsed or []:
         ts = (tx or {}).get("timestamp")
@@ -53,15 +64,39 @@ def net_events(parsed: list[dict], owner: str, mint: str) -> list[dict]:
                 delta -= amt
         if delta == 0:
             continue
-
-        events.append({
+        ev = {
             "ts": int(ts),
             "slot": tx.get("slot") or 0,
             "amount": delta,
             # A swap is a trade. A bare transfer in is an acquisition at that
             # day's price, still a cost basis, but not someone buying.
             "swap": tx.get("type") == "SWAP",
-        })
+        }
+        leg = None
+        if _flows is not None:
+            try:
+                side = "buy" if delta > 0 else "sell"
+                leg = next((l for l in (_flows.read(tx, {owner}).get("legs") or [])
+                            if l.get("mint") == mint and l.get("side") == side), None)
+            except Exception:                                # noqa: BLE001
+                leg = None
+        if leg:
+            ev["how"] = "trade"
+            if not leg.get("unpriced"):
+                ev["sol"] = float(leg.get("sol") or 0.0)
+                ev["usd_quote"] = float(leg.get("usd_quote") or 0.0)
+        elif delta > 0:
+            ins = [t for t in tx.get("tokenTransfers") or []
+                   if t.get("mint") == mint and t.get("toUserAccount")]
+            receivers = {t["toUserAccount"] for t in ins}
+            ev["how"] = "airdrop" if len(receivers) >= 3 else "transfer"
+            mine = [t for t in ins if t.get("toUserAccount") == owner]
+            if mine:
+                ev["from"] = max(mine, key=lambda t: float(t.get("tokenAmount") or 0)
+                                 ).get("fromUserAccount")
+        else:
+            ev["how"] = "transfer"
+        events.append(ev)
 
     events.sort(key=lambda e: e["ts"])
     return events

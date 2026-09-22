@@ -29586,6 +29586,80 @@ def test_every_top_wallet_of_every_run_gets_its_history_read():
                 os.environ[k] = v
 
 
+def test_an_early_buy_is_priced_from_itself_and_an_airdrop_is_named():
+    """Reported with a screenshot of a run's Freshies: "entry not priced in?
+    ... if its airdropped freshie then its a diff thing, u gotta mention
+    airdropped". Those wallets bought on the launch curve, before the pool
+    the price index covers existed, so no candle covered the moment. The buy
+    transaction says what was paid: its SOL at that hour's SOL price, over
+    the tokens it got. And a wallet that never bought -- an airdrop (one
+    transaction to 3+ wallets) or a transfer -- is said as one, with the
+    sender, never as a price that failed. The Size column showed "no $20K+
+    seen" on every row; it only names what distinguishes a wallet now."""
+    import asyncio
+    import io
+    from audit import activity, render, scan
+    W, A, MEME = "Buyr" + "b" * 40, "Drop" + "a" * 40, "Meme" + "m" * 40
+    buy = {"signature": "B1", "timestamp": 100, "type": "SWAP", "source": "PUMP_FUN",
+           "feePayer": W, "slot": 7,
+           "accountData": [{"account": W, "nativeBalanceChange": -2_000_005_000,
+                            "tokenBalanceChanges": []}],
+           "nativeTransfers": [{"fromUserAccount": W, "toUserAccount": "CURVE",
+                                "amount": 2_000_000_000}],
+           "tokenTransfers": [{"mint": MEME, "tokenAmount": 1_000_000,
+                               "fromUserAccount": "CURVE", "toUserAccount": W}]}
+    drop = {"signature": "D1", "timestamp": 90, "type": "TRANSFER", "feePayer": "SENDER",
+            "accountData": [{"account": A, "nativeBalanceChange": 0, "tokenBalanceChanges": []}],
+            "nativeTransfers": [],
+            "tokenTransfers": [{"mint": MEME, "tokenAmount": 5000, "fromUserAccount": "SENDER",
+                                "toUserAccount": x} for x in (A, "B", "C")]}
+    ev = activity.net_events([buy], W, MEME)[0]
+    check("a buy carries what it paid, from the transaction (the fee included)",
+          (ev["how"], round(ev["sol"], 3)), ("trade", 2.0))
+    ed = activity.net_events([drop], A, MEME)[0]
+    check("an airdrop is named, with its sender", (ed["how"], ed["from"]), ("airdrop", "SENDER"))
+    lone = {**drop, "tokenTransfers": drop["tokenTransfers"][:1]}
+    check("a lone transfer is a transfer, not an airdrop",
+          activity.net_events([lone], A, MEME)[0]["how"], "transfer")
+
+    class Ix:
+        def __init__(self, fn, meta):
+            self.price_at, self.meta = fn, meta
+
+    async def fake_prices(web, market, stamps, net="solana"):
+        if (market or {}).get("pairAddress") == scan.SOL_USDC_POOL:
+            return Ix(lambda ts: 150.0, {})
+        return Ix(lambda ts: 0.002 if ts >= 500 else None, {"coveredFrom": 500})
+    holders = [{"owner": W, "amount": 1_000_000 * 10 ** 6, "entryTs": 100,
+                "activity": activity._summarise([buy], W, MEME, False)},
+               {"owner": A, "amount": 5000 * 10 ** 6, "entryTs": 90,
+                "activity": activity._summarise([drop], A, MEME, False)}]
+    saved = scan.entry_prices
+    scan.entry_prices = fake_prices
+    try:
+        meta = asyncio.run(scan._price_entries(None, holders, {"decimals": 6},
+                                               {"marketCap": 2e6, "priceUsd": 0.002}))
+    finally:
+        scan.entry_prices = saved
+    b, d = holders
+    check("the early buy is priced from itself: 2 SOL at $150 for 1M tokens",
+          (round(b["entryMcap"], -3), b["entryPriceBasis"], b["entryHow"]), (300_000, "the buy", "buy"))
+    check("and its P&L follows", round(b["pnlPct"]), 567)
+    check("the airdrop has no entry price, and says why",
+          (d.get("entryMcap"), d["entryPriceMiss"], d["entryHow"], d["entryFrom"]),
+          (None, "airdropped, not bought", "airdrop", "SENDER"))
+    check("the run counts entries priced from their own transactions", meta["fromTransactions"], 1)
+    card = render.wallet({"rank": 3, "owner": A, "chain": "solana", "labels": ["fresh"],
+                          "entryHow": "airdrop", "entryFrom": "SENDER",
+                          "entryPriceMiss": "airdropped, not bought", "positionUsd": 10.0}, 0, 1)
+    check("the holder card names the airdrop and the sender",
+          "Entry 🪂 <b>airdropped</b> <i>— not bought, from SENDER</i>" in card, True)
+    page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    check("the page names an airdrop and a transfer, and never 'no $20K+ seen'",
+          ('"🪂 airdropped"' in page and "received, not bought" in page
+           and "no $20K+ seen" not in page and "alsoOf(w, cat)" in page), True)
+
+
 def test_an_older_run_is_shown_through_the_top_wallet_rule():
     """Reported with a screenshot: run #3, recorded before the rule, listed
     all 40 kept holders under "Notable" with no reason. Every run is shown

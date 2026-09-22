@@ -1491,6 +1491,13 @@ def wallet(h: dict, index: int, total: int) -> str:
         T.append(("Entry <i>first</i> " if first else "Entry ")
                  + f"<b>{money(h['entryMcap'])}</b> MC"
                  + (f" · <b>{moved(since)}</b> since" if since is not None else ""))
+    elif h.get("entryHow") in ("airdrop", "transfer"):
+        # Not a buy, so there is no entry price to miss (.189): an airdropped
+        # freshie is a different thing from one that paid, and says so.
+        src = f", from {esc(_short_addr(h['entryFrom']))}" if h.get("entryFrom") else ""
+        T.append("Entry " + ("🪂 <b>airdropped</b>" if h["entryHow"] == "airdrop"
+                             else "<b>received by transfer</b>")
+                 + f" <i>— not bought{src}</i>")
     else:
         T.append("Entry " + miss(h.get("entryPriceMiss") or "not priced"))
     if avg and (h.get("buys") or 1) > 1:

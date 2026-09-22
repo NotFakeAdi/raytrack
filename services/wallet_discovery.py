@@ -1554,6 +1554,12 @@ def rows_from_scan(result: dict) -> tuple[list, dict]:
                 "buys": h.get("buys"), "sells": h.get("sells"),
                 "entry_mcap": h.get("entryMcap"),
                 "entry_ts": h.get("entryTs"),
+                # How it came to hold the token and how the entry was priced
+                # (.189): "buy", "airdrop" or "transfer"; "candles" or "the buy".
+                "entry_how": h.get("entryHow"),
+                "entry_from": h.get("entryFrom"),
+                "entry_price_basis": h.get("entryPriceBasis"),
+                "entry_miss": h.get("entryPriceMiss"),
                 "pnl_pct": h.get("pnlPct"),
                 "net_usd": pnl.get("netUsd"),
                 "realised_usd": pnl.get("realisedUsd"),

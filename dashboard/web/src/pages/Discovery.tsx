@@ -14,7 +14,7 @@
 // table — the top of the page answers "did this find anything", and the
 // evidence panel answers "why this wallet" without a click.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { ApiError, api } from "../lib/api";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
@@ -121,6 +121,11 @@ interface DWallet {
       first_tx_ts?: number | null; last_tx_ts?: number | null;
       entry_ts?: number | null; position_usd?: number | null;
       reasons?: unknown[];
+      /** How it came to hold the token (.189): bought, airdropped (one
+       *  transaction to 3+ wallets) or received by transfer; and whether the
+       *  entry was priced from the pool's candles or from the buy itself. */
+      entry_how?: "buy" | "airdrop" | "transfer" | null; entry_from?: string | null;
+      entry_price_basis?: "candles" | "the buy" | null; entry_miss?: string | null;
     };
   }) | null;
   performance: Record<string, number | string | null> | null;
@@ -195,8 +200,15 @@ const catLabel = (c: string) => (CAT_TILE.find(([k]) => k === c)?.[2] ?? c.repla
 const catsOf = (w: DWallet): string[] => w.groups ?? (w.category ? w.category.split("_") : []);
 /** A wallet's own combination, as a label: "dormant whale". */
 const comboOf = (w: DWallet) => (w.category ? w.category.replace(/_/g, " ") : null);
-const SIZE_ICON: Record<string, string> = { whale: "🐋 whale", rich: "💰 rich" };
-const BEHAVIOUR_ICON: Record<string, string> = { dormant: "💤 dormant", freshie: "🟢 freshie" };
+const GROUP_ICON: Record<string, string> = { whale: "🐋 whale", rich: "💰 rich",
+                                             dormant: "💤 dormant", freshie: "🟢 freshie" };
+const HOW_ICON: Record<string, string> = { airdrop: "🪂 airdropped", transfer: "↘ received" };
+/** What else a wallet is, beside the group being looked at -- only the words
+ *  that distinguish it (.189: "just mention if rich or dormant or freshie"),
+ *  and how it got the token when that was not a buy. Nothing when nothing. */
+const alsoOf = (w: DWallet, cat: string): string =>
+  [...catsOf(w).filter((g) => g !== cat).map((g) => GROUP_ICON[g]),
+   HOW_ICON[w.token_metrics?.scan?.entry_how ?? ""]].filter(Boolean).join(" · ");
 
 function reasonsOf(w: DWallet): string[] {
   // Runs recorded in .165-.167 stored the classifier's {label, text}
@@ -843,7 +855,7 @@ export default function Discovery() {
               </p>
             )}
             {scope === "qualified" && cat !== "all" ? (
-              <CategoryTable cat={cat} rows={rows.filter((r) => catsOf(r).includes(cat))}
+              <CategoryTable cat={cat} rows={rows.filter((r) => catsOf(r).includes(cat))} records={records}
                              run={run} onPeek={(w) => peek("wallet", w.chain, w.wallet)} />
             ) : scope === "qualified" ? (
               <Table
@@ -862,7 +874,7 @@ export default function Discovery() {
                     <WalletLink key="w" chain={w.chain} address={w.wallet}
                                 from={run ? `discovery:${run.id}` : "discovery"} />,
                     cats.length
-                      ? <Badge key="c" tone="info">{comboOf(w)}</Badge>
+                      ? <Badge key="c" tone="info">{comboOf(w)}{w.token_metrics?.scan?.entry_how === "airdrop" ? " · airdropped" : ""}</Badge>
                       : because.some((b) => b.startsWith("top wallet"))
                         ? <Badge key="c" tone="ok">top wallet</Badge>
                         : <span key="c" className="muted">not recorded</span>,
@@ -901,82 +913,90 @@ export default function Discovery() {
 
 /** One category's own evidence (hardening brief, Part 15). Only facts the
  *  scan read; a missing one says so. */
-function CategoryTable({ cat, rows, run, onPeek }: {
-  cat: Cat; rows: DWallet[]; run: Run; onPeek: (w: DWallet) => void;
+function CategoryTable({ cat, rows, run, onPeek, records }: {
+  cat: Cat; rows: DWallet[]; run: Run; onPeek: (w: DWallet) => void; records?: Records | null;
 }) {
   const from = `discovery:${run.id}`;
-  const entryMc = (w: DWallet) => w.token_metrics?.scan?.entry_mcap ?? null;
   const pos = (w: DWallet) => (w.token_metrics?.usd as number | undefined) ?? null;
   const empty = `No ${catLabel(cat).toLowerCase()} among this run's top wallets.`;
   const wallet = (w: DWallet) => <WalletLink key="w" chain={w.chain} address={w.wallet} from={from} />;
   const actions = (w: DWallet) => <WalletRowActions key="a" chain={w.chain} address={w.wallet} />;
-  if (cat === "whale" || cat === "rich") {
-    return (
-      <Table
-        head={["Wallet", "Also", "Holding", "Wallet value", "Entry MC", "MC at scan", "PnL here", "Why", ""]}
-        onRow={(i) => onPeek(rows[i])} empty={empty}
-        rows={rows.map((w) => [
-          wallet(w),
-          <span key="b" className="small">{catsOf(w).map((g) => BEHAVIOUR_ICON[g]).filter(Boolean).join(" · ") || "—"}</span>,
-          <Fact key="p" v={pos(w) != null ? usd(pos(w)) : null} />,
-          <Fact key="v" v={w.token_metrics?.scan?.worth_usd != null ? usd(w.token_metrics.scan.worth_usd) : null} />,
-          <Fact key="e" v={entryMc(w) != null ? usd(entryMc(w)) : null} missing="no entry priced" />,
-          <Fact key="m" v={typeof run.token_context?.mcap === "number" ? usd(run.token_context.mcap as number) : null} />,
-          <PnlHere key="pnl" w={w} />,
-          <span key="y" className="small">{reasonsOf(w).find((r) => /hold|worth|\$/.test(r)) ?? reasonsOf(w)[0] ?? "no reason recorded"}</span>,
-          actions(w),
-        ])}
-      />
-    );
-  }
-  const size = (w: DWallet) => {
-    const s = catsOf(w).map((g) => SIZE_ICON[g]).find(Boolean);
-    return <Fact key="z" v={s ?? null} missing="no $20K+ seen" />;
+  // The entry MC, or what the wallet's entry actually was (.189: "entry not
+  // priced in?"). The scan's price -- from the pool's candles, or from the buy
+  // transaction itself when the candles do not reach it (a launch-curve buy)
+  // -- then RayTrack's ledger once the wallet's history is read; an airdrop or
+  // a transfer is said as one, never as a price that failed.
+  const entry = (w: DWallet) => {
+    const sc = w.token_metrics?.scan ?? {};
+    if (sc.entry_mcap != null) {
+      return <span key="e" title={sc.entry_price_basis === "the buy" ? "priced from its own buy transaction" : "the pool's price at its first buy"}>
+        {usd(sc.entry_mcap)}</span>;
+    }
+    const led = records?.rows[w.wallet];
+    if (led?.entry_mcap != null && led.entry_from === "ledger") {
+      return <span key="e" title="from its trade history">{usd(led.entry_mcap)}</span>;
+    }
+    if (sc.entry_how === "airdrop") return <span key="e">🪂 airdropped</span>;
+    if (sc.entry_how === "transfer") {
+      return <span key="e" title={sc.entry_from ? `sent by ${sc.entry_from}` : undefined}>received, not bought</span>;
+    }
+    return <span key="e" className="muted small"
+                 title="The pool's price history does not reach this buy (usually an early buy on the launch curve). Scans from .189 price it from the buy transaction itself; this run is older.">
+      {sc.entry_miss ?? "early buy, not priced"}</span>;
   };
-  if (cat === "dormant") {
-    return (
-      <Table
-        head={["Wallet", "Size", "Silent for", "Last active", "Woke → bought", "Bought", "Holding", "Entry MC", "PnL here", ""]}
-        onRow={(i) => onPeek(rows[i])} empty={empty}
-        rows={rows.map((w) => {
-          const sc = w.token_metrics?.scan ?? {};
-          const gap = sc.dormant_gap_sec ?? (sc.dormant_gap_days != null ? sc.dormant_gap_days * 86400 : null);
-          return [
-            wallet(w),
-            size(w),
-            <Fact key="g" v={gap != null ? dur(gap) : null} missing="gap not measured" />,
-            <Fact key="l" v={sc.last_active_before_ts ? stamp(sc.last_active_before_ts) : null} missing="older run" />,
-            <Fact key="k" v={sc.woke_sec != null ? (sc.woke_sec === 0 ? "bought first" : dur(sc.woke_sec)) : null} missing="older run" />,
-            <Fact key="b" v={sc.entry_ts ? stamp(sc.entry_ts) : null} />,
-            <Fact key="p" v={pos(w) != null ? usd(pos(w)) : null} />,
-            <Fact key="e" v={entryMc(w) != null ? usd(entryMc(w)) : null} missing="no entry priced" />,
-            <PnlHere key="pnl" w={w} />,
-            actions(w),
-          ];
-        })}
-      />
-    );
-  }
-  return (
+  // The "Also" column only when some wallet in the table has something to say.
+  const withAlso = rows.some((w) => alsoOf(w, cat));
+  const also = (w: DWallet) => <span key="z" className="small">{alsoOf(w, cat)}</span>;
+  const cols = (head: string[], cells: (w: DWallet) => ReactNode[]) => (
     <Table
-      head={["Wallet", "Size", "Age at buy", "First activity", "Bought", "Transactions", "Holding", "Entry MC", "PnL here", ""]}
+      head={withAlso ? [head[0], "Also", ...head.slice(1)] : head}
       onRow={(i) => onPeek(rows[i])} empty={empty}
-      rows={rows.map((w) => {
-        const sc = w.token_metrics?.scan ?? {};
-        const age = sc.first_tx_ts && sc.entry_ts ? Math.max(0, sc.entry_ts - sc.first_tx_ts) : null;
-        return [
-          wallet(w),
-          size(w),
-          <Fact key="a" v={age != null ? (age < 60 ? "bought first" : dur(age)) : null} missing="older run" />,
-          <Fact key="f" v={sc.first_tx_ts ? stamp(sc.first_tx_ts) : null} missing="older run" />,
-          <Fact key="b" v={sc.entry_ts ? stamp(sc.entry_ts) : null} />,
-          <Fact key="t" v={sc.tx_count != null ? num(sc.tx_count) : null} />,
-          <Fact key="p" v={pos(w) != null ? usd(pos(w)) : null} />,
-          <Fact key="e" v={entryMc(w) != null ? usd(entryMc(w)) : null} missing="no entry priced" />,
-          <PnlHere key="pnl" w={w} />,
-          actions(w),
-        ];
-      })}
+      rows={rows.map((w) => { const c = cells(w); return withAlso ? [c[0], also(w), ...c.slice(1)] : c; })}
     />
   );
+  if (cat === "whale" || cat === "rich") {
+    return cols(["Wallet", "Holding", "Wallet value", "Entry MC", "MC at scan", "PnL here", "Why", ""], (w) => [
+      wallet(w),
+      <Fact key="p" v={pos(w) != null ? usd(pos(w)) : null} />,
+      <Fact key="v" v={w.token_metrics?.scan?.worth_usd != null ? usd(w.token_metrics.scan.worth_usd) : null} />,
+      entry(w),
+      <Fact key="m" v={typeof run.token_context?.mcap === "number" ? usd(run.token_context.mcap as number) : null} />,
+      <PnlHere key="pnl" w={w} />,
+      <span key="y" className="small">{reasonsOf(w).find((r) => /hold|worth|\$/.test(r)) ?? reasonsOf(w)[0] ?? "no reason recorded"}</span>,
+      actions(w),
+    ]);
+  }
+  if (cat === "dormant") {
+    return cols(["Wallet", "Silent for", "Last active", "Woke → bought", "Bought", "Holding", "Entry MC", "PnL here", ""], (w) => {
+      const sc = w.token_metrics?.scan ?? {};
+      const gap = sc.dormant_gap_sec ?? (sc.dormant_gap_days != null ? sc.dormant_gap_days * 86400 : null);
+      return [
+        wallet(w),
+        <Fact key="g" v={gap != null ? dur(gap) : null} missing="gap not measured" />,
+        <Fact key="l" v={sc.last_active_before_ts ? stamp(sc.last_active_before_ts) : null} missing="older run" />,
+        <Fact key="k" v={sc.woke_sec != null ? (sc.woke_sec === 0 ? "bought first" : dur(sc.woke_sec)) : null} missing="older run" />,
+        <Fact key="b" v={sc.entry_ts ? stamp(sc.entry_ts) : null} />,
+        <Fact key="p" v={pos(w) != null ? usd(pos(w)) : null} />,
+        entry(w),
+        <PnlHere key="pnl" w={w} />,
+        actions(w),
+      ];
+    });
+  }
+  return cols(["Wallet", "Age at buy", "First activity", "Bought", "Transactions", "Holding", "Entry MC", "PnL here", ""], (w) => {
+    const sc = w.token_metrics?.scan ?? {};
+    const age = sc.first_tx_ts && sc.entry_ts ? Math.max(0, sc.entry_ts - sc.first_tx_ts) : null;
+    const first = sc.entry_how === "airdrop" ? "airdropped first" : sc.entry_how === "transfer" ? "received first" : "bought first";
+    return [
+      wallet(w),
+      <Fact key="a" v={age != null ? (age < 60 ? first : dur(age)) : null} missing="older run" />,
+      <Fact key="f" v={sc.first_tx_ts ? stamp(sc.first_tx_ts) : null} missing="older run" />,
+      <Fact key="b" v={sc.entry_ts ? stamp(sc.entry_ts) : null} />,
+      <Fact key="t" v={sc.tx_count != null ? num(sc.tx_count) : null} />,
+      <Fact key="p" v={pos(w) != null ? usd(pos(w)) : null} />,
+      entry(w),
+      <PnlHere key="pnl" w={w} />,
+      actions(w),
+    ];
+  });
 }

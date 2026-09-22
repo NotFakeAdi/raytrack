@@ -232,6 +232,11 @@ async def run_scan(mint: str, raw_params: dict | None = None, on_progress=None) 
                           cache_hits=cache_hits, elapsed=round(time.time() - started))
 
 
+# Raydium's SOL/USDC pool: SOL's own price at any hour, for pricing a buy from
+# the SOL it paid (GeckoTerminal indexes it; its base token is SOL).
+SOL_USDC_POOL = "58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2"
+
+
 async def _price_entries(web, holders, token, market):
     """Entry price and the market cap it implies, onto every holder.
 
@@ -241,7 +246,40 @@ async def _price_entries(web, holders, token, market):
     $2M market cap shown elsewhere in the same report.
     """
     index = await entry_prices(web, market, [x["entryTs"] for x in holders])
-    if not index:
+    candle = index.price_at if index else (lambda ts: None)
+
+    # Every buy the candles cannot price is priced from its own transaction
+    # (.189): the SOL it paid at SOL's price that hour, plus any stables, over
+    # the tokens it got. Reported with a screenshot of freshies reading "no
+    # entry priced": they bought on the launch curve, before the pool the
+    # index covers existed, so no candle covered the moment -- but the buy
+    # itself says exactly what was paid. One more GeckoTerminal read for
+    # SOL's own price, only when a buy needs it.
+    need = [e for x in holders for e in ((x.get("activity") or {}).get("events") or [])
+            if e.get("sol") and not candle(e["ts"])]
+    sol_at = lambda ts: None
+    if need:
+        sol_index = await entry_prices(web, {"pairAddress": SOL_USDC_POOL},
+                                       [e["ts"] for e in need])
+        if sol_index:
+            sol_at = sol_index.price_at
+    own: dict = {}
+    for x in holders:
+        for e in (x.get("activity") or {}).get("events") or []:
+            if e.get("how") != "trade" or not e.get("amount"):
+                continue
+            sol_px = sol_at(e["ts"]) if e.get("sol") else None
+            if e.get("sol") and not sol_px:
+                continue
+            usd = (e.get("sol") or 0.0) * (sol_px or 0.0) + (e.get("usd_quote") or 0.0)
+            if usd > 0:
+                e["pxUsd"] = usd / abs(e["amount"])
+                own.setdefault(e["ts"], e["pxUsd"])
+
+    def price_at(ts):
+        return candle(ts) or own.get(ts)
+
+    if not index and not own:
         for x in holders:
             x["entryPriceMiss"] = "no indexed pool for this token"
         return None
@@ -254,35 +292,55 @@ async def _price_entries(web, holders, token, market):
 
     for x in holders:
         balance = x["amount"] / (10 ** decimals)
-        x["pnl"] = value_activity(x.get("activity"), index.price_at,
+        x["pnl"] = value_activity(x.get("activity"), price_at,
                                   balance=balance, spot=spot)
-        x["record"] = closed_trades(x.get("activity"), index.price_at)
+        x["record"] = closed_trades(x.get("activity"), price_at)
         x["trades"] = [{
             "ts": e["ts"], "amount": e["amount"],
-            "mcap": (index.price_at(e["ts"]) * basis) if (index.price_at(e["ts"]) and basis) else None,
-            "usd": (abs(e["amount"]) * index.price_at(e["ts"])) if index.price_at(e["ts"]) else None,
+            "mcap": (price_at(e["ts"]) * basis) if (price_at(e["ts"]) and basis) else None,
+            "usd": (abs(e["amount"]) * price_at(e["ts"])) if price_at(e["ts"]) else None,
         } for e in ((x.get("activity") or {}).get("events") or [])]
 
-        entry = index.price_at(x["entryTs"])
+        # How the wallet came to hold it: its FIRST acquisition. An airdrop or
+        # a transfer is not a buy and has no entry price -- said as what it
+        # was, never as a price that failed to load.
+        first = next((e for e in ((x.get("activity") or {}).get("events") or [])
+                      if e["amount"] > 0), None)
+        if first and first.get("how") in ("airdrop", "transfer"):
+            x["entryHow"] = first["how"]
+            x["entryFrom"] = first.get("from")
+        elif first and first.get("how") == "trade":
+            x["entryHow"] = "buy"
+        entry = candle(x["entryTs"])
+        entry_basis = "candles" if entry else None
+        if not entry and first and first.get("pxUsd"):
+            entry, entry_basis = first["pxUsd"], "the buy"
         if not entry:
+            if x.get("entryHow") in ("airdrop", "transfer"):
+                x["entryPriceMiss"] = ("airdropped, not bought" if x["entryHow"] == "airdrop"
+                                       else "received by transfer, not bought")
+                continue
             # Say which kind of "no price" this is. The usual cause is age:
             # GeckoTerminal keeps roughly 190 days of candles whatever the pool,
             # so a holder who bought a year ago has no price to look up and
             # never will. That is a fact about the data, not a failure, and
             # "not priced" on its own reads like something broke.
-            covered = index.meta.get("coveredFrom") or 0
-            x["entryPriceMiss"] = ("older than price history"
+            covered = (index.meta.get("coveredFrom") or 0) if index else 0
+            x["entryPriceMiss"] = ("no indexed pool for this token" if not index
+                                   else "older than price history"
                                    if x["entryTs"] and covered and x["entryTs"] < covered
                                    else "no candles cover that moment")
             continue
         priced += 1
         x["entryPriceUsd"] = entry
+        x["entryPriceBasis"] = entry_basis
         x["entryMcap"] = entry * basis if basis else None
         # Change in the token's price since they walked in. Not their realised
         # P&L: we cannot see what they bought at, only when.
         x["pnlPct"] = (spot / entry - 1) * 100 if spot else None
 
-    return {**index.meta, "priced": priced,
+    return {**(index.meta if index else {}), "priced": priced,
+            "fromTransactions": sum(1 for x in holders if x.get("entryPriceBasis") == "the buy"),
             "basis": "marketcap" if (mc and price) else "supply"}
 
 
@@ -452,6 +510,9 @@ def _serialise(*, token, market, holders, page, circulating, params, pricing,
             "entryPriceUsd": x.get("entryPriceUsd"),
             "entryMcap": round(x["entryMcap"]) if x.get("entryMcap") else None,
             "entryPriceMiss": x.get("entryPriceMiss"),
+            "entryPriceBasis": x.get("entryPriceBasis"),
+            "entryHow": x.get("entryHow"),
+            "entryFrom": x.get("entryFrom"),
             "wokeSec": x.get("wokeSec"),
             "pnlPct": round(x["pnlPct"], 1) if x.get("pnlPct") is not None else None,
             "positionUsd": round(ui_amount * spot) if spot else None,

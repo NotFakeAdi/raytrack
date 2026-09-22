@@ -3093,8 +3093,9 @@ def test_a_notable_wallet_shows_what_it_actually_paid():
     check("and how many buys it averages", "across 34 buys" in card, True)
     check("measured against what it still holds",
           "on what it still holds" in card, True)
+    # .181: labels plain, values bold (the card is sectioned like every card).
     check("the first entry is marked as the first",
-          "<b>Entry</b> <i>first</i>" in card, True)
+          "Entry <i>first</i> <b>" in card, True)
 
     # One buy: the average IS the entry, and saying it twice is noise.
     once = render.wallet({**row, "buys": 1, "sells": 0}, 0, 1)
@@ -4808,7 +4809,7 @@ def test_an_evm_scan_prices_the_entries_it_can():
     check("an entry with no move states the entry and stops",
           "mc, " in render.wallet(priced, 0, 1), False)
     check("and one with a move states both",
-          "-62% since" in render.wallet({**priced, "pnlPct": -62.0}, 0, 1), True)
+          "-62%</b> since" in render.wallet({**priced, "pnlPct": -62.0}, 0, 1), True)
 
 
 def test_an_evm_wallet_has_a_trading_record_of_its_own():
@@ -30921,6 +30922,41 @@ def test_dust_transfers_are_counted_not_listed():
     check("under $10 is dust", (wt._is_dust(5.0), wt._is_dust(9.99, None)), (True, True))
     check("$10 and up is listed", wt._is_dust(12.0, 3.0), False)
     check("an unpriced transfer is not called dust", wt._is_dust(None, None), False)
+
+
+def test_telegram_cards_read_at_a_glance():
+    """Reported with a screenshot of a /scan holder card: "if I have to see
+    about the wallet, I have to read each and everything -- it's not visible
+    as distinguished". Labels were bold and values italic, and the sections
+    ran together. Every card now opens its sections with an icon and a caps
+    title (`sec`) and prints facts as label plain, VALUE bold (`kv`), with a
+    missing value said as a short italic reason (`miss`)."""
+    import time
+    from audit import render
+    now = int(time.time())
+    h = {"rank": 16, "owner": "E" * 44, "chain": "solana",
+         "labels": ["dormant_10d", "shrimp"], "pct": 1.81, "positionUsd": None,
+         "entryMcap": None, "entryPriceMiss": "no indexed pool for this token",
+         "buys": 1, "sells": 0, "dormantGapSec": 37 * 86400,
+         "lastActiveBeforeTs": now - 40 * 86400,
+         "gmgn": {"winRate": None, "statsKnown": True, "tokens": 2,
+                  "realisedUsd": 0.0, "unrealisedUsd": -327.0, "netUsd": -327.0},
+         "usdKnown": True, "usdTotal": 1600, "positionCount": 3,
+         "positions": [{"symbol": "SOL", "usd": 1580}],
+         "rating": {"band": "thin", "score": 34, "notes": []}}
+    card = render.wallet(h, 0, 4)
+    check("the holder card is four labelled sections",
+          all(x in card for x in ("📍 <b>ON THIS TOKEN</b>", "📊 <b>LAST 30 DAYS</b>",
+                                  "💰 <b>WALLET</b>")), True)
+    check("values are bold, labels plain",
+          ("<b>1.81%</b> of float" in card and "Net worth <b>$1.6k</b>" in card
+           and "Idle <b>" in card and "Net <b>−$327</b>" in card), True)
+    check("a missing value is its reason, in italic", "<i>no indexed pool for this token</i>" in card, True)
+    check("and no label is bold any more", "<b>Holds</b>" in card or "<b>Entry</b>" in card, False)
+    row = {"wallet": "W" * 44, "gapSec": 47 * 86400, "buyUsd": 4200.0, "at": now}
+    dorm, _ = render.dormant_card("ZCAT", "M" * 44, [row])
+    check("a dormant row leads with the sleep and the size, both bold",
+          "<b>47 days</b> asleep · bought <b>$4.2k</b>" in dorm.replace("💤 ", ""), True)
 
 
 @_restores_admin_env

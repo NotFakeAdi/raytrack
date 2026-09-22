@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.181",
+        "headline": "Telegram cards you can read at a glance",
+        "changed": [
+            "<b>/scan wallet pages are sectioned</b> — 📍 on this token, 📊 last "
+            "30 days, 💰 wallet, then the verdict — one fact per line with the "
+            "value in bold, so you find numbers without reading sentences.",
+            "The <b>/scan summary</b>, <b>/walletcheck</b> and <b>/dormantlist</b> "
+            "follow the same pattern: values bold, missing values said "
+            "briefly, the size of each dormant buy on its first line.",
+        ],
+    },
+    {
         "version": "2026.09.22.180",
         "headline": "The wallet page is back to the layout you chose",
         "changed": [

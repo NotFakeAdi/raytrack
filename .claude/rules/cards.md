@@ -65,3 +65,13 @@ needs a shared non-service funder in the slot window; a bare same-slot group
 is COORDINATED ACTIVITY; a funding cluster from one scan is at most POSSIBLE
 CLUSTER. The service list is `audit/known_services.py` -- `intel/funding.py`
 imports it; never add a second list, and never add an address from volume.
+
+### The card format (`.181`)
+
+Every card reads at a glance: sections open with `render.sec(icon, TITLE,
+scope)`, every fact is one row -- label plain, VALUE bold (`render.kv`), a
+missing value is a short italic reason (`render.miss`), never a bold label
+beside an italic value (reported: "I have to read each and everything").
+The event or the main number leads; the verdict closes in 2-3 terse lines.
+`test_telegram_cards_read_at_a_glance` pins the holder card and dormant rows.
+

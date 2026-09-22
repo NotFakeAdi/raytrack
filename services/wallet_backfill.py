@@ -82,8 +82,20 @@ DISCOVERY_PASS_PAGES = 3          # pages per pass for a Discovery wallet
 
 def solana_background_pages_per_hour() -> int:
     """Helius history pages an hour for reads nobody is waiting on (priority
-    3 and below). Each page is two Helius calls: signatures, then parse."""
-    return _int_env("BACKFILL_SOLANA_PAGES_PER_HOUR", 20)
+    3 and below). Each page is two Helius calls: signatures, then parse.
+
+    40 since .195, measured rather than guessed, because CLAUDE.md's gate for
+    raising this is Helius's own 429 count: 77 rate limits in 18,901 calls,
+    0.4%. At 20 pages this path spent about 960 Helius calls a day against
+    that 18,901 -- 5% of what the key already carries -- while 43 Discovery
+    wallets sat queued for over an hour each. 40 pages is ~1,900 a day, still
+    a tenth of the key's traffic.
+
+    Lower it with BACKFILL_SOLANA_PAGES_PER_HOUR (no deploy needed) if the
+    429 count on /health climbs: the same key carries the wallet webhooks,
+    and an alert missed costs more than a history page delayed.
+    """
+    return _int_env("BACKFILL_SOLANA_PAGES_PER_HOUR", 40)
 
 
 def discovery_max_total_pages() -> int:

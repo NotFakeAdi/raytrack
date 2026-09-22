@@ -16,7 +16,7 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
-        "version": "2026.09.23.194",
+        "version": "2026.09.23.195",
         "headline": "Cards with cents in them stopped arriving, and the idle providers now work",
         "fixed": [
             "<b>A card with any amount under a dollar in it never arrived.</b> "
@@ -41,6 +41,10 @@ RELEASES = [
             "<b>And those providers stop before their daily limit</b>, so a "
             "wallet nobody could read today waits for tomorrow instead of "
             "being marked unreadable.",
+            "<b>Wallet histories are read twice as fast.</b> The hourly "
+            "pace for background reads was set conservatively and never "
+            "revisited; Helius is refusing 0.4% of calls, so it is now 40 "
+            "pages an hour instead of 20.",
             "<b>Four of these release notes never reached you.</b> The notes "
             "for 22 September (.177, .179, .182 and .189) each wrote "
             "<i>P&amp;L</i> with a bare &amp;, which Telegram cannot parse, "

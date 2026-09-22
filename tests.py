@@ -30663,9 +30663,11 @@ def test_discovery_keeps_what_its_category_tabs_show():
           (sc["last_active_before_ts"], sc["dormant_gap_sec"], sc["woke_sec"],
            sc["first_tx_ts"]), (100_000, 900_000, 120, 500_000))
     page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
-    check("the page has All / Whales / Dormants / Freshies tabs",
-          all(w in page for w in ('["whale", "Whales"]', '["dormant", "Dormants"]',
-                                  '["freshie", "Freshies"]')), True)
+    # .177: the three categories are tiles above the results, first thing
+    # under the run -- a toggle inside the table read as "no trace of them".
+    check("the page has Whales / Dormants / Freshies / All tiles",
+          all(w in page for w in ('["whale", "🐋", "Whales"]', '["dormant", "💤", "Dormants"]',
+                                  '["freshie", "🟢", "Freshies"]', '"All top wallets"]')), True)
     check("and a tab filters the loaded rows rather than fetching",
           "rows.filter((r) => catsOf(r).includes(cat))" in page, True)
 
@@ -30777,6 +30779,62 @@ def test_no_core_module_uses_a_name_it_never_defined():
     bad = [l for l in out.getvalue().splitlines()
            if "undefined name" in l or "referenced before assignment" in l]
     check("no core module uses a name it never defined", bad, [])
+
+
+def test_the_wallet_page_is_one_compact_screen():
+    """Reported with screenshots: the wallet page "occupies the whole space
+    with big fonts" for information "not that big a deal" -- two half-page
+    sighting panels, 24px figure cards, five holding cards with a paragraph
+    each, a Peak MC column of dashes, and an eleven-control header. The eye
+    goes to the CA, the wallet, the market cap and the why first. And the
+    sighting's "Entry MC" of a scanned whale was the cap AT THE SCAN ($910K)
+    where the wallet bought at $250K."""
+    import io
+    from services import wallet_terminal as wt
+    scan = wt._observation_row({"source": "discovery", "alert_type": "wallet_discovery",
+                                "evidence": {}, "token_context": {"mcap": 910_000.0,
+                                                                  "liquidity": 88_000.0}})
+    check("a scan sighting does not take the scan-time cap as its entry",
+          (scan["entry_mcap"], scan["entry_liquidity"], scan["mcap_at_sighting"]),
+          (None, None, 910_000.0))
+    alert = wt._observation_row({"source": "alert", "alert_type": "whale",
+                                 "evidence": {}, "token_context": {"mcap": 500_000.0}})
+    check("an alert sighting still does -- it fired at the buy",
+          alert["entry_mcap"], 500_000.0)
+    comp = io.open("dashboard/web/src/components/WalletIntel.tsx", encoding="utf-8").read()
+    fb = comp[comp.index("export function FoundBecause"):comp.index("// ----------------------------------------------------------- the money row --")]
+    check("why-this-wallet is one table led by token and CA, why and entry MC",
+          ('title="Why this wallet"' in fb and '"Token · CA", "Why", "When", "Bought", "Entry MC"' in fb),
+          True)
+    money = comp[comp.index("export function FinancialSnapshot"):comp.index("export function Performance(")]
+    pnl = comp[comp.index("export function PnlPanel"):]
+    check("money and P&L use the compact strip, not the 24px cards",
+          ("kpi-strip" in money and "fin-hero" not in money
+           and "kpi-strip" in pnl and "fin-hero" not in pnl), True)
+    hold = comp[comp.index("export function TopHoldings"):comp.index("export function ReconciliationNotes")]
+    check("holdings are a table with their notes on hover",
+          ("<Table" in hold and "holding-cards" not in hold and "title={note}" in hold), True)
+    check("an all-empty Peak MC column is dropped",
+          "...(hasPeak ? [\"Peak MC\"] : [])" in comp, True)
+    check("and the provenance notes fold away", 'className="fold-note"' in comp, True)
+    page = io.open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()
+    head = page[page.index('<div className="detail-actions">'):page.index('<nav className="section-jump"')]
+    check("the header is a few buttons and one menu",
+          head.index('className="more-menu"') < head.index("<StatusControl"), True)
+
+
+def test_an_open_tab_says_when_the_server_has_moved_on():
+    """Reported "still no trace" of Discovery's categories after they shipped:
+    the bundle on the server had them; a tab open since before the deploy ran
+    the old one, and a single-page app never reloads itself. The admin
+    /health now carries the release and the status bar offers a reload when
+    it changes under the tab."""
+    import io
+    api = io.open("dashboard/api.py", encoding="utf-8").read()
+    check("the admin health payload names the release", '"release": _release(),' in api, True)
+    bar = io.open("dashboard/web/src/components/StatusBar.tsx", encoding="utf-8").read()
+    check("the status bar compares it with the release the tab loaded",
+          "d.release !== loadedRelease" in bar and "window.location.reload()" in bar, True)
 
 
 @_restores_admin_env

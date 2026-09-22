@@ -972,6 +972,14 @@ def _api_usage(hours: int):
             "series": query_service.usage_series(hours=hours).get("series", [])}
 
 
+def _release() -> str | None:
+    try:
+        import changelog
+        return changelog.VERSION
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
 @router.get("/health")
 def health(authorization: str | None = Header(default=None)):
     _auth(authorization)
@@ -1054,6 +1062,10 @@ def health(authorization: str | None = Header(default=None)):
                                            for p in pipelines)
                     else "HEALTHY"),
         "store": datastore.health(),
+        # The running release, so an open dashboard can see it is older than
+        # the server: a tab kept open across a deploy runs the old bundle
+        # until reloaded, and looked like the new release had not shipped.
+        "release": _release(),
         "db_latency_ms": db_ms,
         "db_error": db_error,
         "explorers": evm.explorer_health(),

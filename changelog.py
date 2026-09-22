@@ -16,6 +16,25 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.177",
+        "headline": "A one-screen wallet page; Discovery categories up front",
+        "changed": [
+            "<b>The wallet page fits on a screen</b>: why this wallet is one "
+            "row (token, CA, why, entry MC, position now); money and P&L are "
+            "compact strips; holdings are a table; empty columns are gone; the "
+            "header is three buttons and a menu.",
+            "<b>Discovery shows its categories first</b> — 🐋 Whales, 💤 "
+            "Dormants, 🟢 Freshies — as tiles with counts. A tile shows that "
+            "category's own evidence without scanning again.",
+            "An open dashboard tab now offers a reload when a new release is "
+            "live, instead of quietly running the old one.",
+        ],
+        "fixed": [
+            "A scanned wallet's Entry MC was the token's cap at the time of "
+            "the scan, not what the wallet bought at.",
+        ],
+    },
+    {
         "version": "2026.09.22.176",
         "headline": "Wallets tracked in a group stay in the group",
         "changed": [

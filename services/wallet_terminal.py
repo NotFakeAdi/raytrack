@@ -307,6 +307,8 @@ def _observation_row(r: dict) -> dict:
     """One sighting, unpacked into what it actually evidences."""
     ev = engine.decode(r.get("evidence")) or {}
     ctx = engine.decode(r.get("token_context")) or {}
+    scan = any("discovery" in str(r.get(k) or "").lower() or "scan" in str(r.get(k) or "").lower()
+               for k in ("source", "alert_type"))
     return {
         "observation_id": r.get("id"),
         "found_from_type": r.get("source"),
@@ -318,11 +320,21 @@ def _observation_row(r: dict) -> dict:
         "capital_usd": r.get("buy_usd"),
         "amount": ev.get("qty"),
         "entry_price_usd": ev.get("exec_price_usd"),
-        "entry_mcap": ev.get("mcap_at_detection", ctx.get("mcap")),
+        # A scan sighting's token context is the market AT THE SCAN, not
+        # this wallet's entry: a whale that bought at $250K showed "Entry MC
+        # $910K" -- the cap when somebody scanned. Only an alert (which fires
+        # at the buy) may use its context as the entry; a scan sighting's
+        # entry comes from the holder's own read or, failing that, the
+        # wallet's ledger (`_fill_found`), and says which.
+        "entry_mcap": (ev.get("mcap_at_detection") or ev.get("entry_mcap")
+                       or (None if scan else ctx.get("mcap"))),
         "entry_mcap_basis": ("the reading the judge took when it saw this buy"
-                             if ev.get("mcap_at_detection") or ctx.get("mcap")
-                             else None),
-        "entry_liquidity": ev.get("liquidity_at_detection", ctx.get("liquidity")),
+                             if ev.get("mcap_at_detection") or (ctx.get("mcap") and not scan)
+                             else "the scan's read of this holder's entry"
+                             if ev.get("entry_mcap") else None),
+        "mcap_at_sighting": ctx.get("mcap"),
+        "entry_liquidity": (ev.get("liquidity_at_detection")
+                            or (None if scan else ctx.get("liquidity"))),
         "tx_hash": ev.get("tx_hash"),
         "venue": ev.get("venue"),
         "labels": engine.decode(r.get("labels")) or [],

@@ -20,7 +20,14 @@ interface Health {
   store: { backend: string; connected: boolean; schema_version?: number };
   watches: { active: number };
   db_latency_ms: number | null;
+  release?: string | null;
 }
+
+// The release this tab loaded with: the first one /health reported. A tab
+// open across a deploy keeps running the old bundle, so when the server's
+// release changes the bar offers a reload rather than showing old pages as
+// if they were the new release.
+let loadedRelease: string | null = null;
 
 function useClock() {
   const [now, setNow] = useState(new Date());
@@ -44,6 +51,8 @@ export default function StatusBar() {
   const now = useClock();
   const age = useAgeSeconds(lastRefresh);
   const d = h.data;
+  if (d?.release && !loadedRelease) loadedRelease = d.release;
+  const outdated = !!(d?.release && loadedRelease && d.release !== loadedRelease);
 
   const unreachable = h.state === "error";
   const tone = unreachable
@@ -60,6 +69,12 @@ export default function StatusBar() {
 
   return (
     <div className="statusbar">
+      {outdated && (
+        <button className="status-item status-pill warn" onClick={() => window.location.reload()}
+                title={`This tab runs ${loadedRelease}; the server is on ${d?.release}.`}>
+          ↻ Updated to {d?.release?.split(".").slice(-1)[0]} — reload
+        </button>
+      )}
       <Link
         className={`status-item status-pill health-pill ${tone}`}
         to="/admin/health"

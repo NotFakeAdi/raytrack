@@ -1566,6 +1566,32 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 }
 
 /* Wallet money: four headline figures, then one quiet line (.171). */
+/* The compact figure strip (.177): small labels, 15px values, one row.
+   The wallet page was built of 24px cards for figures that are not that
+   big a deal, and it took five screens. */
+.kpi-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+  gap: 1px; background: var(--line-soft); border: 1px solid var(--line-soft);
+  border-radius: 8px; overflow: hidden; }
+.kpi { display: flex; flex-direction: column; gap: 2px; padding: 7px 10px;
+  background: rgba(5, 9, 18, 0.6); min-width: 0; }
+.kpi-label { font-size: 10px; letter-spacing: .06em; text-transform: uppercase;
+  color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kpi-value { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fold-note { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
+/* Discovery's three categories (.177): tiles, first thing under the run. */
+.cat-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px; margin: 0 0 12px; }
+.cat-tile { display: flex; align-items: center; gap: 8px; padding: 9px 12px;
+  border: 1px solid var(--line); border-radius: 8px; background: rgba(5, 9, 18, 0.6);
+  cursor: pointer; text-align: left; color: inherit; font: inherit; }
+.cat-tile:hover { border-color: var(--line-strong); }
+.cat-tile.active { border-color: var(--accent, #3b82f6); background: rgba(59, 130, 246, 0.12); }
+.cat-icon { font-size: 16px; }
+.cat-name { font-size: 13px; font-weight: 600; }
+.cat-count { margin-left: auto; font-size: 16px; font-variant-numeric: tabular-nums; }
+.fold-note summary { cursor: pointer; }
+.nowrap { white-space: nowrap; }
 .fin-hero { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
             gap: 10px; margin-bottom: 10px; }
 .fin-big { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px;

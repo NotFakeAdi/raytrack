@@ -24,13 +24,12 @@ import { WalletActions, WalletRowActions } from "../components/WalletActions";
 import { Who, type LedgerRun } from "./Scans";
 import Pager from "../components/Pager";
 import { usePeek } from "../components/QuickView";
-import { dur } from "../components/WalletIntel";
+import { Kpi, dur } from "../components/WalletIntel";
 import {
   Badge,
   Chain,
   Copy,
   Panel,
-  Stat,
   Table,
   WalletLink,
   num,
@@ -144,8 +143,6 @@ const THIN = "INSUFFICIENT DATA";
  *  rows already on the page: switching tab is never a request, let alone a
  *  rescan. */
 type Cat = "all" | "whale" | "dormant" | "freshie";
-const CATS: [Cat, string][] = [["all", "All"], ["whale", "Whales"],
-                               ["dormant", "Dormants"], ["freshie", "Freshies"]];
 const catsOf = (w: DWallet) => (w.token_metrics?.categories as string[] | undefined) ?? [];
 
 function reasonsOf(w: DWallet): string[] {
@@ -242,7 +239,7 @@ export default function Discovery() {
   // holder scan") and ask for the box to be focused (the Command Centre's
   // quick action). Prefilled, never auto-run: a run reads a provider, and
   // only a click should spend that.
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const [chain, setChain] = useState(params.get("chain") || "solana");
   const [ca, setCa] = useState(params.get("token") ?? "");
   const input = useRef<HTMLInputElement>(null);
@@ -272,7 +269,7 @@ export default function Discovery() {
   const [scope, setScope] = useUrlState<"qualified" | "excluded" | "not_notable">(
     "scope", "qualified", ["qualified", "excluded", "not_notable"]);
   const [order] = useUrlState<string>("sort", "rank");
-  const [cat, setCat] = useUrlState<Cat>("cat", "all", ["all", "whale", "dormant", "freshie"]);
+  const [cat] = useUrlState<Cat>("cat", "all", ["all", "whale", "dormant", "freshie"]);
   const [rows, setRows] = useState<DWallet[]>([]);
   const [total, setTotal] = useState(0);
   /** A run recorded before the top-wallet rule, shown through it: how many
@@ -542,51 +539,63 @@ export default function Discovery() {
               ones among them, the ones enriched, and how the notable split.
               Older runs recorded fewer of these and fall back to their stages
               or say "not recorded" -- never a confident zero. */}
-          <div className="stats" style={{ marginBottom: 12 }}>
-            <Stat label="Top holders read" big
-                  value={run.holders_read != null ? num(run.holders_read)
-                    : run.stages?.stage1_holders != null ? num(run.stages.stage1_holders) : "not recorded"}
-                  hint="the holders the scan read for this contract (top 50)" />
-            <Stat label="Notable"
-                  value={run.notable != null ? num(run.notable) : "not recorded"}
-                  hint="top wallets: freshie, dormant, whale — or $100K+ in the wallet, the holding or stablecoins" />
-            <Stat label="Enriched"
-                  value={run.enriched != null ? num(run.enriched) : "not recorded"}
-                  hint={`profiled from RayTrack's records; ${
-                    (run.stages as Record<string, unknown> | undefined)?.history_queued != null
-                      ? `${(run.stages as Record<string, number>).history_queued} top wallets had their trade history queued for reading`
-                      : "this run queued no history reads (recorded before they existed)"}`} />
+          <div className="kpi-strip" style={{ marginBottom: 10 }}>
+            <Kpi label="Top holders read"
+                 value={run.holders_read != null ? num(run.holders_read)
+                   : run.stages?.stage1_holders != null ? num(run.stages.stage1_holders) : "not recorded"}
+                 hint="the holders the scan read for this contract (top 50)" />
+            <Kpi label="Top wallets" value={run.notable != null ? num(run.notable) : "not recorded"}
+                 hint="freshie, dormant, whale — or $100K+ in the wallet, the holding or stablecoins" />
+            <Kpi label="Enriched" value={run.enriched != null ? num(run.enriched) : "not recorded"}
+                 hint="profiled from RayTrack's records; their trade history is queued for reading" />
             {run.usable != null ? (
-              <Stat label="Usable" value={num(run.usable)}
-                    hint="notable, and with enough history to judge" />
+              <Kpi label="Usable" value={num(run.usable)}
+                   hint="top wallets with enough history to judge" />
             ) : (
-              <Stat label="Not excluded (older run)" value={num(run.qualified)}
-                    hint="run predates the usable / needs-evidence split, so this is the old combined count" />
+              <Kpi label="Not excluded (old run)" value={num(run.qualified)}
+                   hint="this run predates the usable / needs-evidence split, so this is the old combined count" />
             )}
-            <Stat label="Needs evidence" value={num(run.needs_evidence ?? 0)}
-                  hint="notable, but too little record to judge yet" />
-            <Stat label="Excluded" value={num(run.excluded)}
-                  hint="a filter rejected these — exchange, pool, bot, dust" />
-            <Stat label="Read, not notable"
-                  value={run.not_notable != null ? num(run.not_notable) : "not recorded"}
-                  hint="under $100K in wallet, holding and stables, and not a freshie, dormant wallet or whale — discarded, never enriched" />
+            {/* Null is "this run never measured it", never 0. */}
+            <Kpi label="Needs evidence"
+                 value={run.needs_evidence != null ? num(run.needs_evidence) : "not recorded"}
+                 hint="top wallets RayTrack has too few of its own sightings of to judge yet" />
+            <Kpi label="Excluded" value={num(run.excluded)}
+                 hint="a filter rejected these — exchange, pool, bot, dust" />
+            <Kpi label="Discarded" value={run.not_notable != null ? num(run.not_notable) : "not recorded"}
+                 hint="under $100K in wallet, holding and stables, and not a freshie, dormant wallet or whale — never enriched" />
           </div>
 
           {/* Part 42: who the run found, and how much of the holder list it
               did NOT examine closely -- so "40 analysed" is never read as the
               whole population. Older runs recorded no cohorts and show none. */}
+          {/* The three categories, first and clickable (.177): they were one
+              sentence in a yellow note and a small toggle inside the table,
+              and read as "no trace of whales, dormants and freshies". A tile
+              filters the stored rows -- never a request, never a rescan. */}
           {(() => {
             const st = (run.stages ?? {}) as Record<string, unknown>;
-            const c = st.cohorts_found as Record<string, number> | undefined;
-            if (!c) return null;
+            const c = (st.cohorts_found as Record<string, number> | undefined) ?? {};
+            const count = (k: Cat) => (k === "all" ? (run.notable ?? rows.length)
+              : c[k] ?? rows.filter((r) => catsOf(r).includes(k)).length);
+            const pick = (k: Cat) => setParams((old) => {
+              const n = new URLSearchParams(old);
+              n.delete("scope");                 // one write: scope back to the notable list
+              if (k === "all") n.delete("cat"); else n.set("cat", k);
+              return n;
+            });
+            const tiles: [Cat, string, string][] = [
+              ["whale", "🐋", "Whales"], ["dormant", "💤", "Dormants"],
+              ["freshie", "🟢", "Freshies"], ["all", "☰", "All top wallets"]];
             return (
-              <div className="gap-note">
-                Found among candidates: <b>{num(c.whale)}</b> whales ·{" "}
-                <b>{num(c.freshie)}</b> freshies · <b>{num(c.dormant)}</b> dormants ·{" "}
-                <b>{num(c.early_buyer)}</b> early buyers · <b>{num(c.cluster)}</b> cluster
-                participants. Deep-profiled <b>{num(st.stage4_deep as number)}</b>; not
-                examined closely this run: <b>{num(st.stage4_skipped as number)}</b>.{" "}
-                <span className="muted">Selection: {String(st.selection ?? "")}.</span>
+              <div className="cat-tiles">
+                {tiles.map(([k, icon, label]) => (
+                  <button key={k} className={`cat-tile${cat === k && scope === "qualified" ? " active" : ""}`}
+                          onClick={() => pick(k)}>
+                    <span className="cat-icon">{icon}</span>
+                    <span className="cat-name">{label}</span>
+                    <b className="cat-count">{num(count(k))}</b>
+                  </button>
+                ))}
               </div>
             );
           })()}
@@ -651,7 +660,9 @@ export default function Discovery() {
           )}
 
           <Panel
-            title={scope === "qualified" ? "Notable wallets"
+            title={scope === "qualified"
+              ? (cat === "whale" ? "Whales" : cat === "dormant" ? "Dormant wallets"
+                : cat === "freshie" ? "Freshies" : "Top wallets")
               : scope === "excluded" ? "Excluded wallets" : "Read, not notable"}
             note={scope === "qualified"
               ? `${total} top wallets: freshies, dormant wallets and whales, plus holders with $100K+ in the wallet, the holding or stablecoins. Everything under that is discarded. "Needs evidence" means RayTrack has too few of its own sightings to judge the wallet, not that nothing is known.`
@@ -683,18 +694,12 @@ export default function Discovery() {
                 </button>
               </div>
             )}
-            {scope === "qualified" && (
-              <div className="row" style={{ marginBottom: 10, gap: 8, flexWrap: "wrap" }}>
-                <Segmented value={cat} onChange={(v) => setCat(v as Cat)}
-                           options={CATS.map(([k, label]) => [k, `${label} ${
-                             k === "all" ? rows.length : rows.filter((r) => catsOf(r).includes(k)).length}`])} />
-                <span className="muted small">
-                  {cat === "whale" ? "Size and wallet value, and why each counts as a whale."
-                    : cat === "dormant" ? "How long each slept, when it woke, and how fast it bought after."
-                    : cat === "freshie" ? "How new each wallet was when it bought, and what else it has done."
-                    : "Every top wallet this run kept."}
-                </span>
-              </div>
+            {scope === "qualified" && cat !== "all" && (
+              <p className="muted small" style={{ margin: "0 0 8px" }}>
+                {cat === "whale" ? "Size and wallet value, and why each counts as a whale."
+                  : cat === "dormant" ? "How long each slept, when it woke, and how fast it bought after."
+                  : "How new each wallet was when it bought, and what else it has done."}
+              </p>
             )}
             {scope === "qualified" && cat !== "all" ? (
               <CategoryTable cat={cat} rows={rows.filter((r) => catsOf(r).includes(cat))}

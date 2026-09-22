@@ -198,31 +198,38 @@ export default function WalletDetail() {
                   )}
                 </div>
               </div>
+              {/* Three buttons and one menu (.177): status, monitor, copy,
+                  export and pin were a wall of eleven controls in the header. */}
               <div className="detail-actions">
-                <StatusControl chain={w.chain} address={w.address}
-                               current={status} onDone={() => { d.reload(); dossier.reload(); }}
-                               compact />
-                <span className="status-control" title="Ongoing watcher monitoring">
-                  <span className="export-label">monitor</span>
-                  <WatcherControl chain={w.chain} address={w.address}
-                                  status={watcher.status}
-                                  onDone={() => { d.reload(); dossier.reload(); }} />
-                </span>
                 <button onClick={() => jump("lifecycle")}>Track</button>
                 <Link className="button-link"
                       to={`/admin/compare?w=${w.chain}:${w.address}`}>Compare</Link>
-                <Copy value={w.address} label="copy" />
-                <ExportMenu label="Export"
-                            run={(f) => exportWallet(w.chain, w.address, f)} />
                 {explorer(w.chain, "addr", w.address) && (
                   <a className="button-link" href={explorer(w.chain, "addr", w.address)!}
                      target="_blank" rel="noreferrer">Explorer ↗</a>
                 )}
-                <PinButton entity={{
-                  kind: "wallet",
-                  href: `/admin/wallets/${w.chain}/${w.address}`,
-                  label: short(w.address, 6, 4), chain: w.chain,
-                }} />
+                <Copy value={w.address} label="copy" />
+                <details className="more-menu">
+                  <summary title="More actions">•••</summary>
+                  <div className="more-pop">
+                    <StatusControl chain={w.chain} address={w.address}
+                                   current={status} onDone={() => { d.reload(); dossier.reload(); }}
+                                   compact />
+                    <span className="status-control" title="Ongoing watcher monitoring">
+                      <span className="export-label">monitor</span>
+                      <WatcherControl chain={w.chain} address={w.address}
+                                      status={watcher.status}
+                                      onDone={() => { d.reload(); dossier.reload(); }} />
+                    </span>
+                    <ExportMenu label="Export"
+                                run={(f) => exportWallet(w.chain, w.address, f)} />
+                    <PinButton entity={{
+                      kind: "wallet",
+                      href: `/admin/wallets/${w.chain}/${w.address}`,
+                      label: short(w.address, 6, 4), chain: w.chain,
+                    }} />
+                  </div>
+                </details>
               </div>
             </div>
 

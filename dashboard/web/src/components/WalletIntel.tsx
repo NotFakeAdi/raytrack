@@ -16,7 +16,7 @@ import { Link } from "react-router-dom";
 import { api } from "../lib/api";
 import {
   Badge, Copy, DataState, Panel, Stat, Table, TokenLink, WalletLink,
-  ago, explorer, num, pct, short, stamp, usd,
+  ago, explorer, num, pct, price, short, stamp, usd,
 } from "../lib/ui";
 import { LineChart } from "../lib/charts";
 import {
@@ -103,6 +103,22 @@ export function Cap({ value, basis, kind }: {
 
 // ------------------------------------------------------------ found because --
 
+/** A compact figure: small label, one value. The wallet page was built of
+ *  24px cards for figures that are not that big a deal (.177). */
+export function Kpi({ label, value, hint, tone }: {
+  label: string; value: React.ReactNode; hint?: string; tone?: "ok" | "bad";
+}) {
+  return (
+    <div className="kpi" title={hint}>
+      <span className="kpi-label">{label}</span>
+      <span className={`kpi-value${tone ? ` ${tone}` : ""}`}>{value}</span>
+    </div>
+  );
+}
+
+/** Why this wallet (.177): what the eye looks for first -- the token and its
+ *  CA, why it surfaced, the market cap it bought at -- one row per sighting.
+ *  It was two half-page panels of sentences. */
 export function FoundBecause({ chain, d }: {
   chain: string; d: Intel["discovery_context"];
   onReplay?: (token: string) => void;
@@ -112,129 +128,66 @@ export function FoundBecause({ chain, d }: {
   const latest = d.latest;
   if (!f) {
     return (
-      <Panel title="Found because">
-        <div className="empty-explained">
-          <span className="empty-title">No sighting is recorded for this wallet</span>
-          <p className="muted">
-            RayTrack has never seen this wallet on an alert or a scan. It may
-            have been reached by address, from a holder list, or from a
-            deployment — which is why the page below is mostly empty rather
-            than a judgement about the wallet.
-          </p>
-        </div>
+      <Panel title="Why this wallet">
+        <p className="muted small" style={{ margin: 0 }}>
+          No sighting is recorded: RayTrack never saw this wallet on an alert or a scan.
+          It was reached by address, a holder list or a deployment — so what follows is
+          not a judgement about it.
+        </p>
       </Panel>
     );
   }
-  const same = latest && latest.detected_at === f.detected_at;
+  const rows: [string, FoundContext][] = [["First seen", f]];
+  if (latest && latest.detected_at !== f.detected_at) rows.push(["Latest", latest]);
   return (
-    <div className={!same && latest ? "grid two" : undefined}>
-    <Panel title="Found because"
-           note="The first sighting, exactly as it was recorded."
-           actions={from.label ? (
-             <Badge tone="info" title={from.source}>
-               opened from {from.label}
-             </Badge>
-           ) : undefined}>
-      <Evidence f={f} chain={chain} />
-      {f.portfolio_at_alert && (
-        <details className="gap-note">
-          <summary>
-            What it held when we saw it
-            {f.portfolio_at_alert.read_at
-              ? ` — read ${ago(f.portfolio_at_alert.read_at)} ago`
-              : ""}
-          </summary>
-          <Table
-            dense
-            head={["Asset", "Value then"]}
-            rows={(f.portfolio_at_alert.holdings ?? []).map((h) => [
-              h.token ? <TokenLink chain={chain} token={h.token} symbol={h.symbol} />
-                      : (h.symbol ?? "—"),
-              usd(h.usd),
-            ])}
-            empty="The portfolio read was not kept for this sighting."
-          />
-          <p className="muted small">
-            A portfolio read the judge took at the moment of the alert. It is
-            what the wallet held then, not now.
-          </p>
-        </details>
-      )}
+    <Panel title="Why this wallet"
+           actions={from.label ? <Badge tone="info" title={from.source}>opened from {from.label}</Badge> : undefined}>
+      <Table
+        dense
+        head={["", "Token · CA", "Why", "When", "Bought", "Entry MC", "Entry price", "Position now", ""]}
+        rows={rows.map(([label, x]) => {
+          const why = (x.reasons ?? [])[0];
+          const tx = x.tx_hash ? explorer(chain, "tx", x.tx_hash) : null;
+          const now = x.position_now;
+          return [
+            <span key="l" className="muted small">{label}</span>,
+            x.token ? (
+              <span key="t" className="nowrap">
+                <TokenLink chain={chain} token={x.token} symbol={x.symbol} />{" "}
+                <span className="mono small muted" title={x.token}>{short(x.token, 4, 4)}</span>{" "}
+                <Copy value={x.token} label="⧉" />
+              </span>
+            ) : <span key="t" className="muted small">no token</span>,
+            <span key="w" title={(x.reasons ?? []).join(" · ") || undefined}>
+              <Badge tone="warn">{(x.signal ?? x.found_from_type ?? "sighting").replace(/_/g, " ").toLowerCase()}</Badge>
+              {x.action && <>{" "}<Badge tone="info">{x.action}</Badge></>}
+              {why && <span className="small"> {why}</span>}
+            </span>,
+            <span key="a" className="nowrap">{x.detected_at ? `${ago(x.detected_at)} ago` : "—"}</span>,
+            <span key="b" className="nowrap" title={x.filled_from ?? undefined}>
+              {x.capital_usd != null ? <b>{usd(x.capital_usd)}</b> : <span className="muted small">unpriced</span>}
+              {x.amount != null && <span className="muted small"> · {num(x.amount)}</span>}
+            </span>,
+            x.entry_mcap != null ? <Cap key="m" value={x.entry_mcap} basis={x.entry_mcap_basis} />
+              : <span key="m" className="muted small">not read</span>,
+            x.entry_price_usd != null ? <span key="p">{price(x.entry_price_usd)}</span>
+              : <span key="p" className="muted small">no priced buy</span>,
+            now ? (
+              <span key="n" className="small nowrap">
+                {now.open ? <>holds <b>{now.value_usd != null ? usd(now.value_usd) : num(now.qty)}</b></> : "closed"}
+                {now.unrealised_usd != null && <span className={now.unrealised_usd >= 0 ? "ok" : "bad"}> · {usd(now.unrealised_usd)} unreal.</span>}
+                {now.realised_usd != null && <span className={now.realised_usd >= 0 ? "ok" : "bad"}> · {usd(now.realised_usd)} real.</span>}
+              </span>
+            ) : <span key="n" className="muted small">not read</span>,
+            <span key="x" className="nowrap small">
+              {x.alert_id ? <Link to={`/admin/alerts/${x.alert_id}`}>alert</Link> : null}
+              {x.alert_id && tx ? " · " : ""}
+              {tx ? <a href={tx} target="_blank" rel="noreferrer">tx ↗</a> : null}
+            </span>,
+          ];
+        })}
+      />
     </Panel>
-    {/* Its own panel: "why we know this wallet" never changes, "what it is
-        doing now" does, and side by side they read as one event. */}
-    {!same && latest && (
-      <Panel title="Most recently seen" note="The latest sighting of this wallet.">
-        <Evidence f={latest} chain={chain} />
-      </Panel>
-    )}
-    </div>
-  );
-}
-
-function Evidence({ f, chain, compact }: {
-  f: FoundContext; chain: string; compact?: boolean;
-}) {
-  const tx = f.tx_hash ? explorer(chain, "tx", f.tx_hash) : null;
-  return (
-    <div className={compact ? "evidence compact" : "evidence"}>
-      <div className="evidence-head">
-        <Badge tone="warn">{(f.signal ?? f.found_from_type ?? "sighting")
-          .replace(/_/g, " ").toLowerCase()}</Badge>
-        {f.action && <Badge tone="info">{f.action}</Badge>}
-        {f.token && <TokenLink chain={chain} token={f.token} symbol={f.symbol} />}
-        {f.detected_at && <span className="muted">{ago(f.detected_at)} ago</span>}
-        {f.signal_score != null && (
-          <span className="ok">signal {f.signal_score.toFixed(0)}</span>
-        )}
-      </div>
-      {/* One line of figures, not a grid of cards: in a half-width panel the
-          cards wrapped into three rows and this section alone was a screen. */}
-      <div className="fin-line">
-        <span className="fin-kv"><span className="muted">Capital</span> <b>{f.capital_usd != null ? usd(f.capital_usd) : <span className="muted">unpriced</span>}</b></span>
-        <span className="fin-kv"><span className="muted">Amount</span> <b>{f.amount != null ? num(f.amount) : <span className="muted">no buy seen</span>}</b></span>
-        <span className="fin-kv"><span className="muted">Entry</span> <b>{f.entry_price_usd != null ? `$${f.entry_price_usd.toPrecision(3)}` : <span className="muted">no priced buy</span>}</b></span>
-        <span className="fin-kv" title={f.entry_mcap_basis ?? undefined}><span className="muted">Entry MC</span> <b>{f.entry_mcap != null ? usd(f.entry_mcap) : <span className="muted">not read</span>}</b></span>
-        <span className="fin-kv"><span className="muted">Liq</span> <b>{f.entry_liquidity != null ? usd(f.entry_liquidity) : <span className="muted">not read</span>}</b></span>
-        {f.worth_usd != null && (
-          <span className="fin-kv" title={f.worth_kind === "floor" ? "at least — a floor, not a total" : undefined}>
-            <span className="muted">Worth then</span> <b>{usd(f.worth_usd)}</b></span>
-        )}
-      </div>
-      {f.position_now && (
-        <div className="fin-line">
-          <span className="fin-kv"><span className="muted">Now</span> <b>
-            {f.position_now.open ? `holds ${num(f.position_now.qty)}` : "position closed"}</b></span>
-          {f.position_now.value_usd != null && <span className="fin-kv"><span className="muted">worth</span> <b>{usd(f.position_now.value_usd)}</b></span>}
-          {f.position_now.unrealised_usd != null && <span className="fin-kv"><span className="muted">unrealised</span> <b className={f.position_now.unrealised_usd >= 0 ? "ok" : "bad"}>{usd(f.position_now.unrealised_usd)}</b></span>}
-          {f.position_now.realised_usd != null && <span className="fin-kv"><span className="muted">realised</span> <b className={f.position_now.realised_usd >= 0 ? "ok" : "bad"}>{usd(f.position_now.realised_usd)}</b></span>}
-          <span className="fin-kv"><span className="muted">trades</span> <b>{num(f.position_now.buys)}b / {num(f.position_now.sells)}s</b></span>
-        </div>
-      )}
-      {f.filled_from && <p className="muted small">{f.filled_from}.</p>}
-      {f.token && (
-        <div className="evidence-links">
-          {f.tx_hash && (
-            tx ? <a href={tx} target="_blank" rel="noreferrer" className="button-link">
-                   Transaction ↗
-                 </a>
-               : <code className="mono small">{short(f.tx_hash, 8, 6)}</code>
-          )}
-          {f.tx_hash && <Copy value={f.tx_hash} label="copy tx" />}
-          {f.alert_id ? (
-            <Link className="button-link" to={`/admin/alerts/${f.alert_id}`}>
-              The alert →
-            </Link>
-          ) : null}
-          {f.venue && <span className="muted small">via {f.venue}</span>}
-        </div>
-      )}
-      {!!(f.reasons ?? []).length && (
-        <ul className="evidence-reasons">
-          {(f.reasons ?? []).map((r) => <li key={r}>{r}</li>)}
-        </ul>
-      )}
-    </div>
   );
 }
 
@@ -242,96 +195,54 @@ function Evidence({ f, chain, compact }: {
 
 export function FinancialSnapshot({ f }: { f: Intel["financials"] }) {
   const p = f.portfolio ?? { state: "not_measured" };
-  const small = (label: string, v: React.ReactNode, hint?: string) => (
-    <span className="fin-kv" title={hint}><span className="muted">{label}</span> <b>{v}</b></span>
-  );
-  // Four figures a person reads first, big; everything else on one line under
-  // them. It was eight equal cards, half of them NOT MEASURED badges, so the
-  // numbers that were known were as loud as the ones that were not.
+  const tone = (v: number | null | undefined) => (v == null ? undefined : v >= 0 ? "ok" : "bad");
   return (
     <Panel
-      title="Financial snapshot"
-      note={f.holding_note}
+      title="Money"
+      note="RayTrack-derived: computed from the trades RayTrack recorded for this wallet, over all the history it holds. A provider's own figures, when read, are on their own line."
       actions={
         <Badge tone={f.holding_verified ? "ok" : "warn"} title={f.holding_note}>
           {f.holding_verified ? "exits visible" : "buys only"}
         </Badge>
       }
     >
-      <div className="fin-hero">
-        <div className="fin-big">
-          <span className="fin-label">Portfolio</span>
-          <span className="fin-value">
-            {p.usd_total != null ? usd(p.usd_total)
-              : p.floor_usd != null ? `≥ ${usd(p.floor_usd)}`
-              : <span className="muted">not read</span>}
-          </span>
-          <span className="muted small">
-            {p.read_at ? `${num(p.position_count ?? null)} holdings · read ${ago(p.read_at)} ago` : "no portfolio read stored"}
-          </span>
-        </div>
-        <div className="fin-big">
-          <span className="fin-label">Total P&amp;L</span>
-          <span className="fin-value"><Money value={f.total_pnl_usd} tone missing="needs a known cost" /></span>
-          <span className="muted small">RayTrack-derived · realised + unrealised, where known</span>
-        </div>
-        <div className="fin-big">
-          <span className="fin-label">Realised</span>
-          <span className="fin-value"><Money value={f.realised_usd} tone missing="no sell with a known cost" /></span>
-          <span className="muted small">{num(f.sells)} sells recorded</span>
-        </div>
-        <div className="fin-big">
-          <span className="fin-label">{f.unrealised_label ?? "Unrealised"}</span>
-          <span className="fin-value"><Money value={f.unrealised_usd} tone missing="no open position with cost and price" /></span>
-          <span className="muted small">
-            {f.holding_verified ? "against what is left of the cost" : "if still held"}
-          </span>
-        </div>
+      <div className="kpi-strip">
+        <Kpi label="Portfolio"
+             value={p.usd_total != null ? usd(p.usd_total) : p.floor_usd != null ? `≥ ${usd(p.floor_usd)}` : "not read"}
+             hint={p.read_at ? `${num(p.position_count ?? null)} holdings · read ${ago(p.read_at)} ago` : "no portfolio read stored"} />
+        <Kpi label="Total P&L" tone={tone(f.total_pnl_usd)}
+             value={f.total_pnl_usd != null ? usd(f.total_pnl_usd) : "needs a known cost"}
+             hint="realised + unrealised, where known" />
+        <Kpi label="Realised" tone={tone(f.realised_usd)}
+             value={f.realised_usd != null ? usd(f.realised_usd) : "unknown"}
+             hint={`${num(f.sells)} sells recorded`} />
+        <Kpi label={f.unrealised_label ?? "Unrealised"} tone={tone(f.unrealised_usd)}
+             value={f.unrealised_usd != null ? usd(f.unrealised_usd) : "not priced"}
+             hint={f.holding_verified ? "against what is left of the cost" : "if still held"} />
+        <Kpi label="Cost basis" value={f.cost_basis_usd != null ? usd(f.cost_basis_usd) : "cost unknown"}
+             hint="what the open positions were bought for" />
+        <Kpi label="Trades" value={`${num(f.buys)}b / ${num(f.sells)}s`}
+             hint={`${num(f.priced_trades)} priced`} />
       </div>
-      {/* Which numbers are whose (hardening brief, Part 23): the four above
-          are RayTrack's own arithmetic over the trades it recorded; a
-          provider's figures, when shown, are on their own labelled line and
-          cover the provider's window, so the two can differ without either
-          being wrong. */}
-      <p className="small muted" style={{ margin: "4px 0 0" }}>
-        RAYTRACK-DERIVED — computed from the {num(f.priced_trades)} priced trades RayTrack recorded for this
-        wallet, over all the history it holds. Not a provider's number.
-      </p>
-      <div className="fin-line">
-        {small("Cost basis", f.cost_basis_usd != null ? usd(f.cost_basis_usd) : "cost unknown",
-               "what the open positions were bought for")}
-        {small("Ledger value", f.value_usd != null ? usd(f.value_usd) : "unpriced",
-               `${num(f.valued_positions)} valued · ${num(f.unvalued_positions)} unpriced`)}
-        {small(f.holdings?.source === "balances" ? "Held now" : "Open positions",
-               num(f.holdings?.source === "balances" ? f.holdings?.counts?.held ?? null : f.open_positions),
-               f.holdings?.source === "balances"
-                 ? `${num(f.holdings?.counts?.cost_unknown ?? null)} with cost unknown` : undefined)}
-        {small("Trades", `${num(f.buys)} buys / ${num(f.sells)} sells`,
-               `${num(f.priced_trades)} priced`)}
-      </div>
+      {f.reported && (
+        <p className="small muted" style={{ margin: "6px 0 0" }} title={f.reported.note}>
+          <b>Provider-reported</b> · {f.reported.source} {f.reported.period} (read {ago(f.reported.read_at)} ago):{" "}
+          realised <Money value={f.reported.realised_usd} tone /> · unrealised <Money value={f.reported.unrealised_usd} tone />
+          {" "}· net <Money value={f.reported.net_usd} tone />
+          {f.reported.win_rate != null ? ` · win rate ${f.reported.win_rate.toFixed(0)}% of ${num(f.reported.tokens)} tokens` : ""}
+          {" "}— never added to RayTrack's.
+        </p>
+      )}
       {f.unbacked_proceeds_usd ? (
-        <p className="muted small">
-          {usd(f.unbacked_proceeds_usd)} came back from tokens whose cost was
-          never known — proceeds, not counted as profit.
+        <p className="small muted" style={{ margin: "4px 0 0" }}>
+          {usd(f.unbacked_proceeds_usd)} came back from tokens whose cost was never known — proceeds, not profit.
         </p>
       ) : null}
-      {f.reported && (
-        <div className="fin-line reported-line" title={f.reported.note}>
-          <span className="muted"><b>Provider-reported</b> by <b>{f.reported.source}</b> · {f.reported.period} · read {ago(f.reported.read_at)} ago:</span>
-          {small("realised", <Money value={f.reported.realised_usd} tone />)}
-          {small("unrealised", <Money value={f.reported.unrealised_usd} tone />)}
-          {small("net", <Money value={f.reported.net_usd} tone />)}
-          {small("win rate", f.reported.win_rate != null ? `${f.reported.win_rate.toFixed(0)}%` : "not given",
-                 `over ${num(f.reported.tokens)} tokens`)}
-          {small("avg hold", dur(f.reported.avg_hold_seconds))}
-          <span className="muted small">— the provider's own 30 days, never added to RayTrack's.</span>
-        </div>
-      )}
     </Panel>
   );
 }
 
-// ------------------------------------------------------------- performance --
+// ------------------------------------------------------------ performance --
 
 export function Performance({ p, horizon, onHorizon }: {
   p: Intel["performance"]; horizon: string; onHorizon: (h: string) => void;
@@ -497,63 +408,45 @@ export function TopHoldings({ chain, h, address, onRefreshed }: {
       </Panel>
     );
   }
+  // A table (.177): five cards of eight labelled figures and a paragraph
+  // each were most of a screen. The paragraphs are on hover (ⓘ).
   return (
     <Panel title="Top 5 holdings" note={h.note} actions={refreshBtn}>
-      <div className="holding-cards">
-        {h.rows.map((r, i) => (
-          <div className="holding" key={r.token ?? `native-${i}`}>
-            <div className="holding-head">
-              <span className="rank">#{i + 1}</span>
-              {r.token
-                ? <TokenLink chain={chain} token={r.token} symbol={r.symbol} />
-                : <b>{r.symbol ?? "native"}</b>}
-              {r.portfolio_pct != null && (
-                <span className="muted small">{r.portfolio_pct.toFixed(0)}% of valued</span>
-              )}
-            </div>
-            <div className="holding-value">
-              <Money value={r.value_usd} missing="no stored price for this token" />
+      <Table
+        dense
+        head={["Token", "Value", "Unrealised", "ROI", "Cost", "Avg entry", "Price",
+               "Entry MC", "MC now", "Held for", ""]}
+        rows={h.rows.map((r, i) => {
+          const note = [r.cost_why,
+            r.discrepancy ? `Balance ${num(r.discrepancy.balance_qty)} vs ledger ${num(r.discrepancy.ledger_qty)}: ${r.discrepancy.why}` : null]
+            .filter(Boolean).join(" · ");
+          const noBuy = r.cost_state === "not_measured";
+          const na = r.cost_state === "not_applicable";
+          const dash = (why: string) => <span className="muted small" title={why}>{na ? "n/a" : noBuy ? "no buy seen" : "—"}</span>;
+          return [
+            <span key="t" className="nowrap">
+              <span className="muted small">#{i + 1} </span>
+              {r.token ? <TokenLink chain={chain} token={r.token} symbol={r.symbol} /> : <b>{r.symbol ?? "native"}</b>}
+              {r.portfolio_pct != null && <span className="muted small"> {r.portfolio_pct.toFixed(0)}%</span>}
+            </span>,
+            <span key="v" className="nowrap">
+              <b><Money value={r.value_usd} missing="no stored price for this token" /></b>{" "}
               <PriceAge state={r.price_state} age={r.price_age} source={r.price_source} />
-            </div>
-            <dl className="holding-figures">
-              <div><dt>Unrealised</dt><dd><Money value={r.unrealised_usd} tone /></dd></div>
-              <div><dt>ROI</dt><dd>{r.roi_pct != null ? pct(r.roi_pct) : "—"}</dd></div>
-              <div><dt>Cost</dt><dd><Money value={r.cost_basis_usd} /></dd></div>
-              <div><dt>Avg entry</dt><dd>
-                {r.avg_entry_usd != null ? `$${r.avg_entry_usd.toPrecision(3)}` : "—"}
-              </dd></div>
-              <div><dt>Price</dt><dd>
-                {r.price_usd != null ? `$${r.price_usd.toPrecision(3)}` : "—"}
-              </dd></div>
-              <div><dt>Entry MC</dt><dd>
-                {r.entry_mcap != null ? <Cap value={r.entry_mcap} basis={r.entry_mcap_basis} />
-                  : <span className="muted small">{r.cost_state === "not_measured" ? "no buy seen" : "press refresh"}</span>}
-              </dd></div>
-              <div><dt>MC now</dt><dd>
-                {r.mcap_usd != null ? <Cap value={r.mcap_usd} basis="latest reading" />
-                  : <span className="muted small">press refresh</span>}
-              </dd></div>
-              <div><dt>Age</dt><dd>
-                {r.age_seconds != null ? dur(r.age_seconds) : <span className="muted small">no buy seen</span>}
-              </dd></div>
-            </dl>
-            {r.cost_why && <p className="muted small">{r.cost_why}</p>}
-            {r.discrepancy && (
-              <p className="muted small">
-                Balance {num(r.discrepancy.balance_qty)} vs ledger{" "}
-                {num(r.discrepancy.ledger_qty)}: {r.discrepancy.why}
-              </p>
-            )}
-            {r.token && (
-              <div className="holding-actions">
-                <Link className="button-link" to={`/admin/tokens/${chain}/${r.token}`}>
-                  Token →
-                </Link>
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
+            </span>,
+            r.unrealised_usd != null ? <Money key="u" value={r.unrealised_usd} tone /> : dash("needs a known cost and a price"),
+            r.roi_pct != null ? <span key="r" className={r.roi_pct >= 0 ? "ok" : "bad"}>{pct(r.roi_pct)}</span> : dash("needs a known cost"),
+            r.cost_basis_usd != null ? usd(r.cost_basis_usd) : dash("cost unknown"),
+            r.avg_entry_usd != null ? price(r.avg_entry_usd) : dash("no priced buy"),
+            r.price_usd != null ? price(r.price_usd) : <span key="p" className="muted small">not read</span>,
+            r.entry_mcap != null ? <Cap key="e" value={r.entry_mcap} basis={r.entry_mcap_basis} /> : dash("no entry priced"),
+            r.mcap_usd != null ? <Cap key="m" value={r.mcap_usd} basis="latest reading" />
+              : <span key="m" className="muted small" title="Press Refresh prices">not read</span>,
+            r.age_seconds != null ? dur(r.age_seconds) : dash("no buy seen"),
+            note ? <span key="n" className="muted" title={note} style={{ cursor: "help" }}>ⓘ</span> : <span key="n" />,
+          ];
+        })}
+        onRow={(i) => { const t = h.rows[i].token; if (t) window.location.assign(`/admin/tokens/${chain}/${t}`); }}
+      />
     </Panel>
   );
 }
@@ -561,15 +454,17 @@ export function TopHoldings({ chain, h, address, onRefreshed }: {
 /** Where the numbers come from, and why two of them disagree (v36). */
 export function ReconciliationNotes({ r }: { r?: Intel["reconciliation"] }) {
   if (!r?.statements?.length) return null;
+  // Folded (.177): three sentences of provenance were a whole panel above
+  // the figures a reader came for. One line to open them.
   return (
-    <Panel title="Why these numbers differ"
-           note="Each figure's source, age and coverage. Provider-reported figures are never merged into RayTrack's ledger.">
+    <details className="fold-note">
+      <summary>Why these numbers can differ ({r.statements.length})</summary>
       <ul className="gap-list">
         {r.statements.map((s) => (
           <li key={s.kind}><Measured state={s.state} /> {s.text}</li>
         ))}
       </ul>
-    </Panel>
+    </details>
   );
 }
 
@@ -653,11 +548,15 @@ export function Outcomes({ chain, o: stored, order, onOrder, address }: {
       .then(setQ).catch(() => setQ(null));
   }, [custom, period, minCap, limit, order, chain, address]);
   const o = (custom && q) ? q : stored;
+  // A column with nothing in it on every row is not information (.177):
+  // Peak MC is only known where readings were sampled after an alert.
+  const every = [...(o.wins ?? []), ...(o.losses ?? [])];
+  const hasPeak = every.some((r) => r.peak_mcap != null);
   const table = (rows: OutcomeRow[], empty: string) => (
     <Table
       dense
-      head={["Token", "Capital", "Realised", "ROI", "Entry MC", "Peak MC",
-             "Exit MC", "Held", "Buys", "Sells"]}
+      head={["Token", "Capital", "Realised", "ROI", "Entry MC",
+             ...(hasPeak ? ["Peak MC"] : []), "Exit MC", "Held", "Buys", "Sells"]}
       rows={rows.map((r) => [
         <span>
           <TokenLink chain={chain} token={r.token} symbol={r.symbol} />
@@ -675,7 +574,7 @@ export function Outcomes({ chain, o: stored, order, onOrder, address }: {
         </span>,
         r.roi_pct != null ? pct(r.roi_pct) : "—",
         <Cap value={r.entry_mcap} basis={r.entry_mcap_basis} />,
-        <Cap value={r.peak_mcap} basis={r.peak_mcap_note ?? undefined} />,
+        ...(hasPeak ? [<Cap value={r.peak_mcap} basis={r.peak_mcap_note ?? undefined} />] : []),
         <Cap value={r.exit_mcap} basis={r.exit_mcap_basis ?? "reading recorded at the sell"} />,
         dur(r.hold_seconds), num(r.buys), num(r.sells),
       ])}
@@ -1466,10 +1365,6 @@ export function PnlPanel({ chain, address, p, horizon, onHorizon }: {
     worst: h.worst_trade ? { token: h.worst_trade.token, symbol: h.worst_trade.symbol, usd: h.worst_trade.usd, ts: h.worst_trade.ts } : null,
     unrealisedWhy: "", state: h.state, why: h.why,
   } : null;
-  const box = (label: string, v: React.ReactNode, hint?: string) => (
-    <div className="fin-big"><span className="fin-label">{label}</span>
-      <span className="fin-value">{v}</span>{hint && <span className="muted small">{hint}</span>}</div>
-  );
   return (
     <Panel title="P&L" note={p.note}
            actions={
@@ -1499,20 +1394,23 @@ export function PnlPanel({ chain, address, p, horizon, onHorizon }: {
       ) : (
         <>
           {view.state === "insufficient" && view.why && <div className="gap-note">{view.why}</div>}
-          <div className="fin-hero">
-            {box("Total P&L", <Money value={view.total} tone missing="needs a known cost" />)}
-            {box("Realised", view.realised != null ? <Money value={view.realised} tone />
-                   : <span className="muted small">{view.sells ? "cost of the sold tokens unknown" : "no sells"}</span>,
-                 `${num(view.graded)} of ${num(view.sells)} sells with a known cost`)}
-            {box("Unrealised", view.unrealised != null ? <Money value={view.unrealised} tone />
-                   : <span className="muted small">{view.unrealisedWhy || "no open position with cost and price"}</span>)}
-            {box("Trades", `${num(view.buys)} / ${num(view.sells)}`, "buys / sells")}
+          <div className="kpi-strip">
+            <Kpi label="Total P&L" value={<Money value={view.total} tone missing="needs a known cost" />} />
+            <Kpi label="Realised"
+                 value={view.realised != null ? <Money value={view.realised} tone />
+                   : (view.sells ? "cost unknown" : "no sells")}
+                 hint={`${num(view.graded)} of ${num(view.sells)} sells with a known cost`} />
+            <Kpi label="Unrealised"
+                 value={view.unrealised != null ? <Money value={view.unrealised} tone /> : "not priced"}
+                 hint={view.unrealisedWhy || undefined} />
+            <Kpi label="Trades" value={`${num(view.buys)}b / ${num(view.sells)}s`} />
+            <Kpi label="Win rate"
+                 value={view.winRate != null ? `${view.winRate.toFixed(0)}%` : view.graded ? "—" : "no graded exits"} />
+            <Kpi label="Volume" value={view.volume != null ? usd(view.volume) : "unpriced"} />
           </div>
           <div className="fin-line">
-            <span className="fin-kv"><span className="muted">Volume</span> <b>{view.volume != null ? usd(view.volume) : "unpriced"}</b></span>
             {view.capital != null && <span className="fin-kv"><span className="muted">Bought</span> <b>{usd(view.capital)}</b></span>}
             {view.proceeds != null && <span className="fin-kv"><span className="muted">Sold for</span> <b>{usd(view.proceeds)}</b></span>}
-            <span className="fin-kv"><span className="muted">Win rate</span> <b>{view.winRate != null ? `${view.winRate.toFixed(0)}%` : view.graded ? "—" : "no graded exits"}</b></span>
             {view.best && <span className="fin-kv"><span className="muted">Best exit</span> <b className="ok">{usd(view.best.usd)}</b> {view.best.symbol ?? ""}</span>}
             {view.worst && <span className="fin-kv"><span className="muted">Worst exit</span> <b className="bad">{usd(view.worst.usd)}</b> {view.worst.symbol ?? ""}</span>}
           </div>

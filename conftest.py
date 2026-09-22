@@ -57,7 +57,6 @@ collect_ignore = [
     "test_cards.py",     # renders every card and prints them
     "test_commands.py",  # drives the Telegram router at import
     "test_discord.py",   # needs the Discord front end installed
-    "send_test.py",      # sends a real Telegram message
     "selftest.py",       # the deploy-time self check
     "run_tests.py",      # the wrapper around tests.py
     "validate_chains.py",  # a provider capability report; makes live calls

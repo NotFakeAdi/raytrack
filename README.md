@@ -120,27 +120,33 @@ gh repo create raytrack --private --source=. --push
 > Railway's free tier sleeps idle services. Enable a paid hobby plan or a
 > keep-alive ping — a sleeping service silently drops webhooks.
 
-## 4. Register the webhook
+## 4. Register the webhooks
 
-Locally, with `.env` filled in from `.env.example`:
+The **Helius** webhook registers itself: the app syncs it on boot and again
+whenever a tracked wallet or a watch changes (`commands.sync_webhook`). Its
+address set is every personally tracked wallet plus every watched pool —
+`personal.tracked_addresses("solana") | watch.pools()` — never the registry in
+`wallets.json`. There is nothing to run by hand, and the standalone script that
+used to do it was deleted in `.191` because running it replaced that set with
+the registry and deafened every watch until the next sync.
+
+The **Telegram** webhook is set on boot too (`PUBLIC_URL` must be set). The
+command menu is the one thing worth running by hand, locally, with `.env`
+filled in from `.env.example`:
 
 ```bash
-python register_webhook.py   # Helius -> /helius  (transaction stream)
-python setup_telegram.py     # Telegram -> /telegram + publishes the command menu
+python setup_telegram.py     # publishes the command menu
 ```
 
-`register_webhook.py` prints the webhook id and address count;
-`setup_telegram.py` registers the command menu (it works even before deploying,
-though commands only respond once the app is live). Re-run whenever `PUBLIC_URL` or
-`wallets.json` changes. If Helius rejects the address count, your plan caps
-below 84 — shard across two webhooks or track A-tier only (28).
+It works before deploying, though commands only respond once the app is live.
 
 ## 5. Weekly re-score
 
 The tier list is a snapshot. Wallets go dormant, get drained, stop performing.
 `rescore.py` re-runs the full grading over all 1,524 addresses in
-`universe.json`, rewrites `wallets.json`, refreshes the webhook, and Telegrams
-you a diff of what changed.
+`universe.json`, rewrites `wallets.json` and Telegrams you a diff of what
+changed. It does NOT touch the Helius webhook (`.191`): that set comes from
+personal tracking and the watchlist, not from this registry.
 
 Dry run first (changes nothing):
 
@@ -225,22 +231,25 @@ cp .env.example .env      # fill it in
 uvicorn app:app --reload --port 8000
 ```
 
-Tests (no Telegram or public endpoint needed):
+Tests (no key, no network, nothing sent):
 
 ```bash
-python run_tests.py
+python run_tests.py      # tests.py + the card and command suites + pytest
 ```
 
 Or individually:
 
 ```bash
-python test_parse.py     # parser vs. real Helius payloads
-python test_policy.py    # cooldown, escalation, tier gating, dust filter
+python tests.py          # the main suite: one test per bug that shipped
 python test_commands.py  # commands, auth, persistence, mute
-python test_e2e.py       # full webhook -> alert path, prints messages
+python test_cards.py     # buy/sell cards, P&L, follow-up lifecycle
+pytest -q                # golden intelligence tests
 ```
 
-`test_parse.py` and `test_e2e.py` need `HELIUS_API_KEY` set.
+`test_parse.py`, `test_policy.py` and `test_e2e.py` are LEGACY: they need
+`HELIUS_API_KEY` and test the pre-`.150` tier policy, which no longer decides
+anything. `test_e2e.py` also needs `RAYTRACK_RUN_LIVE_SCRIPTS=1`, because it
+feeds the real webhook path and can send alerts to your chats.
 
 ## Files
 
@@ -251,12 +260,11 @@ python test_e2e.py       # full webhook -> alert path, prints messages
 | `db.py` | SQLite: dedup, cluster windows, cooldowns |
 | `alerts.py` | Telegram formatting and delivery |
 | `enrich.py` | token metadata, price, trade deeplinks |
-| `register_webhook.py` | create/update the Helius webhook |
 | `rescore.py` | weekly re-triage + diff notification |
-| `store.py` | wallet CRUD, persisted to `DATA_DIR` |
+| `store.py` | the system registry of records (`wallets.json`). The webhook set is `personal.py` |
 | `commands.py` | Telegram command handling |
 | `setup_telegram.py` | Telegram webhook + command menu |
-| `run_tests.py` | runs every suite |
+| `run_tests.py` | runs the offline suites: tests.py, commands, cards, pytest |
 | `wallets.json` | seed list of tracked wallets |
 | `universe.json` | all 1,524 candidates, re-scanned weekly |
 

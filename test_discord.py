@@ -316,9 +316,12 @@ async def router_flow():
                                         "message": {"message_id": panel,
                                                     "chat": {"id": 111}}})
     ok("pausing takes effect", alertprefs.is_paused(111))
-    card = ch.messages[panel].edited["embeds"][0]
-    ok("and the card says so",
-       "paused" in ((card.title or "") + (card.description or "")).lower())
+    # Since .176 the card belongs to the member who opened it: pausing is a
+    # fact about the CHAT and still takes effect, but another member's press
+    # never rewrites the owner's card -- it is acknowledged instead. Here the
+    # presser (999) is not the card's chat (111), so no edit is expected.
+    ok("and another member's press does not rewrite the owner's card",
+       ch.messages[panel].edited is None)
     await router.handle_callback(None, {"id": "cb4", "data": "wa|r",
                                         "from": {"id": 999},
                                         "message": {"message_id": panel,
@@ -379,8 +382,10 @@ async def broadcast():
     check("one message per channel", len(landed), len(config.CHAT_IDS))
     ok("every landing carries a message id", all(m for _, m in landed))
     body = seen[config.CHAT_IDS[0]].sent[-1]
+    # The notice's wording is alerts.TESTING_NOTICE; assert the notice, not a
+    # sentence it used to carry ("still being tested", reworded long ago).
     ok("the testing notice is attached",
-       "still being tested" in (body["embeds"][0].description or ""))
+       "not advice" in (body["embeds"][0].description or ""))
     ok("with trade links under it",
        body.get("view") is not None and len(body["view"].children) == 4)
 

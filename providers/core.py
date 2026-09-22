@@ -88,6 +88,7 @@ class Provider:
         self.reported_remaining: int | None = None
         self.unsupported: dict[str, float] = {}     # scope -> until
         self._loops: dict[int, dict] = {}
+        self._pooled_client: tuple | None = None    # (client, its event loop)
 
     # ------------------------------------------------------------ settings --
     def key(self) -> str | None:
@@ -221,7 +222,34 @@ class Provider:
                                      timeout=self.timeout)
         return httpx.AsyncClient(
             timeout=httpx.Timeout(self.timeout, connect=8.0),
-            transport=httpx.AsyncHTTPTransport(retries=1))
+            transport=httpx.AsyncHTTPTransport(retries=1),
+            limits=httpx.Limits(max_keepalive_connections=4,
+                                max_connections=8))
+
+    def _pooled(self) -> httpx.AsyncClient:
+        """One client per provider per event loop, kept open (.191).
+
+        Every call used to build its own `AsyncClient` and close it again, so
+        each one paid a fresh TCP connection and TLS handshake to a host this
+        bot talks to hundreds of times an hour. Keeping it open reuses the
+        connection.
+
+        Per LOOP, because a client is bound to the loop that created it and
+        the suites run `asyncio.run` many times over: a client from a closed
+        loop is dropped rather than reused, which is the bug this shape
+        exists to avoid. A test transport is never pooled -- tests swap
+        `self.transport` between calls and must see the new one.
+        """
+        loop = asyncio.get_running_loop()
+        got = self._pooled_client
+        if got is not None:
+            client, owner = got
+            if owner is loop and not client.is_closed:
+                return client
+            self._pooled_client = None      # its loop is gone; let it go
+        client = self._client()
+        self._pooled_client = (client, loop)
+        return client
 
     # ---------------------------------------------------------------- calls --
     async def request(self, method: str, url: str, *, feature: str,
@@ -287,9 +315,14 @@ class Provider:
                 self.calls_today += 1
                 t0 = time.time()
                 try:
-                    async with self._client() as cl:
-                        r = await cl.request(method, url, params=params,
-                                             json=json, headers=headers)
+                    if self.transport is not None:
+                        async with self._client() as cl:
+                            r = await cl.request(method, url, params=params,
+                                                 json=json, headers=headers)
+                    else:
+                        r = await self._pooled().request(
+                            method, url, params=params, json=json,
+                            headers=headers)
                 except (httpx.TimeoutException, httpx.TransportError) as e:
                     ms = int((time.time() - t0) * 1000)
                     if attempt + 1 < self.tries:

@@ -28,7 +28,7 @@ import io
 import json
 import time
 
-from data import engine, registry
+from data import engine
 from data.models import norm_address
 from data.repo import safe
 from services import wallet_intel, wallet_perf

@@ -16,6 +16,24 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.23.191",
+        "headline": "Repository cleanup",
+        "fixed": [
+            "A release note from September 16 listed six improvements twice "
+            "over — one list overwrote the other, so six of them were never "
+            "announced. Both are kept now.",
+        ],
+        "changed": [
+            "Housekeeping only, nothing you use changes: four dead scripts "
+            "removed (one of them would have broken every watch if it were "
+            "ever run), two unused packages dropped, stale unused imports "
+            "cleared, and the docs corrected where they described the old "
+            "wallet list as the alert feed.",
+            "Provider lookups now reuse one connection each instead of "
+            "opening a new one per call.",
+        ],
+    },
+    {
         "version": "2026.09.22.190",
         "headline": "Every card in the same layout; tracked alerts event-first",
         "changed": [
@@ -862,8 +880,6 @@ RELEASES = [
             "rather than broken: they are not faulty, they are limited.",
             "<b>Search results are grouped</b> by tokens, wallets, alerts and "
             "the rest.",
-        ],
-        "added": [
             "<b>A COLUMNS control on the wallet table.</b> Hide the columns "
             "you do not use; the choice is remembered in your browser. "
             "Compact/Normal/Dense still set the starting point, and Reset "

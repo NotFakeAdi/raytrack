@@ -280,7 +280,7 @@ def reset_for_tests(path: str | None = None) -> None:
     against it and throw it away, rather than asserting on SQL strings and
     hoping. A test that never opens a connection cannot catch a typo in DDL.
     """
-    global _conn, _backend, _failed, SQLITE_PATH, DATABASE_URL
+    global _failed, SQLITE_PATH, DATABASE_URL
     close()
     DATABASE_URL = ""
     _failed = False

@@ -22,7 +22,6 @@ Additive, like the rest of `data/`: every writer is wrapped, nothing raises
 into an alert path, and a store that is down costs an observation rather than
 a card.
 """
-import json
 import time
 
 from . import engine

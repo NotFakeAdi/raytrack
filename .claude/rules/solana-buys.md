@@ -6,7 +6,6 @@ paths:
   - "audit/solana.py"
   - "audit/helius.py"
   - "audit/activity.py"
-  - "register_webhook.py"
   - "store.py"
 ---
 

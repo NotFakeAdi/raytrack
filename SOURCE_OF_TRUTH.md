@@ -67,7 +67,7 @@ See `.claude/rules/data-store.md` ("The durable store"), moved out of CLAUDE.md.
 | **Scan in-flight registry** | `audit/command.py::_scans` | **memory** | ❌ | Safe ephemeral: a scan cannot outlive its process anyway |
 | **Seen Telegram updates** | `app.py::_seen_updates` | **memory** | ❌ | Safe ephemeral: Telegram stops redelivering within minutes |
 | **Worker heartbeat** | `app.py::_worker_beat` | **memory** | ❌ | Safe ephemeral: it means "since this process started", which is the question |
-| **Tracked wallets (webhook list)** | `store.py` → `wallets.json` | Railway volume | ✅ | NOT the registry. What the Helius webhook streams. Candidates' Tracked tab and /walletcheck read it [CODE] |
+| **System registry of records** | `store.py` → `wallets.json` | Railway volume | ✅ | 84 rows, seeded by `config.py`. /list, /top and the /health counts read it. NOT the webhook set: `personal.py` is, since `.154` [CODE] |
 | **Wallet lifecycle status** | `data.wallet_status` + `wallet_status_events` | durable | ✅ | OBSERVED is the absence of a row. REVIEWED is shown as "approved" on the dashboard and in /walletcheck [CODE] |
 | **Watchers** | `data.wallet_watchers` | durable | ✅ | Approved for recurring checks; separate from tracked [CODE] |
 | **Deployments (every detection)** | `data.deployments` | durable | ✅ | Never deleted -- the record is the product. Stale rows are FILTERED with `excluded='STALE'`, not removed [CODE] |

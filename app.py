@@ -22,14 +22,12 @@ from fastapi.responses import FileResponse, JSONResponse
 import config, db, alerts, enrich, store, commands
 import personal
 import flows
-import os
 
 # Before anything can log: every secret in the environment is masked out of
 # stdout and stderr (see audit/redact.install_log_redaction).
 from audit.redact import install_log_redaction
 install_log_redaction()
 import pathlib
-import time
 
 import access
 import usage
@@ -51,10 +49,9 @@ from data import record as datarecord
 from services import tracking_service
 from services import wallet_intel, wallet_tracking
 from audit import chart as audit_chart
-import trackprefs
 from audit import render as audit_render
 from audit import watch
-from config import QUOTE_MINTS, WEBHOOK_SECRET, TG_SECRET, CHAT_IDS
+from config import WEBHOOK_SECRET, TG_SECRET, CHAT_IDS
 
 client: httpx.AsyncClient | None = None
 _worker: asyncio.Task | None = None

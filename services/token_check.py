@@ -28,9 +28,7 @@ provider calls to validate.
 """
 from __future__ import annotations
 
-import asyncio
 
-from audit import chains
 from intel import token_validation as tv
 
 # Jupiter's quote endpoint. Same host as the market read in audit/market.py.

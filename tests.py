@@ -31432,6 +31432,66 @@ def test_refresh_now_reaches_the_discovery_page():
         check(f"and its reads follow it: {dep}", dep in page, True)
 
 
+def test_one_webhook_set_and_no_script_that_overwrites_it():
+    """Repository cleanup (.191). `register_webhook.py` registered the Helius
+    webhook from the 84-row registry (`store.all()`), while the webhook set
+    has been `personal.tracked_addresses() | watch.pools()` since .154 --
+    so running it, as the README told you to, replaced every watched pool
+    and deafened the watches until the bot next synced. It is deleted, with
+    three other scripts that nothing referenced or that could no longer run;
+    only the bot writes that webhook now."""
+    import io
+    import os
+    for gone in ("register_webhook.py", "send_test.py", "get_chat_id.py",
+                 "watch_live.py"):
+        check(f"{gone} is gone", os.path.exists(gone), False)
+    writers = [f for f in os.listdir(".")
+               if f.endswith(".py") and f != "tests.py" and "v0/webhooks" in
+               io.open(f, encoding="utf-8", errors="ignore").read()]
+    check("only the bot and its self-check touch the Helius webhook API",
+          sorted(writers), ["commands.py", "selftest.py"])
+    # Read from the file, not inspect.getsource: earlier tests swap
+    # commands.sync_webhook for a double and the source would be the double's.
+    check("and the set it registers is the tracked wallets plus the watched pools",
+          'personal.tracked_addresses("solana") | set(watch.pools())'
+          in io.open("commands.py", encoding="utf-8").read(), True)
+    runner = io.open("run_tests.py", encoding="utf-8").read()
+    suites = runner.split("SUITES = [")[1].split("]")[0]
+    check("the runner runs the suite CLAUDE.md asks for, not the tier-era scripts",
+          ('"tests.py"' in suites and "test_parse.py" not in suites
+           and "test_policy.py" not in suites and "pytest" in runner), True)
+    e2e = io.open("test_e2e.py", encoding="utf-8").read()
+    check("the one script that can send real alerts refuses to run by accident",
+          'RAYTRACK_RUN_LIVE_SCRIPTS' in e2e, True)
+
+
+def test_a_provider_keeps_one_connection_per_event_loop():
+    """Repository cleanup (.191): every provider call built its own
+    AsyncClient and closed it, paying a TCP connection and a TLS handshake
+    each time to hosts this bot calls hundreds of times an hour. One pooled
+    client per provider per event loop now -- per LOOP because a client
+    belongs to the loop that made it, and the suites run asyncio.run many
+    times over. A test transport is never pooled: tests swap it between
+    calls and must see the new one."""
+    import asyncio
+    import httpx
+    from providers import core
+    p = core.Provider("pooltest", ("POOL_KEY",))
+    first = asyncio.run(_pool_twice(p))
+    check("the same loop reuses one client", first[0] is first[1], True)
+    second = asyncio.run(_pool_twice(p))
+    check("a new loop gets its own", second[0] is first[0], False)
+    check("and the dead one is not handed out again", second[0].is_closed, False)
+    p.transport = httpx.MockTransport(lambda r: httpx.Response(200, json={}))
+    check("a test transport is never pooled",
+          "if self.transport is not None:" in
+          __import__("inspect").getsource(core.Provider._call), True)
+
+
+async def _pool_twice(p):
+    return p._pooled(), p._pooled()
+
+
 def test_a_refused_card_keeps_its_formatting():
     """Reported with a screenshot: a /walletcheck arrived with no bold, no
     code and no sections. Telegram had refused the card's HTML and the only

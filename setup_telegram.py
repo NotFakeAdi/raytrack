@@ -3,7 +3,7 @@
 Run after deploying, or whenever PUBLIC_URL changes:
     python setup_telegram.py
 """
-import sys, json, httpx
+import sys, httpx
 from config import TELEGRAM_TOKEN, PUBLIC_URL, TG_SECRET, CHAT_IDS, ADMIN_IDS
 
 API = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/"

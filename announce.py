@@ -10,7 +10,6 @@ person, listing only what somebody can actually go and use. It is proposed
 through the same approval gate as everything else the bot says unasked -- the
 owner sees it in a DM and presses the button, or does not.
 """
-import html
 
 
 def post() -> str:

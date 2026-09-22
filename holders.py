@@ -65,7 +65,6 @@ _db = _load()
 
 def record(mint: str, count) -> None:
     """Note a holder count. Called wherever one is learned, never on its own."""
-    global _db
     if not mint or not isinstance(count, (int, float)) or count <= 0:
         return
     now = time.time()

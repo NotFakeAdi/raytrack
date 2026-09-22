@@ -21,7 +21,6 @@ import time
 
 import httpx
 
-from . import chains as _chains
 from . import evm as _evm
 from .helius import Helius
 from .market import jupiter_holders, market_for

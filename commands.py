@@ -5,7 +5,6 @@ Read-only commands work for anyone in an allowed chat. Mutating commands
 """
 from audit.redact import redact
 import asyncio
-import time
 import difflib, html, re, time
 import httpx
 

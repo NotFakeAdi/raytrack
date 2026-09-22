@@ -28,7 +28,6 @@ to say so; they are honest as "the highest we saw" and dishonest as "the high".
 """
 from __future__ import annotations
 
-import asyncio
 
 from . import repo, usage
 

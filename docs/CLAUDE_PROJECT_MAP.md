@@ -13,7 +13,7 @@ backticks exists.
 | `app.py` | FastAPI app, the Helius webhook (`parse`, `_record_leg`, `_record_flows`), the follow-up worker, the Base sweep, boot tasks, `/health` |
 | `config.py` | Environment and thresholds. Never hardcode secrets |
 | `flows.py` | One webhook transaction becomes trades, transfers and funding. Pure: no clock, no price, no DB |
-| `store.py` | Tracked wallets (the webhook list, `wallets.json`). NOT the registry |
+| `store.py` | The system registry of records (`wallets.json`, 84 rows): /list, /top and the /health counts. NOT the webhook set — `personal.py` is (`.154`) |
 | `db.py` | Legacy SQLite: dedup, cooldowns, follow-ups, events (pruned after 7 days) |
 | `repairs.py` | Failed reads remembered and retried |
 | `usage.py`, `quota.py` | Helius spend, daily ceilings on paid commands |
@@ -132,7 +132,7 @@ backticks exists.
 | `conftest.py` | pytest guards: ignored script files, the outbound-socket guard, `--live` |
 | `test_commands.py`, `test_cards.py`, `test_discord.py` | Script suites; exit non-zero on failure |
 | `test_intelligence.py` | pytest golden tests: conclusions that must not drift |
-| `test_parse.py`, `test_policy.py`, `test_e2e.py`, `send_test.py` | Manual scripts that need a live key or send real messages. pytest ignores them; never run them casually |
+| `test_parse.py`, `test_policy.py`, `test_e2e.py` | LEGACY tier-era live scripts: they need a provider key and test the pre-`.150` policy. pytest ignores them, `run_tests.py` no longer runs them, and `test_e2e.py` refuses to run without `RAYTRACK_RUN_LIVE_SCRIPTS=1` |
 | `selftest.py` | Which parts are working, in one command |
 
 ## Big documents: grep them, never read them whole

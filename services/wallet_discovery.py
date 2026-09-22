@@ -1508,7 +1508,6 @@ async def read_holders_and_token(chain: str, token: str, *,
     """
     from audit import chains as _chains
     ch = _chains.get(chain)
-    rows: list = []
 
     if ch.is_evm:
         from audit.scan_evm import run_scan_evm
@@ -1587,7 +1586,6 @@ def rows_from_scan(result: dict) -> tuple[list, dict]:
                 "position_usd": h.get("positionUsd"),
                 "stable_usd": (h.get("stableUsd")
                                if h.get("usdKnown", True) else None),
-                "entry_ts": h.get("entryTs"),
                 # The facts the Whales / Dormants / Freshies tabs show. The
                 # scan read every one of them; only the category word was
                 # being kept, so a Dormants tab had nothing to say about how

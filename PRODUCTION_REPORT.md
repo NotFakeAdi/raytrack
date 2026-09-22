@@ -1,5 +1,10 @@
 # RayTrack / Phooka — Production Report
 
+> **HISTORICAL.** Dated reports, each true of the release it names. This is
+> not the current state of the repository: `CLAUDE.md` plus
+> `.claude/rules/*.md` are the current instructions, `SOURCE_OF_TRUTH.md`
+> the current architecture, and `docs/CLAUDE_PROJECT_MAP.md` the map.
+
 Final state after Phases 1–5. Written 2026-09-08 against `2026.09.08.71`.
 **Updated 2026-09-11** for the release-candidate audit (`2026.09.11.122`):
 §13d records what it verified, fixed and left open. Earlier sections keep

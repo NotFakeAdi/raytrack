@@ -31,7 +31,6 @@ an empty section that reads as "nobody funded it".
 from __future__ import annotations
 from audit.redact import redact
 
-import time
 
 from audit import chains
 from intel import funding as base_funding

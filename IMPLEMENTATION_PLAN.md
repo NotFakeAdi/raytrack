@@ -1,5 +1,9 @@
 # RayTrack / Phooka — Implementation Plan
 
+> **HISTORICAL.** The Phase 1-5 plan as written on 2026-09-08. Kept for the
+> measurements and the reasoning; superseded as instructions by `CLAUDE.md`
+> and `.claude/rules/*.md`.
+
 Phase 1 output: what exists today, measured rather than assumed, and the map
 for Phases 2–5.
 

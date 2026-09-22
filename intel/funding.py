@@ -36,7 +36,8 @@ from data.models import norm_address
 # recorded so a reviewer can spot a funder that should be added here.
 # The list itself lives in audit/known_services.py so the scan (audit/) and
 # intelligence (here) read one list rather than two that drift.
-from audit.known_services import KNOWN_EXCHANGES, is_service  # noqa: E402
+# KNOWN_EXCHANGES is re-exported: tests reach the one list through here.
+from audit.known_services import KNOWN_EXCHANGES, is_service  # noqa: E402, F401
 
 
 def is_exchange(chain: str, address: str) -> bool:

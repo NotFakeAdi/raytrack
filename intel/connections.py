@@ -153,7 +153,7 @@ def for_wallet(chain: str, wallet: str, *, limit: int = 5) -> dict:
         if edge.get("is_exchange") or _listed_exchange(chain, src):
             continue
         add(src, "direct_funding", WEIGHTS["direct_funding"],
-            f"sent this wallet its funding"
+            "sent this wallet its funding"
             + (f" ({_usd(edge.get('usd'))})" if edge.get("usd") else ""))
     for edge in engine.query(
             "SELECT dst, usd, ts FROM funding_edges WHERE chain=? AND src=? "

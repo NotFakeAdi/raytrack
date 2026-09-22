@@ -39,7 +39,7 @@ import repairs
 from . import chains
 from .classify import DEFAULTS, apply_trader_tags
 from .helius import Helius
-from .market import get_market, market_for
+from .market import market_for
 from .solana import SolanaAdapter, dormancy_gap, waking_span
 from . import evm
 

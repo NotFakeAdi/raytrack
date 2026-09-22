@@ -24,7 +24,6 @@ from __future__ import annotations
 
 from audit import chains
 from intel import deploy_disposition as dd
-from intel import deploy_history as dh
 from services import deploy_settings as st
 
 # What each trigger is looking for, in words. The CONDITIONS are derived; only
@@ -248,7 +247,6 @@ def _modes(s: dict) -> list[dict]:
 
 def _risk_rules(s: dict) -> dict:
     """The tradeability and risk policy, as sentences. §14/§15."""
-    from intel import token_validation as tv
     r = s.get("risk") or {}
     policy = []
     for key, (name, default, why) in st.RISK_POLICY.items():
@@ -333,7 +331,7 @@ def _steps(s: dict) -> list[dict]:
                        "Elsewhere the deployment is INTELLIGENCE_ONLY and is "
                        "not sent to Telegram."))},
         {"stage": fn.RISK_GATE_PASSED,
-         "text": f"It clears your risk policy.",
+         "text": "It clears your risk policy.",
          "detail": (f"Liquidity at least "
                     f"${float(r.get('min_liquidity') or 0):,.0f}, and risk no "
                     f"worse than {r.get('max_allowed_risk') or 'HIGH'}.")},

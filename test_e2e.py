@@ -2,6 +2,12 @@
 
 Telegram is intentionally unconfigured -- alerts print instead of sending.
 """
+# LEGACY (.191): this script tests the pre-.150 policy, where the 84-wallet
+# registry and its A/B tiers decided what alerted. Manual tracking
+# (personal.py) decides that now, so what passes here is not what the bot
+# does. Kept for the fixture and the cooldown/escalation shapes; pytest
+# ignores it (conftest.py) and `run_tests.py` no longer runs it.
+
 import json, os, copy, time, pathlib
 def _helius_key() -> str:
     """The key, read only when this script is actually RUN.
@@ -40,6 +46,12 @@ except PermissionError:
 from fastapi.testclient import TestClient
 import app as appmod
 import store
+if os.environ.get("RAYTRACK_RUN_LIVE_SCRIPTS") != "1":
+    raise SystemExit(
+        "test_e2e.py feeds swaps through the real webhook path, which can send "
+        "Telegram alerts to the configured chats. Set RAYTRACK_RUN_LIVE_SCRIPTS=1 "
+        "to run it deliberately.")
+
 WALLETS = store.all()
 
 fx = json.load(open("fixture.json", encoding="utf8"))

@@ -254,10 +254,11 @@ def main():
     except Exception:
         pass
 
-    try:
-        subprocess.run([sys.executable, str(ROOT / "register_webhook.py")], check=True)
-    except Exception as ex:
-        report += f"\n\n⚠️ webhook update failed: {ex}"
+    # The webhook is NOT re-registered here (.191). It used to shell out to
+    # register_webhook.py, which set the Helius webhook to this registry --
+    # and the webhook set is `personal.tracked_addresses() | watch.pools()`
+    # (commands.sync_webhook), so that overwrote every watched pool until the
+    # bot next synced. The bot syncs it on boot and on every change.
     notify(report)
 
 

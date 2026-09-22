@@ -500,7 +500,6 @@ async def run(client: httpx.AsyncClient, chat_id: int, mint: str, reply, tg,
     `view` "B" or "K" opens the finished scan on its bundle or cluster page:
     /bundle and /cluster run the same holder read themselves when no scan of
     the token is kept, instead of telling the user to /scan first."""
-    global _waiting, _running_for
     scan_began = time.time()
 
     running = _active.get(chat_id)

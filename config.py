@@ -1,5 +1,5 @@
 """Configuration, loaded from environment. Never hardcode secrets."""
-import os, json, pathlib, shutil
+import os, pathlib, shutil
 from dotenv import load_dotenv
 
 load_dotenv()

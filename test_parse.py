@@ -1,4 +1,10 @@
 """Offline check: does parse() read real Helius swaps correctly?"""
+# LEGACY (.191): this script tests the pre-.150 policy, where the 84-wallet
+# registry and its A/B tiers decided what alerted. Manual tracking
+# (personal.py) decides that now, so what passes here is not what the bot
+# does. Kept for the fixture and the cooldown/escalation shapes; pytest
+# ignores it (conftest.py) and `run_tests.py` no longer runs it.
+
 import os
 import json, os
 def _helius_key() -> str:

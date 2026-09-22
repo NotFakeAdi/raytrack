@@ -20,7 +20,7 @@ import time
 import httpx
 
 from . import store
-from .activity import token_activity, token_activity_many, value_activity
+from .activity import token_activity_many, value_activity
 from .solana import resolve_funders
 from .classify import (apply_trader_tags, classify_all, is_notable,
                        normalise_params)

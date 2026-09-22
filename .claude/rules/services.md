@@ -132,7 +132,12 @@ and keeps TOP WALLETS only, by the owner's categories (`.182`,
 $20K-$100K, the largest of the wallet, stablecoins or any holding
 (`size_tier`) -- crossed with behaviour (dormant, freshie): whales, rich,
 dormant rich, dormant whales, dormants, freshies, freshie rich, freshie
-whales. /scan's classifier uses the same bands (`richUsd` 20000). The rest
+whales. The page SHOWS four groups (`.183`, `GROUP_ORDER`, `groups_of`):
+Whales, Rich, Dormants, Freshies -- a wallet is listed under every group
+its category names (a dormant whale under Whales AND Dormants), the
+combination kept as the row's label. The owner rejected eight tiles as
+"looking bad"; do not bring the combinations back as tiles.
+/scan's classifier uses the same bands (`richUsd` 20000). The rest
 are `NOT_NOTABLE` rows, never counted as excluded and never enriched. Every
 read (`results`) applies today's rule to what each stored row proves; stored
 rows are never rewritten. Per-window records (7/30/120/360D) come from

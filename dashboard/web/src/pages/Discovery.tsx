@@ -87,6 +87,7 @@ interface Run {
 
 interface DWallet {
   category?: string | null;
+  groups?: string[];
   wallet: string;
   chain: string;
   rank: number | null;
@@ -169,24 +170,25 @@ const pnl = (v: number | null | undefined, why: string) =>
   v == null ? <span className="muted small">{why}</span>
     : <span className={v >= 0 ? "ok" : "bad"}>{usd(v)}</span>;
 
-/** The three primary categories as tabs over one run's rows. Filtering the
- *  rows already on the page: switching tab is never a request, let alone a
- *  rescan. */
-/** The owner's categories (.182): size (whale $100K+, rich $20K-$100K in
- *  the wallet, stables or any holding) crossed with behaviour. Decided on
- *  the server (`wallet_discovery.category_of`) -- never here. */
-type Cat = "all" | "whale" | "rich" | "dormant_rich" | "dormant_whale" | "dormant"
-  | "freshie" | "freshie_rich" | "freshie_whale";
-const CAT_KEYS: Cat[] = ["all", "whale", "rich", "dormant_rich", "dormant_whale", "dormant",
-                         "freshie", "freshie_rich", "freshie_whale"];
+/** The owner's categories: size (whale $100K+, rich $20K-$100K in the
+ *  wallet, stables or any holding) and behaviour (dormant, freshie), decided
+ *  on the server (`wallet_discovery.category_of`) -- never here. Four tiles,
+ *  not the eight combinations (.183: "under dormant no need to give them all
+ *  separate"): a dormant whale is listed under Whales AND Dormants, and its
+ *  combination stays on the row as a label. */
+type Cat = "all" | "whale" | "rich" | "dormant" | "freshie";
+const CAT_KEYS: Cat[] = ["all", "whale", "rich", "dormant", "freshie"];
 const CAT_TILE: [Cat, string, string][] = [
   ["whale", "🐋", "Whales"], ["rich", "💰", "Rich"],
-  ["dormant_rich", "💤💰", "Dormant rich"], ["dormant_whale", "💤🐋", "Dormant whales"],
   ["dormant", "💤", "Dormants"], ["freshie", "🟢", "Freshies"],
-  ["freshie_rich", "🟢💰", "Freshie rich"], ["freshie_whale", "🟢🐋", "Freshie whales"],
   ["all", "☰", "All top wallets"]];
 const catLabel = (c: string) => (CAT_TILE.find(([k]) => k === c)?.[2] ?? c.replace(/_/g, " "));
-const catsOf = (w: DWallet) => (w.category ? [w.category] : []);
+/** The groups a wallet is listed under (the server sends them). */
+const catsOf = (w: DWallet): string[] => w.groups ?? (w.category ? w.category.split("_") : []);
+/** A wallet's own combination, as a label: "dormant whale". */
+const comboOf = (w: DWallet) => (w.category ? w.category.replace(/_/g, " ") : null);
+const SIZE_ICON: Record<string, string> = { whale: "🐋 whale", rich: "💰 rich" };
+const BEHAVIOUR_ICON: Record<string, string> = { dormant: "💤 dormant", freshie: "🟢 freshie" };
 
 function reasonsOf(w: DWallet): string[] {
   // Runs recorded in .165-.167 stored the classifier's {label, text}
@@ -372,12 +374,12 @@ export default function Discovery() {
       try {
         const d = await api.get<{ rows: DWallet[]; total: number; legacy?: boolean;
                                   hidden?: number; rule?: string;
-                                  counts?: Record<string, number>; notable?: number }>(
+                                  group_counts?: Record<string, number>; notable?: number }>(
           `/discovery/runs/${runId}/wallets?${q}`,
         );
         setRows(d.rows);
         setTotal(d.total);
-        if (d.counts) setCatCounts(d.counts);
+        if (d.group_counts) setCatCounts(d.group_counts);
         if (d.notable != null) setNotableCount(d.notable);
         setLegacy(d.legacy ? { hidden: d.hidden ?? 0, rule: d.rule ?? "" } : null);
       } catch (e) {
@@ -754,7 +756,7 @@ export default function Discovery() {
               ? (cat === "all" ? "Top wallets" : catLabel(cat))
               : scope === "excluded" ? "Excluded wallets" : "Read, not notable"}
             note={scope === "qualified"
-              ? `${total} top wallets: freshies, dormant wallets and whales, plus holders with $100K+ in the wallet, the holding or stablecoins. Everything under that is discarded. "Needs evidence" means RayTrack has too few of its own sightings to judge the wallet, not that nothing is known.`
+              ? `${total} top wallets: whales ($100K+), rich ($20K–$100K) — in the wallet, stables or any holding — and dormant and fresh wallets. A wallet is listed under every group it belongs to, so a dormant whale is under Whales and Dormants. Everything else under $20K is discarded.`
               : scope === "excluded"
                 ? `${total} excluded — a filter rejected these`
                 : `${total} read and not notable — no whale, fresh, dormant, early or cluster signal, so never enriched`}
@@ -785,10 +787,10 @@ export default function Discovery() {
             )}
             {scope === "qualified" && cat !== "all" && (
               <p className="muted small" style={{ margin: "0 0 8px" }}>
-                {cat === "whale" || cat === "rich"
-                  ? "Size and wallet value — whales hold $100K+, rich $20K–$100K (wallet, stables or any holding)."
-                  : cat.startsWith("dormant") ? "How long each slept, when it woke, and how fast it bought after."
-                  : "How new each wallet was when it bought, and what else it has done."}
+                {cat === "whale" ? "Every wallet with $100K+ in the wallet, stables or any holding — dormant and fresh ones included."
+                  : cat === "rich" ? "Every wallet with $20K–$100K in the wallet, stables or any holding — dormant and fresh ones included."
+                  : cat === "dormant" ? "Every dormant wallet, whatever its size: how long each slept, when it woke, and how fast it bought after."
+                  : "Every fresh wallet, whatever its size: how new each was when it bought, and what else it has done."}
               </p>
             )}
             {scope === "qualified" && cat !== "all" ? (
@@ -811,7 +813,7 @@ export default function Discovery() {
                     <WalletLink key="w" chain={w.chain} address={w.wallet}
                                 from={run ? `discovery:${run.id}` : "discovery"} />,
                     cats.length
-                      ? <span key="c">{cats.map((c) => <Badge key={c} tone="info">{c.replace(/_/g, " ")}</Badge>)}</span>
+                      ? <Badge key="c" tone="info">{comboOf(w)}</Badge>
                       : because.some((b) => b.startsWith("top wallet"))
                         ? <Badge key="c" tone="ok">top wallet</Badge>
                         : <span key="c" className="muted">not recorded</span>,
@@ -862,10 +864,11 @@ function CategoryTable({ cat, rows, run, onPeek }: {
   if (cat === "whale" || cat === "rich") {
     return (
       <Table
-        head={["Wallet", "Holding", "Wallet value", "Entry MC", "MC at scan", "PnL here", "Why", ""]}
+        head={["Wallet", "Also", "Holding", "Wallet value", "Entry MC", "MC at scan", "PnL here", "Why", ""]}
         onRow={(i) => onPeek(rows[i])} empty={empty}
         rows={rows.map((w) => [
           wallet(w),
+          <span key="b" className="small">{catsOf(w).map((g) => BEHAVIOUR_ICON[g]).filter(Boolean).join(" · ") || "—"}</span>,
           <Fact key="p" v={pos(w) != null ? usd(pos(w)) : null} />,
           <Fact key="v" v={w.token_metrics?.scan?.worth_usd != null ? usd(w.token_metrics.scan.worth_usd) : null} />,
           <Fact key="e" v={entryMc(w) != null ? usd(entryMc(w)) : null} missing="no entry priced" />,
@@ -877,16 +880,21 @@ function CategoryTable({ cat, rows, run, onPeek }: {
       />
     );
   }
-  if (cat.startsWith("dormant")) {
+  const size = (w: DWallet) => {
+    const s = catsOf(w).map((g) => SIZE_ICON[g]).find(Boolean);
+    return <Fact key="z" v={s ?? null} missing="no $20K+ seen" />;
+  };
+  if (cat === "dormant") {
     return (
       <Table
-        head={["Wallet", "Silent for", "Last active", "Woke → bought", "Bought", "Holding", "Entry MC", "PnL here", ""]}
+        head={["Wallet", "Size", "Silent for", "Last active", "Woke → bought", "Bought", "Holding", "Entry MC", "PnL here", ""]}
         onRow={(i) => onPeek(rows[i])} empty={empty}
         rows={rows.map((w) => {
           const sc = w.token_metrics?.scan ?? {};
           const gap = sc.dormant_gap_sec ?? (sc.dormant_gap_days != null ? sc.dormant_gap_days * 86400 : null);
           return [
             wallet(w),
+            size(w),
             <Fact key="g" v={gap != null ? dur(gap) : null} missing="gap not measured" />,
             <Fact key="l" v={sc.last_active_before_ts ? stamp(sc.last_active_before_ts) : null} missing="older run" />,
             <Fact key="k" v={sc.woke_sec != null ? (sc.woke_sec === 0 ? "bought first" : dur(sc.woke_sec)) : null} missing="older run" />,
@@ -902,13 +910,14 @@ function CategoryTable({ cat, rows, run, onPeek }: {
   }
   return (
     <Table
-      head={["Wallet", "Age at buy", "First activity", "Bought", "Transactions", "Holding", "Entry MC", "PnL here", ""]}
+      head={["Wallet", "Size", "Age at buy", "First activity", "Bought", "Transactions", "Holding", "Entry MC", "PnL here", ""]}
       onRow={(i) => onPeek(rows[i])} empty={empty}
       rows={rows.map((w) => {
         const sc = w.token_metrics?.scan ?? {};
         const age = sc.first_tx_ts && sc.entry_ts ? Math.max(0, sc.entry_ts - sc.first_tx_ts) : null;
         return [
           wallet(w),
+          size(w),
           <Fact key="a" v={age != null ? (age < 60 ? "bought first" : dur(age)) : null} missing="older run" />,
           <Fact key="f" v={sc.first_tx_ts ? stamp(sc.first_tx_ts) : null} missing="older run" />,
           <Fact key="b" v={sc.entry_ts ? stamp(sc.entry_ts) : null} />,

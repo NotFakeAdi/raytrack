@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.183",
+        "headline": "Discovery: four categories",
+        "changed": [
+            "<b>Discovery shows four categories</b> — Whales, Rich, Dormants, "
+            "Freshies — instead of eight tiles. A wallet is listed under every "
+            "group it belongs to: a dormant whale is under Whales and under "
+            "Dormants, labelled \"dormant whale\" on its row. The Dormants and "
+            "Freshies tables show each wallet's size; the Whales and Rich "
+            "tables show whether it is also dormant or fresh.",
+        ],
+    },
+    {
         "version": "2026.09.22.182",
         "headline": "Whales, rich, dormant and freshie tiers; records per window",
         "changed": [

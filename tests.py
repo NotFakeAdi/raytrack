@@ -29436,6 +29436,49 @@ def test_discovery_profiles_cohorts_not_just_the_biggest_bags():
     check("each scope lists its own", scopes,
           {"qualified": 10, "excluded": 1, "not_notable": 33})
 
+def test_discovery_shows_four_groups_not_eight_combinations():
+    """Reported with a screenshot of nine tiles (Whales, Rich, Dormant rich,
+    Dormant whales, Dormants, Freshies, Freshie rich, Freshie whales, All):
+    "just have four... under dormant no need to give them all separate, its
+    just looking bad". Four tiles; a wallet is listed under every group its
+    category names (a dormant whale is under Whales AND Dormants), the
+    combination kept on the row as its label."""
+    import io
+    from data import engine
+    from services import wallet_discovery as wd
+    _discovery_store("disc_groups.db")
+    check("a combination belongs to both of its groups",
+          [wd.groups_of(c) for c in ("dormant_whale", "freshie_rich", "whale", "dormant", None)],
+          [["whale", "dormant"], ["rich", "freshie"], ["whale"], ["dormant"], []])
+    rid = engine.returning_id(
+        "INSERT INTO discovery_runs(chain,token,started_at,status) VALUES(?,?,?,?)",
+        ("solana", "GroupTok" + "g" * 36, 1, "done"))
+    rows = [("DWha" + "a" * 40, {"usd": 50, "categories": ["dormant"],
+                                 "scan": {"worth_usd": 400_000}}),
+            ("DRic" + "b" * 40, {"usd": 50, "categories": ["dormant"],
+                                 "scan": {"worth_usd": 40_000}}),
+            ("DPla" + "c" * 40, {"usd": 50, "categories": ["dormant"]}),
+            ("FWha" + "d" * 40, {"usd": 50, "categories": ["freshie"],
+                                 "scan": {"worth_usd": 250_000}}),
+            ("Whal" + "e" * 40, {"usd": 50, "scan": {"worth_usd": 150_000}})]
+    for w, tm in rows:
+        engine.execute(
+            "INSERT INTO discovery_wallets(run_id,chain,wallet,excluded,token_metrics,"
+            "observed_at) VALUES(?,?,?,?,?,?)",
+            (rid, "solana", w, 0, engine.encode(tm), 1), write=True)
+    got = wd.results(rid)
+    check("four group counts, overlapping: whales include the dormant and fresh ones",
+          got["group_counts"], {"whale": 3, "rich": 1, "dormant": 3, "freshie": 1})
+    check("the distinct total is still five wallets", got["notable"], 5)
+    check("each row carries its groups and its own combination",
+          {r["wallet"][:4]: (r["groups"], r["category"]) for r in got["rows"]}["DWha"],
+          (["whale", "dormant"], "dormant_whale"))
+    page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    check("the page has the four tiles and no combination tiles",
+          ('["dormant", "💤", "Dormants"]' in page and '"Dormant whales"' not in page
+           and '"Freshie rich"' not in page and "group_counts" in page), True)
+
+
 def test_an_older_run_is_shown_through_the_top_wallet_rule():
     """Reported with a screenshot: run #3, recorded before the rule, listed
     all 40 kept holders under "Notable" with no reason. Every run is shown

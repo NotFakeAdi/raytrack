@@ -109,6 +109,18 @@ CATEGORY_LABEL = {"whale": "whale", "rich": "rich",
                   "dormant_rich": "dormant rich", "dormant_whale": "dormant whale",
                   "dormant": "dormant", "freshie": "freshie",
                   "freshie_rich": "freshie rich", "freshie_whale": "freshie whale"}
+# What the page SHOWS is four groups, not the eight combinations (.183, the
+# owner: "just have four... under dormant no need to give them all
+# separate"). A wallet sits in every group its category names, so a dormant
+# whale is listed under Whales AND Dormants; the combination stays on the
+# row as its label.
+GROUP_ORDER = ("whale", "rich", "dormant", "freshie")
+
+
+def groups_of(category: str | None) -> list[str]:
+    """The groups a category belongs to: "dormant_whale" -> dormant, whale."""
+    parts = set((category or "").split("_"))
+    return [g for g in GROUP_ORDER if g in parts]
 
 
 def size_tier(token_metrics: dict) -> tuple[str, str, float] | None:
@@ -1337,6 +1349,7 @@ def results(run_id: int, *, scope: str = "qualified", limit: int = 100,
             + f" ORDER BY {order_sql} NULLS LAST",
             (*bargs, NOT_NOTABLE, NOT_PROFILED, *eargs)) or []
         keep, rest, counts = [], [], {c: 0 for c in CATEGORY_ORDER}
+        group_counts = {g: 0 for g in GROUP_ORDER}
         for r in every:
             for k in ("token_metrics", "performance", "early", "evidence"):
                 r[k] = engine.decode(r.get(k))
@@ -1345,16 +1358,20 @@ def results(run_id: int, *, scope: str = "qualified", limit: int = 100,
                        if c in ("dormant", "freshie")]
             cat = category_of(cohorts, tm)
             r["category"] = cat
+            r["groups"] = groups_of(cat)
             if cat:
                 tm["category"] = cat
                 tm.setdefault("selected_because", notable_reason(cohorts, tm))
                 counts[cat] += 1
+                for g in r["groups"]:
+                    group_counts[g] += 1
                 keep.append(r)
             else:
                 rest.append(r)
         rows = keep if scope == "qualified" else rest
         return {"rows": rows[offset:offset + limit], "total": len(rows),
                 "scope": scope, "order": order, "counts": counts,
+                "group_counts": group_counts,
                 "notable": len(keep), "not_notable": len(rest),
                 "rule": "whales $100K+, rich $20K-$100K (wallet, stables or any "
                         "holding), dormant and fresh wallets"}

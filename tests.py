@@ -1422,17 +1422,21 @@ def test_the_market_cap_is_where_the_eye_lands():
            "usdKnown": True, "usdTotal": 111_000, "positionCount": 4,
            "positions": [], "gmgn": {}, "token": {}}
     card = render.watch_alert(hit)
-    marked = card.split("<blockquote>")[1].split("</blockquote>")[0]
-    check("the cap leads the alert in its own block", "$1.3M" in marked, True)
-    check("with the move since the watch began", "since you started watching" in marked, True)
-    check("the starting cap is named there too", "$712k" in marked, True)
+    # .175 (hardening brief, Part 3): the size and the cap it was paid at are
+    # one fact, so the cap is on the EVENT line, named entry MC, on the line
+    # straight after the headline -- it had been its own block above the buy.
+    lines = card.split(chr(10))
+    check("the cap is on the event line, as entry MC",
+          "$1.3M</b> entry MC" in lines[1] and "Added" in lines[1], True)
+    check("with the move since the watch began", "since you started watching" in card, True)
+    check("the starting cap is named there too", "$712k" in card, True)
     check("and it is not repeated inside the buy sentence",
-          "at $1.3M mc" in card, False)
-    check("the cap block comes before the buy line",
-          card.index("</blockquote>") < card.index("Added"), True)
+          card.count("$1.3M") == 1, True)
+    check("the event comes before the addresses",
+          card.index("entry MC") < card.index("<b>Buyer</b>"), True)
 
     check("an unavailable cap is still said",
-          "market cap unavailable" in render.watch_alert({**hit, "mcap": None}), True)
+          "entry MC unavailable" in render.watch_alert({**hit, "mcap": None}), True)
     quiet = render.watch_alert({**hit, "mcapAtWatch": 1.28e6})
     check("a move too small to matter is not printed",
           "since you started watching" in quiet, False)
@@ -11900,7 +11904,7 @@ def test_a_low_score_never_takes_the_alert_away():
     # a low opinion of a wallet nobody had measured.
     check("and the low score is explained rather than hidden",
           ("Low significance buy" in card
-           or "the wallet has no profile yet" in card), True)
+           or "not a wallet rating" in card), True)
     check("it does not call the wallet bad",
           "bad wallet" in card.lower(), False)
 
@@ -13488,7 +13492,7 @@ def test_the_dca_card_says_what_changed():
     bare = render.watch_dca({**hit, "position": None, "intel": {}})
     check("with no enrichment it is still a card", len(bare) > 200, True)
     check("carrying the buy and the market cap",
-          "Topped up" in bare and "$105k mc" in bare, True)
+          "Topped up" in bare and "$105k</b> entry MC" in bare, True)
     for gone in ("CONVICTION", "THE ADD", "POSITION HISTORY"):
         check(f"and no {gone} block", gone in bare, False)
 
@@ -28466,7 +28470,10 @@ def test_walletcheck_investigates_before_it_reads_the_record():
            src.count("await _attach(await check_wallet(address))"),
            src.count("await check_wallet_evm(address, chain)"),
            src.count("await _attach(await check_wallet_evm(address, chain))")),
-          (2, 2, 2, 2))
+          # .175: one of the two EVM calls sat in unreachable code after a
+          # `return True` (it also used three names that did not exist);
+          # removed, so one EVM path remains -- and it investigates first.
+          (2, 2, 1, 1))
     import commands  # noqa: F401 -- installs the hooks
     check("the app installs the investigation hook",
           command.investigate.__name__, "investigate")
@@ -29865,8 +29872,13 @@ def test_telegram_and_dashboard_scans_share_one_ledger():
           [dash])
     check("and by who asked", wd.runs_page(telegram_id=4242)["total"], 2)
     hist = query_service.scans(days=1)
-    check("Scan History reads the same ledger, newest first",
-          [r["id"] for r in hist["scans"]], [dash, rows[1]["id"], tg["id"]])
+    # .175 (hardening brief, Part 17): #1, #2, #3 by default, newest first
+    # only when asked -- it was newest first, which the brief reversed.
+    check("Scan History reads the same ledger, #1 first",
+          [r["id"] for r in hist["scans"]], [tg["id"], rows[1]["id"], dash])
+    check("and newest first on request",
+          [r["id"] for r in query_service.scans(days=1, order="desc")["scans"]],
+          [dash, rows[1]["id"], tg["id"]])
     check("failed scans stay visible there",
           query_service.scans(days=1, ok=False)["total"], 1)
     check("ten to a page", wd.runs_page(limit=2)["total"], 3)
@@ -30447,6 +30459,305 @@ def test_running_watches_get_a_market_reading_every_few_minutes():
     css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
     check("the cell label rule no longer reaches the figure",
           (".wcard-cell > span" in css, ".wcard-cell span {" in css), (True, False))
+
+
+def test_bundle_and_cluster_run_without_a_prior_scan():
+    """Hardening brief, Part 12: /bundle and /cluster answered "No scan of
+    that token in the last hour -- /scan first", which made two commands of
+    one. Now, with no kept scan, they read the holders through the same
+    pipeline, queue and quota as /scan and open on their own page; a kept
+    scan from the last hour is still reused and spends nothing."""
+    import asyncio
+    import io
+    from audit import command as ac
+    src = io.open("commands.py", encoding="utf-8").read()
+    branch = src[src.index('elif cmd in ("bundle", "bundles", "cluster", "clusters"):'):
+                 src.index('elif cmd == "scan":')]
+    check("the command no longer sends people to /scan first",
+          "first — bundle and cluster" in branch, False)
+    check("it runs the holder read itself, opening on its own page",
+          "audit_cmd.run(" in branch and "view=which" in branch, True)
+    check("through the same daily quota as /scan",
+          'quota.spend(chat_id, "scan")' in branch, True)
+
+    edits = []
+
+    async def fake_scan(mint, params, paint):
+        return {"token": {"mint": mint, "symbol": "BND"}, "holders": [],
+                "stats": {}, "market": {}}
+
+    async def fake_edit(client, tg, chat_id, mid, text, markup=None):
+        edits.append((text, markup))
+
+    async def fake_reply(client, chat_id, text, mid=None, markup=None):
+        return {"result": {"message_id": 5}}
+
+    recorded = []
+
+    def fake_record(result, **kw):
+        recorded.append(kw)
+
+    saved = (ac.run_scan, ac._safe_edit, ac.record_scan)
+    ac.run_scan, ac._safe_edit, ac.record_scan = fake_scan, fake_edit, fake_record
+    try:
+        asyncio.run(ac.run(None, 777, "BndTok" + "b" * 38, fake_reply, None,
+                           view="B", user_id=4242,
+                           who={"username": "ann", "chat_type": "group"}))
+    finally:
+        ac.run_scan, ac._safe_edit, ac.record_scan = saved
+    # Found by this test: `_run_inner` used user_id, who and scan_began and
+    # was passed none of them, so every Telegram scan since .165 raised
+    # NameError after its card and never reached the global ledger.
+    check("the run reaches the global ledger, as TELEGRAM, with who asked",
+          [(r["source"], r["identity"]["telegram_id"], r["identity"]["username"])
+           for r in recorded], [("TELEGRAM", 4242, "ann")])
+    text, kb = edits[-1]
+    buttons = [b["callback_data"] for row in (kb or {}).get("inline_keyboard", [])
+               for b in row]
+    check("the finished read opens on the bundle page, not the scan summary",
+          any(b.startswith("a:K:") for b in buttons)
+          and any(b.startswith("a:s:") for b in buttons), True)
+    check("and the scan is kept, so Summary and Clusters work from there",
+          ac.latest_scan("BndTok" + "b" * 38) is not None, True)
+
+
+def test_a_refused_dm_is_never_reported_as_sent():
+    """Found in the hardening audit: `_privately` (admin pages that list other
+    people -- chats, DM users, terminate) caught an exception from `tg`, and
+    `tg` never raises: it returns ok=False. So a refused DM told the room
+    "Sent to your direct messages" and the asker received nothing."""
+    import asyncio
+    import commands
+    said = []
+
+    async def fr(c, cid, text, mid=None, markup=None):
+        said.append((cid, text))
+        return {"result": {"message_id": 1}}
+
+    async def refused(c, method, **kw):
+        return {"ok": False, "kind": "forbidden",
+                "description": "bot can't initiate conversation"}
+
+    saved = (commands.reply, commands.tg)
+    commands.reply, commands.tg = fr, refused
+    try:
+        asyncio.run(commands._privately(None, -1001, 42, 7, "SECRET LIST", None))
+    finally:
+        commands.reply, commands.tg = saved
+    room = " ".join(t for c, t in said if c == -1001)
+    check("the room is not told it was sent", "Sent to your direct" in room, False)
+    check("it is told how to open a DM", "/start" in room, True)
+    check("and the private text never reaches the room", "SECRET" in room, False)
+
+
+def test_alerts_lead_with_the_event():
+    """Hardening brief, Parts 3-4: an alert's first lines must say who, which
+    token, what, how much and at what entry MC -- the sample dormant whale
+    alert put the buy on line 9, below two full addresses, and repeated all
+    four buy ratios under WHY THIS SCORE. An unprofiled wallet's section is
+    one line, and its score is named for what it measures."""
+    import re
+    from audit import render
+    hit = _hit()
+    intel = {"quality": {"available": False},
+             "signal": {"score": 71, "band": "good", "confidence": "medium",
+                        "reasons": [{"sign": "+", "text": "0.06% of market cap"},
+                                    {"sign": "+", "text": "long-dormant whale"}]},
+             "buy": {"score": 65, "band": "moderate",
+                     "ratios": {"mcap": 0.0006}}}
+    card = render.watch_alert({**hit, "intel": intel})
+    plain = re.sub(r"<[^>]+>", "", card).split(chr(10))
+    check("the headline names the buyer type with its icon",
+          plain[0].startswith("💤") and "ASTEROID" in plain[0], True)
+    check("the buy, its size and its entry MC are the second line",
+          "First buy" in plain[1] and "$4.2k" in plain[1]
+          and "$7.5M entry MC" in plain[1], True)
+    check("the addresses follow the event",
+          card.index("entry MC") < card.index("<b>Buyer</b>")
+          < card.index("<b>CA</b>"), True)
+    check("an unprofiled wallet is one line, not a section",
+          sum(1 for l in plain if "WALLET INTELLIGENCE" in l), 1)
+    check("its score is named as a buy score, not a wallet rating",
+          "not a wallet rating" in card, True)
+    check("and the ratios are not repeated under WHY THIS SCORE",
+          card.count("of market cap"), 1)
+    dca = render.watch_dca({**_hit(kind="dca", priorTxs=3, buyUsd=298.0),
+                            "intel": {}})
+    dplain = re.sub(r"<[^>]+>", "", dca).split(chr(10))
+    check("a DCA card also leads with the add and its entry MC",
+          "Topped up $298" in dplain[1] and "entry MC" in dplain[1], True)
+
+
+def test_tracking_updates_are_self_contained_events():
+    """Hardening brief, Part 6: a tracking update read "Whale buy $2.5k" over
+    a bare address, and one trade arriving from two feeds printed as two
+    ("DCA / add" and "Wallet adds"; "Partial sell" and "Wallet reduces").
+    Now: a summary line, then one entry per wallet and side with the time,
+    the amount, the cap, the position before and after, and the reason --
+    and a merged trade's amount is taken once, never summed."""
+    import re
+    import time
+    from audit import render
+    now = int(time.time())
+    W1, W2 = "Wha1e" + "1" * 39, "Se11er" + "2" * 38
+    ev = [
+        {"event": "whale_buy", "label": "Whale buy", "wallet": W1, "usd": 2500.0,
+         "ts": now - 600, "side": "buy", "mcap": 754_000.0, "why": "holds $312k"},
+        {"event": "wallet_add", "label": "Wallet adds", "wallet": W1, "usd": 2500.0,
+         "ts": now - 600, "side": "buy", "qty_before": 0.0, "qty_after": 3_300_000.0,
+         "value_after": 2500.0, "mcap": 750_000.0, "mcap_derived": True},
+        {"event": "sell", "label": "Partial sell", "wallet": W2, "usd": 1100.0,
+         "ts": now - 300, "side": "sell", "share": 40.0,
+         "qty_before": 1e6, "qty_after": 6e5},
+        {"event": "wallet_reduce", "label": "Wallet reduces", "wallet": W2,
+         "usd": 1100.0, "ts": now - 300, "side": "sell", "share": 40.0},
+    ]
+    card = render.tracking_update({"token": "Tok" + "t" * 40, "symbol": "PUMP"}, ev)
+    plain = re.sub(r"<[^>]+>", "", card)
+    check("a summary counts what happened, with the net flow",
+          "1 new buy · 1 sell · net +$1.4k" in plain, True)
+    check("one trade from two feeds is one entry with both labels",
+          (plain.count("Whale buy · Wallet adds"), plain.count("bought $2.5k")), (1, 1))
+    check("with the recorded entry MC, not the derived one",
+          "bought $2.5k at $754k MC" in plain, True)
+    check("the position before and after", "position 0 → 3.3M" in plain, True)
+    check("and why it was flagged", "why: holds $312k" in plain, True)
+    check("a sell says what share went", "sold $1.1k (40% of the position)" in plain, True)
+    check("each wallet's full address is there to copy",
+          (f"<code>{W1}</code>" in card, f"<code>{W2}</code>" in card), (True, True))
+
+
+def test_discovery_keeps_what_its_category_tabs_show():
+    """Hardening brief, Part 15: Discovery's Dormants tab needs how long each
+    wallet slept, when it woke and how fast it bought; Freshies need its age
+    at the buy. The scan read all of it, and `rows_from_scan` kept only the
+    category word. The tabs filter the rows already loaded -- never a new
+    request, never a rescan."""
+    import io
+    from services import wallet_discovery as wd
+    rows, _ = wd.rows_from_scan({"token": {"mint": "T"}, "holders": [{
+        "owner": "W" * 44, "labels": ["dormant_10d"], "entryTs": 1_000_000,
+        "firstTxTs": 500_000, "lastTxTs": 1_000_100,
+        "lastActiveBeforeTs": 100_000, "dormantGapSec": 900_000, "wokeSec": 120}]})
+    sc = rows[0]["scan"]
+    check("the scan's dormancy and age facts are kept",
+          (sc["last_active_before_ts"], sc["dormant_gap_sec"], sc["woke_sec"],
+           sc["first_tx_ts"]), (100_000, 900_000, 120, 500_000))
+    page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    check("the page has All / Whales / Dormants / Freshies tabs",
+          all(w in page for w in ('["whale", "Whales"]', '["dormant", "Dormants"]',
+                                  '["freshie", "Freshies"]')), True)
+    check("and a tab filters the loaded rows rather than fetching",
+          "rows.filter((r) => catsOf(r).includes(cat))" in page, True)
+
+
+def test_top_wallets_summarise_the_whole_set_and_rows_carry_two_buttons():
+    """Hardening brief, Part 21: Top Wallets read like a database export --
+    nine action buttons on every row and no summary. Now Open plus one menu,
+    and a summary over every matching wallet (not the page)."""
+    import io
+    from services import top_wallets as tw
+    saved = tw._build
+    tw._build = lambda chain: {"periods": {"30d": [
+        {"chain": "solana", "wallet": f"W{i}", "state": "ok", "trades": 5,
+         "total_pnl_usd": v, "capital_usd": 100.0}
+        for i, v in enumerate([500.0, -200.0, None])]},
+        "qualified": 3, "considered": 3, "built_at": 0}
+    tw.clear_cache()
+    try:
+        got = tw.top_wallets(period="30d", limit=1)
+    finally:
+        tw._build = saved
+        tw.clear_cache()
+    check("the summary covers the whole set, not the one-row page",
+          (got["summary"]["wallets"], got["summary"]["in_profit"],
+           got["summary"]["in_loss"], got["summary"]["total_pnl_usd"]),
+          (3, 1, 1, 300.0))
+    page = io.open("dashboard/web/src/pages/TopWallets.tsx", encoding="utf-8").read()
+    check("rows carry Open and one overflow menu",
+          "<WalletRowActions" in page and "<WalletActions " not in page, True)
+    check("and the column that could never be measured is gone",
+          'key: "early"' in page, False)
+
+
+def test_a_dormant_wallet_shows_what_its_reentry_returned():
+    """Hardening brief, Part 22: a wallet ranked on dormant returns showed no
+    return -- and a dormancy rebuilt from history always printed "—" for the
+    first buy back, because the page read only the alert path's keys. Now the
+    re-entry carries its delay after waking, its position's outcome from the
+    ledger and how that return is measured, and it leads the page."""
+    import io
+    from services import wallet_terminal as wt
+    d = wt._with_reentry(
+        {"applies": True, "reactivated_at": 1000,
+         "reactivation": {"ts": 1000, "first_buy": {"ts": 1300, "token": "RE",
+                                                     "usd": 200.0}}},
+        {"books": {"RE": {"invested_usd": 200.0, "realised_usd": 150.0,
+                          "unrealised_usd": 50.0, "open": True, "buys": 2,
+                          "sells": 1, "entry_market": {"mcap_usd": 90_000.0,
+                                                       "basis": "recorded"}}}})
+    check("the delay from waking to buying",
+          d["reactivation"]["delay_to_buy_seconds"], 300)
+    check("the re-entry's return, on its capital",
+          (d["reentry_outcome"]["total_usd"], d["reentry_outcome"]["roi_pct"],
+           d["reentry_outcome"]["entry_mcap"]), (200.0, 100.0, 90_000.0))
+    check("and how that return is measured", "capital" in d["reentry_method"], True)
+    none = wt._with_reentry({"applies": True, "reactivation": {"token": "X"}},
+                            {"books": {}})
+    check("no ledger position is said, not zeroed", none["reentry_outcome"], None)
+    comp = io.open("dashboard/web/src/components/WalletIntel.tsx", encoding="utf-8").read()
+    check("the page reads both dormancy paths' first buy",
+          "g.reactivation?.first_buy?.token" in comp, True)
+    page = io.open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()
+    check("and the evidence leads the page for a dormant wallet",
+          page.index('section id="dormancy"') < page.index('section id="money"'), True)
+
+
+def test_performance_explains_itself_and_drills_to_real_signals():
+    """Hardening brief, Part 24: the Performance page was score bands and a
+    breakdown behind a toggle. It now states how an outcome is measured
+    (price return from the alert-time reference, excluded = unmeasured, the
+    score is an ordering), shows every signal type by default, and lists the
+    actual alerts behind the numbers with token, wallet, entry MC, outcome,
+    peak and drawdown."""
+    import io
+    page = io.open("dashboard/web/src/pages/Performance.tsx", encoding="utf-8").read()
+    check("the method is on the page",
+          all(k in page for k in ("How these numbers are measured", "PRICE return",
+                                  "is an ordering", "Excluded")), True)
+    check("the breakdown by signal type is no longer behind a toggle",
+          ("breakdown-toggle" in page, "By signal type" in page), (False, True))
+    check("and the signals behind the numbers are listed from /alerts",
+          "The signals behind these numbers" in page and "`/alerts?${dq}`" in page, True)
+
+
+def test_no_core_module_uses_a_name_it_never_defined():
+    """Found in the hardening audit: `audit.command._run_inner` used
+    user_id, who and scan_began without receiving them, so every Telegram
+    /scan since .165 raised NameError after its card and never reached the
+    global ledger; `dashboard/api.py` used `redact` without importing it,
+    so a failed health check errored instead of saying DEGRADED. Neither
+    fails at import -- only on the path that runs. A static undefined-name
+    pass catches both; skipped (and said) where pyflakes is not installed."""
+    import glob
+    import io
+    try:
+        from pyflakes import api as _pf
+        from pyflakes import reporter as _rep
+    except ImportError:
+        print("  SKIP  pyflakes not installed; undefined-name pass not run")
+        return
+    out, err = io.StringIO(), io.StringIO()
+    files = (glob.glob("*.py") + glob.glob("audit/*.py") + glob.glob("services/*.py")
+             + glob.glob("data/*.py") + glob.glob("intel/*.py")
+             + glob.glob("providers/*.py") + ["dashboard/api.py"])
+    files = [f for f in files if not f.startswith(("test", "conftest"))]
+    rep = _rep.Reporter(out, err)
+    for f in files:
+        _pf.checkPath(f, rep)
+    bad = [l for l in out.getvalue().splitlines()
+           if "undefined name" in l or "referenced before assignment" in l]
+    check("no core module uses a name it never defined", bad, [])
 
 
 @_restores_admin_env

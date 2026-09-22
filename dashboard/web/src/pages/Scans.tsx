@@ -21,6 +21,7 @@ export interface LedgerRun {
   holders_read: number | null; notable: number | null; enriched: number | null;
   usable: number | null; needs_evidence: number | null; excluded: number;
   duration_ms: number | null; error: string | null;
+  categories?: Record<string, number> | null;
   what_changed?: { available: boolean; reason?: string | null;
                    counts?: Record<string, number> } | null;
 }
@@ -54,8 +55,9 @@ export default function Scans() {
   const [chain, setChain] = useUrlState<string>("chain", "");
   const [okOnly, setOkOnly] = useUrlState<string>("result", "");
   const [source, setSource] = useUrlState<string>("source", "");
+  const [order, setOrder] = useUrlState<string>("order", "asc", ["asc", "desc"]);
   const [offset, setOffset] = useUrlNumber("offset", 0);
-  const p = new URLSearchParams({ days: "30", limit: String(PAGE), offset: String(offset) });
+  const p = new URLSearchParams({ days: "30", limit: String(PAGE), offset: String(offset), order });
   if (chain) p.set("chain", chain);
   if (okOnly) p.set("ok", okOnly);
   if (source) p.set("source", source);
@@ -96,6 +98,11 @@ export default function Scans() {
           <option value="true">succeeded</option>
           <option value="false">failed</option>
         </select>
+        <label>Order</label>
+        <select value={order} onChange={(e) => setOrder(e.target.value)}>
+          <option value="asc">#1 first</option>
+          <option value="desc">newest first</option>
+        </select>
         <ClearFilters keys={FILTER_KEYS} />
       </div>
 
@@ -106,8 +113,8 @@ export default function Scans() {
         <Body live={live} empty={empty}>
           {(d) => (
             <Table
-              head={["Run", "When", "Source", "User", "Token", "Chain", "Status",
-                     "Holders read", "Notable", "Took", "What changed"]}
+              head={["Run", "When", "Source", "User", "Token", "CA", "Chain", "Status",
+                     "Holders read", "Notable", "Categories", "Took", "What changed"]}
               onRow={(i) => nav(`/admin/discovery?run=${d.scans[i].id}`)}
               rows={d.scans.map((s) => [
                 `#${s.id}`,
@@ -116,6 +123,7 @@ export default function Scans() {
                   {s.source === "TELEGRAM" ? "Telegram" : "Dashboard"}</Badge>,
                 <Who key="w" r={s} />,
                 <TokenLink key="t" chain={s.chain} token={s.token} symbol={s.symbol} />,
+                <span key="ca" className="mono small muted" title={s.token}>{short(s.token, 4, 4)}</span>,
                 <Chain key="c" chain={s.chain} />,
                 s.status === "done" ? <span className="ok">done</span>
                   : s.status === "failed"
@@ -123,6 +131,7 @@ export default function Scans() {
                     : <span className="muted">{s.status}</span>,
                 s.holders_read != null ? num(s.holders_read) : <span className="muted">not read</span>,
                 s.notable != null ? num(s.notable) : <span className="muted">not recorded</span>,
+                <Cats key="cat" c={s.categories} />,
                 s.duration_ms ? `${(s.duration_ms / 1000).toFixed(1)}s` : <span className="muted">not timed</span>,
                 <Changed key="ch" r={s} />,
               ])}
@@ -132,4 +141,15 @@ export default function Scans() {
       </Panel>
     </>
   );
+}
+
+/** Whales / dormants / freshies the run found, as the ledger recorded them.
+ *  Runs from before cohorts were counted say so rather than showing zeros. */
+function Cats({ c }: { c?: Record<string, number> | null }) {
+  if (!c) return <span className="muted small">not recorded</span>;
+  const parts = ([["whale", "🐋"], ["dormant", "💤"], ["freshie", "🟢"]] as const)
+    .filter(([k]) => (c[k] ?? 0) > 0)
+    .map(([k, icon]) => `${icon} ${c[k]}`);
+  return parts.length ? <span className="small" title="whales · dormants · freshies">{parts.join("  ")}</span>
+    : <span className="muted small">none</span>;
 }

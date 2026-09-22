@@ -24,6 +24,7 @@ import { WalletActions, WalletRowActions } from "../components/WalletActions";
 import { Who, type LedgerRun } from "./Scans";
 import Pager from "../components/Pager";
 import { usePeek } from "../components/QuickView";
+import { dur } from "../components/WalletIntel";
 import {
   Badge,
   Chain,
@@ -114,6 +115,11 @@ interface DWallet {
       gmgn_period?: string | null; gmgn_win_rate?: number | null;
       gmgn_tokens?: number | null; gmgn_realised_usd?: number | null;
       first_ever_action?: boolean | null;
+      dormant_gap_days?: number | null; dormant_gap_sec?: number | null;
+      woke_sec?: number | null; last_active_before_ts?: number | null;
+      first_tx_ts?: number | null; last_tx_ts?: number | null;
+      entry_ts?: number | null; position_usd?: number | null;
+      reasons?: unknown[];
     };
   }) | null;
   performance: Record<string, number | string | null> | null;
@@ -133,6 +139,29 @@ const LABEL_TONE: Record<string, "ok" | "warn" | "bad" | "info" | "muted"> = {
 };
 
 const THIN = "INSUFFICIENT DATA";
+
+/** The three primary categories as tabs over one run's rows. Filtering the
+ *  rows already on the page: switching tab is never a request, let alone a
+ *  rescan. */
+type Cat = "all" | "whale" | "dormant" | "freshie";
+const CATS: [Cat, string][] = [["all", "All"], ["whale", "Whales"],
+                               ["dormant", "Dormants"], ["freshie", "Freshies"]];
+const catsOf = (w: DWallet) => (w.token_metrics?.categories as string[] | undefined) ?? [];
+
+function reasonsOf(w: DWallet): string[] {
+  // Runs recorded in .165-.167 stored the classifier's {label, text}
+  // objects; newer ones store the text.
+  const raw = w.token_metrics?.scan?.reasons ?? [];
+  return raw
+    .map((r) => (typeof r === "string" ? r
+      : r && typeof r === "object" ? String((r as { text?: unknown }).text ?? "") : ""))
+    .filter(Boolean);
+}
+
+/** A measured fact, or what is missing about it -- never a bare dash. */
+function Fact({ v, missing = "not read" }: { v: string | null | undefined; missing?: string }) {
+  return v ? <span>{v}</span> : <span className="muted small">{missing}</span>;
+}
 
 /** A score, or a dash. Never a zero — an unmeasured score is not a low one.
  *  On a wallet with too little record the number is shown greyed and marked,
@@ -243,6 +272,7 @@ export default function Discovery() {
   const [scope, setScope] = useUrlState<"qualified" | "excluded" | "not_notable">(
     "scope", "qualified", ["qualified", "excluded", "not_notable"]);
   const [order] = useUrlState<string>("sort", "rank");
+  const [cat, setCat] = useUrlState<Cat>("cat", "all", ["all", "whale", "dormant", "freshie"]);
   const [rows, setRows] = useState<DWallet[]>([]);
   const [total, setTotal] = useState(0);
   /** A run recorded before the top-wallet rule, shown through it: how many
@@ -653,7 +683,23 @@ export default function Discovery() {
                 </button>
               </div>
             )}
-            {scope === "qualified" ? (
+            {scope === "qualified" && (
+              <div className="row" style={{ marginBottom: 10, gap: 8, flexWrap: "wrap" }}>
+                <Segmented value={cat} onChange={(v) => setCat(v as Cat)}
+                           options={CATS.map(([k, label]) => [k, `${label} ${
+                             k === "all" ? rows.length : rows.filter((r) => catsOf(r).includes(k)).length}`])} />
+                <span className="muted small">
+                  {cat === "whale" ? "Size and wallet value, and why each counts as a whale."
+                    : cat === "dormant" ? "How long each slept, when it woke, and how fast it bought after."
+                    : cat === "freshie" ? "How new each wallet was when it bought, and what else it has done."
+                    : "Every top wallet this run kept."}
+                </span>
+              </div>
+            )}
+            {scope === "qualified" && cat !== "all" ? (
+              <CategoryTable cat={cat} rows={rows.filter((r) => catsOf(r).includes(cat))}
+                             run={run} onPeek={(w) => peek("wallet", w.chain, w.wallet)} />
+            ) : scope === "qualified" ? (
               <Table
                 head={["Wallet", "Category", "Why it surfaced", "Position", "Worth",
                        "PnL here", "Track record", "Evidence", ""]}
@@ -662,15 +708,9 @@ export default function Discovery() {
                   ? "No stored row of this older run proves it is a top wallet. Re-run the contract to apply the rule."
                   : `${num(run.holders_read ?? run.analysed)} holders read, and none is a top wallet (freshie, dormant, whale, or $100K+ in wallet, holding or stables).`}
                 rows={rows.map((w) => {
-                  const cats = (w.token_metrics?.categories as string[] | undefined) ?? [];
+                  const cats = catsOf(w);
                   const because = (w.token_metrics?.selected_because as string[] | undefined) ?? [];
-                  // Runs recorded in .165-.167 stored the classifier's
-                  // {label, text} objects; newer ones store the text.
-                  const raw = ((w.token_metrics?.scan as { reasons?: unknown[] } | undefined)?.reasons) ?? [];
-                  const reasons = raw
-                    .map((r) => (typeof r === "string" ? r
-                      : r && typeof r === "object" ? String((r as { text?: unknown }).text ?? "") : ""))
-                    .filter(Boolean);
+                  const reasons = reasonsOf(w);
                   const why = reasons.length ? reasons : because.filter((b) => b.startsWith("top wallet"));
                   return [
                     <WalletLink key="w" chain={w.chain} address={w.wallet}
@@ -716,5 +756,80 @@ export default function Discovery() {
       )}
 
     </>
+  );
+}
+
+/** One category's own evidence (hardening brief, Part 15). Only facts the
+ *  scan read; a missing one says so. */
+function CategoryTable({ cat, rows, run, onPeek }: {
+  cat: Cat; rows: DWallet[]; run: Run; onPeek: (w: DWallet) => void;
+}) {
+  const from = `discovery:${run.id}`;
+  const entryMc = (w: DWallet) => w.token_metrics?.scan?.entry_mcap ?? null;
+  const pos = (w: DWallet) => (w.token_metrics?.usd as number | undefined) ?? null;
+  const empty = `No ${cat === "whale" ? "whales" : cat === "dormant" ? "dormant wallets" : "freshies"} among this run's top wallets.`;
+  const wallet = (w: DWallet) => <WalletLink key="w" chain={w.chain} address={w.wallet} from={from} />;
+  const actions = (w: DWallet) => <WalletRowActions key="a" chain={w.chain} address={w.wallet} />;
+  if (cat === "whale") {
+    return (
+      <Table
+        head={["Wallet", "Holding", "Wallet value", "Entry MC", "MC at scan", "PnL here", "Why a whale", ""]}
+        onRow={(i) => onPeek(rows[i])} empty={empty}
+        rows={rows.map((w) => [
+          wallet(w),
+          <Fact key="p" v={pos(w) != null ? usd(pos(w)) : null} />,
+          <Fact key="v" v={w.token_metrics?.scan?.worth_usd != null ? usd(w.token_metrics.scan.worth_usd) : null} />,
+          <Fact key="e" v={entryMc(w) != null ? usd(entryMc(w)) : null} missing="no entry priced" />,
+          <Fact key="m" v={typeof run.token_context?.mcap === "number" ? usd(run.token_context.mcap as number) : null} />,
+          <PnlHere key="pnl" w={w} />,
+          <span key="y" className="small">{reasonsOf(w).find((r) => /hold|worth|\$/.test(r)) ?? reasonsOf(w)[0] ?? "no reason recorded"}</span>,
+          actions(w),
+        ])}
+      />
+    );
+  }
+  if (cat === "dormant") {
+    return (
+      <Table
+        head={["Wallet", "Silent for", "Last active", "Woke → bought", "Bought", "Holding", "Entry MC", "PnL here", ""]}
+        onRow={(i) => onPeek(rows[i])} empty={empty}
+        rows={rows.map((w) => {
+          const sc = w.token_metrics?.scan ?? {};
+          const gap = sc.dormant_gap_sec ?? (sc.dormant_gap_days != null ? sc.dormant_gap_days * 86400 : null);
+          return [
+            wallet(w),
+            <Fact key="g" v={gap != null ? dur(gap) : null} missing="gap not measured" />,
+            <Fact key="l" v={sc.last_active_before_ts ? stamp(sc.last_active_before_ts) : null} missing="older run" />,
+            <Fact key="k" v={sc.woke_sec != null ? (sc.woke_sec === 0 ? "bought first" : dur(sc.woke_sec)) : null} missing="older run" />,
+            <Fact key="b" v={sc.entry_ts ? stamp(sc.entry_ts) : null} />,
+            <Fact key="p" v={pos(w) != null ? usd(pos(w)) : null} />,
+            <Fact key="e" v={entryMc(w) != null ? usd(entryMc(w)) : null} missing="no entry priced" />,
+            <PnlHere key="pnl" w={w} />,
+            actions(w),
+          ];
+        })}
+      />
+    );
+  }
+  return (
+    <Table
+      head={["Wallet", "Age at buy", "First activity", "Bought", "Transactions", "Holding", "Entry MC", "PnL here", ""]}
+      onRow={(i) => onPeek(rows[i])} empty={empty}
+      rows={rows.map((w) => {
+        const sc = w.token_metrics?.scan ?? {};
+        const age = sc.first_tx_ts && sc.entry_ts ? Math.max(0, sc.entry_ts - sc.first_tx_ts) : null;
+        return [
+          wallet(w),
+          <Fact key="a" v={age != null ? (age < 60 ? "bought first" : dur(age)) : null} missing="older run" />,
+          <Fact key="f" v={sc.first_tx_ts ? stamp(sc.first_tx_ts) : null} missing="older run" />,
+          <Fact key="b" v={sc.entry_ts ? stamp(sc.entry_ts) : null} />,
+          <Fact key="t" v={sc.tx_count != null ? num(sc.tx_count) : null} />,
+          <Fact key="p" v={pos(w) != null ? usd(pos(w)) : null} />,
+          <Fact key="e" v={entryMc(w) != null ? usd(entryMc(w)) : null} missing="no entry priced" />,
+          <PnlHere key="pnl" w={w} />,
+          actions(w),
+        ];
+      })}
+    />
   );
 }

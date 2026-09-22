@@ -146,8 +146,23 @@ def top_wallets(*, chain: str | None = None, period: str = "30d",
     unknown = [r for r in rows if r.get(order_by) is None]
     known.sort(key=lambda r: r[order_by], reverse=(order_dir != "asc"))
     ordered = known + unknown
+    # Over the whole filtered set, not the page: the page is 50 rows of a
+    # sort, and a summary of it would describe the sort.
+    measured = [r for r in ordered if r.get("total_pnl_usd") is not None]
+    summary = {
+        "wallets": len(ordered),
+        "measured": len(measured),
+        "in_profit": sum(1 for r in measured if r["total_pnl_usd"] > 0),
+        "in_loss": sum(1 for r in measured if r["total_pnl_usd"] < 0),
+        "total_pnl_usd": (round(sum(r["total_pnl_usd"] for r in measured), 2)
+                          if measured else None),
+        "capital_usd": (round(sum(r["capital_usd"] for r in ordered
+                                  if r.get("capital_usd") is not None), 2)
+                        or None),
+    }
     return {
         "rows": ordered[offset:offset + limit],
+        "summary": summary,
         "total": len(ordered), "period": period, "order_by": order_by,
         "order_dir": "asc" if order_dir == "asc" else "desc",
         "sortable": list(SORTABLE), "periods": list(PERIODS),

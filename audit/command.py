@@ -474,9 +474,13 @@ async def _record(result, *, mint, chat_id, user_id, who, began, ok=True,
 
 async def run(client: httpx.AsyncClient, chat_id: int, mint: str, reply, tg,
               reply_to=None, top_n: int = 50, user_id=None,
-              who: dict | None = None):
+              who: dict | None = None, view: str = "summary"):
     """Runs a scan and posts the result. `reply` and `tg` come from commands.py
-    so all Telegram I/O stays in one place."""
+    so all Telegram I/O stays in one place.
+
+    `view` "B" or "K" opens the finished scan on its bundle or cluster page:
+    /bundle and /cluster run the same holder read themselves when no scan of
+    the token is kept, instead of telling the user to /scan first."""
     global _waiting, _running_for
     scan_began = time.time()
 
@@ -494,7 +498,13 @@ async def run(client: httpx.AsyncClient, chat_id: int, mint: str, reply, tg,
                         "at": int(time.time())}
 
     try:
-        await _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n)
+        # The identity and start time go IN. `_run_inner` used all three and
+        # received none: every Telegram scan since .165 raised NameError after
+        # its card, so the scan-to-scan diff silently dropped and the global
+        # ledger never got the run -- Scan History showed no Telegram scans.
+        await _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n,
+                         view=view, user_id=user_id, who=who,
+                         scan_began=scan_began)
     except asyncio.CancelledError:
         # Cancelled on purpose, by the button. The progress message is left
         # saying so by whoever pressed it -- rewriting it here would race with
@@ -531,7 +541,10 @@ async def cancel_scan(chat_id: int) -> dict:
             "mid": (inflight or {}).get("mid")}
 
 
-async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n):
+async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n,
+                     view: str = "summary", user_id=None, who=None,
+                     scan_began: float | None = None):
+    scan_began = scan_began or time.time()
     global _waiting, _running_for
 
     sent = await reply(client, chat_id, progress(mint, "Starting"), reply_to)
@@ -671,8 +684,11 @@ async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n):
         print("[scan diff]", type(e).__name__, str(e)[:100])
 
     sid = keep(result)
-    await _safe_edit(client, tg, chat_id, mid, summary(result),
-                     markup=tier_keyboard(result, sid))
+    if view in ("B", "K"):
+        text, kb = coordination_view(sid, result, view)
+    else:
+        text, kb = summary(result), tier_keyboard(result, sid)
+    await _safe_edit(client, tg, chat_id, mid, text, markup=kb)
     # After the card, never before it: the ledger must not slow the answer.
     await _record(result, mint=mint, chat_id=chat_id, user_id=user_id,
                   who=who, began=scan_began)
@@ -890,25 +906,6 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
             sid = keep(report)
             await _safe_edit(client, tg, chat_id, mid, wallet_check(report, "o"),
                              markup=check_keyboard(sid, "o"))
-        except Exception as e:
-            await _safe_edit(client, tg, chat_id, mid, f"❌ {e}")
-        return True
-        found = re.search(r"0x[0-9a-fA-F]{40}", _msg_text or "")
-        address = found.group(0) if found else None
-        if not address:
-            await _safe_edit(client, tg, chat_id, mid,
-                             "That address is no longer on screen — send "
-                             "<code>/walletcheck</code> again.",
-                             markup={"inline_keyboard": []})
-            return True
-        await _safe_edit(client, tg, chat_id, mid,
-                         f"⏳ Reading <code>{address}</code> on "
-                         f"<b>{chain.name}</b>", markup={"inline_keyboard": []})
-        try:
-            report = await _attach(await check_wallet_evm(address, chain))
-            sid = keep_check(report)
-            await _safe_edit(client, tg, chat_id, mid, wallet_check(report),
-                             markup=check_keyboard(sid))
         except Exception as e:
             await _safe_edit(client, tg, chat_id, mid, f"❌ {e}")
         return True

@@ -14,10 +14,13 @@
 
 import { HBars } from "../lib/charts";
 import { REFRESH, useLive } from "../lib/refresh";
+import { useNavigate } from "react-router-dom";
 import {
-  Body, Freshly, Panel, Sample, Signal, Stat, Table, Tabs, num, pct,
+  Body, Freshly, Panel, Sample, Signal, Stat, Table, Tabs, TokenLink, WalletLink,
+  ago, num, pct, short, usd,
 } from "../lib/ui";
-import { useUrlState } from "../lib/urlstate";
+import { useUrlNumber, useUrlState } from "../lib/urlstate";
+import Pager from "../components/Pager";
 import { Segmented } from "../components/Segmented";
 import ChainTabs from "../components/ChainTabs";
 import ClearFilters from "../components/ClearFilters";
@@ -45,13 +48,24 @@ interface Buckets {
   note: string;
 }
 
+/** One measured signal, as /alerts returns it. */
+interface SignalRow {
+  id: number; chain: string; token: string; symbol: string | null;
+  alert_type: string; triggered_at: number; trigger_mcap: number | null;
+  peak_roi_pct: number | null; max_drawdown_pct: number | null;
+  performance: Record<string, number | null>;
+  intel: { signal_score: number | null; signal_band: string | null } | null;
+  lead_wallet: { wallet: string; buy_usd: number | null; labels: string[] } | null;
+}
+const DRILL = 25;
+
 const rate = (v?: number) => (v != null ? `${v.toFixed(0)}%` : "—");
 const roi = (v?: number) => (v != null ? pct(v) : "—");
 
 export default function Performance() {
   const [horizon, setHorizon] = useUrlState<H>("horizon", "24h", HORIZONS);
-  const [view, setView] = useUrlState<string>("view", "");
-  const full = view === "full";
+  const nav = useNavigate();
+  const [drillOff, setDrillOff] = useUrlNumber("offset", 0);
 
   const [chain] = useUrlState<string>("chain", "");
   const [kind, setKind] = useUrlState<string>("type", "");
@@ -62,9 +76,16 @@ export default function Performance() {
   if (kind) bq.set("alert_type", kind);
   const b = useLive<Buckets>(`/performance/score?${bq}`,
                              { interval: REFRESH.historical });
-  // The matrix is only needed for the breakdown; closed, it costs nothing.
-  const m = useLive<Matrix>("/performance?days=90",
-                            { interval: REFRESH.historical, skip: !full });
+  // By signal type, always shown (hardening brief, Part 24): "which signals
+  // work" is the question, and it sat behind a toggle under the score bands.
+  const m = useLive<Matrix>("/performance?days=90", { interval: REFRESH.historical });
+  // The signals behind the numbers: the same chain and type, newest first,
+  // each with its outcome at the chosen horizon. The alert list's own route.
+  const dq = new URLSearchParams({ days: "90", limit: String(DRILL), offset: String(drillOff) });
+  if (chain) dq.set("chain", chain);
+  if (kind) dq.set("alert_type", kind);
+  const drill = useLive<{ alerts: SignalRow[]; total: number | null }>(
+    `/alerts?${dq}`, { interval: REFRESH.historical });
 
   return (
     <>
@@ -151,65 +172,94 @@ export default function Performance() {
         </Body>
       </Panel>
 
-      <button
-        className="breakdown-toggle"
-        onClick={() => setView(full ? "" : "full")}
-        aria-expanded={full}
+      <Panel title="How these numbers are measured"
+             note="The same rule for every row on this page.">
+        <ul className="small" style={{ margin: 0, paddingLeft: 18, lineHeight: 1.6 }}>
+          <li><b>Signal time</b> — when the alert fired. <b>Reference</b> — the token price the bot read at that moment (entry MC shown beside it).</li>
+          <li><b>Outcome at a horizon</b> — the PRICE return from the reference to the reading taken at that horizon: (price at horizon ÷ reference price) − 1. It is a price move, not anybody's realised P&amp;L.</li>
+          <li><b>Peak</b> — the highest sampled return after the alert; <b>drawdown</b> — the lowest. Sampled at the horizons, not continuously.</li>
+          <li><b>Included</b> — alerts with a reference price and a successful reading at the horizon. <b>Excluded</b> — alerts whose reading failed or was never taken; they are unmeasured, never counted as flat or as losses.</li>
+          <li><b>The Signal Score is an ordering</b>, not a probability: a 70 is ranked above a 60, not "70% likely". The bands above test whether that ordering holds.</li>
+          <li>A row with fewer measured alerts than the minimum sample is marked and never charted — a rate from a handful of alerts is not a finding.</li>
+        </ul>
+      </Panel>
+
+      <Body live={m}>
+        {(d) => {
+          const rows = Object.entries(d.matrix ?? {}).filter(([, hz]) => hz[horizon]);
+          return (
+            <>
+              <div className="stats" style={{ margin: "12px 0" }}>
+                {(d.totals ?? []).map((t) => (
+                  <Stat key={t.kind} label={t.kind.replace(/_/g, " ")}
+                        value={num(t.alerts)}
+                        hint={Object.entries(d.coverage[t.kind] ?? {})
+                          .map(([k, v]) => `${v} ${k}`).join(" · ")} />
+                ))}
+              </div>
+              <Panel title={`By signal type · ${horizon}`} note={d.note}>
+                <Table
+                  head={["Signal", "Sample", "Median", "Average", "Positive",
+                         "2x", "5x", "10x", "Best", "Worst"]}
+                  onRow={(i) => setKind(rows[i][0])}
+                  rows={rows.map(([k, hz]) => {
+                    const r = hz[horizon];
+                    return [
+                      <Signal kind={k} />,
+                      <Sample n={r.samples} meaningful={r.meaningful} />,
+                      roi(r.median_roi), roi(r.avg_roi), rate(r.positive_rate),
+                      rate(r.x2_rate), rate(r.x5_rate), rate(r.x10_rate),
+                      roi(r.best), roi(r.worst),
+                    ];
+                  })}
+                  empty={`No alert has been measured at ${horizon} yet.`}
+                />
+                <p className="small muted" style={{ marginTop: 6 }}>
+                  Click a signal type to filter the page — and the signals below — to it.
+                </p>
+              </Panel>
+            </>
+          );
+        }}
+      </Body>
+
+      <Panel
+        title={`The signals behind these numbers${kind ? ` · ${kind.replace(/_/g, " + ")}` : ""}`}
+        note={`Newest first, last 90 days. Outcome is the price return at ${horizon}; open a row for the alert, its token and its wallet.`}
+        actions={<Pager offset={drillOff} limit={DRILL} total={drill.data?.total ?? null}
+                        onOffset={setDrillOff} />}
       >
-        {full ? "▾ Hide full breakdown" : "▸ View full breakdown"}
-      </button>
-
-      {full && (
-        <Body live={m}>
-          {(d) => {
-            const rows = Object.entries(d.matrix ?? {}).filter(
-              ([, hz]) => hz[horizon],
-            );
-            return (
-              <>
-                <div className="stats" style={{ margin: "12px 0" }}>
-                  {(d.totals ?? []).map((t) => (
-                    <Stat key={t.kind} label={t.kind.replace(/_/g, " ")}
-                          value={num(t.alerts)}
-                          hint={Object.entries(d.coverage[t.kind] ?? {})
-                            .map(([k, v]) => `${v} ${k}`).join(" · ")} />
-                  ))}
-                </div>
-
-                <Panel title={`Every signal at ${horizon}`} note={d.note}>
-                  <Table
-                    head={["Signal", "Sample", "Median", "Average", "Positive",
-                           "2x", "5x", "10x", "Best", "Worst"]}
-                    rows={rows.map(([kind, hz]) => {
-                      const r = hz[horizon];
-                      return [
-                        <Signal kind={kind} />,
-                        <Sample n={r.samples} meaningful={r.meaningful} />,
-                        roi(r.median_roi), roi(r.avg_roi), rate(r.positive_rate),
-                        rate(r.x2_rate), rate(r.x5_rate), rate(r.x10_rate),
-                        roi(r.best), roi(r.worst),
-                      ];
-                    })}
-                    empty={`No alert has been measured at ${horizon} yet.`}
-                  />
-                </Panel>
-
-                <Panel title={`Median return by signal · ${horizon}`}
-                       note="A missing bar is an unmeasured signal, not a flat one.">
-                  <HBars
-                    rows={Object.entries(d.matrix ?? {}).map(([kind, hz]) => ({
-                      label: kind,
-                      value: hz[horizon]?.median_roi ?? null,
-                      hint: hz[horizon] ? `n=${hz[horizon].samples}` : "",
-                    }))}
-                    format={(v) => pct(v)}
-                  />
-                </Panel>
-              </>
-            );
-          }}
+        <Body live={drill} empty="No alert matches these filters in the last 90 days.">
+          {(d) => (
+            <Table
+              head={["When", "Signal", "Token", "Lead wallet", "Score", "Entry MC",
+                     `At ${horizon}`, "Peak", "Drawdown"]}
+              onRow={(i) => nav(`/admin/alerts/${d.alerts[i].id}`)}
+              rows={d.alerts.map((a) => {
+                const at = a.performance?.[horizon];
+                return [
+                  <span key="t" title={new Date(a.triggered_at * 1000).toUTCString()}>{ago(a.triggered_at)} ago</span>,
+                  <Signal key="s" kind={a.alert_type} />,
+                  <span key="tok"><TokenLink chain={a.chain} token={a.token} symbol={a.symbol} />{" "}
+                    <span className="mono small muted" title={a.token}>{short(a.token, 4, 4)}</span></span>,
+                  a.lead_wallet
+                    ? <span key="w"><WalletLink chain={a.chain} address={a.lead_wallet.wallet} />
+                        {a.lead_wallet.buy_usd != null && <span className="muted small"> {usd(a.lead_wallet.buy_usd)}</span>}</span>
+                    : <span key="w" className="muted small">not recorded</span>,
+                  a.intel?.signal_score != null
+                    ? <span key="sc" title="an ordering, not a probability">{a.intel.signal_score.toFixed(0)}</span>
+                    : <span key="sc" className="muted small">not scored</span>,
+                  a.trigger_mcap != null ? usd(a.trigger_mcap) : <span key="e" className="muted small">not read</span>,
+                  at != null ? <span key="o" className={at >= 0 ? "ok" : "bad"}>{pct(at)}</span>
+                    : <span key="o" className="muted small">unmeasured</span>,
+                  a.peak_roi_pct != null ? pct(a.peak_roi_pct) : <span key="p" className="muted small">unmeasured</span>,
+                  a.max_drawdown_pct != null ? pct(a.max_drawdown_pct) : <span key="dd" className="muted small">unmeasured</span>,
+                ];
+              })}
+            />
+          )}
         </Body>
-      )}
+      </Panel>
     </>
   );
 }

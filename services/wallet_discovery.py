@@ -1307,6 +1307,15 @@ def rows_from_scan(result: dict) -> tuple[list, dict]:
                 "stable_usd": (h.get("stableUsd")
                                if h.get("usdKnown", True) else None),
                 "entry_ts": h.get("entryTs"),
+                # The facts the Whales / Dormants / Freshies tabs show. The
+                # scan read every one of them; only the category word was
+                # being kept, so a Dormants tab had nothing to say about how
+                # long the wallet slept or when it woke.
+                "first_tx_ts": h.get("firstTxTs") or None,
+                "last_tx_ts": h.get("lastTxTs") or None,
+                "last_active_before_ts": h.get("lastActiveBeforeTs"),
+                "dormant_gap_sec": h.get("dormantGapSec"),
+                "woke_sec": h.get("wokeSec"),
             },
         })
     summary = token_summary(result)

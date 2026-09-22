@@ -1475,7 +1475,9 @@ def _condensed(h: dict) -> str:
              + esc(" · ".join(tiers)))
     L.append(f"<code>{esc(h.get('owner') or '?')}</code>")
 
-    held = "—" if h.get("positionUsd") is None else money(h["positionUsd"])
+    # Said, not dashed: a bare "—" read as "holds nothing" when it meant
+    # the position was never priced.
+    held = "not priced" if h.get("positionUsd") is None else money(h["positionUsd"])
     share = _pct_of_wallet(h)
     _pct = f" · {h['pct']:.2f}% of float" if isinstance(h.get("pct"), (int, float)) else ""
     L.append(f"holds {held}" + (f" ({share.replace(' of wallet', '')})" if share else "")
@@ -2398,26 +2400,24 @@ def watch_dca(hit: dict) -> str:
     L = [f"{head} · <b>{esc(' · '.join(tiers))}</b> · "
          f"<b>{esc(_ticker(hit.get('symbol')))}</b>"]
 
-    # Part 63: who and what first. The conviction banner says what the add
-    # did to the position, which is the event; the signal score is secondary
-    # and comes after the facts it summarises.
+    # The EVENT first (hardening brief, Part 3): how much was added and at
+    # what cap, on the line under the headline. Then who and which token --
+    # the full addresses are for copying, not reading first -- and then the
+    # conviction banner, which says what the add did to the position.
+    L.append(f"<b>Topped up {_buy_size(hit)}</b>"
+             + (f" at <b>{money(hit['mcap'])}</b> entry MC" + _since_watched(hit)
+                if hit.get("mcap") else " — <i>entry MC unavailable</i>")
+             # One line can cover several buys: buys inside the quiet window
+             # are summed rather than dropped. Say how many, so the figure is
+             # not mistaken for a single order.
+             + (f" — <i>{hit['buys']} buys, now {nth} in total</i>"
+                if (hit.get("buys") or 1) > 1 else f" — <i>buy {nth}</i>"))
+    L += [f"👤 <b>Buyer</b> <code>{esc(hit.get('owner') or '?')}</code>",
+          f"🪙 <b>CA</b> <code>{esc(hit.get('mint') or '')}</code>"]
     conv_banner = _conviction_banner(intel)
     if conv_banner:
         L += ["", RULE] + conv_banner + [RULE]
-
-    L += [f"🪙 <b>CA</b> <code>{esc(hit.get('mint') or '')}</code>",
-          f"👤 <b>Buyer</b> <code>{esc(hit.get('owner') or '?')}</code>"]
-
-    # The plain statement of the buy, kept for the no-enrichment case and
-    # because the market cap it happened at is the number a reader checks.
-    L += ["", f"<b>Topped up {_buy_size(hit)}</b>"
-              + (f" at {money(hit['mcap'])} mc" + _since_watched(hit)
-                 if hit.get("mcap") else " — <i>market cap unavailable</i>")
-              # One line can cover several buys: buys inside the quiet window
-              # are summed rather than dropped. Say how many, so the figure is
-              # not mistaken for a single order.
-              + (f" — <i>{hit['buys']} buys, now {nth} in total</i>"
-                 if (hit.get("buys") or 1) > 1 else f" — <i>buy {nth}</i>")]
+    L.append("")
     if line := _token_line(hit):
         L.append(f"<i>{line}</i>")
     if len(hit.get("clips") or []) > 1:
@@ -2526,8 +2526,8 @@ def _connections_block(intel: dict) -> list[str]:
         return []
     related = c.get("related") or []
     if not related:
-        return ["", "🔗 <b>CONNECTIONS</b>",
-                quoted([f"<i>{esc(c.get('reason') or 'none found')}.</i>"])]
+        return ["", f"🔗 <b>CONNECTIONS</b> · "
+                    f"<i>{esc(c.get('reason') or 'none found')}.</i>"]
     rows = []
     for r in related[:3]:
         why = "; ".join(e["text"] for e in (r.get("evidence") or [])[:2])
@@ -2741,10 +2741,9 @@ def _signal_banner(intel: dict) -> list[str]:
     # "weak score" followed by "No profile computed" read as a low opinion of
     # the wallet, when nothing about the wallet had been measured.
     profiled = bool(((intel or {}).get("quality") or {}).get("available"))
-    if not profiled:
-        line += ("\n<i>Scores this buy against the token only — the wallet "
-                 "has no profile yet, so this says nothing about it</i>")
-    elif score < 55:
+    # Unprofiled: the label above the banner already says it scores the buy
+    # against the token only, so the banner does not repeat it.
+    if profiled and score < 55:
         line += ("\n<i>Low significance buy — the alert still fired on its "
                  "own merits</i>")
     axes = sig.get("axes_missing") or []
@@ -2755,11 +2754,18 @@ def _signal_banner(intel: dict) -> list[str]:
 
 
 def _secondary_score(intel: dict) -> list[str]:
-    """The signal score, labelled as what it is: a summary, after the facts."""
+    """The signal score, labelled as what it is: a summary, after the facts.
+
+    Named for what it measures. With no wallet profile it is a score of the
+    BUY against the token, and "Summary score" above a wallet section saying
+    "no profile computed" read as a rating of a wallet nobody measured."""
     banner = _signal_banner(intel)
     if not banner:
         return []
-    return ["", "<i>Summary score</i>", quoted(banner)]
+    profiled = bool(((intel or {}).get("quality") or {}).get("available"))
+    label = ("Summary score" if profiled
+             else "Buy score — token-relative, not a wallet rating")
+    return ["", f"<i>{label}</i>", quoted(banner)]
 
 
 def _why_this_one(hit: dict) -> list[str]:
@@ -2842,10 +2848,11 @@ def _wallet_block(intel: dict) -> list[str]:
     """
     q = (intel or {}).get("quality") or {}
     if not q.get("available"):
+        # One line. It was a three-line section saying nothing was measured,
+        # which cost a phone screen of scrolling to learn an absence.
         reason = q.get("reason") or "no profile computed for this wallet yet"
-        return ["", "🧠 <b>WALLET INTELLIGENCE</b>",
-                quoted([f"<i>{esc(reason[0].upper() + reason[1:])} — this is "
-                        f"not a finding about the wallet.</i>"])]
+        return ["", f"🧠 <b>WALLET INTELLIGENCE</b> · <i>{esc(reason)} — "
+                    f"not a finding about the wallet.</i>"]
 
     scores = q.get("scores") or {}
     named, unscored = [], []
@@ -2910,6 +2917,17 @@ def _why_scored(intel: dict) -> list[str]:
     if not reasons or sig.get("score") is None:
         return []
     out = []
+    # The buy-size ratios are already printed, with their basis, in BUY
+    # SIGNIFICANCE a few lines up. Repeating all four here made the same four
+    # percentages the longest part of the card.
+    shown = ((intel or {}).get("buy") or {}).get("score") is not None
+    ratio = ("of market cap", "of liquidity", "of 24h volume",
+             "of what the wallet holds")
+    if shown:
+        reasons = [r for r in reasons
+                   if not any(k in (r.get("text") or "") for k in ratio)]
+    if not reasons:
+        return []
     for r in reasons[:6]:
         sign = r.get("sign") or "·"
         text = esc(r.get("text") or "")
@@ -3204,46 +3222,14 @@ def watch_alert(hit: dict) -> str:
     # unknown reads as "bought" and the body carries the distinction when there
     # is one to carry.
     verb = "added to" if (hit.get("priorTxs") or 0) > 0 else "bought"
-    L = [f"🚨 <b>{esc(' · '.join(tiers))}</b> {verb} "
-         f"<b>{esc(_ticker(hit.get('symbol')))}</b>",
-         f"🪙 <b>CA</b> <code>{esc(hit.get('mint') or '')}</code>",
-         f"👤 <b>Buyer</b> <code>{esc(addr)}</code>"]
-
-    # The score, immediately under the headline and above everything else.
-    #
-    # This is the redesign. The old card opened with badges and a market cap
-    # and left the reader to work out whether the dollar figure was a lot --
-    # the one question it had every number needed to answer. Absent when there
-    # is no enrichment, so a card without it is the card this bot always sent.
-    # Part 60: the event first. The dormancy banner (how long it slept, how
-    # sure that is) IS the event on a dormant buy, so it stays here; the
-    # signal score moved below the facts it summarises -- it had been the
-    # first thing read, above who bought what at what cap.
-    banner = _dormancy_banner(intel)
-    if banner:
-        L += ["", RULE] + banner + [RULE]
-
-    # The valuation, on its own marked line before anything else.
-    #
-    # It had been a clause inside the buy sentence -- "already 6+ transactions
-    # on this token at $1.3M mc" -- and again, differently, four lines later as
-    # "+87% since you started watching ($712k mcap)". Two mentions of the one
-    # number somebody opens a watch alert to find, neither of them where the
-    # eye lands. Now: what it is worth, and what that is against the cap when
-    # the watch was set.
-    cap = []
-    if hit.get("mcap"):
-        cap.append(f"💎 <b>{money(hit['mcap'])}</b> <i>mcap</i>")
-    if hit.get("mcapAtWatch") and hit.get("mcap"):
-        delta = (hit["mcap"] / hit["mcapAtWatch"] - 1) * 100
-        if abs(delta) >= 5:
-            cap.append(f"<b>{_delta(delta)}</b> <i>since you started watching</i>"
-                       f" <i>({money(hit['mcapAtWatch'])})</i>")
-    if cap:
-        L += ["", quoted([" · ".join(cap)])]
-    elif not hit.get("mcap"):
-        L += ["", "<i>💎 market cap unavailable</i>"]
-    L.append("")
+    # One icon per kind of buyer, so a scrolling reader can tell a whale from a
+    # dormant wallet before reading a word. First matching tier wins.
+    joined = " ".join(tiers).upper()
+    icon = ("💤" if any(k in joined for k in ("DORMANT", "RE-ENTRY", "INFREQUENT"))
+            else "🐋" if "WHALE" in joined
+            else "🟢" if "FRESH" in joined else "🚨")
+    L = [f"{icon} <b>{esc(' · '.join(tiers))}</b> {verb} "
+         f"<b>{esc(_ticker(hit.get('symbol')))}</b>"]
 
     # The headline: how much, at what market cap. Both, because "$4k in" reads
     # very differently at a $200k cap than at $40m.
@@ -3286,18 +3272,33 @@ def watch_alert(hit: dict) -> str:
         # announced as a first buyer, and every fix so far addressed why the
         # lookup failed rather than what to print when it does.
         bought = f"<b>Bought {_buy_size(hit)}</b>"
-    # The market cap the buy happened at, on the same line as the size.
-    #
-    # This is the number the whole alert is for: $312 at a $200k cap and $312
-    # at forty million are not the same event. It was dropped when this line
-    # was rewritten to distinguish a first buy from a top-up -- the rewrite
-    # replaced the append along with the wording.
-    # No market cap here any more: it leads the card now, and saying it twice
-    # was how it ended up being seen neither time.
+    # The EVENT, straight under the headline (the hard rule: who, token,
+    # action, amount, entry MC before anything else). The size and the cap it
+    # was paid at are one fact -- "$4k in" reads very differently at a $200k
+    # cap than at $40m -- so they share a line, and the cap is named ENTRY MC:
+    # it is what the market was worth when this wallet bought, not now.
+    if hit.get("mcap"):
+        bought += f" at <b>{money(hit['mcap'])}</b> entry MC"
+    else:
+        bought += " <i>· entry MC unavailable</i>"
     L.append(bought)
     if hit.get("qty"):
         L.append(f"{_amount(hit['qty'])} {esc(hit.get('symbol') or 'tokens')}"
                  + (f" — {hit['supplyPct']:.2f}% of supply" if hit.get("supplyPct") else ""))
+    # Full addresses, after the event rather than before it: they are what a
+    # reader copies, not what they read first, and two 44-character lines
+    # above the buy pushed the buy below the fold on a phone.
+    L.append(f"👤 <b>Buyer</b> <code>{esc(addr)}</code>")
+    L.append(f"🪙 <b>CA</b> <code>{esc(hit.get('mint') or '')}</code>")
+    banner = _dormancy_banner(intel)
+    if banner:
+        L += ["", RULE] + banner + [RULE]
+    if hit.get("mcapAtWatch") and hit.get("mcap"):
+        delta = (hit["mcap"] / hit["mcapAtWatch"] - 1) * 100
+        if abs(delta) >= 5:
+            L.append(f"<i>{_delta(delta)} since you started watching "
+                     f"({money(hit['mcapAtWatch'])})</i>")
+    L.append("")
     if line := _token_line(hit):
         L.append(f"<i>{line}</i>")
 
@@ -3868,47 +3869,66 @@ def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
         L.append(f"🪙 <b>CA</b> <code>{esc(ca)}</code>")
     L.append(RULE)
 
-    by_kind: dict = {}
-    for e in events or []:
-        by_kind.setdefault(e.get("event") or "?", []).append(e)
+    market_kinds = ("price_move", "mcap_move", "liquidity_move", "volume_spike")
+    moves = [e for e in events or [] if e.get("event") in market_kinds]
+    entries = _tracking_entries([e for e in events or []
+                                 if e.get("event") not in market_kinds])
 
-    for kind, rows in by_kind.items():
-        label = esc(rows[0].get("label") or kind)
-        if kind in ("price_move", "mcap_move", "liquidity_move"):
-            r = rows[0]
-            pct = r.get("pct")
-            arrow = "📈" if (pct or 0) > 0 else "📉"
-            L.append(f"{arrow} <b>{label}</b> {pct:+.1f}% "
-                     f"<i>since tracking started</i>")
-            continue
-        if kind == "volume_spike":
-            L.append(f"📊 <b>{label}</b> {rows[0].get('ratio', 0):.1f}× "
+    # The summary first: what happened, counted, before any one wallet.
+    if entries:
+        n = {"buy": 0, "add": 0, "sell": 0, "exit": 0}
+        flow = 0.0
+        for e in entries:
+            n[e["kind"]] += 1
+            flow += (e.get("usd") or 0) * (1 if e["side"] == "buy" else -1)
+        said = [f"{v} {k}{'s' if v != 1 else ''}" for k, v in
+                (("new buy", n["buy"]), ("add", n["add"]), ("sell", n["sell"]),
+                 ("exit", n["exit"])) if v]
+        L.append(" · ".join(said) + f" · net <b>{signed(flow)}</b>")
+
+    for r in moves:
+        label = esc(r.get("label") or r.get("event"))
+        if r.get("event") == "volume_spike":
+            L.append(f"📊 <b>{label}</b> {r.get('ratio', 0):.1f}× "
                      f"<i>the volume when tracking started</i>")
             continue
+        pct = r.get("pct") or 0
+        L.append(f"{'📈' if pct > 0 else '📉'} <b>{label}</b> {pct:+.1f}% "
+                 f"<i>since tracking started</i>")
 
-        # Wallet-side events. The wallet is named because "a whale bought" and
-        # "this whale bought" are different amounts of information, and the
-        # address is what somebody would go and look at.
-        for r in rows[:4]:
-            bits = [f"<b>{label}</b>"]
-            if r.get("usd"):
-                bits.append(money(r["usd"]))
-            if r.get("share") is not None:
-                bits.append(f"({r['share']:.0f}% of the position)")
-            if kind == "position_cross" and r.get("limit"):
-                bits.append(f"<i>past {money(r['limit'])}</i>")
-            L.append("• " + " ".join(bits))
-            # The FULL address, on its own line, in <code>.
-            #
-            # It used to be the shortened form inside the code tag -- which
-            # looks copyable and is not: tapping it yields "GSa2Uw…BpWU",
-            # which cannot be pasted into an explorer, a scanner, or this bot.
-            # Every other card here puts the whole address in <code> for
-            # exactly that reason.
-            if r.get("wallet"):
-                L.append(f"  <code>{esc(r['wallet'])}</code>")
-        if len(rows) > 4:
-            L.append(f"<i>and {len(rows) - 4} more</i>")
+    # Each wallet event on its own, self-contained: time, what kind, who,
+    # what it did and for how much, at what cap, the position before and
+    # after, and why it was flagged. It was "• Whale buy $2.5k" over a bare
+    # address, which left the reader to work out what $2.5k was.
+    for e in entries[:6]:
+        icon = {"buy": "🟢", "add": "➕", "sell": "🟠", "exit": "🔴"}[e["kind"]]
+        L.append("")
+        L.append(f"{icon} <b>{esc(' · '.join(e['labels']))}</b>"
+                 + (f" <i>· {_clock_utc(e['ts'])}</i>" if e.get("ts") else ""))
+        verb = "bought" if e["side"] == "buy" else (
+            "exited" if e["kind"] == "exit" else "sold")
+        act = f"{esc(_short_addr(e.get('wallet')))} {verb}"
+        if e.get("usd"):
+            act += f" <b>{money(e['usd'])}</b>"
+        if e["side"] == "sell" and e.get("share") is not None and e["kind"] != "exit":
+            act += f" ({e['share']:.0f}% of the position)"
+        if e.get("mcap"):
+            act += (f" at <b>{'~' if e.get('mcap_derived') else ''}"
+                    f"{money(e['mcap'])}</b> MC")
+        L.append(act)
+        if e.get("qty_after") is not None and e.get("qty_before") is not None:
+            pos = f"position {_amount(e['qty_before'])} → {_amount(e['qty_after'])}"
+            if e.get("value_after") is not None:
+                pos += f" <i>(≈{money(e['value_after'])} at that price)</i>"
+            L.append(pos)
+        if e.get("why"):
+            L.append(f"<i>why: {esc(e['why'])}</i>")
+        # The FULL address, in <code>: the short form above is for reading,
+        # this is for pasting into an explorer, a scanner, or this bot.
+        if e.get("wallet"):
+            L.append(f"<code>{esc(e['wallet'])}</code>")
+    if len(entries) > 6:
+        L.append(f"<i>and {len(entries) - 6} more on the token page</i>")
 
     # The market reading, when one was taken. Absent rather than zero when it
     # was not -- a failed lookup is not a finding, and this card must not print
@@ -3939,6 +3959,52 @@ def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
               f"<i>Tracking expires in {esc(_expiry_words(secs))}.</i>"
               if secs > 0 else "<i>Tracking is expiring now.</i>"]
     return fit(L)
+
+
+def _clock_utc(ts) -> str:
+    t = time.gmtime(int(ts))
+    return f"{t.tm_hour:02d}:{t.tm_min:02d} UTC"
+
+
+def _tracking_entries(events: list) -> list[dict]:
+    """Wallet events merged into one entry per (wallet, side).
+
+    The same buy arrives from two places -- the alert path (whale, fresh,
+    dormant) and the trade rows (DCA, wallet adds) -- and one sell is both
+    a "Partial sell" and a "Wallet reduces". Printed per event they looked
+    like duplicate trades; merged, they are one trade with two labels, and
+    its amount is taken once (the larger reading), never summed.
+    """
+    merged: dict = {}
+    sells = ("sell", "exit", "wallet_reduce", "wallet_exit")
+    for e in events:
+        side = e.get("side") or ("sell" if e.get("event") in sells else "buy")
+        m = merged.setdefault((e.get("wallet"), side),
+                              {"wallet": e.get("wallet"), "side": side,
+                               "labels": [], "events": set()})
+        lab = e.get("label") or e.get("event") or "?"
+        if lab not in m["labels"]:
+            m["labels"].append(lab)
+        m["events"].add(e.get("event"))
+        for k in ("mcap", "mcap_derived", "why", "qty_before", "qty_after",
+                  "value_before", "value_after", "share"):
+            if m.get(k) is None and e.get(k) is not None:
+                m[k] = e[k]
+        if e.get("mcap") is not None and not e.get("mcap_derived"):
+            m["mcap"], m["mcap_derived"] = e["mcap"], False   # recorded wins
+        m["usd"] = max(m.get("usd") or 0, e.get("usd") or 0) or None
+        m["ts"] = max(m.get("ts") or 0, e.get("ts") or 0) or None
+    out = []
+    for m in merged.values():
+        if m["side"] == "sell":
+            m["kind"] = ("exit" if m["events"] & {"exit", "wallet_exit"}
+                         else "sell")
+        else:
+            m["kind"] = ("add" if ("dca" in m["events"]
+                                   or (m.get("qty_before") or 0) > 0)
+                         else "buy")
+        out.append(m)
+    return sorted(out, key=lambda x: x.get("ts") or 0)
 
 
 # ------------------------------------------------------ deployment intel --

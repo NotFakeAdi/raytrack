@@ -10,10 +10,10 @@ import { Column, DataTable } from "../components/DataTable";
 import ChainTabs from "../components/ChainTabs";
 import Pager from "../components/Pager";
 import { usePeek } from "../components/QuickView";
-import { WalletActions } from "../components/WalletActions";
+import { WalletRowActions } from "../components/WalletActions";
 import { filterParams } from "../lib/intel";
 import { REFRESH, useLive } from "../lib/refresh";
-import { Badge, Body, Chain, Freshly, Panel, Tabs, WalletLink, ago, num, pct, usd } from "../lib/ui";
+import { Badge, Body, Chain, Freshly, Panel, Stat, Tabs, WalletLink, ago, num, pct, usd } from "../lib/ui";
 import { useUrlFilters, useUrlNumber } from "../lib/urlstate";
 
 const PAGE = 50;
@@ -49,6 +49,8 @@ interface Payload {
   sortable: string[];
   periods: string[];
   universe: { note: string; qualified: number; considered: number };
+  summary?: { wallets: number; measured: number; in_profit: number; in_loss: number;
+              total_pnl_usd: number | null; capital_usd: number | null };
   early_entries_note: string;
 }
 
@@ -131,16 +133,16 @@ export default function TopWallets() {
       cell: (r) => (r.capital_usd == null ? <span className="muted">no priced buys</span> : usd(r.capital_usd)) },
     { key: "open", label: "Open", align: "right", orderKey: "open_positions",
       cell: (r) => num(r.open_positions) },
-    { key: "early", label: "Early", align: "right",
-      hint: live.data?.early_entries_note,
-      cell: () => <span className="muted">not measured</span> },
     { key: "coverage", label: "Coverage", align: "right",
       cell: (r) => (r.state === "insufficient"
         ? <Badge tone="warn" title={r.why}>{r.days_covered ?? "?"}d seen</Badge>
         : <Badge tone="ok" title="The ledger covers the whole period">full period</Badge>) },
     { key: "last", label: "Last trade", align: "right",
       cell: (r) => (r.last_ts ? `${ago(r.last_ts)} ago` : "—") },
-    { key: "actions", label: "", cell: (r) => <WalletActions chain={r.chain} address={r.wallet} /> },
+    // Open, and everything else behind one ⋯ (hardening brief, Part 21):
+    // track, candidate, watcher, exports, copy and explorer were a wall of
+    // nine buttons on every row.
+    { key: "actions", label: "", cell: (r) => <WalletRowActions chain={r.chain} address={r.wallet} /> },
   ];
 
   return (
@@ -170,6 +172,24 @@ export default function TopWallets() {
           </label>
         </div>
       </div>
+
+      {live.data?.summary && (
+        <div className="stats" style={{ marginBottom: 12 }}>
+          <Stat label="Wallets listed" value={num(live.data.summary.wallets)}
+                hint={`${num(live.data.summary.measured)} with a measured P&L in this period`} />
+          <Stat label="In profit" value={num(live.data.summary.in_profit)} tone="ok" />
+          <Stat label="In loss" value={num(live.data.summary.in_loss)} tone="bad" />
+          <Stat label="Combined P&L"
+                value={live.data.summary.total_pnl_usd != null ? usd(live.data.summary.total_pnl_usd) : "not measured"}
+                hint="realised plus unrealised, over every listed wallet with a measured P&L" />
+          <Stat label="Capital deployed"
+                value={live.data.summary.capital_usd != null ? usd(live.data.summary.capital_usd) : "no priced buys"}
+                hint="priced buys in the period" />
+        </div>
+      )}
+      <p className="small muted" style={{ margin: "0 0 10px" }}>
+        Early entries are not ranked: the ledger does not yet hold each token's launch time beside each buy.
+      </p>
 
       <Panel
         title={`${num(live.data?.total)} wallets`}

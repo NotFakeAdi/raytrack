@@ -1041,6 +1041,47 @@ def dormant(chain: str, addr: str, book: dict) -> dict:
     }
 
 
+def _with_reentry(d: dict, book: dict) -> dict:
+    """The re-entry's outcome and how it is measured, on either dormancy path.
+
+    Hardening brief, Part 22: a wallet ranked on dormant returns has to show
+    the return behind the ranking -- what the re-entry cost, what it made,
+    and on what basis -- and the delay between waking and buying. Read from
+    the ledger book already built for this page; nothing is fetched.
+    """
+    if not isinstance(d, dict) or not d.get("applies"):
+        return d
+    r = d.get("reactivation") or {}
+    fb = r.get("first_buy") or {}
+    token = r.get("token") or fb.get("token")
+    woke = d.get("reactivated_at") or r.get("ts")
+    if fb.get("ts") and woke:
+        r["delay_to_buy_seconds"] = max(0, int(fb["ts"]) - int(woke))
+    b = ((book or {}).get("books") or {}).get(token) if token else None
+    if b:
+        inv = b.get("invested_usd")
+        real, unreal = b.get("realised_usd"), b.get("unrealised_usd")
+        known = [v for v in (real, unreal) if v is not None]
+        d["reentry_outcome"] = {
+            "token": token, "invested_usd": inv,
+            "realised_usd": real, "unrealised_usd": unreal,
+            "total_usd": sum(known) if known else None,
+            "roi_pct": (100.0 * sum(known) / inv) if (known and inv) else None,
+            "open": b.get("open"), "buys": b.get("buys"), "sells": b.get("sells"),
+            "entry_mcap": (b.get("entry_market") or {}).get("mcap_usd"),
+            "entry_mcap_basis": (b.get("entry_market") or {}).get("basis"),
+        }
+    else:
+        d["reentry_outcome"] = None
+    d["reentry_method"] = (
+        "Return on the re-entry token = (realised + unrealised) ÷ the capital "
+        "put into it, from RayTrack's own ledger of this wallet's trades. A "
+        "sell whose cost was never seen realises UNKNOWN, not zero; an open "
+        "position is valued at the latest stored price.")
+    d["reactivation"] = r
+    return d
+
+
 def _timeline(chain: str, addr: str, book: dict, limit: int = 3000) -> list:
     """Every moment this wallet is known to have acted, from stored rows."""
     ts = [int(t["ts"]) for t in book.get("trades") or [] if t.get("ts")]
@@ -1625,7 +1666,7 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
         out["freshie"] = freshie(chain, addr, book, prof,
                                  disc or discovery(chain, addr, None))
     if "dormant" in want:
-        out["dormant"] = dormant(chain, addr, book)
+        out["dormant"] = _with_reentry(dormant(chain, addr, book), book)
     if "inflows" in want:
         out["inflows"] = inflows(chain, addr, book)
     if "behaviour" in want:

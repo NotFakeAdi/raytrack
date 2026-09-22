@@ -568,16 +568,31 @@ def _wallet_events(sub: dict, since: int) -> list[dict]:
     if not (wanted & set(_LABEL_EVENTS.values())):
         return []
     rows = datastore.engine.query(
-        "SELECT wallet, kind, labels, buy_usd, ts FROM watch_events "
+        "SELECT id, wallet, kind, labels, buy_usd, ts, payload FROM watch_events "
         "WHERE chain=? AND token=? AND ts>? ORDER BY ts LIMIT 40",
-        (sub["chain"], sub["token"], since))
+        (sub["chain"], sub["token"], since)) or []
+    # The cap each buy was made at, from the alert row the alert path wrote
+    # (trigger_mcap). One batched read; a buy with no alert row has none.
+    caps: dict = {}
+    ids = [r["id"] for r in rows if r.get("id") is not None]
+    if ids:
+        marks = ",".join("?" for _ in ids)
+        for a in datastore.engine.query(
+                f"SELECT watch_event_id, MAX(trigger_mcap) AS m FROM alerts "
+                f"WHERE watch_event_id IN ({marks}) GROUP BY watch_event_id",
+                tuple(ids)) or []:
+            caps[a["watch_event_id"]] = a.get("m")
     out = []
     for r in rows:
         labels = datastore.engine.decode(r.get("labels")) or []
         hits = {_LABEL_EVENTS[l] for l in labels if l in _LABEL_EVENTS}
+        why = ((datastore.engine.decode(r.get("payload")) or {})
+               .get("reasons") or [None])[0]
         for name in sorted(hits & wanted):
             out.append({"event": name, "wallet": r["wallet"],
-                        "usd": r.get("buy_usd"), "ts": r["ts"]})
+                        "usd": r.get("buy_usd"), "ts": r["ts"],
+                        "side": "buy", "mcap": caps.get(r.get("id")),
+                        "why": why})
     return out
 
 
@@ -600,7 +615,7 @@ def _trade_events(sub: dict, since: int) -> list[dict]:
                        or THRESHOLDS["reduce_pct"]["default"])
 
     rows = datastore.engine.query(
-        "SELECT wallet, side, qty, usd, ts FROM trades "
+        "SELECT wallet, side, qty, usd, price_usd, ts FROM trades "
         "WHERE chain=? AND token=? AND ts>? ORDER BY ts LIMIT 80",
         (sub["chain"], sub["token"], since))
     if not rows:
@@ -609,38 +624,57 @@ def _trade_events(sub: dict, since: int) -> list[dict]:
     by_wallet: dict = {}
     for r in rows:
         w = by_wallet.setdefault(r["wallet"], {"bought": 0.0, "sold": 0.0,
-                                               "sold_qty": 0.0, "ts": r["ts"]})
+                                               "sold_qty": 0.0, "bought_qty": 0.0,
+                                               "price": None, "ts": r["ts"]})
         if r["side"] == "buy":
             w["bought"] += float(r.get("usd") or 0)
+            w["bought_qty"] += float(r.get("qty") or 0)
         else:
             w["sold"] += float(r.get("usd") or 0)
             w["sold_qty"] += float(r.get("qty") or 0)
+        px = r.get("price_usd") or ((float(r["usd"]) / float(r["qty"]))
+                                    if r.get("usd") and r.get("qty") else None)
+        if px:
+            w["price"] = float(px)
         w["ts"] = max(w["ts"], r["ts"])
 
+    supply = _supply(sub)
     out = []
     for wallet, w in by_wallet.items():
         pos = datastore.engine.one(
             "SELECT qty, buys, closed_ts FROM positions WHERE chain=? AND "
             "wallet=? AND token=?", (sub["chain"], wallet, sub["token"])) or {}
         closed = bool(pos.get("closed_ts"))
+        # What each event needs to stand on its own (Part 6 of the hardening
+        # brief): the position before and after, in tokens and at the last
+        # trade's price, and the cap that price implies. "Whale buy $2.5k"
+        # over a bare address left the reader to guess what $2.5k was.
+        after = max(0.0, float(pos.get("qty") or 0))
+        before = max(0.0, after - w["bought_qty"] + w["sold_qty"])
+        ctx = {"qty_before": before, "qty_after": after,
+               "value_before": before * w["price"] if w["price"] else None,
+               "value_after": after * w["price"] if w["price"] else None,
+               "mcap": (w["price"] * supply) if (w["price"] and supply) else None,
+               "mcap_derived": True}
 
         if w["bought"] > 0:
             # A DCA is an add by a wallet that was already in. `buys` counts
             # every buy the position ever recorded, so more than one means this
             # was not the entry -- the same test conviction scoring uses.
             if "dca" in wanted and (pos.get("buys") or 0) > 1:
-                out.append({"event": "dca", "wallet": wallet,
-                            "usd": w["bought"], "ts": w["ts"]})
+                out.append({"event": "dca", "wallet": wallet, "side": "buy",
+                            "usd": w["bought"], "ts": w["ts"], **ctx})
             if "wallet_add" in wanted and w["bought"] >= add_usd:
-                out.append({"event": "wallet_add", "wallet": wallet,
-                            "usd": w["bought"], "ts": w["ts"]})
+                out.append({"event": "wallet_add", "wallet": wallet, "side": "buy",
+                            "usd": w["bought"], "ts": w["ts"], **ctx})
 
         if w["sold"] > 0 or w["sold_qty"] > 0:
             if closed and float(pos.get("qty") or 0) <= 0:
                 for name in ("exit", "wallet_exit"):
                     if name in wanted:
-                        out.append({"event": name, "wallet": wallet,
-                                    "usd": w["sold"] or None, "ts": w["ts"]})
+                        out.append({"event": name, "wallet": wallet, "side": "sell",
+                                    "usd": w["sold"] or None, "ts": w["ts"],
+                                    "share": 100.0, **ctx})
             else:
                 # The share sold is a QUANTITY ratio against what is left plus
                 # what went out. Proceeds over cost is a return, not a share --
@@ -648,15 +682,38 @@ def _trade_events(sub: dict, since: int) -> list[dict]:
                 held = float(pos.get("qty") or 0) + w["sold_qty"]
                 share = (100.0 * w["sold_qty"] / held) if held else None
                 if "sell" in wanted:
-                    out.append({"event": "sell", "wallet": wallet,
+                    out.append({"event": "sell", "wallet": wallet, "side": "sell",
                                 "usd": w["sold"] or None, "share": share,
-                                "ts": w["ts"]})
+                                "ts": w["ts"], **ctx})
                 if ("wallet_reduce" in wanted and share is not None
                         and share >= reduce_pct):
                     out.append({"event": "wallet_reduce", "wallet": wallet,
-                                "usd": w["sold"] or None, "share": share,
-                                "ts": w["ts"]})
+                                "side": "sell", "usd": w["sold"] or None,
+                                "share": share, "ts": w["ts"], **ctx})
     return out
+
+
+def _supply(sub: dict) -> float | None:
+    """The token's supply, for putting a trade's price on a market-cap scale:
+    the supply on record (tokens.supply, whole tokens), else the one the
+    latest stored reading implies. Local reads only; None when neither."""
+    try:
+        t = datastore.engine.one(
+            "SELECT supply FROM tokens WHERE chain=? AND address=?",
+            (sub["chain"], sub["token"])) or {}
+        if t.get("supply"):
+            v = float(t["supply"])
+            if v > 0:
+                return v
+        s = datastore.engine.one(
+            "SELECT price_usd, mcap_usd FROM token_performance_snapshots "
+            "WHERE chain=? AND token=? AND price_usd>0 AND mcap_usd>0 "
+            "ORDER BY ts DESC LIMIT 1", (sub["chain"], sub["token"])) or {}
+        if s.get("price_usd") and s.get("mcap_usd"):
+            return float(s["mcap_usd"]) / float(s["price_usd"])
+    except Exception:                                        # noqa: BLE001
+        return None
+    return None
 
 
 def _market_events(sub: dict, market: dict | None) -> list[dict]:

@@ -617,7 +617,8 @@ def commands(limit: int = 100, days: int = 7) -> dict:
 @_safe({"ok": False, "scans": []})
 def scans(limit: int = 50, days: int = 30, chain: str | None = None,
           telegram_id: int | None = None, ok: bool | None = None,
-          source: str | None = None, offset: int = 0) -> dict:
+          source: str | None = None, offset: int = 0,
+          order: str = "asc") -> dict:
     """Scan History, from the ONE ledger (discovery_runs).
 
     Every /scan (Telegram) and every dashboard run writes there; the legacy
@@ -631,9 +632,12 @@ def scans(limit: int = 50, days: int = 30, chain: str | None = None,
         chain=chain or None, source=source or None, telegram_id=telegram_id,
         status=(None if ok is None else (_wd.DONE if ok else _wd.FAILED)),
         since=int(time.time()) - days * 86400, limit=limit, offset=offset,
-        order="desc")
+        # #1, #2, #3 unless asked otherwise (hardening brief, Part 17): it
+        # was newest first, which the brief asked to reverse.
+        order="desc" if order == "desc" else "asc")
     return {"ok": True, "scans": page["rows"], "total": page["total"],
-            "limit": limit, "offset": offset, "days": days}
+            "limit": limit, "offset": offset, "days": days,
+            "order": page.get("order", "asc")}
 
 
 # ------------------------------------------------------------- wallets ----

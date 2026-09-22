@@ -58,6 +58,14 @@ TRACKED status; Candidates' Tracked tab and its count come from `_tracked_rows`.
 every list filter to `deploy_store.recent_alerts(**filters)`, which reuses
 `_recent_where`. A new filter on Deployment Intel goes to the export too.
 
+**A name a function was never handed fails only on the path that runs.**
+`audit.command._run_inner` used `user_id`, `who` and `scan_began` without
+receiving them; it imported fine, every test of `record_scan` passed, and
+every Telegram /scan from `.165` to `.175` raised NameError after its card
+and never reached the ledger. `test_no_core_module_uses_a_name_it_never_defined`
+runs pyflakes' undefined-name pass over the core modules (skipped, and
+said, without pyflakes). Test the CALL from the real path, not the helper.
+
 **Inserting a function above a decorated one moves the decorator.** Anchoring
 a new helper on `def target(` leaves `@safe(...)` above the NEW code; the file
 then fails to import and every dashboard route test fails at once. Anchor on

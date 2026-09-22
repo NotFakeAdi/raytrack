@@ -295,6 +295,10 @@ def _command_centre(hours: int):
             "deployintel": worker_state,
         })
     except Exception as e:                                   # noqa: BLE001
+        # Imported here like the two handlers below: the name was never
+        # imported, so the fallback for a failed pipeline check raised
+        # NameError itself and the route errored instead of saying DEGRADED.
+        from audit.redact import redact
         pipelines = [{"name": "Health check", "status": "DEGRADED",
                       "why": f"{type(e).__name__}: {redact(e)[:80]}"}]
     out["warnings"] = [p for p in pipelines
@@ -921,14 +925,15 @@ def scans(days: int = Query(30, ge=1, le=365), limit: int = Query(50, le=200),
           offset: int = Query(0, ge=0),
           chain: str | None = None, telegram_id: int | None = None,
           ok: bool | None = None, source: str | None = None,
+          order: str = "asc",
           authorization: str | None = Header(default=None)):
-    """Scan History: the same ledger Discovery reads, newest first. It read a
-    `scans` table nothing wrote, so it said "no scan recorded" while scans
-    ran every day."""
+    """Scan History: the same ledger Discovery reads -- #1, #2, #3 by
+    default, `order=desc` for newest first. It read a `scans` table nothing
+    wrote, so it said "no scan recorded" while scans ran every day."""
     _auth(authorization)
     return query_service.scans(limit=limit, offset=offset, days=days,
                                chain=chain, telegram_id=telegram_id, ok=ok,
-                               source=source)
+                               source=source, order=order)
 
 
 @router.get("/users/{telegram_id}")

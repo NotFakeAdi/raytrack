@@ -1335,18 +1335,21 @@ async def _privately(client: httpx.AsyncClient, chat_id, uid, mid, text, kb) -> 
     if chat_id == uid:                       # already a direct chat
         await reply(client, chat_id, text, mid, markup=kb)
         return
-    try:
-        p = {"chat_id": uid, "text": text, "parse_mode": "HTML",
-             "disable_web_page_preview": True}
-        if kb:
-            p["reply_markup"] = kb
-        await tg(client, "sendMessage", **p)
+    p = {"chat_id": uid, "text": text, "parse_mode": "HTML",
+         "disable_web_page_preview": True}
+    if kb:
+        p["reply_markup"] = kb
+    # `tg` never raises -- it returns ok=False -- so this was a try/except
+    # that could not fail: a refused DM still told the room "Sent to your
+    # direct messages" and the asker received nothing.
+    r = await tg(client, "sendMessage", **p)
+    if (r or {}).get("ok"):
         await reply(client, chat_id, "🔒 Sent to your direct messages.", mid)
-    except Exception:
-        await reply(client, chat_id,
-                    "🔒 That one only goes to a direct message, and I could not "
-                    "open one with you. Send me <code>/start</code> privately first.",
-                    mid)
+        return
+    await reply(client, chat_id,
+                "🔒 That one only goes to a direct message, and I could not "
+                "open one with you. Send me <code>/start</code> privately first.",
+                mid)
 
 
 async def _flag_command(client: httpx.AsyncClient, cmd: str, args: list,
@@ -2038,30 +2041,38 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                                     reply_to=mid))
 
     elif cmd in ("bundle", "bundles", "cluster", "clusters"):
-        # Deep dives on the coordination section of /scan. They read the
-        # holders the latest scan collected rather than starting one: a scan
-        # is rate-limited and takes minutes, and a deep dive that silently
-        # spent one would be a surprise on the daily quota.
+        # Deep dives on coordination among a token's top holders. A scan of
+        # the token kept from the last hour is reused (no credit spent);
+        # otherwise the command reads the holders itself through the same
+        # pipeline, queue and daily quota as /scan, and opens on its own page.
+        # It used to answer "/scan first", which made two commands of one.
         which = "B" if cmd.startswith("bundle") else "K"
         if not args or not CA.match(args[0]):
             await reply(client, chat_id,
                         f"usage: <code>/{'bundle' if which == 'B' else 'cluster'} "
                         "&lt;ca&gt;</code>" + NL2
                         + "<i>Bundle-like groups and funding clusters among the "
-                          "holders of the latest scan of that token. "
-                          "Experimental.</i>", mid)
+                          "token's top 50 holders. Experimental.</i>", mid)
             return
         hit = audit_cmd.latest_scan(args[0])
-        if not hit:
-            await reply(client, chat_id,
-                        "No scan of that token in the last hour." + NL2
-                        + f"<code>/scan {html.escape(args[0])}</code> <i>first — "
-                          "bundle and cluster analysis reads the holders a scan "
-                          "collects.</i>", mid)
+        if hit:
+            sid, result = hit
+            text, kb = audit_cmd.coordination_view(sid, result, which)
+            await reply(client, chat_id, text, mid, markup=kb)
             return
-        sid, result = hit
-        text, kb = audit_cmd.coordination_view(sid, result, which)
-        await reply(client, chat_id, text, mid, markup=kb)
+        allowed, left = quota.spend(chat_id, "scan")
+        if not allowed:
+            await reply(client, chat_id, quota.denied("scan"), mid)
+            return
+        _frm = msg.get("from") or {}
+        asyncio.create_task(
+            audit_cmd.run(client, chat_id, args[0], reply, tg, reply_to=mid,
+                          user_id=uid, view=which, who={
+                              "username": _frm.get("username"),
+                              "name": " ".join(x for x in (
+                                  _frm.get("first_name"), _frm.get("last_name"))
+                                  if x) or None,
+                              "chat_type": chat.get("type")}))
 
     elif cmd == "scan":
         # A scan is slow and spends a shared Helius quota, so it only ever runs

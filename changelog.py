@@ -16,6 +16,33 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.22.175",
+        "headline": "Telegram scans reach Scan History; alerts lead with the buy",
+        "fixed": [
+            "<b>Telegram scans are recorded again.</b> Since .165 every /scan "
+            "failed to save after its card, so Scan History and Discovery "
+            "never saw them, and the what-changed diff was lost.",
+            "<b>/bundle and /cluster work on their own</b> — no /scan first. "
+            "A scan from the last hour is reused; otherwise they read the "
+            "holders themselves.",
+            "A private page that could not be sent to your DM no longer "
+            "says it was sent.",
+        ],
+        "changed": [
+            "<b>Alerts lead with the event</b>: buyer type, token, amount and "
+            "entry MC on the first two lines; addresses after; no repeated "
+            "numbers; an unprofiled wallet is one line.",
+            "<b>Tracking updates</b> start with a summary, and each event says "
+            "when, who, how much, at what MC, the position before and after, "
+            "and why. One trade seen twice is shown once.",
+            "<b>Dashboard</b>: Discovery tabs (All · Whales · Dormants · "
+            "Freshies) with each category's own evidence; Scan History #1 "
+            "first; Top Wallets summary with Open + ⋯; a dormant wallet's "
+            "re-entry and its return up top; Performance shows its method "
+            "and the real signals behind each number.",
+        ],
+    },
+    {
         "version": "2026.09.22.174",
         "headline": "Watches keep a current market reading; cleaner numbers",
         "fixed": [

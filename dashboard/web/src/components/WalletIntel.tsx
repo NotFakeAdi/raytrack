@@ -273,7 +273,7 @@ export function FinancialSnapshot({ f }: { f: Intel["financials"] }) {
         <div className="fin-big">
           <span className="fin-label">Total P&amp;L</span>
           <span className="fin-value"><Money value={f.total_pnl_usd} tone missing="needs a known cost" /></span>
-          <span className="muted small">realised + unrealised, where known</span>
+          <span className="muted small">RayTrack-derived · realised + unrealised, where known</span>
         </div>
         <div className="fin-big">
           <span className="fin-label">Realised</span>
@@ -288,8 +288,17 @@ export function FinancialSnapshot({ f }: { f: Intel["financials"] }) {
           </span>
         </div>
       </div>
+      {/* Which numbers are whose (hardening brief, Part 23): the four above
+          are RayTrack's own arithmetic over the trades it recorded; a
+          provider's figures, when shown, are on their own labelled line and
+          cover the provider's window, so the two can differ without either
+          being wrong. */}
+      <p className="small muted" style={{ margin: "4px 0 0" }}>
+        RAYTRACK-DERIVED — computed from the {num(f.priced_trades)} priced trades RayTrack recorded for this
+        wallet, over all the history it holds. Not a provider's number.
+      </p>
       <div className="fin-line">
-        {small("Cost basis", f.cost_basis_usd != null ? usd(f.cost_basis_usd) : "unknown",
+        {small("Cost basis", f.cost_basis_usd != null ? usd(f.cost_basis_usd) : "cost unknown",
                "what the open positions were bought for")}
         {small("Ledger value", f.value_usd != null ? usd(f.value_usd) : "unpriced",
                `${num(f.valued_positions)} valued · ${num(f.unvalued_positions)} unpriced`)}
@@ -308,7 +317,7 @@ export function FinancialSnapshot({ f }: { f: Intel["financials"] }) {
       ) : null}
       {f.reported && (
         <div className="fin-line reported-line" title={f.reported.note}>
-          <span className="muted">Reported by <b>{f.reported.source}</b> · {f.reported.period} · read {ago(f.reported.read_at)} ago:</span>
+          <span className="muted"><b>Provider-reported</b> by <b>{f.reported.source}</b> · {f.reported.period} · read {ago(f.reported.read_at)} ago:</span>
           {small("realised", <Money value={f.reported.realised_usd} tone />)}
           {small("unrealised", <Money value={f.reported.unrealised_usd} tone />)}
           {small("net", <Money value={f.reported.net_usd} tone />)}
@@ -887,15 +896,45 @@ export function DormantEvidence({ chain, d }: { chain: string; d: Intel["dormant
         <span className="arrow">↓</span>
         <span>
           <b>First buy back</b><br />
-          {g.reactivation?.token ? (
+          {/* Both dormancy paths: the alert's (token, buy_usd) and the one
+              reconstructed from history (first_buy). Only the first was read,
+              so a reconstructed wallet always showed "—" here. */}
+          {(g.reactivation?.token ?? g.reactivation?.first_buy?.token) ? (
             <>
-              <TokenLink chain={chain} token={g.reactivation.token}
-                         symbol={g.reactivation.symbol} />{" "}
-              {usd(g.reactivation.buy_usd)}
+              <TokenLink chain={chain}
+                         token={g.reactivation.token ?? g.reactivation.first_buy.token}
+                         symbol={g.reactivation.symbol ?? g.reactivation.first_buy?.symbol} />{" "}
+              {usd(g.reactivation.buy_usd ?? g.reactivation.first_buy?.usd ?? null)}
+              {g.reactivation?.delay_to_buy_seconds != null && (
+                <span className="muted small"> · {g.reactivation.delay_to_buy_seconds < 60
+                  ? "bought on waking" : `${dur(g.reactivation.delay_to_buy_seconds)} after waking`}</span>
+              )}
             </>
-          ) : "—"}
+          ) : <span className="muted">no buy recorded after waking</span>}
         </span>
       </div>
+      {(() => {
+        const o = g.reentry_outcome;
+        const mc = g.reactivation?.mcap ?? o?.entry_mcap;
+        return (
+          <div className="fin-line">
+            <span className="fin-kv"><span className="muted">Entry MC</span> <b>
+              {mc != null ? usd(mc) : <span className="muted">not recorded</span>}</b></span>
+            {o ? (
+              <>
+                <span className="fin-kv"><span className="muted">Put in</span> <b>{o.invested_usd != null ? usd(o.invested_usd) : "cost unknown"}</b></span>
+                <span className="fin-kv"><span className="muted">Realised</span> <b className={(o.realised_usd ?? 0) >= 0 ? "ok" : "bad"}>{o.realised_usd != null ? usd(o.realised_usd) : "unknown"}</b></span>
+                <span className="fin-kv"><span className="muted">Unrealised</span> <b className={(o.unrealised_usd ?? 0) >= 0 ? "ok" : "bad"}>{o.unrealised_usd != null ? usd(o.unrealised_usd) : o.open ? "unpriced" : "closed"}</b></span>
+                <span className="fin-kv"><span className="muted">Return</span> <b className={(o.roi_pct ?? 0) >= 0 ? "ok" : "bad"}>{o.roi_pct != null ? pct(o.roi_pct) : "not measurable"}</b></span>
+                <span className="fin-kv"><span className="muted">{num(o.buys)}b / {num(o.sells)}s · {o.open ? "open" : "closed"}</span></span>
+              </>
+            ) : (
+              <span className="muted small">No position in the re-entry token is in RayTrack's ledger, so its return is not known.</span>
+            )}
+          </div>
+        );
+      })()}
+      {g.reentry_method && <p className="small muted" style={{ margin: "2px 0 8px" }}>{String(g.reentry_method)}</p>}
       <div className="stats tight">
         <Stat label="Its usual gap" value={dur(g.median_gap_seconds)}
               hint="median between this wallet's own wakings" />
@@ -903,7 +942,7 @@ export function DormantEvidence({ chain, d }: { chain: string; d: Intel["dormant
         <Stat label="Ratio" value={g.gap_ratio != null ? `${Number(g.gap_ratio).toFixed(1)}×` : "—"}
               hint="this silence against its own median" />
         <Stat label="Confidence"
-              value={g.confidence != null ? `${(Number(g.confidence) * 100).toFixed(0)}%` : "—"} />
+              value={g.confidence != null ? `${(Number(g.confidence) * 100).toFixed(0)}%` : "not assessed"} />
         <Stat label="Active days (90d)" value={num(g.active_days_90d)} />
         <Stat label="Trades during the gap" value={num(g.trades_in_gap)}
               hint="trading during the silence disqualifies dormancy" />

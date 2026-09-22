@@ -236,6 +236,16 @@ export default function WalletDetail() {
               <FoundBecause chain={w.chain} d={w.discovery_context} />
             </section>
 
+            {/* A dormant wallet's evidence leads (hardening brief, Part 22):
+                when it slept, when it woke, what it bought, at what cap, and
+                what that re-entry returned. It sat behind the Details tabs,
+                so a wallet ranked on dormant returns showed no evidence. */}
+            {w.dormant?.applies && (
+              <section id="dormancy">
+                <DormantEvidence chain={w.chain} d={w.dormant} />
+              </section>
+            )}
+
             <section id="money">
               {/* What the ledger is waiting on, said above the numbers it
                   explains -- NOT MEASURED beside a running read is a
@@ -313,7 +323,6 @@ export default function WalletDetail() {
                 )}
               </Panel>
               {detail === "evidence" && (<>
-              {w.dormant?.applies && <DormantEvidence chain={w.chain} d={w.dormant} />}
               {w.freshie?.applies && <FreshieEvidence chain={w.chain} f={w.freshie} />}
               {!w.dormant?.applies && !w.freshie?.applies && (
                 <Panel title="Signal evidence">

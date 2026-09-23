@@ -1449,6 +1449,34 @@ async def followup_worker() -> None:
             except Exception as e:
                 print("[relations]", type(e).__name__, str(e)[:90])
 
+            # Repair the service flags on stored funding edges, a slice at
+            # a time. Until a row is reconciled it may still carry the old
+            # either-end meaning of `is_exchange` -- and every such row is an
+            # edge excluded from the relationship graph. Bounded, resumable,
+            # and it stops once it has caught up.
+            try:
+                got = wallet_intel.reconcile_funding_pass()
+                if got.get("changed"):
+                    print(f"[funding] reconciled {got['changed']} flag(s), "
+                          f"{got.get('cleared', 0)} edge(s) released")
+            except Exception as e:
+                print("[funding]", type(e).__name__, str(e)[:90])
+
+            # The shared-funder edges, which had no writer at all.
+            #
+            # `wallet_relationships` read ZERO on production against 50,460
+            # funding edges and 119 clusters: co-trading is a high bar (the
+            # same two wallets on three quiet tokens inside six hours) and
+            # was the only writer, while `derive_clusters` builds clusters
+            # straight from funding without ever recording the pairs. So the
+            # cluster pipeline had been running on a graph with no edges.
+            # Incremental -- only funders with a new edge since the cursor.
+            try:
+                if (n := wallet_intel.derive_funding_relationships()):
+                    print(f"[relations] {n} shared-funder pair(s)")
+            except Exception as e:
+                print("[relations]", type(e).__name__, str(e)[:90])
+
             # And the funding clusters (.198). The note that used to stand
             # here said funding-based inference had nothing to read because
             # `funding_edges` had no writer -- true when it was written, and

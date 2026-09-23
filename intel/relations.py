@@ -98,6 +98,34 @@ def record(chain: str, a: str, b: str, kind: str, score: float,
          engine.encode(evidence), int(time.time())), write=True)
 
 
+def funder_strength(chain: str, src: str, fan_out: int) -> dict | None:
+    """What sharing THIS funder is worth, or None when it is worth nothing.
+
+    The one place the curve lives. It is read by the pairwise check below and
+    by the derivation pass that populates the graph, and those two answering
+    differently about the same funder is the drift this repo keeps paying
+    for -- two callers already did exactly that to `score`'s units (.197).
+
+    Tighter fan-out is stronger evidence, and the curve is deliberately
+    steep: two wallets out of three from one funder is close to conclusive;
+    two out of twenty-five is a hint. A NAMED service is refused outright
+    rather than scored down, because half of an exchange's customers share a
+    funder and that says nothing about any of them.
+    """
+    addr = norm_address(chain, src or "")
+    if not addr or funding.is_exchange(chain, addr):
+        return None
+    n = int(fan_out or 0)
+    if n < 2 or n > FUNDER_FAN_OUT_MAX:
+        return None
+    score = max(10.0, 100.0 * (1.0 - (n - 2) / float(FUNDER_FAN_OUT_MAX)))
+    level = "strong" if n <= 4 else "likely" if n <= 12 else "possible"
+    return {"kind": "shared_funder", "score": round(score, 1),
+            "confidence": level,
+            "evidence": {"funder": addr, "funder_fan_out": n,
+                         "note": "same funder; not proof of common ownership"}}
+
+
 def shared_funder(chain: str, a: str, b: str) -> dict | None:
     """Were these two funded by the same non-exchange wallet?
 
@@ -114,22 +142,13 @@ def shared_funder(chain: str, a: str, b: str) -> dict | None:
             chain, fb.get("src") or ""):
         return None
     src = norm_address(chain, fa["src"])
-    if fa.get("is_exchange") or funding.is_exchange(chain, src):
+    if fa.get("is_exchange"):
         return None            # refused, not scored down
-    n = funding.fan_out(chain, src)
-    if n > FUNDER_FAN_OUT_MAX:
-        return None
-
-    # Tighter fan-out is stronger evidence, and the curve is deliberately
-    # steep: two wallets out of three from one funder is close to conclusive;
-    # two out of twenty-five is a hint.
-    score = max(10.0, 100.0 * (1.0 - (n - 2) / float(FUNDER_FAN_OUT_MAX)))
-    level = "strong" if n <= 4 else "likely" if n <= 12 else "possible"
-    return {"kind": "shared_funder", "score": round(score, 1),
-            "confidence": level,
-            "evidence": {"funder": src, "funder_fan_out": n,
-                         "note": "same first funder; not proof of common "
-                                 "ownership"}}
+    got = funder_strength(chain, src, funding.fan_out(chain, src))
+    if got:
+        got["evidence"]["note"] = ("same first funder; not proof of common "
+                                   "ownership")
+    return got
 
 
 def co_trading(chain: str, a: str, b: str, *, window: int = CO_TRADE_WINDOW,

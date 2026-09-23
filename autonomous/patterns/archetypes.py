@@ -141,9 +141,15 @@ def deployer_measures(chain: str, deployer: str, now: int) -> dict:
     mid = _median(gaps) or 0
     spread = ((_median([abs(g - mid) for g in gaps]) or 0) / float(mid)
               if mid > 0 else None)
+    # `is_exchange` means the SOURCE is a named service, which is exactly
+    # the question here -- but it is asked as a column rather than trusted
+    # blindly, because rows written before the semantics were split can still
+    # carry the old either-end value until the reconciliation pass reaches
+    # them. `flags_at IS NOT NULL` is how a reconciled row says so.
     funders = int(engine.scalar(
         "SELECT COUNT(DISTINCT src) AS n FROM funding_edges WHERE chain=? "
-        "AND dst=? AND is_exchange=0", (chain, d), default=0) or 0)
+        "AND dst=? AND (is_exchange=0 OR flags_at IS NULL)",
+        (chain, d), default=0) or 0)
     return {"state": c.COMPUTED, "sample": len(stamps),
             "launches": len(stamps), "median_gap": mid,
             "gap_spread": spread, "distinct_funders": funders,

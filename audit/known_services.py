@@ -52,3 +52,27 @@ def is_service(chain: str, address: str) -> bool:
     if chain == "solana":
         return a in known
     return a.lower() in {k.lower() for k in known}
+
+
+def is_known_funding_service(chain: str, address: str) -> bool:
+    """THE canonical question, under the name that says what it decides.
+
+    One meaning, everywhere, and it is about ONE END of an edge:
+
+        this address is a NAMED exchange, custodian, bridge or swap service
+        that appears on the allowlist above.
+
+    It does NOT mean the transaction touched a service, that the RECIPIENT is
+    one, or that the address is busy. `funding_edges.is_exchange` answers this
+    question about `src` and nothing else -- the schema comment has always
+    said so ("is_exchange marks the funder"), and `data/repo.py` was the one
+    writer that stamped it when EITHER end matched. On a webhook-written row
+    that meant a wallet cashing OUT to Binance looked like a wallet FUNDED by
+    Binance, and every reader -- relationship derivation, clustering, the
+    funding watcher -- dropped a real edge as service noise.
+
+    Same list, same folding rule, same function body as `is_service`: this is
+    a name, not a second implementation, because a second implementation is
+    how the two answers start to differ.
+    """
+    return is_service(chain, address)

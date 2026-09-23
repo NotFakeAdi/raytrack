@@ -94,6 +94,20 @@ INVESTIGATIONS_PER_PASS = c._int_env("AUTONOMOUS_INVESTIGATIONS_PER_PASS", 20)
 # backlog outlives the triage window they are filtered with that as the
 # reason, which is the honest end for a candidate nobody got to in six hours.
 QUEUE_CEILING = c._int_env("AUTONOMOUS_QUEUE_CEILING", 400)
+# Promotions HELD BACK for the best candidates, whatever the backlog.
+#
+# Back-pressure alone is all-or-nothing: once the queue is deep, nothing at
+# all is promoted -- including a whale buying a token that opened ninety
+# seconds ago. A historical backlog then blocks exactly the new work the
+# engine exists for, which is the starvation section 23 of the brief names.
+# So a slice of every pass is reserved for events above the priority bar, and
+# only the rest is subject to the gate. Small on purpose: this is a lane for
+# the few, not a way around the ceiling.
+RESERVED_FOR_URGENT = c._int_env("AUTONOMOUS_RESERVED_URGENT", 5)
+# What counts as urgent. The event priority scale is `pool_watcher`'s -- 0 is
+# the floor and about 4 is as urgent as an event gets -- so this is the top
+# of it: a whale buy, a strong cluster, a dormant wallet coming back.
+URGENT_PRIORITY = float(c._int_env("AUTONOMOUS_URGENT_PRIORITY", 4))
 # How many never-started investigations a pass may retire. The other half of
 # the ceiling: without an expiry the backlog cannot shrink, so the ceiling
 # would deadlock -- new candidates permanently blocked behind old ones nobody
@@ -359,8 +373,9 @@ def _triage(ev: dict, now: int) -> tuple[str | None, str | None]:
     return reason, None
 
 
-def _triage_events(m: dict, limit: int, room: int, now: int) -> None:
-    promoted = 0
+def _triage_events(m: dict, limit: int, room: int, now: int,
+                   reserved: int = 0) -> None:
+    promoted = urgent = 0
     for ev in events.pending(limit) or []:
         ev_id = ev.get("id")
         try:
@@ -368,10 +383,18 @@ def _triage_events(m: dict, limit: int, room: int, now: int) -> None:
             if reason is None:
                 events.mark_filtered(ev_id, why)
                 m["filtered"] += 1
-            elif promoted >= room:
+            elif promoted >= room and not (
+                    urgent < reserved
+                    and float(ev.get("priority") or 0) >= URGENT_PRIORITY):
                 # Deferred, NOT filtered. Leaving it NEW is the honest record:
                 # this pass ran out of room, which is a different sentence from
                 # "we decided no", and the next pass picks it up.
+                #
+                # The exception is the reserved lane: an event at the top of
+                # the priority scale is promoted even when the gate is shut,
+                # up to `reserved` per pass. `events.pending` already orders
+                # priority DESC, so the ones that reach this are the best the
+                # queue has.
                 m["deferred"] += 1
                 continue
             else:
@@ -382,6 +405,9 @@ def _triage_events(m: dict, limit: int, room: int, now: int) -> None:
                     priority=float(ev.get("priority") or 0)) or {}
                 if got.get("id"):
                     events.mark_promoted(ev_id)
+                    if promoted >= room:
+                        urgent += 1
+                        m["urgent_promoted"] = urgent
                     promoted += 1
                     m["promoted"] += 1
                     m["joined"] += 0 if got.get("new") else 1
@@ -890,7 +916,8 @@ async def pass_once(budget: dict | None = None) -> dict:
                "no_runner": 0,
                "triaged": 0, "promoted": 0, "joined": 0, "filtered": 0,
                "deferred": 0, "unstored": 0, "queue_due": 0,
-               "backpressure": 0, "expired": 0, "looks": 0, "out_of_time": 0,
+               "backpressure": 0, "reserved": 0, "urgent_promoted": 0,
+               "expired": 0, "looks": 0, "out_of_time": 0,
                "contended": 0,
                "rescheduled": 0, "settled": 0, "handed_off": 0,
                "awaiting_gate": 0, "decisions": {}, "errors": 0}
@@ -937,10 +964,22 @@ async def pass_once(budget: dict | None = None) -> dict:
         except Exception:                                        # noqa: BLE001
             behind = 0
         m["queue_due"] = behind
-        room = max(0, min(room, QUEUE_CEILING - behind))
-        if not room:
-            m["backpressure"] = behind
-        _triage_events(m, _cap(budget, "events", TRIAGE_PER_PASS), room, now)
+        gated = max(0, min(room, QUEUE_CEILING - behind))
+        # How many promotions the gate WITHHELD, not how deep the queue is.
+        # Reporting the queue depth here meant `backpressure: 0` covered both
+        # "the gate did not apply" and "the gate applied to an empty queue",
+        # which are different states and the first is the common one.
+        m["backpressure"] = max(0, room - gated)
+        # The reserved lane, and only when the gate actually bit. Even with
+        # the gate fully shut the best few candidates get through -- a backlog
+        # of old rows must never be the reason a whale buying a
+        # ninety-second-old pool is ignored -- but when nothing is being held
+        # back there is nothing to make an exception to, and opening the lane
+        # anyway would push a pass past the promotion ceiling it shares with
+        # the look rate.
+        m["reserved"] = RESERVED_FOR_URGENT if gated < room else 0
+        _triage_events(m, _cap(budget, "events", TRIAGE_PER_PASS), gated, now,
+                       reserved=m["reserved"])
     except Exception as e:                                       # noqa: BLE001
         m["errors"] += 1
         print("[autonomous triage]", _err(e))

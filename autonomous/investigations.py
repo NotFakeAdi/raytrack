@@ -55,6 +55,11 @@ DEFAULT_BUDGET = contract._int_env("AUTONOMOUS_INV_BUDGET", 12)
 MIN_REVISIT_S = contract._int_env("AUTONOMOUS_INV_MIN_REVISIT_S", 60)
 MAX_REVISIT_S = contract._int_env("AUTONOMOUS_INV_MAX_REVISIT_S", 6 * 3600)
 DUE_LIMIT = contract._int_env("AUTONOMOUS_INV_DUE_LIMIT", 10)
+# How long an investigation may keep asking for another look without ever
+# concluding. Deliberately much longer than the triage window: coming back to
+# a candidate for a week is the follow-up behaviour this engine is FOR, and
+# only past that is it a row that will never become anything.
+STALE_INVESTIGATION_S = contract._int_env("AUTONOMOUS_INV_STALE_S", 7 * 86400)
 
 # Checkpoint kinds. Free text in the column, fixed here, for the same reason
 # `contract.py` exists at all: a kind nothing writes is a filter that silently
@@ -631,24 +636,58 @@ def expire(older_than_s: int, limit: int = 50, now: int | None = None) -> int:
     looks accumulates a backlog which then blocks the back-pressure that was
     supposed to stop it.
 
-    ONLY rows that were never started. A row that has been looked at has
-    evidence, a decision and a clock of its own; retiring that would be
-    throwing away work rather than admitting there was never time to do any.
-    The reason is recorded, so a retired investigation says what happened to
-    it instead of vanishing from a count.
+    TWO passes, and the second one is the drain the queue never had.
+
+    The first retires rows nobody ever started. The second retires rows that
+    HAVE been looked at and have still not concluded after a long time -- and
+    without it the queue cannot shrink at all. Every look ends in
+    `schedule()` plus a non-terminal `settle()` for every decision except
+    IGNORE, BLOCKED and a delivered ALERT, and `settle` resets
+    `attempt_count`, so `MAX_ATTEMPTS` never fires; `claim()` stamps
+    `started_at` permanently, so a never-started filter can never see the row
+    again. Measured on production: ~5,000 investigations permanently due,
+    every one of them immortal by construction.
+
+    Nothing is thrown away by either pass. `settle` writes a status and a
+    reason; the evidence, the checkpoints and the decision history all stay
+    on the row, and the only thing that changes is that it stops asking for
+    another look.
     """
     now = int(now if now is not None else _now())
-    cutoff = now - max(60, int(older_than_s))
+    window = max(60, int(older_than_s))
+    cutoff = now - window
+    budget = max(1, int(limit))
+    n = 0
+
     rows = engine.query(
         "SELECT id FROM autonomous_investigations WHERE status=? "
         "AND started_at IS NULL AND created_at<? ORDER BY created_at ASC "
-        "LIMIT ?", (contract.QUEUED, cutoff, max(1, int(limit)))) or []
-    n = 0
+        "LIMIT ?", (contract.QUEUED, cutoff, budget)) or []
     for row in rows:
         if settle(row["id"], contract.COMPLETED, decision=contract.IGNORE,
-                  why=f"nobody looked at this within "
-                      f"{max(60, int(older_than_s)) // 3600}h, so the window "
-                      f"that made it worth looking at has closed"):
+                  why=f"nobody looked at this within {window // 3600}h, so "
+                      f"the window that made it worth looking at has closed"):
+            n += 1
+
+    left = budget - len(rows)
+    if left <= 0:
+        return n
+    # The looked-at-and-never-concluded population. A much longer window than
+    # the triage one: this is not "we were too slow", it is "we have looked
+    # at this repeatedly and it has never become anything".
+    old = now - max(window, STALE_INVESTIGATION_S)
+    rows = engine.query(
+        f"SELECT id, observations, created_at FROM autonomous_investigations "
+        f"WHERE status IN ({_OPEN_IN}) AND started_at IS NOT NULL "
+        f"AND COALESCE(updated_at, created_at)<? "
+        f"ORDER BY COALESCE(updated_at, created_at) ASC LIMIT ?",
+        (*contract.OPEN_STATES, old, left)) or []
+    for row in rows:
+        days = max(1, (now - int(row.get("created_at") or now)) // 86400)
+        if settle(row["id"], contract.COMPLETED, decision=contract.IGNORE,
+                  why=f"looked at {int(row.get('observations') or 0)} times "
+                      f"over {days} days and never concluded; its evidence "
+                      f"and checkpoints are kept"):
             n += 1
     return n
 
@@ -723,10 +762,17 @@ def metrics(now: int | None = None) -> dict:
         "SELECT decision, COUNT(*) AS n FROM autonomous_investigations "
         "WHERE decision IS NOT NULL GROUP BY decision") or []}
     open_n = sum(by_status.get(s, 0) for s in contract.OPEN_STATES)
+    # The SAME clauses `due()` selects on, including the lease. Without the
+    # lease clause this counted rows a worker is currently holding, so the
+    # back-pressure gate and the queue it is protecting disagreed about how
+    # much work was outstanding -- and the gate is the thing that decides
+    # whether new candidates may be promoted at all.
     due_n = engine.scalar(
         f"SELECT COUNT(*) AS n FROM autonomous_investigations WHERE status IN "
-        f"({_OPEN_IN}) AND COALESCE(next_check_at,0)<=? AND attempt_count<?",
-        (*contract.OPEN_STATES, now, MAX_ATTEMPTS), 0)
+        f"({_OPEN_IN}) AND COALESCE(next_check_at,0)<=? AND attempt_count<? "
+        f"AND (status<>? OR COALESCE(started_at,0)<?)",
+        (*contract.OPEN_STATES, now, MAX_ATTEMPTS, contract.INVESTIGATING,
+         now - LEASE_S), 0)
     # A row that was never scheduled has been waiting since it was created, so
     # its lag is measured from there. MIN() would otherwise skip exactly the
     # rows that are most overdue, because theirs is the NULL.

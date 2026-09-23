@@ -115,6 +115,65 @@ MIN_HOLDOUT = 3
 MEASURED_HORIZONS = ("1h", "24h")
 DEFAULT_HORIZON = "24h"
 
+# ----------------------------------------------------------- outcome states --
+#
+# MATURITY IS NOT A RESULT. A signal twenty minutes old cannot have a 24-hour
+# outcome, and recording that as a failure would train a model that everything
+# recent is bad -- which is the most confident wrong answer available, because
+# recency correlates with everything.
+MATURE = "MATURE"                 # the window closed and it was read
+NOT_MATURE = "NOT_MATURE"         # the window has not closed yet
+PARTIAL = "PARTIAL"               # the window closed; only some of it was read
+OUTCOME_STATES = (MATURE, NOT_MATURE, PARTIAL, UNAVAILABLE, NOT_COMPUTED)
+
+OUTCOME_MEANING = {
+    MATURE: "the horizon elapsed and the market was read",
+    NOT_MATURE: "the horizon has not elapsed yet; this is not a result",
+    PARTIAL: "the horizon elapsed but only part of the reading was available",
+    UNAVAILABLE: "the horizon elapsed and nothing would quote the token",
+    NOT_COMPUTED: "no measurement has been attempted",
+}
+
+
+def horizon_seconds(name: str):
+    """How long a horizon is, from the owner. None for a name it does not know."""
+    try:
+        from data.repo import HORIZONS as _h
+        for label, secs in _h:
+            if label == name:
+                return int(secs)
+    except Exception:                                            # noqa: BLE001
+        pass
+    return None
+
+
+def maturity(horizon: str, reference_ts, now: int, *, attempted: bool,
+             readable: bool) -> str:
+    """What state an outcome is in, told apart from what it says.
+
+    Three different things a missing number can mean, and they are not
+    interchangeable:
+
+    * NOT_MATURE -- the window has not closed. No result exists yet, and
+      reading one would be inventing it.
+    * UNAVAILABLE -- the window closed, a measurement WAS attempted, and
+      nothing would quote the token. That is a fact about coverage, and it
+      correlates with the outcome (a token nobody will quote often stopped
+      being worth quoting), so it must stay visible rather than dropping out.
+    * NOT_COMPUTED -- nobody has tried.
+
+    `reference_ts` is when the clock started -- the alert's own trigger time,
+    never the horizon row's due stamp, which `repo.schedule_horizons` computes
+    from when it was SCHEDULED rather than from the alert.
+    """
+    secs = horizon_seconds(horizon)
+    elapsed = (int(now) - int(reference_ts)) if reference_ts else None
+    if secs is not None and elapsed is not None and elapsed < secs:
+        return NOT_MATURE
+    if not attempted:
+        return NOT_COMPUTED
+    return MATURE if readable else UNAVAILABLE
+
 
 def horizons():
     """The horizon vocabulary, read from its owner rather than copied."""

@@ -149,14 +149,20 @@ def record_trade(trade, **extra) -> int:
     # already stored. Callers fold a trade into a position only when it is new,
     # so the difference is the difference between a correct position and one
     # that counts a redelivered webhook twice.
+    # `observed_ts` is stamped HERE and only here. DO NOTHING on conflict
+    # means a redelivered webhook cannot move it forward, so it is genuinely
+    # when this bot FIRST stored the trade -- which is the boundary a
+    # backtest needs and `ts` cannot give, because the history backfill
+    # writes months-old trades today.
     return engine.affected(
         f"INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,price_usd,"
-        f"quote_symbol,ts,venue,source{tail}) "
-        f"VALUES(?,?,?,?,?,?,?,?,?,?,?,?{marks}) "
+        f"quote_symbol,ts,venue,source,observed_ts{tail}) "
+        f"VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?{marks}) "
         f"ON CONFLICT (chain,tx_hash,wallet,token,side) DO NOTHING",
         (trade.chain, trade.tx_hash, trade.wallet, trade.token, trade.side,
          trade.qty, trade.usd, trade.price_usd, trade.quote_symbol,
-         trade.ts, trade.venue, trade.source, *[extra[c] for c in cols]))
+         trade.ts, trade.venue, trade.source, _now(),
+         *[extra[c] for c in cols]))
 
 
 @safe(0)
@@ -206,11 +212,35 @@ def record_flow(chain: str, row: dict) -> int:
          row.get("confidence"), row.get("recipients")))
 
 
+def service_flags(chain: str, src: str, dst: str) -> tuple:
+    """(is_exchange, dst_is_service) for one edge. ONE meaning each.
+
+    `is_exchange` is about the SOURCE and nothing else: "this wallet was
+    funded by a named service". The schema comment has always said so, every
+    reader in the repo assumes it, and this function was the one writer that
+    stamped it when EITHER end matched -- so a wallet cashing OUT to an
+    exchange was recorded as a wallet funded BY one, and relationship
+    derivation, clustering and the funding watcher all dropped a real edge as
+    service noise.
+
+    The recipient fact is not thrown away to fix that; it moves to its own
+    column. "Somebody sent money to an exchange" is a real and useful thing
+    to know -- it is a cash-out -- and conflating it with the opposite claim
+    was the bug, not keeping it.
+    """
+    try:
+        from audit.known_services import is_known_funding_service as known
+    except Exception:                                        # noqa: BLE001
+        return 0, None
+    return (1 if known(chain, src) else 0,
+            1 if known(chain, dst) else 0)
+
+
 @safe(0)
 def record_funding(chain: str, row: dict) -> int:
     """One funding hop: value in or out that was not a trade.
 
-    `is_exchange` is stamped from `intel.funding`'s list at write time, so a
+    The service flags are stamped from the allowlist at write time, so a
     later reader cannot forget to ask -- a shared exchange funder relates
     millions of wallets and is the one relationship this codebase refuses to
     draw a conclusion from.
@@ -219,20 +249,70 @@ def record_funding(chain: str, row: dict) -> int:
     dst = norm_address(chain, row.get("dst") or "")
     if not src or not dst or src == dst or not row.get("sig"):
         return 0
-    try:
-        from intel.funding import is_exchange
-        cex = 1 if (is_exchange(chain, src) or is_exchange(chain, dst)) else 0
-    except Exception:                                        # noqa: BLE001
-        cex = 0
+    cex, to_service = service_flags(chain, src, dst)
     return engine.affected(
         "INSERT INTO funding_edges(chain,src,dst,asset,amount,usd,tx_hash,ts,"
-        "confidence,is_exchange,kind,tx_type,source,signer) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "confidence,is_exchange,dst_is_service,flags_at,kind,tx_type,source,"
+        "signer) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT (chain,src,dst,tx_hash) DO NOTHING",
         (chain, src, dst, row.get("asset"), row.get("amount"), row.get("usd"),
-         row["sig"], row.get("ts"), "high", cex, row.get("kind"),
-         row.get("tx_type"), row.get("source"),
+         row["sig"], row.get("ts"), "high", cex, to_service, _now(),
+         row.get("kind"), row.get("tx_type"), row.get("source"),
          norm_address(chain, row.get("signer") or "") or None))
+
+
+@safe({"examined": 0, "state": "UNAVAILABLE"})
+def reconcile_funding_flags(after_id: int = 0, limit: int = 500) -> dict:
+    """Recompute the service flags on stored edges. Bounded and resumable.
+
+    NOT an invention of history. Both flags are DERIVED from the allowlist
+    and the two addresses already on the row, so recomputing them is
+    replaying a pure function over its own inputs -- the same statement the
+    writer would make today. Nothing else on the row is touched.
+
+    It is also the only honest way to repair rows written under the old
+    either-end meaning: those rows cannot be told apart from correct ones by
+    inspection, because `is_exchange=1` is a legitimate value for both. The
+    addresses can be re-asked, and they are.
+
+    Rows are counted rather than summarised: `changed` is the size of the
+    problem that existed, and reporting only "done" would hide it.
+    """
+    rows = engine.query(
+        "SELECT id, chain, src, dst, is_exchange, dst_is_service "
+        "FROM funding_edges WHERE id>? ORDER BY id ASC LIMIT ?",
+        (int(after_id), max(1, min(int(limit), 5000)))) or []
+    out = {"examined": len(rows), "changed": 0, "unchanged": 0,
+           "cleared": 0, "set": 0, "ambiguous": 0,
+           "after_id": int(after_id), "state": "COMPUTED"}
+    now = _now()
+    for row in rows:
+        out["after_id"] = int(row["id"])
+        if not row.get("src") or not row.get("dst"):
+            # An edge missing an end cannot be re-asked. Counted as ambiguous
+            # rather than silently defaulted to "not a service".
+            out["ambiguous"] += 1
+            continue
+        cex, to_service = service_flags(row["chain"], row["src"], row["dst"])
+        was = 1 if row.get("is_exchange") else 0
+        was_dst = row.get("dst_is_service")
+        if cex == was and was_dst == to_service:
+            out["unchanged"] += 1
+            continue
+        if engine.execute(
+                "UPDATE funding_edges SET is_exchange=?, dst_is_service=?, "
+                "flags_at=? WHERE id=?",
+                (cex, to_service, now, row["id"]), write=True):
+            out["changed"] += 1
+            if was and not cex:
+                # The population this whole repair exists for: an edge that
+                # was excluded from every relationship because its RECIPIENT
+                # was an exchange.
+                out["cleared"] += 1
+            elif cex and not was:
+                out["set"] += 1
+    out["done"] = len(rows) < max(1, min(int(limit), 5000))
+    return out
 
 
 @safe(0)

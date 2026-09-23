@@ -16,6 +16,50 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.24.208",
+        "headline": "The records the bot learns from now agree with each other",
+        "fixed": [
+            "<b>An exchange deposit and a wallet being funded BY an exchange "
+            "were marked the same way.</b> One flag answered two different "
+            "questions, so anything built on it was quietly wrong in one "
+            "direction or the other. Each end of a transfer is now recorded "
+            "on its own, and the transfers already stored are being "
+            "corrected in the background.",
+            "<b>Wallets funded by the same source were never actually "
+            "linked.</b> The rule for it existed and nothing ever ran it, so "
+            "that half of the picture was empty rather than absent. It now "
+            "runs, and only draws a link where the shared source is small "
+            "enough to mean something — a wallet that funds hundreds relates "
+            "nobody.",
+            "<b>Investigations the bot had looked at but could not finish "
+            "were never closed</b>, so the queue grew and old questions "
+            "crowded out new ones. They now expire, and urgent work keeps "
+            "room at the front of the queue even when the queue is full.",
+        ],
+        "changed": [
+            "<b>The bot now records when it LEARNED something as well as "
+            "when it happened.</b> Backfilled history used to be "
+            "indistinguishable from what the bot watched live, which made "
+            "anything measured from it flattering and untrue.",
+            "<b>What it decided NOT to alert on is now part of the record.</b> "
+            "Learning only from what was sent teaches that everything works; "
+            "the tokens that were filtered, watched or found short of "
+            "evidence are now counted too, with the reason each one was "
+            "held back.",
+            "<b>A result is only graded once enough time has passed.</b> A "
+            "24-hour outcome for an alert sent an hour ago is now reported "
+            "as not yet mature rather than as a poor result.",
+        ],
+        "known": [
+            "No pattern is acting on anything. Everything the Patterns "
+            "section found is still being watched rather than used, and "
+            "nothing it says has changed a single alert.",
+            "The relationship graph and the corrected transfer flags fill in "
+            "over the hours after this release, a slice per cycle, rather "
+            "than all at once.",
+        ],
+    },
+    {
         "version": "2026.09.24.207",
         "headline": "RayTrack now looks for patterns in its own records",
         "added": [

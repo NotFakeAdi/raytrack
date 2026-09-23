@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 29
 
 
 # --------------------------------------------------------------- reference --
@@ -197,6 +197,19 @@ CREATE TABLE IF NOT EXISTS trades (
   ts           INT_ NOT NULL,
   venue        TEXT_,
   source       TEXT_,
+  -- WHEN THIS BOT FIRST STORED THE ROW, which is not when the chain did it.
+  --
+  -- `ts` is the chain's moment. This is ours, and the two are not the same
+  -- question: the history backfill writes months-old trades today, so a
+  -- trade's presence at time T never proved the bot knew it at T -- and a
+  -- backtest built on `ts` alone would be trading on information it did not
+  -- have. The conflict clause on this table is DO NOTHING, so a redelivered
+  -- webhook keeps the FIRST stamp rather than moving it forward.
+  --
+  -- NULL means the row predates this column: observation time UNKNOWN, which
+  -- is deliberately not the same as "observed when it happened". Nothing may
+  -- substitute `ts` for it.
+  observed_ts  INT_,
   UNIQUE (chain, tx_hash, wallet, token, side)
 )"""
 
@@ -862,7 +875,22 @@ CREATE TABLE IF NOT EXISTS funding_edges (
   tx_hash     TEXT_,
   ts          INT_,
   confidence  TEXT_ NOT NULL DEFAULT 'high',
+  -- THE SOURCE is a named service, and nothing else. Not "the transaction
+  -- touched an exchange", not "the recipient is one" -- `data/repo.py` used
+  -- to stamp it when either end matched, which recorded a wallet cashing OUT
+  -- to Binance as a wallet funded BY Binance, and every reader dropped that
+  -- real edge as service noise.
   is_exchange BOOL_ NOT NULL DEFAULT 0,
+  -- The recipient fact, kept rather than conflated. A wallet sending money
+  -- TO an exchange is cashing out, which is worth knowing; it is simply not
+  -- the same claim as the column above. NULL means the row predates the
+  -- split and has not been reconciled, which is distinct from a measured 0.
+  dst_is_service BOOL_,
+  -- When the two flags above were last computed. A flag derived from an
+  -- allowlist is only as current as the list was when it was stamped, and
+  -- adding an address later does not rewrite old rows -- so this is how a
+  -- reader tells a fresh verdict from one taken before the list grew.
+  flags_at    INT_,
   UNIQUE (chain, src, dst, tx_hash)
 )"""
 

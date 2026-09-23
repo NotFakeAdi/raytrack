@@ -465,8 +465,25 @@ def outcomes(alert_ids, horizon: str = c.DEFAULT_HORIZON) -> dict:
             measured = str(r.get("status") or "").lower() in ("ok", "done")
             pct = _num(r.get("pct_change"))
             priced = r.get("price_usd") is not None and r.get("trigger_price")
+            # A row exists, but `record_alert` SCHEDULES horizon rows at
+            # trigger time, so most of them are `pending` -- scheduled and
+            # never measured. Only a row that left pending was attempted, and
+            # the difference matters: "nothing would quote it" is a coverage
+            # fact that correlates with the outcome, while "the measurement
+            # is overdue" is a fact about the worker.
+            attempted = str(r.get("status") or "").lower() != "pending"
+            ripe = c.maturity(horizon, r.get("triggered_at"), _now(),
+                              attempted=attempted,
+                              readable=measured and pct is not None)
             out[int(r["alert_id"])] = {
-                "pct": pct if measured else None,
+                # MATURITY, separate from the number. A horizon that has not
+                # elapsed has no result -- not a flat one, and certainly not a
+                # failed one -- and the clock runs from the alert rather than
+                # from the horizon row's due stamp, which is set when the row
+                # was scheduled and can be hours later on a tracked token.
+                "maturity": ripe,
+                "maturity_means": c.OUTCOME_MEANING.get(ripe),
+                "pct": pct if (measured and ripe == c.MATURE) else None,
                 "basis": ("price return against the price at the alert"
                           if priced else
                           "market cap return against the cap at the alert"),
@@ -476,12 +493,17 @@ def outcomes(alert_ids, horizon: str = c.DEFAULT_HORIZON) -> dict:
                 # real gap is measured here so nothing reads "24h" as 24h.
                 "elapsed_s": (int(r["measured_at"]) - int(r["triggered_at"]))
                 if r.get("measured_at") and r.get("triggered_at") else None,
-                "state": c.COMPUTED if (measured and pct is not None)
-                else c.UNAVAILABLE,
+                "state": c.COMPUTED if (measured and pct is not None
+                                        and ripe == c.MATURE)
+                else (c.INSUFFICIENT_DATA if ripe == c.NOT_MATURE
+                      else c.UNAVAILABLE),
             }
     for i in ids:
         out.setdefault(i, {"pct": None, "basis": None, "at": None,
-                           "elapsed_s": None, "state": c.NOT_COMPUTED})
+                           "elapsed_s": None, "maturity": c.NOT_COMPUTED,
+                           "maturity_means": c.OUTCOME_MEANING.get(
+                               c.NOT_COMPUTED),
+                           "state": c.NOT_COMPUTED})
     return out
 
 

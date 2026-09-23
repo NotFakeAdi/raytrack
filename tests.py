@@ -11236,6 +11236,522 @@ def _patterns_store(name: str):
     return now
 
 
+_BINANCE_SOL = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
+
+
+def _foundation_store(name: str):
+    import os
+    import tempfile
+    import time
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), f"{name}.db"))
+    return int(time.time())
+
+
+def test_is_exchange_means_the_funder_and_only_the_funder():
+    """One column was answering two different questions.
+
+    `funding_edges.is_exchange` is documented on the schema as marking the
+    FUNDER, and every reader in the repo -- relationship derivation,
+    clustering, the funding watcher, the deployer archetypes -- reads it that
+    way. `data/repo.py` was the one writer that stamped it when EITHER end
+    matched, and because the webhook records outbound funding too, a wallet
+    cashing OUT to Binance was stored with the same bit as a wallet funded BY
+    Binance. Every one of those readers then dropped a real funding edge as
+    service noise.
+
+    The recipient fact is not discarded to fix it. "Somebody sent money to an
+    exchange" is a cash-out and is worth knowing; it simply is not the same
+    claim, so it gets its own column.
+    """
+    from data import engine as dbe, repo
+
+    now = _foundation_store("fnd_exchange")
+    w1, w2 = "N0rma1One" + "a" * 35, "N0rma1Two" + "b" * 35
+
+    def edge(src, dst, sig):
+        repo.record_funding("solana", {"src": src, "dst": dst, "sig": sig,
+                                       "ts": now, "usd": 100})
+
+    edge(w1, w2, "t1")                  # ordinary -> ordinary
+    edge(_BINANCE_SOL, w2, "t2")        # FUNDED BY a service
+    edge(w1, _BINANCE_SOL, "t3")        # a CASH-OUT to a service
+
+    got = {r["tx_hash"]: r for r in dbe.query(
+        "SELECT tx_hash, is_exchange, dst_is_service FROM funding_edges") or []}
+    check("an ordinary funder is not a service", got["t1"]["is_exchange"], 0)
+    check("a wallet funded BY a service is flagged",
+          got["t2"]["is_exchange"], 1)
+    check("a wallet cashing OUT to a service is NOT",
+          got["t3"]["is_exchange"], 0)
+    check("and the recipient fact is kept rather than conflated",
+          got["t3"]["dst_is_service"], 1)
+    check("an ordinary edge records neither", got["t1"]["dst_is_service"], 0)
+
+    # Volume is not identity. This is the rule `audit/known_services.py` was
+    # written to protect: a funder of hundreds of wallets is also exactly what
+    # a bot fleet's funder looks like, and that IS the signal.
+    from audit.known_services import is_known_funding_service
+    busy = "Bu5yFunder" + "z" * 34
+    for i in range(50):
+        edge(busy, f"Ch1ld{i}" + "c" * (37 - len(str(i))), f"b{i}")
+    check("an unknown high-volume wallet is not a service",
+          is_known_funding_service("solana", busy), False)
+    check("and its edges are not flagged", dbe.scalar(
+        "SELECT COUNT(*) FROM funding_edges WHERE src=? AND is_exchange=1",
+        (busy,), default=0), 0)
+
+    # Both writers stamp the same columns the same way.
+    from intel import funding
+    funding.record_edge("solana", _BINANCE_SOL, w1, tx_hash="t4", ts=now)
+    row = dbe.one("SELECT is_exchange, dst_is_service, flags_at FROM "
+                  "funding_edges WHERE tx_hash=?", ("t4",)) or {}
+    check("the second writer agrees with the first", row.get("is_exchange"), 1)
+    check("and fills the same columns", row.get("dst_is_service"), 0)
+    check("and stamps when it decided", bool(row.get("flags_at")), True)
+
+
+def test_old_funding_rows_can_be_reconciled_without_inventing_history():
+    """Rows written under the old meaning cannot be told apart by inspection.
+
+    `is_exchange=1` is a legitimate value under both the old rule and the new
+    one, so nothing about a stored row says which one produced it. What CAN
+    be done is re-ask: both flags are derived from the allowlist and the two
+    addresses already on the row, so recomputing them replays a pure function
+    over its own inputs rather than inventing a fact.
+    """
+    from data import engine as dbe, repo
+
+    now = _foundation_store("fnd_reconcile")
+    w1 = "Rec0nc1e" + "r" * 36
+    for src, dst, sig in ((w1, "Ch1ld" + "c" * 39, "r1"),
+                          (_BINANCE_SOL, "Ch1ld2" + "c" * 38, "r2"),
+                          (w1, _BINANCE_SOL, "r3")):
+        repo.record_funding("solana", {"src": src, "dst": dst, "sig": sig,
+                                       "ts": now, "usd": 10})
+    # Put every row back the way the old either-end writer would have left it.
+    dbe.execute("UPDATE funding_edges SET is_exchange=1, dst_is_service=NULL, "
+                "flags_at=NULL", (), write=True)
+
+    got = repo.reconcile_funding_flags(0, 100)
+    check("every row was examined", got["examined"], 3)
+    check("and the wrong ones were corrected", got["changed"], 3)
+    check("two of them were edges wrongly excluded from the graph",
+          got["cleared"], 2)
+    check("nothing was ambiguous", got["ambiguous"], 0)
+    check("and it says it finished", got["done"], True)
+
+    again = repo.reconcile_funding_flags(0, 100)
+    check("running it twice changes nothing", again["changed"], 0)
+    check("and says so rather than silently redoing the work",
+          again["unchanged"], 3)
+
+
+def test_the_flag_repair_runs_by_itself_instead_of_waiting_to_be_called():
+    """A repair reachable only from an admin route is a repair nobody runs.
+
+    Fifty thousand stored edges carry the old either-end meaning, and until
+    each one is re-asked it stays excluded from the relationship graph this
+    phase exists to fill. So the worker does a bounded slice every pass and
+    remembers where it got to: it has to catch up ONCE, and then stop --
+    a pass that cycled forever would re-read the whole table every few
+    minutes for no change at all.
+    """
+    from data import engine as dbe, repo
+    from services import wallet_intel
+
+    now = _foundation_store("fnd_selfheal")
+    for i in range(int(wallet_intel.RECONCILE_PER_PASS * 2.5)):
+        src = _BINANCE_SOL if i % 5 == 0 else "Fnd%s" % str(i).zfill(40)
+        repo.record_funding("solana", {"src": src,
+                                       "dst": "Dst%s" % str(i).zfill(40),
+                                       "sig": "h%d" % i, "ts": now, "usd": 10})
+    total = dbe.scalar("SELECT COUNT(*) FROM funding_edges", default=0)
+    dbe.execute("UPDATE funding_edges SET is_exchange=1, dst_is_service=NULL, "
+                "flags_at=NULL", (), write=True)
+
+    seen, passes = 0, 0
+    while passes < 10:
+        got = wallet_intel.reconcile_funding_pass()
+        seen += int(got.get("examined") or 0)
+        passes += 1
+        if got.get("done"):
+            break
+    check("it catches up over several passes, not one statement", passes, 3)
+    check("and every row was examined exactly once", seen, total)
+    check("none are left unreconciled", dbe.scalar(
+        "SELECT COUNT(*) FROM funding_edges WHERE flags_at IS NULL",
+        default=-1), 0)
+    check("only the listed funders are still flagged", dbe.scalar(
+        "SELECT COUNT(*) FROM funding_edges WHERE is_exchange=1", default=0),
+        total // 5)
+    # And having caught up it stops, rather than sweeping the table forever.
+    check("a pass after catching up reads nothing",
+          wallet_intel.reconcile_funding_pass().get("examined"), 0)
+
+
+def test_the_relationship_graph_has_a_writer_for_the_table_with_the_volume():
+    """`wallet_relationships` read ZERO on production. Nothing was broken.
+
+    Fifty thousand funding edges, fifty-six thousand trades, a hundred and
+    nineteen clusters -- and no relationships at all. The single live writer
+    was `derive_cotrading`, which reads `wallet_observations` and needs the
+    same two wallets on three separate quiet tokens inside six hours;
+    `relations.shared_funder` and `same_deployer` are reachable only through
+    `relations.between`, whose only callers are in `ai/` and are dead without
+    a Claude key. Meanwhile `derive_clusters` builds clusters STRAIGHT from
+    funding and never touches the relationship table -- so the cluster
+    pipeline had been running on a graph with no edges in it.
+    """
+    from data import engine as dbe, repo
+    from services import wallet_intel
+
+    now = _foundation_store("fnd_relations")
+    funder = "T1ghtFunder" + "f" * 33
+
+    def edge(src, dst, sig):
+        repo.record_funding("solana", {"src": src, "dst": dst, "sig": sig,
+                                       "ts": now, "usd": 500})
+
+    # FIXTURE 1: one funder, three wallets.
+    for i in range(3):
+        edge(funder, f"Ch1ld{i}" + "c" * 37, f"s{i}")
+    # FIXTURE 2: a NAMED exchange funding twenty.
+    for i in range(20):
+        edge(_BINANCE_SOL, f"CexK1d{i}" + "x" * (35 - len(str(i))), f"x{i}")
+    # FIXTURE 3: an ordinary wallet cashing out.
+    edge("Ca5hOut" + "o" * 37, _BINANCE_SOL, "cash")
+
+    n = wallet_intel.derive_funding_relationships()
+    check("the three wallets under one funder are related", n, 3)
+    rows = dbe.query("SELECT wallet_a, wallet_b, kind, score, confidence, "
+                     "evidence FROM wallet_relationships") or []
+    check("every row is a shared-funder edge",
+          sorted({r["kind"] for r in rows}), ["shared_funder"])
+    check("a tight funder is strong evidence",
+          sorted({r["confidence"] for r in rows}), ["strong"])
+    check("the score is on the 0-100 scale the column means",
+          all(10.0 <= float(r["score"]) <= 100.0 for r in rows), True)
+    ev = dbe.decode(rows[0]["evidence"]) or {}
+    check("the evidence names the funder", ev.get("funder"), funder)
+    check("and how many wallets it funded", ev.get("funder_fan_out"), 3)
+    check("and refuses to claim ownership",
+          "not proof of common ownership" in (ev.get("note") or ""), True)
+
+    check("a NAMED exchange relates nobody", dbe.scalar(
+        "SELECT COUNT(*) FROM wallet_relationships WHERE evidence LIKE ?",
+        (f"%{_BINANCE_SOL}%",), default=0), 0)
+
+    # Idempotent, and incremental.
+    check("a full rebuild writes the same rows",
+          wallet_intel.derive_funding_relationships(full=True), 3)
+    check("and the table has not grown", dbe.scalar(
+        "SELECT COUNT(*) FROM wallet_relationships", default=0), 3)
+    check("with no new edges there is no work to do",
+          wallet_intel.derive_funding_relationships(), 0)
+
+    # One curve, not two. The pairwise check and the derivation must agree.
+    from intel import relations
+    check("a named service is worth nothing to either",
+          relations.funder_strength("solana", _BINANCE_SOL, 3), None)
+    check("and a funder of a crowd is refused rather than scored low",
+          relations.funder_strength("solana", funder,
+                                    relations.FUNDER_FAN_OUT_MAX + 1), None)
+
+
+def test_a_trade_records_when_the_chain_did_it_and_when_we_learned_it():
+    """`ts` is the chain's moment. It is not ours, and a backtest needs ours.
+
+    The history backfill writes months-old trades today, so a trade's
+    presence at time T never proved the bot knew it at T -- and a model
+    trained on `ts` alone would be trading on information nobody had. The
+    conflict clause on `trades` is DO NOTHING, so the stamp cannot be moved
+    forward by a redelivered webhook.
+
+    Rows written before the column existed are UNKNOWN, and nothing may
+    substitute the chain time for them.
+    """
+    from types import SimpleNamespace as NS
+    from data import engine as dbe, repo
+
+    now = _foundation_store("fnd_timing")
+    old = NS(chain="solana", tx_hash="bf1", wallet="W" + "w" * 42,
+             token="T" + "t" * 42, side="buy", qty=1.0, usd=100.0,
+             price_usd=0.1, quote_symbol="SOL", ts=now - 90 * 86400,
+             venue="raydium", source="backfill")
+    check("the trade was written", repo.record_trade(old), 1)
+    row = dbe.one("SELECT ts, observed_ts FROM trades") or {}
+    check("the chain time is months ago",
+          (now - int(row["ts"])) // 86400 >= 89, True)
+    check("and the observation time is now",
+          abs(int(row["observed_ts"]) - now) <= 60, True)
+    check("so the two are distinguishable",
+          int(row["observed_ts"]) > int(row["ts"]), True)
+
+    check("a redelivery is not a new trade", repo.record_trade(old), 0)
+    check("and cannot move the first-observed stamp",
+          (dbe.one("SELECT observed_ts FROM trades") or {})["observed_ts"],
+          row["observed_ts"])
+
+    # A row that predates the column says UNKNOWN rather than borrowing `ts`.
+    dbe.execute("UPDATE trades SET observed_ts=NULL", (), write=True)
+    got = dbe.one("SELECT ts, observed_ts FROM trades") or {}
+    check("an older row's observation time is unknown",
+          got.get("observed_ts"), None)
+    check("and is NOT filled in from the chain time",
+          got.get("observed_ts") == got.get("ts"), False)
+
+
+def test_a_horizon_that_has_not_elapsed_is_not_a_failed_outcome():
+    """Maturity is not a result, and recency correlates with everything.
+
+    A signal twenty minutes old cannot have a 24-hour outcome. Recorded as a
+    failure it would teach a model that everything recent is bad -- the most
+    confident wrong answer available. And a token nothing will quote is
+    UNAVAILABLE rather than absent, because dropping it conditions every rate
+    on the token still being quotable, which is survivorship with a number on
+    it.
+    """
+    from data import engine as dbe, repo
+    from autonomous.patterns import contract as pc, features
+
+    now = _foundation_store("fnd_maturity")
+
+    def alert(age_s, measured, pct=None):
+        aid = repo.record_alert("solana", "T" + "t" * 42, "whale",
+                                trigger_price=0.001, trigger_mcap=100_000.0,
+                                payload={})
+        dbe.execute("UPDATE alerts SET triggered_at=? WHERE id=?",
+                    (now - age_s, aid), write=True)
+        if measured:
+            repo.record_performance(
+                aid, "24h",
+                price_usd=(0.001 * (1 + pct / 100)) if pct is not None else None,
+                mcap_usd=None, trigger_price=0.001, trigger_mcap=100_000.0)
+        return aid
+
+    young = alert(20 * 60, True, 80.0)
+    ripe = alert(30 * 3600, True, 80.0)
+    dead = alert(30 * 3600, True, None)
+    never = alert(30 * 3600, False)
+
+    got = features.outcomes([young, ripe, dead, never], "24h")
+    check("a twenty-minute-old signal has no 24h outcome",
+          got[young]["maturity"], pc.NOT_MATURE)
+    check("and no number at all", got[young]["pct"], None)
+    check("which is explicitly not a result",
+          "not a result" in (got[young]["maturity_means"] or ""), True)
+    check("a matured, readable one is MATURE", got[ripe]["maturity"],
+          pc.MATURE)
+    check("and carries its number", got[ripe]["pct"], 80.0)
+    check("a token nothing would quote is UNAVAILABLE",
+          got[dead]["maturity"], pc.UNAVAILABLE)
+    check("and one nobody measured is NOT_COMPUTED",
+          got[never]["maturity"], pc.NOT_COMPUTED)
+    check("the horizon vocabulary is read from its owner, not invented",
+          "7d" in pc.horizons(), False)
+
+
+def test_observed_and_filtered_and_alerted_are_three_different_things():
+    """FILTERED IS NOT NEGATIVE, and this is the module that keeps it so.
+
+    A token filtered because its liquidity read $120 may be worth ten times
+    more tomorrow. What happened is that a rule declined to look -- a fact
+    about RayTrack, not about the token -- and a training set that records it
+    as a negative outcome has learned the bot's own floor.
+    """
+    import asyncio
+    import os
+    from data import deploy_store
+    from autonomous.patterns import universe
+
+    now = _foundation_store("fnd_universe")
+    saved = os.environ.get("AUTONOMOUS_ENGINE")
+    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    try:
+        for i in range(9):
+            deploy_store.record_deployment(
+                {"chain": "solana", "token": f"Un{i}" + "t" * 38,
+                 "kind": "pool_created",
+                 "source": "geckoterminal/new_pools",
+                 "pool": f"Unp{i}" + "p" * 37, "deployed_at": now - 300 + i,
+                 "detected_at": now - 200 + i,
+                 # A third of them under the liquidity floor.
+                 "liq_usd": 40_000.0 if i % 3 else 120.0},
+                {"deployer": "UnDep" + "q" * 39})
+        from autonomous import engine as auto, watchers
+        watchers.seed_defaults()
+        for _ in range(3):
+            asyncio.run(auto.pass_once())
+
+        got = universe.counts(now - 86400)
+        labels = got["labels"]
+        check("the thin-liquidity ones were filtered, with the rule named",
+              labels.get(universe.FILTERED_LIQUIDITY) > 0, True)
+        check("and filtered is counted apart from alerted",
+              got["filtered"] > 0 and got["alerted"] == 0, True)
+        check("every label carries what it means",
+              all(k in got["meaning"] for k in universe.LABELS), True)
+        check("and the response says a filter is not an outcome",
+              "not a market outcome" in got["why"], True)
+
+        rows = universe.observations(since=now - 86400, limit=50)
+        filtered = [r for r in rows if r["is_filtered"]]
+        check("a filtered row says which rule declined",
+              all(r["filtered_why"] for r in filtered), True)
+        check("and none of the labels is presented as an outcome",
+              all(r["label_is_a_decision"] for r in rows), True)
+        check("only an alerted observation can have one at all",
+              all(r["outcome_available"] is bool(r["alert_id"])
+                  for r in rows), True)
+
+        # The label vocabulary must not quietly acquire a "negative".
+        check("there is no NEGATIVE label", "NEGATIVE" in universe.LABELS,
+              False)
+        check("and only ALERTED counts as a card having gone out",
+              list(universe.POSITIVE_LABELS), [universe.ALERTED])
+    finally:
+        if saved is None:
+            os.environ.pop("AUTONOMOUS_ENGINE", None)
+        else:
+            os.environ["AUTONOMOUS_ENGINE"] = saved
+
+
+def test_a_looked_at_investigation_can_still_age_out_of_the_queue():
+    """The backlog was immortal by construction, and the arithmetic proves it.
+
+    Every look ends in `schedule()` plus a non-terminal `settle()` for every
+    decision except IGNORE, BLOCKED and a delivered ALERT -- and `settle`
+    resets `attempt_count`, so `MAX_ATTEMPTS` never fires. `claim()` stamps
+    `started_at` permanently, and the expiry only ever selected rows where
+    `started_at IS NULL`. So a row that received ONE look could never be
+    retired and was permanently due: five thousand of them on production.
+
+    Nothing is deleted by the fix. `settle` writes a status and a reason; the
+    evidence, checkpoints and decision history stay exactly where they were,
+    and the only thing that changes is that the row stops asking.
+    """
+    import os
+    from data import engine as dbe, deploy_store
+    from autonomous import contract as c, investigations
+
+    now = _foundation_store("fnd_backlog")
+    saved = os.environ.get("AUTONOMOUS_ENGINE")
+    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    try:
+        import asyncio
+        for i in range(6):
+            deploy_store.record_deployment(
+                {"chain": "solana", "token": f"Bk{i}" + "t" * 38,
+                 "kind": "pool_created",
+                 "source": "geckoterminal/new_pools",
+                 "pool": f"Bkp{i}" + "p" * 37, "deployed_at": now - 300 + i,
+                 "detected_at": now - 200 + i, "liq_usd": 40_000.0},
+                {"deployer": "BkDep" + "q" * 39})
+        from autonomous import engine as auto, watchers
+        watchers.seed_defaults()
+        asyncio.run(auto.pass_once())
+
+        # Every row looked at once, and long ago.
+        old = now - 30 * 86400
+        dbe.execute("UPDATE autonomous_investigations SET started_at=?, "
+                    "updated_at=?, created_at=?, status=?, observations=?",
+                    (old, old, old, c.INSUFFICIENT_EVIDENCE, 3), write=True)
+        before = dbe.scalar("SELECT COUNT(*) FROM autonomous_investigations "
+                            "WHERE status=?", (c.INSUFFICIENT_EVIDENCE,),
+                            default=0)
+        check("there is a looked-at backlog to drain", before > 0, True)
+
+        n = investigations.expire(6 * 3600, 100, now)
+        check("the looked-at rows are retired", n, before)
+        check("and none is left open", dbe.scalar(
+            "SELECT COUNT(*) FROM autonomous_investigations WHERE status=?",
+            (c.INSUFFICIENT_EVIDENCE,), default=0), 0)
+
+        row = dbe.one("SELECT decision_why, evidence FROM "
+                      "autonomous_investigations WHERE status=? LIMIT 1",
+                      (c.COMPLETED,)) or {}
+        check("with the reason recorded",
+              "never concluded" in (row.get("decision_why") or ""), True)
+        check("and says the evidence was kept",
+              "kept" in (row.get("decision_why") or ""), True)
+        check("the checkpoints are still there", dbe.scalar(
+            "SELECT COUNT(*) FROM autonomous_checkpoints", default=0) > 0,
+            True)
+
+        # A RECENT investigation must not be swept up with them.
+        dbe.execute("UPDATE autonomous_investigations SET status=?, "
+                    "started_at=?, updated_at=?, created_at=? WHERE id=?",
+                    (c.WATCHING, now - 60, now - 60, now - 60,
+                     dbe.scalar("SELECT MIN(id) FROM "
+                                "autonomous_investigations", default=1)),
+                    write=True)
+        check("a fresh investigation is left alone",
+              investigations.expire(6 * 3600, 100, now), 0)
+    finally:
+        if saved is None:
+            os.environ.pop("AUTONOMOUS_ENGINE", None)
+        else:
+            os.environ["AUTONOMOUS_ENGINE"] = saved
+
+
+def test_a_backlog_cannot_block_the_best_new_candidate():
+    """Back-pressure alone is all-or-nothing, and that is its own starvation.
+
+    Once the queue is deep the gate shuts and NOTHING is promoted -- which
+    includes a whale buying a token that opened ninety seconds ago. A
+    historical backlog then blocks exactly the work the engine exists for. So
+    a small slice of every pass is reserved for events at the top of the
+    priority scale, and only the rest is subject to the gate.
+    """
+    import asyncio
+    import os
+    from data import engine as dbe, deploy_store
+    from autonomous import engine as auto, events as ae, watchers
+
+    now = _foundation_store("fnd_starve")
+    saved = os.environ.get("AUTONOMOUS_ENGINE")
+    saved_ceiling = auto.QUEUE_CEILING
+    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    try:
+        for i in range(30):
+            deploy_store.record_deployment(
+                {"chain": "solana", "token": f"St{i}" + "t" * 38,
+                 "kind": "pool_created",
+                 "source": "geckoterminal/new_pools",
+                 "pool": f"Stp{i}" + "p" * 37, "deployed_at": now - 300 + i,
+                 "detected_at": now - 200 + i, "liq_usd": 40_000.0},
+                {"deployer": "StDep" + "q" * 39})
+        watchers.seed_defaults()
+
+        auto.QUEUE_CEILING = 10_000
+        m = asyncio.run(auto.pass_once())
+        check("with room, nothing is held back and no lane opens",
+              (m["backpressure"], m["reserved"]), (0, 0))
+
+        # Now shut the gate and put one excellent candidate in the queue.
+        auto.QUEUE_CEILING = 1
+        ae.record(ae.normalise(
+            chain="solana", event_type="WHALE_BUY",
+            wallet="Urg3ntWa11et" + "w" * 32, token="Urg3ntT0ken" + "t" * 33,
+            ts=now - 30, priority=5.0, source="test"))
+        m = asyncio.run(auto.pass_once())
+        check("the gate withholds promotions", m["backpressure"] > 0, True)
+        check("and the reserved lane opens", m["reserved"] > 0, True)
+        check("the best candidate still got through",
+              (dbe.one("SELECT state FROM autonomous_events "
+                       "WHERE event_type='WHALE_BUY'") or {}).get("state"),
+              "PROMOTED")
+        check("and the lane is bounded",
+              m.get("urgent_promoted", 0) <= auto.RESERVED_FOR_URGENT, True)
+    finally:
+        auto.QUEUE_CEILING = saved_ceiling
+        if saved is None:
+            os.environ.pop("AUTONOMOUS_ENGINE", None)
+        else:
+            os.environ["AUTONOMOUS_ENGINE"] = saved
+
+
 def test_a_mined_pattern_cannot_skip_its_way_to_influencing_anything():
     """The safety property the whole research layer rests on.
 
@@ -11767,8 +12283,16 @@ def test_the_engine_stops_promoting_when_it_is_already_behind():
             return int((investigations.metrics() or {}).get("due_now") or 0)
 
         first = asyncio.run(auto.pass_once())
+        # The ceiling plus the reserved lane. The lane exists because
+        # back-pressure alone is all-or-nothing: with the gate shut, a whale
+        # buying a ninety-second-old pool was blocked by a backlog of old
+        # rows, which is the starvation the gate was never meant to cause.
         check("the first pass fills the queue to the ceiling and no further",
-              first.get("promoted") <= auto.QUEUE_CEILING, True)
+              first.get("promoted")
+              <= auto.QUEUE_CEILING + auto.RESERVED_FOR_URGENT, True)
+        check("and anything beyond the ceiling came through that lane",
+              first.get("urgent_promoted", 0)
+              >= max(0, first.get("promoted", 0) - auto.QUEUE_CEILING), True)
         for _ in range(5):
             asyncio.run(auto.pass_once())
         check("and the due queue stays inside the ceiling for ever after",

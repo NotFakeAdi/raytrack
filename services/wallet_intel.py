@@ -1360,6 +1360,124 @@ def derive_clusters(limit_funders: int = 60) -> int:
     return written
 
 
+# How many wallets one funder may relate in a single pass. The pair count
+# grows as n(n-1)/2, so a funder at the fan-out ceiling is already 300 pairs;
+# this is the second bound, on the pass rather than on the funder.
+RELATION_PAIRS_PER_PASS = 4000
+RELATION_FUNDERS_PER_PASS = 250
+# The cursor job name, in the intelligence layer's job cursor table.
+RELATION_JOB = "relations:funding"
+
+
+RECONCILE_JOB = "funding:flags"
+RECONCILE_PER_PASS = 400
+
+
+@safe({})
+def reconcile_funding_pass(limit: int = RECONCILE_PER_PASS) -> dict:
+    """Recompute stored service flags, a bounded slice per worker pass.
+
+    The repair has to RUN, not merely exist. An admin route that somebody has
+    to remember to call is a fix that stays unapplied -- and until these rows
+    are reconciled, every edge written under the old either-end meaning keeps
+    being excluded from the relationship graph this phase exists to populate.
+
+    Resumable through a stored cursor, idempotent by construction (it replays
+    a pure function over the addresses already on each row), and it stops
+    when it reaches the end rather than cycling: `done` parks the cursor at
+    the top so a later pass picks up only new rows.
+    """
+    from autonomous.patterns import ledger as _cur
+    from data import repo as _repo
+
+    after = int((_cur.cursor(RECONCILE_JOB) or {}).get("cursor_id") or 0)
+    got = _repo.reconcile_funding_flags(after, limit) or {}
+    reached = int(got.get("after_id") or after)
+    if got.get("done"):
+        # Park at the current top. Rows added later have correct flags from
+        # their writer, so the repair only ever needs to catch up once.
+        reached = int(engine.scalar("SELECT MAX(id) AS n FROM funding_edges",
+                                    default=reached) or reached)
+    _cur.advance(RECONCILE_JOB, ts=int(time.time()), row_id=reached)
+    return got
+
+
+@safe(0)
+def derive_funding_relationships(limit_funders: int = RELATION_FUNDERS_PER_PASS,
+                                 limit_pairs: int = RELATION_PAIRS_PER_PASS,
+                                 full: bool = False) -> int:
+    """Write the shared-funder edges the graph has never had. Returns pairs.
+
+    `wallet_relationships` was EMPTY on production -- zero rows against 50,460
+    funding edges and 119 clusters -- and the reason was not a threshold or a
+    filter. It was that nothing wrote them. `derive_cotrading` is the only
+    production writer, and it needs the same two wallets on three separate
+    quiet tokens within six hours; `relations.shared_funder` and
+    `relations.same_deployer` exist, are tested, and have no caller outside
+    tests. Clusters were 119 because `derive_clusters` writes
+    `wallet_clusters` DIRECTLY and never touches the relationship table, so
+    the cluster pipeline had been running happily on top of a graph with no
+    edges in it.
+
+    This is that missing writer, and it deliberately reuses every refusal
+    `relations` already makes rather than inventing a second set: a NAMED
+    service funder is refused outright, a funder above `FUNDER_FAN_OUT_MAX`
+    is refused rather than scored low, and `funder_strength` is the one place
+    the score curve lives so the pairwise check and this pass cannot disagree.
+
+    INCREMENTAL. Only funders touched by an edge newer than the cursor are
+    recomputed, so a pass costs one aggregate plus the affected funders
+    rather than the whole graph. `full=True` rebuilds from the beginning,
+    which is what the admin repair route asks for.
+    """
+    from intel import funding, relations
+    from autonomous.patterns import ledger as _cur
+
+    after = 0 if full else int(
+        (_cur.cursor(RELATION_JOB) or {}).get("cursor_id") or 0)
+    top = int(engine.scalar("SELECT MAX(id) AS n FROM funding_edges",
+                            default=0) or 0)
+
+    # The funders with something NEW under them. `is_exchange=0` is the
+    # canonical source-is-a-service flag; rows written before the semantics
+    # were split are included rather than trusted, and `funder_strength`
+    # re-asks the allowlist per funder below.
+    candidates = engine.query(
+        "SELECT chain, src FROM funding_edges "
+        "WHERE src IS NOT NULL AND dst IS NOT NULL AND id>? "
+        "GROUP BY chain, src ORDER BY MAX(id) DESC LIMIT ?",
+        (after, max(1, int(limit_funders)))) or []
+
+    written = 0
+    for row in candidates:
+        chain, src = row["chain"], row["src"]
+        if written >= limit_pairs:
+            break
+        if funding.is_exchange(chain, src):
+            continue
+        children = [r["dst"] for r in engine.query(
+            "SELECT DISTINCT dst FROM funding_edges WHERE chain=? AND src=? "
+            "AND dst IS NOT NULL ORDER BY dst LIMIT ?",
+            (chain, src, relations.FUNDER_FAN_OUT_MAX + 1)) or []]
+        got = relations.funder_strength(chain, src, len(children))
+        if not got:
+            # Too few to be a coincidence worth naming, too many to mean
+            # anything, or a named service. All three are "no relationship".
+            continue
+        for i, a in enumerate(children):
+            for b in children[i + 1:]:
+                if written >= limit_pairs:
+                    break
+                relations.record(chain, a, b, got["kind"], got["score"],
+                                 confidence=got["confidence"],
+                                 evidence=dict(got["evidence"]))
+                written += 1
+
+    if not full and top:
+        _cur.advance(RELATION_JOB, ts=int(time.time()), row_id=top)
+    return written
+
+
 def _cluster_seen(chain: str, funder: str, cluster: dict) -> bool:
     """Has this exact cluster already been saved for this funder?
 

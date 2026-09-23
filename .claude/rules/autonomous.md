@@ -154,3 +154,55 @@ and only an admin POST can reach ACTIVE. `ledger.live()` is the single place
 that filters to ACTIVE, so nothing that decides can read a candidate.
 
 `AUTONOMOUS_PATTERNS=0` stops the worker without stopping the engine.
+
+## The data foundation (phase 3.5)
+
+**`is_exchange` answers about the SOURCE and only the source.** One flag was
+being set when EITHER end was a known service, so an ordinary wallet's
+deposit to Binance looked like an exchange-funded wallet, and every reader
+that excludes exchange funding threw the row away. `repo.service_flags`
+returns the two answers separately: `is_exchange` (src) and
+`dst_is_service`. `flags_at` says when they were computed -- a row with NULL
+there was written under the old meaning and has not been re-asked yet.
+
+**The repair has to RUN.** `repo.reconcile_funding_flags` is pure (it replays
+the allowlist over the two addresses already on the row, inventing nothing),
+and `wallet_intel.reconcile_funding_pass` does a bounded slice per worker
+pass behind a cursor. It parks at `MAX(id)` when it catches up, because a
+repair that cycles re-reads fifty thousand rows every few minutes forever.
+The admin route exists for a forced re-run, not as the only way in.
+
+**`wallet_relationships` had no live writer and read zero.** `derive_cotrading`
+needs a 4-way conjunction it rarely satisfies, `relations.shared_funder` and
+`same_deployer` are reachable only through `relations.between` whose callers
+are all in dead `ai/` code, and `derive_clusters` builds clusters straight
+from funding without touching the table. `wallet_intel.derive_funding_relationships`
+is the writer; `relations.funder_strength` is the ONE curve both it and
+`shared_funder` read, so the two cannot drift.
+
+**A funder of a crowd relates nobody.** Above `relations.FUNDER_FAN_OUT_MAX`
+the shared source says only that both wallets used the same faucet.
+
+**Observation time is not chain time.** `trades.observed_ts` is stamped when
+the row was written; `ts` is when it happened. Backfilled history has the two
+far apart, and measuring a feature "as of" `ts` on a backfilled row is
+lookahead wearing a timestamp. A row written before `.208` keeps NULL rather
+than being defaulted -- unknown is not zero here either.
+
+**The observation universe is DERIVED, never a second table.**
+`patterns/universe.py` labels what the bot already recorded: ALERTED,
+CONFIRMED_NOT_SENT, WATCHING, INSUFFICIENT_EVIDENCE, the FILTERED_* reasons,
+OBSERVED, EXPIRED, IGNORED. Nothing in the vocabulary is called NEGATIVE:
+a token filtered for thin liquidity is a decision the bot made, not a bad
+outcome it observed, and every row carries `label_is_a_decision` to stop the
+next reader treating the two as one. A sent card outranks any earlier refusal.
+
+**An immature horizon is not a bad result.** `contract.maturity` returns
+MATURE / NOT_MATURE / PARTIAL / UNAVAILABLE / NOT_COMPUTED. A 24h number for
+an alert sent an hour ago is NOT_MATURE, which is not the same as zero.
+
+**Expiry has to look at the looked-at rows.** `claim()` stamps `started_at`
+permanently, so the old `started_at IS NULL` filter could never reach an
+investigation the engine had once opened -- which is exactly the backlog that
+grew. `investigations.expire` has a second pass for them, bounded per call,
+and `RESERVED_FOR_URGENT` keeps room at the front of a full queue.

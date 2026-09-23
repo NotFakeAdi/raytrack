@@ -60,17 +60,28 @@ def record_edge(chain: str, src: str, dst: str, *, asset: str | None = None,
                 amount: float | None = None, usd: float | None = None,
                 tx_hash: str | None = None, ts: int | None = None,
                 confidence: str = "high") -> None:
-    """One funding hop. Idempotent on (chain, src, dst, tx)."""
+    """One funding hop. Idempotent on (chain, src, dst, tx).
+
+    The service flags come from `repo.service_flags`, the same function the
+    webhook writer uses. Two writers stamping the same columns by two routes
+    is how `is_exchange` came to mean two different things in the first
+    place -- and with the recipient flag added, a second route that did not
+    set it would leave half the table NULL and half 0, with no reader able to
+    tell "not a service" from "written by the other writer".
+    """
     src, dst = norm_address(chain, src), norm_address(chain, dst)
     if not src or not dst or src == dst:
         return
+    from data.repo import service_flags
+    cex, to_service = service_flags(chain, src, dst)
     engine.execute(
         "INSERT INTO funding_edges(chain,src,dst,asset,amount,usd,tx_hash,ts,"
-        "confidence,is_exchange) VALUES(?,?,?,?,?,?,?,?,?,?) "
+        "confidence,is_exchange,dst_is_service,flags_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT (chain,src,dst,tx_hash) DO NOTHING",
         (chain, src, dst, asset, amount, usd,
          tx_hash or "", int(ts or time.time()), confidence,
-         1 if is_exchange(chain, src) else 0), write=True)
+         cex, to_service, int(time.time())), write=True)
 
 
 def funders_of(chain: str, wallet: str, limit: int = 20) -> list[dict]:

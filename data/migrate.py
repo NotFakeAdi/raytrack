@@ -36,6 +36,16 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # purpose: an existing row has no status and must not be silently
     # relabelled RAW by a migration -- `_status_of` derives it from `stage`
     # for rows written before this column existed.
+    # v29: `is_exchange` split into the two things it was conflating. The
+    # source flag keeps its name and its meaning narrows to the one every
+    # reader already assumed; the recipient gets its own column instead of
+    # being folded into the same bit.
+    # v29: when the bot first stored a trade, as distinct from when the chain
+    # produced it. NULL on every existing row means UNKNOWN, and nothing may
+    # fill it in from `ts`.
+    ("trades", "ADD COLUMN observed_ts INT_"),
+    ("funding_edges", "ADD COLUMN dst_is_service BOOL_"),
+    ("funding_edges", "ADD COLUMN flags_at INT_"),
     ("deployments", "ADD COLUMN status TEXT_"),
     ("deployments", "ADD COLUMN priority REAL_"),
     ("deployments", "ADD COLUMN priority_why JSON_"),

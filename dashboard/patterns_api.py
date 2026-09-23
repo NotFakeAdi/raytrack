@@ -147,6 +147,12 @@ def overview(authorization: str | None = Header(default=None)):
 
 
 @safe(None)
+def _rows(sql: str, params: tuple = ()) -> list | None:
+    """Rows, or None when the read raised. Never `[]` for a failure."""
+    return engine.query(sql, params) or []
+
+
+@safe(None)
 def _total(sql: str, params: tuple = ()) -> int | None:
     """A count, or None when the read raised. Never 0 for a failure."""
     return int(engine.scalar(sql, params, default=0) or 0)
@@ -429,6 +435,223 @@ def retire(pattern_key: str = Query(...), why: str = Query(...),
         raise HTTPException(400, got.get("why") or "could not retire")
     return _doc("retired, and kept: a pattern that stopped happening is a "
                 "finding of its own", **got)
+
+
+@router.get("/foundation")
+def foundation(days: int = Query(90, ge=1, le=365),
+               authorization: str | None = Header(default=None)):
+    """Whether the data underneath the intelligence can be trusted.
+
+    Operational, not decorative. Every number here answers a question
+    somebody has to be able to ask before believing anything the pattern
+    layer says: how much was observed as against alerted, whether the graph
+    is alive, how much of the record can say WHEN it was learned, how many
+    outcomes have actually matured, and whether the queue is draining.
+    """
+    _auth(authorization)
+    import time as _t
+    from autonomous.patterns import universe
+    since = int(_t.time()) - days * 86400
+
+    seen = universe.counts(since)
+    graph = _graph_health()
+    timing = _timing_health()
+    return _doc(
+        "the record the intelligence is built on, and how much of it can be "
+        "trusted",
+        window_days=days,
+        observations=seen,
+        universe=universe.coverage(since),
+        graph=graph,
+        timing=timing,
+        outcomes=_outcome_health(since),
+        queue=_queue_health(),
+        labels=list(universe.LABELS),
+        label_meaning=universe.MEANING,
+        filtered_labels=list(universe.FILTERED_LABELS),
+        data_state=pc.COMPUTED,
+    )
+
+
+@safe({})
+def _graph_health() -> dict:
+    """Is the relationship graph alive, or merely present?
+
+    `wallet_relationships` read ZERO on production against fifty thousand
+    funding edges, and nothing on any page said so -- the cluster count was
+    rising the whole time, because clusters are built straight from funding
+    and never touched the relationship table. These four numbers together are
+    what makes that visible at a glance.
+    """
+    day = 86400
+    import time as _t
+    now = int(_t.time())
+    edges = _total("SELECT COUNT(*) AS n FROM funding_edges")
+    service = _total("SELECT COUNT(*) AS n FROM funding_edges "
+                     "WHERE is_exchange=1")
+    unreconciled = _total("SELECT COUNT(*) AS n FROM funding_edges "
+                          "WHERE flags_at IS NULL")
+    return {
+        "funding_edges": edges,
+        "from_a_named_service": service,
+        "usable_edges": (edges - service) if (edges is not None
+                                              and service is not None) else None,
+        "flags_unreconciled": unreconciled,
+        "relationships": _total("SELECT COUNT(*) AS n FROM "
+                                "wallet_relationships"),
+        "relationships_by_kind": {
+            r["kind"]: r["n"] for r in (_rows(
+                "SELECT kind, COUNT(*) AS n FROM wallet_relationships "
+                "GROUP BY kind") or [])},
+        # SNAPSHOTS, not groups. `save_cluster` inserts a fresh row per
+        # call and `_cluster_seen` only suppresses a re-write when the member
+        # count is unchanged, so a funder that gains one child writes a brand
+        # new row -- the count rose from 119 to 129 during the audit that
+        # found this. Both numbers are shown because a rising snapshot count
+        # alone reads as a growing graph.
+        "cluster_snapshots": _total("SELECT COUNT(*) AS n FROM wallet_clusters"),
+        "distinct_clustered_wallets": _total(
+            "SELECT COUNT(*) AS n FROM (SELECT DISTINCT chain, wallet "
+            "FROM cluster_members) q"),
+        "cluster_members": _total("SELECT COUNT(*) AS n FROM cluster_members"),
+        "new_edges_24h": _total("SELECT COUNT(*) AS n FROM funding_edges "
+                                "WHERE ts>=?", (now - day,)),
+        "new_relationships_24h": _total(
+            "SELECT COUNT(*) AS n FROM wallet_relationships WHERE updated_at>=?",
+            (now - day,)),
+        "why": ("a graph with edges and no relationships is a cluster "
+                "pipeline running on nothing; these are counted together so "
+                "that cannot happen quietly again. `cluster_snapshots` is a "
+                "count of rows written, not of distinct groups -- a funder "
+                "gaining one child writes a new row -- so the distinct "
+                "wallet count beside it is the one that says whether the "
+                "graph actually grew"),
+    }
+
+
+@safe({})
+def _timing_health() -> dict:
+    """How much of the trade record can say when this bot LEARNED it."""
+    total = _total("SELECT COUNT(*) AS n FROM trades")
+    known = _total("SELECT COUNT(*) AS n FROM trades "
+                   "WHERE observed_ts IS NOT NULL")
+    lag = _rows("SELECT observed_ts - ts AS lag FROM trades "
+                "WHERE observed_ts IS NOT NULL AND ts IS NOT NULL "
+                "ORDER BY id DESC LIMIT 200") or []
+    lags = sorted(int(r["lag"]) for r in lag if r.get("lag") is not None)
+    return {
+        "trades": total,
+        "observation_time_known": known,
+        "observation_time_unknown": (total - known) if (
+            total is not None and known is not None) else None,
+        "median_lag_s": lags[len(lags) // 2] if lags else None,
+        "why": ("`ts` is when the chain did it; `observed_ts` is when this "
+                "bot first stored it. Rows written before the column existed "
+                "are UNKNOWN, and nothing substitutes the chain time for "
+                "them -- a backtest on `ts` alone would trade on information "
+                "the bot did not have"),
+    }
+
+
+@safe({})
+def _outcome_health(since: int) -> dict:
+    """Matured, not matured, and unreadable -- told apart."""
+    from data.repo import measured_sql
+    scheduled = _total(
+        "SELECT COUNT(*) AS n FROM alert_performance p JOIN alerts a "
+        "ON a.id=p.alert_id WHERE a.triggered_at>=?", (since,))
+    mature = _total(
+        "SELECT COUNT(*) AS n FROM alert_performance p JOIN alerts a "
+        f"ON a.id=p.alert_id WHERE a.triggered_at>=? AND {measured_sql('p')} "
+        "AND p.pct_change IS NOT NULL", (since,))
+    unreadable = _total(
+        "SELECT COUNT(*) AS n FROM alert_performance p JOIN alerts a "
+        "ON a.id=p.alert_id WHERE a.triggered_at>=? AND p.status=?",
+        (since, "unreadable"))
+    pending = _total(
+        "SELECT COUNT(*) AS n FROM alert_performance p JOIN alerts a "
+        "ON a.id=p.alert_id WHERE a.triggered_at>=? AND p.status=?",
+        (since, "pending"))
+    return {
+        "horizons_scheduled": scheduled,
+        "mature": mature,
+        "unreadable": unreadable,
+        "not_measured_yet": pending,
+        "horizons": list(pc.horizons()),
+        "measured_by_default": list(pc.MEASURED_HORIZONS),
+        "states": pc.OUTCOME_MEANING,
+        "why": ("a horizon that has not elapsed has no result -- not a flat "
+                "one and not a failed one -- and a token nothing would quote "
+                "is UNAVAILABLE rather than absent, because dropping it "
+                "conditions every rate on the token still being quotable"),
+    }
+
+
+@safe({})
+def _queue_health() -> dict:
+    """The autonomous queue, from the module that owns it."""
+    try:
+        from autonomous import investigations
+        got = investigations.metrics() or {}
+    except Exception:                                        # noqa: BLE001
+        return {"state": pc.UNAVAILABLE,
+                "why": "the investigation queue could not be read"}
+    return {
+        "open": got.get("open"),
+        "due_now": got.get("due_now"),
+        "by_status": got.get("by_status"),
+        "queue_lag_s": got.get("queue_lag_s"),
+        "oldest_open_s": got.get("oldest_open_s"),
+        "leased_stale": got.get("leased_stale"),
+        "over_attempts": got.get("over_attempts"),
+        "why": ("`due_now` counts what the queue would actually hand out, "
+                "lease included -- it is the number the promotion gate reads, "
+                "and the two disagreeing is how a backlog blocks new work"),
+    }
+
+
+@router.post("/repair/funding-flags")
+def repair_funding_flags(batches: int = Query(4, ge=1, le=40),
+                         size: int = Query(500, ge=50, le=2000),
+                         authorization: str | None = Header(default=None)):
+    """Recompute the service flags on stored funding edges. Bounded.
+
+    Idempotent and resumable: it replays a pure function over the addresses
+    already on each row, so running it twice changes nothing the second time.
+    `cleared` is the number that matters -- edges that were excluded from
+    every relationship because their RECIPIENT was a service.
+    """
+    _auth(authorization)
+    from data import repo as _repo
+    after, totals = 0, {"examined": 0, "changed": 0, "unchanged": 0,
+                        "cleared": 0, "set": 0, "ambiguous": 0}
+    for _ in range(batches):
+        got = _repo.reconcile_funding_flags(after, size) or {}
+        for k in totals:
+            totals[k] += int(got.get(k) or 0)
+        after = int(got.get("after_id") or after)
+        if got.get("done"):
+            break
+    return _doc("service flags recomputed from the allowlist and the "
+                "addresses already on each row", after_id=after,
+                **totals)
+
+
+@router.post("/repair/relationships")
+def repair_relationships(full: bool = Query(False),
+                         authorization: str | None = Header(default=None)):
+    """Derive shared-funder relationships from the funding graph.
+
+    `full=true` rebuilds from the beginning rather than from the cursor,
+    which is what to use after the flag repair above has changed which edges
+    are usable.
+    """
+    _auth(authorization)
+    from services import wallet_intel as _wi
+    pairs = _wi.derive_funding_relationships(full=bool(full))
+    return _doc("shared-funder edges derived from stored funding rows",
+                pairs=pairs, full=bool(full),
+                graph=_graph_health())
 
 
 @router.get("/health")

@@ -186,6 +186,17 @@ def deployments(watcher: dict, limit: int = 200) -> dict:
         return _fail(out, e)
 
     out["read"] = len(rows)
+
+    # Both stored facts about every deployer on this page, in two statements
+    # rather than three per row. The per-row calls below then hit the cache.
+    by_chain: dict = {}
+    for r in rows:
+        if c.is_chain(r.get("chain")) and r.get("deployer"):
+            by_chain.setdefault(r["chain"], set()).add(r["deployer"])
+    for ch, who in by_chain.items():
+        facts.deployer_histories(ch, list(who))
+        facts.wallets(ch, list(who))
+
     batch, last = [], None
     for row in rows:
         chain = row.get("chain")

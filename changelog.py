@@ -16,6 +16,26 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.24.205",
+        "headline": "The engine was taking on more than it could read",
+        "fixed": [
+            "<b>It opened four times more investigations than it could look "
+            "at.</b> Nothing was lost and no single pass was wrong, which is "
+            "why it only showed up once it was running: the queue grew by "
+            "nineteen every pass until five thousand were waiting and the "
+            "oldest had been sitting for over an hour. It now stops taking on "
+            "new candidates while it is behind, and retires ones nobody "
+            "managed to look at inside six hours — saying so on the row "
+            "rather than dropping them.",
+            "<b>A pass could hold everything else up for seventeen "
+            "seconds.</b> The first pass after a restart reads every source "
+            "at once, and while it did, the webhook and the dashboard waited. "
+            "It now steps aside between sources, and asks for what it needs "
+            "about a page of deployments in one question instead of three "
+            "per row.",
+        ],
+    },
+    {
         "version": "2026.09.24.204",
         "headline": "The engine now watches wallets, funding and clusters too",
         "added": [

@@ -74,8 +74,32 @@ from . import runners, watchers
 WATCHERS_PER_PASS = c._int_env("AUTONOMOUS_WATCHERS_PER_PASS", 12)
 SWEEP_ROWS = c._int_env("AUTONOMOUS_SWEEP_ROWS", 200)
 TRIAGE_PER_PASS = c._int_env("AUTONOMOUS_TRIAGE_PER_PASS", 200)
-PROMOTIONS_PER_PASS = c._int_env("AUTONOMOUS_PROMOTIONS_PER_PASS", 25)
-INVESTIGATIONS_PER_PASS = c._int_env("AUTONOMOUS_INVESTIGATIONS_PER_PASS", 6)
+# These two are a PAIR, and the pair is the point. Promoting faster than
+# looking is a queue that grows for ever -- 25 against 6 added nineteen rows a
+# pass on production until five thousand were waiting. They are equal by
+# default so the steady state is balanced, and `QUEUE_CEILING` below is the
+# safety net rather than the mechanism. Raise one without the other and the
+# arithmetic comes back.
+PROMOTIONS_PER_PASS = c._int_env("AUTONOMOUS_PROMOTIONS_PER_PASS", 20)
+INVESTIGATIONS_PER_PASS = c._int_env("AUTONOMOUS_INVESTIGATIONS_PER_PASS", 20)
+# How deep the queue of investigations ALREADY DUE may get before the engine
+# stops taking on new ones.
+#
+# Without it the two ceilings above are a leak with an arithmetic proof: 25
+# promotions a pass against 6 looks a pass adds nineteen rows to the queue
+# every time, for ever. Measured on production an hour after phase 2 shipped:
+# 5,151 open investigations, 4,749 of them due, the oldest waiting 72 minutes
+# -- and every new one pushing that further out. The events are not lost when
+# this bites; they stay NEW and are triaged on a later pass, and if the
+# backlog outlives the triage window they are filtered with that as the
+# reason, which is the honest end for a candidate nobody got to in six hours.
+QUEUE_CEILING = c._int_env("AUTONOMOUS_QUEUE_CEILING", 400)
+# How many never-started investigations a pass may retire. The other half of
+# the ceiling: without an expiry the backlog cannot shrink, so the ceiling
+# would deadlock -- new candidates permanently blocked behind old ones nobody
+# is ever going to read. Bounded per pass so a huge inherited queue is drained
+# over minutes rather than in one statement nobody can see.
+EXPIRE_PER_PASS = c._int_env("AUTONOMOUS_EXPIRE_PER_PASS", 60)
 # How many wallets one token investigation reads. The buyers are the one
 # evidence block whose cost grows with the token's popularity.
 BUYERS_PER_LOOK = c._int_env("AUTONOMOUS_BUYERS_PER_LOOK", 25)
@@ -214,7 +238,7 @@ def _err(e: Exception) -> str:
 
 # -------------------------------------------------------------- the watchers --
 
-def _run_watchers(m: dict, limit: int) -> None:
+async def _run_watchers(m: dict, limit: int) -> None:
     """Run each due watcher once, and book its row with what it found.
 
     ONE ROW, ONE RUNNER, ONE CURSOR. Every watcher in the registry now has a
@@ -227,8 +251,19 @@ def _run_watchers(m: dict, limit: int) -> None:
     The one exception is the pool sweep, which books `pool/all` itself because
     its cursor is a position in a feed it advances row by row. Touching it
     from here as well would be two writers of one cursor.
+
+    ASYNC FOR THE YIELDS, not for concurrency. The runners are ordinary
+    functions doing ordinary reads, and on the first pass after a boot all
+    eight are due at once: measured on production, 1,123 rows across eight
+    sources took 17.7 seconds, and every one of those seconds was the event
+    loop held shut. The webhook, the dashboard and the poller are on that
+    loop. Yielding between watchers does not make the work faster, it stops
+    one slow source from being an outage for everything else.
     """
     for w in watchers.due(limit=limit) or []:
+        # Between watchers, not inside one: this is the coarsest yield that
+        # still bounds how long anything else waits behind a single source.
+        await asyncio.sleep(0)
         wid = w.get("watcher_id")
         kind = w.get("kind")
         runner = RUNNERS.get(kind)
@@ -844,7 +879,8 @@ async def pass_once(budget: dict | None = None) -> dict:
                "watcher_rows": 0, "watcher_unknown": 0, "sweeps_failed": 0,
                "no_runner": 0,
                "triaged": 0, "promoted": 0, "joined": 0, "filtered": 0,
-               "deferred": 0, "unstored": 0, "looks": 0, "contended": 0,
+               "deferred": 0, "unstored": 0, "queue_due": 0,
+               "backpressure": 0, "expired": 0, "looks": 0, "contended": 0,
                "rescheduled": 0, "settled": 0, "handed_off": 0,
                "awaiting_gate": 0, "decisions": {}, "errors": 0}
 
@@ -866,14 +902,34 @@ async def pass_once(budget: dict | None = None) -> dict:
             print("[autonomous seed]", _err(e))
 
     try:
-        _run_watchers(m, _cap(budget, "watchers", WATCHERS_PER_PASS))
+        await _run_watchers(m, _cap(budget, "watchers", WATCHERS_PER_PASS))
     except Exception as e:                                       # noqa: BLE001
         m["errors"] += 1
         print("[autonomous watchers]", _err(e))
 
+    # Retire what nobody got to before deciding how much new work to take
+    # on, so a pass that clears space can use it in the same pass.
     try:
-        _triage_events(m, _cap(budget, "events", TRIAGE_PER_PASS),
-                       _cap(budget, "promotions", PROMOTIONS_PER_PASS), now)
+        m["expired"] = investigations.expire(TRIAGE_MAX_AGE_S,
+                                             EXPIRE_PER_PASS, now)
+    except Exception as e:                                       # noqa: BLE001
+        m["errors"] += 1
+        print("[autonomous expire]", _err(e))
+
+    try:
+        # Room is what the queue can actually absorb, not a fixed number. An
+        # engine that keeps promoting while it is already behind is not being
+        # thorough, it is building a backlog it will never read.
+        room = _cap(budget, "promotions", PROMOTIONS_PER_PASS)
+        try:
+            behind = int((investigations.metrics() or {}).get("due_now") or 0)
+        except Exception:                                        # noqa: BLE001
+            behind = 0
+        m["queue_due"] = behind
+        room = max(0, min(room, QUEUE_CEILING - behind))
+        if not room:
+            m["backpressure"] = behind
+        _triage_events(m, _cap(budget, "events", TRIAGE_PER_PASS), room, now)
     except Exception as e:                                       # noqa: BLE001
         m["errors"] += 1
         print("[autonomous triage]", _err(e))

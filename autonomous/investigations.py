@@ -616,6 +616,43 @@ def settle(inv_id: int, status: str, *, decision: str | None = None,
     return bool(ok)
 
 
+# ------------------------------------------------------------- the expiry --
+
+@safe(0)
+def expire(older_than_s: int, limit: int = 50, now: int | None = None) -> int:
+    """Retire investigations nobody ever got to. Returns how many.
+
+    A candidate that has sat QUEUED for longer than the window that made it
+    interesting is not a candidate any more -- a pool that opened six hours
+    ago is history, which is the same rule triage applies to an event, moved
+    one step down the pipeline. Section 21 of the brief asks for exactly this
+    ("no infinite recheck, bounded retries, expiry, cooldown") and without it
+    the queue has no way to shrink: an engine that promotes faster than it
+    looks accumulates a backlog which then blocks the back-pressure that was
+    supposed to stop it.
+
+    ONLY rows that were never started. A row that has been looked at has
+    evidence, a decision and a clock of its own; retiring that would be
+    throwing away work rather than admitting there was never time to do any.
+    The reason is recorded, so a retired investigation says what happened to
+    it instead of vanishing from a count.
+    """
+    now = int(now if now is not None else _now())
+    cutoff = now - max(60, int(older_than_s))
+    rows = engine.query(
+        "SELECT id FROM autonomous_investigations WHERE status=? "
+        "AND started_at IS NULL AND created_at<? ORDER BY created_at ASC "
+        "LIMIT ?", (contract.QUEUED, cutoff, max(1, int(limit)))) or []
+    n = 0
+    for row in rows:
+        if settle(row["id"], contract.COMPLETED, decision=contract.IGNORE,
+                  why=f"nobody looked at this within "
+                      f"{max(60, int(older_than_s)) // 3600}h, so the window "
+                      f"that made it worth looking at has closed"):
+            n += 1
+    return n
+
+
 # ---------------------------------------------------------------- the money --
 
 @safe(False)

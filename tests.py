@@ -11219,6 +11219,95 @@ def _auto_trade(chain, wallet, token, usd, ts, side="buy"):
          1000.0, usd, 0.01, ts, "raydium", "test"), write=True)
 
 
+def test_the_engine_stops_promoting_when_it_is_already_behind():
+    """Two ceilings that do not talk to each other are a leak with a proof.
+
+    Twenty-five promotions a pass against six looks a pass adds nineteen rows
+    to the queue every single time. Measured on production an hour after
+    phase 2 shipped: 5,151 open investigations, 4,749 of them due, the oldest
+    waiting seventy-two minutes -- and each new promotion pushing that further
+    out. Nothing was lost and nothing was wrong on any single pass, which is
+    why it took production to show it.
+
+    The fix is back-pressure, and it needs an expiry beside it or it
+    deadlocks: a ceiling with no way for the queue to shrink means new
+    candidates are blocked for ever behind old ones nobody is going to read.
+    A candidate nobody looked at inside the window that made it interesting
+    is retired with that as the reason -- the same rule triage applies to an
+    event, one step further down the pipeline.
+    """
+    import asyncio
+    import os
+    from data import engine as dbe, deploy_store
+    from autonomous import contract as c, engine as auto, investigations
+    from autonomous import watchers
+
+    saved = os.environ.get("AUTONOMOUS_ENGINE")
+    saved_ceiling = auto.QUEUE_CEILING
+    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    auto.QUEUE_CEILING = 12
+    try:
+        now, A = _auto_store("auto_backpressure")
+        for i in range(60):
+            deploy_store.record_deployment(
+                {"chain": "solana", "token": f"Bp{i}" + "t" * 38,
+                 "kind": "pool_created",
+                 "source": "geckoterminal/new_pools",
+                 "pool": f"Bpp{i}" + "p" * 37, "deployed_at": now - 300 + i,
+                 "detected_at": now - 200 + i, "liq_usd": 40_000.0},
+                {"deployer": A["deployer"]})
+        watchers.seed_defaults()
+
+        def due_now():
+            return int((investigations.metrics() or {}).get("due_now") or 0)
+
+        first = asyncio.run(auto.pass_once())
+        check("the first pass fills the queue to the ceiling and no further",
+              first.get("promoted") <= auto.QUEUE_CEILING, True)
+        for _ in range(5):
+            asyncio.run(auto.pass_once())
+        check("and the due queue stays inside the ceiling for ever after",
+              due_now() <= auto.QUEUE_CEILING, True)
+        check("what did not fit is deferred, not filtered -- it is still a "
+              "candidate",
+              dbe.scalar("SELECT COUNT(*) FROM autonomous_events "
+                         "WHERE state='NEW'", default=0) > 0, True)
+
+        # Now the other half: a queue that cannot shrink is a queue that
+        # blocks everything behind it.
+        stale = dbe.scalar("SELECT MIN(id) AS n FROM "
+                           "autonomous_investigations", default=0)
+        dbe.execute("UPDATE autonomous_investigations SET status=?, "
+                    "started_at=NULL, created_at=? WHERE id=?",
+                    (c.QUEUED, now - 30 * 3600, stale), write=True)
+        gone = investigations.expire(6 * 3600, 50, now)
+        check("an investigation nobody ever looked at is retired",
+              gone >= 1, True)
+        row = investigations.get(stale) or {}
+        check("as completed rather than failed", row.get("status"),
+              c.COMPLETED)
+        check("with the reason on the row, not a blank",
+              "window" in (row.get("decision_why") or ""), True)
+
+        # And an investigation that HAS been looked at keeps its work.
+        looked = dbe.one("SELECT id FROM autonomous_investigations "
+                         "WHERE started_at IS NOT NULL LIMIT 1")
+        if looked:
+            dbe.execute("UPDATE autonomous_investigations SET status=?, "
+                        "created_at=? WHERE id=?",
+                        (c.QUEUED, now - 30 * 3600, looked["id"]), write=True)
+            investigations.expire(6 * 3600, 50, now)
+            still = investigations.get(looked["id"]) or {}
+            check("but one that was investigated keeps its evidence and its "
+                  "clock", still.get("status"), c.QUEUED)
+    finally:
+        auto.QUEUE_CEILING = saved_ceiling
+        if saved is None:
+            os.environ.pop("AUTONOMOUS_ENGINE", None)
+        else:
+            os.environ["AUTONOMOUS_ENGINE"] = saved
+
+
 def test_a_refused_event_write_never_advances_a_cursor():
     """Found by attacking the phase-2 runners, not by reading them.
 

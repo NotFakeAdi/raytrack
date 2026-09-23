@@ -1,3 +1,9 @@
+---
+paths:
+  - "autonomous/**/*.py"
+  - "dashboard/autonomous_api.py"
+---
+
 # The autonomous subsystem
 
 `autonomous/` is beside the bot, not under it. Nothing that existed imports it

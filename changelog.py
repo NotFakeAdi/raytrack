@@ -25,6 +25,9 @@ RELEASES = [
             "because nothing ever built a profile unless you pressed the "
             "button on the dashboard. A bounded pass now builds them while "
             "nothing else is waiting, and it costs no API call.",
+            "<b>/health shows what the intelligence engine holds</b> — "
+            "profiles, clusters and relationships — so a background pass that "
+            "is running and finding nothing can be told from one that is off.",
             "<b>Funding clusters are recorded.</b> RayTrack has known how to "
             "group the wallets one funder created since the intelligence "
             "engine landed, but nothing ever asked it to — the cluster tables "

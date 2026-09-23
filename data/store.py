@@ -53,9 +53,38 @@ def health() -> dict:
     out = engine.health()
     if out.get("connected"):
         out["cache"] = cache.stats()
+        out["intel"] = _intel_counts()
         if _setup_result.get("errors"):
             out["setup_errors"] = _setup_result["errors"][:3]
     return out
+
+
+# Counts only -- never an address, and nothing a key could hide in.
+#
+# The background passes added in `.198` (wallet profiles, funding clusters)
+# have exactly the failure this project keeps writing rules about: a pass that
+# is off and a pass that is running and finding nothing look identical from
+# outside, and /health is the only window into the running bot. These are the
+# three tables whose emptiness makes a scorer say "not enough evidence", so a
+# zero here is the answer to "why is that column a dash".
+_INTEL_TABLES = ("wallet_profiles", "wallet_clusters", "wallet_relationships")
+_INTEL_CACHE: dict = {"ts": 0.0, "rows": {}}
+_INTEL_EVERY = 60.0
+
+
+def _intel_counts() -> dict:
+    import time as _time
+    now = _time.monotonic()
+    if now - _INTEL_CACHE["ts"] < _INTEL_EVERY and _INTEL_CACHE["rows"]:
+        return _INTEL_CACHE["rows"]
+    rows = {}
+    for t in _INTEL_TABLES:
+        try:
+            rows[t] = engine.scalar(f"SELECT COUNT(*) FROM {t}", default=None)
+        except Exception:                                    # noqa: BLE001
+            rows[t] = None          # a missing table is not a zero
+    _INTEL_CACHE["ts"], _INTEL_CACHE["rows"] = now, rows
+    return rows
 
 
 def close() -> None:

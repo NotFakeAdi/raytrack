@@ -78,6 +78,8 @@ SWEEP_BATCH = 8                   # wallets queued per sweep, at most
 DISCOVERY_SWEEP_EVERY = 10 * 60   # how often idle workers queue past runs
 DISCOVERY_SWEEP_BATCH = 12        # top wallets queued per discovery sweep
 DISCOVERY_PASS_PAGES = 3          # pages per pass for a Discovery wallet
+FIRST_READ_RESERVE = 12           # pages an hour kept for never-read wallets
+HELD_BACK_RETRY = 180             # how soon a held-back job asks again
 
 
 def solana_background_pages_per_hour() -> int:
@@ -122,9 +124,24 @@ def _queued_discovery() -> int:
 
 
 def _held_back(job: dict) -> bool:
-    """A Solana read nobody is waiting on, in a spent hour."""
-    return (job.get("chain") == "solana" and int(job.get("priority") or 5) >= 3
-            and background_room() <= 0)
+    """A Solana read nobody is waiting on, in a spent hour.
+
+    A RESUME is held back earlier than a first read (.196). The hour's pages
+    are spent greedily -- measured on .195, all 40 went inside five minutes
+    and the next 55 were idle -- and they were going mostly to wallets that
+    already have history, because a resume that was never parked is due while
+    a first read parked ten minutes ago is not. So 42 wallets with NO history
+    sat behind 95 getting deeper, which is backwards: one page on a wallet
+    with nothing fills a row of the table, the ninth page on a wallet already
+    read fills none. The last `FIRST_READ_RESERVE` pages of each hour belong
+    to wallets nobody has read.
+    """
+    if job.get("chain") != "solana" or int(job.get("priority") or 5) < 3:
+        return False
+    room = background_room()
+    if room <= 0:
+        return True
+    return str(job.get("state") or "") == PARTIAL and room <= FIRST_READ_RESERVE
 
 
 def _fallback_ok(job: dict) -> bool:
@@ -1190,13 +1207,17 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
                 # every transfer, which is what an entry price needs.
                 skip = {"helius"}
             else:
-                # Nothing else can answer: the job waits for the next hour and
-                # anything more urgent goes first meanwhile.
+                # Nothing else can answer: the job waits and anything more
+                # urgent goes first meanwhile. Three minutes, not ten (.196):
+                # a job parked for ten is a job that is not due when the
+                # reserve frees up, which is how first reads ended up behind
+                # resumes that were never parked at all.
                 try:
                     engine.execute(
                         "UPDATE wallet_backfills SET next_run_ts=? WHERE "
                         "chain=? AND wallet=?",
-                        (_now() + 600, job["chain"], job["wallet"]), write=True)
+                        (_now() + HELD_BACK_RETRY, job["chain"],
+                         job["wallet"]), write=True)
                 except Exception:                            # noqa: BLE001
                     pass
                 await asyncio.sleep(poll)

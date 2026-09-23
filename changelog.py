@@ -16,7 +16,7 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
-        "version": "2026.09.23.195",
+        "version": "2026.09.23.196",
         "headline": "Cards with cents in them stopped arriving, and the idle providers now work",
         "fixed": [
             "<b>A card with any amount under a dollar in it never arrived.</b> "
@@ -41,6 +41,11 @@ RELEASES = [
             "<b>And those providers stop before their daily limit</b>, so a "
             "wallet nobody could read today waits for tomorrow instead of "
             "being marked unreadable.",
+            "<b>Wallets with no history at all are read first.</b> The "
+            "hour's reading was going mostly to wallets that already had "
+            "some, so 42 wallets with nothing sat waiting behind 95 getting "
+            "deeper — one page on an empty wallet fills a row of the table, "
+            "the ninth page on a full one fills none.",
             "<b>Wallet histories are read twice as fast.</b> The hourly "
             "pace for background reads was set conservatively and never "
             "revisited; Helius is refusing 0.4% of calls, so it is now 40 "

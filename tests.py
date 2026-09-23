@@ -29582,6 +29582,30 @@ def test_every_top_wallet_of_every_run_gets_its_history_read():
         check("never an investigation or a tracked wallet",
               (bf._held_back({"chain": "solana", "priority": 1}),
                bf._held_back({"chain": "solana", "priority": 2})), (False, False))
+
+        # .196: the hour's pages go to wallets with NO history before wallets
+        # getting deeper. Measured on .195: all 40 pages went inside five
+        # minutes, mostly to resumes, while 42 never-read wallets sat queued
+        # and ageing -- a resume that was never parked is due, a first read
+        # parked ten minutes ago is not.
+        os.environ["BACKFILL_SOLANA_PAGES_PER_HOUR"] = "40"
+        bf._bg_pages[:] = [(time.time(), 40 - bf.FIRST_READ_RESERVE)]
+        first = {"chain": "solana", "priority": 3, "state": bf.QUEUED}
+        resume = {"chain": "solana", "priority": 3, "state": bf.PARTIAL}
+        check("the last pages of the hour are kept for a never-read wallet",
+              (bf._held_back(first), bf._held_back(resume)), (False, True))
+        bf._bg_pages[:] = [(time.time(), 5)]
+        check("with the hour still open, a resume runs too",
+              (bf._held_back(first), bf._held_back(resume)), (False, False))
+        bf._bg_pages[:] = [(time.time(), 40)]
+        check("and a spent hour holds back both",
+              (bf._held_back(first), bf._held_back(resume)), (True, True))
+        check("a held-back job asks again in minutes, not ten",
+              bf.HELD_BACK_RETRY <= 300, True)
+        check("and the worker parks it for exactly that",
+              "HELD_BACK_RETRY" in inspect.getsource(bf.worker), True)
+        os.environ["BACKFILL_SOLANA_PAGES_PER_HOUR"] = "5"
+        bf._bg_pages[:] = [(time.time(), 5)]
         engine.execute("UPDATE wallet_backfills SET next_run_ts=? WHERE requested_by='discovery'",
                        (int(time.time()) + 600,), write=True)
         check("a held-back job is not handed out before its time", bf.next_job(), None)

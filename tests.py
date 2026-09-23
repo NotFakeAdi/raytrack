@@ -11182,6 +11182,199 @@ def test_a_funding_cluster_is_written_now_that_funding_edges_have_writers():
           in io.open("services/coverage.py", encoding="utf-8").read(), False)
 
 
+def test_a_holdings_share_is_a_share_of_what_is_shown():
+    """Reported with a screenshot (.201): a holding reading "168% of valued".
+    A share of a portfolio cannot exceed 100%, and this one could reach any
+    number at all.
+
+    The numerator is the row REVALUED at a fresher stored price -- the
+    `fresher` branch rewrites `usd = qty * price` so a card can show a current
+    value rather than a stale one -- and the denominator was
+    `meta["total_usd"]`, the balance SNAPSHOT's own total, which is never
+    revalued. A token up 6.5x since the read divided a current value by a
+    stale total. Reproduced on a seeded store at 647.8%, with the shares
+    summing to 648%.
+
+    Worse than the percentage: `valued_total_usd` was that same stale total,
+    so the page showed a wallet worth less than one of its own holdings."""
+    import tempfile, os, time
+    from data import store as ds
+    from services import wallet_ledger as wl
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "pct.db"))
+
+    now = int(time.time())
+    TOK = "Up6x" + "u" * 40
+    # One buy, and a book whose open bag is priced at the NEW price.
+    book = {"chain": "solana", "now": now, "books": {}, "events": []}
+    balances = [{"token": TOK, "symbol": "UP", "qty": 1_000_000.0,
+                 "usd": 1000.0, "price": 0.001, "native": False},
+                {"token": None, "symbol": "SOL", "qty": 1.0, "usd": 100.0,
+                 "price": 100.0, "native": True}]
+    # The read is old; a fresher price exists for the token only.
+    meta = {"source": "qa", "at": now - 46_000, "age": 46_000,
+            "complete": True, "total_usd": 1100.0}
+    from intel import prices
+    prices.record("solana", TOK, 0.0065, "fresher", ts=now - 60)
+
+    got = wl.canonical_holdings(book, balances, meta)
+    rows = {r["symbol"]: r for r in got["rows"]}
+    check("the appreciated row is revalued", round(rows["UP"]["value_usd"]),
+          6500)
+    shares = [r["portfolio_pct"] for r in got["rows"]
+              if r["portfolio_pct"] is not None]
+    check("no share is over 100%", max(shares) <= 100.0, True)
+    check("and they add up to 100", round(sum(shares)), 100)
+    check("the total is what the rows add up to now, not what the read said",
+          round(got["valued_total_usd"]), 6600)
+    check("the read's own total is still carried, under its own name",
+          got["balance_total_usd"], 1100.0)
+    check("and the page is told they can differ",
+          got["revalued_since_read"], True)
+    check("with a sentence saying why",
+          bool(got["totals_why"]), True)
+
+    # A held row nobody would price is value this sum does not contain.
+    got2 = wl.canonical_holdings(
+        book, balances + [{"token": "NoPx" + "n" * 40, "symbol": "NOPX",
+                           "qty": 5.0, "usd": None, "price": None,
+                           "native": False}], meta)
+    check("an unpriceable holding makes the total a floor",
+          got2["valued_is_floor"], True)
+    check("and it says at least", "at least" in (got2["valued_floor_why"] or ""),
+          True)
+    check("a row with no value gets no share either",
+          [r["portfolio_pct"] for r in got2["rows"]
+           if r["symbol"] == "NOPX"], [None])
+
+
+def test_the_page_says_why_two_periods_agree():
+    """Reported with three screenshots of the same wallet at 5D, 30D and 90D
+    (.201): "it shows same data for 30d, 90d, etc."
+
+    The figures were RIGHT -- the wallet has one buy, 13 hours old, so every
+    period from 5D up contains exactly it -- and `horizons` writes the
+    sentence that says so. It writes a `why` for three states: the refusal,
+    "no recorded trade in this period", and "the wallet's whole history was
+    read -- it is N days old, so this period covers all of it".
+
+    The renderer printed it for ONE of the three. So the two cases that make
+    windows agree were computed, shipped in the payload, and thrown away, and
+    every window looked identically broken with nothing to explain it."""
+    import io
+    import tempfile, os, time
+    from data import store as ds
+    from services import wallet_ledger as wl
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "hz.db"))
+
+    now = int(time.time())
+    # A real book, through the real writer: one buy, 13 hours old, and the
+    # wallet's whole history read -- the exact shape in the report.
+    from data import repo
+    from data.models import Trade
+    W = "Hz" + "h" * 42
+    repo.ingest_trade(Trade(chain="solana", tx_hash="0xhz1", wallet=W,
+                            token="Tok" + "t" * 41, side="buy", qty=1000.0,
+                            usd=1000.0, ts=now - 46_560, source="qa"))
+    book = wl.ledger("solana", W)
+    hz = wl.horizons(book, observed_from=now - 46_560, history_complete=True)
+    for name in ("30d", "90d"):
+        row = hz.get(name) or {}
+        check(f"{name} carries a reason the reader can act on",
+              bool(row.get("why")), True)
+        check(f"and {name} names the history it covers",
+              "whole history" in row["why"], True)
+
+    page = io.open("dashboard/web/src/components/WalletIntel.tsx",
+                   encoding="utf-8").read()
+    check("the panel prints every reason, not only the refusal",
+          "{view.why && <div className=\"gap-note\">" in page, True)
+    check('and the old "insufficient only" gate is gone',
+          'view.state === "insufficient" && view.why' in page, False)
+    check("unrealised says it is a figure for now, whatever window is picked",
+          '"open bags, valued now"' in page, True)
+    check("and a coverage hint needs sells to cover",
+          "view.sells ? `${num(view.graded)} of" in page, True)
+
+
+def test_a_row_the_ledger_cannot_cost_says_so_rather_than_not_measured():
+    """Reported with the same screenshot (.201): "a lot of unfilled
+    categories". The native coin row carried NOT MEASURED on Unrealised and
+    Cost -- whose tooltip reads "Nothing has ever collected this" -- about the
+    one row where nothing was ever going to be collected, because the chain's
+    own coin is what trades are PAID WITH, not a position the ledger costs.
+
+    The backend had always said `not_applicable`. The frontend had no such
+    word: `STATE_OF` did not map it, so it fell to "unknown" ("no value, and
+    no reason recorded for why not") and the two cells passed no state at all,
+    so they took the default. Three different facts -- not measured, not
+    applicable, and never quoted -- were rendered as one.
+
+    And the cells told the reader to "press refresh" on a row the refresh
+    endpoint is coded to skip, which is a control that cannot fire."""
+    import io
+    import tempfile, os, time
+    from data import store as ds
+    from services import wallet_ledger as wl
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "napp.db"))
+
+    now = int(time.time())
+    book = {"chain": "solana", "now": now, "books": {}, "events": []}
+    rows = wl.canonical_holdings(book, [
+        {"token": None, "symbol": "SOL", "qty": 1.0, "usd": 100.0,
+         "price": 100.0, "native": True},
+        {"token": "Dust" + "d" * 40, "symbol": "NOPX", "qty": 9.0,
+         "usd": None, "price": None, "native": False},
+    ], {"source": "qa", "at": now, "age": 5, "complete": True,
+        "total_usd": 100.0})["rows"]
+    by = {r["symbol"]: r for r in rows}
+    check("the native coin is not applicable, not unmeasured",
+          by["SOL"]["cost_state"], "not_applicable")
+    check("a token nobody quotes is UNAVAILABLE, not STALE",
+          by["NOPX"]["price_state"], "unavailable")
+
+    m = io.open("dashboard/web/src/lib/walletintel.ts", encoding="utf-8").read()
+    check("the frontend knows the word",
+          'not_applicable: "not_applicable"' in m, True)
+    ui = io.open("dashboard/web/src/lib/ui.tsx", encoding="utf-8").read()
+    check("and has a sentence for it",
+          'not_applicable: "NOT APPLICABLE"' in ui, True)
+
+    page = io.open("dashboard/web/src/components/WalletIntel.tsx",
+                   encoding="utf-8").read()
+    check("the cost cells carry the row's own state and reason",
+          page.count('state={(r.cost_state === "not_applicable"'), 2)
+    check("entry MC does not tell a not-applicable row to press refresh",
+          '"not a position the ledger costs"' in page, True)
+    check("nor does MC now", '"not tracked as a position"' in page, True)
+    check("nor does the age cell say a buy is missing",
+          '"the ledger does not age this"' in page, True)
+
+
+def test_a_floor_never_becomes_a_total_on_the_wallet_page():
+    """Phase 1 follow-up (.201). `wallet_terminal.balances_of` passed
+    `usd_total or floor_usd` to the holdings builder under the name
+    `total_usd`. `floor_usd` is set precisely when `usdKnown` is False -- "at
+    least this much" -- so every share of portfolio was computed against a
+    known-incomplete figure and printed as if it were the whole.
+
+    "A floor is not a total" is the sentence `services/wallet_ledger.py`
+    opens its own module docstring with."""
+    import io
+    src = io.open("services/wallet_terminal.py", encoding="utf-8").read()
+    check("the floor travels under its own name",
+          '"floor_usd": port.get("floor_usd")' in src, True)
+    check("and is not collapsed into the total",
+          'port.get("usd_total")\n                             or port.get("floor_usd")'
+          in src, False)
+
+    led = io.open("services/wallet_ledger.py", encoding="utf-8").read()
+    check("the ledger-sourced rows say whether they are costed",
+          '"cost_state": ("measured" if b["cost_basis_usd"] is not None' in led,
+          True)
+    check("and a bag whose every buy was unpriced says that, not 'part of'",
+          "none of them could be priced" in led, True)
+
+
 def test_a_solana_relationship_can_be_read_back_after_it_is_written():
     """Phase 1 (.197). `intel/relations.py` lower-cased every address it
     touched -- `_pair`, `record`'s self-test, `co_trading`, `same_deployer`,

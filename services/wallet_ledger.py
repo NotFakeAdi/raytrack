@@ -1089,6 +1089,16 @@ def holdings(book: dict, *, limit: int = 5, balances: list | None = None,
             "age_seconds": b["hold_seconds"],
             "buys": b["buys"], "sells": b["sells"],
             "cost_coverage": b["cost_coverage"],
+            # Said explicitly (.201). This path builds every row FROM the
+            # ledger, so a bag with a cost basis is measured and one without
+            # is not -- but it said nothing at all, and the page's default for
+            # a missing state is "NOT MEASURED: nothing has ever collected
+            # this", printed over a cost the ledger had computed.
+            "cost_state": ("measured" if b["cost_basis_usd"] is not None
+                           else "not_measured"),
+            "cost_why": (None if b["cost_basis_usd"] is not None else
+                         "no buy of this token could be priced, so its cost "
+                         "is unknown, not zero"),
         })
         total += b["value_usd"] or 0.0
     rows.sort(key=lambda r: (r["held_state"] == "not_held",
@@ -1181,7 +1191,13 @@ def canonical_holdings(book: dict, balances: list, meta: dict, *,
             "value_usd": usd if (usable or fresher) else None,
             "value_at_read_usd": usd,
             "price_usd": price,
-            "price_state": (("live" if row_age <= PRICE_LIVE else "stale")
+            # A token nobody quotes is UNAVAILABLE, not STALE (.201). The
+            # state was derived from the READ's age alone, so a row with no
+            # price at all still carried "stale" -- and the badge's own
+            # tooltip then described the age of a reading that does not
+            # exist. Three different facts: live, stale, and never quoted.
+            "price_state": ("unavailable" if price is None else
+                            ("live" if row_age <= PRICE_LIVE else "stale")
                             if row_age is not None else "unknown"),
             "price_age": row_age,
             "price_source": (m.get("source") if fresher
@@ -1226,8 +1242,17 @@ def canonical_holdings(book: dict, balances: list, meta: dict, *,
             costed = held * share
             cost = costed * unit if unit is not None else None
             val = costed * price if (price and costed) else None
+            # The ROW's own freshness, not the snapshot's (.201). `usable`
+            # is the age of the BALANCE READ, while the value two lines above
+            # is granted on `usable or fresher` -- so a row carrying a price
+            # stored one minute ago showed a value and a cost basis and then
+            # NOT MEASURED for unrealised, with a LIVE badge beside it saying
+            # the price was current. Three freshness rules on one row, and the
+            # badge blamed for a refusal it had nothing to do with.
+            row_usable = usable or (row_age is not None
+                                    and row_age <= PRICE_USABLE)
             unreal = (val - cost) if (val is not None and cost is not None
-                                      and usable) else None
+                                      and row_usable) else None
             row.update({
                 "ledger_qty": pos.qty,
                 "cost_basis_usd": cost, "avg_entry_usd": unit,
@@ -1246,11 +1271,24 @@ def canonical_holdings(book: dict, balances: list, meta: dict, *,
                 "cost_state": ("partial" if qty is None and costed else
                                "measured" if qty and costed >= qty * (1 - QTY_TOLERANCE)
                                else "partial" if costed else "not_measured"),
+                # `costed == 0` with buys ON RECORD is its own fact (.201):
+                # the buys exist and not one of them could be priced. It used
+                # to fall through to the "only part of this balance" sentence
+                # while the state said not_measured, so the badge said nobody
+                # ever looked and the reason said we looked and found some --
+                # about a position where the truth is that every buy was
+                # UNPRICED. An unpriced cost is unknown, never zero.
                 "cost_why": ("the balance read carried no quantity; costed on "
                              "the ledger's own" if qty is None else
                              None if qty and costed >= qty * (1 - QTY_TOLERANCE)
                              else "only part of this balance is accounted for "
-                                  "by buys with a known cost"),
+                                  "by buys with a known cost" if costed else
+                             f"{b.get('buys') or 0} buy"
+                             f"{'' if (b.get('buys') or 0) == 1 else 's'} of "
+                             "this token "
+                             f"{'is' if (b.get('buys') or 0) == 1 else 'are'} "
+                             "recorded and none of them could be priced, so "
+                             "its cost is unknown, not zero"),
             })
             row["roi_pct"] = row["unrealised_pct"]
             if qty is not None and abs(qty - pos.qty) > QTY_TOLERANCE * max(qty, pos.qty):
@@ -1295,23 +1333,70 @@ def canonical_holdings(book: dict, balances: list, meta: dict, *,
                                 "why": "the ledger's open bag is not in the "
                                        "wallet's current balances"}})
 
-    total = meta.get("total_usd")
-    if total is None:
-        total = sum(r["value_at_read_usd"] or 0 for r in rows) or None
     rows.sort(key=lambda r: (r["held_state"] == "not_held",
                              r["value_at_read_usd"] is None,
                              -(r["value_at_read_usd"] or 0)))
+
+    # ONE BASIS FOR THE RATIO (.201).
+    #
+    # Reported with a screenshot: a holding showing "168% of valued". A share
+    # of a portfolio cannot exceed 100%, and this one could reach any number.
+    # The numerator is the row REVALUED at a fresher stored price (the
+    # `fresher` branch above rewrites `usd = qty * price`); the denominator
+    # was `meta["total_usd"]`, the balance snapshot's own total, which is
+    # never revalued. So a token that had gone up 6.5x since the read divided
+    # a current value by a stale total. Measured on a seeded reproduction:
+    # 647.8%, with the shares summing to 648%.
+    #
+    # The denominator is now the sum of the very figures being shown, so the
+    # shares are a share of what the reader can see and always sum to 100%.
+    # The snapshot's own total is still carried, under its own name, because
+    # it answers a different question ("what was this wallet worth when we
+    # read it") and the two are RECONCILED rather than silently blended --
+    # `balance_total_usd` beside `valued_total_usd`, with `revalued` saying
+    # whether they can differ.
+    priced = [r for r in rows if r["value_at_read_usd"] is not None]
+    shown_total = sum(r["value_at_read_usd"] for r in priced) or None
+    snapshot_total = meta.get("total_usd")
     for r in rows:
-        r["portfolio_pct"] = (100.0 * r["value_at_read_usd"] / total
-                              if r["value_at_read_usd"] is not None and total
-                              else None)
+        # Only a row whose value is actually SHOWN gets a share. A row whose
+        # value is withheld (no price, or a read too old to value) had a
+        # percentage computed from `value_at_read_usd` anyway, so it printed
+        # a share of a total beside a value it refused to state.
+        r["portfolio_pct"] = (100.0 * r["value_at_read_usd"] / shown_total
+                              if (r.get("value_usd") is not None
+                                  and r["value_at_read_usd"] is not None
+                                  and shown_total) else None)
     held = [r for r in rows if r["held_state"] != "not_held"]
     costed = [r for r in held if r.get("cost_state") in ("measured", "partial")]
     # Only tokens can have an unknown cost; cash and the native coin cannot.
     unreal = [r["unrealised_usd"] for r in costed if r["unrealised_usd"] is not None]
+    # `valued_total_usd` is what the rows add up to NOW, so the page can never
+    # show a wallet worth less than one of its own holdings -- which is what
+    # the snapshot total did when a position had appreciated since the read.
+    revalued = bool(snapshot_total and shown_total
+                    and abs(shown_total - snapshot_total)
+                    > max(1.0, 0.01 * snapshot_total))
+    # A FLOOR IS NOT A TOTAL. A held row nobody would price is real value this
+    # sum does not contain, so the figure is "at least" -- the rule this
+    # module's own docstring opens with, applied to the number the fix above
+    # made authoritative.
+    unvalued = sum(1 for r in held if r.get("value_usd") is None)
     return {
         "rows": held[:limit], "all": rows,
-        "valued_total_usd": total if usable else None,
+        "valued_total_usd": shown_total if (usable or shown_total) else None,
+        "valued_is_floor": bool(unvalued),
+        "valued_floor_why": (
+            f"at least: {unvalued} holding{'' if unvalued == 1 else 's'} "
+            f"could not be priced and {'is' if unvalued == 1 else 'are'} not "
+            f"in this total" if unvalued else None),
+        "balance_total_usd": snapshot_total,
+        "revalued_since_read": revalued,
+        "totals_why": (
+            "The holdings are valued at the newest stored price, so they add "
+            "up to more than the balance read did. Both are shown: the read's "
+            "own total is what the wallet was worth when it was read."
+            if revalued else None),
         "source": "balances",
         "balance_source": src, "balance_at": meta.get("at"),
         "balance_age": age, "balance_complete": bool(meta.get("complete")),

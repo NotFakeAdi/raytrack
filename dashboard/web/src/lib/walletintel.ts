@@ -28,13 +28,19 @@ export const ACTIVITY_KINDS = [
   "STAKE", "LP", "MINT", "ALERT", "SIGHTING", "DEPLOY", "STATUS", "OTHER",
 ] as const;
 
-/** Server-side data states, mapped onto the dashboard's own nine words. */
+/** Server-side data states, mapped onto the dashboard's own words. */
 export const STATE_OF: Record<string, State> = {
   measured: "live",
   live: "live",
   partial: "insufficient",
   insufficient: "insufficient",
   not_measured: "not_measured",
+  // The question does not apply to this row -- the native coin and cash have
+  // no cost basis because they are what trades are PAID WITH (.201). Missing
+  // from this map, `not_applicable` fell through to "unknown", which reads as
+  // "no value, and no reason recorded for why not" about the one row whose
+  // reason is recorded and certain.
+  not_applicable: "not_applicable",
   stale: "stale",
   unavailable: "unavailable",
   unknown: "unknown",

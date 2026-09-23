@@ -16,6 +16,44 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.23.201",
+        "headline": "The wallet page tells you why, instead of looking broken",
+        "fixed": [
+            "<b>A holding could show more than 100% of the portfolio.</b> One "
+            "read \"168% of valued\". The holdings are re-valued at the "
+            "newest price but the total they were divided by was the older "
+            "balance read, so anything that had gone up since showed an "
+            "impossible share — and the wallet's total could come out lower "
+            "than a single thing it held. The shares now add up to 100%, and "
+            "both totals are shown when they differ.",
+            "<b>The chain's own coin was marked NOT MEASURED.</b> SOL — and "
+            "every stablecoin — read as though something had failed to "
+            "collect its cost, when there is no cost to collect: it is what "
+            "trades are paid with. Those rows now say NOT APPLICABLE.",
+            "<b>Cells told you to press Refresh where Refresh does nothing.</b> "
+            "Entry MC and MC now said \"press refresh\" on rows the refresh "
+            "is written to skip.",
+            "<b>A token nobody will price was labelled STALE</b>, as if a "
+            "reading had gone old, when no reading exists at all. It now says "
+            "UNAVAILABLE.",
+            "<b>A holding could show a live price and a cost and still say "
+            "its profit was NOT MEASURED.</b> Three different freshness rules "
+            "were being applied to one row.",
+        ],
+        "added": [
+            "<b>Every period now says why it shows what it shows.</b> Reported "
+            "with three screenshots: 5D, 30D and 90D were identical. They were "
+            "right — the wallet had one trade, 13 hours old, so every period "
+            "contains exactly it — and the sentence explaining that was being "
+            "worked out and then thrown away before it reached the screen. "
+            "Unrealised also says it is valued now, so it is clear why it does "
+            "not move when you change the period.",
+            "<b>A total that leaves something out says \"at least\"</b>, and "
+            "a holding whose buys were all unpriceable now says that, rather "
+            "than reading as though nobody had looked.",
+        ],
+    },
+    {
         "version": "2026.09.23.200",
         "headline": "Wallets get their category, and deployment alerts get graded",
         "added": [

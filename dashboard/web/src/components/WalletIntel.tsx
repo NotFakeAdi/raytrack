@@ -15,8 +15,8 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api";
 import {
-  Badge, Copy, DataState, Panel, Stat, Table, TokenLink, WalletLink,
-  ago, explorer, num, pct, short, stamp, usd,
+  Badge, Copy, DataState, Panel, type State, Stat, Table, TokenLink,
+  WalletLink, ago, explorer, num, pct, short, stamp, usd,
 } from "../lib/ui";
 import { LineChart } from "../lib/charts";
 import {
@@ -536,12 +536,16 @@ export function TopHoldings({ chain, h, address, onRefreshed }: {
               <PriceAge state={r.price_state} age={r.price_age} source={r.price_source} />
             </div>
             <dl className="holding-figures">
-              <div><dt>Unrealised</dt><dd><Money value={r.unrealised_usd} tone />
+              <div><dt>Unrealised</dt><dd><Money value={r.unrealised_usd} tone
+                state={(r.cost_state === "not_applicable" ? "not_applicable"
+                        : "not_measured") as State} missing={r.cost_why ?? undefined} />
                 {r.unrealised_usd != null && r.cost_coverage != null && r.cost_coverage < 0.95 && (
                   <span className="muted small"> on {Math.max(1, Math.round(r.cost_coverage * 100))}% costed</span>)}
               </dd></div>
               <div><dt>ROI</dt><dd>{r.roi_pct != null ? pct(r.roi_pct) : "—"}</dd></div>
-              <div><dt>Cost</dt><dd><Money value={r.cost_basis_usd} /></dd></div>
+              <div><dt>Cost</dt><dd><Money value={r.cost_basis_usd}
+                state={(r.cost_state === "not_applicable" ? "not_applicable"
+                        : "not_measured") as State} missing={r.cost_why ?? undefined} /></dd></div>
               <div><dt>Avg entry</dt><dd>
                 {r.avg_entry_usd != null ? `$${r.avg_entry_usd.toPrecision(3)}` : "—"}
               </dd></div>
@@ -550,14 +554,22 @@ export function TopHoldings({ chain, h, address, onRefreshed }: {
               </dd></div>
               <div><dt>Entry MC</dt><dd>
                 {r.entry_mcap != null ? <Cap value={r.entry_mcap} basis={r.entry_mcap_basis} />
-                  : <span className="muted small">{r.cost_state === "not_measured" ? "no buy seen" : "press refresh"}</span>}
+                  : <span className="muted small">{
+                      r.cost_state === "not_applicable" ? "not a position the ledger costs"
+                      : r.cost_state === "not_measured" ? "no buy seen"
+                      : "press refresh"}</span>}
               </dd></div>
               <div><dt>MC now</dt><dd>
                 {r.mcap_usd != null ? <Cap value={r.mcap_usd} basis="latest reading" />
-                  : <span className="muted small">press refresh</span>}
+                  : <span className="muted small">{
+                      r.native || r.cost_state === "not_applicable"
+                        ? "not tracked as a position" : "press refresh"}</span>}
               </dd></div>
               <div title={r.age_basis ?? undefined}><dt>Age</dt><dd>
-                {r.age_seconds != null ? dur(r.age_seconds) : <span className="muted small">no buy seen</span>}
+                {r.age_seconds != null ? dur(r.age_seconds)
+                  : <span className="muted small">{
+                      r.cost_state === "not_applicable"
+                        ? "the ledger does not age this" : "no buy seen"}</span>}
               </dd></div>
             </dl>
             {r.cost_why && <p className="muted small">{r.cost_why}</p>}
@@ -1527,21 +1539,36 @@ export function PnlPanel({ chain, address, p, horizon, onHorizon }: {
         <p className="muted">{custom ? "Pick a date range and press Show P&L." : "No figures for this period."}</p>
       ) : (
         <>
-          {view.state === "insufficient" && view.why && <div className="gap-note">{view.why}</div>}
+          {/* Every reason the server wrote, not only the refusal (.201).
+              `horizons` writes a `why` for three states: the refusal, "no
+              recorded trade in this period", and -- the one that answers the
+              report "it shows same data for 30d, 90d" -- "the wallet's whole
+              history was read, it is N days old, so this period covers all of
+              it". The last two were computed, shipped and dropped here, so
+              every window looked identically broken with nothing saying why. */}
+          {view.why && <div className="gap-note">{view.why}</div>}
           <div className="fin-hero">
             {box("Total P&L", <Money value={view.total} tone missing="needs a known cost" />)}
+            {/* A coverage hint needs something to cover: "0 of 0 sells with
+                a known cost" beside the words "no sells" reads as a broken
+                denominator rather than as nothing having been sold (.201). */}
             {box("Realised", view.realised != null ? <Money value={view.realised} tone />
                    : <span className="muted small">{view.sells ? "cost of the sold tokens unknown" : "no sells"}</span>,
-                 `${num(view.graded)} of ${num(view.sells)} sells with a known cost`)}
+                 view.sells ? `${num(view.graded)} of ${num(view.sells)} sells with a known cost` : undefined)}
+            {/* Said on the figure, not only in the panel subtitle: this is
+                what the open bags are worth NOW, so it does not move when the
+                window does -- half of why two windows look identical. */}
             {box("Unrealised", view.unrealised != null ? <Money value={view.unrealised} tone />
-                   : <span className="muted small">{view.unrealisedWhy || "no open position with cost and price"}</span>)}
+                   : <span className="muted small">{view.unrealisedWhy || "no open position with cost and price"}</span>,
+                 view.unrealised != null ? "open bags, valued now" : undefined)}
             {box("Trades", `${num(view.buys)} / ${num(view.sells)}`, "buys / sells")}
           </div>
           <div className="fin-line">
             <span className="fin-kv"><span className="muted">Volume</span> <b>{view.volume != null ? usd(view.volume) : "unpriced"}</b></span>
             {view.capital != null && <span className="fin-kv"><span className="muted">Bought</span> <b>{usd(view.capital)}</b></span>}
             {view.proceeds != null && <span className="fin-kv"><span className="muted">Sold for</span> <b>{usd(view.proceeds)}</b></span>}
-            <span className="fin-kv"><span className="muted">Win rate</span> <b>{view.winRate != null ? `${view.winRate.toFixed(0)}%` : view.graded ? "—" : "no graded exits"}</b></span>
+            <span className="fin-kv"><span className="muted">Win rate</span> <b>{view.winRate != null ? `${view.winRate.toFixed(0)}%` : view.graded ? "—" : "no graded exits"}</b>
+              {view.winRate != null && <span className="muted small"> of {num(view.graded)}</span>}</span>
             {view.best && <span className="fin-kv"><span className="muted">Best exit</span> <b className="ok">{usd(view.best.usd)}</b> {view.best.symbol ?? ""}</span>}
             {view.worst && !(view.best && view.best.token === view.worst.token && view.best.usd === view.worst.usd) && (
               <span className="fin-kv"><span className="muted">Worst exit</span> <b className={(view.worst.usd ?? 0) >= 0 ? "ok" : "bad"}>{usd(view.worst.usd)}</b> {view.worst.symbol ?? ""}</span>)}

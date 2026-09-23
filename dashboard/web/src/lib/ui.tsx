@@ -689,6 +689,9 @@ export function Missing({ signals }: { signals: string[] | undefined }) {
 //                      anything
 //   RATE LIMITED       refused for asking too often. No conclusion drawn.
 //   NO ROUTE           no trading route could be established
+//   NOT APPLICABLE     the question does not apply to this row at all. NOT a
+//                      failure to measure -- the native coin has no cost
+//                      basis because it is what trades are PAID WITH.
 
 export type State =
   | "live"
@@ -699,7 +702,8 @@ export type State =
   | "unsupported"
   | "insufficient"
   | "rate_limited"
-  | "no_route";
+  | "no_route"
+  | "not_applicable";
 
 export const STATE_WORD: Record<State, string> = {
   live: "LIVE",
@@ -711,6 +715,7 @@ export const STATE_WORD: Record<State, string> = {
   insufficient: "INSUFFICIENT DATA",
   rate_limited: "RATE LIMITED",
   no_route: "NO ROUTE",
+  not_applicable: "NOT APPLICABLE",
 };
 
 export const STATE_WHY: Record<State, string> = {
@@ -723,9 +728,11 @@ export const STATE_WHY: Record<State, string> = {
   insufficient: "Some data exists, but not enough for the number to mean anything.",
   rate_limited: "A provider refused us for asking too often. Nothing was concluded.",
   no_route: "No trading route could be established.",
+  not_applicable: "This does not apply to this row. Nothing failed, and there is nothing to collect.",
 };
 
 const STATE_TONE: Record<State, "ok" | "warn" | "bad" | "info" | "muted"> = {
+  not_applicable: "muted",
   live: "ok",
   stale: "warn",
   unknown: "muted",

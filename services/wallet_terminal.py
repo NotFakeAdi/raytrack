@@ -212,12 +212,19 @@ def balances_of(port: dict) -> dict:
     rows = port.get("holdings") or []
     if not rows or port.get("state") == "not_measured":
         return {}
+    # A FLOOR IS NOT A TOTAL (.201), which is this module's own oldest rule
+    # and was being broken right here: `usd_total or floor_usd` handed a
+    # known-incomplete figure to `canonical_holdings` under the name
+    # `total_usd`, and every share of portfolio was then computed against it
+    # and printed as if it were the whole. `floor_usd` is set precisely when
+    # `usdKnown` is False -- "at least this much" -- so it travels under its
+    # own name and the consumer decides what it may be used for.
     return {"balances": rows,
             "balance_meta": {"source": port.get("source"),
                              "at": port.get("read_at"), "age": port.get("age"),
                              "complete": bool(port.get("complete")),
-                             "total_usd": port.get("usd_total")
-                             or port.get("floor_usd")}}
+                             "total_usd": port.get("usd_total"),
+                             "floor_usd": port.get("floor_usd")}}
 
 
 def book_for(chain: str, addr: str) -> tuple[dict, dict]:

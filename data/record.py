@@ -110,7 +110,14 @@ def alert_intel(alert_id: int, hit: dict, intel: dict) -> None:
          engine.encode(buy.get("inputs_used") or None),
          engine.encode(buy.get("inputs_missing") or None),
          engine.encode(intel.get("aggregate") or None),
-         (intel.get("feature_version") or 1), repo._now(),
+         # From the module that OWNS the weights, not a caller's guess (.200).
+         # Nothing ever set this, so every scored alert in the store claims
+         # version 1 and no weight change can be told apart from another
+         # afterwards -- which is the whole basis of asking whether a change
+         # made the scores better. `signal_score` stamps its own version now;
+         # the outer dict still wins if a caller sets one deliberately.
+         (intel.get("feature_version") or sig.get("feature_version") or 1),
+         repo._now(),
          dorm.get("confidence"), dorm.get("classification"),
          dorm.get("verdict"), dorm.get("gap_sec"),
          dstats.get("median_gap_sec"), dstats.get("max_gap_sec"),

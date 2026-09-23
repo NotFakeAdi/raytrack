@@ -810,6 +810,36 @@ async def _send_one(send, chat_id, a: dict, dep_id: int,
                   "source": ev.get("source"),
                   "send_result": result, "send_error": err},
         quality=res.get("quality"), message_id=mid)
+
+    # And into the ONE gradeable alert ledger (.200). `deployment_alerts` is
+    # the deployment pipeline's own record and has no horizon schedule and no
+    # join to `alert_performance`, so every deployment alert this bot has ever
+    # sent was ungraded -- the outcome half of the loop simply did not exist
+    # for them, while every buy alert has been measured since `.138`.
+    # `repo.record_alert` schedules the horizons itself, so this is the whole
+    # of the wiring.
+    #
+    # Only a SENT alert: grading a card Telegram refused would measure a
+    # prediction nobody received, which is worse than not measuring it. The
+    # trigger figures stay NULL when the event did not carry them -- a
+    # pct_change computed against a fabricated trigger looks like a
+    # measurement and is not one.
+    if result == SEND_OK:
+        try:
+            from data import repo as _repo
+            _repo.record_alert(
+                ev.get("chain"), ev.get("token"), "deployment",
+                symbol=ev.get("symbol"), chat_id=chat_id, message_id=mid,
+                trigger_mcap=ev.get("fdv_usd"),
+                trigger_liquidity=ev.get("liq_usd"),
+                payload={"trigger": trigger, "score": sc.get("value"),
+                         "band": sc.get("band"),
+                         "deployer": res.get("deployer"),
+                         "source": ev.get("source")})
+        except Exception as e:                               # noqa: BLE001
+            # redact, like every other sink in this module: an exception from
+            # the store can carry a URL a key was in.
+            print("[deployintel grade]", type(e).__name__, redact(e)[:100])
     return result, err
 
 

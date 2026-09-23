@@ -57,6 +57,21 @@ SIGNAL_FALLBACK = 50.0
 # like a bad one.
 W_TYPE, W_BUY, W_WALLET = 0.30, 0.42, 0.28
 
+# Which set of weights and bands produced a score, stamped on every one.
+#
+# `alert_intel.feature_version` has existed since the intelligence engine
+# landed and nothing ever set it, so every scored alert in the store claims
+# version 1 (.200). That column is what makes calibration possible at all: it
+# is the only way to ask "did scores get better after the weights changed",
+# and without it every outcome ever measured sits in one undifferentiated
+# pool and a weight change can never be evaluated -- which is the difference
+# between a system that learns and one that merely records.
+#
+# BUMP THIS whenever W_TYPE/W_BUY/W_WALLET, SIGNAL_BASE or the band cuts
+# change. A version that does not move when the model moves is worse than no
+# version, because it claims two different models are one.
+FEATURE_VERSION = 2
+
 # Said on every score, and separately from it. 82/100 is an ordering over
 # events, not an 82% chance of anything -- calibrating it into a probability
 # needs outcomes this bot has not collected yet, and claiming one before then
@@ -308,6 +323,7 @@ def signal_score(*, labels: list, buy: dict | None,
                               "the signal the judge already reported",
             "reasons": reasons[:8],
             "not_a_probability": NOT_A_PROBABILITY,
+            "feature_version": FEATURE_VERSION,
         }
 
     total_w = sum(weights[k] for k in parts)
@@ -332,6 +348,7 @@ def signal_score(*, labels: list, buy: dict | None,
         "axes_missing": sorted(set(weights) - set(parts)),
         "reasons": reasons[:8],
         "not_a_probability": NOT_A_PROBABILITY,
+        "feature_version": FEATURE_VERSION,
     }
 
 

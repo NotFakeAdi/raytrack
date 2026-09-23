@@ -16,6 +16,27 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.23.200",
+        "headline": "Wallets get their category, and deployment alerts get graded",
+        "added": [
+            "<b>/walletcheck now tags the wallet</b> — 🐋 WHALE, 💰 RICH, "
+            "🛌 DORMANT, 🌱 FRESHIE — using the same bands as Discovery and "
+            "the dashboard, so the three never disagree. A wallet that is "
+            "both says both. A wallet that is none of them is left untagged "
+            "rather than given a label that means nothing, and a dormant "
+            "wallet shows how long it has been quiet so the tag has its "
+            "evidence beside it.",
+            "<b>Deployment alerts are measured like every other alert.</b> "
+            "They were the half of the alerts nobody was grading — no "
+            "horizons, no outcome, no way to ask whether they were any good. "
+            "Only alerts that actually sent are graded.",
+            "<b>Every score now records which model produced it</b>, so a "
+            "change to the scoring weights can be told apart from what came "
+            "before it. Without that, every result sits in one pile and no "
+            "change can ever be judged.",
+        ],
+    },
+    {
         "version": "2026.09.23.199",
         "headline": "See what the intelligence engine is holding",
         "added": [

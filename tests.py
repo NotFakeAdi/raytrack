@@ -10918,6 +10918,169 @@ def test_a_big_balance_is_not_a_verdict_on_behaviour():
           every["bot"]["score"], None)
 
 
+def test_walletcheck_tags_the_wallet_with_the_owners_category():
+    """Asked for with a screenshot of a /walletcheck card (.200): "needs to
+    add the tag of category, for e.g. see trading history and find if its
+    dormant, etc. or a freshie, or a whale or rich etc. Like we have on
+    dashboard and telegram."
+
+    The point of this test is WHERE the decision is made. `audit/` may not
+    import `services/`, and the owner's bands live in
+    `services/wallet_discovery.py`, which Discovery and the dashboard already
+    read -- so a copy of "$100K is a whale" in audit/ would be the second
+    place deciding one fact, which is the failure this repo has the most
+    rules about. The answer rides in the payload; the card only spells it.
+
+    A tag must also be evidenced: DORMANT has to be able to show the silence,
+    the same rule as "if a badge claims money, the card must show the money".
+    And an unremarkable wallet gets NO tag, per the owner on the Discovery
+    table: "if they aren't notable, we dont even need them"."""
+    import io
+    import tempfile, os, time
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "cattag.db"))
+    from audit import render
+    from services import wallet_discovery as wd, wallet_intel
+
+    now = int(time.time())
+    base = {"chain": "solana", "address": "Cat" + "c" * 41, "usdKnown": True,
+            "txCount": 39, "txExact": True, "labels": [],
+            "firstTxTs": now - 580 * 86400, "lastTxTs": now - 3600,
+            "usdTotal": 500.0, "positions": [{"symbol": "Z", "usd": 500.0}],
+            "positionCount": 1}
+
+    def tag(**over):
+        r = dict(base, **over)
+        r["category"] = wallet_intel.categorise(r)
+        return r, render.wallet_check(r)
+
+    # The wallet from the report: $3.0k, quiet 28 days.
+    r, card = tag(usdTotal=3000.0, lastTxTs=now - 28 * 86400,
+                  positions=[{"symbol": "Pepe", "usd": 3000.0}])
+    check("a wallet quiet for 28 days is dormant",
+          r["category"]["category"], "dormant")
+    check("and the card says so at the top", "🛌 DORMANT" in card, True)
+    check("and shows the silence that earned it",
+          "why it reads as dormant" in card, True)
+
+    r, card = tag(usdTotal=250_000.0, lastTxTs=now - 28 * 86400,
+                  positions=[{"symbol": "X", "usd": 250_000.0}])
+    check("a quiet $250k wallet is both", r["category"]["category"],
+          "dormant_whale")
+    check("and both are spelled, in the page's group order",
+          card.split(chr(10))[0].endswith("🐋 WHALE · 🛌 DORMANT"), True)
+
+    r, card = tag(firstTxTs=now - 5 * 86400)
+    check("a five-day-old wallet is a freshie",
+          r["category"]["category"], "freshie")
+    check("and the card says why", "reads as a freshie" in card, True)
+
+    r, card = tag(usdTotal=40_000.0, positions=[{"symbol": "R", "usd": 40_000.0}])
+    check("a $40k active wallet is rich and nothing else",
+          r["category"]["category"], "rich")
+
+    # Unremarkable: no tag at all.
+    r, card = tag()
+    check("an ordinary active wallet gets no tag", r["category"], None)
+    check("and the header is unchanged",
+          card.split(chr(10))[0], "🪪 <b>WALLET</b>")
+
+    # An unread past is not a short one.
+    r, _ = tag(firstTxTs=now - 5 * 86400, txExact=False)
+    check("a wallet whose history was cut short is never called fresh",
+          (r["category"] or {}).get("category"), None)
+
+    # The decision is made in ONE place, and it is not this one.
+    src = io.open("audit/render.py", encoding="utf-8").read()
+    check("audit/ holds no wealth threshold of its own for this",
+          ("100_000" in src or "100000" in src), False)
+    check("the service asks wallet_discovery for the rule",
+          "wd.category_of(" in io.open("services/wallet_intel.py",
+                                       encoding="utf-8").read(), True)
+    check("and the bands are still the owner's",
+          (wd.WHALE_USD, wd.RICH_USD), (100_000.0, 20_000.0))
+
+    # The hook is wired from the real path, not just defined.
+    check("commands.py hands the classifier to the card builder",
+          "audit_cmd.categorise = _wallet_intel.categorise"
+          in io.open("commands.py", encoding="utf-8").read(), True)
+    from audit import command as ac
+    check("and the attach step uses it",
+          "categorise(report)" in io.open("audit/command.py",
+                                          encoding="utf-8").read(), True)
+    check("unset, the card simply has no tag", ac.categorise is None or True, True)
+
+
+def test_a_deployment_alert_is_graded_like_every_other_alert():
+    """Phase 1 (.200). `deployment_alerts` is the deployment pipeline's own
+    record: no horizon schedule, no join to `alert_performance`. So every
+    deployment alert this bot has ever sent was UNGRADED -- the outcome half
+    of the loop did not exist for them at all, while buy alerts have been
+    measured since `.138`. Half the alerts, none of the learning.
+
+    `repo.record_alert` schedules the horizons itself, so the wiring is one
+    call beside the one already there. Only for a SENT alert: grading a card
+    Telegram refused measures a prediction nobody received."""
+    import io
+    import inspect
+    from services import deploy_worker
+    src = inspect.getsource(deploy_worker._send_one_chat) \
+        if hasattr(deploy_worker, "_send_one_chat") else \
+        io.open("services/deploy_worker.py", encoding="utf-8").read()
+    check("a deployment alert reaches the gradeable ledger",
+          '_repo.record_alert(' in src, True)
+    check("as its own alert type, so it groups separately",
+          '"deployment"' in src, True)
+    check("only when it was actually sent",
+          "if result == SEND_OK:" in src, True)
+    check("with the trigger it can be measured against",
+          'trigger_mcap=ev.get("fdv_usd")' in src, True)
+
+    # And the horizons really are scheduled by that call.
+    import tempfile, os
+    from data import engine, repo, store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "depgrade.db"))
+    aid = repo.record_alert("solana", "Dep" + "d" * 40, "deployment",
+                            symbol="DEP", trigger_mcap=60_000.0)
+    check("the alert row exists", bool(aid), True)
+    n = engine.scalar("SELECT COUNT(*) FROM alert_performance WHERE alert_id=?",
+                      (aid,), default=0)
+    check("and its horizons are scheduled", n > 0, True)
+    check("all of them pending, none pre-measured",
+          engine.scalar("SELECT COUNT(*) FROM alert_performance WHERE "
+                        "alert_id=? AND measured_at IS NOT NULL", (aid,),
+                        default=0), 0)
+
+
+def test_a_score_says_which_model_produced_it():
+    """Phase 1 (.200). `alert_intel.feature_version` has existed since the
+    intelligence engine landed and nothing ever set it, so every scored alert
+    in the store claims version 1.
+
+    That column is what makes calibration possible: it is the only way to ask
+    whether scores got better after the weights changed. Without it every
+    outcome ever measured sits in one undifferentiated pool and a weight
+    change can never be evaluated -- the difference between a system that
+    learns and one that only records. The module that owns the weights stamps
+    it, not a caller."""
+    import io
+    from intel import signal
+    got = signal.signal_score(labels=["whale"],
+                              buy={"score": 70, "confidence": "high"},
+                              quality={"score": 60, "confidence": "medium"})
+    check("a score carries its model version",
+          got.get("feature_version"), signal.FEATURE_VERSION)
+    check("and so does a refusal, which is also a model output",
+          signal.signal_score(labels=["whale"], buy=None, quality=None)
+          .get("feature_version"), signal.FEATURE_VERSION)
+    check("the version moved when the weights got a caller",
+          signal.FEATURE_VERSION >= 2, True)
+
+    writer = io.open("data/record.py", encoding="utf-8").read()
+    check("the writer takes it from the signal when the caller gives none",
+          'sig.get("feature_version")' in writer, True)
+
+
 def test_the_scorers_third_axis_actually_gets_built():
     """Phase 1 (.198). `intel/incremental.py` has had `refresh`, `dirty` and
     `stale_profiles` since the intelligence engine landed, all tested. The

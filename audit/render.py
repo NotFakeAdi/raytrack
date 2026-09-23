@@ -1783,9 +1783,38 @@ def check_keyboard(sid: str, page: str) -> dict:
     return {"inline_keyboard": [others[:2], others[2:]]}
 
 
+CATEGORY_WORDS = {"whale": "🐋 WHALE", "rich": "💰 RICH",
+                  "dormant": "🛌 DORMANT", "freshie": "🌱 FRESHIE"}
+
+
+def _category_tag(cat: dict | None) -> str | None:
+    """The owner's category for this wallet, as the card says it (.200).
+
+    Asked for with a screenshot: "add the tag of category ... Like we have on
+    dashboard and telegram". The DECISION is not made here -- `audit/` may not
+    import `services/`, and the bands belong to `services/wallet_discovery.py`
+    where Discovery and the dashboard already read them. The payload carries
+    the answer; this only spells it.
+
+    A combination is spelled out in full, in the group order the Discovery
+    page uses, so "dormant_whale" reads DORMANT · WHALE rather than inventing
+    a ninth word for it -- the owner rejected the combinations as tiles and
+    these are the four groups that survived.
+    """
+    if not isinstance(cat, dict) or not cat.get("category"):
+        return None
+    groups = cat.get("groups") or [cat["category"]]
+    words = [CATEGORY_WORDS.get(g, g.upper()) for g in groups]
+    return " · ".join(w for w in words if w) or None
+
+
 def _check_head(r: dict, brief: bool = True) -> list[str]:
     """Who this is, in two or three lines, on every page."""
     tiers = _badges(r.get("labels") or [])
+    tag = _category_tag(r.get("category"))
+    if tag:
+        # First, because it is the answer to "what kind of wallet is this".
+        tiers = [tag] + [t for t in tiers if t not in tag]
     L = [f"🪪 <b>WALLET</b> · {esc(' · '.join(tiers))}" if tiers else "🪪 <b>WALLET</b>",
          f"<code>{esc(r.get('address') or 'address not recorded')}</code>"]
     if not brief:
@@ -1870,6 +1899,17 @@ def _check_main(r: dict) -> str:
         _exact = r.get("txExact") is not False
         A.append(f"Transactions <b>{r['txCount']:,}{'' if _exact else '+'}</b>"
                  + ("" if _exact else " <i>— older history not read</i>"))
+    # The evidence for the tag at the top (.200). A badge that claims the
+    # wallet has gone quiet has to be able to show the silence, the same rule
+    # as "if a badge claims money, the card must show the money" -- and the
+    # money for WHALE/RICH is the MONEY section directly above.
+    _cat = r.get("category") if isinstance(r.get("category"), dict) else {}
+    if _cat.get("quiet_days") and "dormant" in (_cat.get("groups") or []):
+        A.append(f"Quiet for <b>{_gap_words(_cat['quiet_days'] * 86400)}</b>"
+                 " <i>— why it reads as dormant</i>")
+    elif _cat.get("fresh") and "freshie" in (_cat.get("groups") or []):
+        A.append("<i>Whole history is this short — why it reads as a "
+                 "freshie</i>")
     L.append(section("🕐", "ACTIVITY", A))
 
     # Part 41: what RayTrack itself holds. Absent (None) when the store could

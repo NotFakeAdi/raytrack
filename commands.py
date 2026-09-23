@@ -20,6 +20,9 @@ from audit import command as audit_cmd
 try:
     from services import wallet_intel as _wallet_intel
     audit_cmd.stored_record = _wallet_intel.stored_record
+    # .200: and the owner's category for the wallet itself, from the one
+    # module that owns those bands (services/wallet_discovery.py).
+    audit_cmd.categorise = _wallet_intel.categorise
 except Exception:                                            # noqa: BLE001
     pass
 # v36: /walletcheck is an explicit investigation -- a bounded history read runs

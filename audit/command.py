@@ -1327,16 +1327,32 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
 # that will not open) the card simply has no RayTrack section.
 stored_record = None
 
+# The owner's category for the wallet itself -- whale / rich / dormant /
+# freshie (.200, "add the tag of category ... Like we have on dashboard and
+# telegram"). Set by commands.py to `services.wallet_intel.categorise`, for
+# the same reason as the hook above: the bands belong to
+# `services/wallet_discovery.py` and `audit/` may not import it, so the one
+# rule is applied there and its ANSWER rides in the payload. Unset, the card
+# simply has no tag -- never a guess made from audit/'s own thresholds, which
+# would be the second place deciding one fact.
+categorise = None
+
 
 def _attach_record(report: dict) -> dict:
     """Put the stored record on a wallet report. Never the reason it fails."""
-    if stored_record is None or not isinstance(report, dict):
+    if not isinstance(report, dict):
         return report
-    try:
-        report["raytrack"] = stored_record(report.get("chain") or "solana",
-                                           report.get("address") or "")
-    except Exception:                                        # noqa: BLE001
-        report["raytrack"] = None
+    if stored_record is not None:
+        try:
+            report["raytrack"] = stored_record(
+                report.get("chain") or "solana", report.get("address") or "")
+        except Exception:                                    # noqa: BLE001
+            report["raytrack"] = None
+    if categorise is not None:
+        try:
+            report["category"] = categorise(report)
+        except Exception:                                    # noqa: BLE001
+            report["category"] = None
     return report
 
 

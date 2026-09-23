@@ -372,6 +372,85 @@ def refresh_all_discovery(limit: int = 2000, stale_after: int = 3600) -> int:
 
 
 @safe(None)
+@safe(None)
+def categorise(report: dict) -> dict | None:
+    """The owner's category for a wallet on its own, for /walletcheck (.200).
+
+    Asked for with a screenshot of a /walletcheck card: "needs to add the tag
+    of category ... see trading history and find if its dormant, etc. or a
+    freshie, or a whale or rich etc. Like we have on dashboard and telegram."
+
+    The rule is NOT restated here. `wallet_discovery` owns the owner's bands
+    (whale $100K+, rich $20K-$100K, crossed with dormant/freshie) and both
+    Discovery and the dashboard read them from there; a second copy in this
+    module is the drift the repo keeps writing rules about. This function only
+    translates what /walletcheck knows into the shape `category_of` reads.
+
+    Two differences from a scan holder, both stated rather than papered over:
+
+    * A scan measures dormancy as the gap BEFORE the buy it is reporting.
+      There is no buy here, so the gap is from the wallet's last activity to
+      now -- the same question ("has this wallet gone quiet") asked of the
+      present. Unknown last-activity is not a quiet wallet: no `lastTxTs`
+      means no dormancy claim at all.
+    * "Freshie" on a scan means this token was the wallet's first ever action.
+      Off a scan it can only mean the wallet itself is new, so it is claimed
+      only from a first-seen inside the same window, and never from a wallet
+      whose history was not fully read (`txExact` False) -- an unread past is
+      not a short one.
+    """
+    from services import wallet_discovery as wd
+    if not isinstance(report, dict):
+        return None
+
+    largest = None
+    for p in (report.get("positions") or []):
+        try:
+            v = float(p.get("usd"))
+        except (TypeError, ValueError):
+            continue
+        if largest is None or v > largest:
+            largest = v
+
+    now = int(time.time())
+    last = report.get("lastTxTs")
+    first = report.get("firstTxTs")
+    gap_days = ((now - int(last)) / 86400.0) if last else None
+    # An unread history is not a short one, so a wallet whose past was cut by
+    # the page budget is never called fresh.
+    fresh = bool(first and report.get("txExact") is not False
+                 and (now - int(first)) / 86400.0 <= FRESH_WALLET_DAYS)
+
+    metrics = {
+        "usd": largest,
+        "scan": {
+            "worth_usd": report.get("usdTotal"),
+            "stable_usd": report.get("stableUsd"),
+            "position_usd": largest,
+            "dormant_gap_days": gap_days,
+            "first_ever_action": fresh,
+        },
+    }
+    category = wd.category_of([], metrics)
+    if not category:
+        return None
+    tier = wd.size_tier(metrics)
+    return {
+        "category": category,
+        "groups": wd.groups_of(category),
+        "size_basis": tier[1] if tier else None,
+        "size_usd": tier[2] if tier else None,
+        "quiet_days": round(gap_days) if gap_days is not None else None,
+        "fresh": fresh,
+    }
+
+
+# A wallet whose whole history is this recent is new in its own right. Longer
+# than a scan's "first ever action" because that question is about one token
+# and this one is about the wallet.
+FRESH_WALLET_DAYS = 30
+
+
 def stored_record(chain: str, wallet: str) -> dict | None:
     """What RayTrack already holds on one wallet, for /walletcheck. Part 41.
 

@@ -56,11 +56,12 @@ from config import WEBHOOK_SECRET, TG_SECRET, CHAT_IDS
 client: httpx.AsyncClient | None = None
 _worker: asyncio.Task | None = None
 _deploy_worker: asyncio.Task | None = None
+_autonomous_worker: asyncio.Task | None = None
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    global client, _worker, _deploy_worker
+    global client, _worker, _deploy_worker, _autonomous_worker
     db.init()
     store.load_settings()
     # The durable store, opened and migrated on every boot. Idempotent, and it
@@ -133,7 +134,18 @@ async def lifespan(_: FastAPI):
     # and a deploy with no provider keys runs every job to FAILED/UNAVAILABLE
     # with the env var named -- it cannot fail the boot.
     _backfill_worker = asyncio.create_task(backfill_worker())
+    # The autonomous intelligence engine, beside the bot rather than inside it.
+    #
+    # It is started here like any other worker and is a dependency of NOTHING:
+    # no command imports it, and `AUTONOMOUS_ENGINE=0` makes its loop idle
+    # without touching the store, which is what proves the rest of the product
+    # does not rest on it. It observes, investigates and decides; it does not
+    # deliver. Delivery is the gate the bot already owns, installed below and
+    # off until somebody turns it on.
+    _autonomous_worker = asyncio.create_task(autonomous_worker())
     yield
+    if _autonomous_worker:
+        _autonomous_worker.cancel()
     _backfill_worker.cancel()
     # Shutdown. Anything the per-buy coalescing was holding is written first --
     # a graceful stop should lose nothing, and a redeploy is the common case.
@@ -2054,6 +2066,18 @@ try:
     from dashboard.api import router as _admin_router
     from dashboard.api import record_latency as _record_latency
     app.include_router(_admin_router)
+    # The autonomous subsystem's own routes, mounted on the APP rather than
+    # included into the admin router: that router already carries the
+    # /admin/api prefix and this one carries the whole path, so nesting them
+    # would serve every autonomous route at /admin/api/admin/api/autonomous.
+    # Mounted in its own try so the newest surface cannot cost the bot its
+    # existing admin API if it fails to import.
+    try:
+        from dashboard.autonomous_api import router as _auto_router
+        app.include_router(_auto_router)
+    except Exception as _e:                                  # noqa: BLE001
+        print("[admin] autonomous routes unavailable:",
+              type(_e).__name__, str(_e)[:120])
 
     @app.middleware("http")
     async def _admin_latency(request: Request, call_next):
@@ -2137,6 +2161,77 @@ async def backfill_worker() -> None:
         raise
     except Exception as e:                                   # noqa: BLE001
         print("[backfill worker]", type(e).__name__, str(e)[:120])
+
+
+async def autonomous_worker() -> None:
+    """The autonomous engine's loop, wrapped like every other worker here.
+
+    Wrapped rather than started directly so an import error or a bad pass can
+    never take the boot with it: this subsystem is additive, and a product
+    that will not start because its newest and least proven component threw is
+    the opposite of additive.
+    """
+    try:
+        from autonomous import engine as _auto
+        _auto.ALERT_SINK = _autonomous_alert_sink
+        await _auto.worker()
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:                                   # noqa: BLE001
+        print("[autonomous worker]", type(e).__name__, str(e)[:160])
+
+
+def autonomous_alerts_on() -> bool:
+    """Whether a confirmed autonomous finding may actually be sent.
+
+    OFF by default, and deliberately separate from `AUTONOMOUS_ENGINE`. The
+    engine earning its first alert and the bot posting its first unasked
+    message are two different decisions, and the second one is the owner's:
+    every card this bot sends unprompted goes through an approval gate, and a
+    brand new source of them starts silent so its verdicts can be read on the
+    dashboard before anybody's phone buzzes. Set AUTONOMOUS_ALERTS=1 to open
+    it; the engine keeps deciding either way, and /health counts what is
+    waiting.
+    """
+    return (os.environ.get("AUTONOMOUS_ALERTS") or "0").strip() in (
+        "1", "on", "true", "yes")
+
+
+def _autonomous_alert_sink(payload: dict):
+    """Hand one confirmed finding to the alert ledger the bot already owns.
+
+    This is the ONLY door between the autonomous engine and anything a person
+    sees, and it deliberately does not widen it: no recipient is chosen here,
+    no card is rendered here, and nothing is written to anybody's personal
+    tracking. `repo.record_alert` is the same function every other alert is
+    recorded through, so an autonomous finding is graded on the same horizons
+    as a tracked buy and shows up in the same outcome tables.
+    """
+    if not autonomous_alerts_on():
+        return None
+    try:
+        from data import repo as _repo
+        return _repo.record_alert(
+            payload.get("chain"), payload.get("token"), "autonomous",
+            symbol=payload.get("symbol"),
+            trigger_price=payload.get("price_usd"),
+            trigger_mcap=payload.get("market_cap_usd"),
+            trigger_liquidity=payload.get("liquidity_usd"),
+            payload=payload)
+    except Exception as e:                                   # noqa: BLE001
+        print("[autonomous sink]", type(e).__name__, str(e)[:120])
+        return None
+
+
+def _autonomous_health() -> dict:
+    """Never let the newest subsystem break the one window into the bot."""
+    try:
+        from autonomous import engine as _auto
+        out = _auto.health()
+        out["alerts_open"] = autonomous_alerts_on()
+        return out
+    except Exception as e:                                   # noqa: BLE001
+        return {"error": type(e).__name__}
 
 
 def _provider_health() -> dict:
@@ -2227,6 +2322,10 @@ async def health():
         # v35 providers and the backfill queue. Configured-or-not and states
         # only: an env var NAME can appear here, a value never can.
         "providers":   _provider_health(),
+        # The autonomous subsystem, reported even when switched off: "off" and
+        # "on but finding nothing" look identical from outside and are
+        # completely different problems.
+        "autonomous":  _autonomous_health(),
     }
     if state["lockdown"]:
         missing.append("LOCKDOWN IS ON (only the home rooms answer)")

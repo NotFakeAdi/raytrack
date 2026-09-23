@@ -42,6 +42,12 @@ export const GROUP_ORDER = [
   "Intelligence",
   "Wallets",
   "Deployments",
+  // The autonomous subsystem is its OWN group, not scattered through the
+  // ones above. It is a different thing from the rest of this dashboard --
+  // everything else reports what the bot did because somebody asked, and
+  // this reports what it decided on its own -- and the brief asked for it to
+  // be visibly grouped rather than mixed in.
+  "Autonomous",
   "System",
 ] as const;
 
@@ -103,6 +109,19 @@ export const PAGES: PageDef[] = [
     keywords: ["provider", "calls", "cost", "429"] },
   { path: "coverage", title: "Coverage", icon: "layers", group: "System",
     keywords: ["chains", "capabilities", "support"] },
+  { path: "autonomous", title: "Engine", icon: "cpu", group: "Autonomous",
+    keywords: ["autonomous", "agent", "engine", "intelligence", "control room"] },
+  { path: "autonomous/watchers", title: "Watchers", icon: "radar", group: "Autonomous",
+    keywords: ["autonomous", "watcher", "pool", "system watcher"] },
+  { path: "autonomous/events", title: "Events", icon: "pulse", group: "Autonomous",
+    keywords: ["autonomous", "event", "stream", "canonical"] },
+  { path: "autonomous/investigations", title: "Investigations", icon: "binoculars",
+    group: "Autonomous",
+    keywords: ["autonomous", "investigation", "evidence", "checkpoint"] },
+  { path: "autonomous/signals", title: "Signals", icon: "bolt", group: "Autonomous",
+    keywords: ["autonomous", "signal", "confirmed", "alert"] },
+  { path: "autonomous/health", title: "Engine Health", icon: "heart", group: "Autonomous",
+    keywords: ["autonomous", "health", "cost", "queue", "provider"] },
   { path: "database", title: "Database", icon: "database", group: "System",
     keywords: ["store", "tables", "rows", "postgres", "sqlite"] },
   { path: "users", title: "Users", icon: "users", group: "System",

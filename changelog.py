@@ -16,6 +16,39 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.24.202",
+        "headline": "RayTrack can now look for things on its own",
+        "added": [
+            "<b>A new Autonomous Intelligence section in the dashboard.</b> "
+            "Everything the bot decides to look at by itself lives there — "
+            "Engine, Watchers, Events, Investigations, Signals and Engine "
+            "Health — grouped on its own so the rest of the dashboard is "
+            "unchanged.",
+            "<b>It finds pools without being asked.</b> No /scan needed: it "
+            "reads the pool feed the bot already runs, decides which launches "
+            "are worth a look, and opens an investigation into those. "
+            "Everything it turns down is recorded with the reason, so you can "
+            "see what it passed over and why.",
+            "<b>An investigation gathers evidence over time instead of "
+            "starting over.</b> When the evidence is too thin to conclude, it "
+            "schedules another look rather than throwing the candidate away, "
+            "and keeps a timeline of what changed between looks.",
+            "<b>A launchpad is only named when there is proof.</b> A token "
+            "called PUMPKING was not launched on Pump.fun, and a swap routed "
+            "through Jupiter says nothing about where a token came from. "
+            "Without real evidence it says so rather than guessing.",
+            "<b>It cannot message you yet, on purpose.</b> The engine decides; "
+            "sending stays with the existing alert gate and is switched off "
+            "until you turn it on, so you can read its verdicts on the "
+            "dashboard first.",
+        ],
+        "changed": [
+            "<b>Nothing you use depends on it.</b> Every command, watch and "
+            "card works exactly as before with the engine switched off — "
+            "there is a test that proves it.",
+        ],
+    },
+    {
         "version": "2026.09.23.201",
         "headline": "The wallet page tells you why, instead of looking broken",
         "fixed": [

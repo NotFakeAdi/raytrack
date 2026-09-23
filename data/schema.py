@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 26
+SCHEMA_VERSION = 27
 
 
 # --------------------------------------------------------------- reference --
@@ -1267,6 +1267,144 @@ CREATE TABLE IF NOT EXISTS wallet_backfills (
 )"""
 
 
+# ------------------------------------------------ autonomous intelligence --
+#
+# The autonomous subsystem's OWN tables, and only the facts nothing else owns.
+#
+# Everything this engine reasons about already has a canonical owner and is
+# read from it: deployments from `deployments`, wallet money from the ledger,
+# funding from `funding_edges`, relationships from `wallet_relationships`,
+# market from the market services, alert outcomes from `alert_performance`.
+# What none of them holds is the engine's own working state -- what it has
+# SEEN, what it is LOOKING at, what it DECIDED and why -- so that is all these
+# four tables carry. A fifth table holding a second copy of a wallet's trades
+# would be the failure this whole boundary exists to prevent.
+#
+# Prefixed `autonomous_` so the isolation is visible in a table listing, and
+# so dropping the subsystem is dropping four tables and nothing else.
+
+# One row per normalized event, whatever door it came in through.
+#
+# `event_key` is a DETERMINISTIC fingerprint of the underlying fact, not of
+# the delivery: the same pool creation seen by the poller, then again by a
+# retry after a restart, then again by a backfill, produces one key and
+# therefore one row, one investigation and one decision. Without it a restart
+# during a burst duplicates every downstream consequence, which is the failure
+# mode the brief names first.
+TABLES["autonomous_events"] = """
+CREATE TABLE IF NOT EXISTS autonomous_events (
+  id            PK_,
+  event_key     TEXT_ NOT NULL UNIQUE,
+  chain         TEXT_ NOT NULL,
+  event_type    TEXT_ NOT NULL,
+  ts            INT_ NOT NULL,
+  observed_at   INT_ NOT NULL,
+  block_or_slot INT_,
+  tx_hash       TEXT_,
+  log_index     INT_,
+  wallet        TEXT_,
+  counterparty  TEXT_,
+  token         TEXT_,
+  contract      TEXT_,
+  pool          TEXT_,
+  deployer      TEXT_,
+  action        TEXT_,
+  amount        REAL_,
+  usd_value     REAL_,
+  price_usd     REAL_,
+  market_cap_usd REAL_,
+  liquidity_usd REAL_,
+  venue         TEXT_,
+  launchpad     TEXT_,
+  source        TEXT_ NOT NULL,
+  confidence    TEXT_,
+  data_state    TEXT_,
+  priority      REAL_ NOT NULL DEFAULT 0,
+  state         TEXT_ NOT NULL DEFAULT 'NEW',
+  filtered_why  TEXT_,
+  evidence      JSON_,
+  seen_count    INT_ NOT NULL DEFAULT 1,
+  last_seen_at  INT_
+)"""
+
+# The system's own watchers. NOT personal tracking: `personal.py` owns what a
+# person asked to follow and this owns what the machine looks at on its own.
+# Keeping them in separate tables is what makes "the engine must never
+# subscribe a user" enforceable rather than a convention.
+TABLES["autonomous_watchers"] = """
+CREATE TABLE IF NOT EXISTS autonomous_watchers (
+  watcher_id   TEXT_ PRIMARY KEY,
+  name         TEXT_ NOT NULL,
+  kind         TEXT_ NOT NULL,
+  scope_type   TEXT_ NOT NULL,
+  scope_id     TEXT_,
+  chain        TEXT_,
+  source       TEXT_,
+  venue        TEXT_,
+  event_types  JSON_,
+  status       TEXT_ NOT NULL DEFAULT 'ACTIVE',
+  config       JSON_,
+  priority     INT_ NOT NULL DEFAULT 5,
+  cooldown_s   INT_ NOT NULL DEFAULT 0,
+  created_at   INT_ NOT NULL,
+  updated_at   INT_ NOT NULL,
+  last_seen_at INT_,
+  last_error   TEXT_,
+  cursor       TEXT_,
+  next_check   INT_,
+  events_seen  INT_ NOT NULL DEFAULT 0
+)"""
+
+# One investigation per subject, carried across observations.
+#
+# `next_check_at` is the whole of the self-follow-up: a candidate with
+# insufficient evidence is not thrown away, it is scheduled. And the UNIQUE
+# key means a second event about the same subject JOINS the investigation
+# already open rather than starting a rival one -- the difference between an
+# engine that accumulates evidence and one that keeps starting over.
+TABLES["autonomous_investigations"] = """
+CREATE TABLE IF NOT EXISTS autonomous_investigations (
+  id             PK_,
+  investigation_key TEXT_ NOT NULL UNIQUE,
+  trigger_event_id  INT_,
+  entity_type    TEXT_ NOT NULL,
+  entity_id      TEXT_ NOT NULL,
+  chain          TEXT_ NOT NULL,
+  reason         TEXT_ NOT NULL,
+  status         TEXT_ NOT NULL DEFAULT 'QUEUED',
+  priority       REAL_ NOT NULL DEFAULT 0,
+  cost_budget    INT_ NOT NULL DEFAULT 0,
+  cost_spent     INT_ NOT NULL DEFAULT 0,
+  created_at     INT_ NOT NULL,
+  started_at     INT_,
+  updated_at     INT_ NOT NULL,
+  next_check_at  INT_,
+  attempt_count  INT_ NOT NULL DEFAULT 0,
+  observations   INT_ NOT NULL DEFAULT 0,
+  evidence       JSON_,
+  decision       TEXT_,
+  decision_why   TEXT_,
+  decided_at     INT_,
+  alert_id       INT_,
+  error          TEXT_
+)"""
+
+# What changed between one observation and the next. The "what changed?"
+# engine reads nothing else: each row is a diff the worker already computed,
+# so the answer never depends on re-deriving a past state that has moved.
+TABLES["autonomous_checkpoints"] = """
+CREATE TABLE IF NOT EXISTS autonomous_checkpoints (
+  id          PK_,
+  investigation_id INT_ NOT NULL,
+  ts          INT_ NOT NULL,
+  kind        TEXT_ NOT NULL,
+  summary     TEXT_,
+  changed     JSON_,
+  snapshot    JSON_,
+  cost        INT_ NOT NULL DEFAULT 0
+)"""
+
+
 INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_wallets_chain ON wallets(chain)",
     "CREATE INDEX IF NOT EXISTS ix_tokens_chain ON tokens(chain)",
@@ -1298,6 +1436,12 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_rel_b ON wallet_relationships(chain, wallet_b)",
     "CREATE INDEX IF NOT EXISTS ix_cluster_members ON cluster_members(chain, wallet)",
     "CREATE INDEX IF NOT EXISTS ix_profiles_computed ON wallet_profiles(computed_at)",
+    "CREATE INDEX IF NOT EXISTS ix_auto_events_ts ON autonomous_events(chain, ts)",
+    "CREATE INDEX IF NOT EXISTS ix_auto_events_state ON autonomous_events(state, priority)",
+    "CREATE INDEX IF NOT EXISTS ix_auto_events_token ON autonomous_events(chain, token)",
+    "CREATE INDEX IF NOT EXISTS ix_auto_inv_due ON autonomous_investigations(status, next_check_at)",
+    "CREATE INDEX IF NOT EXISTS ix_auto_inv_entity ON autonomous_investigations(entity_type, entity_id)",
+    "CREATE INDEX IF NOT EXISTS ix_auto_ckpt ON autonomous_checkpoints(investigation_id, ts)",
     "CREATE INDEX IF NOT EXISTS ix_trades_wallet_token ON trades(chain, wallet, token, ts)",
     # Asked by every "did a high score actually do better" question, which
     # is the one this table exists for.

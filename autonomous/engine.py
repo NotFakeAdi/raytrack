@@ -1,0 +1,795 @@
+"""The worker that drives the autonomous subsystem, and nothing else.
+
+One bounded pass, repeated. Every pass does the same four things in the same
+order, cheapest first, and each of them has a ceiling:
+
+    1. declare the system watchers                  (once per process)
+    2. run the watchers that are due                WATCHERS_PER_PASS
+    3. triage what they saw                         TRIAGE_PER_PASS
+    4. look again at the investigations due         INVESTIGATIONS_PER_PASS
+
+The order is the whole design. Solana alone produces around 55,000 new pools a
+day, so triage decides on the EVENT ROW ALONE -- no stored read, no provider
+call, no query per event -- and only the few that earn an investigation ever
+cost anything. Step 4 is stored reads only in this phase: it calls no provider
+at all, which is why `cost_spent` stays at zero and no budget is debited.
+
+What this module owns, and it is deliberately little:
+
+* the clock -- when a pass runs and what it is allowed to do
+* the TRIAGE RULES -- which event earns an investigation, and the reason
+  written against every one that does not
+* GATHERING the cheap evidence, from the modules that own each fact
+* HANDING a finding to the alert gate the bot already owns
+
+Everything else belongs to a neighbour and is called, never re-implemented:
+`events` normalises and marks, `watchers` holds the registry and its health,
+`pool_watcher` turns the stored feed into events and books its own cursor,
+`investigations` owns the queue, its checkpoints and its scheduling, and
+`decisions` is pure -- evidence in, verdict out. This file adds no second
+opinion about any of them, and none at all about wallet money, deployments,
+funding, relationships or market data, which have owners outside this package.
+
+Three rules it exists to keep, each of them a bug this codebase has paid for:
+
+**A dropped candidate is never dropped silently.** Every event triage rejects
+is marked FILTERED with the rule that rejected it. An engine whose rejections
+are invisible cannot be tuned, and nobody can tell "we decided no" from "we
+never looked" -- the same sentence this repo keeps relearning about failed
+reads.
+
+**Nothing here sends anything.** No Telegram call, no audience, no
+subscription, no write to `personal.py`. A verdict of ALERT builds a payload
+and hands it to the gate (`ALERT_SINK`, installed by the integration), which
+decides delivery, dedupe, cooldown and who hears it. With no gate installed
+the verdict is recorded as DECIDED and never as sent, because a performance
+row for a card nobody received grades a message that never existed.
+
+**Off means off.** With `AUTONOMOUS_ENGINE=0` the worker idles: no read, no
+write, no call. The check is inside the loop, so it takes effect on a running
+process rather than at the next redeploy.
+
+Nothing in the product imports this module. `worker` and `health` are the only
+two names the integration needs.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+
+from audit.redact import redact
+from data import repo
+from data.models import norm_address
+from data.repo import safe
+
+from . import contract as c
+from . import decisions, events, investigations, pool_watcher, watchers
+
+# ------------------------------------------------------------- the ceilings --
+#
+# Caps, not targets. The engine is allowed to fall behind -- a backlog is
+# visible on /health and costs nothing -- but it is never allowed to spend an
+# unbounded amount of one pass on one chain having a busy minute.
+WATCHERS_PER_PASS = c._int_env("AUTONOMOUS_WATCHERS_PER_PASS", 12)
+SWEEP_ROWS = c._int_env("AUTONOMOUS_SWEEP_ROWS", 200)
+TRIAGE_PER_PASS = c._int_env("AUTONOMOUS_TRIAGE_PER_PASS", 200)
+PROMOTIONS_PER_PASS = c._int_env("AUTONOMOUS_PROMOTIONS_PER_PASS", 25)
+INVESTIGATIONS_PER_PASS = c._int_env("AUTONOMOUS_INVESTIGATIONS_PER_PASS", 6)
+# How many wallets one token investigation reads. The buyers are the one
+# evidence block whose cost grows with the token's popularity.
+BUYERS_PER_LOOK = c._int_env("AUTONOMOUS_BUYERS_PER_LOOK", 25)
+
+POLL_S = float(c._int_env("AUTONOMOUS_POLL_S", 20))
+OFF_POLL_S = 60.0                   # how often a switched-off worker re-checks
+ERROR_BACKOFF_S = 30.0
+# A look that threw is rescheduled rather than failed: the subject did nothing
+# wrong, this pass did. `investigations.schedule` clamps it at both ends.
+ERROR_RETRY_S = 900
+# A finding the gate has not taken yet. Long enough that a missing gate is not
+# a busy loop, short enough that installing one is felt within the hour.
+GATE_RETRY_S = 1800
+
+# A candidate older than this was not seen in time to be worth anything: a pool
+# that opened six hours ago is history, not a signal.
+TRIAGE_MAX_AGE_S = c._int_env("AUTONOMOUS_TRIAGE_MAX_AGE_S", 6 * 3600)
+# Applied ONLY to an event that carries a liquidity reading. An event with no
+# reading is not a pool with no liquidity -- unknown is not zero, and filtering
+# on a missing number would reject exactly the launches nothing has priced yet.
+MIN_LIQUIDITY_USD = float(c._int_env("AUTONOMOUS_MIN_LIQ_USD", 1000))
+
+# The seam to the alert gate the bot already owns. The integration sets this;
+# this module never imports alerts.py, never picks a recipient and never posts.
+# A sink is called with one payload and returns the gate's alert id, or
+# anything falsy to say it did not go out.
+ALERT_SINK = None
+
+# What the engine has done since the process started. Counters, not a table:
+# what /health needs is "is it running and is it keeping up", and a write per
+# pass to answer that would be the problem.
+STATE: dict = {
+    "passes": 0, "last_pass_ts": None, "last_pass_ms": None, "last_pass": {},
+    "errors": 0, "last_error": None, "started_at": None, "seeded": None,
+    "enabled": None, "handed_off": 0, "awaiting_gate": 0,
+}
+
+# Which event type is a candidate for WHICH question. A type that is not here
+# is not promoted on its own and the event says so in `filtered_why`: a buy is
+# a buy, and a transfer is not even that (intel.md, "a token transfer is not a
+# trade"). A new type earns a line here rather than a special case in the loop.
+PROMOTES = {
+    c.POOL_CREATED: c.R_NEW_POOL,
+    c.LIQUIDITY_ADDED: c.R_NEW_POOL,
+    c.LIQUIDITY_REMOVED: c.R_LIQUIDITY_ANOMALY,
+    c.TOKEN_CREATED: c.R_NEW_DEPLOYMENT,
+    c.DEPLOYMENT: c.R_NEW_DEPLOYMENT,
+    c.WHALE_BUY: c.R_KNOWN_WHALE,
+    c.FRESHIE_BUY: c.R_KNOWN_FRESHIE,
+    c.DORMANT_REENTRY: c.R_DORMANT_REENTRY,
+    c.FUNDING: c.R_UNUSUAL_FUNDING,
+    c.CLUSTER_ACTIVITY: c.R_CLUSTER_FORMATION,
+    c.COORDINATED_ACTIVITY: c.R_CLUSTER_FORMATION,
+    c.BEHAVIOR_CHANGE: c.R_BEHAVIOR_CHANGE,
+    c.SMART_MONEY_LIKE_ACTIVITY: c.R_SMART_MONEY_LIKE,
+}
+
+# Whose story it is. A whale buying token X is an investigation of the WALLET;
+# a pool opening for X is an investigation of the TOKEN. Backwards, this opens
+# one investigation per buyer and none of the thing they all bought.
+WALLET_FIRST = frozenset({
+    c.WHALE_BUY, c.FRESHIE_BUY, c.DORMANT_REENTRY, c.FUNDING,
+    c.CLUSTER_ACTIVITY, c.COORDINATED_ACTIVITY, c.BEHAVIOR_CHANGE,
+    c.SMART_MONEY_LIKE_ACTIVITY,
+})
+
+# Which module actually feeds a watcher kind. A kind with no runner is a
+# registered watcher with nothing behind it, and health() counts it as exactly
+# that -- rather than the engine pretending a pass ran.
+#
+# A runner is called ONCE per pass however many rows of its kind are due,
+# because it finds and books its OWN row: `pool_watcher` owns `pool/all` and
+# advances that cursor itself. Calling it once per due row would sweep one feed
+# six times and count the same events six times over.
+RUNNERS = {c.POOL: pool_watcher.sweep}
+
+# What a verdict means for the row. The revisit CLOCK is not here: `decisions`
+# returns `next_check_seconds` and `investigations.schedule` clamps it, so a
+# third opinion about when to come back would be the drift this package keeps
+# writing tests against.
+OPEN_FOR = {
+    c.MONITOR: c.WATCHING,
+    c.WATCH: c.WATCHING,
+    # This phase reads the store and nothing else, so INVESTIGATE means "worth
+    # a provider read when there is a budget for one", not "read now".
+    c.INVESTIGATE: c.EVIDENCE_FOUND,
+    c.D_INSUFFICIENT: c.INSUFFICIENT_EVIDENCE,
+}
+TERMINAL_FOR = {
+    c.IGNORE: c.COMPLETED,
+    # A capability, not a failure: BNB and Robinhood can name a deployer and
+    # can never read its wallet (deploy-intel.md). Looking again changes
+    # nothing, so it settles rather than spinning.
+    c.BLOCKED: c.COMPLETED,
+}
+
+# The market service's words, in this package's vocabulary. PARTIAL means the
+# reading is current and a field is missing, which is CURRENT with a None in
+# it -- `decisions` already scores a missing number as missing. Mapping it to
+# anything worse would read a present pool as an unreadable one.
+MARKET_STATES = {"CURRENT": c.CURRENT, "PARTIAL": c.CURRENT,
+                 "STALE": c.STALE, "UNAVAILABLE": c.UNAVAILABLE}
+
+
+def _now() -> int:
+    return int(time.time())
+
+
+def _err(e: Exception) -> str:
+    """An exception as one short line, with anything key-shaped scrubbed."""
+    return f"{type(e).__name__}: {redact(e)[:120]}"
+
+
+# -------------------------------------------------------------- the watchers --
+
+def _run_watchers(m: dict, limit: int) -> None:
+    """Run each due watcher's runner once, and let the runner book itself."""
+    ran: set = set()
+    for w in watchers.due(limit=limit) or []:
+        runner = RUNNERS.get(w.get("kind"))
+        if runner is None:
+            # Registered and idle, which is a different thing from absent: the
+            # registry declares what the engine WANTS to watch, and this counts
+            # what nothing is feeding yet.
+            m["no_runner"] += 1
+            continue
+        if runner in ran:
+            continue
+        ran.add(runner)
+        got = runner(SWEEP_ROWS) or {}
+        m["watchers"] += 1
+        m["watcher_events"] += int(got.get("emitted") or 0)
+        m["watcher_rows"] += int(got.get("read") or 0)
+        if got.get("error"):
+            # Printed, never promoted to a verdict: Base's Blockscout refuses
+            # at random (evm-chains.md), and the runner has already recorded
+            # the health consequence on its own row.
+            m["sweeps_failed"] += 1
+            print("[autonomous sweep]", w.get("kind"), str(got["error"])[:160])
+
+
+# --------------------------------------------------------------- the triage --
+
+def _subject(ev: dict) -> tuple[str | None, str | None]:
+    """(entity_type, entity_id): the thing this event is about."""
+    chain = ev.get("chain") or ""
+    if (ev.get("event_type") or "") in WALLET_FIRST and ev.get("wallet"):
+        return "wallet", norm_address(chain, ev["wallet"])
+    for field in ("token", "contract", "pool"):
+        if ev.get(field):
+            # `token` and `contract` name the same subject on EVM, so both
+            # settle as a token: one asset must not hold two investigations.
+            return ("token" if field in ("token", "contract") else "pool",
+                    norm_address(chain, ev[field]))
+    if ev.get("wallet"):
+        return "wallet", norm_address(chain, ev["wallet"])
+    return None, None
+
+
+def _triage(ev: dict, now: int) -> tuple[str | None, str | None]:
+    """(reason to promote, why it was filtered) -- exactly one of the two.
+
+    Decided on the event row alone. No stored read, no provider call and no
+    query per event: this runs over everything five chains produce, so the cost
+    of one lookup here is the cost of the whole feed.
+    """
+    chain = ev.get("chain")
+    if not c.is_chain(chain):
+        return None, f"{chain or 'no chain'} is not one of the five chains"
+    etype = ev.get("event_type") or ""
+    reason = PROMOTES.get(etype)
+    if not reason:
+        return None, f"no rule promotes {etype or 'an unnamed event'} on its own"
+    ts = ev.get("ts")
+    if ts and now - int(ts) > TRIAGE_MAX_AGE_S:
+        return None, (f"{(now - int(ts)) // 3600}h old, past the "
+                      f"{TRIAGE_MAX_AGE_S // 3600}h triage window")
+    liq = ev.get("liquidity_usd")
+    # Only when there IS a reading. A missing one is not a pool with no
+    # liquidity, and rejecting it would throw away every launch nothing has
+    # priced yet -- the ones worth seeing first.
+    if liq is not None and float(liq) < MIN_LIQUIDITY_USD:
+        return None, (f"liquidity ${float(liq):,.0f} is under the "
+                      f"${MIN_LIQUIDITY_USD:,.0f} floor")
+    if not _subject(ev)[1]:
+        return None, "the event names no subject to investigate"
+    return reason, None
+
+
+def _triage_events(m: dict, limit: int, room: int, now: int) -> None:
+    promoted = 0
+    for ev in events.pending(limit) or []:
+        ev_id = ev.get("id")
+        try:
+            reason, why = _triage(ev, now)
+            if reason is None:
+                events.mark_filtered(ev_id, why)
+                m["filtered"] += 1
+            elif promoted >= room:
+                # Deferred, NOT filtered. Leaving it NEW is the honest record:
+                # this pass ran out of room, which is a different sentence from
+                # "we decided no", and the next pass picks it up.
+                m["deferred"] += 1
+                continue
+            else:
+                kind, ident = _subject(ev)
+                got = investigations.open_for(
+                    kind, ident, ev.get("chain"), reason=reason,
+                    trigger_event_id=ev_id,
+                    priority=float(ev.get("priority") or 0)) or {}
+                if got.get("id"):
+                    events.mark_promoted(ev_id)
+                    promoted += 1
+                    m["promoted"] += 1
+                    m["joined"] += 0 if got.get("new") else 1
+                elif got.get("state") == c.NOT_APPLICABLE:
+                    # The queue refused the subject itself, and its reason is
+                    # better than any this module could write.
+                    events.mark_filtered(ev_id, got.get("why") or
+                                         "the queue would not take this subject")
+                    m["filtered"] += 1
+                else:
+                    # The store would not take it. The event stays NEW: that is
+                    # our failure, not a verdict about the event.
+                    m["unstored"] += 1
+            m["triaged"] += 1
+        except Exception as e:                                   # noqa: BLE001
+            m["errors"] += 1
+            print("[autonomous triage]", ev_id, _err(e))
+
+
+# ----------------------------------------------------------- cheap evidence --
+#
+# Stored reads only, each from the module that owns the fact, shaped into the
+# blocks `decisions.assess` reads. Nothing here computes money, re-derives a
+# deployer, or keeps a copy of anything: a second ledger that disagrees with
+# the wallet page by a dollar is worse than no ledger at all.
+#
+# Every block carries the state of its own read. A source that could not be
+# read is UNAVAILABLE or NOT_MEASURED and NEVER a zero -- `decisions` scores an
+# unknown as unknown, but only if the caller tells it the truth about which it
+# was.
+
+@safe({"state": c.UNAVAILABLE, "why": "the market reading could not be read"})
+def _market_block(chain: str, token: str) -> dict | None:
+    """The newest STORED market reading. Never a fetch."""
+    from services import market_state as ms
+    from services import wallet_ledger as wl
+
+    row = (wl.market_map(chain, [token]) or {}).get(token) or {}
+    # `market_map` spells it `liq_usd` and `market_state` reads
+    # `liquidity_usd`. One translation, here, rather than a second market
+    # vocabulary living in this package.
+    reading = {"ts": row.get("ts"), "price_usd": row.get("price_usd"),
+               "mcap_usd": row.get("mcap_usd"),
+               "liquidity_usd": row.get("liq_usd"),
+               "source": row.get("source")}
+    described = ms.describe(reading)
+    return {"state": MARKET_STATES.get(described.get("state"), c.UNAVAILABLE),
+            "as_of": reading["ts"], "source": described.get("source"),
+            "why": described.get("why"),
+            "price_usd": reading["price_usd"],
+            "mcap_usd": reading["mcap_usd"],
+            "liquidity_usd": reading["liquidity_usd"],
+            # Nothing stored carries 24h volume, so it is absent rather than
+            # zero: `decisions` lists it in `missing` and scores without it.
+            "volume_usd": None}
+
+
+@safe({"state": c.UNAVAILABLE, "why": "the deployment record could not be read"})
+def _deployer_block(chain: str, token: str) -> dict | None:
+    from data import deploy_store as ds
+
+    deployer = ds.deployer_of(chain, token)
+    if not deployer:
+        # Never "it has no deployer". No pass has resolved one yet, which is a
+        # gap in our reading and not a fact about the token.
+        return {"state": c.UNKNOWN,
+                "why": "no pass has resolved this token's deployer"}
+    summary = ds.deployer_summary(chain, deployer) or {}
+    deploys = summary.get("deploys")
+    wallet = repo.get_wallet(chain, deployer) or {}
+    return {
+        "state": c.S_OBSERVED,
+        "as_of": _now(),
+        "address": deployer,
+        # This token's own deployment is in the count, and a row cannot be its
+        # own predecessor -- the rule `prior_deployments(before=)` enforces for
+        # the same reason.
+        "prior_deploys": (max(0, int(deploys) - 1) if deploys is not None
+                          else None),
+        "kept_deploys": summary.get("kept"),
+        "first_deploy": summary.get("first_deploy"),
+        # `audit/worth.py` decided this and wrote it; nothing here re-grades a
+        # wallet's worth.
+        "worth_usd": wallet.get("worth_usd"),
+        "worth_kind": wallet.get("worth_kind"),
+    }
+
+
+def _category(row: dict) -> str | None:
+    """The buyer's category, in the four words `decisions` knows.
+
+    `wallet_discovery.category_of` is the owner of this judgement and it needs
+    a live scan's cohorts, which a stored read does not have. So the label the
+    bot ALREADY alerted under is used, and where there is none the size bands
+    come from `wallet_discovery` itself rather than from a number written here.
+    A wallet with neither is left uncategorised: an unlabelled buyer is an
+    unknown one, not an ordinary one.
+    """
+    from services import wallet_discovery as wd
+
+    labels = " ".join(str(x) for x in (row.get("alert_types") or [])).lower()
+    if "whale" in labels:
+        return "whale"
+    if "dormant" in labels:
+        return "dormant"
+    if "fresh" in labels:
+        return "freshie"
+    worth = row.get("worth_usd")
+    if worth is None:
+        return None
+    if worth >= wd.WHALE_USD:
+        return "whale"
+    if worth >= wd.RICH_USD:
+        return "rich"
+    return None
+
+
+@safe(None)
+def _buyers_block(chain: str, token: str, limit: int) -> list | None:
+    """Who this token taught us about, from the observations already stored.
+
+    A list, so a failed read cannot carry a state of its own the way the other
+    blocks do -- it comes back None and is dropped, which `decisions` reads as
+    "no buyers were supplied". That is NOT_MEASURED there, never a token whose
+    buyers were ordinary.
+    """
+    from services import wallet_intel as wi
+
+    out = []
+    for row in wi.token_wallets(chain, token, limit=limit) or []:
+        pos = row.get("position") or {}
+        out.append({
+            "wallet": row.get("wallet"),
+            "category": _category(row),
+            # What it put in, from the positions the ledger built. None when
+            # nothing priced it -- an unpriced buy is not a $0 buy.
+            "usd": pos.get("cost_usd"),
+            "worth_usd": row.get("worth_usd"),
+        })
+    return out
+
+
+@safe({"state": c.UNAVAILABLE, "why": "the funding graph could not be read"})
+def _funding_block(chain: str, wallet: str) -> dict | None:
+    from intel import funding as fu
+
+    first = fu.first_funder(chain, wallet)
+    if not first:
+        return {"state": c.NOT_MEASURED,
+                "why": "no funding edge is recorded for this wallet -- funding "
+                       "is written for tracked wallets and backfills only"}
+    src = first.get("src")
+    # An exchange is not a relationship (intel.md): money out of a CEX says
+    # nothing about who a wallet knows, and counting it as a link makes every
+    # customer of one exchange each other's sibling. The edge carries the
+    # answer when its writer knew it; `known_services` -- the ONE list, through
+    # `intel.funding` -- decides when it does not.
+    flag = first.get("is_exchange")
+    service = (bool(flag) if flag is not None
+               else bool(src and fu.is_exchange(chain, src)))
+    return {"state": c.S_OBSERVED, "as_of": _now(),
+            "shared_funder": src, "is_service": service,
+            "fan_out": fu.fan_out(chain, src) if src else None,
+            "usd": first.get("usd"), "funded_at": first.get("ts")}
+
+
+@safe(None)
+def _cluster_block(chain: str, wallet: str) -> dict | None:
+    from intel import relations as rel
+
+    rows = rel.clusters_for(chain, wallet) or []
+    if not rows:
+        return {"state": c.NOT_MEASURED,
+                "why": "no cluster has been derived that names this wallet"}
+    best = rows[0]
+    # `relations.py` stops at possible / likely / strong and this passes its
+    # word through untouched. Restating it as a stronger one here would launder
+    # a claim that module deliberately refused to make.
+    return {"state": c.S_OBSERVED, "as_of": _now(),
+            "level": best.get("confidence"), "size": best.get("size"),
+            "kind": best.get("kind"), "clusters": len(rows)}
+
+
+def _evidence(inv: dict) -> dict:
+    """The cheap evidence for one investigation, in `decisions`' own shape."""
+    chain = (inv.get("chain") or "").strip().lower()
+    kind = (inv.get("entity_type") or "").lower()
+    ident = norm_address(chain, inv.get("entity_id") or "")
+    ev: dict = {"subject": {"type": kind, "id": ident, "chain": chain},
+                "gathered_at": _now(), "depth": "stored"}
+    if not c.is_chain(chain) or not ident:
+        ev["state"] = c.NOT_APPLICABLE
+        ev["why"] = "the investigation names no subject on a watched chain"
+        return ev
+    if kind in ("token", "pool"):
+        ev["market"] = _market_block(chain, ident)
+        ev["deployer"] = _deployer_block(chain, ident)
+        ev["buyers"] = _buyers_block(chain, ident, BUYERS_PER_LOOK)
+    elif kind == "wallet":
+        ev["funding"] = _funding_block(chain, ident)
+        ev["cluster"] = _cluster_block(chain, ident)
+        row = repo.get_wallet(chain, ident) or {}
+        # The wallet as its own buyer row, so one shape covers both subjects.
+        ev["buyers"] = [{"wallet": ident, "category": _category(row),
+                         "worth_usd": row.get("worth_usd"), "usd": None}]
+    else:
+        ev["state"] = c.NOT_APPLICABLE
+        ev["why"] = f"nothing cheap is defined for a {kind or 'nameless'} subject"
+    # A block that raised is None, and None is dropped rather than passed as an
+    # empty dict: `decisions` reads an empty block as "nothing was supplied",
+    # which is the truth, while a `{}` with a state would be a claim.
+    return {k: v for k, v in ev.items() if v is not None}
+
+
+# ------------------------------------------------------------ the hand-off --
+
+def _alert_payload(inv: dict, ev: dict, verdict: dict) -> dict:
+    """What the gate is handed. Facts and their states -- never a card.
+
+    Shaped for the gate's own recorder (`data/repo.py :: record_alert`), so it
+    can write the row without translating anything. The trigger figures are
+    carried ONLY when the market reading is CURRENT: a performance number
+    computed against a stale price looks like a measurement and is not one, and
+    `record_alert` leaves them NULL for exactly that reason.
+    """
+    market = ev.get("market") or {}
+    live = market.get("state") == c.CURRENT
+    subject = ev.get("subject") or {}
+    wallet = subject.get("id") if subject.get("type") == "wallet" else None
+    token = None if wallet else subject.get("id")
+    axes = verdict.get("axes") or {}
+    return {
+        "chain": inv.get("chain"),
+        "token": token,
+        "wallet": wallet,
+        "alert_type": f"autonomous_{(inv.get('reason') or 'finding').lower()}",
+        "trigger_price": market.get("price_usd") if live else None,
+        "trigger_mcap": market.get("mcap_usd") if live else None,
+        "trigger_liquidity": market.get("liquidity_usd") if live else None,
+        "market_state": market.get("state") or c.UNAVAILABLE,
+        "wallets": ([{"wallet": wallet, "labels": [],
+                      "worth_usd": (ev.get("buyers") or [{}])[0].get("worth_usd")}]
+                    if wallet else []),
+        "reason": inv.get("reason"),
+        "why": verdict.get("why"),
+        "axes": {k: (v or {}).get("value") for k, v in axes.items()},
+        "data_state": verdict.get("data_state"),
+        "missing": verdict.get("missing"),
+        "not_proof": verdict.get("not_proof"),
+        "investigation_id": inv.get("id"),
+        "investigation_key": inv.get("investigation_key"),
+        "evidence": ev,
+        "source": "autonomous",
+    }
+
+
+async def _hand_off(inv: dict, ev: dict, verdict: dict):
+    """Give the finding to the gate the bot already owns, and nothing else.
+
+    No Telegram call lives here and no audience is chosen here. With no sink
+    installed the verdict is recorded as DECIDED and not as sent -- the
+    investigation waits, and /health counts it as awaiting the gate, because
+    recording an alert nobody received would put a graded performance row
+    against a card that never existed.
+    """
+    sink = ALERT_SINK
+    if sink is None:
+        STATE["awaiting_gate"] += 1
+        return None, "no alert gate is installed to receive it, so nothing was sent"
+    got = sink(_alert_payload(inv, ev, verdict))
+    if asyncio.iscoroutine(got) or isinstance(got, asyncio.Future):
+        got = await got
+    if not got:
+        return None, "the alert gate did not send this one"
+    STATE["handed_off"] += 1
+    try:
+        return int(got), ""
+    except (TypeError, ValueError):
+        return None, ""
+
+
+# ----------------------------------------------------------------- the look --
+
+async def _look(inv: dict, m: dict) -> None:
+    """One investigation, one look: gather, assess, checkpoint, act.
+
+    The claim is taken by `investigations.claim`, which is atomic: a second
+    worker reading the same due page finds the row already taken and moves on.
+    """
+    inv_id = inv.get("id")
+    if not investigations.claim(inv_id):
+        m["contended"] += 1
+        return
+    ev = _evidence(inv)
+    verdict = decisions.assess(ev)
+    decision = verdict.get("decision")
+    why = verdict.get("why") or ""
+    seconds = verdict.get("next_check_seconds")
+    m["decisions"][decision] = m["decisions"].get(decision, 0) + 1
+
+    investigations.merge_evidence(inv_id, ev)
+    investigations.checkpoint(
+        inv_id, investigations.OBSERVATION, f"{decision}: {why}"[:300],
+        snapshot={"evidence": ev, "decision": decision,
+                  "axes": {k: (v or {}).get("value")
+                           for k, v in (verdict.get("axes") or {}).items()},
+                  "data_state": verdict.get("data_state")})
+
+    if decision == c.ALERT:
+        if inv.get("alert_id"):
+            # Already handed over once. Saying it again is the notification
+            # every ninety seconds about a thing that has not changed.
+            investigations.settle(inv_id, c.ALERTED, decision=decision, why=why)
+            return
+        alert_id, note = await _hand_off(inv, ev, verdict)
+        said = f"{why} -- {note}" if note else why
+        if alert_id:
+            investigations.settle(inv_id, c.ALERTED, decision=decision,
+                                  why=said, alert_id=alert_id)
+            m["handed_off"] += 1
+        else:
+            # Scheduled FIRST, then settled: `settle` leaves `next_check_at`
+            # alone for a state that is still open, so this ends as CONFIRMED
+            # with a clock on it rather than as a row that is due every pass.
+            investigations.schedule(inv_id, GATE_RETRY_S, note or why)
+            investigations.settle(inv_id, c.CONFIRMED, decision=decision,
+                                  why=said)
+            m["awaiting_gate"] += 1
+        return
+
+    if seconds is not None:
+        investigations.schedule(inv_id, int(seconds), why)
+        investigations.settle(inv_id, OPEN_FOR.get(decision, c.WATCHING),
+                              decision=decision, why=why)
+        m["rescheduled"] += 1
+        return
+
+    investigations.settle(inv_id, TERMINAL_FOR.get(decision, c.COMPLETED),
+                          decision=decision, why=why)
+    m["settled"] += 1
+
+
+# ----------------------------------------------------------------- the pass --
+
+def _cap(budget: dict | None, key: str, default: int) -> int:
+    try:
+        return max(0, int((budget or {}).get(key, default)))
+    except (TypeError, ValueError):
+        return default
+
+
+async def pass_once(budget: dict | None = None) -> dict:
+    """One bounded pass. Returns what it did, and never raises out of a row.
+
+    `budget` overrides the per-pass ceilings by name: {"watchers": 2,
+    "events": 50, "investigations": 1}. Each step is wrapped on its own, so a
+    watcher that throws does not cost the triage its turn and one unreadable
+    row does not stop the queue.
+    """
+    if not c.engine_enabled():
+        # Off is a state, not a failure: nothing is read and nothing is
+        # written, which is what makes the switch worth having.
+        STATE["enabled"] = False
+        return {"state": "OFF", "why": "AUTONOMOUS_ENGINE is switched off"}
+    STATE["enabled"] = True
+    if STATE["started_at"] is None:
+        STATE["started_at"] = _now()
+    t0 = time.perf_counter()
+    now = _now()
+    m: dict = {"state": "RAN", "watchers": 0, "watcher_events": 0,
+               "watcher_rows": 0, "sweeps_failed": 0, "no_runner": 0,
+               "triaged": 0, "promoted": 0, "joined": 0, "filtered": 0,
+               "deferred": 0, "unstored": 0, "looks": 0, "contended": 0,
+               "rescheduled": 0, "settled": 0, "handed_off": 0,
+               "awaiting_gate": 0, "decisions": {}, "errors": 0}
+
+    if STATE["seeded"] is None:
+        # Once per process. `seed_defaults` is an upsert that leaves running
+        # state alone, so this re-declares the same watchers on every boot
+        # without rewinding any of them.
+        try:
+            STATE["seeded"] = watchers.seed_defaults()
+        except Exception as e:                                   # noqa: BLE001
+            m["errors"] += 1
+            print("[autonomous seed]", _err(e))
+
+    try:
+        _run_watchers(m, _cap(budget, "watchers", WATCHERS_PER_PASS))
+    except Exception as e:                                       # noqa: BLE001
+        m["errors"] += 1
+        print("[autonomous watchers]", _err(e))
+
+    try:
+        _triage_events(m, _cap(budget, "events", TRIAGE_PER_PASS),
+                       _cap(budget, "promotions", PROMOTIONS_PER_PASS), now)
+    except Exception as e:                                       # noqa: BLE001
+        m["errors"] += 1
+        print("[autonomous triage]", _err(e))
+
+    try:
+        due = investigations.due(
+            limit=_cap(budget, "investigations", INVESTIGATIONS_PER_PASS))
+    except Exception as e:                                       # noqa: BLE001
+        m["errors"] += 1
+        print("[autonomous queue]", _err(e))
+        due = []
+    for inv in due or []:
+        try:
+            await _look(inv, m)
+            m["looks"] += 1
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:                                   # noqa: BLE001
+            m["errors"] += 1
+            print("[autonomous look]", inv.get("id"), _err(e))
+            # The subject did nothing wrong; this pass did. Rescheduled rather
+            # than failed, so one bad read does not retire an investigation.
+            investigations.schedule(inv.get("id"), ERROR_RETRY_S,
+                                    f"the look failed: {_err(e)}")
+        # The pass holds the event loop while it runs, and the webhook and the
+        # dashboard share it, so each look yields.
+        await asyncio.sleep(0)
+
+    m["ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+    STATE["passes"] += 1
+    STATE["last_pass_ts"] = _now()
+    STATE["last_pass_ms"] = m["ms"]
+    STATE["last_pass"] = m
+    STATE["errors"] += m["errors"]
+    return m
+
+
+async def worker(stop: asyncio.Event | None = None,
+                 poll: float = POLL_S) -> None:
+    """The long-lived loop. It idles, it backs off, and it never raises.
+
+    The off switch is checked EVERY iteration rather than at startup, so the
+    subsystem can be stopped on a live process by setting AUTONOMOUS_ENGINE=0
+    -- a redeploy to switch something off is a redeploy nobody does in the
+    minute they need it.
+    """
+    while not (stop and stop.is_set()):
+        if not c.engine_enabled():
+            if STATE["enabled"] is not False:
+                print("[autonomous] engine off (AUTONOMOUS_ENGINE)")
+            STATE["enabled"] = False
+            await asyncio.sleep(OFF_POLL_S)
+            continue
+        try:
+            m = await pass_once()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:                                   # noqa: BLE001
+            STATE["errors"] += 1
+            STATE["last_error"] = _err(e)
+            print("[autonomous]", STATE["last_error"])
+            await asyncio.sleep(ERROR_BACKOFF_S)
+            continue
+        busy = (m.get("promoted") or m.get("looks") or m.get("watcher_events"))
+        if busy:
+            print(f"[autonomous] events {m['watcher_events']} "
+                  f"promoted {m['promoted']} filtered {m['filtered']} "
+                  f"looked {m['looks']} in {m['ms']}ms")
+        # A busy pass comes straight back: a launch burst is the moment the
+        # queue must drain, and waiting a full poll through one would let the
+        # triage window close on the events that matter most.
+        await asyncio.sleep(1.0 if busy else poll)
+
+
+# --------------------------------------------------------------- the report --
+
+@safe({"state": c.UNAVAILABLE,
+       "why": "the engine's own health could not be read"})
+def health() -> dict:
+    """What /health and the dashboard say about this subsystem.
+
+    Counts and states, never an address and never a key. Each figure comes from
+    the module that owns it -- the queue's lateness from `investigations`, the
+    event counts from `events` -- so this page cannot disagree with the tables
+    it describes. It reads while the engine is switched off, because this is a
+    person asking what the backlog looks like rather than the engine acting on
+    its own.
+    """
+    status: dict = {}
+    for w in watchers.all() or []:
+        state = w.get("status") or c.UNKNOWN
+        status[state] = status.get(state, 0) + 1
+    return {
+        "enabled": c.engine_enabled(),
+        "passes": STATE["passes"],
+        "last_pass_ts": STATE["last_pass_ts"],
+        "last_pass_ms": STATE["last_pass_ms"],
+        "last_pass": STATE["last_pass"],
+        "errors": STATE["errors"],
+        "last_error": STATE["last_error"],
+        "started_at": STATE["started_at"],
+        "watchers_seeded": STATE["seeded"],
+        # Said plainly, because "decided ALERT" and "sent" are different
+        # sentences and this is the one that says which happened.
+        "alert_gate": "installed" if ALERT_SINK is not None else "not installed",
+        "handed_off": STATE["handed_off"],
+        "awaiting_gate": STATE["awaiting_gate"],
+        "watchers": status,
+        "events": events.counts(24),
+        "queue": investigations.metrics(),
+    }

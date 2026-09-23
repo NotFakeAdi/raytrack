@@ -11182,6 +11182,338 @@ def test_a_funding_cluster_is_written_now_that_funding_edges_have_writers():
           in io.open("services/coverage.py", encoding="utf-8").read(), False)
 
 
+def test_the_bot_works_with_the_autonomous_engine_switched_off():
+    """THE isolation test, and the reason the subsystem is shaped this way.
+
+    The autonomous engine is additive: it observes and decides beside the bot,
+    and nothing the bot does may rest on it. If a command, a card or a route
+    needed it, then the newest and least proven component in the codebase
+    would have become load-bearing for the product that already works.
+
+    Two halves. First, nothing that existed imports the package -- a fact
+    about the import graph, which is stronger than any runtime check. Second,
+    with AUTONOMOUS_ENGINE=0 a pass does NOTHING: no read, no write, no row.
+    """
+    import io
+    import os
+    from autonomous import contract as c
+
+    # 1. The import graph. `dashboard/autonomous_api.py` is part of the new
+    #    subsystem, so it is allowed; nothing else may be.
+    offenders = []
+    for root, dirs, files in os.walk("."):
+        dirs[:] = [d for d in dirs if d not in
+                   ("node_modules", "dist", "__pycache__", ".git", "autonomous")]
+        for fn in files:
+            if not fn.endswith(".py") or fn == "tests.py":
+                continue
+            path = os.path.join(root, fn)
+            if "autonomous_api" in fn:
+                continue
+            src = io.open(path, encoding="utf-8", errors="ignore").read()
+            for line in src.split("\n"):
+                # MODULE level only. An import inside a function is the safe
+                # shape, and app.py uses it deliberately: the worker wrapper
+                # reaches the package at call time, so a broken import there
+                # cannot take the boot with it. An UNINDENTED one would make
+                # the newest subsystem load-bearing for the process starting,
+                # which is the thing this test exists to forbid.
+                if line[:1] in (" ", "\t"):
+                    continue
+                t = line.strip()
+                if t.startswith("#"):
+                    continue
+                if t.startswith("from autonomous") or t.startswith("import autonomous"):
+                    offenders.append(f"{path}: {t[:60]}")
+    check("nothing outside the subsystem imports it at module level",
+          offenders, [])
+
+    # app.py reaches it only inside the worker it wraps, so a broken import
+    # cannot take the boot with it.
+    appsrc = io.open("app.py", encoding="utf-8").read()
+    check("app.py imports it inside a function, never at module scope",
+          "\nfrom autonomous import" in appsrc, False)
+    check("and the worker is wrapped so it cannot fail the boot",
+          "async def autonomous_worker()" in appsrc, True)
+
+    # 2. Off means off.
+    saved = os.environ.get("AUTONOMOUS_ENGINE")
+    os.environ["AUTONOMOUS_ENGINE"] = "0"
+    try:
+        import asyncio
+        import tempfile
+        from data import engine as dbe, store as ds
+        from autonomous import engine as auto
+        ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "auto_off.db"))
+        before = {t: dbe.scalar(f"SELECT COUNT(*) FROM {t}", default=0)
+                  for t in ("autonomous_events", "autonomous_watchers",
+                            "autonomous_investigations",
+                            "autonomous_checkpoints")}
+        out = asyncio.run(auto.pass_once())
+        check("a pass with the engine off reports OFF", out.get("state"), "OFF")
+        check("and says why", bool(out.get("why")), True)
+        after = {t: dbe.scalar(f"SELECT COUNT(*) FROM {t}", default=0)
+                 for t in before}
+        check("and writes nothing at all", after, before)
+        check("health still answers while it is off",
+              auto.health().get("enabled"), False)
+    finally:
+        if saved is None:
+            os.environ.pop("AUTONOMOUS_ENGINE", None)
+        else:
+            os.environ["AUTONOMOUS_ENGINE"] = saved
+
+
+def test_the_engine_observes_investigates_and_follows_up_on_its_own():
+    """The autonomous loop, end to end, with no /scan and no command.
+
+    This is the claim the whole subsystem exists to make: a pool appears in
+    the store the EXISTING feed already writes, and without anybody asking,
+    the engine notices it, opens an investigation, gathers what it can,
+    decides, and -- when the evidence does not settle it -- SCHEDULES
+    another look rather than discarding the candidate.
+
+    The second pass is the other half: running it again must not duplicate
+    the event, the investigation or the decision. An engine that re-detects
+    its own work every minute is a queue that never empties."""
+    import asyncio
+    import os
+    import tempfile
+    import time
+    from data import deploy_store, engine as dbe, store as ds
+    from autonomous import engine as auto, watchers
+
+    saved = os.environ.get("AUTONOMOUS_ENGINE")
+    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    try:
+        ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "auto_loop.db"))
+        check("the system watchers seed themselves", watchers.seed_defaults() > 0,
+              True)
+        # None of them is anybody's personal tracking.
+        check("and they are system watchers, in their own table",
+              dbe.scalar("SELECT COUNT(*) FROM autonomous_watchers", default=0) > 0,
+              True)
+
+        now = int(time.time())
+        deploy_store.record_deployment(
+            {"chain": "solana", "token": "Auto" + "t" * 40,
+             "source": "geckoterminal/new_pools", "kind": "pool_created",
+             "pool": "Auto" + "p" * 40, "deployed_at": now - 120,
+             "liq_usd": 24_000.0, "symbol": "AUTO"}, None)
+
+        one = asyncio.run(auto.pass_once())
+        check("the engine found it without anybody scanning",
+              one.get("watcher_events"), 1)
+        check("triaged it", one.get("triaged"), 1)
+        check("and it earned an investigation", one.get("promoted"), 1)
+        check("which was actually looked at", one.get("looks"), 1)
+
+        inv = dbe.one("SELECT * FROM autonomous_investigations LIMIT 1") or {}
+        check("the reason it was opened is persisted", inv.get("reason"),
+              "NEW_POOL")
+        check("with a decision", bool(inv.get("decision")), True)
+        check("and a sentence saying what carried it",
+              bool(inv.get("decision_why")), True)
+        # Thin evidence must not become a confident answer.
+        check("thin evidence is not a confident verdict",
+              inv.get("decision") in ("INSUFFICIENT_EVIDENCE", "MONITOR",
+                                      "WATCH", "IGNORE"), True)
+        if inv.get("decision") in ("INSUFFICIENT_EVIDENCE", "WATCH", "MONITOR"):
+            check("an unsettled candidate is scheduled, never discarded",
+                  bool(inv.get("next_check_at")), True)
+        check("and what it saw is checkpointed, so the next look builds on it",
+              dbe.scalar("SELECT COUNT(*) FROM autonomous_checkpoints",
+                         default=0) > 0, True)
+
+        # Idempotent.
+        two = asyncio.run(auto.pass_once())
+        check("a second pass re-detects nothing", two.get("watcher_events"), 0)
+        check("the event is still one row",
+              dbe.scalar("SELECT COUNT(*) FROM autonomous_events", default=0), 1)
+        check("and the investigation is still one",
+              dbe.scalar("SELECT COUNT(*) FROM autonomous_investigations",
+                         default=0), 1)
+
+        # Nothing was sent. The engine decides; the gate the bot already owns
+        # delivers, and no gate is installed in a test.
+        check("nothing was handed to an alert gate", two.get("handed_off"), 0)
+    finally:
+        if saved is None:
+            os.environ.pop("AUTONOMOUS_ENGINE", None)
+        else:
+            os.environ["AUTONOMOUS_ENGINE"] = saved
+
+
+def test_a_launchpad_needs_evidence_not_a_name_or_a_route():
+    """Jupiter ROUTING is not Jupiter Studio ATTRIBUTION, and a token called
+    PUMPKING was not launched on Pump.fun.
+
+    Most Solana swaps route through Jupiter, so reading a route as an origin
+    would relabel most of the chain with one wrong name -- and a wrong label
+    is worse than a blank, because it reads as a finding. A launchpad may be
+    claimed only from the creation program, the factory, the pool creation
+    instruction, the curve, or an index that looked at the chain and said so.
+    A pool's VENUE is not an origin either."""
+    from autonomous import pool_watcher
+    from intel import launchpads as L
+
+    def lp(row):
+        return pool_watcher.attribute(dict(row, chain="solana"))
+
+    good = lp({"protocol": "pump_fun", "protocol_confidence": L.CONF_VERIFIED,
+               "protocol_method": "program"})
+    check("a creation program proves it", good["launchpad"], "pump_fun")
+    prov = lp({"protocol": "meteora_dbc", "protocol_confidence": L.PROVIDER,
+               "protocol_method": "provider"})
+    check("so does an index that looked at the chain",
+          prov["launchpad"], "meteora_dbc")
+
+    for label, row in (
+            ("the pool's venue only",
+             {"protocol": "pump_fun", "protocol_confidence": L.WEAK,
+              "protocol_method": L.BY_VENUE}),
+            ("a token merely NAMED pump",
+             {"symbol": "PUMPKING", "name": "pump fun killer"}),
+            ("a swap routed through Jupiter",
+             {"venue": "jupiter", "dex": "jupiter"}),
+            ("nothing at all", {})):
+        got = lp(row)
+        check(f"{label} attributes nothing", got["launchpad"], None)
+        check(f"and {label} says why", bool(got["why"]), True)
+        check(f"and {label} is UNKNOWN, not a guess", got["data_state"],
+              "UNKNOWN")
+
+
+def test_one_fact_is_one_autonomous_event_however_it_arrives():
+    """The autonomous subsystem, phase 1. An event reaches this engine through
+    four doors -- a webhook, a poll, a provider backfill and a retry after a
+    restart -- and all four must resolve to ONE canonical event.
+
+    If they do not, a restart in the middle of a busy minute opens several
+    investigations into one pool, gathers the same evidence several times, and
+    sends several alerts about one thing. That is a visible product failure
+    caused by an invisible identity bug, which is why the key is a fingerprint
+    of the FACT and deliberately excludes the source that delivered it."""
+    from autonomous import contract as c
+
+    # An on-chain event is identified by its transaction and its index in it.
+    # Casing must not matter: EVM hashes arrive checksummed from one provider
+    # and lower-cased from another.
+    a = c.event_key("solana", c.POOL_CREATED, tx_hash="0xABC", log_index=3)
+    b = c.event_key("solana", c.POOL_CREATED, tx_hash="0xabc", log_index=3)
+    check("one transaction is one event, whatever the casing", a, b)
+    check("the source is not part of the identity",
+          c.event_key("solana", c.POOL_CREATED, tx_hash="0xabc", log_index=3,
+                      source="backfill"), a)
+    check("a different log index is a different event",
+          c.event_key("solana", c.POOL_CREATED, tx_hash="0xabc", log_index=4)
+          != a, True)
+    check("and so is a different chain",
+          c.event_key("base", c.POOL_CREATED, tx_hash="0xabc", log_index=3)
+          != a, True)
+
+    # An observation with no transaction -- a pool's liquidity as of a moment
+    # -- is identified by its subject and a TIME BUCKET, so polling every 60
+    # seconds inside a five minute bucket is one observation, not five.
+    p1 = c.event_key("solana", c.POOL_UPDATED, pool="P", ts=1000, bucket=300)
+    p2 = c.event_key("solana", c.POOL_UPDATED, pool="P", ts=1100, bucket=300)
+    p3 = c.event_key("solana", c.POOL_UPDATED, pool="P", ts=1500, bucket=300)
+    check("repeated polling inside one bucket is one observation", p1, p2)
+    check("the next bucket is a new one", p1 != p3, True)
+
+    # One open investigation per subject: a pool that is interesting for its
+    # deployer and then again because a whale bought is ONE investigation
+    # holding both facts, never two each holding half.
+    k = c.investigation_key("POOL", "Pool1", "solana")
+    check("the subject decides the investigation, not the trigger",
+          c.investigation_key("POOL", "Pool1", "solana"), k)
+    check("a different subject is a different investigation",
+          c.investigation_key("POOL", "Pool2", "solana") != k, True)
+
+
+def test_the_autonomous_vocabulary_has_one_spelling():
+    """This codebase has shipped the same bug twice -- readers filtering
+    `status='done'`, which nothing writes, and six readers filtering
+    `status='ok'`, which misses half the rows. Both were a vocabulary living
+    in more than one place.
+
+    So the autonomous subsystem's words live in `autonomous/contract.py` and
+    every module imports them. This pins the sets, and pins that the engine
+    can be switched OFF -- which is what makes the isolation testable."""
+    import os
+    from autonomous import contract as c
+
+    check("five chains and no others", c.CHAINS,
+          ("solana", "ethereum", "base", "bnb", "robinhood"))
+    check("an unsupported chain is not a chain", c.is_chain("polygon"), False)
+
+    for name, seq in (("event", c.EVENT_TYPES), ("decision", c.DECISIONS),
+                      ("investigation", c.INVESTIGATION_STATES),
+                      ("watcher", c.WATCHER_STATES), ("reason", c.REASONS),
+                      ("data state", c.DATA_STATES)):
+        check(f"the {name} vocabulary has no duplicate",
+              len(seq), len(set(seq)))
+
+    # The states a new event may JOIN must all be real states.
+    check("every open state is an investigation state",
+          set(c.OPEN_STATES) <= set(c.INVESTIGATION_STATES), True)
+    check("a finished investigation is not open",
+          c.COMPLETED in c.OPEN_STATES or c.ALERTED in c.OPEN_STATES
+          or c.FAILED in c.OPEN_STATES, False)
+
+    # Unknown is never zero, and a provider failure is never an absence.
+    for word in ("UNAVAILABLE", "NOT_MEASURED", "INSUFFICIENT_DATA",
+                 "NOT_APPLICABLE"):
+        check(f"{word} is a state the engine can report", word in c.DATA_STATES,
+              True)
+
+    # The off switch.
+    saved = os.environ.get("AUTONOMOUS_ENGINE")
+    try:
+        os.environ.pop("AUTONOMOUS_ENGINE", None)
+        check("the engine runs by default", c.engine_enabled(), True)
+        for off in ("0", "off", "false", "no"):
+            os.environ["AUTONOMOUS_ENGINE"] = off
+            check(f"and is off for {off!r}", c.engine_enabled(), False)
+    finally:
+        if saved is None:
+            os.environ.pop("AUTONOMOUS_ENGINE", None)
+        else:
+            os.environ["AUTONOMOUS_ENGINE"] = saved
+
+
+def test_a_launchpad_is_never_claimed_from_a_name_or_a_route():
+    """The brief is explicit and so is the failure it prevents: Jupiter
+    ROUTING is not Jupiter Studio ATTRIBUTION. Most Solana swaps route through
+    Jupiter, so reading a route as a launchpad would relabel most of the chain
+    with one wrong name -- and a wrong label is worse than none, because it
+    looks like a finding.
+
+    Attribution may come only from evidence: the creation program, the
+    factory, the pool creation instruction, the curve, launchpad metadata, or
+    a provider that names it. This pins the vocabulary and that the
+    subsystem carries no name-matching."""
+    import io
+    import os
+    from autonomous import contract as c
+
+    check("the launchpads are the approved list",
+          set(c.LAUNCHPADS),
+          {"pump_fun", "bonk_fun", "stonk_fun", "bags", "boop_fun",
+           "meteora_dbc", "jupiter_studio"})
+
+    # Nothing in the package may attribute from a symbol or a router name.
+    for fn in sorted(os.listdir("autonomous")):
+        if not fn.endswith(".py"):
+            continue
+        src = io.open(os.path.join("autonomous", fn), encoding="utf-8").read()
+        body = "\n".join(l for l in src.split("\n")
+                          if not l.strip().startswith("#"))
+        check(f"{fn} does not attribute a launchpad from a token symbol",
+              ('symbol' in body and 'launchpad' in body
+               and '.lower() ==' in body and 'pump' in body.lower()), False)
+
+
 def test_a_holdings_share_is_a_share_of_what_is_shown():
     """Reported with a screenshot (.201): a holding reading "168% of valued".
     A share of a portfolio cannot exceed 100%, and this one could reach any

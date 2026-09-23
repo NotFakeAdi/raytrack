@@ -33,6 +33,13 @@ import Coverage from "./pages/Coverage";
 import ApiUsage from "./pages/ApiUsage";
 import Health from "./pages/Health";
 import Database from "./pages/Database";
+import AutonomousEngine from "./pages/AutonomousEngine";
+import AutonomousWatchers from "./pages/AutonomousWatchers";
+import AutonomousEvents from "./pages/AutonomousEvents";
+import AutonomousInvestigations from "./pages/AutonomousInvestigations";
+import AutonomousInvestigation from "./pages/AutonomousInvestigation";
+import AutonomousSignals from "./pages/AutonomousSignals";
+import AutonomousHealth from "./pages/AutonomousHealth";
 import { RouteError } from "./components/ErrorBoundary";
 import "./styles.css";
 
@@ -98,6 +105,16 @@ const router = createBrowserRouter([
       { path: "api", element: <ApiUsage /> },
       { path: "health", element: <Health /> },
       { path: "database", element: <Database /> },
+      // Autonomous intelligence. Its own branch of the route table, as
+      // it is its own subsystem: nothing above depends on it and the
+      // pages below reach only /admin/api/autonomous.
+      { path: "autonomous", element: <AutonomousEngine /> },
+      { path: "autonomous/watchers", element: <AutonomousWatchers /> },
+      { path: "autonomous/events", element: <AutonomousEvents /> },
+      { path: "autonomous/investigations", element: <AutonomousInvestigations /> },
+      { path: "autonomous/investigations/:id", element: <AutonomousInvestigation /> },
+      { path: "autonomous/signals", element: <AutonomousSignals /> },
+      { path: "autonomous/health", element: <AutonomousHealth /> },
       { path: "*", element: <NotFound /> },
     ],
   },

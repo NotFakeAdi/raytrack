@@ -16,6 +16,26 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.24.209",
+        "headline": "A page for whether the records can be trusted",
+        "added": [
+            "<b>A Data Foundation page, under Autonomous.</b> The Patterns "
+            "pages say what the bot has noticed; this one answers the "
+            "question that comes first — is the record it noticed it from "
+            "sound? The relationship graph, what it saw against what it "
+            "decided, how much of the history it actually watched happen, "
+            "how many results are ripe enough to read, and whether the "
+            "queue is draining.",
+            "<b>Every label on it is a decision, not a result.</b> A token "
+            "held back for thin liquidity is a rule declining to look — it "
+            "is not a token that did badly, and the page says so on every "
+            "row rather than once in a footnote.",
+            "<b>/health now says how far the transfer repair has got</b>, so "
+            "a repair that has finished can be told apart from one that "
+            "never started.",
+        ],
+    },
+    {
         "version": "2026.09.24.208",
         "headline": "The records the bot learns from now agree with each other",
         "fixed": [

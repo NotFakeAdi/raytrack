@@ -11390,6 +11390,65 @@ def test_the_flag_repair_runs_by_itself_instead_of_waiting_to_be_called():
           wallet_intel.reconcile_funding_pass().get("examined"), 0)
 
 
+def test_health_says_how_far_the_flag_repair_has_got():
+    """"The repair exists" and "the repair has run" are different claims.
+
+    `/health` is the only window into the running bot that needs no admin
+    token, and until this number reached the top every unvisited row was
+    still carrying the old either-end meaning -- which is to say, still
+    excluded from the relationship graph. Without a number, a repair that
+    finished and one that never began look identical from outside.
+
+    It must not be a COUNT: `flags_at IS NULL` has no index, and /health is
+    polled.
+    """
+    from data import engine as dbe, repo, store as ds
+    from services import wallet_intel
+
+    _foundation_store("fnd_health")
+    now = int(time.time())
+    for i in range(12):
+        repo.record_funding("solana", {"src": "Hf%s" % str(i).zfill(41),
+                                       "dst": "Hd%s" % str(i).zfill(41),
+                                       "sig": "hh%d" % i, "ts": now, "usd": 9})
+    dbe.execute("UPDATE funding_edges SET flags_at=NULL", (), write=True)
+
+    ds._INTEL_CACHE["ts"] = 0
+    before = (ds._intel_counts() or {}).get("funding_flags") or {}
+    check("it says it is behind", before.get("state"), "CATCHING UP")
+    check("and by how much", before.get("behind"), 12)
+
+    wallet_intel.reconcile_funding_pass()
+    ds._INTEL_CACHE["ts"] = 0
+    after = (ds._intel_counts() or {}).get("funding_flags") or {}
+    check("and once it is done it says so", after.get("state"), "CAUGHT UP")
+    check("with nothing left behind", after.get("behind"), 0)
+
+    # Cheap by construction. A scan of `flags_at IS NULL` on fifty thousand
+    # rows, every poll, is the version of this that gets reverted.
+    seen = []
+    real = dbe.query
+
+    def spy(sql, *a, **kw):
+        seen.append(str(sql))
+        return real(sql, *a, **kw)
+
+    real_scalar = dbe.scalar
+
+    def spy_scalar(sql, *a, **kw):
+        seen.append(str(sql))
+        return real_scalar(sql, *a, **kw)
+
+    dbe.query, dbe.scalar = spy, spy_scalar
+    try:
+        ds._INTEL_CACHE["ts"] = 0
+        ds._intel_counts()
+    finally:
+        dbe.query, dbe.scalar = real, real_scalar
+    check("no statement scans the unindexed column",
+          any("flags_at IS NULL" in q for q in seen), False)
+
+
 def test_the_relationship_graph_has_a_writer_for_the_table_with_the_volume():
     """`wallet_relationships` read ZERO on production. Nothing was broken.
 

@@ -92,6 +92,28 @@ def _intel_counts() -> dict:
             rows[t] = engine.scalar(f"SELECT COUNT(*) FROM {t}", default=None)
         except Exception:                                    # noqa: BLE001
             rows[t] = None          # a missing table is not a zero
+    # How far the flag repair has got. Not a COUNT: `flags_at IS NULL` has no
+    # index and would scan fifty thousand rows on every poll. The cursor row
+    # and MAX(id) answer the same question off the primary key.
+    #
+    # It is here because "the repair exists" and "the repair has run" are
+    # different claims, and until this number reached the top every unvisited
+    # row was still carrying the old either-end meaning of `is_exchange` --
+    # which is to say, still excluded from the relationship graph. Without a
+    # number nobody can tell a repair that finished from one that never began.
+    try:
+        top = engine.scalar("SELECT MAX(id) AS n FROM funding_edges",
+                            default=0) or 0
+        got = engine.one("SELECT cursor_id FROM pattern_cursors WHERE job=?",
+                         ("funding:flags",)) or {}
+        through = int(got.get("cursor_id") or 0)
+        rows["funding_flags"] = {
+            "reconciled_through": through, "top": int(top),
+            "behind": max(0, int(top) - through),
+            "state": "CAUGHT UP" if through >= int(top) else "CATCHING UP",
+        }
+    except Exception:                                        # noqa: BLE001
+        rows["funding_flags"] = None    # unreadable is not finished
     _INTEL_CACHE["ts"], _INTEL_CACHE["rows"] = now, rows
     return rows
 

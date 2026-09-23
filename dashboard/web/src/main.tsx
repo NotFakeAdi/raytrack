@@ -46,6 +46,7 @@ import PatternDetail from "./pages/PatternDetail";
 import PatternCandidates from "./pages/PatternCandidates";
 import PatternArchetypes from "./pages/PatternArchetypes";
 import PatternAnomalies from "./pages/PatternAnomalies";
+import PatternFoundation from "./pages/PatternFoundation";
 import { RouteError } from "./components/ErrorBoundary";
 import "./styles.css";
 
@@ -131,6 +132,7 @@ const router = createBrowserRouter([
       { path: "patterns/candidates", element: <PatternCandidates /> },
       { path: "patterns/archetypes", element: <PatternArchetypes /> },
       { path: "patterns/anomalies", element: <PatternAnomalies /> },
+      { path: "patterns/foundation", element: <PatternFoundation /> },
       { path: "*", element: <NotFound /> },
     ],
   },

@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.24.206",
+        "headline": "The engine now stops when it has used its time",
+        "fixed": [
+            "<b>Re-examining its queue could hold everything else up for half a minute.</b> The work takes ten times longer against the live store than against a local one, so a fixed number of checks per round was safe in testing and far too many in production. It now works until its time is up and stops, leaving the rest of the queue exactly where it was — so the webhook and the dashboard are not waiting behind it.",
+        ],
+    },
+    {
         "version": "2026.09.24.205",
         "headline": "The engine was taking on more than it could read",
         "fixed": [
@@ -27,13 +34,12 @@ RELEASES = [
             "new candidates while it is behind, and retires ones nobody "
             "managed to look at inside six hours — saying so on the row "
             "rather than dropping them.",
-            "<b>A pass could hold everything else up for half a "
-            "minute.</b> While it read every source and re-examined its "
-            "queue, the webhook and the dashboard waited behind it. It now "
-            "steps aside between sources, asks for what it needs about a "
-            "whole page of deployers in two questions instead of three per "
-            "row, and stops when it has used its time — leaving the rest of "
-            "the queue exactly where it was for the next pass.",
+            "<b>A pass could hold everything else up for seventeen "
+            "seconds.</b> The first pass after a restart reads every source "
+            "at once, and while it did, the webhook and the dashboard waited. "
+            "It now steps aside between sources, and asks for what it needs "
+            "about a page of deployments in one question instead of three "
+            "per row.",
         ],
     },
     {

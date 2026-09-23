@@ -10918,6 +10918,174 @@ def test_a_big_balance_is_not_a_verdict_on_behaviour():
           every["bot"]["score"], None)
 
 
+def test_a_solana_relationship_can_be_read_back_after_it_is_written():
+    """Phase 1 (.197). `intel/relations.py` lower-cased every address it
+    touched -- `_pair`, `record`'s self-test, `co_trading`, `same_deployer`,
+    `cluster_from_funder`, `save_cluster` and `clusters_for`. That is correct
+    for EVM and destroys a Solana address, because base58 is case-sensitive.
+
+    So every Solana relationship was WRITTEN under a spelling no reader could
+    ever match: the row existed and `between()` returned nothing, on the chain
+    that carries almost all of this bot's traffic. The CORRELATE stage of the
+    agent loop was reading an empty result and concluding there was no
+    relationship -- the repo's oldest rule (a failed lookup is not a finding)
+    arriving through a casing bug.
+
+    data/models.py :: norm_address is the one place that knows which chains
+    may be folded, and this module asks it now."""
+    import tempfile, os
+    from data import engine, store as ds
+    from intel import relations
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "relcase.db"))
+
+    A = "So1anaWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    B = "So1anaWa11etBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+    relations.record("solana", A, B, "co_trading", 60.0, "likely",
+                     {"shared_tokens": 3})
+
+    # The lookup EVERY reader performs -- query_service.wallet_detail,
+    # wallet_intel, wallet_terminal, wallet_perf and the export all select
+    # `WHERE chain=? AND (wallet_a=? OR wallet_b=?)` with the caller's real
+    # address. That is the read the lower-cased write made impossible.
+    def seen(chain, addr):
+        return engine.query(
+            "SELECT kind FROM wallet_relationships WHERE chain=? AND "
+            "(wallet_a=? OR wallet_b=?)", (chain, addr, addr))
+
+    check("a solana relationship is found by the address it was written for",
+          [r["kind"] for r in seen("solana", A)], ["co_trading"])
+    check("from either side", [r["kind"] for r in seen("solana", B)],
+          ["co_trading"])
+    row = engine.one("SELECT wallet_a, wallet_b FROM wallet_relationships "
+                     "WHERE chain='solana'")
+    check("neither side was folded",
+          sorted([row["wallet_a"], row["wallet_b"]]), sorted([A, B]))
+
+    E1, E2 = "0x" + "A" * 40, "0x" + "b" * 40
+    relations.record("ethereum", E1, E2, "co_trading", 60.0, "likely", {})
+    erow = engine.one("SELECT wallet_a FROM wallet_relationships "
+                      "WHERE chain='ethereum'")
+    check("an EVM address is still lower-cased", erow["wallet_a"].islower(), True)
+    check("and is found however the caller spells it",
+          len(seen("ethereum", E1.lower())), 1)
+
+
+def test_one_relationship_score_means_one_thing():
+    """Phase 1 (.197). Two writers put two different units in
+    `wallet_relationships.score` for the SAME primary key: this module's
+    `co_trading`/`shared_funder` write 10-100, and
+    `services/wallet_intel.py :: derive_cotrading` writes a saturating
+    0.25-0.75. Whichever ran last decided what the number meant, and every
+    reader sorts and bands on it -- 0.75 sorts below 10, so the strongest
+    evidence ranked last.
+
+    Settled at the writer, because there are two callers and only one of them
+    can be checked by reading a file."""
+    import tempfile, os
+    from data import engine, store as ds
+    from intel import relations
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "relscale.db"))
+    A, B = "0x" + "a" * 40, "0x" + "b" * 40
+    C, D = "0x" + "c" * 40, "0x" + "d" * 40
+
+    def score(a, kind="co_trading"):
+        return engine.scalar(
+            "SELECT score FROM wallet_relationships WHERE chain='ethereum' "
+            "AND kind=? AND (wallet_a=? OR wallet_b=?)", (kind, a, a))
+
+    relations.record("ethereum", A, B, "co_trading", 0.75, "likely", {})
+    relations.record("ethereum", C, D, "co_trading", 85.0, "strong", {})
+    lo, hi = score(A), score(C)
+    check("a 0-1 score is stored on the same 0-100 scale", lo, 75.0)
+    check("a 0-100 score is unchanged", hi, 85.0)
+    check("and the stronger one sorts above the weaker", hi > lo, True)
+    relations.record("ethereum", A, B, "same_deployer", 140.0, "strong", {})
+    check("nothing is stored above 100", score(A, "same_deployer"), 100.0)
+
+
+def test_an_exchange_is_not_a_bundle():
+    """Phase 1 (.197). `audit/classify.py :: _flag_bundles` is the SECOND
+    same-slot shared-funder grouper in this repo, and it was the one with no
+    service exclusion -- `audit/coordination.py` has had one since `.155`.
+
+    An exchange hot wallet funds millions of addresses, so "these were funded
+    by the same address" is true of half a busy launch. Printed as a bundle it
+    is the claim the repo forbids: a coincidence reported as a finding."""
+    import io
+    from audit import classify, known_services
+
+    def holders(funder):
+        return [{"owner": "W" + str(i) + "w" * 40, "entrySlot": 1000,
+                 "funder": funder, "labels": [], "reasons": []}
+                for i in range(4)]
+
+    p = {"bundleSlotWindow": 1, "bundleMinGroup": 3, "bundleRequireShared": True}
+    real = holders("RealFunder" + "f" * 34)
+    classify._flag_bundles(real, p, "solana")
+    check("a real shared funder is a bundle",
+          all("bundle" in h["labels"] for h in real), True)
+
+    ex = next(iter(known_services.KNOWN_EXCHANGES.get("solana") or set()), None)
+    check("there is a known solana service to test against", bool(ex), True)
+    if ex:
+        rows = holders(ex)
+        classify._flag_bundles(rows, p, "solana")
+        check("wallets funded by a known service are not",
+              any("bundle" in h["labels"] for h in rows), False)
+    check("and the grouper uses the one service list",
+          "is_service" in io.open("audit/classify.py", encoding="utf-8").read(),
+          True)
+
+
+def test_every_outcome_reader_asks_the_one_place_that_decides():
+    """Phase 1 (.197). `repo.measured_sql()` exists because five readers once
+    filtered `status='done'`, a spelling nothing writes, so every outcome in
+    the dashboard read as ungraded while the bot was measuring perfectly.
+
+    Six readers had drifted back to the literal `status='ok'`, which misses
+    the legacy 'done' rows the constant deliberately still accepts -- so the
+    LEARN stage counted fewer measured alerts than the store holds. The fix is
+    the constant, not another literal."""
+    import io
+    bad = []
+    for path in ("data/repo.py", "data/performance.py", "data/followup.py",
+                 "services/query_service.py", "services/wallet_perf.py",
+                 "services/wallet_intel.py", "services/wallet_terminal.py"):
+        src = io.open(path, encoding="utf-8").read()
+        for lit in ("status='ok'", 'status="ok"', "status = 'ok'"):
+            if lit in src:
+                bad.append(path + ": " + lit)
+    check("no outcome reader hard-codes the status", bad, [])
+    from data import repo
+    check("and the one place still accepts both spellings",
+          repo.measured_sql(), "status IN ('ok','done')")
+    check("qualified by an alias when the query needs one",
+          repo.measured_sql("p"), "p.status IN ('ok','done')")
+
+
+def test_a_provider_error_never_carries_any_of_its_keys():
+    """Phase 1 (.197). `scrub` removed `key()` only -- the FIRST non-empty env
+    var of `self.env`. Etherscan reads ETHERSCAN_API_KEY or BSCSCAN_API_KEY;
+    with both set, an error quoting the second went untouched into
+    `last_error`, the logs and the coverage page. A key never leaves this
+    process, and a scrubber that knows about one of two keys does not enforce
+    that."""
+    import os
+    from providers import core
+    p = core.Provider("twokeys", ("FIRST_TEST_KEY", "SECOND_TEST_KEY"))
+    os.environ["FIRST_TEST_KEY"] = "aaa-first-secret"
+    os.environ["SECOND_TEST_KEY"] = "bbb-second-secret"
+    try:
+        out = p.scrub("failed for aaa-first-secret and bbb-second-secret")
+        check("the first key is gone", "aaa-first-secret" in out, False)
+        check("and so is the fallback key", "bbb-second-secret" in out, False)
+        check("and the message still says what happened",
+              out, "failed for *** and ***")
+    finally:
+        os.environ.pop("FIRST_TEST_KEY", None)
+        os.environ.pop("SECOND_TEST_KEY", None)
+
+
 def test_a_shared_exchange_funder_is_not_a_relationship():
     """Binance funds millions of wallets.
 
@@ -17257,8 +17425,13 @@ def test_co_trading_never_relates_a_crowd():
           any("far" in a or "far" in b for a, b in names), False)
     check("nothing is claimed above 'likely'",
           all(r["confidence"] in ("possible", "likely") for r in pairs), True)
+    # .197: one unit in this column. derive_cotrading still saturates at its
+    # own 0.75, and `relations.record` now stores that as 75 on the 0-100
+    # scale the module's other writers always used -- still capped below the
+    # 85 `same_deployer` scores, which is what "not an ownership claim" means
+    # here. See test_one_relationship_score_means_one_thing.
     check("or scored where it would read as ownership",
-          all(r["score"] <= 0.75 for r in pairs), True)
+          all(r["score"] <= 75.0 for r in pairs), True)
     check("running it again rewrites rather than accumulates",
           wallet_intel.derive_cotrading() >= 0
           and len(engine.query("SELECT 1 FROM wallet_relationships") or []),

@@ -201,6 +201,13 @@ def record_deployment(event: dict, resolution: dict | None = None,
     token = event.get("token")
     if not chain or not token:
         return None
+    # One spelling per token, per chain (.197). Both feeds write here -- the
+    # pool feed from GeckoTerminal and the mint scanner from an RPC log -- and
+    # they hand back EVM addresses in different casings, so the merge that
+    # this whole function exists to perform was silently creating two rows for
+    # one token. Solana is untouched: norm_address folds only the chains that
+    # may be folded.
+    token = norm_address(chain, token)
     res = resolution or {}
     src = event.get("source")
 

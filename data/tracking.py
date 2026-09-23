@@ -19,7 +19,7 @@ from __future__ import annotations
 import time
 
 from . import engine
-from .repo import safe
+from .repo import norm_address, safe
 
 # The states a subscription can be in, and the two that cost anything.
 #
@@ -176,6 +176,11 @@ def upsert(chat_id: int, chain: str, token: str, *, symbol=None,
     noisy subscription.
     """
     now = _now()
+    # Normalised at the CONSTRAINT, not in the verb above it (.197): `token`
+    # is half of UNIQUE (chat_id, chain, token) and the join key every check
+    # reads, so an EVM address arriving checksummed from one front end and
+    # lower-cased from the other is two subscriptions that both fire.
+    token = norm_address(chain, token)
     engine.execute(
         "INSERT INTO tracking(chat_id,chain,token,symbol,created_at,updated_at,"
         "starts_at,expires_at,status,intervals,events,thresholds,baseline,"

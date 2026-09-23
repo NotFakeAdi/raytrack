@@ -246,8 +246,11 @@ def test_a_crowd_is_not_a_relationship():
     assert not any("far" in a.lower() or "far" in b.lower()
                    for a, b in names), "wallets two months apart were related"
     # Never `strong`, and never `confirmed`: co-occurrence does not support a
-    # claim about ownership and a score that could reach 1.0 would read as one.
-    assert all(r["score"] <= 0.75 for r in pairs)
+    # claim about ownership and a score at the top of the scale would read as
+    # one. Stored on the module's single 0-100 scale since .197 -- the cap is
+    # the same cap, said in the one unit this column now holds, and stays
+    # below the 85 a `same_deployer` row scores.
+    assert all(r["score"] <= 75.0 for r in pairs)
     assert all(r["confidence"] in ("possible", "likely") for r in pairs)
 
 

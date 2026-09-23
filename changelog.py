@@ -16,6 +16,37 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.23.197",
+        "headline": "Phase 1: the correctness layer under the intelligence loop",
+        "fixed": [
+            "<b>Every Solana wallet relationship was written where nothing "
+            "could read it.</b> Addresses were lower-cased before storing, "
+            "which is right for Ethereum and destroys a Solana address "
+            "— so the connection between two Solana wallets was recorded "
+            "and then never found again, and the wallet page said there was "
+            "no relationship when there was one.",
+            "<b>Two kinds of relationship strength were being stored in one "
+            "column on different scales</b>, so the strongest evidence sorted "
+            "last. One scale now.",
+            "<b>Exchange-funded wallets were being called a bundle.</b> One "
+            "of the two bundle detectors had no exchange exclusion, so "
+            "wallets that merely withdrew from the same exchange were "
+            "reported as acting together.",
+            "<b>Alert outcomes were under-counted.</b> Six places asked for "
+            "graded alerts using a spelling that misses the older rows, so "
+            "win rates and medians were measured over less than the bot "
+            "actually holds.",
+            "<b>A token could be stored twice under two spellings</b> on "
+            "Ethereum, Base, BNB and Robinhood — once from the pool feed and "
+            "once from the mint scanner — and a tracking subscription could "
+            "be created twice for the same token.",
+        ],
+        "changed": [
+            "A provider error can no longer carry a second API key into the "
+            "logs where only the first was being removed.",
+        ],
+    },
+    {
         "version": "2026.09.23.196",
         "headline": "Cards with cents in them stopped arriving, and the idle providers now work",
         "fixed": [

@@ -9,6 +9,7 @@ Labels are not exclusive. A wallet can be fresh AND bundled AND insider-linked,
 which is the loudest signal there is. primary_label picks the most damning one
 for grouping; the full set is shown on the row.
 """
+from .known_services import is_service
 from .solana import dormancy_gap, waking_span
 
 DAY = 86400
@@ -187,7 +188,7 @@ def classify_all(holders: list[dict], token: dict, params: dict, insider_hops: d
     import time as _t
     now = int(_t.time())
 
-    _flag_bundles(holders, p)
+    _flag_bundles(holders, p, token.get("chain") or "solana")
 
     for h in holders:
         if deployer and h["owner"] == deployer:
@@ -278,11 +279,20 @@ def classify_all(holders: list[dict], token: dict, params: dict, insider_hops: d
     return holders
 
 
-def _flag_bundles(holders: list[dict], p: dict):
+def _flag_bundles(holders: list[dict], p: dict, chain: str = "solana"):
     """Wallets whose entries land in the same slot window as several others were
     almost certainly submitted together. With bundleRequireShared on, a shared
     funder is also required, which kills the false positives on a busy launch
     where unrelated buyers collide in one slot.
+
+    A SERVICE is not a shared funder (.197). This is the second same-slot,
+    shared-funder grouper in the codebase and it was the one without the
+    exclusion `audit/coordination.py` has had since `.155`: an exchange hot
+    wallet funds millions of addresses, so "these six were funded by the same
+    address" is true of half a busy launch and means nothing. The rule the
+    other grouper states is the rule here -- one service list
+    (`audit/known_services.py`), never a second, and never an address added
+    from volume.
     """
     buckets: dict[int, list[dict]] = {}
     for h in holders:
@@ -293,7 +303,8 @@ def _flag_bundles(holders: list[dict], p: dict):
     for group in buckets.values():
         if len(group) < p["bundleMinGroup"]:
             continue
-        funders = [h["funder"] for h in group if h.get("funder")]
+        funders = [h["funder"] for h in group
+                   if h.get("funder") and not is_service(chain, h["funder"])]
         shared = len(funders) > len(set(funders))
         if p["bundleRequireShared"] and not shared:
             continue

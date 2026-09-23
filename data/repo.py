@@ -933,6 +933,6 @@ def signal_performance(horizon: str = "24h", min_alerts: int = 1) -> list[dict]:
         "SUM(CASE WHEN p.pct_change > 0 THEN 1 ELSE 0 END) AS winners, "
         "MAX(p.pct_change) AS best, MIN(p.pct_change) AS worst "
         "FROM alert_performance p JOIN alerts a ON a.id=p.alert_id "
-        "WHERE p.horizon=? AND p.status='ok' AND p.pct_change IS NOT NULL "
+        "WHERE p.horizon=? AND " + measured_sql("p") + " AND p.pct_change IS NOT NULL "
         "GROUP BY a.alert_type HAVING COUNT(*)>=? ORDER BY avg_pct DESC",
         (horizon, min_alerts))

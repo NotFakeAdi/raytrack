@@ -272,12 +272,13 @@ def signal_performance(horizon: str = "24h") -> dict:
     understates a good signal and flatters a bad one by exactly the same
     amount, so it is not even a conservative error.
     """
+    from data import repo
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
     rows = engine.query(
         "SELECT a.alert_type AS kind, p.pct_change AS pct "
         "FROM alert_performance p JOIN alerts a ON a.id=p.alert_id "
-        "WHERE p.horizon=? AND p.status='ok' AND p.pct_change IS NOT NULL",
+        "WHERE p.horizon=? AND " + repo.measured_sql("p") + " AND p.pct_change IS NOT NULL",
         (horizon,))
     groups: dict[str, list] = {}
     for r in rows:
@@ -857,6 +858,7 @@ def score_vs_outcome(horizon: str = "24h", days: int = 90,
     measured in it -- three data points in the 80+ bucket would otherwise be
     the most persuasive and least reliable number on the whole dashboard.
     """
+    from data import repo
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
     cutoff = int(time.time()) - days * 86400
@@ -874,7 +876,7 @@ def score_vs_outcome(horizon: str = "24h", days: int = 90,
             "SELECT i.signal_score AS score, p.pct_change AS pct "
             "FROM alert_intel i JOIN alerts a ON a.id=i.alert_id "
             "JOIN alert_performance p ON p.alert_id=i.alert_id "
-            "WHERE p.horizon=? AND p.status='ok' AND p.pct_change IS NOT NULL "
+            "WHERE p.horizon=? AND " + repo.measured_sql("p") + " AND p.pct_change IS NOT NULL "
             f"AND i.signal_score IS NOT NULL AND a.triggered_at>=?{extra}",
             tuple(args))
     except Exception as e:
@@ -1164,6 +1166,7 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
     are a separate lazy call, because a page that exists is not a reason to
     read a million transfers.
     """
+    from data import repo
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
     from audit import chains
@@ -1195,7 +1198,7 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
             "SELECT a.alert_type AS kind, p.horizon AS horizon, "
             "p.pct_change AS pct FROM alert_performance p "
             "JOIN alerts a ON a.id=p.alert_id WHERE a.chain=? AND a.token=? "
-            "AND p.status='ok' AND p.pct_change IS NOT NULL", (chain, addr)):
+            "AND " + repo.measured_sql("p") + " AND p.pct_change IS NOT NULL", (chain, addr)):
         quality.setdefault(r["kind"], {}).setdefault(r["horizon"], []).append(
             float(r["pct"]))
     signal_quality = {kind: {h: _rates(v) for h, v in horizons.items()}
@@ -1774,6 +1777,7 @@ def performance_matrix(days: int = 90) -> dict:
     `signal_performance` would be six scans of the same join for the same
     rows; this is one, grouped in Python.
     """
+    from data import repo
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
     cutoff = int(time.time()) - days * 86400
@@ -1781,7 +1785,7 @@ def performance_matrix(days: int = 90) -> dict:
         "SELECT a.alert_type AS kind, p.horizon AS horizon, "
         "p.pct_change AS pct FROM alert_performance p "
         "JOIN alerts a ON a.id=p.alert_id WHERE a.triggered_at>=? AND "
-        "p.status='ok' AND p.pct_change IS NOT NULL", (cutoff,))
+        + repo.measured_sql("p") + " AND p.pct_change IS NOT NULL", (cutoff,))
     grouped: dict[str, dict[str, list]] = {}
     for r in rows:
         grouped.setdefault(r["kind"], {}).setdefault(r["horizon"], []).append(

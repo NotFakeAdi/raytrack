@@ -114,9 +114,21 @@ class Provider:
         return self._day_budget
 
     def scrub(self, text: str) -> str:
-        k = self.key()
+        """Every secret this provider could be holding, removed (.197).
+
+        It used to remove `key()` only, which is the FIRST non-empty env var
+        of `self.env` -- so with both `ETHERSCAN_API_KEY` and its
+        `BSCSCAN_API_KEY` fallback set, an error quoting the second went
+        through untouched into `last_error`, the logs and the coverage page.
+        The rule here is that a key never leaves this process, and a scrubber
+        that knows about one of two keys does not enforce it.
+        """
         text = str(text or "")
-        return text.replace(k, "***") if k else text
+        for name in self.env:
+            v = (os.environ.get(name) or "").strip()
+            if v:
+                text = text.replace(v, "***")
+        return text
 
     def _roll_day(self) -> None:
         d = _day()

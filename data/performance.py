@@ -117,7 +117,8 @@ def summary() -> dict:
             "SELECT COUNT(*) AS n FROM alert_performance WHERE status='pending'",
             default=0),
         "measured": engine.scalar(
-            "SELECT COUNT(*) AS n FROM alert_performance WHERE status='ok'",
+            "SELECT COUNT(*) AS n FROM alert_performance WHERE "
+            + repo.measured_sql(),
             default=0),
         "unreadable": engine.scalar(
             "SELECT COUNT(*) AS n FROM alert_performance WHERE status='unreadable'",

@@ -32,6 +32,7 @@ from __future__ import annotations
 import time
 
 from data import engine
+from data.models import norm_address
 
 from . import funding
 
@@ -51,24 +52,49 @@ FUNDER_FAN_OUT_MAX = 25
 LEVELS = ("possible", "likely", "strong")
 
 
-def _pair(a: str, b: str) -> tuple:
-    """Ordered, so one relationship is one row rather than two that disagree."""
-    x, y = (a or "").lower(), (b or "").lower()
+def _pair(chain: str, a: str, b: str) -> tuple:
+    """Ordered, so one relationship is one row rather than two that disagree.
+
+    Normalised per CHAIN, never lower-cased blindly (.197). This module used
+    `.lower()` on every address it touched, which is right for EVM and
+    destroys a Solana address: base58 is case-sensitive, so every Solana
+    relationship was WRITTEN under a spelling no reader could ever match --
+    `between`, `clusters_for` and the wallet page all look the row up by the
+    real address. The rows were there and unreachable, on the chain that
+    carries almost all of this bot's traffic. `data/models.py :: norm_address`
+    is the one place that knows which chains may be folded.
+    """
+    x, y = norm_address(chain, a), norm_address(chain, b)
     return (x, y) if x <= y else (y, x)
 
 
 def record(chain: str, a: str, b: str, kind: str, score: float,
            confidence: str, evidence: dict) -> None:
-    if not a or not b or a.lower() == b.lower():
+    """One relationship row. `score` is 0-100, normalised here (.197).
+
+    Two callers wrote two different units into this one column: this module's
+    own `co_trading` and `shared_funder` write 10-100, and
+    `services/wallet_intel.py :: derive_cotrading` writes a saturating
+    0.25-0.75 -- for the SAME primary key (chain, wallet_a, wallet_b, kind),
+    so whichever ran last decided what the number meant. Every reader sorts
+    and bands on it, and 0.75 sorts below 10. The unit is settled at the
+    writer rather than in each caller, because there are two callers and only
+    one of them can be checked by reading a file.
+    """
+    if not a or not b or norm_address(chain, a) == norm_address(chain, b):
         return
-    wa, wb = _pair(a, b)
+    score = float(score)
+    if 0.0 < score <= 1.0:
+        score *= 100.0
+    score = round(max(0.0, min(100.0, score)), 1)
+    wa, wb = _pair(chain, a, b)
     engine.execute(
         "INSERT INTO wallet_relationships(chain,wallet_a,wallet_b,kind,score,"
         "confidence,evidence,updated_at) VALUES(?,?,?,?,?,?,?,?) "
         "ON CONFLICT (chain,wallet_a,wallet_b,kind) DO UPDATE SET "
         "score=excluded.score, confidence=excluded.confidence, "
         "evidence=excluded.evidence, updated_at=excluded.updated_at",
-        (chain, wa, wb, kind, float(score), confidence,
+        (chain, wa, wb, kind, score, confidence,
          engine.encode(evidence), int(time.time())), write=True)
 
 
@@ -84,9 +110,10 @@ def shared_funder(chain: str, a: str, b: str) -> dict | None:
     fb = funding.first_funder(chain, b)
     if not fa or not fb:
         return None
-    if not fa.get("src") or fa["src"].lower() != (fb.get("src") or "").lower():
+    if not fa.get("src") or norm_address(chain, fa["src"]) != norm_address(
+            chain, fb.get("src") or ""):
         return None
-    src = fa["src"].lower()
+    src = norm_address(chain, fa["src"])
     if fa.get("is_exchange") or funding.is_exchange(chain, src):
         return None            # refused, not scored down
     n = funding.fan_out(chain, src)
@@ -121,7 +148,7 @@ def co_trading(chain: str, a: str, b: str, *, window: int = CO_TRADE_WINDOW,
         " AND ta.side = tb.side AND ABS(ta.ts - tb.ts) <= ? "
         "WHERE ta.chain=? AND ta.wallet=? AND tb.wallet=? AND ta.side='buy' "
         "GROUP BY ta.token",
-        (window, chain, (a or "").lower(), (b or "").lower()))
+        (window, chain, norm_address(chain, a), norm_address(chain, b)))
     if len(rows) < minimum:
         return None
     gaps = [int(r["gap"] or 0) for r in rows]
@@ -146,7 +173,7 @@ def same_deployer(chain: str, a: str, b: str) -> dict | None:
     rows = engine.query(
         "SELECT address, deployer FROM contracts WHERE chain=? AND "
         "address IN (?,?) AND deployer IS NOT NULL",
-        (chain, (a or "").lower(), (b or "").lower()))
+        (chain, norm_address(chain, a), norm_address(chain, b)))
     if len(rows) < 2:
         return None
     deployers = {r["deployer"] for r in rows if r.get("deployer")}
@@ -216,7 +243,7 @@ def cluster_from_funder(chain: str, funder: str, *,
     `shared_funder` is: a group of four thousand wallets sharing a hot wallet
     is not a fleet, it is an exchange's customer list.
     """
-    src = (funder or "").lower()
+    src = norm_address(chain, funder)
     if not src or funding.is_exchange(chain, src):
         return None
     n = funding.fan_out(chain, src)
@@ -251,7 +278,7 @@ def save_cluster(chain: str, cluster: dict) -> int | None:
         engine.execute(
             "INSERT INTO cluster_members(cluster_id,chain,wallet,role) "
             "VALUES(?,?,?,?) ON CONFLICT (cluster_id,chain,wallet) DO NOTHING",
-            (cid, chain, w.lower(), "member"), write=True)
+            (cid, chain, norm_address(chain, w), "member"), write=True)
     return cid
 
 
@@ -260,4 +287,4 @@ def clusters_for(chain: str, wallet: str) -> list[dict]:
         "SELECT c.id, c.kind, c.score, c.confidence, c.size, c.evidence "
         "FROM wallet_clusters c JOIN cluster_members m ON m.cluster_id = c.id "
         "WHERE c.chain=? AND m.wallet=? ORDER BY c.score DESC",
-        (chain, (wallet or "").lower()))
+        (chain, norm_address(chain, wallet)))

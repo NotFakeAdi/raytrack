@@ -40,6 +40,11 @@ def _ledger():
 CADENCE = {
     "build:event": 120,
     "build:alert": 300,
+    # Scans arrive when somebody types a contract, so this is frequent and
+    # cheap; the assessment reads rows the scan already wrote.
+    "build:scan": 120,
+    "assess": 180,
+    "cases": 3600,
     "outcomes": 180,
     "split": 1800,
     "train": 86400,
@@ -86,11 +91,14 @@ async def pass_once(now: int | None = None) -> dict:
     for job, run in (
             ("build:event", _build_events),
             ("build:alert", _build_alerts),
+            ("build:scan", _build_scans),
+            ("assess", _assess),
             ("outcomes", _outcomes),
             ("split", _split),
             ("settle", _settle),
             ("train", _train),
             ("predict", _predict),
+            ("cases", _cases),
     ):
         if left() <= 0:
             m["out_of_time"] = m.get("out_of_time", 0) + 1
@@ -128,6 +136,26 @@ def _build_events(now: int) -> dict:
 def _build_alerts(now: int) -> dict:
     return dataset.build_pass(limit=dataset.BUILD_PER_PASS,
                               origin=dataset.ORIGIN_ALERT, now=now)
+
+
+def _build_scans(now: int) -> dict:
+    return dataset.build_pass(limit=dataset.BUILD_PER_PASS,
+                              origin=dataset.ORIGIN_SCAN, now=now)
+
+
+def _assess(now: int) -> dict:
+    return dataset.assess_pass(limit=40, now=now)
+
+
+def _cases(now: int) -> dict:
+    """Re-examine the case library. Hourly, because nothing waits on it.
+
+    Every case is re-read rather than only the new ones: a case that was
+    NOT_RECONSTRUCTABLE last week becomes EVALUATION_ONLY the first time the
+    bot sees its token, and nothing else would notice.
+    """
+    from . import cases as lcases
+    return lcases.run_batch(limit=lcases.MAX_BATCH, now=now)
 
 
 def _outcomes(now: int) -> dict:

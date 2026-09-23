@@ -51,6 +51,9 @@ import Learning from "./pages/Learning";
 import LearningQuality from "./pages/LearningQuality";
 import LearningModels from "./pages/LearningModels";
 import LearningPredictions from "./pages/LearningPredictions";
+import ScanIntelligence from "./pages/ScanIntelligence";
+import LearningScanDetail from "./pages/LearningScanDetail";
+import CaseLab from "./pages/CaseLab";
 import { RouteError } from "./components/ErrorBoundary";
 import "./styles.css";
 
@@ -144,6 +147,9 @@ const router = createBrowserRouter([
       { path: "learning/quality", element: <LearningQuality /> },
       { path: "learning/models", element: <LearningModels /> },
       { path: "learning/predictions", element: <LearningPredictions /> },
+      { path: "learning/scans", element: <ScanIntelligence /> },
+      { path: "learning/scan", element: <LearningScanDetail /> },
+      { path: "learning/cases", element: <CaseLab /> },
       { path: "*", element: <NotFound /> },
     ],
   },

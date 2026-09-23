@@ -103,3 +103,55 @@ the arithmetic before `shadow_predict` learned to check).
   isolation tests forbid it. The maturity words are declared twice on
   purpose and `test_the_two_maturity_vocabularies_have_not_drifted` is the
   one place that checks they agree.
+
+## Scans as a population, and the case lab (phase 4.5)
+
+**`discovery_runs` IS the scan ledger and there is no second one.** Telegram
+reaches it through the `audit.command.record_scan` hook, the dashboard calls
+`start_run` directly, and `.165` exists because that history had split in two
+once already. The learning layer reads those rows on its own cursor --
+**there is no hook on the scan path** -- so a scan is never slowed by the
+fact that something might learn from it later, and `wallet_discovery.py`
+imports nothing from `learning/`. A test asserts both.
+
+**T0 for a scan is `finished_at`.** Everything the scan learned, it had
+learned by then; bounding on `started_at` would exclude the scan's own
+findings from its own assessment. A run still in flight has no finish stamp
+and is excluded rather than dated from its start.
+
+**The scan is about the TOKEN.** The wallets are what was found, not what was
+asked about, so the entity for the holdout wall is the contract. Splitting on
+the wallet would scatter one holder's scan appearances across a wall built
+for tokens.
+
+**Nine axes, never one score.** `learning/scan.py` reads what the scan
+already froze (`token_context`, and `discovery_wallets` with its own
+`observed_at`) plus the point-in-time families. It recomputes no business
+logic -- a second implementation of "is this wallet any good" would disagree
+with the first within a month. An UNKNOWN axis is not evidence against the
+token; it lowers coverage, which is printed. A reading is capped at CAUTION
+or INSUFFICIENT below `MIN_COVERAGE_FOR_A_VERDICT` or
+`MIN_WALLETS_FOR_A_VERDICT`, so a scan that saw almost nothing cannot come
+back confident either way.
+
+**An assessment is written once per version and never rewritten.** One that
+moved after the outcome arrived could not be evidence about what was said
+beforehand. A changed rule gets a new `ASSESSMENT_VERSION` and both remain.
+
+**A case label is a CLAIM and never a feature.** `learning_cases` and
+`learning_case_links` are absent from the cutoff registry, so a feature
+builder cannot read them at all, and a case is TRAINABLE only when a real
+observation PREDATES the operator's label -- otherwise the label is
+downstream of the record and an example built from it describes the answer.
+The other two states are EVALUATION_ONLY and NOT_RECONSTRUCTABLE, and both
+stay visible.
+
+**Validate a chain against the LIST, not `chains.get`**, which falls back to
+Solana for anything it does not know: `bitcoin,<a Solana address>` imported
+cleanly as a Solana case. And base58 excludes `0`, `O`, `I` and `l` -- four
+rounds of test fixtures were refused for containing them, correctly, before
+anybody suspected the fixtures.
+
+**`ScanDetail.tsx` was already taken** by the room's scan-diff page; the
+learning one is `LearningScanDetail.tsx`. Writing over it cost a restore
+from git.

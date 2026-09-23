@@ -35252,8 +35252,12 @@ def test_a_table_that_is_overwritten_in_place_cannot_be_read_as_of_anything():
 
     now = _learning_store("l_refused")
     cut = Cutoff(as_of=now)
+    # `cluster_members` left this list in .211: it now carries an
+    # `observed_at`, so membership IS answerable as-of for rows written
+    # since. Rows written before have NULL there and are excluded, which is
+    # a different and better answer than refusing the table.
     for table in ("wallets", "wallet_profiles", "positions",
-                  "alert_performance", "cluster_members", "wallet_scores"):
+                  "alert_performance", "wallet_scores"):
         raised = False
         try:
             cut.rows(table, "*")
@@ -36011,6 +36015,662 @@ def test_the_learning_layer_is_additive_and_the_alert_path_cannot_reach_it():
                 readers.append(path)
     check("and no module outside the layer reads the prediction log",
           readers, [])
+
+
+# ============================================================================
+# Phase 4.5: scans as observations, and the case lab.
+#
+# The scan ledger already existed -- `discovery_runs`, written by Telegram
+# and the dashboard alike. What is new is reading it as a learning
+# population, freezing a shadow assessment beside each run, and giving an
+# operator a way to hand over cases without the labels reaching a feature.
+# ============================================================================
+
+
+def _scan_store(name: str):
+    import os
+    import tempfile
+    import time
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), f"{name}.db"))
+    return int(time.time())
+
+
+def _scan_payload(token: str, now: int, *, holders=20, mcap=820_000.0,
+                  liquidity=64_000.0, price=0.082):
+    """What a scanner hands `record_scan`. Nothing here touches a network.
+
+    NOT `_scan_result`: that name already belongs to the scan-diff tests,
+    with a different signature, and taking it made six of them fail with a
+    TypeError. A module-level helper in a 36,000-line test file is a global.
+    """
+    return {
+        "token": {"chain": "solana", "mint": token, "symbol": "FIX",
+                  "name": "Fixture"},
+        "market": {"marketCap": mcap, "liquidityUsd": liquidity,
+                   "priceUsd": price},
+        "stats": {"uniqueOwners": holders, "apiCalls": 7},
+        "holders": [{
+            "owner": "SW%s" % str(i).zfill(41), "rank": i + 1,
+            "positionUsd": 5000.0 - i * 90, "uiAmount": 1000.0, "pct": 1.2,
+            "usdTotal": 120_000.0 - i * 3000, "usdKnown": True,
+            "txCount": 40 + i, "buys": 20, "sells": 6,
+            "entryMcap": 250_000.0, "entryTs": now - 20 * 86400,
+            "entryHow": "buy", "notable": i < 9,
+            "firstTxTs": now - 120 * 86400, "lastTxTs": now - 2 * 86400,
+        } for i in range(holders)],
+    }
+
+
+def test_a_telegram_scan_and_a_dashboard_scan_land_in_one_ledger():
+    """There is ONE scan ledger and this phase did not add a second.
+
+    `discovery_runs` already held both: Telegram reaches it through the
+    `audit.command.record_scan` hook and the dashboard calls `start_run`
+    directly, and `.165` exists because that history had split in two once
+    already. A learning-side scan table would have split it again -- so the
+    learning layer reads these rows on a cursor instead, which also means a
+    scan is never slowed down by the fact somebody might learn from it.
+    """
+    from data import engine as dbe
+    from services import wallet_discovery as wd
+    from learning import dataset as ld
+
+    now = _scan_store("s45_one_ledger")
+    tok = "STok" + "t" * 40
+
+    tg = wd.record_scan(_scan_payload(tok, now), source="TELEGRAM",
+                        identity={"telegram_id": 4242, "chat_id": -100777,
+                                  "chat_type": "group", "username": "op"},
+                        duration_ms=910)
+    holders, summary = wd.rows_from_scan(_scan_payload(tok, now, holders=14))
+    dash = wd.start_run("solana", tok, symbol="FIX", source="DASHBOARD")
+    wd.analyse("solana", tok, holders, run_id=dash, symbol="FIX",
+               token_context=summary, queue_history=False)
+    wd.finish_run(dash, counts={"analysed": 14, "holders_read": 14,
+                                "usable": 11, "notable": 5}, status=wd.DONE)
+
+    check("both scans are in the one ledger",
+          dbe.scalar("SELECT COUNT(*) FROM discovery_runs", default=0), 2)
+    # The legacy `scans` table still exists and still has no writer (`.165`
+    # says never to read it again), so the check is that THIS phase added no
+    # scan ledger -- not that none has ever existed.
+    check("and the learning layer added no scan ledger of its own",
+          dbe.scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='table' "
+                     "AND name LIKE 'learning%scan%'", default=0), 0)
+    check("the Telegram run kept its identity",
+          dbe.one("SELECT telegram_id, chat_id FROM discovery_runs WHERE id=?",
+                  (tg,))["telegram_id"], 4242)
+    check("and its chat", dbe.one(
+        "SELECT chat_id FROM discovery_runs WHERE id=?", (tg,))["chat_id"],
+        -100777)
+    check("the dashboard run carries no Telegram identity",
+          dbe.one("SELECT telegram_id FROM discovery_runs WHERE id=?",
+                  (dash,))["telegram_id"], None)
+
+    got = ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
+    check("both become learning observations", got.get("built"), 2)
+    check("under the scan population",
+          dbe.scalar("SELECT COUNT(*) FROM learning_examples WHERE "
+                     "origin='scan'", default=0), 2)
+    check("a second build adds nothing",
+          ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN).get("built"), 0)
+    check("and each example points at its run in the one ledger",
+          dbe.scalar("SELECT COUNT(*) FROM learning_examples e JOIN "
+                     "discovery_runs r ON r.id = e.origin_id WHERE "
+                     "e.origin='scan'", default=0), 2)
+
+
+def test_a_scan_that_found_nothing_is_still_an_observation():
+    """No alert is not a negative, and neither is a boring result.
+
+    The whole value of this population is that somebody chose to look. A
+    scan that found no notable wallet, or that the explorer would not answer
+    for, is a record of a decision to look and of what was there -- and
+    equating it with a bad outcome would teach a model that quiet tokens are
+    bad tokens.
+    """
+    from data import engine as dbe
+    from services import wallet_discovery as wd
+    from learning import contract as lc, dataset as ld
+
+    now = _scan_store("s45_boring")
+    quiet = "SQui" + "q" * 40
+    holders, summary = wd.rows_from_scan(_scan_payload(quiet, now, holders=2))
+    rid = wd.start_run("solana", quiet, source="DASHBOARD")
+    wd.analyse("solana", quiet, holders, run_id=rid, token_context=summary,
+               queue_history=False)
+    wd.finish_run(rid, counts={"analysed": 2, "holders_read": 2, "usable": 0,
+                               "notable": 0}, status=wd.DONE)
+
+    failed = wd.record_scan(None, source="TELEGRAM", ok=False,
+                            error="the explorer would not answer",
+                            chain="solana", token="SFai" + "f" * 40)
+
+    ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
+    rows = dbe.query("SELECT origin_id, eligibility, eligibility_why FROM "
+                     "learning_examples WHERE origin='scan'") or []
+    by_id = {r["origin_id"]: r for r in rows}
+    check("the quiet scan is in the universe", rid in by_id, True)
+    check("the failed one is too", failed in by_id, True)
+
+    bad = by_id.get(failed) or {}
+    check("a failed scan is UNAVAILABLE, not a bad result",
+          bad.get("eligibility"), lc.ELIG_UNAVAILABLE)
+    check("and says so in those words",
+          "no result" in (bad.get("eligibility_why") or ""), True)
+    check("its eligibility is not an outcome metric",
+          bad.get("eligibility") in lc.METRICS, False)
+
+
+def test_an_assessment_is_deterministic_and_never_rewritten():
+    """An assessment that moved after the outcome arrived is not evidence.
+
+    It has to be the same over the same stored rows -- otherwise there is no
+    single thing that was said at T0 to compare the outcome against -- and
+    it has to stay put once written, because a later pass that improved it
+    would be improving it with hindsight.
+    """
+    from data import engine as dbe
+    from services import wallet_discovery as wd
+    from learning import dataset as ld, scan as ls
+
+    now = _scan_store("s45_determinism")
+    tok = "SDet" + "d" * 40
+    rid = wd.record_scan(_scan_payload(tok, now), source="TELEGRAM",
+                         identity={"telegram_id": 1, "chat_id": 2})
+
+    run = ls.scan_facts(rid)
+    first = ls.assess(run, {})
+    second = ls.assess(ls.scan_facts(rid), {})
+    check("two readings of the same rows agree on the verdict",
+          first["assessment"], second["assessment"])
+    check("and on the coverage", first["coverage"], second["coverage"])
+    check("and axis for axis",
+          [(a["axis"], a["state"]) for a in first["axes"]],
+          [(a["axis"], a["state"]) for a in second["axes"]])
+
+    ld.assess_pass(limit=10)
+    stored = ls.stored(rid)
+    check("one assessment is stored", bool(stored), True)
+    check("running the pass again writes nothing",
+          ld.assess_pass(limit=10).get("assessed"), 0)
+    check("and there is still exactly one row",
+          dbe.scalar("SELECT COUNT(*) FROM scan_assessments WHERE run_id=?",
+                     (rid,), default=0), 1)
+
+
+def test_an_unknown_axis_is_not_evidence_against_the_token():
+    """Missing does not become adverse, and it does not vanish either.
+
+    A scan that could not resolve the deployer has an UNKNOWN deployer axis.
+    It is not a point against the token -- and it does not quietly drop out
+    of the reckoning, because that would let a scan that saw almost nothing
+    look as confident as one that saw everything. It lowers coverage, and
+    coverage is printed.
+    """
+    from learning import scan as ls
+
+    now = _scan_store("s45_unknown")
+    bare = {"id": 1, "chain": "solana", "token": "SBar" + "b" * 40,
+            "status": "done", "started_at": now - 60, "finished_at": now,
+            "token_context": {}, "stages": {}, "wallets": [],
+            "holders_read": None, "notable": None}
+    got = ls.assess(bare, {})
+    states = {a["axis"]: a["state"] for a in got["axes"]}
+    check("an axis with nothing behind it is UNKNOWN",
+          states[ls.A_DEPLOYER], ls.AX_UNKNOWN)
+    check("not ADVERSE", states[ls.A_DEPLOYER] == ls.AX_ADVERSE, False)
+    check("the verdict is INSUFFICIENT rather than adverse",
+          got["assessment"], ls.INSUFFICIENT)
+    check("coverage is low and stated", got["coverage"] < 0.5, True)
+    check("and what was missing is listed rather than dropped",
+          len(got["unknown"]) > 0, True)
+
+
+def test_a_thin_sample_cannot_produce_a_confident_reading():
+    """Three wallets is three wallets, however they happen to fall.
+
+    Without this a scan that read four holders, all of them strong, comes
+    back FAVORABLE_EVIDENCE -- and a reader has no way to tell that from a
+    scan that read four hundred.
+    """
+    from services import wallet_discovery as wd
+    from learning import scan as ls
+
+    now = _scan_store("s45_thin")
+    tok = "SThn" + "t" * 40
+    holders, summary = wd.rows_from_scan(_scan_payload(
+        tok, now, holders=3, liquidity=90_000.0))
+    rid = wd.start_run("solana", tok, source="DASHBOARD")
+    wd.analyse("solana", tok, holders, run_id=rid, token_context=summary,
+               queue_history=False)
+    wd.finish_run(rid, counts={"analysed": 3, "holders_read": 3, "usable": 3,
+                               "notable": 3}, status=wd.DONE)
+
+    got = ls.assess(ls.scan_facts(rid), {})
+    check("deep liquidity alone does not make it favourable",
+          got["assessment"] in (ls.CAUTION, ls.INSUFFICIENT), True)
+    check("and it is never FAVORABLE on three wallets",
+          got["assessment"] == ls.FAVOURABLE, False)
+    check("the sample travels with the reading",
+          got["sample"]["usable_wallets"] <= 3, True)
+    wallets = [a for a in got["axes"] if a["axis"] == ls.A_WALLETS][0]
+    check("and the wallet axis says the sample was too thin",
+          any("under the" in m for m in wallets["missing"]), True)
+
+
+def test_a_scan_feature_cannot_see_what_happened_after_the_scan():
+    """The cutoff applies to a scan exactly as to anything else.
+
+    T0 is when the scan FINISHED -- everything it learned, it had learned by
+    then -- and a trade recorded afterwards is invisible to its features.
+    """
+    from services import wallet_discovery as wd
+    from learning import dataset as ld
+
+    now = _scan_store("s45_future")
+    tok = "SFut" + "f" * 40
+    wallet = "SW0" + "w" * 41
+    for k in range(4):
+        _lt("solana", wallet, tok, now - 10 * 86400 + k * 3600)
+
+    rid = wd.record_scan(_scan_payload(tok, now - 5 * 86400),
+                         source="TELEGRAM", identity={"telegram_id": 1})
+    from data import engine as dbe
+    dbe.execute("UPDATE discovery_runs SET finished_at=? WHERE id=?",
+                (now - 5 * 86400, rid), write=True)
+
+    # Everything below happens AFTER the scan finished.
+    for k in range(9):
+        _lt("solana", wallet, tok, now - 1 * 86400 + k * 600)
+
+    ld.build_pass(limit=10, origin=ld.ORIGIN_SCAN)
+    ex = dbe.one("SELECT id, reference_ts FROM learning_examples WHERE "
+                 "origin='scan'") or {}
+    fams = ld.features_for(ex["id"])
+    tokfam = (fams.get("TOKEN") or {}).get("payload") or {}
+    check("T0 is the scan's finish time", ex.get("reference_ts"),
+          now - 5 * 86400)
+    check("only the earlier trades are visible to the token features",
+          tokfam.get("observed_buys"), 4)
+    check("and the market numbers are the scan's own frozen reading",
+          tokfam.get("market_basis"),
+          "the observation's own frozen reading")
+
+
+def test_a_repeated_scan_of_one_token_is_two_observations_not_two_tokens():
+    """Somebody scanning the same CA twice looked twice.
+
+    Both are real observations and both are kept -- but they are the same
+    ENTITY, so the holdout wall has to put them on the same side. Splitting
+    on the run would scatter one token's scans across both halves.
+    """
+    from data import engine as dbe
+    from services import wallet_discovery as wd
+    from learning import dataset as ld, splits
+
+    now = _scan_store("s45_repeat")
+    tok = "SRep" + "r" * 40
+    ids = []
+    for k in range(3):
+        ids.append(wd.record_scan(_scan_payload(tok, now), source="TELEGRAM",
+                                  identity={"telegram_id": 7}))
+    check("three scans, three runs", len(set(ids)), 3)
+
+    ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
+    rows = dbe.query("SELECT entity_type, entity_id FROM learning_examples "
+                     "WHERE origin='scan'") or []
+    check("three observations", len(rows), 3)
+    check("all about the token, not the run",
+          {r["entity_type"] for r in rows}, {"token"})
+    check("and all one entity", len({r["entity_id"] for r in rows}), 1)
+    check("so the wall puts them together",
+          len({splits.by_entity("solana", r["entity_id"]) for r in rows}), 1)
+
+
+def test_an_operator_case_label_never_reaches_a_feature():
+    """The most tempting leak in the whole layer.
+
+    A label applied today describes what somebody knows today. It is exactly
+    the thing a model would find most useful, and letting it reach a snapshot
+    of last month would make every number downstream meaningless. It lives on
+    the case with its author and its timestamp; no feature builder can see
+    the table, and the cutoff registry does not list it.
+    """
+    from learning import cases as lcases
+    from learning.cutoff import Cutoff, Leakage
+    from learning import models as M
+
+    now = _scan_store("s45_label")
+    tok = "SLab" + "b" * 40
+    lcases.import_cases(f"solana,{tok},FAILED_CASE,drained overnight",
+                        author="aditya")
+
+    refused = False
+    try:
+        Cutoff(as_of=now).rows("learning_cases", "*")
+    except Leakage:
+        refused = True
+    check("a feature builder cannot read the case table at all", refused,
+          True)
+    check("and the same for its links", _refuses("learning_case_links", now),
+          True)
+
+    # And no feature name mentions a case or an annotation.
+    names = " ".join(M.feature_names()).lower()
+    for word in ("case", "annotation", "label", "failed", "success"):
+        check(f"no feature is named after {word!r}", word in names, False)
+
+
+def _refuses(table: str, now: int) -> bool:
+    from learning.cutoff import Cutoff, Leakage
+    try:
+        Cutoff(as_of=now).rows(table, "*")
+    except Leakage:
+        return True
+    return False
+
+
+def test_a_case_is_trainable_only_when_it_predates_its_own_label():
+    """Everything else is a case study, and the difference is not cosmetic.
+
+    If the only record of a token was written after somebody decided it had
+    failed, then the label is downstream of the record and an example built
+    from it is a description of the answer. Three states, and two of them
+    are no.
+    """
+    from data import engine as dbe
+    from services import wallet_discovery as wd
+    from learning import cases as lcases
+
+    now = _scan_store("s45_cases")
+    seen_early = "SEar" + "e" * 40
+    seen_late = "SLat" + "t" * 40
+    never = "SNev" + "n" * 40
+
+    rid = wd.record_scan(_scan_payload(seen_early, now), source="TELEGRAM",
+                         identity={"telegram_id": 1})
+    dbe.execute("UPDATE discovery_runs SET finished_at=? WHERE id=?",
+                (now - 30 * 86400, rid), write=True)
+    rid2 = wd.record_scan(_scan_payload(seen_late, now), source="TELEGRAM",
+                          identity={"telegram_id": 1})
+    dbe.execute("UPDATE discovery_runs SET finished_at=? WHERE id=?",
+                (now, rid2), write=True)
+
+    lcases.import_cases(
+        f"solana,{seen_early},FAILED_CASE,watched it happen\n"
+        f"solana,{seen_late},FAILED_CASE,heard about it after\n"
+        f"solana,{never},SUCCESS_CASE,never seen",
+        author="aditya", annotated_at=now - 10 * 86400)
+    lcases.run_batch()
+
+    by_token = {r["token"]: r for r in (dbe.query(
+        "SELECT token, reconstructable, why, scans FROM learning_cases")
+        or [])}
+    check("a token seen before the label is at least evaluable",
+          by_token[seen_early]["reconstructable"] in
+          (lcases.TRAINABLE, lcases.EVALUATION_ONLY), True)
+    check("a token only seen AFTER the label is evaluation only",
+          by_token[seen_late]["reconstructable"], lcases.EVALUATION_ONLY)
+    check("and says the label came first",
+          "downstream" in (by_token[seen_late]["why"] or ""), True)
+    check("a token never seen is not reconstructable",
+          by_token[never]["reconstructable"], lcases.NOT_RECONSTRUCTABLE)
+    check("and it stays in the library rather than being dropped",
+          by_token[never]["scans"], 0)
+
+
+def test_importing_the_same_cases_twice_does_not_double_them():
+    from data import engine as dbe
+    from learning import cases as lcases
+
+    now = _scan_store("s45_import")
+    text = ("solana,%s,FAILED_CASE,first\n" % ("SJm1" + "a" * 40)
+            + "solana,%s,SUCCESS_CASE,second" % ("SJm2" + "b" * 40))
+    first = lcases.import_cases(text, author="aditya")
+    check("two cases imported", first.get("imported"), 2)
+    again = lcases.import_cases(text, author="aditya")
+    check("a second import adds none", again.get("imported"), 0)
+    check("it updates them instead", again.get("updated"), 2)
+    check("and the library still holds two",
+          dbe.scalar("SELECT COUNT(*) FROM learning_cases", default=0), 2)
+
+    # A corrected annotation replaces the claim, not the case.
+    fixed = lcases.import_cases(
+        "solana,%s,SUCCESS_CASE,actually it recovered" % ("SJm1" + "a" * 40),
+        author="aditya")
+    check("correcting a label updates one row", fixed.get("updated"), 1)
+    check("and there are still two cases",
+          dbe.scalar("SELECT COUNT(*) FROM learning_cases", default=0), 2)
+    check("with the new claim stored",
+          dbe.one("SELECT case_type FROM learning_cases WHERE token=?",
+                  ("SJm1" + "a" * 40,))["case_type"], lcases.SUCCESS)
+
+
+def test_a_bad_case_line_is_refused_with_its_reason():
+    """Including the one that would have silently become a Solana case."""
+    from learning import cases as lcases
+
+    _scan_store("s45_badimport")
+    got = lcases.parse(
+        "chain,ca\n"
+        "solana,%s,FAILED_CASE,fine\n" % ("SGk1" + "k" * 40)
+        + "bitcoin,%s,FAILED_CASE,unsupported chain\n" % ("SGk2" + "k" * 40)
+        + "solana,nothex,FAILED_CASE,bad address\n"
+        "ethereum,0xnotanaddress,FAILED_CASE,bad evm\n"
+        "solana,%s,NONSENSE_TYPE,bad type\n" % ("SGk3" + "k" * 40)
+        + "justonefield")
+    check("only the good line is kept", len(got["rows"]), 1)
+    check("and five are refused", len(got["rejected"]), 5)
+    whys = " ".join(r["why"] for r in got["rejected"])
+    check("an unsupported chain is named as such",
+          "not one of the chains" in whys, True)
+    check("rather than silently becoming Solana",
+          any(r["chain"] == "bitcoin" for r in got["rows"]), False)
+    check("a malformed address is named", "not a valid" in whys, True)
+    check("and an unknown case type is named",
+          "is not a case type" in whys, True)
+
+
+def test_the_case_batch_and_the_scan_passes_stay_bounded():
+    from learning import cases as lcases, dataset as ld
+
+    _scan_store("s45_bounds")
+    check("the batch has a hard ceiling", lcases.MAX_BATCH <= 50, True)
+    check("and an import ceiling", lcases.MAX_IMPORT <= 500, True)
+    got = lcases.run_batch(limit=10_000)
+    check("asking for more than the ceiling still gets the ceiling",
+          got.get("bounded_at"), lcases.MAX_BATCH)
+    check("and it says it called no provider",
+          "costs nothing at a provider" in (got.get("no_provider_call") or ""),
+          True)
+    check("the scan build is bounded too", ld.BUILD_PER_PASS <= 200, True)
+
+
+def test_the_learning_layer_opens_no_socket_for_a_scan_or_a_case():
+    """Fifty cases must not be fifty provider calls, and nor must a scan."""
+    import socket
+
+    from services import wallet_discovery as wd
+    from learning import cases as lcases, dataset as ld
+
+    now = _scan_store("s45_nosocket")
+    tok = "SNoS" + "n" * 40
+    wd.record_scan(_scan_payload(tok, now), source="TELEGRAM",
+                   identity={"telegram_id": 1})
+    lcases.import_cases(f"solana,{tok},FAILED_CASE,note", author="aditya")
+
+    real = socket.socket
+
+    class _NoNetwork:
+        def __init__(self, *a, **kw):
+            raise AssertionError("a socket was opened")
+
+    socket.socket = _NoNetwork
+    try:
+        built = ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
+        assessed = ld.assess_pass(limit=20)
+        batch = lcases.run_batch()
+        check("the scan became an example with no network",
+              built.get("built"), 1)
+        check("it was assessed with no network", assessed.get("assessed"), 1)
+        check("and the case was examined with no network",
+              batch.get("examined"), 1)
+    except AssertionError as e:
+        check("no socket on the stored-data path", str(e), "")
+    finally:
+        socket.socket = real
+
+
+def test_the_scan_cursor_cannot_step_over_a_scan_that_arrives_later():
+    from data import engine as dbe
+    from services import wallet_discovery as wd
+    from learning import dataset as ld
+
+    now = _scan_store("s45_cursor")
+    for i in range(3):
+        wd.record_scan(_scan_payload("SCu%s" % str(i).zfill(41), now),
+                       source="TELEGRAM", identity={"telegram_id": 1})
+    first = ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
+    check("the first pass takes what is there", first.get("built"), 3)
+
+    for i in range(3, 5):
+        wd.record_scan(_scan_payload("SCu%s" % str(i).zfill(41), now),
+                       source="TELEGRAM", identity={"telegram_id": 1})
+    second = ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
+    check("scans arriving after the cursor are picked up",
+          second.get("built"), 2)
+    check("with nothing skipped",
+          dbe.scalar("SELECT COUNT(*) FROM learning_examples WHERE "
+                     "origin='scan'", default=0), 5)
+    check("and nothing left to do means nothing is done",
+          ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN).get("built"), 0)
+
+
+def test_a_scan_in_flight_has_no_moment_and_is_left_alone():
+    """A run with no finish stamp cannot be placed in time.
+
+    It is excluded rather than dated from `started_at` -- a scan that is
+    still reading holders has not finished learning, and bounding features
+    at its start would freeze a picture it had not taken yet.
+    """
+    from data import engine as dbe
+    from services import wallet_discovery as wd
+    from learning import dataset as ld
+
+    now = _scan_store("s45_inflight")
+    open_run = wd.start_run("solana", "SQpn" + "q" * 40, source="DASHBOARD")
+    check("the run exists", bool(open_run), True)
+    check("with no finish stamp",
+          dbe.one("SELECT finished_at FROM discovery_runs WHERE id=?",
+                  (open_run,))["finished_at"], None)
+    got = ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
+    check("it is not read as an observation", got.get("read"), 0)
+    check("and produced no example", got.get("built"), 0)
+
+    wd.finish_run(open_run, counts={"analysed": 5, "holders_read": 5,
+                                    "usable": 5}, status=wd.DONE)
+    after = ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
+    check("once it finishes it is picked up", after.get("built"), 1)
+
+
+def test_cluster_membership_can_now_be_placed_in_time_going_forward():
+    """The table had no timestamp of ANY kind, so the cutoff refused it.
+
+    v31 stamps a member when it is first seen in a cluster. Rows written
+    before that stay NULL and stay excluded -- backfilling a stamp would be
+    inventing the moment this bot learned something.
+    """
+    from data import engine as dbe
+    from intel import relations
+    from learning.cutoff import Cutoff, refused_reason
+
+    now = _scan_store("s45_cluster_time")
+    relations.save_cluster("solana", {
+        "kind": "funding", "score": 1.0, "confidence": "high",
+        "members": ["CW" + "w" * 42, "CX" + "x" * 42], "size": 2,
+        "evidence": {}})
+    rows = dbe.query("SELECT wallet, observed_at FROM cluster_members") or []
+    check("membership is stamped when written", len(rows), 2)
+    check("with a real timestamp",
+          all(r["observed_at"] for r in rows), True)
+    check("the table is no longer refused outright",
+          refused_reason("cluster_members"), "")
+
+    got = Cutoff(as_of=now + 60).rows("cluster_members", "wallet, observed_at")
+    check("and a bounded read finds them", len(got.rows), 2)
+
+    dbe.execute("UPDATE cluster_members SET observed_at=NULL", (), write=True)
+    blind = Cutoff(as_of=now + 60).rows("cluster_members",
+                                        "wallet, observed_at")
+    check("an unstamped row is excluded, not dated from the cluster",
+          len(blind.rows), 0)
+    check("and the count of excluded rows is reported",
+          blind.dropped_unplaceable, 2)
+
+
+def test_the_shadow_assessment_cannot_reach_a_production_alert():
+    """The regression that matters most in this phase.
+
+    Nothing in the alert path imports the scan intelligence, nothing reads
+    `scan_assessments`, and the scan recorder does not call it -- so a scan
+    behaves exactly as it did before this release.
+    """
+    import os
+    import re
+
+    roots = ("audit", "flows.py", "commands.py", "services/watch_service.py",
+             "services/alerts.py")
+    offenders = []
+    for root in roots:
+        if os.path.isdir(root):
+            paths = [os.path.join(root, f) for f in os.listdir(root)
+                     if f.endswith(".py")]
+        elif os.path.exists(root):
+            paths = [root]
+        else:
+            continue
+        for path in paths:
+            with open(path, encoding="utf-8", errors="ignore") as fh:
+                body = fh.read()
+            for n, line in enumerate(body.split("\n"), 1):
+                if re.match(r"^(from|import)\s+learning\b", line):
+                    offenders.append(f"{path}:{n}")
+            if "scan_assessments" in body:
+                offenders.append(f"{path}: reads scan_assessments")
+    check("no alert-path module imports learning or reads an assessment",
+          offenders, [])
+
+    # And the scan recorder itself is untouched by this phase.
+    with open("services/wallet_discovery.py", encoding="utf-8") as fh:
+        body = fh.read()
+    check("the scan recorder does not import the learning layer",
+          "import learning" in body or "from learning" in body, False)
+    check("nor mention an assessment", "scan_assessments" in body, False)
+
+
+def test_scan_examples_are_a_third_population_and_are_never_pooled_silently():
+    from data import engine as dbe
+    from services import wallet_discovery as wd
+    from learning import dataset as ld
+
+    now = _scan_store("s45_populations")
+    wd.record_scan(_scan_payload("SPop" + "p" * 40, now), source="TELEGRAM",
+                   identity={"telegram_id": 1})
+    ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
+
+    h = ld.health()
+    check("the scan population is counted apart",
+          (h.get("by_origin") or {}).get("scan"), 1)
+    check("and the three are named in the document",
+          "never pooled silently" in (h.get("populations") or ""), True)
+    check("with each selection described",
+          all(w in (h.get("populations") or "")
+              for w in ("alert", "event", "scan")), True)
+    check("and the origins are distinct columns",
+          dbe.scalar("SELECT COUNT(DISTINCT origin) FROM learning_examples",
+                     default=0) >= 1, True)
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

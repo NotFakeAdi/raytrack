@@ -294,10 +294,18 @@ def save_cluster(chain: str, cluster: dict) -> int | None:
     if not cid:
         return None
     for w in cluster.get("members") or []:
+        # `observed_at` is when THIS BOT saw the wallet in this cluster.
+        # Without it the row had no timestamp of any kind, so "was this
+        # wallet in that cluster in March" had no stored answer at all and
+        # the point-in-time layer had to refuse the table outright. DO
+        # NOTHING on conflict keeps the FIRST stamp, which is the one that
+        # answers the question -- a re-write would move membership forward
+        # every time the cluster was re-derived.
         engine.execute(
-            "INSERT INTO cluster_members(cluster_id,chain,wallet,role) "
-            "VALUES(?,?,?,?) ON CONFLICT (cluster_id,chain,wallet) DO NOTHING",
-            (cid, chain, norm_address(chain, w), "member"), write=True)
+            "INSERT INTO cluster_members(cluster_id,chain,wallet,role,"
+            "observed_at) VALUES(?,?,?,?,?) "
+            "ON CONFLICT (cluster_id,chain,wallet) DO NOTHING",
+            (cid, chain, norm_address(chain, w), "member", now), write=True)
     return cid
 
 

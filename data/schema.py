@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 30
+SCHEMA_VERSION = 31
 
 
 # --------------------------------------------------------------- reference --
@@ -1797,6 +1797,106 @@ CREATE TABLE IF NOT EXISTS learning_evaluations (
 )"""
 
 
+# ------------------------------------------- scans and the case lab (v31) --
+#
+# THERE IS NO NEW SCAN TABLE. `discovery_runs` is already the one scan
+# ledger -- Telegram and the dashboard both end in it, it carries the source,
+# the identity, the counts and the market context frozen at scan time, and
+# `discovery_wallets` holds the per-wallet verdict with its own `observed_at`.
+# A second scan table would be a second answer to "what was scanned", which
+# is the split this repo closed in `.165`.
+#
+# What was missing is the layer ABOVE: a shadow reading of one scan, and a
+# place to keep the cases an operator wants investigated.
+
+# One shadow assessment of one scan, from what was knowable when it ran.
+#
+# Nine axes rather than one score. A single number cannot say "the wallets
+# look strong and the deployer is unknown", and a reader given one would
+# supply the missing half themselves. `axes` is JSON because an axis is a
+# document -- state, evidence, what was missing, the sample it rests on --
+# and a column per axis would be a migration every time one learns a new
+# kind of evidence.
+TABLES["scan_assessments"] = """
+CREATE TABLE IF NOT EXISTS scan_assessments (
+  run_id        INT_ NOT NULL,
+  chain         TEXT_ NOT NULL,
+  token         TEXT_ NOT NULL,
+  version       INT_ NOT NULL DEFAULT 1,
+  reference_ts  INT_ NOT NULL,
+  assessment    TEXT_ NOT NULL,
+  headline      TEXT_,
+  axes          JSON_ NOT NULL,
+  favourable    JSON_,
+  adverse       JSON_,
+  unknown       JSON_,
+  coverage      REAL_,
+  sample        JSON_,
+  data_state    TEXT_ NOT NULL,
+  source        TEXT_,
+  computed_at   INT_ NOT NULL,
+  -- chain leads the key, as it does everywhere else in this store. `run_id`
+  -- is already globally unique, so this is redundant on its own terms -- and
+  -- a schema with one exception to "chain is part of identity" is a schema
+  -- where the rule has stopped being one. `ix_scanassess_run` carries the
+  -- lookups that go by run alone.
+  PRIMARY KEY (chain, run_id, version)
+)"""
+
+# A contract an operator wants investigated, and what they say about it.
+#
+# `annotation` is a HUMAN CLAIM with provenance, never ground truth. It is
+# deliberately kept out of every feature vector: a label applied today
+# describes what somebody knows today, and letting it reach a snapshot of
+# last month would be the purest form of the leak this whole layer exists
+# to prevent.
+TABLES["learning_cases"] = """
+CREATE TABLE IF NOT EXISTS learning_cases (
+  id             PK_,
+  case_key       TEXT_ NOT NULL UNIQUE,
+  chain          TEXT_ NOT NULL,
+  token          TEXT_ NOT NULL,
+  case_type      TEXT_ NOT NULL DEFAULT 'UNKNOWN_CASE',
+  annotation     TEXT_,
+  annotated_by   TEXT_,
+  annotated_at   INT_,
+  annotation_confidence TEXT_,
+  external_reference TEXT_,
+  status         TEXT_ NOT NULL DEFAULT 'IMPORTED',
+  reconstructable TEXT_,
+  why            TEXT_,
+  scans          INT_,
+  observations   INT_,
+  first_observed INT_,
+  last_observed  INT_,
+  examples       INT_,
+  trainable      INT_,
+  outcome_coverage REAL_,
+  assessment     TEXT_,
+  evidence       JSON_,
+  created_at     INT_ NOT NULL,
+  updated_at     INT_ NOT NULL
+)"""
+
+# What the store actually holds about one case, row by row.
+#
+# Separate from the case so a re-run replaces the findings without touching
+# the operator's annotation, and so "we found nothing" is a visible empty
+# set rather than a case that looks un-run.
+TABLES["learning_case_links"] = """
+CREATE TABLE IF NOT EXISTS learning_case_links (
+  case_id     INT_ NOT NULL,
+  kind        TEXT_ NOT NULL,
+  ref_id      INT_ NOT NULL,
+  ref_ts      INT_,
+  world       TEXT_,
+  usable      TEXT_,
+  why         TEXT_,
+  linked_at   INT_ NOT NULL,
+  PRIMARY KEY (case_id, kind, ref_id)
+)"""
+
+
 INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_wallets_chain ON wallets(chain)",
     "CREATE INDEX IF NOT EXISTS ix_tokens_chain ON tokens(chain)",
@@ -1852,6 +1952,13 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_lpred_model ON learning_predictions(model_id, evaluation)",
     "CREATE INDEX IF NOT EXISTS ix_lpred_example ON learning_predictions(example_id)",
     "CREATE INDEX IF NOT EXISTS ix_leval_model ON learning_evaluations(model_id, split)",
+    # Scans and cases.
+    "CREATE INDEX IF NOT EXISTS ix_scanassess_token ON scan_assessments(chain, token, reference_ts)",
+    "CREATE INDEX IF NOT EXISTS ix_scanassess_run ON scan_assessments(run_id, version)",
+    "CREATE INDEX IF NOT EXISTS ix_scanassess_state ON scan_assessments(assessment, reference_ts)",
+    "CREATE INDEX IF NOT EXISTS ix_lcase_token ON learning_cases(chain, token)",
+    "CREATE INDEX IF NOT EXISTS ix_lcase_status ON learning_cases(status, case_type)",
+    "CREATE INDEX IF NOT EXISTS ix_lcaselink_case ON learning_case_links(case_id, kind)",
     "CREATE INDEX IF NOT EXISTS ix_auto_events_ts ON autonomous_events(chain, ts)",
     "CREATE INDEX IF NOT EXISTS ix_auto_events_state ON autonomous_events(state, priority)",
     "CREATE INDEX IF NOT EXISTS ix_auto_events_token ON autonomous_events(chain, token)",

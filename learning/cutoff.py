@@ -74,6 +74,28 @@ SOURCES: dict[str, Source] = {
              "backfilled today will look like something the bot knew when "
              "the transfer happened"),
     "autonomous_events": Source(chain_col="ts", knowledge_col="observed_at"),
+    # A scan IS an observation this bot made: the two clocks are the same
+    # stamp, because there is no sense in which the scan happened on chain
+    # earlier than the bot ran it. `finished_at` rather than `started_at`,
+    # since everything the scan learned it had learned by the time it ended.
+    "discovery_runs": Source(chain_col="finished_at",
+                             knowledge_col="finished_at",
+                             knowledge_nullable=True,
+                             note="a run still in flight has no finish "
+                                  "stamp and cannot be placed in time; it "
+                                  "is excluded rather than dated from its "
+                                  "start"),
+    "discovery_wallets": Source(chain_col="observed_at",
+                                knowledge_col="observed_at",
+                                knowledge_nullable=True,
+                                note="the scan's own verdict on one wallet, "
+                                     "stamped when it was reached"),
+    # v31 gave these two an observation stamp. Rows written before it have
+    # NULL there and stay refused for the KNOWLEDGE world rather than being
+    # dated from a column that means something else.
+    "scan_assessments": Source(chain_col="reference_ts",
+                               knowledge_col="reference_ts",
+                               note="frozen at the scan it describes"),
     "deployments": Source(
         chain_col="deployed_at", knowledge_col="detected_at",
         knowledge_nullable=True,
@@ -116,9 +138,18 @@ SOURCES: dict[str, Source] = {
         "upserted as trades arrive, so a position row describes the bag NOW. "
         "Replay the trades through intel/positions.py instead -- that is "
         "point-in-time by construction")),
-    "cluster_members": Source(refuse=(
-        "there is no timestamp on the row at all, so cluster membership "
-        "as of a past moment is not a question this store can answer")),
+    # Readable from .211 onward and not before. The row carried no timestamp
+    # of any kind until v31 added one, so every membership written earlier is
+    # NULL here -- excluded rather than dated from the cluster's own
+    # `created_at`, which says when the GROUP was first seen and not when
+    # this wallet joined it. The answer improves going forward and is never
+    # backfilled.
+    "cluster_members": Source(
+        chain_col="observed_at", knowledge_col="observed_at",
+        knowledge_nullable=True,
+        note="membership written before .211 has no stamp and cannot be "
+             "placed in time; it is excluded, and the count of excluded "
+             "rows travels with the answer"),
     "alert_performance": Source(refuse=(
         "this is the OUTCOME ledger. A feature that reads it is reading the "
         "answer")),

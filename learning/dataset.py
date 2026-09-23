@@ -44,6 +44,12 @@ SPLIT_PER_PASS = 2000
 
 ORIGIN_ALERT = "alert"
 ORIGIN_EVENT = "event"
+# A scan somebody asked for. THE THIRD POPULATION, kept apart from the other
+# two because it is selected differently: an alert is a buy a judge passed,
+# an event is something the engine noticed on its own, and a scan is a
+# contract a PERSON chose to look at. Pooling them would hide all three
+# selections at once.
+ORIGIN_SCAN = "scan"
 
 # An example needs SOME history behind it or it describes nothing. Two
 # trades is not a wallet's behaviour, it is two trades -- and a model fed
@@ -69,6 +75,20 @@ def _clocks(row: dict, origin: str) -> dict:
     could tell which -- so a feature bounded on it would be bounded on chain
     time for some rows and observation time for others.
     """
+    if origin == ORIGIN_SCAN:
+        # A scan has no chain time of its own: the bot ran it, so when it
+        # RAN is when the world contained it. `finished_at` is T0 because
+        # everything the scan learned, it had learned by then -- bounding on
+        # `started_at` would exclude the scan's own findings from its own
+        # assessment.
+        return {
+            c.T_CHAIN: row.get("finished_at"),
+            c.T_OBSERVED: row.get("finished_at"),
+            c.T_PROCESSED: row.get("finished_at"),
+            c.T_INVESTIGATED: row.get("started_at"),
+            c.T_DECIDED: row.get("finished_at"),
+            c.T_ALERTED: None,
+        }
     if origin == ORIGIN_ALERT:
         return {
             c.T_CHAIN: row.get("triggered_at"),
@@ -125,6 +145,21 @@ _EVENT_SQL = (
 )
 
 
+# `discovery_runs` IS the scan ledger -- Telegram and the dashboard both end
+# in it. There is no second scan table and no hook on the scan path: this
+# reads the rows the scan already wrote, on its own cursor, so a scan is
+# never slowed down by the fact that somebody might learn from it later.
+_SCAN_SQL = (
+    "SELECT r.id, r.chain, r.token, r.symbol, r.source, r.status, "
+    "r.started_at, r.finished_at, r.token_context, r.holders_read, "
+    "r.analysed, r.excluded, r.qualified, r.usable, r.notable, "
+    "r.not_notable, r.high_confidence, r.provider_calls, r.duration_ms, "
+    "r.error, r.telegram_id, r.chat_id, r.chat_type "
+    "FROM discovery_runs r WHERE r.id > ? AND r.finished_at IS NOT NULL "
+    "ORDER BY r.id ASC LIMIT ?"
+)
+
+
 def _subject(row: dict, origin: str) -> tuple[str, str]:
     """(entity_type, entity_id). The thing the example is ABOUT.
 
@@ -134,6 +169,12 @@ def _subject(row: dict, origin: str) -> tuple[str, str]:
     identity, which is the failure this whole package is built to avoid.
     """
     chain = row.get("chain") or ""
+    # A scan is always ABOUT the contract. Somebody typed a CA; the wallets
+    # are what was found, not what was asked about, and splitting the
+    # holdout on a wallet here would put one prolific holder's every scan
+    # appearance on one side of a wall built for tokens.
+    if origin == ORIGIN_SCAN:
+        return c.E_TOKEN, norm_address(chain, row.get("token") or "")
     if origin == ORIGIN_ALERT and row.get("wallet"):
         return c.E_WALLET, norm_address(chain, row["wallet"])
     kind = (row.get("event_type") or "").upper()
@@ -186,6 +227,16 @@ def eligibility_of(ex: dict, families: dict, chain: str) -> tuple[str, str]:
                 f"{n} trade(s) known by T0, under the {MIN_WALLET_TRADES} "
                 f"this layer treats as a history")
 
+    # A scan that did not finish describes nothing. It stays in the universe
+    # as an observation -- somebody looked, and that is a fact -- but it is
+    # not a training row, and the reason is NOT an outcome.
+    if ex.get("origin") == ORIGIN_SCAN and (ex.get("scan_status") or "").lower() \
+            not in ("done", "ok", "complete", "completed"):
+        return c.ELIG_UNAVAILABLE, (
+            f"the scan ended {ex.get('scan_status') or 'unfinished'}, so "
+            f"there was nothing for it to describe. Not a bad result -- no "
+            f"result")
+
     tok = (families.get(c.F_TOKEN) or {})
     if ex["entity_type"] == c.E_TOKEN and tok.get("data_state") in (
             c.UNAVAILABLE, c.UNKNOWN):
@@ -226,8 +277,10 @@ def build_example(row: dict, origin: str, *, world: str = c.DEFAULT_WORLD,
         "investigated_ts": clocks.get(c.T_INVESTIGATED),
         "decided_ts": clocks.get(c.T_DECIDED),
         "alerted_ts": clocks.get(c.T_ALERTED),
-        "signal_state": row.get("state"),
+        "signal_state": row.get("state") or (
+            row.get("source") if origin == ORIGIN_SCAN else None),
         "decision": row.get("decision") or row.get("status"),
+        "scan_status": row.get("status") if origin == ORIGIN_SCAN else None,
         "feature_version": c.FEATURE_SCHEMA_VERSION,
     }
 
@@ -250,7 +303,8 @@ def build_example(row: dict, origin: str, *, world: str = c.DEFAULT_WORLD,
             if name == c.F_WALLET:
                 fam = build(cut, chain, ex["wallet"], token=ex["token"])
             elif name == c.F_TOKEN:
-                fam = build(cut, chain, ex["token"], event_row=row)
+                fam = build(cut, chain, ex["token"],
+                            event_row=_frozen_market(row, origin))
             elif name == c.F_DEPLOYER:
                 fam = build(cut, chain, ex["deployer"] or _token_deployer(
                     cut, chain, ex["token"]))
@@ -283,6 +337,23 @@ def build_example(row: dict, origin: str, *, world: str = c.DEFAULT_WORLD,
         "built_at": _now(),
     }
     return ex
+
+
+def _frozen_market(row: dict, origin: str) -> dict:
+    """The market numbers frozen AT the observation, whatever it was.
+
+    An autonomous event carries them on the row; a scan carries them in
+    `token_context`, written while the scan was running. Either way they are
+    contemporaneous, which is why they beat any stored series -- a reading
+    taken five minutes later is a different reading of a moving market.
+    """
+    if origin != ORIGIN_SCAN:
+        return row
+    ctx = engine.decode(row.get("token_context")) or {}
+    return {**row,
+            "price_usd": ctx.get("price"),
+            "market_cap_usd": ctx.get("mcap"),
+            "liquidity_usd": ctx.get("liquidity")}
 
 
 def _token_deployer(cut: Cutoff, chain: str, token: str | None):
@@ -380,7 +451,8 @@ def build_pass(limit: int = BUILD_PER_PASS, *, world: str = c.DEFAULT_WORLD,
 
     job = f"{BUILD_JOB}:{origin}:{world}"
     after = int((ledger.cursor(job) or {}).get("cursor_id") or 0)
-    sql = _ALERT_SQL if origin == ORIGIN_ALERT else _EVENT_SQL
+    sql = ({ORIGIN_ALERT: _ALERT_SQL, ORIGIN_SCAN: _SCAN_SQL}
+           .get(origin, _EVENT_SQL))
     rows = engine.query(sql, (after, int(limit))) or []
     m = {"built": 0, "duplicate": 0, "ineligible": 0, "failed": 0,
          "read": len(rows), "origin": origin, "world": world,
@@ -563,6 +635,65 @@ def _settle(ex: dict, rows: list, maturity: str, longest, now: int) -> None:
         (elig, why, now, longest, now, int(ex["id"])), write=True)
 
 
+@safe({"assessed": 0})
+def assess_pass(limit: int = 40, now: int | None = None) -> dict:
+    """A shadow reading of each finished scan. Bounded, resumable, idempotent.
+
+    Deliberately NOT a hook on the scan path. A scan writes its rows and
+    returns; this reads them afterwards on its own cursor, so nobody waiting
+    on a Telegram card is ever waiting on this. An assessment already stored
+    for a run is never recomputed -- one that moved after the outcome arrived
+    could not be evidence about what was said beforehand.
+    """
+    from autonomous.patterns import ledger
+    from . import scan as ls
+
+    job = "learning:assess"
+    after = int((ledger.cursor(job) or {}).get("cursor_id") or 0)
+    rows = engine.query(
+        "SELECT r.id FROM discovery_runs r LEFT JOIN scan_assessments a "
+        "ON a.run_id = r.id AND a.version = ? "
+        "WHERE r.id > ? AND r.finished_at IS NOT NULL AND a.run_id IS NULL "
+        "ORDER BY r.id ASC LIMIT ?",
+        (ls.ASSESSMENT_VERSION, after, int(limit))) or []
+    m = {"assessed": 0, "read": len(rows), "failed": 0, "by_assessment": {}}
+    reached = after
+    for row in rows:
+        try:
+            run = ls.scan_facts(row["id"])
+            if not run:
+                m["failed"] += 1
+                continue
+            t0 = ls.reference_ts(run)
+            fams = {}
+            if t0:
+                cut = Cutoff(as_of=t0)
+                chain = run["chain"]
+                dep = _token_deployer(cut, chain, run.get("token"))
+                fams = {
+                    c.F_DEPLOYER: feat.deployer(cut, chain, dep).as_row(),
+                    c.F_FUNDING: feat.funding(cut, chain, dep).as_row(),
+                    c.F_CLUSTER: feat.cluster(cut, chain, dep).as_row(),
+                }
+            got = ls.assess(run, fams)
+            if not ls.store(run, got):
+                # The write did not land. Stop rather than stepping over it.
+                m["failed"] += 1
+                break
+            m["assessed"] += 1
+            k = got["assessment"]
+            m["by_assessment"][k] = m["by_assessment"].get(k, 0) + 1
+            reached = max(reached, int(row["id"]))
+        except Exception as e:                               # noqa: BLE001
+            m["failed"] += 1
+            m["last_error"] = f"{type(e).__name__}: {str(e)[:90]}"
+            break
+    if reached > after:
+        ledger.advance(job, ts=now or _now(), row_id=reached)
+    m["cursor"] = reached
+    return m
+
+
 @safe({"assigned": 0})
 def split_pass(limit: int = SPLIT_PER_PASS,
                method: str = c.SPLIT_COMBINED,
@@ -655,9 +786,11 @@ def health(version: int | None = None) -> dict:
         "waiting": by_elig.get(c.NOT_MATURE, 0),
         "eligibility_meaning": c.ELIGIBILITY_MEANING,
         "populations": (
-            "`alert` examples are cards that were sent; `event` examples are "
-            "everything the engine saw, including what it decided not to "
-            "send. They are labelled apart because the alert ledger holds "
-            "only buys a judge already passed"),
+            "THREE, never pooled silently. `alert` is a card that was sent "
+            "-- only buys a judge already passed. `event` is what the engine "
+            "noticed on its own, including everything it decided NOT to "
+            "send. `scan` is a contract a person chose to look at. Each is "
+            "selected differently, and a rate computed across all three "
+            "would be conditional on all three selections at once"),
         "state": c.AVAILABLE if total else c.INSUFFICIENT_DATA,
     }

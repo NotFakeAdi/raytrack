@@ -16,6 +16,44 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.24.211",
+        "headline": "Every scan is now something the bot can learn from",
+        "added": [
+            "<b>A scan is now kept as an observation</b> — whichever way you "
+            "ran it, and whether or not it found anything. No notable "
+            "wallet, a token nothing would answer for, a boring result: all "
+            "of them are a record of somebody looking, and none of them is "
+            "counted as a bad result.",
+            "<b>Each scan gets a reading, frozen at the time.</b> Nine "
+            "separate lines of evidence — the market, the liquidity, the "
+            "wallets, how early they got in, the deployer, the funding, the "
+            "connections between holders, whether it could be read at all, "
+            "and how much of that was answerable. Never one score, and "
+            "never a recommendation.",
+            "<b>A Case Lab.</b> Paste a list of contracts you already know "
+            "about and the bot says what it actually holds on each one: "
+            "enough to learn from, enough to study, or nothing at all. Your "
+            "note about a token is recorded as your claim, with your name "
+            "and the time you made it.",
+            "<b>Cluster membership now records when it was seen.</b> Until "
+            "now the row had no timestamp at all, so nothing could say when "
+            "a wallet joined a group.",
+        ],
+        "known": [
+            "Your scan works exactly as it did. Nothing was added to the "
+            "card, nothing new is sent, and the reading lives in the "
+            "dashboard rather than in the chat.",
+            "None of this changes an alert, and there is no setting that "
+            "would let it.",
+            "A note you write about a token is never used to describe that "
+            "token at an earlier moment — it says what you know now, and "
+            "the bot keeps the two apart.",
+            "Most contracts handed to the Case Lab cannot become training "
+            "data: either the bot never saw them, or it only saw them after "
+            "you already knew how the story ended. It says which.",
+        ],
+    },
+    {
         "version": "2026.09.24.210",
         "headline": "RayTrack now keeps a record of what it knew, and when",
         "added": [

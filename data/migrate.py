@@ -44,6 +44,18 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # produced it. NULL on every existing row means UNKNOWN, and nothing may
     # fill it in from `ts`.
     ("trades", "ADD COLUMN observed_ts INT_"),
+    # v31: when this bot LEARNED a thing, on the three tables that could not
+    # answer the question at all. NULL on every existing row and never
+    # backfilled -- a fabricated stamp is worse than an honest unknown,
+    # because it reads as knowledge. They fill in going forward only.
+    ("funding_edges", "ADD COLUMN first_observed INT_"),
+    ("funding_edges", "ADD COLUMN last_observed INT_"),
+    ("wallet_relationships", "ADD COLUMN first_observed INT_"),
+    ("wallet_relationships", "ADD COLUMN derivation_version INT_"),
+    # The one that makes cluster membership answerable as-of at all: the row
+    # had no timestamp of any kind, so "was this wallet in that cluster in
+    # March" had no stored answer and `cutoff.py` refuses the table outright.
+    ("cluster_members", "ADD COLUMN observed_at INT_"),
     ("funding_edges", "ADD COLUMN dst_is_service BOOL_"),
     ("funding_edges", "ADD COLUMN flags_at INT_"),
     ("deployments", "ADD COLUMN status TEXT_"),

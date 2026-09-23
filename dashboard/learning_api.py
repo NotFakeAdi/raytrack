@@ -381,3 +381,183 @@ def validation(authorization: str | None = Header(default=None)):
         refused_tables=[t for t, s in sorted(SOURCES.items()) if s.refuse],
         data_state=c.AVAILABLE if counts else c.INSUFFICIENT_DATA,
     )
+
+# ------------------------------------------------- scans and the case lab --
+
+@router.get("/scans")
+def scans(days: int = Query(7, ge=1, le=365),
+          limit: int = Query(50, ge=1, le=200),
+          offset: int = Query(0, ge=0),
+          assessment: str | None = Query(default=None),
+          authorization: str | None = Header(default=None)):
+    """Scan intelligence and the run history, in one read.
+
+    `discovery_runs` IS the scan ledger -- Telegram and the dashboard both
+    end in it. There is no separate learning-side scan table, so these
+    counts are the same rows the Scans page has always shown, read through
+    the assessment that was frozen beside each one.
+    """
+    _auth(authorization)
+    import time as _t
+    from learning import scan as ls
+
+    now = int(_t.time())
+    since = now - int(days) * 86400
+
+    where, args = ["r.finished_at IS NOT NULL", "r.finished_at >= ?"], [since]
+    if assessment:
+        where.append("a.assessment = ?")
+        args.append(assessment)
+    clause = " AND ".join(where)
+
+    rows = _rows(
+        f"SELECT r.id, r.chain, r.token, r.symbol, r.source, r.status, "
+        f"r.started_at, r.finished_at, r.holders_read, r.usable, r.notable, "
+        f"r.provider_calls, r.duration_ms, a.assessment, a.coverage, "
+        f"a.headline, e.id AS example_id, e.eligibility "
+        f"FROM discovery_runs r "
+        f"LEFT JOIN scan_assessments a ON a.run_id = r.id AND a.version = ? "
+        f"LEFT JOIN learning_examples e ON e.origin = 'scan' "
+        f"AND e.origin_id = r.id "
+        f"WHERE {clause} ORDER BY r.finished_at DESC LIMIT ? OFFSET ?",
+        (ls.ASSESSMENT_VERSION, *args, int(limit), int(offset)))
+
+    by_source = {r["source"] or "UNKNOWN": r["n"] for r in _rows(
+        "SELECT source, COUNT(*) AS n FROM discovery_runs "
+        "WHERE finished_at >= ? GROUP BY source", (since,))}
+    by_status = {r["status"]: r["n"] for r in _rows(
+        "SELECT status, COUNT(*) AS n FROM discovery_runs "
+        "WHERE finished_at >= ? GROUP BY status", (since,))}
+    return _doc(
+        "every scan somebody ran, and the shadow reading frozen beside it",
+        rows=[dict(r) for r in rows],
+        total=_total(f"SELECT COUNT(*) AS n FROM discovery_runs r "
+                     f"LEFT JOIN scan_assessments a ON a.run_id=r.id AND "
+                     f"a.version=? WHERE {clause}",
+                     (ls.ASSESSMENT_VERSION, *args)),
+        limit=limit, offset=offset, window_days=days,
+        scans_today=_total("SELECT COUNT(*) AS n FROM discovery_runs "
+                           "WHERE finished_at >= ?", (now - 86400,)),
+        scans_window=_total("SELECT COUNT(*) AS n FROM discovery_runs "
+                            "WHERE finished_at >= ?", (since,)),
+        unique_tokens=_total(
+            "SELECT COUNT(*) AS n FROM (SELECT DISTINCT chain, token FROM "
+            "discovery_runs WHERE finished_at >= ?) q", (since,)),
+        by_source=by_source, by_status=by_status,
+        assessments=ls.distribution(since),
+        assessed=_total("SELECT COUNT(*) AS n FROM scan_assessments "
+                        "WHERE reference_ts >= ?", (since,)),
+        average_coverage=_total("SELECT AVG(coverage) AS n FROM "
+                                "scan_assessments WHERE reference_ts >= ?",
+                                (since,)),
+        examples=_total("SELECT COUNT(*) AS n FROM learning_examples "
+                        "WHERE origin='scan'"),
+        by_eligibility={r["eligibility"]: r["n"] for r in _rows(
+            "SELECT eligibility, COUNT(*) AS n FROM learning_examples "
+            "WHERE origin='scan' GROUP BY eligibility")},
+        every_scan_counts=(
+            "a scan enters this record whether or not it found anything. No "
+            "alert, no notable wallet, a blocked token and a boring result "
+            "are all observations, and none of them is a bad outcome"),
+        data_state=c.AVAILABLE,
+    )
+
+
+@router.get("/scan")
+def scan_detail(run_id: int = Query(...),
+                authorization: str | None = Header(default=None)):
+    """One scan: what was known, what was read from it, what happened after."""
+    _auth(authorization)
+    from learning import scan as ls
+
+    run = ls.scan_facts(int(run_id))
+    if not run:
+        raise HTTPException(status_code=404, detail="no such scan")
+    example = engine.one(
+        "SELECT * FROM learning_examples WHERE origin='scan' AND origin_id=?",
+        (int(run_id),))
+    ex = dict(example) if example else None
+    if ex:
+        ex["provenance"] = engine.decode(ex.get("provenance"))
+    return _doc(
+        "one scan, and everything the learning layer made of it",
+        run={k: v for k, v in run.items() if k != "wallets"},
+        wallets=run.get("wallets") or [],
+        assessment=ls.stored(int(run_id)),
+        assessment_meaning=ls.ASSESSMENT_MEANING,
+        axis_asks=ls.AXIS_ASKS,
+        example=ex,
+        features=dataset.features_for(ex["id"]) if ex else {},
+        outcomes=[dict(r) for r in _rows(
+            "SELECT * FROM learning_outcomes WHERE example_id=? "
+            "ORDER BY metric, due_ts", (ex["id"],))] if ex else [],
+        metric_definitions=c.METRICS,
+        data_state=c.AVAILABLE,
+    )
+
+
+@router.get("/cases")
+def case_library(limit: int = Query(100, ge=1, le=200),
+                 offset: int = Query(0, ge=0),
+                 case_type: str | None = Query(default=None),
+                 authorization: str | None = Header(default=None)):
+    """The case library, and what the store can actually do with each one."""
+    _auth(authorization)
+    from learning import cases as lcases
+
+    got = lcases.library(limit=limit, offset=offset, case_type=case_type)
+    return _doc(
+        "contracts an operator asked about, and what this bot already holds "
+        "on them",
+        **got, limit=limit, offset=offset,
+        import_format="chain,CA[,CASE_TYPE[,NOTE]] -- one per line",
+        data_state=c.AVAILABLE if got.get("total") else c.INSUFFICIENT_DATA,
+    )
+
+
+@router.get("/case")
+def case_detail(case_id: int = Query(...),
+                authorization: str | None = Header(default=None)):
+    """One case: the claim, its provenance, and every row behind it."""
+    _auth(authorization)
+    from learning import cases as lcases
+
+    got = lcases.detail(int(case_id))
+    if not got:
+        raise HTTPException(status_code=404, detail="no such case")
+    return _doc("one case, and every observation behind it",
+                case=got, states=lcases.RECONSTRUCTABLE_MEANING,
+                case_types=lcases.CASE_TYPE_MEANING,
+                data_state=c.AVAILABLE)
+
+
+@router.post("/cases/import")
+def case_import(payload: dict,
+                authorization: str | None = Header(default=None)):
+    """Import a list. Idempotent: a second import updates, never doubles."""
+    _auth(authorization)
+    from learning import cases as lcases
+
+    text = (payload or {}).get("text") or ""
+    if not str(text).strip():
+        raise HTTPException(status_code=400, detail="nothing to import")
+    got = lcases.import_cases(
+        str(text), author=str((payload or {}).get("author") or "operator"),
+        confidence=(payload or {}).get("confidence"))
+    return _doc("what was imported, and what could not be read", **got,
+                data_state=c.AVAILABLE)
+
+
+@router.post("/cases/run")
+def case_run(payload: dict | None = None,
+             authorization: str | None = Header(default=None)):
+    """Examine a bounded batch against stored data. No provider is called."""
+    _auth(authorization)
+    from learning import cases as lcases
+
+    limit = int((payload or {}).get("limit") or lcases.MAX_BATCH)
+    got = lcases.run_batch(limit=limit,
+                           only_unexamined=bool((payload or {})
+                                                .get("only_unexamined")))
+    return _doc("what the lab found, from rows this bot already wrote",
+                **got, data_state=c.AVAILABLE)

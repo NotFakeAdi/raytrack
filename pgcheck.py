@@ -137,6 +137,35 @@ def exercise(now: int) -> dict:
     ltraining.settle(limit=200)
     ltraining.status()
     lmodels.registry()
+
+    # Phase 4.5: scans as a population, the shadow assessment, the case lab.
+    from services import wallet_discovery as _wd
+    from learning import cases as lcases
+
+    tok = "PgScan" + "s" * 38
+    _wd.record_scan({
+        "token": {"chain": "solana", "mint": tok, "symbol": "PG"},
+        "market": {"marketCap": 500_000.0, "liquidityUsd": 40_000.0,
+                   "priceUsd": 0.05},
+        "stats": {"uniqueOwners": 12, "apiCalls": 2},
+        "holders": [{"owner": "PgW%s" % str(i).zfill(40), "rank": i + 1,
+                     "positionUsd": 800.0, "usdTotal": 40_000.0,
+                     "usdKnown": True, "txCount": 20, "buys": 8, "sells": 3,
+                     "entryMcap": 100_000.0, "entryTs": now - 86400,
+                     "entryHow": "buy", "notable": i < 4}
+                    for i in range(12)]},
+        source="TELEGRAM", identity={"telegram_id": 1, "chat_id": -1})
+    for _ in range(4):
+        if not ldataset.build_pass(limit=100,
+                                   origin=ldataset.ORIGIN_SCAN).get("read"):
+            break
+    ldataset.assess_pass(limit=50)
+    lcases.import_cases(f"solana,{tok},FAILED_CASE,pgcheck", author="pgcheck")
+    lcases.run_batch(limit=10)
+    lcases.library(limit=5)
+    got_case = dbe.scalar("SELECT MIN(id) AS n FROM learning_cases",
+                          default=1) or 1
+    lcases.detail(got_case)
     asyncio.run(lworker.pass_once())
     lworker.health()
 
@@ -175,6 +204,10 @@ def exercise(now: int) -> dict:
             url += "?chain=solana&predicates=alert_dormant,whale_wallet"
         elif "/learning/example" in url and "/examples" not in url:
             url += f"?example_id={example_id}"
+        elif url.endswith("/learning/scan"):
+            url += f"?run_id={dbe.scalar('SELECT MIN(id) AS n FROM discovery_runs', default=1) or 1}"
+        elif url.endswith("/learning/case"):
+            url += f"?case_id={dbe.scalar('SELECT MIN(id) AS n FROM learning_cases', default=1) or 1}"
         got = client.get(url, headers=head)
         out["routes"] += 1
         if got.status_code >= 500:

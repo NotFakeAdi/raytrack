@@ -489,9 +489,16 @@ def funding(watcher: dict, limit: int = 300) -> dict:
         if not c.is_chain(chain) or not row.get("dst"):
             out["skipped"] += 1
             continue
-        if row.get("is_exchange"):
-            out["skipped"] += 1
-            continue
+        # The SOURCE, asked directly -- not the stored flag.
+        #
+        # Two writers disagree about what `is_exchange` means.
+        # `repo.record_funding` sets it when EITHER end is a known service;
+        # `intel/funding.record_edge` sets it from the source alone. Every
+        # reader in the repo means "the funder is a service", so on a
+        # webhook-written row the flag can mean only that the RECIPIENT was
+        # an exchange -- a wallet cashing out to Binance -- and trusting it
+        # silently deleted a whole real funding edge from every relationship
+        # and cluster computation downstream.
         src = row.get("src")
         if src and facts.is_known_service(chain, src):
             out["skipped"] += 1

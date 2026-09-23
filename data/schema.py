@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 27
+SCHEMA_VERSION = 28
 
 
 # --------------------------------------------------------------- reference --
@@ -1405,6 +1405,172 @@ CREATE TABLE IF NOT EXISTS autonomous_checkpoints (
 )"""
 
 
+# ---------------------------------------------------------------------------
+# Pattern intelligence. What the bot has learned from its own observations.
+# ---------------------------------------------------------------------------
+#
+# Additive and read by one package. Nothing outside `autonomous/patterns/`
+# writes a row here, and nothing that decides an alert reads one unless the
+# pattern has reached ACTIVE -- which is a state only validation on held-back
+# observations can grant.
+
+# One row per pattern PER VERSION. Never updated in a way that destroys the
+# past reading.
+#
+# A pattern is a claim about the world, and the claim changes as evidence
+# arrives: a funding-before-buy structure that looked strong over forty
+# observations may be ordinary over four hundred. Overwriting the row would
+# make "what did we believe in September" unanswerable, and the whole value of
+# keeping patterns is being able to ask that later. So a material change
+# closes the current version (`valid_to`) and opens the next, and the pair
+# (pattern_key, version) is the identity. `pattern_key` is built from the
+# predicate set, so the same combination rediscovered next week lands on the
+# same lineage rather than forking a rival.
+#
+# Every rate here is NULLABLE on purpose. A pattern with no measured outcome
+# has no rate; storing 0.0 would render as a measured failure, and this table
+# is read by a page whose whole job is to say how much evidence there is.
+TABLES["patterns"] = """
+CREATE TABLE IF NOT EXISTS patterns (
+  pattern_key     TEXT_ NOT NULL,
+  version         INT_  NOT NULL DEFAULT 1,
+  family          TEXT_ NOT NULL,
+  entity_type     TEXT_ NOT NULL,
+  chain           TEXT_,
+  name            TEXT_ NOT NULL,
+  description     TEXT_,
+  predicates      JSON_ NOT NULL,
+  status          TEXT_ NOT NULL DEFAULT 'DISCOVERED',
+  quality         TEXT_,
+  first_seen      INT_  NOT NULL,
+  last_seen       INT_  NOT NULL,
+  observations    INT_  NOT NULL DEFAULT 0,
+  sample          INT_  NOT NULL DEFAULT 0,
+  positive        INT_  NOT NULL DEFAULT 0,
+  negative        INT_  NOT NULL DEFAULT 0,
+  pattern_rate    REAL_,
+  baseline_rate   REAL_,
+  lift            REAL_,
+  coverage        REAL_,
+  median_outcome  REAL_,
+  baseline_median REAL_,
+  horizon         TEXT_,
+  holdout_sample  INT_  NOT NULL DEFAULT 0,
+  holdout_rate    REAL_,
+  population      INT_  NOT NULL DEFAULT 0,
+  valid_from      INT_  NOT NULL,
+  valid_to        INT_,
+  change_why      TEXT_,
+  status_why      TEXT_,
+  created_at      INT_  NOT NULL,
+  updated_at      INT_  NOT NULL,
+  PRIMARY KEY (pattern_key, version)
+)"""
+
+# One row per time a pattern was TRUE of an entity at a moment.
+#
+# `as_of` is the moment described and is part of the key, so a wallet matching
+# the same pattern on three different days is three observations -- collapsing
+# them would undercount exactly the recurrence a pattern exists to measure.
+#
+# `split` is the whole anti-overfitting argument. An observation is assigned
+# to DISCOVERY or HOLDOUT deterministically from its own key, BEFORE any
+# outcome is known, so a pattern cannot be validated on the observations that
+# produced it. Assigning the split from a clock or a random number would make
+# the assignment differ between runs and the holdout meaningless.
+#
+# `features` is what was true AT as_of, never now. Everything in it is read
+# from an append-only source; a value read from a column that is updated in
+# place is a fact from the future carrying a historical timestamp.
+TABLES["pattern_observations"] = """
+CREATE TABLE IF NOT EXISTS pattern_observations (
+  id              PK_,
+  observation_key TEXT_ NOT NULL UNIQUE,
+  pattern_key     TEXT_ NOT NULL,
+  chain           TEXT_ NOT NULL,
+  entity_type     TEXT_ NOT NULL,
+  entity_id       TEXT_ NOT NULL,
+  as_of           INT_  NOT NULL,
+  split           TEXT_ NOT NULL DEFAULT 'DISCOVERY',
+  features        JSON_,
+  outcome_pct     REAL_,
+  outcome_basis   TEXT_,
+  outcome_horizon TEXT_,
+  outcome_at      INT_,
+  outcome_state   TEXT_ NOT NULL DEFAULT 'NOT_COMPUTED',
+  alert_id        INT_,
+  created_at      INT_  NOT NULL
+)"""
+
+# A behavioural trait an entity has earned, with the measurement behind it.
+#
+# Multi-label by construction: the primary key includes the archetype, so a
+# wallet is every trait it qualifies for and most wallets are none. Forcing
+# one label per wallet would mean choosing between "enters early" and "takes
+# profit", which are not alternatives.
+TABLES["entity_archetypes"] = """
+CREATE TABLE IF NOT EXISTS entity_archetypes (
+  chain       TEXT_ NOT NULL,
+  entity_type TEXT_ NOT NULL,
+  entity_id   TEXT_ NOT NULL,
+  archetype   TEXT_ NOT NULL,
+  score       REAL_,
+  sample      INT_  NOT NULL DEFAULT 0,
+  quality     TEXT_,
+  evidence    JSON_,
+  first_seen  INT_  NOT NULL,
+  last_seen   INT_  NOT NULL,
+  PRIMARY KEY (chain, entity_type, entity_id, archetype)
+)"""
+
+# Something an entity did that its OWN history does not explain.
+#
+# UNUSUAL, and nothing more. `baseline` and `observed` are both stored so the
+# row can always show its own arithmetic, and `sample` says how much history
+# the baseline was built from -- a deviation from three observations is not a
+# deviation, and a row that could not say so would be a finding invented from
+# a short record.
+TABLES["entity_anomalies"] = """
+CREATE TABLE IF NOT EXISTS entity_anomalies (
+  id          PK_,
+  anomaly_key TEXT_ NOT NULL UNIQUE,
+  chain       TEXT_ NOT NULL,
+  entity_type TEXT_ NOT NULL,
+  entity_id   TEXT_ NOT NULL,
+  kind        TEXT_ NOT NULL,
+  ts          INT_  NOT NULL,
+  baseline    REAL_,
+  observed    REAL_,
+  deviation   REAL_,
+  sample      INT_  NOT NULL DEFAULT 0,
+  data_state  TEXT_ NOT NULL DEFAULT 'COMPUTED',
+  why         TEXT_,
+  evidence    JSON_,
+  investigation_id INT_,
+  created_at  INT_  NOT NULL
+)"""
+
+# Where each mining job reached.
+#
+# Its own table rather than `intel_cursors`, which is keyed per WALLET for the
+# incremental profile jobs. A pattern job's position is per job and per chain,
+# and squeezing it into a wallet-keyed table would mean inventing a fake
+# wallet value -- the kind of shortcut that makes the next reader of either
+# table wrong about what it holds.
+TABLES["pattern_cursors"] = """
+CREATE TABLE IF NOT EXISTS pattern_cursors (
+  job        TEXT_ NOT NULL,
+  chain      TEXT_ NOT NULL DEFAULT '',
+  cursor_ts  INT_  NOT NULL DEFAULT 0,
+  cursor_id  INT_  NOT NULL DEFAULT 0,
+  state      JSON_,
+  runs       INT_  NOT NULL DEFAULT 0,
+  last_error TEXT_,
+  updated_at INT_  NOT NULL,
+  PRIMARY KEY (job, chain)
+)"""
+
+
 INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_wallets_chain ON wallets(chain)",
     "CREATE INDEX IF NOT EXISTS ix_tokens_chain ON tokens(chain)",
@@ -1436,6 +1602,16 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_rel_b ON wallet_relationships(chain, wallet_b)",
     "CREATE INDEX IF NOT EXISTS ix_cluster_members ON cluster_members(chain, wallet)",
     "CREATE INDEX IF NOT EXISTS ix_profiles_computed ON wallet_profiles(computed_at)",
+    "CREATE INDEX IF NOT EXISTS ix_patterns_status ON patterns(status, last_seen)",
+    "CREATE INDEX IF NOT EXISTS ix_patterns_family ON patterns(family, chain)",
+    "CREATE INDEX IF NOT EXISTS ix_patterns_current ON patterns(valid_to, status)",
+    "CREATE INDEX IF NOT EXISTS ix_pobs_pattern ON pattern_observations(pattern_key, as_of)",
+    "CREATE INDEX IF NOT EXISTS ix_pobs_entity ON pattern_observations(chain, entity_type, entity_id)",
+    "CREATE INDEX IF NOT EXISTS ix_pobs_outcome ON pattern_observations(outcome_state, as_of)",
+    "CREATE INDEX IF NOT EXISTS ix_arch_entity ON entity_archetypes(chain, entity_type, entity_id)",
+    "CREATE INDEX IF NOT EXISTS ix_arch_kind ON entity_archetypes(archetype, last_seen)",
+    "CREATE INDEX IF NOT EXISTS ix_anom_entity ON entity_anomalies(chain, entity_type, entity_id, ts)",
+    "CREATE INDEX IF NOT EXISTS ix_anom_ts ON entity_anomalies(ts)",
     "CREATE INDEX IF NOT EXISTS ix_auto_events_ts ON autonomous_events(chain, ts)",
     "CREATE INDEX IF NOT EXISTS ix_auto_events_state ON autonomous_events(state, priority)",
     "CREATE INDEX IF NOT EXISTS ix_auto_events_token ON autonomous_events(chain, token)",

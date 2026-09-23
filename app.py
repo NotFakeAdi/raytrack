@@ -57,11 +57,13 @@ client: httpx.AsyncClient | None = None
 _worker: asyncio.Task | None = None
 _deploy_worker: asyncio.Task | None = None
 _autonomous_worker: asyncio.Task | None = None
+_patterns_worker: asyncio.Task | None = None
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     global client, _worker, _deploy_worker, _autonomous_worker
+    global _patterns_worker
     db.init()
     store.load_settings()
     # The durable store, opened and migrated on every boot. Idempotent, and it
@@ -143,7 +145,14 @@ async def lifespan(_: FastAPI):
     # deliver. Delivery is the gate the bot already owns, installed below and
     # off until somebody turns it on.
     _autonomous_worker = asyncio.create_task(autonomous_worker())
+    # The pattern research layer, beside the engine rather than inside it.
+    # Its own task and its own switch: mining is a different amount of work
+    # from watching, and an operator has to be able to stop one without
+    # stopping the other.
+    _patterns_worker = asyncio.create_task(patterns_worker())
     yield
+    if _patterns_worker:
+        _patterns_worker.cancel()
     if _autonomous_worker:
         _autonomous_worker.cancel()
     _backfill_worker.cancel()
@@ -2079,6 +2088,16 @@ try:
         print("[admin] autonomous routes unavailable:",
               type(_e).__name__, str(_e)[:120])
 
+    # Same shape, same reason, its own try: the pattern layer is the newest
+    # surface in the repo and must not be able to cost the dashboard the
+    # routes that already work.
+    try:
+        from dashboard.patterns_api import router as _patterns_router
+        app.include_router(_patterns_router)
+    except Exception as _e:                                  # noqa: BLE001
+        print("[admin] pattern routes unavailable:",
+              type(_e).__name__, str(_e)[:120])
+
     @app.middleware("http")
     async def _admin_latency(request: Request, call_next):
         """Part 58: dashboard API latency per route template."""
@@ -2161,6 +2180,32 @@ async def backfill_worker() -> None:
         raise
     except Exception as e:                                   # noqa: BLE001
         print("[backfill worker]", type(e).__name__, str(e)[:120])
+
+
+async def patterns_worker() -> None:
+    """The pattern research layer's loop, wrapped like every other worker.
+
+    It has no alert seam and needs none. The layer measures and publishes;
+    the only thing that can make one of its findings influence what the bot
+    says is an operator pressing a button on the dashboard, and that route
+    is in `dashboard/patterns_api.py` rather than here.
+    """
+    try:
+        from autonomous.patterns import worker as _patterns
+        await _patterns.worker()
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:                                   # noqa: BLE001
+        print("[patterns worker]", type(e).__name__, redact(e)[:160])
+
+
+def _patterns_health() -> dict:
+    """Never let the newest layer break the one window into the bot."""
+    try:
+        from autonomous.patterns import worker as _patterns
+        return _patterns.health()
+    except Exception as e:                                   # noqa: BLE001
+        return {"error": type(e).__name__}
 
 
 async def autonomous_worker() -> None:
@@ -2385,6 +2430,10 @@ async def health():
         # "on but finding nothing" look identical from outside and are
         # completely different problems.
         "autonomous":  _autonomous_health(),
+        # The research layer, reported separately from the engine because it
+        # has its own switch: "watching but not mining" is a real state and a
+        # combined block could not say it.
+        "patterns":    _patterns_health(),
     }
     if state["lockdown"]:
         missing.append("LOCKDOWN IS ON (only the home rooms answer)")

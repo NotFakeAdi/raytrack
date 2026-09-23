@@ -101,3 +101,56 @@ to say the same thing.
 
 The card (`render.autonomous`) is EVENT FIRST: who, the token, what they did,
 how much, at what cap, why — then the reasoning. Five axes, never one score.
+
+## The pattern layer (`autonomous/patterns/`)
+
+Research, and nothing more. It reads canonical facts, looks for combinations
+that recur, measures what happened after them against a baseline, and
+publishes the result with its sample attached. It alerts nobody, changes no
+threshold, and owns no fact another module owns.
+
+**No lookahead, and the sources are chosen for it.** `alert_intel` is the
+primary universe because it is the one table built to hold what was known AT a
+moment -- its schema forbids a column that could name a future fact, and a
+test fails if one appears. The outcome is joined from `alert_performance`.
+NEVER read as a historical feature: `wallets.worth_usd`, `wallet_profiles`,
+`positions` (all upserted in place, so they are today's answer);
+`alerts.ath_price`/`peak_roi_pct`/`max_drawdown_pct` (outcomes stored ON the
+alert row, which is why `features._ALERT_COLS` names columns and nothing ever
+does `SELECT a.*`); `wallet_relationships.evidence` (its token list spans the
+whole mining window); `wallets.discovery_value` and `intel/trust.py` (computed
+FROM alert outcomes). `intel/profile.py` has no `ts` bound at all.
+
+**The holdout is split by ENTITY, never by observation.** Hashing the
+observation scatters one prolific wallet's appearances across both halves, so
+a pattern driven by that wallet is "validated" on more of the same wallet and
+the independent number is a restatement. `ledger.split_for(chain, entity_id)`.
+
+**A cursor of a rate: the alert ledger fans out.** One buy sent to five rooms
+is five `alerts` rows with one outcome. `features.alert_moments` de-duplicates
+on `COALESCE(watch_event_id, -id)`, and `features.fan_out` publishes how many
+were removed. Without it a popular token's result is weighted by its
+popularity, in the pattern rate AND the baseline, by different factors.
+
+**The baseline is other ALERTS, not the market.** `alerts` holds only buys the
+judge already passed, and there is no stored universe of the ones it turned
+down. Every figure says so; calling it a market baseline would be the most
+flattering available lie.
+
+**Deduplicate on MOMENTS, not on observation keys.** `observation_key` hashes
+the pattern in, so two patterns over identical moments overlapped at zero and
+both survived -- one finding became 377 rows on the fixture. `_moment_id` is
+`(chain, entity_id, as_of)`.
+
+**A decile needs a tail.** When most entities share a value the 90th
+percentile equals the median, `value >= cut` is true of everybody, and a trait
+goes to the whole population while looking like a finding. `archetypes.cutoffs`
+emits no cut for a degenerate measure.
+
+**Lifecycle is enforced, not documented.** DISCOVERED -> CANDIDATE ->
+VALIDATING -> VALIDATED -> ACTIVE, no skipping; `ledger.TRANSITIONS` refuses
+and names the move. Mining stops at CANDIDATE, validation stops at VALIDATED,
+and only an admin POST can reach ACTIVE. `ledger.live()` is the single place
+that filters to ACTIVE, so nothing that decides can read a candidate.
+
+`AUTONOMOUS_PATTERNS=0` stops the worker without stopping the engine.

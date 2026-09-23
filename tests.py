@@ -11219,6 +11219,511 @@ def _auto_trade(chain, wallet, token, usd, ts, side="buy"):
          1000.0, usd, 0.01, ts, "raydium", "test"), write=True)
 
 
+def _patterns_store(name: str):
+    """A throwaway store with the phase-3 fixtures already in it."""
+    import os
+    import sys
+    import tempfile
+    import time
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), f"{name}.db"))
+    now = int(time.time())
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    from tests_patterns_fixtures import build
+    build(now)
+    return now
+
+
+def test_a_mined_pattern_cannot_skip_its_way_to_influencing_anything():
+    """The safety property the whole research layer rests on.
+
+    A pattern is a correlation somebody's computer noticed. Between noticing
+    it and letting it change what the bot tells a person there are four
+    states, and each one has to be earned: enough recurrence to measure,
+    a measurement against held-back evidence, that measurement holding up,
+    and finally an OPERATOR deciding. Miss any of them and a coincidence
+    mined out of ninety days of alerts is quietly shaping a card.
+
+    So the transition table is enforced rather than documented, and the
+    refusal names the move it refused -- a permissive version would let
+    mining code publish straight to ACTIVE while its author believed the
+    lifecycle was protecting them.
+    """
+    from autonomous.patterns import contract as pc, ledger, validation
+
+    _patterns_store("pat_lifecycle")
+    p = ledger.declare(family=pc.F_OUTCOME, entity_type=pc.E_WALLET,
+                       chain="solana", predicates=["dormant_wallet",
+                                                   "large_buy"],
+                       name="Dormant wallet, large buy")
+    check("a newly discovered pattern starts at DISCOVERED", p["status"],
+          pc.DISCOVERED)
+
+    jump = ledger.set_status(p["pattern_key"], pc.ACTIVE, "straight to live")
+    check("it cannot jump to ACTIVE", jump.get("ok"), False)
+    check("and the refusal names the move",
+          "DISCOVERED to ACTIVE" in (jump.get("why") or ""), True)
+    check("so it is still where it was",
+          ledger.current(p["pattern_key"])["status"], pc.DISCOVERED)
+
+    # Nothing that decides anything can see it at any point before ACTIVE.
+    for state, why in ((pc.CANDIDATE, "recurs"), (pc.VALIDATING, "measuring"),
+                       (pc.VALIDATED, "held up")):
+        ledger.set_status(p["pattern_key"], state, why)
+        check(f"a {state} pattern is invisible to the decision layer",
+              len(ledger.live()), 0)
+        check(f"and the bridge returns nothing for a {state} pattern",
+              validation.evidence_for(
+                  "solana", pc.E_WALLET,
+                  ["dormant_wallet", "large_buy"])["matched"], 0)
+
+    # And promotion is refused on evidence alone, before any operator asks.
+    ledger.restate(p["pattern_key"], {"quality": pc.LOW, "sample": 9})
+    weak = validation.promote(p["pattern_key"], "looks good to me")
+    check("a VALIDATED pattern with LOW evidence is still refused",
+          weak.get("ok"), False)
+    check("and says it is the evidence that is not enough",
+          "evidence" in (weak.get("why") or ""), True)
+
+    ledger.restate(p["pattern_key"], {"quality": pc.MEDIUM})
+    ok = validation.promote(p["pattern_key"], "operator reviewed it")
+    check("with real evidence an operator can switch it on", ok.get("ok"),
+          True)
+    check("and only then can anything read it", len(ledger.live()), 1)
+    got = validation.evidence_for("solana", pc.E_WALLET,
+                                  ["dormant_wallet", "large_buy", "micro_cap"])
+    check("the bridge now matches it", got["matched"], 1)
+    check("and hands back evidence, never a decision",
+          "evidence and never a decision" in got["why"], True)
+
+
+def test_a_pattern_is_measured_on_entities_it_was_never_fitted_to():
+    """A holdout split the obvious way proves nothing, and looks like proof.
+
+    The natural thing is to hash each OBSERVATION into a half. That scatters
+    one prolific wallet's forty appearances across both sides, so a pattern
+    driven by that single wallet is "validated" on more of the same wallet --
+    the holdout agrees because it is the same entity, and a number that was
+    supposed to be independent evidence is a restatement of the first one.
+
+    Splitting by ENTITY puts every observation of a wallet on one side of the
+    wall, so a pattern has to hold for wallets the miner never saw.
+    """
+    from autonomous.patterns import contract as pc, ledger, mining
+
+    now = _patterns_store("pat_split")
+
+    # The same wallet, seen twenty times.
+    wallet = "Sp1itWa11et" + "s" * 33
+    for i in range(20):
+        key = ledger.split_for("solana", wallet)
+        check("every observation of one wallet lands in the same half"
+              if i else "a wallet is assigned a half", key,
+              ledger.split_for("solana", wallet))
+
+    # Different wallets land on both sides, or there is no holdout at all.
+    halves = {ledger.split_for("solana", f"W{i}" + "w" * 40)
+              for i in range(60)}
+    check("different wallets do fall on both sides of the wall",
+          sorted(halves), ["DISCOVERY", "HOLDOUT"])
+
+    got = mining.mine(since=now - 60 * 86400, chain="solana", now=now)
+    check("the miner found the seeded pattern", got["kept"] >= 1, True)
+    found = got["patterns"][0]
+    key = found["pattern_key"]
+    disc = {(o["chain"], o["entity_id"]) for o in
+            ledger.observations(key, split="DISCOVERY", limit=999)}
+    hold = {(o["chain"], o["entity_id"]) for o in
+            ledger.observations(key, split="HOLDOUT", limit=999)}
+    check("both halves have entities in them", bool(disc) and bool(hold), True)
+    check("and NO entity appears in both halves", sorted(disc & hold), [])
+
+
+def test_three_observations_never_become_a_pattern():
+    """The fixture that looks perfect and is worth nothing.
+
+    Three alerts, every one of them up four hundred per cent, every feature
+    pointing the same way. A miner without a floor reports it as the best
+    thing it has ever found, and it is three coin flips. The sample is the
+    only thing standing between a research layer and a machine for
+    manufacturing confidence.
+    """
+    from autonomous.patterns import contract as pc, ledger, mining
+
+    now = _patterns_store("pat_thin")
+    got = mining.mine(since=now - 60 * 86400, chain="solana", now=now)
+
+    # The three-sample fixture's own combination must have been refused, and
+    # the refusal must be the SAMPLE rather than anything else.
+    floors = [why for why in got["refused"]
+              if "under the floor" in why]
+    check("thin combinations were refused for being thin", bool(floors), True)
+
+    for row in ledger.page(limit=200) or []:
+        check(f"nothing below the floor was kept ({row['name'][:30]})",
+              (row.get("sample") or 0) >= pc.MIN_SAMPLE, True)
+        check("and nothing mined is ACTIVE",
+              row.get("status") != pc.ACTIVE, True)
+
+    # And a pattern that IS kept carries its sample, so the two can never
+    # render alike on a page.
+    kept = (ledger.page(limit=1) or [{}])[0]
+    check("a kept pattern carries the sample behind it",
+          (kept.get("sample") or 0) >= pc.MIN_SAMPLE, True)
+    check("and the quality it earned from that sample",
+          kept.get("quality") in pc.QUALITIES, True)
+
+
+def test_a_pattern_feature_cannot_see_a_fact_that_did_not_exist_yet():
+    """THE rule. A feature read from a column that is updated in place is a
+    fact from the future wearing a historical timestamp.
+
+    `alerts` carries its own outcome -- ath_price, peak_roi_pct,
+    max_drawdown_pct are written by the grader AFTER the alert -- and
+    `wallets.worth_usd` is upserted with today's balance. A miner that did
+    `SELECT a.*` or read the wallet's current worth would be handed the
+    answer and would report a spectacular pattern that means nothing.
+
+    This mutates every one of those columns AFTER the features are computed
+    and asserts the features do not move. It is the only version of this test
+    that cannot pass by accident.
+    """
+    from data import engine as dbe
+    from autonomous.patterns import features
+
+    now = _patterns_store("pat_lookahead")
+    rows = features.alert_moments(since=now - 60 * 86400, limit=5) or []
+    check("there are moments to test", len(rows) >= 3, True)
+    before = {r["alert_id"]: sorted(features.frozen_predicates(r))
+              for r in rows}
+
+    # Now write the future into every column that could carry it.
+    for alert_id in before:
+        dbe.execute(
+            "UPDATE alerts SET ath_price=?, ath_ts=?, peak_roi_pct=?, "
+            "max_drawdown_pct=?, atl_price=? WHERE id=?",
+            (99.0, now, 9999.0, -99.0, 0.0001, alert_id), write=True)
+    dbe.execute("UPDATE wallets SET worth_usd=?, tx_count=?", (1.0, 1),
+                write=True)
+    dbe.execute("UPDATE positions SET qty=?, cost_usd=?, realised_usd=?",
+                (0, 0, 9999), write=True)
+
+    after_rows = features.alert_moments(since=now - 60 * 86400, limit=5) or []
+    after = {r["alert_id"]: sorted(features.frozen_predicates(r))
+             for r in after_rows}
+    check("the same moments come back", sorted(after), sorted(before))
+    for alert_id, preds in before.items():
+        check(f"features for alert {alert_id} did not move",
+              after.get(alert_id), preds)
+
+    # And the safe column list must not have grown a future-bearing name.
+    for banned in ("ath_price", "peak_roi", "max_drawdown", "atl_price",
+                   "a.*"):
+        check(f"the alert read never selects {banned}",
+              banned in features._ALERT_COLS, False)
+
+
+def test_one_buy_sent_to_five_rooms_is_counted_once():
+    """Alert fan-out inflates a rate on both sides, and not by the same
+    factor.
+
+    `record_alert` is a plain insert and the caller loops over the chats a
+    token is watched in, so one buy seen in five rooms is five rows carrying
+    the same wallet, the same token and the same graded outcome. Counted as
+    five, a popular token's result is weighted by how many rooms watch it --
+    in the pattern rate AND in the baseline -- so the comparison the whole
+    layer rests on is quietly wrong.
+    """
+    from data import engine as dbe, repo
+    from autonomous.patterns import features
+
+    now = _patterns_store("pat_fanout")
+    clean = len(features.alert_moments(since=now - 60 * 86400, limit=999))
+
+    # One underlying buy, fanned out to four rooms. `watch_event_id` is what
+    # says they are one event.
+    base = dbe.one("SELECT id, chain, token FROM alerts ORDER BY id LIMIT 1")
+    dbe.execute("UPDATE alerts SET watch_event_id=? WHERE id=?",
+                (4242, base["id"]), write=True)
+    for _ in range(3):
+        aid = repo.record_alert(base["chain"], base["token"], "whale",
+                                trigger_price=0.001, trigger_mcap=100_000.0,
+                                payload={})
+        dbe.execute("UPDATE alerts SET watch_event_id=?, triggered_at=? "
+                    "WHERE id=?", (4242, now - 40 * 86400, aid), write=True)
+        dbe.execute("INSERT INTO alert_intel(alert_id, chain, token, "
+                    "computed_at) VALUES(?,?,?,?)",
+                    (aid, base["chain"], base["token"], now), write=True)
+
+    after = len(features.alert_moments(since=now - 60 * 86400, limit=999))
+    check("four rows for one buy are still one moment", after, clean)
+
+    seen = features.fan_out(now - 60 * 86400)
+    check("and the fan-out is reported rather than hidden",
+          seen["duplicates_removed"], 3)
+    check("with the underlying event count beside it",
+          seen["alert_rows"] - seen["underlying_events"], 3)
+
+
+def test_a_wallet_is_measured_against_its_own_record_not_the_population():
+    """An anomaly is UNUSUAL, and unusual is a statement about one entity.
+
+    A $50,000 buy is routine for one wallet and unprecedented for another. A
+    global cutoff cannot tell them apart, so the baseline is the wallet's own
+    earlier trades -- and a wallet with almost no record has no baseline at
+    all, which is reported as INSUFFICIENT_DATA rather than as normal.
+
+    Median and MAD rather than mean and standard deviation, because one
+    enormous trade in a record moves a mean enough to hide itself: the more
+    extreme the outlier, the better it conceals itself behind the average it
+    just inflated.
+    """
+    from autonomous.patterns import anomalies, contract as pc
+
+    now = _patterns_store("pat_anomaly")
+
+    thin = anomalies.deviation(95_000, [500] * 3)
+    check("a wallet with three trades has no baseline", thin["state"],
+          pc.INSUFFICIENT_DATA)
+    check("and says how short the record is", thin["sample"], 3)
+
+    real = anomalies.deviation(95_000, [500] * 20)
+    check("a wallet with a record does", real["state"], pc.COMPUTED)
+    check("and the deviation is enormous", real["deviation"] > 100, True)
+    check("with the arithmetic on the row", real["baseline"], 500.0)
+
+    normal = anomalies.deviation(
+        520, [500, 510, 490, 505, 495, 515, 485, 500, 502, 498])
+    check("an ordinary number is not an anomaly",
+          abs(normal["deviation"]) < pc.DEVIATION_SIGMA, True)
+
+    # A mean would have been dragged to ~4,800 by the outlier below; the
+    # median does not move, which is why the outlier is still visible.
+    hidden = anomalies.deviation(95_000, [500] * 19 + [90_000])
+    check("one earlier outlier does not hide the next one",
+          hidden["deviation"] > pc.DEVIATION_SIGMA, True)
+
+    got = anomalies.sweep(limit=40, since=now - 40 * 86400, now=now)
+    check("the sweep runs", got["state"], pc.COMPUTED)
+    rows = anomalies.recent(limit=50)
+    check("and what it found carries its own working",
+          all(r.get("why") and r.get("sample") is not None for r in rows),
+          True)
+    sync = [r for r in rows if r["kind"] == pc.AN_SYNCHRONY]
+    if sync:
+        check("coordinated entry is evidence, never proof of ownership",
+              "not proof" in (sync[0].get("why") or ""), True)
+
+
+def test_similar_cases_come_back_with_the_reason_they_are_similar():
+    """A similarity of 0.82 that cannot say what is similar is a number
+    nobody can check, disagree with, or learn from.
+
+    Both questions the layer answers -- which entities behave like this one,
+    and which past cases resemble the one in front of us -- return the shared
+    traits and the ones that differ. The explanation falls out of the
+    arithmetic because the comparison is over named traits rather than over a
+    vector of coefficients.
+    """
+    from autonomous.patterns import contract as pc, mining, similarity
+
+    now = _patterns_store("pat_similar")
+    mining.mine(since=now - 60 * 86400, chain="solana", now=now)
+
+    got = similarity.similar_cases(
+        "solana", ["alert_dormant", "whale_wallet", "large_buy",
+                   "dormant_wallet"], limit=5)
+    check("past cases come back", got["state"], pc.COMPUTED)
+    check("and each says what it shared",
+          all(c.get("shared") for c in got["cases"]), True)
+    check("and what it did not", all("differed" in c for c in got["cases"]),
+          True)
+    check("the rate is over the GRADED cases, and says so",
+          f"{got['graded']} graded" in got["why"], True)
+    for case in got["cases"]:
+        if case["outcome_state"] != pc.COMPUTED:
+            check("an ungraded case is not reported as a flat outcome",
+                  case["outcome_pct"], None)
+
+    thin = similarity.similar_cases("solana", ["only_one_trait"])
+    check("one trait is not enough to match a case on", thin["state"],
+          pc.INSUFFICIENT_DATA)
+    check("and it says why", "too few" in thin["why"], True)
+
+
+def test_a_trait_that_everything_carries_is_not_granted():
+    """A label everything has distinguishes nothing.
+
+    Archetypes are granted to the TAILS of the population's own
+    distribution. When most entities share a value -- every wallet trading
+    the same size, every deployer on the same cadence -- the ninetieth
+    percentile equals the middle, `value >= cut` is true of everybody, and
+    the trait goes to the whole population while looking like a finding.
+    Measured on the fixture before this was fixed: LARGE_ACCUMULATOR to
+    fifteen wallets out of fifteen.
+    """
+    from autonomous.patterns import archetypes, contract as pc
+
+    now = _patterns_store("pat_archetype")
+
+    flat = [{"size": 100.0} for _ in range(20)]
+    check("a population with no spread produces no cut",
+          archetypes.cutoffs(flat, ("size",)), {})
+
+    spread = [{"size": float(i)} for i in range(20)]
+    cuts = archetypes.cutoffs(spread, ("size",))
+    check("a population with a spread does", "size_high" in cuts, True)
+    check("and the cut is in the tail, not the middle",
+          cuts["size_high"] > 10.0, True)
+
+    got = archetypes.refresh(pc.E_WALLET, now=now)
+    check("traits were granted", got.get("granted") > 0, True)
+    population = archetypes.population(pc.E_WALLET) or []
+    check("and each carries the sample behind it",
+          all(r.get("avg_sample") for r in population), True)
+
+    # Multi-label: a wallet is every trait it qualifies for, and the traits
+    # must actually separate different wallets.
+    early = {t["archetype"] for t in
+             archetypes.of("solana", pc.E_WALLET, "G0halWa11et00" + "g" * 30)}
+    late = {t["archetype"] for t in
+            archetypes.of("solana", pc.E_WALLET, "G0halWa11et12" + "g" * 30)}
+    check("an early buyer earned that trait", pc.A_EARLY_BUYER in early, True)
+    check("a late flipper did not", pc.A_EARLY_BUYER in late, False)
+    check("and the two wallets are not described identically",
+          early == late, False)
+
+
+def test_the_pattern_layer_switches_off_without_touching_the_bot():
+    """The research layer is the newest and least proven thing in the repo.
+
+    It gets its own switch, separate from the engine's: mining is a different
+    amount of work from watching, and an operator has to be able to stop one
+    without stopping the other. With it off a pass does nothing at all -- and
+    nothing anywhere else imports it, so the bot does not notice.
+    """
+    import asyncio
+    import io
+    import os
+
+    from data import engine as dbe
+    from autonomous.patterns import worker
+
+    _patterns_store("pat_off")
+    saved = os.environ.get("AUTONOMOUS_PATTERNS")
+    os.environ["AUTONOMOUS_PATTERNS"] = "0"
+    try:
+        tables = ("patterns", "pattern_observations", "entity_archetypes",
+                  "entity_anomalies", "pattern_cursors")
+        before = {t: dbe.scalar(f"SELECT COUNT(*) FROM {t}", default=0)
+                  for t in tables}
+        got = asyncio.run(worker.pass_once())
+        check("a pass with the layer off reports OFF", got.get("state"), "OFF")
+        check("and says why", bool(got.get("why")), True)
+        after = {t: dbe.scalar(f"SELECT COUNT(*) FROM {t}", default=0)
+                 for t in tables}
+        check("and writes nothing at all", after, before)
+        check("health still answers while it is off",
+              worker.health().get("enabled"), False)
+    finally:
+        if saved is None:
+            os.environ.pop("AUTONOMOUS_PATTERNS", None)
+        else:
+            os.environ["AUTONOMOUS_PATTERNS"] = saved
+
+    # And nothing outside the package imports it at module level, which is
+    # the stronger statement: the bot cannot depend on it even by accident.
+    offenders = []
+    for root, dirs, files in os.walk("."):
+        dirs[:] = [d for d in dirs if d not in
+                   ("node_modules", "dist", "__pycache__", ".git", "patterns")]
+        for fn in files:
+            if not fn.endswith(".py") or fn == "tests.py":
+                continue
+            path = os.path.join(root, fn)
+            if "patterns_api" in fn or "autonomous" in root:
+                continue
+            src = io.open(path, encoding="utf-8", errors="ignore").read()
+            for line in src.split("\n"):
+                # COLUMN ZERO only. An import inside a function is the shape
+                # the design asks for -- `app.py` reaches the worker that way
+                # on purpose, so a broken import cannot take the boot with it
+                # -- and stripping the line first flagged exactly that.
+                if line[:1] in (" ", "\t", "#"):
+                    continue
+                if line.startswith("from autonomous.patterns") or \
+                        line.startswith("import autonomous.patterns"):
+                    offenders.append(f"{path}: {line[:60]}")
+    check("nothing outside the package imports it at module level",
+          offenders, [])
+    appsrc = io.open("app.py", encoding="utf-8").read()
+    check("app.py reaches it inside a function, never at module scope",
+          "\nfrom autonomous.patterns import" in appsrc, False)
+
+
+def test_the_pattern_worker_picks_up_where_it_stopped():
+    """A restart must not re-run every job, and must not skip one either.
+
+    Each job's cadence is kept in `pattern_cursors`, so a process that dies
+    between the mining pass and the validation pass comes back and runs
+    validation rather than starting the rotation again. And a job that
+    THROWS still advances its cursor: a permanently broken job would
+    otherwise be picked as "most overdue" on every pass for ever, and no
+    other job would run again.
+    """
+    import asyncio
+    import os
+
+    from autonomous.patterns import ledger, worker
+
+    now = _patterns_store("pat_restart")
+    saved = os.environ.get("AUTONOMOUS_PATTERNS")
+    os.environ.pop("AUTONOMOUS_PATTERNS", None)
+    try:
+        ran = []
+        for _ in range(len(worker.CADENCE)):
+            got = asyncio.run(worker.pass_once())
+            if got.get("state") == "RAN":
+                ran.append(got["job"])
+        check("every job ran once", sorted(set(ran)),
+              sorted(worker.CADENCE))
+        check("and no job ran twice", len(ran), len(set(ran)))
+
+        idle = asyncio.run(worker.pass_once())
+        check("with nothing due the pass idles", idle.get("state"), "IDLE")
+        check("and says when the next one is due",
+              bool(idle.get("next")), True)
+
+        # A restart: the module's memory is cleared, the cursors are not.
+        worker.STATE["passes"] = 0
+        worker.STATE["jobs"] = {}
+        again = asyncio.run(worker.pass_once())
+        check("after a restart it does not re-run the rotation",
+              again.get("state"), "IDLE")
+
+        # A job that throws still moves its cursor.
+        broken = worker.JOBS["decay"]
+        worker.JOBS["decay"] = lambda now: (_ for _ in ()).throw(
+            RuntimeError("the store refused"))
+        ledger.advance("decay", ts=0)
+        try:
+            failed = asyncio.run(worker.pass_once(job="decay"))
+        finally:
+            worker.JOBS["decay"] = broken
+        check("a job that throws is reported as FAILED",
+              failed.get("state"), "FAILED")
+        check("and its cursor still moved, so it cannot block the rotation",
+              int((ledger.cursor("decay") or {}).get("cursor_ts") or 0) > 0,
+              True)
+    finally:
+        if saved is None:
+            os.environ.pop("AUTONOMOUS_PATTERNS", None)
+        else:
+            os.environ["AUTONOMOUS_PATTERNS"] = saved
+
+
 def test_the_engine_stops_promoting_when_it_is_already_behind():
     """Two ceilings that do not talk to each other are a leak with a proof.
 
@@ -11970,6 +12475,10 @@ def test_an_exchange_funding_a_wallet_is_not_a_relationship():
                  ts, "high", exch), write=True)
 
         edge(A["funder"], A["whale"], now - 500)
+        # Flagged is_exchange=1, but its SOURCE is an ordinary wallet. This
+        # is the shape `repo.record_funding` produces when the RECIPIENT is
+        # an exchange -- somebody cashing out -- and it is a real funding
+        # edge that must not be dropped.
         edge("Fl4gged" + "e" * 37, A["dormant"], now - 480, exch=1)
         edge(binance, A["deployer"], now - 470)
         # A funder of a thousand wallets is infrastructure by behaviour.
@@ -11984,13 +12493,21 @@ def test_an_exchange_funding_a_wallet_is_not_a_relationship():
         funded = {r["wallet"] for r in rows}
         check("an ordinary funder becomes an event",
               A["whale"] in funded, True)
-        check("an edge the pipeline flagged as an exchange does not",
-              A["dormant"] in funded, False)
+        # Two writers disagree about what `is_exchange` means:
+        # `repo.record_funding` sets it when EITHER end is a known service,
+        # `intel/funding.record_edge` sets it from the SOURCE alone, and
+        # every reader in the repo means the source. Trusting the flag
+        # therefore deleted a whole real funding edge whenever the recipient
+        # happened to be an exchange. The source is asked directly instead.
+        check("an edge flagged only because its RECIPIENT was an exchange "
+              "is still a funding edge", A["dormant"] in funded, True)
         check("a NAMED exchange does not", A["deployer"] in funded, False)
         check("and a funder of hundreds of wallets does not",
               any(r["counterparty"] == wide for r in rows), False)
         check("the ones that were refused are counted, not lost",
               got.get("skipped") >= 400, True)
+        check("and the named exchange was refused on its own merits",
+              A["deployer"] in funded, False)
 
         ev = dbe.decode(rows[0]["evidence"]) if rows else {}
         check("and the fan-out is reported as a count of what we saw",
@@ -12260,7 +12777,8 @@ def test_the_bot_works_with_the_autonomous_engine_switched_off():
             if not fn.endswith(".py") or fn == "tests.py":
                 continue
             path = os.path.join(root, fn)
-            if "autonomous_api" in fn:
+            # The two admin routers ARE part of the subsystems they serve.
+            if "autonomous_api" in fn or "patterns_api" in fn:
                 continue
             src = io.open(path, encoding="utf-8", errors="ignore").read()
             for line in src.split("\n"):

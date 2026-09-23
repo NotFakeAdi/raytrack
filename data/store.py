@@ -67,7 +67,16 @@ def health() -> dict:
 # outside, and /health is the only window into the running bot. These are the
 # three tables whose emptiness makes a scorer say "not enough evidence", so a
 # zero here is the answer to "why is that column a dash".
-_INTEL_TABLES = ("wallet_profiles", "wallet_clusters", "wallet_relationships")
+# `alert_intel` and `trades` joined the list when the pattern layer shipped,
+# for the same reason: mining needs a population of moments that were FROZEN
+# at the time they describe, and `alert_intel` is the only table that holds
+# them. A pattern page showing nothing is either a miner that has not run or a
+# store with nothing to mine, and those are completely different problems --
+# this is the number that separates them, from the one window into the bot
+# that does not need an admin token.
+_INTEL_TABLES = ("wallet_profiles", "wallet_clusters", "wallet_relationships",
+                 "alert_intel", "trades", "funding_edges", "patterns",
+                 "pattern_observations")
 _INTEL_CACHE: dict = {"ts": 0.0, "rows": {}}
 _INTEL_EVERY = 60.0
 

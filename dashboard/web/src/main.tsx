@@ -40,6 +40,12 @@ import AutonomousInvestigations from "./pages/AutonomousInvestigations";
 import AutonomousInvestigation from "./pages/AutonomousInvestigation";
 import AutonomousSignals from "./pages/AutonomousSignals";
 import AutonomousHealth from "./pages/AutonomousHealth";
+import Patterns from "./pages/Patterns";
+import PatternList from "./pages/PatternList";
+import PatternDetail from "./pages/PatternDetail";
+import PatternCandidates from "./pages/PatternCandidates";
+import PatternArchetypes from "./pages/PatternArchetypes";
+import PatternAnomalies from "./pages/PatternAnomalies";
 import { RouteError } from "./components/ErrorBoundary";
 import "./styles.css";
 
@@ -115,6 +121,16 @@ const router = createBrowserRouter([
       { path: "autonomous/investigations/:id", element: <AutonomousInvestigation /> },
       { path: "autonomous/signals", element: <AutonomousSignals /> },
       { path: "autonomous/health", element: <AutonomousHealth /> },
+      // Pattern intelligence. Inside the Autonomous category because
+      // it is the same subsystem asking a different question: the
+      // engine reports what it decided, these report what it has
+      // learned from its own record of having decided.
+      { path: "patterns", element: <Patterns /> },
+      { path: "patterns/all", element: <PatternList /> },
+      { path: "patterns/detail", element: <PatternDetail /> },
+      { path: "patterns/candidates", element: <PatternCandidates /> },
+      { path: "patterns/archetypes", element: <PatternArchetypes /> },
+      { path: "patterns/anomalies", element: <PatternAnomalies /> },
       { path: "*", element: <NotFound /> },
     ],
   },

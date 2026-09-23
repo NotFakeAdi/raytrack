@@ -16,6 +16,49 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.24.207",
+        "headline": "RayTrack now looks for patterns in its own records",
+        "added": [
+            "<b>A new Patterns section in the dashboard.</b> It reads the "
+            "records the bot already keeps and looks for combinations that "
+            "keep happening — then measures what happened afterwards "
+            "against every other alert in the same window. Overview, all "
+            "patterns, candidates, archetypes and anomalies, grouped under "
+            "Autonomous.",
+            "<b>Every claim comes with its sample.</b> A combination seen six "
+            "times and one seen six hundred times never look alike: the "
+            "number of observations, how many were actually graded, and the "
+            "evidence band are on every row.",
+            "<b>Behavioural archetypes.</b> Early buyer, profit taker, fast "
+            "exiter, long holder, bot-like and so on — granted from the "
+            "tails of this store’s own distribution rather than from a "
+            "number somebody picked, and a wallet carries every trait it "
+            "earns rather than being forced into one box. Most earn none.",
+            "<b>Anomalies, measured against the entity itself.</b> A $50,000 "
+            "buy is routine for one wallet and unprecedented for another, so "
+            "each one is compared with its own history — and a wallet "
+            "the bot has barely seen is reported as unknown rather than as "
+            "normal.",
+            "<b>“Have we seen this before?”</b> Given what is true "
+            "of a wallet or a token now, it finds past cases that shared "
+            "those traits and shows how they turned out, with the shared "
+            "traits listed so the resemblance can be argued with.",
+        ],
+        "changed": [
+            "<b>Nothing it finds can act on its own.</b> A discovered "
+            "pattern has to hold up on wallets it was never fitted to, and "
+            "then you have to switch it on by hand. Even then it only adds "
+            "evidence to something already being looked at — it cannot "
+            "send you anything by itself.",
+            "<b>It never looks at the future.</b> Every measurement is taken "
+            "from what was known at the time, and the result is read from "
+            "afterwards. A pattern built the other way round looks "
+            "excellent and means nothing.",
+            "<b>/health now says how much there is to learn from</b>, so a "
+            "quiet Patterns page can be told apart from an empty store.",
+        ],
+    },
+    {
         "version": "2026.09.24.206",
         "headline": "The engine now stops when it has used its time",
         "fixed": [

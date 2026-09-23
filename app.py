@@ -1419,16 +1419,29 @@ async def followup_worker() -> None:
             except Exception as e:
                 print("[discovery]", type(e).__name__, str(e)[:90])
 
-            # Co-trading edges the observations already prove. The only
-            # relationship source that can run at all: funding_edges and
-            # token_transfers have no writer, so funding-based inference has
-            # nothing to read. Guarded hard against relating everyone to
-            # everyone -- see derive_cotrading for the three thresholds.
+            # Co-trading edges the observations already prove. Guarded hard
+            # against relating everyone to everyone -- see derive_cotrading
+            # for the three thresholds.
             try:
                 if (n := wallet_intel.derive_cotrading()):
                     print(f"[relations] {n} co-trading pair(s)")
             except Exception as e:
                 print("[relations]", type(e).__name__, str(e)[:90])
+
+            # And the funding clusters (.198). The note that used to stand
+            # here said funding-based inference had nothing to read because
+            # `funding_edges` had no writer -- true when it was written, and
+            # false since `.150`: the webhook, the history backfill and
+            # `intel/funding.py` all write it now. So `cluster_from_funder`
+            # and `save_cluster`, both tested since the engine landed, sat
+            # with no caller and `wallet_clusters` stayed empty. Refusals are
+            # the ones that module already makes: an exchange is not a
+            # cluster, and neither is a funder with a crowd behind it.
+            try:
+                if (n := wallet_intel.derive_clusters()):
+                    print(f"[relations] {n} funding cluster(s)")
+            except Exception as e:
+                print("[clusters]", type(e).__name__, str(e)[:90])
 
             # And what the WALLET did, which is the half a chart cannot show.
             # Reads rows the bot already wrote -- no chain call, no extra API

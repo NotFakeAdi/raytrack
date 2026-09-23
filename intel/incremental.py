@@ -156,8 +156,39 @@ def stale_profiles(limit: int = 20, older_than: int = SCORE_EVERY_SECONDS) -> li
 
     What a background pass consumes, so refreshing is bounded work on a
     schedule rather than a stampede whenever something is read.
+
+    Only wallets that ALREADY have a profile: this refreshes, it cannot
+    bootstrap. `unprofiled()` is the other half, and a pass that calls only
+    this one runs forever over an empty table (.198).
     """
     cutoff = int(time.time()) - older_than
     return engine.query(
         "SELECT chain, wallet, computed_at FROM wallet_profiles "
         "WHERE computed_at < ? ORDER BY computed_at LIMIT ?", (cutoff, limit))
+
+
+@safe([])
+def unprofiled(limit: int = 20, min_trades: int = 1) -> list[dict]:
+    """Wallets with recorded trades and no profile at all, busiest first.
+
+    The missing half of the background pass (.198). `stale_profiles` selects
+    FROM wallet_profiles, so a wallet that has never been profiled can never
+    appear in it -- and nothing else built one except a dashboard button
+    somebody had to press. The measured consequence: `wallet_profiles` was
+    empty in production, so `intel/signal.py :: wallet_quality` returned None
+    for practically every wallet and the SIGNAL SCORE ran on two axes where
+    three were designed. A score is not wrong when an axis is missing -- the
+    scorers refuse rather than renormalise -- but it is weaker than the bot
+    could afford, and the axis was missing for want of a caller.
+
+    Busiest first because profile quality rises with sample count, and
+    `MIN_SAMPLES` means a thin wallet produces `None` anyway: building those
+    first would spend the pass on wallets that cannot be scored yet.
+    """
+    return engine.query(
+        "SELECT t.chain AS chain, t.wallet AS wallet, COUNT(*) AS n "
+        "FROM trades t LEFT JOIN wallet_profiles p "
+        "  ON p.chain = t.chain AND p.wallet = t.wallet "
+        "WHERE p.wallet IS NULL "
+        "GROUP BY t.chain, t.wallet HAVING COUNT(*) >= ? "
+        "ORDER BY COUNT(*) DESC LIMIT ?", (min_trades, limit))

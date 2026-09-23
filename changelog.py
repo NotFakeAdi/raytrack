@@ -16,6 +16,24 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.23.198",
+        "headline": "Phase 1: the bot starts remembering what it learns",
+        "added": [
+            "<b>Wallet profiles are built in the background now.</b> The "
+            "scoring engine has always had three axes and one of them — what "
+            "kind of trader the wallet is — was blank on nearly every alert, "
+            "because nothing ever built a profile unless you pressed the "
+            "button on the dashboard. A bounded pass now builds them while "
+            "nothing else is waiting, and it costs no API call.",
+            "<b>Funding clusters are recorded.</b> RayTrack has known how to "
+            "group the wallets one funder created since the intelligence "
+            "engine landed, but nothing ever asked it to — the cluster tables "
+            "were empty. They are written now, with the same refusals: an "
+            "exchange is not a cluster, and neither is a funder with a crowd "
+            "behind it.",
+        ],
+    },
+    {
         "version": "2026.09.23.197",
         "headline": "Phase 1: the correctness layer under the intelligence loop",
         "fixed": [

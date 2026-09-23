@@ -1231,3 +1231,68 @@ def derive_cotrading(limit_pairs: int = 400, since_days: int = 90) -> int:
                       "first_seen": hit["first"]})
         written += 1
     return written
+
+
+@safe(0)
+def derive_clusters(limit_funders: int = 60) -> int:
+    """Write the funding clusters `intel/relations.py` has always known how to
+    build but nothing ever asked it for (.198).
+
+    `cluster_from_funder` and `save_cluster` were written, tested
+    (`test_a_shared_exchange_funder_is_not_a_relationship`) and never called,
+    so `wallet_clusters` and `cluster_members` were empty -- `services/
+    coverage.py` said so out loud in its own gap table. The reason was true
+    when it was written and is not any more: funding-based inference had
+    nothing to read because `funding_edges` had no writer, and it has had
+    three since `.150` (the webhook, the backfill, and `intel/funding.py`).
+
+    Every refusal is `relations.cluster_from_funder`'s, not a second set:
+    exchanges are excluded by the one service list, a funder above
+    FUNDER_FAN_OUT_MAX is refused outright rather than scored low, and a
+    cluster of fewer than two is not a cluster. Nothing here claims common
+    ownership -- `confidence` stops at `strong` and the evidence says "wallets
+    funded by one non-exchange address".
+
+    Bounded: the busiest candidate funders per pass. Idempotent in effect
+    rather than by constraint -- `save_cluster` inserts a new row per call, so
+    a funder whose cluster is unchanged is skipped by `_cluster_seen`.
+    """
+    from intel import funding, relations
+
+    candidates = engine.query(
+        "SELECT chain, src, COUNT(DISTINCT dst) AS n FROM funding_edges "
+        "WHERE src IS NOT NULL GROUP BY chain, src "
+        "HAVING COUNT(DISTINCT dst) BETWEEN 2 AND ? "
+        "ORDER BY COUNT(DISTINCT dst) DESC LIMIT ?",
+        (relations.FUNDER_FAN_OUT_MAX, limit_funders)) or []
+
+    written = 0
+    for row in candidates:
+        chain, src = row["chain"], row["src"]
+        if funding.is_exchange(chain, src):
+            continue
+        cluster = relations.cluster_from_funder(chain, src)
+        if not cluster:
+            continue
+        if _cluster_seen(chain, src, cluster):
+            continue
+        if relations.save_cluster(chain, cluster):
+            written += 1
+    return written
+
+
+def _cluster_seen(chain: str, funder: str, cluster: dict) -> bool:
+    """Has this exact cluster already been saved for this funder?
+
+    `save_cluster` INSERTs, so without this a pass every ten minutes would
+    write the same group forever and `wallet_clusters` would measure how long
+    the bot has been running rather than what it found. Compared on size,
+    because a funder gaining a child is a different cluster worth recording
+    and a funder gaining nothing is not.
+    """
+    prior = engine.one(
+        "SELECT size FROM wallet_clusters WHERE chain=? AND kind=? "
+        "AND evidence LIKE ? ORDER BY created_at DESC LIMIT 1",
+        (chain, cluster.get("kind"), f'%"{funder}"%'))
+    return bool(prior and int(prior.get("size") or 0) == int(
+        cluster.get("size") or 0))

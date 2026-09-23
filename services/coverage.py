@@ -21,7 +21,7 @@ schema **has no writer at all**:
 | `token_transfers` | `repo.record_flow`, from the webhook | tracked wallets, since 2026-09-18 |
 | `swaps` | `repo.record_swap` | **no caller** |
 | `funding_edges` | `repo.record_funding`, from the webhook | tracked wallets, since 2026-09-18 |
-| `wallet_relationships` | `intel.relations.record` | **no caller** |
+| `wallet_relationships` | `intel.relations.record` | the co-trading pass, and the funding-cluster pass since .198 |
 
 Everything downstream of an empty table returns None and says "not enough
 evidence", which is correct and is also indistinguishable from "we looked and
@@ -225,7 +225,9 @@ SOURCES = {
                       "funding links, first non-CEX funder, freshie evidence"),
     "wallet_relationships": ("the co-trading pass over observations",
                              "the Connections panel"),
-    "wallet_clusters": ("nothing — `intel.relations.save_cluster` has no caller",
+    "wallet_clusters": ("the funding-cluster pass "
+                        "(`wallet_intel.derive_clusters`, .198), over the "
+                        "funding edges the webhook and the backfill write",
                         "cluster views"),
 }
 

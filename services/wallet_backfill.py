@@ -457,6 +457,8 @@ async def _describe_tokens(chain: str, missing: list) -> int:
 
 SUPPLY_CATCHUP = 2000       # tokens per process start, 200 per Helius call
 DESCRIBE_EVERY = 900        # seconds between passes over unnamed tokens
+PROFILE_EVERY = 600         # seconds between passes over wallet profiles
+PROFILE_BATCH = 15          # wallets profiled per pass
 _describe_queue: set = set()
 
 
@@ -475,6 +477,35 @@ def want_described(chain: str, tokens) -> int:
         if t and len(_describe_queue) < 2000:
             _describe_queue.add(t)
     return len(_describe_queue) - before
+
+
+def profile_pass(limit: int = PROFILE_BATCH) -> dict:
+    """Build the wallet profiles the scorers read. Costs no provider call.
+
+    `intel/incremental.py` has had `refresh`, `dirty` and `stale_profiles`
+    since the intelligence engine landed, all tested, with no caller but a
+    dashboard button (.198). So `wallet_profiles` was empty in production and
+    `intel/signal.py :: wallet_quality` returned None for practically every
+    wallet -- the SIGNAL SCORE's strongest axis, absent on every alert for
+    want of anything that ran.
+
+    First profiles before refreshes, for the same reason the history reads
+    put a never-read wallet before a resume: a wallet with no profile at all
+    has no score, and a wallet with a six-hour-old one has a slightly stale
+    score. Bounded per pass because `profile.build` walks a wallet's whole
+    trade and position history -- local reads, but not free ones.
+    """
+    from intel import incremental
+    built = refreshed = 0
+    fresh = incremental.unprofiled(limit=limit) or []
+    for row in fresh:
+        if incremental.refresh(row["chain"], row["wallet"], force=True):
+            built += 1
+    room = max(0, limit - len(fresh))
+    for row in (incremental.stale_profiles(limit=room) if room else []):
+        if incremental.refresh(row["chain"], row["wallet"]):
+            refreshed += 1
+    return {"built": built, "refreshed": refreshed}
 
 
 async def describe_pass(limit: int = 400) -> int:
@@ -1131,6 +1162,7 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
     """
     last_sweep = 0.0
     last_describe = 0.0
+    last_profile = 0.0
     last_discovery = 0.0
     try:
         if n := await supply_catchup():
@@ -1189,6 +1221,18 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
                         print(f"[backfill] named/sized {named} tokens")
                 except Exception as e:                       # noqa: BLE001
                     print("[backfill describe]", type(e).__name__, str(e)[:100])
+            # The scorers' third axis, built while nothing is waiting (.198).
+            # No provider call, so it is safe in the idle slot; bounded per
+            # pass because it walks each wallet's history locally.
+            if time.time() - last_profile >= PROFILE_EVERY:
+                last_profile = time.time()
+                try:
+                    got = profile_pass()
+                    if got["built"] or got["refreshed"]:
+                        print(f"[backfill] profiles built {got['built']} "
+                              f"refreshed {got['refreshed']}")
+                except Exception as e:                       # noqa: BLE001
+                    print("[backfill profiles]", type(e).__name__, str(e)[:100])
             if time.time() - last_sweep >= SWEEP_EVERY:
                 last_sweep = time.time()
                 try:

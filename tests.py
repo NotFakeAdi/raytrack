@@ -10918,6 +10918,107 @@ def test_a_big_balance_is_not_a_verdict_on_behaviour():
           every["bot"]["score"], None)
 
 
+def test_the_scorers_third_axis_actually_gets_built():
+    """Phase 1 (.198). `intel/incremental.py` has had `refresh`, `dirty` and
+    `stale_profiles` since the intelligence engine landed, all tested. The
+    only caller was a dashboard button somebody had to press, so
+    `wallet_profiles` was empty in production and `intel/signal.py ::
+    wallet_quality` returned None for practically every wallet -- the SIGNAL
+    SCORE's strongest axis, absent from every alert for want of anything that
+    ran.
+
+    And `stale_profiles` alone could never have fixed it: it selects FROM
+    wallet_profiles, so a wallet with no profile can never appear in it. A
+    background pass built on it would loop forever over an empty table.
+    `unprofiled()` is the half that bootstraps, and first profiles go before
+    refreshes for the same reason a never-read wallet goes before a resume."""
+    import tempfile, os, inspect
+    from data import engine, repo, store as ds
+    from intel import incremental
+    from services import wallet_backfill as bf
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "profiles.db"))
+
+    from data.models import Trade
+    W = "Prof" + "p" * 40
+    for i in range(4):
+        repo.ingest_trade(Trade(
+            chain="solana", tx_hash="0xp" + str(i), wallet=W,
+            token="Tok" + "t" * 40, side="buy", qty=100.0, usd=250.0,
+            ts=1_700_000_000 + i, source="test"))
+    check("the wallet has trades and no profile",
+          (engine.scalar("SELECT COUNT(*) FROM trades", default=0),
+           engine.scalar("SELECT COUNT(*) FROM wallet_profiles", default=0)),
+          (4, 0))
+    check("stale_profiles cannot see it, because it has none",
+          incremental.stale_profiles(limit=10), [])
+    check("but unprofiled can", [r["wallet"] for r in incremental.unprofiled()],
+          [W])
+
+    got = bf.profile_pass(limit=5)
+    check("the pass builds it", got["built"], 1)
+    check("and it is stored",
+          engine.scalar("SELECT COUNT(*) FROM wallet_profiles", default=0), 1)
+    check("a second pass does not rebuild what is already fresh",
+          bf.profile_pass(limit=5), {"built": 0, "refreshed": 0})
+
+    # Assert the CALL, not the helper: a pass nothing invokes passed its own
+    # test for four releases once already.
+    src = inspect.getsource(bf.worker)
+    check("the worker runs it on its own clock",
+          "profile_pass()" in src and "PROFILE_EVERY" in src, True)
+    check("in the idle slot, so it never delays a queued read",
+          src.index("profile_pass()") > src.index("if not job:"), True)
+
+
+def test_a_funding_cluster_is_written_now_that_funding_edges_have_writers():
+    """Phase 1 (.198). `intel/relations.py :: cluster_from_funder` and
+    `save_cluster` were written and tested and never called, so
+    `wallet_clusters` and `cluster_members` were empty -- `services/
+    coverage.py` said so in its own gap table, and `app.py` carried the
+    reason: funding-based inference had nothing to read because
+    `funding_edges` had no writer.
+
+    That stopped being true in `.150`. It has three writers now (the webhook,
+    the history backfill, and intel/funding), so the pass can run -- and the
+    refusals are that module's own, not a second set: an exchange is not a
+    cluster, and neither is a funder with a crowd behind it."""
+    import io
+    import tempfile, os, inspect
+    from data import engine, store as ds
+    from intel import funding
+    from services import wallet_intel
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "clusters.db"))
+
+    F = "Funder" + "f" * 38
+    kids = ["Kid" + str(i) + "k" * 40 for i in range(3)]
+    for i, k in enumerate(kids):
+        funding.record_edge("solana", F, k, tx_hash="0xf" + str(i), ts=1000 + i)
+
+    check("a real funder's group is written", wallet_intel.derive_clusters(), 1)
+    check("with its members",
+          engine.scalar("SELECT COUNT(*) FROM cluster_members", default=0), 3)
+    check("and nothing is claimed above 'strong'",
+          engine.scalar("SELECT confidence FROM wallet_clusters")
+          in ("possible", "likely", "strong"), True)
+    check("running it again does not write the same group twice",
+          wallet_intel.derive_clusters(), 0)
+
+    # The exclusion is the one service list, not a second.
+    EX = next(iter(funding.KNOWN_EXCHANGES["solana"]))
+    for i in range(3):
+        funding.record_edge("solana", EX, "Cust" + str(i) + "c" * 40,
+                            tx_hash="0xe" + str(i), ts=2000 + i)
+    check("an exchange's customers are not a cluster",
+          wallet_intel.derive_clusters(), 0)
+
+    src = inspect.getsource(__import__("app"))
+    check("and the worker calls it",
+          "wallet_intel.derive_clusters()" in src, True)
+    check("the stale 'no writer' note is gone from the coverage page",
+          "save_cluster` has no caller"
+          in io.open("services/coverage.py", encoding="utf-8").read(), False)
+
+
 def test_a_solana_relationship_can_be_read_back_after_it_is_written():
     """Phase 1 (.197). `intel/relations.py` lower-cased every address it
     touched -- `_pair`, `record`'s self-test, `co_trading`, `same_deployer`,

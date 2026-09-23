@@ -16,6 +16,49 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.24.204",
+        "headline": "The engine now watches wallets, funding and clusters too",
+        "added": [
+            "<b>Six more things it watches on its own.</b> It already found "
+            "new pools; it now also notices new deployments and who made "
+            "them, whale, fresh and dormant wallets buying, funding between "
+            "wallets, liquidity moving on tokens it already follows, wallets "
+            "and clusters moving together, a wallet breaking its own trading "
+            "habits, and one of its own past signals moving. All of it comes "
+            "from records the bot already keeps — it asks no provider for "
+            "anything, so it cannot slow down wallet history or deployments.",
+            "<b>It can send you a card now, if you switch it on.</b> A "
+            "confirmed finding is written to the same alert ledger as every "
+            "other alert, graded on the same horizons, and sent to you and "
+            "nobody else. The card leads with what happened — who, which "
+            "token, what they did, how much, at what market cap — and puts "
+            "the reasoning underneath. Still off by default.",
+            "<b>One card per subject per six hours.</b> A finding that gets "
+            "re-opened cannot put the same token back on your phone a minute "
+            "later.",
+        ],
+        "fixed": [
+            "<b>A wallet nothing is known about is no longer counted as an "
+            "ordinary one.</b> It is reported as unknown, which is a "
+            "different thing and the whole point of the distinction.",
+            "<b>Buyers were missing from every token the engine found "
+            "itself.</b> It was reading only wallets a scan had already seen, "
+            "so a pool nobody had scanned looked as though nobody had bought "
+            "it — which meant it could open an investigation and never "
+            "confirm one.",
+            "<b>Findings were being recorded without the price they would be "
+            "graded against</b>, so every outcome would have matured and "
+            "measured nothing.",
+        ],
+        "changed": [
+            "<b>Every watcher now shows where it has got to.</b> The five "
+            "per-chain pool rows were retired — nothing ran them, so they sat "
+            "there looking active with an empty cursor — and the ones that "
+            "remain show their real position, when they last ran and when "
+            "they run next.",
+        ],
+    },
+    {
         "version": "2026.09.24.203",
         "headline": "The new engine was working too hard doing nothing",
         "fixed": [

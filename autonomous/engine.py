@@ -63,7 +63,8 @@ from data.models import norm_address
 from data.repo import safe
 
 from . import contract as c
-from . import decisions, events, investigations, pool_watcher, watchers
+from . import decisions, events, facts, investigations, pool_watcher
+from . import runners, watchers
 
 # ------------------------------------------------------------- the ceilings --
 #
@@ -130,6 +131,7 @@ PROMOTES = {
     c.COORDINATED_ACTIVITY: c.R_CLUSTER_FORMATION,
     c.BEHAVIOR_CHANGE: c.R_BEHAVIOR_CHANGE,
     c.SMART_MONEY_LIKE_ACTIVITY: c.R_SMART_MONEY_LIKE,
+    c.OUTCOME_CHANGE: c.R_OUTCOME_CHANGE,
 }
 
 # Whose story it is. A whale buying token X is an investigation of the WALLET;
@@ -141,15 +143,37 @@ WALLET_FIRST = frozenset({
     c.SMART_MONEY_LIKE_ACTIVITY,
 })
 
-# Which module actually feeds a watcher kind. A kind with no runner is a
-# registered watcher with nothing behind it, and health() counts it as exactly
-# that -- rather than the engine pretending a pass ran.
+# Which module feeds each watcher kind. A kind with no runner is a registered
+# watcher with nothing behind it, and health() counts it as exactly that --
+# rather than the engine pretending a pass ran.
 #
-# A runner is called ONCE per pass however many rows of its kind are due,
-# because it finds and books its OWN row: `pool_watcher` owns `pool/all` and
-# advances that cursor itself. Calling it once per due row would sweep one feed
-# six times and count the same events six times over.
-RUNNERS = {c.POOL: pool_watcher.sweep}
+# Every runner has the same signature, `(watcher_row, page_size)`, and returns
+# the same dict. One row, one runner, one cursor: a runner is called once for
+# each due row of its kind and is scoped BY that row, so two watchers of one
+# kind cannot advance each other's position.
+RUNNERS = {
+    # The pool watcher owns its own cursor and books its own row: one sweep
+    # covers all five chains, so it is called with the page size alone.
+    c.POOL: lambda w, limit: pool_watcher.sweep(limit),
+    c.DEPLOYMENT_W: runners.deployments,
+    c.WALLET: runners.wallet,
+    c.FUNDING_W: runners.funding,
+    c.TOKEN: runners.token,
+    c.CLUSTER: runners.cluster,
+    c.BEHAVIOR: runners.behaviour,
+    c.PERFORMANCE: runners.performance,
+}
+
+# The one watcher whose runner books its own row. Everything else is booked by
+# this module through `watchers.touch`, so a cursor has one writer -- and this
+# set is what stops the engine writing a second, emptier cursor over the one
+# the pool sweep just advanced.
+SELF_BOOKING = frozenset({c.POOL})
+
+# What a watcher with no runner is told to store. A registered kind nothing
+# feeds is not ACTIVE-and-quiet: it is a gap, and `touch` moving it to
+# DEGRADED on the second pass is the registry saying so out loud.
+NO_RUNNER_WHY = "registered, with nothing implemented to feed it yet"
 
 # What a verdict means for the row. The revisit CLOCK is not here: `decisions`
 # returns `next_check_seconds` and `investigations.schedule` clamps it, so a
@@ -191,29 +215,45 @@ def _err(e: Exception) -> str:
 # -------------------------------------------------------------- the watchers --
 
 def _run_watchers(m: dict, limit: int) -> None:
-    """Run each due watcher's runner once, and let the runner book itself."""
-    ran: set = set()
+    """Run each due watcher once, and book its row with what it found.
+
+    ONE ROW, ONE RUNNER, ONE CURSOR. Every watcher in the registry now has a
+    runner scoped to it, and this module is the only thing that writes a
+    watcher's position -- through `watchers.touch`, which also owns the health
+    rule (a second consecutive failure is DEGRADED, the first pass that works
+    is ACTIVE again) and recomputes `next_check` from the row's cadence, so a
+    watcher stops being perpetually due the moment it has run.
+
+    The one exception is the pool sweep, which books `pool/all` itself because
+    its cursor is a position in a feed it advances row by row. Touching it
+    from here as well would be two writers of one cursor.
+    """
     for w in watchers.due(limit=limit) or []:
-        runner = RUNNERS.get(w.get("kind"))
+        wid = w.get("watcher_id")
+        kind = w.get("kind")
+        runner = RUNNERS.get(kind)
         if runner is None:
-            # Registered and idle, which is a different thing from absent: the
-            # registry declares what the engine WANTS to watch, and this counts
-            # what nothing is feeding yet.
+            # Registered and unfed, which is a different thing from absent:
+            # the registry declares what the engine WANTS to watch, and this
+            # says out loud that nothing is behind this one yet rather than
+            # leaving an ACTIVE row that looks like it is watching.
             m["no_runner"] += 1
+            watchers.touch(wid, error=NO_RUNNER_WHY)
             continue
-        if runner in ran:
-            continue
-        ran.add(runner)
-        got = runner(SWEEP_ROWS) or {}
+        got = dict(runner(w, SWEEP_ROWS) or {})
         m["watchers"] += 1
         m["watcher_events"] += int(got.get("emitted") or 0)
         m["watcher_rows"] += int(got.get("read") or 0)
+        m["watcher_unknown"] += int(got.get("unknown") or 0)
         if got.get("error"):
             # Printed, never promoted to a verdict: Base's Blockscout refuses
-            # at random (evm-chains.md), and the runner has already recorded
-            # the health consequence on its own row.
+            # at random (evm-chains.md), and a source having a bad minute is
+            # not a finding about anything it was watching.
             m["sweeps_failed"] += 1
-            print("[autonomous sweep]", w.get("kind"), str(got["error"])[:160])
+            print("[autonomous sweep]", kind, str(got["error"])[:160])
+        if kind not in SELF_BOOKING:
+            watchers.touch(wid, seen=int(got.get("emitted") or 0),
+                           cursor=got.get("cursor"), error=got.get("error"))
 
 
 # --------------------------------------------------------------- the triage --
@@ -248,6 +288,16 @@ def _triage(ev: dict, now: int) -> tuple[str | None, str | None]:
     reason = PROMOTES.get(etype)
     if not reason:
         return None, f"no rule promotes {etype or 'an unnamed event'} on its own"
+    # A sharper reason the WATCHER already established, taken only when it is
+    # a reason this package knows. The watcher saw the evidence -- that this
+    # deployer has shipped before, that the move was a liquidity pull -- and
+    # writing it there rather than re-deriving it here keeps triage free of
+    # stored reads AND keeps "why did we look at this" written exactly once,
+    # which matters because it is half the label a later phase trains on.
+    hint = ((ev.get("evidence") or {}) if isinstance(ev.get("evidence"), dict)
+            else {}).get("reason_hint")
+    if hint in c.REASONS:
+        reason = hint
     ts = ev.get("ts")
     if ts and now - int(ts) > TRIAGE_MAX_AGE_S:
         return None, (f"{(now - int(ts)) // 3600}h old, past the "
@@ -415,18 +465,70 @@ def _buyers_block(chain: str, token: str, limit: int) -> list | None:
     """
     from services import wallet_intel as wi
 
-    out = []
+    out, seen = [], set()
     for row in wi.token_wallets(chain, token, limit=limit) or []:
         pos = row.get("position") or {}
+        addr = row.get("wallet")
+        seen.add(addr)
         out.append({
-            "wallet": row.get("wallet"),
+            "wallet": addr,
             "category": _category(row),
             # What it put in, from the positions the ledger built. None when
             # nothing priced it -- an unpriced buy is not a $0 buy.
             "usd": pos.get("cost_usd"),
             "worth_usd": row.get("worth_usd"),
+            "from": "observations",
+        })
+    # And the buyers this bot RECORDED but never observed.
+    #
+    # `token_wallets` reads `wallet_observations`, which is populated when a
+    # scan or an alert looked at a token -- so on a token nobody has scanned
+    # it is empty, and a pool the engine found on its own is exactly that
+    # token. Its buyers were in `trades` the whole time. Without this the
+    # buyers block came back empty for every autonomously discovered token,
+    # and buyers are the largest single contributor to interest: the engine
+    # could open an investigation and could never confirm one.
+    #
+    # Not a second source of truth. The categories come from the same
+    # `wallet_discovery` bands through `facts.category`, and `from` says which
+    # record each row came out of so a reader can tell a scanned buyer from a
+    # recorded one.
+    for row in _traded_buyers(chain, token, limit) or []:
+        if row["wallet"] in seen:
+            continue
+        seen.add(row["wallet"])
+        out.append(row)
+    return out
+
+
+@safe([])
+def _traded_buyers(chain: str, token: str, limit: int) -> list:
+    """Buyers of one token from this bot's own trade record, newest first."""
+    rows = engine_query_buyers(chain, token, limit)
+    known = facts.wallets(chain, [r["wallet"] for r in rows])
+    out = []
+    for r in rows:
+        addr = norm_address(chain, r["wallet"])
+        cat = facts.category(known.get(addr) or {}, position_usd=r.get("usd"),
+                             at_ts=r.get("ts"))
+        out.append({
+            "wallet": addr,
+            "category": cat.get("category"),
+            "usd": r.get("usd"),
+            "worth_usd": cat.get("size_usd"),
+            "worth_kind": cat.get("worth_kind"),
+            "from": "trades",
         })
     return out
+
+
+def engine_query_buyers(chain: str, token: str, limit: int) -> list:
+    """One grouped read: what each wallet put into this token, and when."""
+    return repo.engine.query(
+        "SELECT wallet, SUM(usd) AS usd, MIN(ts) AS ts FROM trades "
+        "WHERE chain=? AND token=? AND side='buy' GROUP BY wallet "
+        "ORDER BY MIN(ts) ASC LIMIT ?",
+        (chain, norm_address(chain, token), max(1, int(limit)))) or []
 
 
 @safe({"state": c.UNAVAILABLE, "why": "the funding graph could not be read"})
@@ -503,6 +605,69 @@ def _evidence(inv: dict) -> dict:
 
 # ------------------------------------------------------------ the hand-off --
 
+# What an event TYPE means in a sentence. The verb the card prints, so a
+# reader is told what happened rather than which enum matched.
+_ACTION_WORDS = {
+    c.WHALE_BUY: "bought", c.FRESHIE_BUY: "bought", c.DORMANT_REENTRY: "bought",
+    c.BEHAVIOR_CHANGE: "traded", c.FUNDING: "was funded",
+    c.CLUSTER_ACTIVITY: "is in a cluster",
+    c.COORDINATED_ACTIVITY: "moved with another wallet",
+    c.DEPLOYMENT: "deployed", c.TOKEN_CREATED: "was created",
+    c.POOL_CREATED: "opened a pool", c.LIQUIDITY_ADDED: "gained liquidity",
+    c.LIQUIDITY_REMOVED: "lost liquidity",
+    c.OUTCOME_CHANGE: "moved after a signal",
+}
+
+
+@safe({})
+def _headline(inv: dict, ev: dict, verdict: dict, market: dict,
+              live: bool) -> dict:
+    """The event itself, in the order a person reads it.
+
+    Read from the event that TRIGGERED the investigation, because that is the
+    thing that happened -- the evidence blocks describe the subject, which is
+    a different question. One read, and only when a finding is being handed
+    over, which is rare by construction.
+
+    Every figure carries its own state. `entry_mcap` is the cap AT THE EVENT
+    and `current_mcap` is the one the market block just read: printing a
+    stale reading as "now" is the mixed-basis mistake the wallet page was
+    fixed for, so the current cap is carried only when the reading is CURRENT.
+    """
+    trigger = events.get(inv.get("trigger_event_id")) or {}
+    tev = trigger.get("evidence") if isinstance(trigger.get("evidence"),
+                                                dict) else {}
+    etype = trigger.get("event_type") or ""
+    subject = ev.get("subject") or {}
+    who = trigger.get("wallet") or trigger.get("deployer") or (
+        subject.get("id") if subject.get("type") == "wallet" else None)
+    return {
+        "who": who,
+        "who_is": {"category": tev.get("category") or
+                                tev.get("deployer_category"),
+                   "groups": tev.get("groups") or tev.get("deployer_groups"),
+                   "quiet_days": tev.get("quiet_days") or
+                                 tev.get("deployer_quiet_days"),
+                   "worth_usd": tev.get("size_usd") or
+                                tev.get("deployer_worth_usd"),
+                   "worth_kind": tev.get("worth_kind") or
+                                 tev.get("deployer_worth_kind"),
+                   "size_basis": tev.get("size_basis")},
+        "token": trigger.get("token") or (
+            subject.get("id") if subject.get("type") != "wallet" else None),
+        "symbol": tev.get("symbol"),
+        "action": _ACTION_WORDS.get(etype, "was seen"),
+        "event_type": etype,
+        "amount_usd": trigger.get("usd_value"),
+        "entry_mcap_usd": trigger.get("market_cap_usd"),
+        "current_mcap_usd": market.get("mcap_usd") if live else None,
+        "current_mcap_state": market.get("state") or c.UNAVAILABLE,
+        "at": trigger.get("ts"),
+        "why": verdict.get("why"),
+        "reason": inv.get("reason"),
+    }
+
+
 def _alert_payload(inv: dict, ev: dict, verdict: dict) -> dict:
     """What the gate is handed. Facts and their states -- never a card.
 
@@ -519,6 +684,13 @@ def _alert_payload(inv: dict, ev: dict, verdict: dict) -> dict:
     token = None if wallet else subject.get("id")
     axes = verdict.get("axes") or {}
     return {
+        # THE EVENT FIRST. A reader has to be able to see what happened before
+        # any of the intelligence that explains it: who, which token, what
+        # they did, how much, at what cap, and why we are saying so. This is
+        # assembled here rather than in the card because `audit/render.py`
+        # imports nothing from this package -- it spells a payload, it does
+        # not go and find one.
+        "headline": _headline(inv, ev, verdict, market, live),
         "chain": inv.get("chain"),
         "token": token,
         "wallet": wallet,
@@ -669,11 +841,19 @@ async def pass_once(budget: dict | None = None) -> dict:
     t0 = time.perf_counter()
     now = _now()
     m: dict = {"state": "RAN", "watchers": 0, "watcher_events": 0,
-               "watcher_rows": 0, "sweeps_failed": 0, "no_runner": 0,
+               "watcher_rows": 0, "watcher_unknown": 0, "sweeps_failed": 0,
+               "no_runner": 0,
                "triaged": 0, "promoted": 0, "joined": 0, "filtered": 0,
                "deferred": 0, "unstored": 0, "looks": 0, "contended": 0,
                "rescheduled": 0, "settled": 0, "handed_off": 0,
                "awaiting_gate": 0, "decisions": {}, "errors": 0}
+
+    # One cache for the whole pass, cleared before anything reads. Seven
+    # watchers over five chains ask the same few questions about the same
+    # wallets, and section 25 asks for exactly one answer per pass rather than
+    # one per asker. Cleared rather than expired, so nothing here can answer
+    # with a fact from a minute ago.
+    facts.new_pass()
 
     if STATE["seeded"] is None:
         # Once per process. `seed_defaults` is an upsert that leaves running

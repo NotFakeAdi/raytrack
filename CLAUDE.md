@@ -34,8 +34,8 @@ Context is the scarce resource. For every task, however it is phrased:
   then run the full suite once before committing.
 - **Details load on demand.** `.claude/rules/*.md` load automatically when
   you touch matching files: cards, evm-chains, solana-buys, market-data, data-store,
-  wallet-ledger, intel, services, deploy-intel, dashboard, tests, providers.
-  Procedures are skills: `ship-release`, `verify-dashboard`, `postgres-check`.
+  wallet-ledger, intel, services, deploy-intel, dashboard, tests, providers,
+  autonomous. Skills: `ship-release`, `verify-dashboard`, `postgres-check`.
   A code comment saying "CLAUDE.md records…" means these notes as a whole:
   this file plus the rules.
 - **Keep this file at 200 lines or fewer** (a test enforces it). A new trap

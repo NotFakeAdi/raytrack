@@ -47,13 +47,6 @@ from .contract import (ACTIVE, DEGRADED, DISABLED, ERROR, EVENT_TYPES, PAUSED,
 # `seed_defaults` must never assume it owns those.
 SYS = "sys:"
 
-# The string `services/deploy_feed` stamps on every row it produces, repeated
-# here as a LABEL so a watcher and the rows it accounts for name the same
-# source. It is not a dispatch key: nothing in this module calls the feed, and
-# the poller owns how many pages it reads per pass (`deploy_feed.PAGES`), which
-# is why that number is deliberately not copied into a watcher's config.
-FEED_SOURCE = "geckoterminal/new_pools"
-
 # The deployment watcher reads the deployments the pipeline already wrote. It
 # is a local read of the canonical table, never a second deployment store.
 DEPLOY_SOURCE = "deploy_store"
@@ -64,14 +57,42 @@ DEPLOY_SOURCE = "deploy_store"
 MIN_PRIORITY, MAX_PRIORITY = 1, 9
 DEFAULT_PRIORITY = 5
 
-# Cadences for the seeded watchers. The pool feed is polled about once a
-# minute upstream, so asking more often than that only spends calls on pages
-# that have not changed; deployments are read out of our own table, so their
-# cadence is about how quickly a new row should be triaged, not about a quota.
-POOL_COOLDOWN_S = 60
-POOL_PRIORITY = 3
+# Cadences for the seeded watchers. Deployments are read out of our own table,
+# so the cadence is about how quickly a new row should be triaged rather than
+# about anybody's quota. The pool feed's cadence is not here: `pool_watcher`
+# owns that row and the poller upstream owns how often the feed changes.
 DEPLOY_COOLDOWN_S = 120
 DEPLOY_PRIORITY = 4
+
+# The phase-2 watchers, each over a table the bot ALREADY writes. Their
+# cadences are about how quickly a stored fact should be triaged and not about
+# anybody's quota, because none of them polls anything: a funding edge is
+# already in `funding_edges` before this looks, so asking more often costs a
+# bounded local read and nothing else.
+#
+# The order of the numbers is the order of the queue. The wallet watcher is
+# most urgent because a notable buy has a triage window measured in minutes;
+# the performance watcher is least, because a matured horizon will still be
+# matured in a quarter of an hour.
+DOMAIN_WATCHERS = (
+    # (id, name, kind, source, event types, priority, cooldown)
+    ("wallets", "Notable wallets buying, all chains", contract.WALLET,
+     "trades", (contract.WHALE_BUY, contract.FRESHIE_BUY,
+                contract.DORMANT_REENTRY), 3, 60),
+    ("funding", "Funding edges, all chains", contract.FUNDING_W,
+     "funding_edges", (contract.FUNDING,), 5, 120),
+    ("tokens", "Liquidity moves on tokens already observed", contract.TOKEN,
+     "token_performance_snapshots",
+     (contract.LIQUIDITY_ADDED, contract.LIQUIDITY_REMOVED), 5, 180),
+    ("clusters", "Relationships and clusters, all chains", contract.CLUSTER,
+     "wallet_relationships,wallet_clusters",
+     (contract.CLUSTER_ACTIVITY, contract.COORDINATED_ACTIVITY), 5, 300),
+    ("behaviour", "Wallets departing from their own rhythm", contract.BEHAVIOR,
+     "trades", (contract.BEHAVIOR_CHANGE,), 6, 600),
+    ("performance", "Outcomes moving on signals already sent",
+     contract.PERFORMANCE, "alert_performance",
+     (contract.OUTCOME_CHANGE,), 7, 900),
+)
 
 # A failing watcher waits before it is asked again, and waits longer when the
 # previous pass failed too. Capped, because a backoff that keeps doubling
@@ -94,6 +115,12 @@ CAPABILITY = "capability"
 # off by an OPERATOR must stay off when the capability comes back, and only a
 # watcher this module turned off may be turned back on by it.
 _COVERAGE_WHY = "the chain cannot serve the deploy feed"
+
+# The sentence the per-chain pool rows were retired with. Its own constant for
+# the same reason as the one above: a watcher turned off by this module and a
+# watcher turned off by an operator must stay distinguishable forever.
+_SUPERSEDED_WHY = ("the pool feed is swept for all five chains by one "
+                   "watcher, which is where its cursor lives")
 
 _COLS = ("watcher_id", "name", "kind", "scope_type", "scope_id", "chain",
          "source", "venue", "event_types", "status", "config", "priority",
@@ -444,34 +471,23 @@ def seed_defaults() -> int:
     created = 0
     feed_chains = [c.key for c in chains.ALL if c.can(chains.DEPLOY_FEED)]
 
+    # The pool watcher declares its OWN row. It sweeps all five chains from
+    # one cursor over `deployments`, so one row is what it is -- and the five
+    # per-chain rows this used to seed were a watcher registry that did not
+    # describe the running system: nothing ran them, so they sat permanently
+    # due with an empty cursor, took a slot each in every pass's due page, and
+    # made `no_runner` count five watchers that were never missing a runner.
+    # They are retired here rather than deleted, because a row that says why
+    # it stopped is worth more than a row that vanished. Per-chain coverage is
+    # not lost with them: `pool_watcher.coverage()` computes it live from
+    # `audit/chains.py` and the mint scanner's measured numbers, which is a
+    # better answer than a note written at boot.
+    from . import pool_watcher
+    pool_watcher.ensure_watcher()
     for ch in chains.ALL:
-        served = ch.can(chains.DEPLOY_FEED)
-        got = ensure(
-            f"{SYS}pool:{ch.key}",
-            name=f"New pools on {ch.name}",
-            kind=contract.POOL,
-            scope_type=contract.SCOPE_ALL,
-            chain=ch.key,
-            source=FEED_SOURCE if served else None,
-            # POOL_CREATED and nothing else. The feed reports new POOLS; a
-            # token's creation is a different fact from a different source
-            # (`deploy_mints`), and listing TOKEN_CREATED here would claim a
-            # coverage this watcher does not have.
-            event_types=[contract.POOL_CREATED],
-            priority=POOL_PRIORITY,
-            cooldown_s=POOL_COOLDOWN_S,
-            config={
-                COVERAGE: SUPPORTED if served else UNAVAILABLE,
-                CAPABILITY: chains.DEPLOY_FEED,
-                # Carried so nothing downstream reads an absent signal as a
-                # finding: on BNB and Robinhood a deployment is visible and
-                # the wealth and dormancy of whoever made it are not.
-                "missing_signals": ch.missing_signals(),
-            })
-        if not (got or {}).get("ok"):
-            continue
-        created += 1 if got.get("created") else 0
-        _apply_coverage(got, served)
+        legacy = get(f"{SYS}pool:{ch.key}")
+        if legacy and legacy.get("status") != DISABLED:
+            disable(f"{SYS}pool:{ch.key}", _SUPERSEDED_WHY)
 
     got = ensure(
         f"{SYS}deployments",
@@ -494,4 +510,24 @@ def seed_defaults() -> int:
     if (got or {}).get("ok"):
         created += 1 if got.get("created") else 0
         _apply_coverage(got, bool(feed_chains))
+
+    # The phase-2 domains. Every one of them reads a table this bot writes
+    # itself, so coverage is not a per-chain capability question the way the
+    # deploy feed is -- it is "does the pipeline that fills this table run",
+    # and the honest answer is visible in the watcher's own events_seen rather
+    # than in a note written here. They are declared SUPPORTED and left to
+    # report what they actually find: a watcher sitting at zero events says
+    # "nothing is arriving", which is the sentence somebody needs to read.
+    for wid, name, kind, source, types, priority, cooldown in DOMAIN_WATCHERS:
+        got = ensure(
+            f"{SYS}{wid}", name=name, kind=kind,
+            scope_type=contract.SCOPE_ALL, source=source,
+            event_types=list(types), priority=priority, cooldown_s=cooldown,
+            config={COVERAGE: SUPPORTED, "reads": source,
+                    # Said plainly on the row, because "this watcher polls a
+                    # provider" and "this watcher reads our own table" are
+                    # different cost stories and the dashboard shows both.
+                    "polls": False})
+        if (got or {}).get("ok"):
+            created += 1 if got.get("created") else 0
     return created

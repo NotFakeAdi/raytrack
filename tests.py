@@ -11182,6 +11182,942 @@ def test_a_funding_cluster_is_written_now_that_funding_edges_have_writers():
           in io.open("services/coverage.py", encoding="utf-8").read(), False)
 
 
+def _auto_store(name: str):
+    """A throwaway store plus the five addresses the watcher tests share."""
+    import os
+    import tempfile
+    import time
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), f"{name}.db"))
+    now = int(time.time())
+    return now, {
+        "whale": "So1aNaWhaLe" + "x" * 33,
+        "dormant": "So1aNaDormant" + "y" * 31,
+        "funder": "So1aNaFunder" + "z" * 32,
+        "deployer": "So1aNaDeployer" + "q" * 30,
+        "token": "T0ken" + "m" * 39,
+        "token2": "T0ken2" + "n" * 38,
+    }
+
+
+def _auto_wallet(chain, addr, *, first, last, worth, exact=1, count=200):
+    from data import engine as dbe
+    dbe.execute(
+        "INSERT INTO wallets(chain,address,first_tx_ts,last_tx_ts,tx_count,"
+        "tx_count_exact,worth_usd,worth_kind,first_seen,last_seen) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (chain, addr, first, last, count, exact, worth, "total", last, last),
+        write=True)
+
+
+def _auto_trade(chain, wallet, token, usd, ts, side="buy"):
+    from data import engine as dbe
+    dbe.execute(
+        "INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,price_usd,"
+        "ts,venue,source) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        (chain, f"tx{wallet[:8]}{ts}{int(usd)}{side}", wallet, token, side,
+         1000.0, usd, 0.01, ts, "raydium", "test"), write=True)
+
+
+def test_a_refused_event_write_never_advances_a_cursor():
+    """Found by attacking the phase-2 runners, not by reading them.
+
+    `events.record_many` is wrapped in `@safe`, so a store that refused the
+    write returns zeros rather than raising -- and zeros are exactly what a
+    page of already-known events returns. A runner that read `new` alone
+    could not tell them apart, would move its cursor, and the rows behind it
+    would be gone: nothing re-reads them, and not one counter anywhere goes
+    up. A silent hole in a feed is the worst shape a bug can take here,
+    because the system keeps reporting that it is watching.
+
+    The guard is arithmetic rather than a flag: every event handed over comes
+    back as new, repeated or rejected, so the totals adding up IS the proof
+    the statement ran. Re-reading the page is free -- the event key is
+    deterministic -- so the safe direction is always "read it again".
+    """
+    import os
+    from data import engine as dbe
+    from autonomous import events as ae, runners, watchers
+
+    saved = os.environ.get("AUTONOMOUS_ENGINE")
+    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    real = ae.record_many
+    try:
+        now, A = _auto_store("auto_refused")
+        _auto_wallet("solana", A["whale"], first=now - 400 * 86400,
+                     last=now - 9000, worth=250_000.0)
+        _auto_trade("solana", A["whale"], A["token"], 90_000.0, now - 100)
+        watchers.seed_defaults()
+
+        # A store that takes the statement and does nothing with it.
+        ae.record_many = lambda batch: {"new": 0, "repeat": 0, "rejected": 0}
+        got = runners.wallet(watchers.get("sys:wallets"), 50)
+        check("the runner notices the write did not land",
+              bool(got.get("error")), True)
+        check("and says how many events went unaccounted for",
+              "of 1 events" in (got.get("error") or ""), True)
+        check("and returns no cursor at all", got.get("cursor"), None)
+
+        # The engine books exactly what it was given, so the mark stays put.
+        watchers.touch("sys:wallets", seen=got.get("emitted") or 0,
+                       cursor=got.get("cursor"), error=got.get("error"))
+        ae.record_many = real
+        again = runners.wallet(watchers.get("sys:wallets"), 50)
+        check("so the next pass reads the row again", again.get("read"), 1)
+        check("and it becomes an event once the store is answering",
+              again.get("emitted"), 1)
+        check("one fact, one row, even after the failed attempt",
+              dbe.scalar("SELECT COUNT(*) FROM autonomous_events", default=0),
+              1)
+    finally:
+        ae.record_many = real
+        if saved is None:
+            os.environ.pop("AUTONOMOUS_ENGINE", None)
+        else:
+            os.environ["AUTONOMOUS_ENGINE"] = saved
+
+
+def test_a_wallet_of_nulls_is_unknown_and_not_an_ordinary_wallet():
+    """The other thing attacking the runners found.
+
+    "We know what this wallet is worth and it is not notable" and "nothing
+    stored about it says anything either way" are different sentences, and
+    the watcher counts them separately so a reader can tell whether the
+    engine is finding nothing or knowing nothing.
+
+    The test for which was `if not wfacts` -- and a `wallets` row full of
+    NULLs is a truthy dict. So a wallet the bot had recorded the existence of
+    and nothing else was counted as one it had looked at and dismissed, which
+    is the "unknown is not zero" rule failing in the one place built to
+    report it.
+    """
+    import os
+    from autonomous import runners, watchers
+    from data import engine as dbe
+
+    saved = os.environ.get("AUTONOMOUS_ENGINE")
+    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    try:
+        now, A = _auto_store("auto_nulls")
+        # A row that exists and holds nothing.
+        dbe.execute(
+            "INSERT INTO wallets(chain,address,first_tx_ts,last_tx_ts,"
+            "tx_count,tx_count_exact,worth_usd,worth_kind,first_seen,"
+            "last_seen) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("solana", A["funder"], None, None, None, None, None, None,
+             now, now), write=True)
+        _auto_trade("solana", A["funder"], A["token"], 500.0, now - 100)
+        # And one that is known, and known to be ordinary.
+        _auto_wallet("solana", A["dormant"], first=now - 400 * 86400,
+                     last=now - 600, worth=1_200.0)
+        _auto_trade("solana", A["dormant"], A["token"], 500.0, now - 90)
+
+        watchers.seed_defaults()
+        got = runners.wallet(watchers.get("sys:wallets"), 50)
+        check("neither wallet earns an event", got.get("emitted"), 0)
+        check("the one nothing is stored about is UNKNOWN",
+              got.get("unknown"), 1)
+        check("and the one we can price is merely not notable",
+              got.get("skipped"), 1)
+
+        check("a row of NULLs establishes nothing",
+              runners._says_anything({"worth_usd": None, "first_tx_ts": None,
+                                      "last_tx_ts": None}), False)
+        check("and one stored figure is enough to be an answer",
+              runners._says_anything({"worth_usd": 1_200.0}), True)
+    finally:
+        if saved is None:
+            os.environ.pop("AUTONOMOUS_ENGINE", None)
+        else:
+            os.environ["AUTONOMOUS_ENGINE"] = saved
+
+
+def test_the_autonomous_sql_is_spelled_for_both_backends():
+    """Production runs SQLite; the store is written to run on Postgres too.
+
+    Phase 1 of this subsystem was never run against Postgres, and phase 2
+    could not be either -- there is no server, no Docker and no conda on the
+    machine it was written on, which is reported as BLOCKED rather than
+    glossed. What IS checkable without a server is the spelling, and the
+    spellings below are the ones that have actually cost this repo a release:
+    a two-argument MAX that silently returns the wrong column, `NOT ok` on a
+    column that is an integer on both backends, and the SQLite-only functions
+    that simply do not exist over there.
+
+    The statements were also read with a PostgreSQL grammar at the time this
+    was written -- 141 distinct statements captured as the subsystem issued
+    them, all 141 parsing -- but that needed a parser this repo does not
+    depend on, so what is pinned here is the part that can be.
+    """
+    import ast
+    import io
+    import os
+    import re
+
+    files = [os.path.join("autonomous", n) for n in sorted(
+        os.listdir("autonomous")) if n.endswith(".py")]
+    files.append(os.path.join("dashboard", "autonomous_api.py"))
+
+    sqlite_only = ("IFNULL(", "GROUP_CONCAT(", "STRFTIME(", "AUTOINCREMENT",
+                   "INSTR(", " GLOB ")
+    starts = ("SELECT ", "INSERT ", "UPDATE ", "DELETE ", "WITH ")
+    found, two_arg, seen = [], [], 0
+    for path in files:
+        # The SQL only. Scanning the whole source would flag Python's own
+        # two-argument min() and max() on every line that clamps a number --
+        # which is most of `decisions` -- and a test that cries wolf is a test
+        # somebody deletes.
+        for node in ast.walk(ast.parse(io.open(path, encoding="utf-8").read())):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                sql = node.value
+            elif isinstance(node, ast.JoinedStr):
+                sql = "".join(p.value for p in node.values
+                              if isinstance(p, ast.Constant))
+            else:
+                continue
+            upper = sql.upper().strip()
+            if not (upper.startswith(starts) or " FROM " in upper):
+                continue
+            seen += 1
+            for needle in sqlite_only:
+                if needle in upper:
+                    found.append(f"{path}: {needle.strip()}")
+            for m in re.finditer(r"\b(MAX|MIN)\(([^()]*)\)", upper):
+                if "," in m.group(2):
+                    two_arg.append(f"{path}: {m.group(0)[:40]}")
+
+    check("there was SQL to check", seen > 40, True)
+
+    check("no SQLite-only function in the autonomous subsystem", found, [])
+    check("and no two-argument MAX or MIN", two_arg, [])
+
+    # `to_pyformat` is what makes the `?` statements run over there, and the
+    # two cases it exists for are a `?` inside a literal and a literal `%`.
+    from data.engine import to_pyformat
+    check("a placeholder becomes psycopg's",
+          to_pyformat("SELECT 1 WHERE a=?"), "SELECT 1 WHERE a=%s")
+    check("a question mark inside a literal is left alone",
+          to_pyformat("SELECT COALESCE(source,'?')"),
+          "SELECT COALESCE(source,'?')")
+    check("and a literal percent is doubled, or psycopg reads it as a "
+          "placeholder",
+          to_pyformat("SELECT 1 WHERE t LIKE 'autonomous%'"),
+          "SELECT 1 WHERE t LIKE 'autonomous%%'")
+    # The one this phase added, through the door it actually goes through.
+    check("the autonomous cooldown query converts cleanly",
+          to_pyformat("SELECT COUNT(*) AS n FROM alerts WHERE chain=? AND "
+                      "token=? AND alert_type LIKE 'autonomous%' AND "
+                      "triggered_at>?").count("%s"), 3)
+
+
+def test_an_autonomous_finding_reaches_telegram_through_the_real_path():
+    """The whole chain, with only the Telegram socket replaced.
+
+    Section 29 of the brief asks for this and warns against the shortcut: a
+    mocked sink that returns an id proves the seam and nothing else. So
+    everything here is the shipping code -- the watcher reads `deployments`
+    and `trades`, triage promotes, `decisions.assess` reaches ALERT on its
+    own from stored evidence, `engine._hand_off` calls the sink `app.py`
+    installs, that sink writes through `repo.record_alert` and renders with
+    `audit/render.py`, and the only thing faked is `commands.tg`, which is
+    the HTTP call itself.
+
+    What it proves, in order: the finding is recorded, the horizons that
+    grade it exist, the card is valid Telegram HTML, and the card opens with
+    THE EVENT rather than with an essay about the wallet.
+    """
+    import asyncio
+    import os
+    import config
+    from data import engine as dbe, deploy_store
+
+    saved_engine = os.environ.get("AUTONOMOUS_ENGINE")
+    saved_alerts = os.environ.get("AUTONOMOUS_ALERTS")
+    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    os.environ["AUTONOMOUS_ALERTS"] = "1"
+    now, _A = _auto_store("auto_e2e")
+    token = "T0kenA1ert" + "m" * 34
+    deployer = "DepLoyerGood" + "q" * 32
+
+    import app
+    import commands
+    from autonomous import engine as auto, watchers
+
+    sent = []
+
+    async def fake_tg(client, method, **kw):
+        sent.append((method, kw))
+        return {"ok": True, "result": {"message_id": 1}}
+
+    real_tg = commands.tg
+    real_admins = config.ADMIN_IDS
+    commands.tg = fake_tg
+    config.ADMIN_IDS = [12345]
+    try:
+        # A launch worth confirming, entirely out of the tables the bot writes.
+        deploy_store.record_deployment(
+            {"chain": "solana", "token": token, "kind": "pool_created",
+             "source": "geckoterminal/new_pools", "pool": "Poo1" + "p" * 40,
+             "deployed_at": now - 600, "detected_at": now - 500,
+             "liq_usd": 180_000.0, "symbol": "ALRT"},
+            {"deployer": deployer, "quality": "good"})
+        _auto_wallet("solana", deployer, first=now - 900 * 86400,
+                     last=now - 600, worth=2_000_000.0, count=4000)
+        for i in range(4):
+            deploy_store.record_deployment(
+                {"chain": "solana", "token": f"Pr1or{i}" + "r" * 38,
+                 "kind": "pool_created", "source": "geckoterminal/new_pools",
+                 "deployed_at": now - (40 - i) * 86400,
+                 "detected_at": now - (40 - i) * 86400, "liq_usd": 90_000.0},
+                {"deployer": deployer, "quality": "good"})
+        for i in range(6):
+            w = f"WhaLeBuyer{i}" + "w" * (33 - len(str(i)))
+            _auto_wallet("solana", w, first=now - 500 * 86400,
+                         last=now - 400, worth=400_000.0, count=800)
+            _auto_trade("solana", w, token, 60_000.0, now - 300 + i)
+        dbe.execute(
+            "INSERT INTO token_performance_snapshots(chain,token,ts,price_usd,"
+            "mcap_usd,liquidity_usd,volume24h,source) VALUES(?,?,?,?,?,?,?,?)",
+            ("solana", token, now - 30, 0.02, 2_000_000.0, 180_000.0,
+             250_000.0, "test"), write=True)
+
+        auto.ALERT_SINK = app._autonomous_alert_sink
+        watchers.seed_defaults()
+        m = asyncio.run(auto.pass_once())
+        check("the engine handed a finding to the gate",
+              m.get("handed_off") >= 1, True)
+        check("and nothing threw on the way", m.get("errors"), 0)
+
+        inv = dbe.one("SELECT * FROM autonomous_investigations "
+                      "WHERE entity_id=?", (token,)) or {}
+        check("the investigation decided ALERT on its own",
+              inv.get("decision"), "ALERT")
+        check("and it is recorded as ALERTED rather than merely decided",
+              inv.get("status"), "ALERTED")
+        check("and it carries the id of the alert it became",
+              bool(inv.get("alert_id")), True)
+
+        row = dbe.one("SELECT * FROM alerts WHERE id=?",
+                      (inv.get("alert_id"),)) or {}
+        check("the alert is in the ledger every other alert is in",
+              row.get("token"), token)
+        check("named as autonomous, so it can be told apart later",
+              str(row.get("alert_type") or "").startswith("autonomous"), True)
+        # Without this the horizons mature and measure nothing, for ever,
+        # while looking perfectly healthy: `record_performance` computes its
+        # return against the trigger price.
+        check("with the trigger price it will be graded against",
+              row.get("trigger_price"), 0.02)
+        check("and the trigger market cap", row.get("trigger_mcap"),
+              2_000_000.0)
+        check("outcome tracking has begun",
+              dbe.scalar("SELECT COUNT(*) FROM alert_performance "
+                         "WHERE alert_id=?", (inv.get("alert_id"),),
+                         default=0) > 0, True)
+
+        check("one message went out", len(sent), 1)
+        card = (sent[0][1] or {}).get("text") or ""
+        check("to the owner, and to nobody who did not ask",
+              (sent[0][1] or {}).get("chat_id"), 12345)
+        check("as HTML Telegram will accept", _tg_html_errors(card), [])
+
+        # Event first. The brief is explicit: a reader must not have to
+        # scroll through a wallet profile to find out what happened.
+        head = card.split("\n")
+        body = "\n".join(head[:6])
+        check("the card says who it is about, up top",
+              "DepLoyer" in body or "ALRT" in body, True)
+        check("and names the token in the first lines", token in body, True)
+        check("and gives the market cap at the event", "MC" in body, True)
+        check("and says why, in a sentence",
+              "buyers" in card or "deployer" in card, True)
+        # The axes stay separate: interesting AND risky is a thing a candidate
+        # is allowed to be, and one number cannot say both.
+        check("the reasoning is reported as axes, not as one score",
+              "interest" in card and "risk" in card, True)
+
+        # Said once. A settled investigation that is reopened must not put the
+        # same token back on the owner's phone ninety seconds later.
+        again = asyncio.run(auto.pass_once())
+        check("a second pass sends nothing more", len(sent), 1)
+        check("and hands nothing more over", again.get("handed_off"), 0)
+
+        blocked = app._autonomous_recently_alerted("solana", token)
+        check("the subject is in cooldown", blocked, True)
+
+        # And the off switch really is a switch.
+        os.environ["AUTONOMOUS_ALERTS"] = "0"
+        check("with alerts closed the sink refuses",
+              asyncio.run(app._autonomous_alert_sink(
+                  {"chain": "solana", "token": "Other" + "o" * 39})), None)
+        check("and still nothing has been sent", len(sent), 1)
+    finally:
+        auto.ALERT_SINK = None
+        commands.tg = real_tg
+        config.ADMIN_IDS = real_admins
+        if saved_engine is None:
+            os.environ.pop("AUTONOMOUS_ENGINE", None)
+        else:
+            os.environ["AUTONOMOUS_ENGINE"] = saved_engine
+        if saved_alerts is None:
+            os.environ.pop("AUTONOMOUS_ALERTS", None)
+        else:
+            os.environ["AUTONOMOUS_ALERTS"] = saved_alerts
+
+
+def test_every_registered_watcher_has_a_runner_behind_it():
+    """A checkbox that cannot fire must not exist (services.md), applied to
+    the watcher registry.
+
+    Phase 1 shipped a DEPLOYMENT watcher with nothing feeding it. It was
+    reported honestly -- `no_runner: 1` on every pass -- but a registry that
+    declares what the engine WANTS to watch will drift away from what it CAN
+    watch every time one is added without the other, and the drift is
+    invisible until somebody reads a health page carefully.
+
+    So the two are compared directly: every kind the seeder registers has a
+    runner, and every runner is for a kind the contract names. A watcher
+    registered with nothing behind it is still allowed -- it is a truthful
+    way to declare an intention -- but it may not arrive by accident.
+    """
+    import os
+    from autonomous import contract as c, engine as auto, watchers
+
+    saved = os.environ.get("AUTONOMOUS_ENGINE")
+    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    try:
+        _auto_store("auto_registry")
+        # A row exactly as phase 1 left it on the live store, so the retirement
+        # is tested against the thing it has to migrate rather than against an
+        # empty table where it passes by having nothing to do.
+        watchers.ensure("sys:pool:solana", name="New pools on Solana",
+                        kind=c.POOL, scope_type=c.SCOPE_ALL, chain="solana",
+                        source="geckoterminal/new_pools",
+                        event_types=[c.POOL_CREATED])
+        watchers.seed_defaults()
+        rows = watchers.all() or []
+        check("every watcher kind the contract names has a runner",
+              sorted(k for k in c.WATCHER_KINDS if k not in auto.RUNNERS), [])
+        check("and every runner is for a kind the contract names",
+              sorted(k for k in auto.RUNNERS if k not in c.WATCHER_KINDS), [])
+        unfed = sorted({(r.get("kind") or "") for r in rows
+                        if r.get("status") == c.ACTIVE
+                        and r.get("kind") not in auto.RUNNERS})
+        check("and no ACTIVE watcher is left with nothing feeding it",
+              unfed, [])
+        # The five per-chain pool rows phase 1 seeded are retired rather than
+        # deleted: a row that says why it stopped outlives a row that vanished.
+        legacy = [r for r in rows if str(r.get("watcher_id")).startswith(
+            "sys:pool:")]
+        check("the phase 1 per-chain pool row is still there", len(legacy), 1)
+        check("retired rather than deleted, so it can say why it stopped",
+              legacy[0].get("status"), c.DISABLED)
+        check("and it says why", "swept for all five chains" in
+              ((legacy[0].get("config") or {}).get("_status_why") or ""), True)
+    finally:
+        if saved is None:
+            os.environ.pop("AUTONOMOUS_ENGINE", None)
+        else:
+            os.environ["AUTONOMOUS_ENGINE"] = saved
+
+
+def test_every_watcher_turns_its_stored_facts_into_canonical_events():
+    """Phase 2's whole claim, in one pass: eight domains, one pipeline.
+
+    A deployment, a whale's buy, a dormant wallet's return, a funding edge, a
+    liquidity pull, a relationship, a cluster, a wallet breaking its own
+    rhythm and an alert whose horizon matured are all sitting in tables the
+    BOT ALREADY WRITES. Nobody scans anything. One pass has to find all of
+    them, and a second pass has to find none of them again -- an engine that
+    re-detects its own work every minute is a queue that never empties.
+
+    The second half is the one that would fail silently: each runner keeps
+    its own cursor, and a cursor that is written but not read (or read but
+    not advanced) still looks fine on the first pass.
+    """
+    import asyncio
+    import os
+    from data import engine as dbe, deploy_store, repo
+    from autonomous import engine as auto, watchers
+
+    saved = os.environ.get("AUTONOMOUS_ENGINE")
+    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    try:
+        now, A = _auto_store("auto_domains")
+
+        # A deployer who has shipped before.
+        for i, tok in enumerate((A["token"], A["token2"])):
+            deploy_store.record_deployment(
+                {"chain": "solana", "token": tok, "kind": "pool_created",
+                 "source": "geckoterminal/new_pools",
+                 "pool": f"Poo1{i}" + "p" * 36, "deployed_at": now - 300 - i,
+                 "detected_at": now - 200 - i, "liq_usd": 30_000.0,
+                 "symbol": f"AUT{i}"},
+                {"deployer": A["deployer"], "quality": "good"})
+
+        _auto_wallet("solana", A["whale"], first=now - 400 * 86400,
+                     last=now - 3600, worth=250_000.0)
+        _auto_wallet("solana", A["dormant"], first=now - 700 * 86400,
+                     last=now - 120 * 86400, worth=45_000.0)
+        _auto_trade("solana", A["whale"], A["token"], 140_000.0, now - 100)
+        _auto_trade("solana", A["dormant"], A["token"], 30_000.0, now - 90)
+        # A rhythm, then a departure from it.
+        for i in range(10):
+            _auto_trade("solana", A["funder"], A["token2"], 500.0,
+                        now - 50_000 - i * 60)
+        _auto_trade("solana", A["funder"], A["token2"], 40_000.0, now - 80)
+
+        dbe.execute(
+            "INSERT INTO funding_edges(chain,src,dst,asset,amount,usd,tx_hash,"
+            "ts,confidence,is_exchange) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("solana", A["funder"], A["whale"], "SOL", 12.0, 2400.0, "ftx1",
+             now - 500, "high", 0), write=True)
+        for ts, liq in ((now - 4000, 90_000.0), (now - 300, 20_000.0)):
+            dbe.execute(
+                "INSERT INTO token_performance_snapshots(chain,token,ts,"
+                "price_usd,mcap_usd,liquidity_usd,volume24h,source) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                ("solana", A["token"], ts, 0.01, 500_000.0, liq, 10_000.0,
+                 "test"), write=True)
+        dbe.execute(
+            "INSERT INTO wallet_relationships(chain,wallet_a,wallet_b,kind,"
+            "score,confidence,evidence,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+            ("solana", A["dormant"], A["whale"], "shared_funder", 88.0,
+             "high", None, now - 200), write=True)
+        cid = dbe.returning_id(
+            "INSERT INTO wallet_clusters(chain,kind,score,confidence,evidence,"
+            "size,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+            ("solana", "shared_funder", 70.0, "medium", None, 3, now - 300,
+             now - 200))
+        dbe.execute("INSERT INTO cluster_members(cluster_id,chain,wallet,role)"
+                    " VALUES(?,?,?,?)", (cid, "solana", A["funder"], "funder"),
+                    write=True)
+        aid = repo.record_alert("solana", A["token2"], "whale", symbol="AUT1",
+                                trigger_price=0.001, trigger_mcap=100_000.0,
+                                trigger_liquidity=20_000.0, payload={})
+        repo.record_performance(aid, "1h", price_usd=0.004,
+                                mcap_usd=400_000.0, liquidity_usd=30_000.0,
+                                trigger_price=0.001, trigger_mcap=100_000.0)
+
+        watchers.seed_defaults()
+        one = asyncio.run(auto.pass_once())
+        check("no watcher is left without a runner", one.get("no_runner"), 0)
+        check("and no sweep failed", one.get("sweeps_failed"), 0)
+        check("and nothing threw", one.get("errors"), 0)
+
+        seen = {r["event_type"] for r in dbe.query(
+            "SELECT DISTINCT event_type FROM autonomous_events") or []}
+        for want in ("DEPLOYMENT", "POOL_CREATED", "WHALE_BUY",
+                     "DORMANT_REENTRY", "FUNDING", "LIQUIDITY_REMOVED",
+                     "COORDINATED_ACTIVITY", "CLUSTER_ACTIVITY",
+                     "BEHAVIOR_CHANGE", "OUTCOME_CHANGE"):
+            check(f"the engine found a {want} on its own", want in seen, True)
+
+        total = dbe.scalar("SELECT COUNT(*) FROM autonomous_events", default=0)
+        check("every event earned an investigation or a reason it did not",
+              dbe.scalar("SELECT COUNT(*) FROM autonomous_events "
+                         "WHERE state='NEW'", default=0), 0)
+
+        # The dormancy claim is evidence, not a label: the gap has to be on
+        # the row, or a card cannot say how long the wallet was quiet.
+        row = dbe.one("SELECT evidence FROM autonomous_events "
+                      "WHERE event_type='DORMANT_REENTRY'") or {}
+        ev = dbe.decode(row.get("evidence")) or {}
+        check("a dormancy claim carries the gap it was made from",
+              int(ev.get("quiet_days") or 0) >= 100, True)
+        check("and says what the size was measured on",
+              bool(ev.get("size_basis")), True)
+
+        two = asyncio.run(auto.pass_once())
+        check("a second pass re-detects nothing",
+              two.get("watcher_events"), 0)
+        check("and the event count is unchanged",
+              dbe.scalar("SELECT COUNT(*) FROM autonomous_events", default=0),
+              total)
+    finally:
+        if saved is None:
+            os.environ.pop("AUTONOMOUS_ENGINE", None)
+        else:
+            os.environ["AUTONOMOUS_ENGINE"] = saved
+
+
+def test_a_watcher_resumes_where_it_stopped_after_a_restart():
+    """A cursor is the whole of restart recovery, so it is tested directly.
+
+    Railway redeploys on every push, and a worker that re-read its feed from
+    the beginning on each boot would re-emit everything it had already
+    accounted for. The event key makes that harmless and NOT free: it is a
+    full re-read of a table every deploy.
+
+    Restart is simulated the honest way -- the runner is called again with
+    the watcher row as it was STORED, which is exactly what a new process
+    gets -- rather than by keeping anything in memory.
+    """
+    import os
+    from autonomous import runners, watchers
+    from data import engine as dbe
+
+    saved = os.environ.get("AUTONOMOUS_ENGINE")
+    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    try:
+        now, A = _auto_store("auto_cursor")
+        _auto_wallet("solana", A["whale"], first=now - 400 * 86400,
+                     last=now - 3600, worth=250_000.0)
+        _auto_trade("solana", A["whale"], A["token"], 140_000.0, now - 400)
+        watchers.seed_defaults()
+
+        w = watchers.get("sys:wallets")
+        first = runners.wallet(w, 50)
+        check("the first pass finds the buy", first.get("emitted"), 1)
+        check("and reports where it reached", bool(first.get("cursor")), True)
+        watchers.touch("sys:wallets", seen=first.get("emitted") or 0,
+                       cursor=first.get("cursor"))
+
+        # A restart: the row is re-read from the store, nothing is remembered.
+        again = runners.wallet(watchers.get("sys:wallets"), 50)
+        check("after a restart it reads no row it has already accounted for",
+              again.get("read"), 0)
+        check("and emits nothing a second time", again.get("emitted"), 0)
+        check("one fact is still one event",
+              dbe.scalar("SELECT COUNT(*) FROM autonomous_events", default=0),
+              1)
+
+        # A row arriving AFTER the cursor is picked up, which is the other
+        # half: a cursor that never moves and a cursor that moves too far
+        # both read as "quiet" from outside.
+        _auto_trade("solana", A["whale"], A["token2"], 150_000.0, now - 60)
+        third = runners.wallet(watchers.get("sys:wallets"), 50)
+        check("and the next fact is still found", third.get("emitted"), 1)
+    finally:
+        if saved is None:
+            os.environ.pop("AUTONOMOUS_ENGINE", None)
+        else:
+            os.environ["AUTONOMOUS_ENGINE"] = saved
+
+
+def test_an_unread_history_is_never_reported_as_a_short_one():
+    """The rule this package would find it easiest to break.
+
+    A wallet nothing is stored about looks exactly like a brand new wallet,
+    and an engine that reads the absence as the fact would announce a
+    "freshie" for every wallet whose history nobody has fetched. Same for
+    money: no stored worth is not a small wallet, and no stored last activity
+    is not a quiet one.
+
+    Each of the three is asserted separately, because they fail separately.
+    """
+    import time
+    from autonomous import facts
+
+    now = int(time.time())
+    young = now - 5 * 86400
+
+    nothing = facts.category({}, now=now)
+    check("a wallet nothing is stored about gets no category",
+          nothing.get("category"), None)
+    check("and is UNKNOWN rather than ordinary",
+          nothing.get("data_state"), "UNKNOWN")
+    check("and says what it could not read", len(nothing["unknowns"]) >= 2,
+          True)
+
+    unread = facts.category(
+        {"first_tx_ts": young, "tx_count_exact": 0, "worth_usd": 250_000.0},
+        now=now)
+    check("a wallet whose history was not read to the end is not fresh",
+          unread.get("fresh"), False)
+    check("it is still a whale, because its worth WAS read",
+          unread.get("category"), "whale")
+    check("and the freshness it could not claim is stated",
+          any("read to the end" in u for u in unread["unknowns"]), True)
+
+    read = facts.category(
+        {"first_tx_ts": young, "tx_count_exact": 1, "worth_usd": 250_000.0},
+        now=now)
+    check("a history that WAS read to the end can be called fresh",
+          read.get("fresh"), True)
+    check("and crosses with the size band", read.get("category"),
+          "freshie_whale")
+
+    quiet = facts.category({"worth_usd": 50_000.0}, now=now)
+    check("no stored activity means no dormancy claim",
+          quiet.get("quiet_days"), None)
+    check("and the wallet is judged on what IS known", quiet.get("category"),
+          "rich")
+
+    # A reading old enough to describe the last time we LOOKED rather than
+    # the last time it moved is not dormancy evidence at all.
+    stale = facts.category(
+        {"last_tx_ts": now - (facts.LAST_SEEN_TRUST_S + 86400),
+         "worth_usd": 50_000.0}, now=now)
+    check("a last-seen too old to be trusted makes no dormancy claim",
+          stale.get("quiet_days"), None)
+
+
+def test_an_exchange_funding_a_wallet_is_not_a_relationship():
+    """`intel.md`: an exchange is not a relationship.
+
+    Half of a centralised exchange's users share a funder, so an engine that
+    read `funding_edges` naively would open an investigation for every
+    withdrawal on the chain and call the result a cluster. Three separate
+    gates, because they catch different things: the flag the pipeline already
+    set, the named-service list `audit/known_services.py` owns, and a
+    fan-out so wide that sharing it says nothing even when nothing names it.
+    """
+    import os
+    from autonomous import runners, watchers
+    from data import engine as dbe
+
+    saved = os.environ.get("AUTONOMOUS_ENGINE")
+    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    try:
+        now, A = _auto_store("auto_funding")
+        binance = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
+
+        def edge(src, dst, ts, exch=0, usd=2400.0):
+            dbe.execute(
+                "INSERT INTO funding_edges(chain,src,dst,asset,amount,usd,"
+                "tx_hash,ts,confidence,is_exchange) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                ("solana", src, dst, "SOL", 12.0, usd, f"f{src[:6]}{dst[:6]}",
+                 ts, "high", exch), write=True)
+
+        edge(A["funder"], A["whale"], now - 500)
+        edge("Fl4gged" + "e" * 37, A["dormant"], now - 480, exch=1)
+        edge(binance, A["deployer"], now - 470)
+        # A funder of a thousand wallets is infrastructure by behaviour.
+        wide = "W1de" + "w" * 40
+        for i in range(runners.SERVICE_FAN_OUT + 2):
+            edge(wide, f"Sink{i}" + "s" * (39 - len(str(i))), now - 460)
+
+        watchers.seed_defaults()
+        got = runners.funding(watchers.get("sys:funding"), 2000)
+        rows = dbe.query("SELECT wallet, counterparty, evidence FROM "
+                         "autonomous_events WHERE event_type='FUNDING'") or []
+        funded = {r["wallet"] for r in rows}
+        check("an ordinary funder becomes an event",
+              A["whale"] in funded, True)
+        check("an edge the pipeline flagged as an exchange does not",
+              A["dormant"] in funded, False)
+        check("a NAMED exchange does not", A["deployer"] in funded, False)
+        check("and a funder of hundreds of wallets does not",
+              any(r["counterparty"] == wide for r in rows), False)
+        check("the ones that were refused are counted, not lost",
+              got.get("skipped") >= 400, True)
+
+        ev = dbe.decode(rows[0]["evidence"]) if rows else {}
+        check("and the fan-out is reported as a count of what we saw",
+              "floor" in (ev.get("basis") or ""), True)
+    finally:
+        if saved is None:
+            os.environ.pop("AUTONOMOUS_ENGINE", None)
+        else:
+            os.environ["AUTONOMOUS_ENGINE"] = saved
+
+
+def test_a_wallet_is_compared_against_its_own_rhythm_not_a_global_cutoff():
+    """Section 13: behaviour is a departure from a baseline the ENTITY set.
+
+    A $40,000 buy is unremarkable for a wallet that trades that size daily
+    and is the most interesting thing a $500-a-trade wallet has ever done.
+    One global threshold cannot tell them apart, so the baseline is the
+    wallet's own earlier trades -- and a wallet with almost no record has no
+    baseline at all, which is reported as unknown rather than as normal.
+    """
+    import os
+    from autonomous import runners, watchers
+    from data import engine as dbe
+
+    saved = os.environ.get("AUTONOMOUS_ENGINE")
+    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    try:
+        now, A = _auto_store("auto_behaviour")
+        small = "Sma11Rhythm" + "a" * 33
+        big = "B1gRhythm" + "b" * 35
+
+        for i in range(12):
+            _auto_trade("solana", small, A["token"], 500.0,
+                        now - 60_000 - i * 600)
+            _auto_trade("solana", big, A["token"], 40_000.0,
+                        now - 60_000 - i * 600)
+        thin = "Th1nRecord" + "c" * 34
+        for i in range(3):
+            _auto_trade("solana", thin, A["token"], 500.0,
+                        now - 60_000 - i * 600)
+
+        watchers.seed_defaults()
+        # The cursor has to sit between the baseline and the new trades, or
+        # the burst would be measuring itself.
+        watchers.touch("sys:behaviour", cursor=runners.facts.at(now - 3600, 0))
+        for w in (small, big, thin):
+            _auto_trade("solana", w, A["token2"], 40_000.0, now - 100)
+
+        runners.behaviour(watchers.get("sys:behaviour"), 500)
+        moved = {r["wallet"] for r in dbe.query(
+            "SELECT wallet FROM autonomous_events "
+            "WHERE event_type='BEHAVIOR_CHANGE'") or []}
+        check("a wallet doing 80x its usual size is a behaviour change",
+              small in moved, True)
+        check("the same trade from a wallet that always trades that size "
+              "is not", big in moved, False)
+        check("and a wallet with almost no record has no baseline to break",
+              thin in moved, False)
+
+        ev = dbe.decode((dbe.one(
+            "SELECT evidence FROM autonomous_events "
+            "WHERE event_type='BEHAVIOR_CHANGE'") or {}).get("evidence")) or {}
+        check("the claim carries the multiple it was made from",
+              float(ev.get("multiple") or 0) >= runners.BEHAVIOUR_MULTIPLE,
+              True)
+        check("and the size of the sample behind the baseline",
+              int(ev.get("sample") or 0) >= runners.MIN_HISTORY_SAMPLE, True)
+    finally:
+        if saved is None:
+            os.environ.pop("AUTONOMOUS_ENGINE", None)
+        else:
+            os.environ["AUTONOMOUS_ENGINE"] = saved
+
+
+def test_an_events_priority_runs_the_way_the_queue_reads_it():
+    """Two queues side by side, ordered opposite ways. Found before shipping.
+
+    `events.pending` and `investigations.due` both order `priority DESC`, so
+    a HIGHER number is more urgent. `watchers.due` -- the table next to them,
+    written first -- orders ASC, because a watcher's priority follows
+    `wallet_backfills` where 1 is urgent.
+
+    Written with the watcher's direction, every runner would have sorted its
+    most interesting event to the BACK of the triage queue, and the more
+    interesting the event the further back it would go. That is invisible in
+    a small store and total in a busy one, so the direction is pinned here.
+    """
+    from autonomous import runners
+
+    whale = runners._wallet_priority("whale", 250_000.0)
+    dormant = runners._wallet_priority("dormant", 30_000.0)
+    freshie = runners._wallet_priority("freshie", 25_000.0)
+    check("a whale outranks a freshie", whale > freshie, True)
+    check("a dormant return outranks a freshie", dormant > freshie, True)
+
+    known = runners._deploy_priority(3, {"category": "whale"}, {})
+    plain = runners._deploy_priority(0, {}, {})
+    check("a known repeat deployer outranks an unknown one", known > plain,
+          True)
+    check("and nothing is ever negative, which would sort below the floor",
+          min(whale, dormant, freshie, known, plain) >= 0, True)
+
+    # And the queue really does read it that way.
+    now, A = _auto_store("auto_priority")
+    from autonomous import events as ae
+    for pri, tok in ((0.5, A["token"]), (4.5, A["token2"])):
+        ae.record(ae.normalise(chain="solana", event_type="WHALE_BUY",
+                               wallet=A["whale"], token=tok, ts=now,
+                               priority=pri, source="test"))
+    first = (ae.pending(5) or [{}])[0]
+    check("the queue hands out the most urgent event first",
+          first.get("token"), A["token2"])
+
+
+def test_a_burst_of_events_stays_inside_one_bounded_pass():
+    """Section 37: a burst must cost a bounded pass, not an unbounded one.
+
+    The failure this guards is the one production found in phase 1 from the
+    other direction -- the loop ran once a SECOND because it misread
+    steady-state work as busy. The mirror of it is a pass that never ends
+    because a launch burst handed it four hundred rows.
+
+    Everything a pass does has a ceiling, and the events past the ceiling are
+    DEFERRED rather than filtered: "we ran out of room" and "we decided no"
+    are different sentences, and only one of them should stop an event from
+    being looked at on the next pass.
+    """
+    import asyncio
+    import os
+    from data import engine as dbe
+    from autonomous import engine as auto, watchers
+
+    saved = os.environ.get("AUTONOMOUS_ENGINE")
+    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    try:
+        now, A = _auto_store("auto_burst")
+        for i in range(120):
+            addr = f"Burst{i}" + "z" * (38 - len(str(i)))
+            _auto_wallet("solana", addr, first=now - 400 * 86400,
+                         last=now - 7200, worth=250_000.0)
+            _auto_trade("solana", addr, A["token"], 140_000.0, now - 300 + i)
+
+        watchers.seed_defaults()
+        m = asyncio.run(auto.pass_once())
+        check("the pass is bounded by its promotion ceiling",
+              m.get("promoted") <= auto.PROMOTIONS_PER_PASS, True)
+        check("and by its investigation ceiling",
+              m.get("looks") <= auto.INVESTIGATIONS_PER_PASS, True)
+        check("what did not fit is deferred, not filtered",
+              m.get("deferred") > 0, True)
+        check("and deferring is not deciding",
+              dbe.scalar("SELECT COUNT(*) FROM autonomous_events "
+                         "WHERE state='NEW'", default=0) > 0, True)
+        check("nothing threw", m.get("errors"), 0)
+
+        # And the backlog drains rather than stalling.
+        before = dbe.scalar("SELECT COUNT(*) FROM autonomous_events "
+                            "WHERE state='NEW'", default=0)
+        asyncio.run(auto.pass_once())
+        after = dbe.scalar("SELECT COUNT(*) FROM autonomous_events "
+                           "WHERE state='NEW'", default=0)
+        check("the next pass takes another bite of the backlog",
+              after < before, True)
+    finally:
+        if saved is None:
+            os.environ.pop("AUTONOMOUS_ENGINE", None)
+        else:
+            os.environ["AUTONOMOUS_ENGINE"] = saved
+
+
+def test_a_watcher_with_nothing_feeding_it_says_so_out_loud():
+    """A registered watcher nothing runs must not read as ACTIVE and quiet.
+
+    "Watching and finding nothing" and "not watching" look identical from
+    outside and are completely different problems -- the same rule `touch`
+    keeps for a failing source, applied to a missing runner. The engine
+    records the reason on the row, so the Watchers page shows a gap instead
+    of a healthy-looking watcher that has never run.
+    """
+    import asyncio
+    import os
+    from autonomous import contract as c, engine as auto, watchers
+
+    saved = os.environ.get("AUTONOMOUS_ENGINE")
+    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    runner = auto.RUNNERS.pop(c.FUNDING_W, None)
+    try:
+        _auto_store("auto_norunner")
+        watchers.seed_defaults()
+        m = asyncio.run(auto.pass_once())
+        check("the pass counts the watcher nothing feeds",
+              m.get("no_runner"), 1)
+        row = watchers.get("sys:funding") or {}
+        check("and the row itself says why it has not run",
+              "nothing implemented" in (row.get("last_error") or ""), True)
+        # Once is a blip; twice is a state somebody has to see. The backoff
+        # is wound forward directly rather than through `touch`, which would
+        # clear the record of the first failure along with the clock.
+        from data import engine as dbe
+        dbe.execute("UPDATE autonomous_watchers SET next_check=0 "
+                    "WHERE watcher_id=?", ("sys:funding",), write=True)
+        asyncio.run(auto.pass_once())
+        check("a second pass with nothing behind it is DEGRADED, not ACTIVE",
+              (watchers.get("sys:funding") or {}).get("status"), c.DEGRADED)
+        check("and a DEGRADED watcher stops taking a turn in the queue",
+              [w for w in (watchers.due(limit=50) or [])
+               if w.get("watcher_id") == "sys:funding"], [])
+    finally:
+        if runner is not None:
+            auto.RUNNERS[c.FUNDING_W] = runner
+        if saved is None:
+            os.environ.pop("AUTONOMOUS_ENGINE", None)
+        else:
+            os.environ["AUTONOMOUS_ENGINE"] = saved
+
+
 def test_the_bot_works_with_the_autonomous_engine_switched_off():
     """THE isolation test, and the reason the subsystem is shaped this way.
 
@@ -11227,6 +12163,28 @@ def test_the_bot_works_with_the_autonomous_engine_switched_off():
                     offenders.append(f"{path}: {t[:60]}")
     check("nothing outside the subsystem imports it at module level",
           offenders, [])
+
+    # 1b. And it cannot reach a provider, which is the other direction of the
+    #     same isolation. The engine runs every twenty seconds for ever; if it
+    #     could call an API it would be competing with the wallet backfill for
+    #     the same rate limit, and a backlog of autonomous investigations
+    #     would quietly starve the history reads the wallet page depends on
+    #     (section 38 of the brief asks about exactly this). Every watcher
+    #     reads a table the bot already writes, and this is what keeps it so.
+    network = []
+    for fn in sorted(os.listdir("autonomous")):
+        if not fn.endswith(".py"):
+            continue
+        src = io.open(os.path.join("autonomous", fn), encoding="utf-8").read()
+        for line in src.split("\n"):
+            t = line.strip()
+            if t.startswith("#"):
+                continue
+            for bad in ("import httpx", "import aiohttp", "import requests",
+                        "from providers", "import providers", "import socket"):
+                if t.startswith(bad):
+                    network.append(f"autonomous/{fn}: {t[:50]}")
+    check("the engine has no way to call a provider at all", network, [])
 
     # app.py reaches it only inside the worker it wraps, so a broken import
     # cannot take the boot with it.

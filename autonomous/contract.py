@@ -48,13 +48,18 @@ COORDINATED_ACTIVITY = "COORDINATED_ACTIVITY"
 BEHAVIOR_CHANGE = "BEHAVIOR_CHANGE"
 LARGE_HOLDER_CHANGE = "LARGE_HOLDER_CHANGE"
 SMART_MONEY_LIKE_ACTIVITY = "SMART_MONEY_LIKE_ACTIVITY"
+# A signal the bot has ALREADY made, whose measured outcome has moved. It is
+# an observation about our own record rather than about the chain, which is
+# why it is its own type: reading it as a fresh on-chain event would let a
+# token re-enter the queue every time a horizon matured.
+OUTCOME_CHANGE = "OUTCOME_CHANGE"
 
 EVENT_TYPES = (
     TOKEN_CREATED, DEPLOYMENT, POOL_CREATED, POOL_UPDATED, LIQUIDITY_ADDED,
     LIQUIDITY_REMOVED, BUY, ADD, DCA, SELL, EXIT, TRANSFER, FUNDING,
     WHALE_BUY, FRESHIE_BUY, DORMANT_REENTRY, CLUSTER_ACTIVITY,
     COORDINATED_ACTIVITY, BEHAVIOR_CHANGE, LARGE_HOLDER_CHANGE,
-    SMART_MONEY_LIKE_ACTIVITY,
+    SMART_MONEY_LIKE_ACTIVITY, OUTCOME_CHANGE,
 )
 
 # ---------------------------------------------------------- event state --
@@ -131,11 +136,16 @@ R_LIQUIDITY_ANOMALY = "LIQUIDITY_ANOMALY"
 R_EARLY_BUYER_PATTERN = "EARLY_BUYER_PATTERN"
 R_SMART_MONEY_LIKE = "SMART_MONEY_LIKE_ACTIVITY"
 R_HISTORICAL_MATCH = "HISTORICAL_PATTERN_MATCH"
+# A signal we already made has moved. Distinct from HISTORICAL_PATTERN_MATCH,
+# which is "this looks like something we saw before": this one is "the thing
+# we said is doing something", and the two answer different questions of the
+# same token.
+R_OUTCOME_CHANGE = "OUTCOME_CHANGE"
 REASONS = (R_NEW_POOL, R_NEW_DEPLOYMENT, R_INTERESTING_DEPLOYER,
            R_KNOWN_WHALE, R_KNOWN_FRESHIE, R_DORMANT_REENTRY,
            R_UNUSUAL_FUNDING, R_CLUSTER_FORMATION, R_BEHAVIOR_CHANGE,
            R_LIQUIDITY_ANOMALY, R_EARLY_BUYER_PATTERN, R_SMART_MONEY_LIKE,
-           R_HISTORICAL_MATCH)
+           R_HISTORICAL_MATCH, R_OUTCOME_CHANGE)
 
 # ------------------------------------------------------------ decisions --
 #

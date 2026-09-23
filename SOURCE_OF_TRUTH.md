@@ -782,6 +782,33 @@ schema writes `DEFAULT 0/1`, writers insert `1`/`0` and queries compare
 `ok=0` and `SUM(cache_hit)`, so the first boot against `DATABASE_URL` should
 fail at schema creation. It did -- see below.
 
+## Postgres and the autonomous subsystem (added 2026-09-23, phase 2)
+
+**BLOCKED, and said as BLOCKED.** The brief for this phase asked for the
+autonomous subsystem to be verified on PostgreSQL. It was not, and it could
+not be from the machine it was written on: there is no PostgreSQL server, no
+Docker, no conda and no installable Windows build of either (`initdb`, `psql`
+and `docker` are all absent; `pip` has no Windows wheel for an embedded
+server). Railway has no `DATABASE_URL`, so there is no production Postgres to
+point at either. Nothing below should be read as "it ran".
+
+What WAS done, and what each thing is worth:
+
+| Check | Result | What it cannot catch |
+|---|---|---|
+| Every statement the subsystem ISSUES, captured at execution and read with a PostgreSQL grammar (sqlglot 30.19, `postgres` dialect) after `engine.to_pyformat` | **141 distinct statements, 141 parse** | a type mismatch, a missing index, a locking or transaction problem, anything about performance |
+| All 58 table DDLs and 82 indexes through `engine.ddl(..., for_backend="postgres")`, read with the same grammar | **58/58 and 82/82 parse** | that the server accepts them |
+| All 14 `/admin/api/autonomous` routes driven against a live store while recording their SQL | **14/14, no 5xx** | the same |
+| The SQLite-only spellings this repo has actually paid for | none present | a spelling nobody has been bitten by yet |
+
+The four phase-2 tables (`autonomous_*`) are additive, were created in phase 1
+under schema 27, and use only the `PK_`/`TEXT_`/`INT_`/`REAL_`/`BOOL_`/`JSON_`
+macros that `engine.ddl` already translates. Phase 2 added **no new table, no
+new index and no new column** -- only queries.
+
+`test_the_autonomous_sql_is_spelled_for_both_backends` pins the mechanical
+half of this so it cannot regress without a server.
+
 ## Postgres, measured (added 2026-09-17, `.149`)
 
 Run against a throwaway Postgres 16.15 cluster (UTF-8) on the development

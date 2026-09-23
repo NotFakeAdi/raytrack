@@ -25,7 +25,7 @@ import flows
 
 # Before anything can log: every secret in the environment is masked out of
 # stdout and stderr (see audit/redact.install_log_redaction).
-from audit.redact import install_log_redaction
+from audit.redact import install_log_redaction, redact
 install_log_redaction()
 import pathlib
 
@@ -2197,30 +2197,89 @@ def autonomous_alerts_on() -> bool:
         "1", "on", "true", "yes")
 
 
-def _autonomous_alert_sink(payload: dict):
-    """Hand one confirmed finding to the alert ledger the bot already owns.
+# How long one subject stays quiet after the engine has spoken about it.
+# The investigation queue already refuses to hand the same investigation over
+# twice; this is the second guard, on the SUBJECT, because a settled
+# investigation can be reopened by a new event and "the same token again
+# ninety seconds later" is the shape of spam whatever opened it.
+AUTONOMOUS_ALERT_COOLDOWN_S = 6 * 3600
+
+
+def _autonomous_recently_alerted(chain, subject) -> bool:
+    """Has the engine already spoken about this subject lately?"""
+    if not chain or not subject:
+        return False
+    try:
+        from data import engine as _dbe
+        n = _dbe.scalar(
+            "SELECT COUNT(*) AS n FROM alerts WHERE chain=? AND token=? "
+            "AND alert_type LIKE 'autonomous%' AND triggered_at>?",
+            (chain, subject, int(time.time()) - AUTONOMOUS_ALERT_COOLDOWN_S),
+            default=0)
+        return bool(n)
+    except Exception:                                        # noqa: BLE001
+        # A store that cannot answer is not permission to send. Treated as
+        # "yes, recently" so a failing read can never turn into a repeat.
+        return True
+
+
+async def _autonomous_alert_sink(payload: dict):
+    """Hand one confirmed finding to the ledger and, if it is open, the owner.
 
     This is the ONLY door between the autonomous engine and anything a person
-    sees, and it deliberately does not widen it: no recipient is chosen here,
-    no card is rendered here, and nothing is written to anybody's personal
-    tracking. `repo.record_alert` is the same function every other alert is
-    recorded through, so an autonomous finding is graded on the same horizons
-    as a tracked buy and shows up in the same outcome tables.
+    sees, and it is deliberately narrow.
+
+    **The ledger first.** `repo.record_alert` is the same function every other
+    alert is recorded through, so an autonomous finding is graded on the same
+    horizons as a tracked buy and appears in the same outcome tables. The
+    trigger figures are passed under the names the payload actually uses --
+    `trigger_price`, not `price_usd`. They were read under the wrong names
+    until now, which stored NULLs: `record_performance` computes its return
+    against the trigger price, so every horizon would have matured and
+    measured nothing, forever, without ever looking broken.
+
+    **Then the owner, and only the owner.** An alert is a signal, not a
+    subscription: no room asked to hear from the autonomous engine, so
+    nothing is sent to one. The admin DM is the whole audience, which is also
+    why this is not routed through `broadcast.py` -- that gate exists to show
+    the owner what is about to be said to OTHER people, and here the owner is
+    the only reader.
+
+    Returns the alert id when the finding was recorded, which is what the
+    engine stores against the investigation. A card that could not be
+    delivered does not un-record the finding; it is printed and the id stands,
+    because the grading is of the signal and not of the delivery.
     """
     if not autonomous_alerts_on():
         return None
+    chain = payload.get("chain")
+    subject = payload.get("token") or payload.get("wallet")
+    if _autonomous_recently_alerted(chain, subject):
+        return None
     try:
         from data import repo as _repo
-        return _repo.record_alert(
-            payload.get("chain"), payload.get("token"), "autonomous",
-            symbol=payload.get("symbol"),
-            trigger_price=payload.get("price_usd"),
-            trigger_mcap=payload.get("market_cap_usd"),
-            trigger_liquidity=payload.get("liquidity_usd"),
+        head = payload.get("headline") or {}
+        alert_id = _repo.record_alert(
+            chain, subject, payload.get("alert_type") or "autonomous",
+            symbol=head.get("symbol"),
+            trigger_price=payload.get("trigger_price"),
+            trigger_mcap=payload.get("trigger_mcap"),
+            trigger_liquidity=payload.get("trigger_liquidity"),
             payload=payload)
     except Exception as e:                                   # noqa: BLE001
-        print("[autonomous sink]", type(e).__name__, str(e)[:120])
+        print("[autonomous sink]", type(e).__name__, redact(e)[:120])
         return None
+
+    try:
+        from audit import render
+        from commands import tg
+        card = render.autonomous(payload)
+        for admin in sorted(config.ADMIN_IDS or ()):
+            await tg(client, "sendMessage", chat_id=int(admin), text=card,
+                     parse_mode="HTML", disable_web_page_preview=True)
+    except Exception as e:                                   # noqa: BLE001
+        print("[autonomous card]", type(e).__name__, redact(e)[:120])
+    return alert_id
 
 
 def _autonomous_health() -> dict:

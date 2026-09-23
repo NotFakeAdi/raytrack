@@ -589,7 +589,32 @@ def watchers(kind: str | None = None, status: str | None = None,
                  "nobody is subscribed to anything by it",
                  by_status=by_status, counts=by_status, overdue=overdue,
                  kinds=list(contract.WATCHER_KINDS),
-                 statuses=list(contract.WATCHER_STATES))
+                 statuses=list(contract.WATCHER_STATES),
+                 # Which kinds actually have something feeding them, and what
+                 # each chain's pool and creation coverage really is. Both are
+                 # computed live rather than stored: the five per-chain pool
+                 # rows that used to carry coverage were a note written at
+                 # boot, and `pool_watcher.coverage()` reads the capability
+                 # set and the mint scanner's measured numbers instead.
+                 **_watcher_capability())
+
+
+def _watcher_capability() -> dict:
+    """Runners and per-chain coverage, or a stated blank. Never a 500.
+
+    This page is how somebody finds out a watcher is not watching, so it must
+    not be the page that fails when part of the subsystem cannot be read.
+    """
+    out = {"runners": [], "coverage": {},
+           "coverage_state": contract.UNAVAILABLE}
+    try:
+        from autonomous import engine as auto, pool_watcher
+        out["runners"] = sorted(auto.RUNNERS)
+        out["coverage"] = pool_watcher.coverage() or {}
+        out["coverage_state"] = contract.CURRENT
+    except Exception as e:                                   # noqa: BLE001
+        out["coverage_why"] = f"could not be read: {type(e).__name__}"
+    return out
 
 
 @router.get("/watchers/{watcher_id}")

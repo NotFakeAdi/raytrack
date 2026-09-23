@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.23.199",
+        "headline": "See what the intelligence engine is holding",
+        "added": [
+            "<b>/health now counts what the intelligence engine holds</b> — "
+            "wallet profiles, funding clusters and relationships. Yesterday's "
+            "two new background passes had no way to be seen: one that is "
+            "switched off and one that is running and finding nothing look "
+            "exactly the same from outside, and a zero here is the answer to "
+            "why a column is showing a dash.",
+        ],
+    },
+    {
         "version": "2026.09.23.198",
         "headline": "Phase 1: the bot starts remembering what it learns",
         "added": [
@@ -25,9 +37,6 @@ RELEASES = [
             "because nothing ever built a profile unless you pressed the "
             "button on the dashboard. A bounded pass now builds them while "
             "nothing else is waiting, and it costs no API call.",
-            "<b>/health shows what the intelligence engine holds</b> — "
-            "profiles, clusters and relationships — so a background pass that "
-            "is running and finding nothing can be told from one that is off.",
             "<b>Funding clusters are recorded.</b> RayTrack has known how to "
             "group the wallets one funder created since the intelligence "
             "engine landed, but nothing ever asked it to — the cluster tables "

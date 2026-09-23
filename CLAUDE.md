@@ -32,12 +32,12 @@ Context is the scarce resource. For every task, however it is phrased:
 - **Iterate on one test**
   (`python -c "import tests,sys; tests.test_NAME(); sys.exit(bool(tests.FAILED))"`),
   then run the full suite once before committing.
-- **Details load on demand.** `.claude/rules/*.md` load automatically when
-  you touch matching files: cards, evm-chains, solana-buys, market-data, data-store,
+- **Details load on demand.** `.claude/rules/*.md` load automatically when you
+  touch matching files: cards, evm-chains, solana-buys, market-data, data-store,
   wallet-ledger, intel, services, deploy-intel, dashboard, tests, providers,
-  autonomous. Skills: `ship-release`, `verify-dashboard`, `postgres-check`.
-  A code comment saying "CLAUDE.md records…" means these notes as a whole:
-  this file plus the rules.
+  autonomous, learning. Skills: `ship-release`, `verify-dashboard`,
+  `postgres-check`. A code comment saying "CLAUDE.md records…" means these
+  notes as a whole: this file plus the rules.
 - **Keep this file at 200 lines or fewer** (a test enforces it). A new trap
   goes in its rule file, with one line here only if it applies everywhere.
 
@@ -64,8 +64,7 @@ release matches. Do not assume. Full procedure: the `ship-release` skill.
 - Never ask for, paste or echo `ADMIN_API_TOKEN`. It is weak and unrotated.
 - Report honestly with IMPLEMENTED / VERIFIED (tests, local) / LIVE VERIFIED
   (seen on production) / LIMITATION / BLOCKED. Seeded data is not production.
-- If another session left uncommitted work, inspect `git diff` first. Never
-  reset or overwrite it.
+- If another session left uncommitted work, inspect `git diff` first; never reset it.
 
 ## Where things live
 
@@ -85,19 +84,20 @@ Full map: `docs/CLAUDE_PROJECT_MAP.md`. The files everything touches:
 | `providers/`, `services/wallet_backfill.py` | Optional Zerion/Alchemy/CoinGecko/Etherscan/Solscan; bounded history backfill |
 | `data/` | The durable store. `data/repo.py` is the only writer |
 | `dashboard/web` | The admin SPA. **`dist/` is committed**: rebuild it or it is not deployed |
+| `learning/` | Point-in-time training examples, outcomes, shadow models. No ACTIVE state |
 | `tests.py` / `changelog.py` | One test per shipped bug / release notes and the version string |
 
 ## Architecture guarantees
 
-`data/` (durable store), `intel/` (deterministic trades → positions → features
-→ scores), `services/` (ONE implementation per operation, shared by Telegram
-and web), `ai/` and `dashboard/` (fails closed without `ADMIN_API_TOKEN`) are
-additive. **`audit/` imports none of them**, so the watcher runs with any of
-them deleted. `audit/` reaches services through a hook
-(`audit.command.stored_record`), never an import. Nothing in `data/` is awaited
-by anything that decides an alert, and every writer is wrapped. `/watch CA` and
-a dashboard button both end in `watch_service.start`. `audit/render.py` imports
-nothing from `intel/`, `ai/` or `data/`; the payload carries what a card needs.
+`data/` (durable store), `intel/` (trades → positions → features → scores),
+`services/` (ONE implementation per operation, shared by Telegram and web),
+`ai/`, `dashboard/` (fails closed without `ADMIN_API_TOKEN`), `autonomous/`
+and `learning/` are additive. **`audit/` imports none of them**, so the
+watcher runs with any deleted, reaching services through a hook
+(`audit.command.stored_record`), never an import. Nothing in `data/` is
+awaited by anything deciding an alert, and every writer is wrapped. `/watch
+CA` and a dashboard button both end in `watch_service.start`;
+`audit/render.py` imports nothing from `intel/`, `ai/` or `data/`.
 
 ## Conventions that matter
 

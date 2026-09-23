@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 29
+SCHEMA_VERSION = 30
 
 
 # --------------------------------------------------------------- reference --
@@ -1599,6 +1599,204 @@ CREATE TABLE IF NOT EXISTS pattern_cursors (
 )"""
 
 
+# ------------------------------------------------ the learning layer (v30) --
+#
+# Training examples, the features that were true at one moment, and what
+# happened afterwards. Six tables rather than one wide nullable row, because
+# the four things being stored have four different lifecycles: an example is
+# written once and never changes, its features are written once per schema
+# version, its outcomes fill in over days as horizons close, and a prediction
+# arrives later still from a model that did not exist when the example was
+# made. One table holding all four would be rewritten on every horizon.
+#
+# NOTHING IN THIS GROUP DECIDES ANYTHING. No alert path reads it, no model
+# here has an ACTIVE state, and the absence of one is deliberate.
+
+# One moment, with every clock it has, kept apart.
+#
+# The columns look repetitive and are not: `chain_ts` is when the chain did
+# it, `observed_ts` is when THIS BOT stored it, and on a backfilled row they
+# are months apart. A dataset that keeps one column called "timestamp" has
+# already decided that question wrongly and cannot be asked about it later.
+TABLES["learning_examples"] = """
+CREATE TABLE IF NOT EXISTS learning_examples (
+  id              PK_,
+  example_key     TEXT_ NOT NULL UNIQUE,
+  dataset_version INT_ NOT NULL,
+  chain           TEXT_ NOT NULL,
+  origin          TEXT_ NOT NULL,
+  origin_id       INT_,
+  event_type      TEXT_,
+  entity_type     TEXT_ NOT NULL,
+  entity_id       TEXT_ NOT NULL,
+  wallet          TEXT_,
+  token           TEXT_,
+  deployer        TEXT_,
+  cluster_id      INT_,
+  funding_src     TEXT_,
+  as_of_world     TEXT_ NOT NULL,
+  reference_ts    INT_ NOT NULL,
+  chain_ts        INT_,
+  observed_ts     INT_,
+  processed_ts    INT_,
+  investigated_ts INT_,
+  decided_ts      INT_,
+  alerted_ts      INT_,
+  feature_ts      INT_,
+  outcome_ts      INT_,
+  matured_ts      INT_,
+  signal_state    TEXT_,
+  decision        TEXT_,
+  label           TEXT_,
+  eligibility     TEXT_ NOT NULL DEFAULT 'NOT_MATURE',
+  eligibility_why TEXT_,
+  data_state      TEXT_,
+  split           TEXT_,
+  split_method    TEXT_,
+  feature_version INT_,
+  provenance      JSON_,
+  created_at      INT_ NOT NULL,
+  updated_at      INT_ NOT NULL
+)"""
+
+# One family of features for one example. JSON because a feature family is a
+# document with its own shape and its own coverage, and a column per feature
+# would be a migration every time a builder learns a new one.
+#
+# `data_state` is per FAMILY, not per example: a token whose market history
+# is complete and whose deployer is unknown is one example with two different
+# answers, and a single flag would have to pick the flattering one.
+TABLES["learning_features"] = """
+CREATE TABLE IF NOT EXISTS learning_features (
+  example_id      INT_ NOT NULL,
+  family          TEXT_ NOT NULL,
+  feature_version INT_ NOT NULL,
+  as_of           INT_ NOT NULL,
+  as_of_world     TEXT_ NOT NULL,
+  data_state      TEXT_ NOT NULL,
+  coverage        REAL_,
+  sample          INT_,
+  dropped         INT_,
+  payload         JSON_ NOT NULL,
+  provenance      JSON_,
+  computed_at     INT_ NOT NULL,
+  PRIMARY KEY (example_id, family, feature_version)
+)"""
+
+# What happened after T0, one row per (example, metric, horizon).
+#
+# `maturity` is the column that stops this table lying. A row may exist with
+# no value at all: NOT_MATURE means the window has not closed, UNAVAILABLE
+# means it closed and nothing would quote the token. Neither is zero, and a
+# reader that filters on `value IS NOT NULL` gets a population conditioned on
+# the token still being quotable -- which is itself an outcome.
+TABLES["learning_outcomes"] = """
+CREATE TABLE IF NOT EXISTS learning_outcomes (
+  example_id   INT_ NOT NULL,
+  family       TEXT_ NOT NULL,
+  metric       TEXT_ NOT NULL,
+  horizon      TEXT_ NOT NULL,
+  value        REAL_,
+  reference    REAL_,
+  observed     REAL_,
+  samples      INT_,
+  maturity     TEXT_ NOT NULL,
+  data_state   TEXT_ NOT NULL,
+  source       TEXT_,
+  reading_ts   INT_,
+  due_ts       INT_ NOT NULL,
+  measured_at  INT_,
+  why          TEXT_,
+  PRIMARY KEY (example_id, metric, horizon)
+)"""
+
+# A fitted model, and every number needed to know whether to believe it.
+#
+# There is no ACTIVE status. Nothing in this repository reads a prediction
+# to decide anything, and a state that promised otherwise would be the one
+# line of this schema somebody acts on.
+TABLES["learning_models"] = """
+CREATE TABLE IF NOT EXISTS learning_models (
+  id               PK_,
+  model_key        TEXT_ NOT NULL UNIQUE,
+  name             TEXT_ NOT NULL,
+  kind             TEXT_ NOT NULL,
+  target           TEXT_ NOT NULL,
+  target_kind      TEXT_ NOT NULL,
+  horizon          TEXT_,
+  version          INT_ NOT NULL DEFAULT 1,
+  status           TEXT_ NOT NULL DEFAULT 'CANDIDATE',
+  dataset_version  INT_ NOT NULL,
+  feature_version  INT_ NOT NULL,
+  split_method     TEXT_ NOT NULL,
+  training_cutoff  INT_,
+  train_n          INT_,
+  validation_n     INT_,
+  holdout_n        INT_,
+  positive_n       INT_,
+  base_rate        REAL_,
+  features_used    JSON_,
+  params           JSON_,
+  metrics          JSON_,
+  calibration      JSON_,
+  refused_why      TEXT_,
+  created_at       INT_ NOT NULL,
+  updated_at       INT_ NOT NULL
+)"""
+
+# What a model said, before anything was known about whether it was right.
+#
+# Written once and never rewritten: the prediction and the outcome it is
+# eventually judged against are separate rows joined by the example, so a
+# model cannot be made to look better by a later pass touching its old
+# predictions.
+TABLES["learning_predictions"] = """
+CREATE TABLE IF NOT EXISTS learning_predictions (
+  id             PK_,
+  model_id       INT_ NOT NULL,
+  example_id     INT_ NOT NULL,
+  model_key      TEXT_ NOT NULL,
+  target         TEXT_ NOT NULL,
+  horizon        TEXT_,
+  reference_ts   INT_ NOT NULL,
+  prediction     REAL_,
+  probability    REAL_,
+  band           TEXT_,
+  feature_version INT_ NOT NULL,
+  dataset_version INT_ NOT NULL,
+  split          TEXT_,
+  predicted_at   INT_ NOT NULL,
+  outcome_value  REAL_,
+  outcome_maturity TEXT_,
+  evaluated_at   INT_,
+  evaluation     TEXT_ NOT NULL DEFAULT 'PENDING',
+  UNIQUE (model_id, example_id)
+)"""
+
+# One evaluation of one model, on one split, at one horizon.
+#
+# `sample` is NOT NULL on purpose. A metric without its denominator is the
+# thing this whole layer exists to stop being printed.
+TABLES["learning_evaluations"] = """
+CREATE TABLE IF NOT EXISTS learning_evaluations (
+  id           PK_,
+  model_id     INT_ NOT NULL,
+  model_key    TEXT_ NOT NULL,
+  split        TEXT_ NOT NULL,
+  horizon      TEXT_,
+  target_kind  TEXT_ NOT NULL,
+  sample       INT_ NOT NULL,
+  positives    INT_,
+  excluded     INT_,
+  metrics      JSON_ NOT NULL,
+  coverage     JSON_,
+  split_method TEXT_,
+  entity_split BOOL_,
+  evaluated_at INT_ NOT NULL,
+  UNIQUE (model_id, split, horizon)
+)"""
+
+
 INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_wallets_chain ON wallets(chain)",
     "CREATE INDEX IF NOT EXISTS ix_tokens_chain ON tokens(chain)",
@@ -1640,6 +1838,20 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_arch_kind ON entity_archetypes(archetype, last_seen)",
     "CREATE INDEX IF NOT EXISTS ix_anom_entity ON entity_anomalies(chain, entity_type, entity_id, ts)",
     "CREATE INDEX IF NOT EXISTS ix_anom_ts ON entity_anomalies(ts)",
+    # The learning layer. Every one of these serves a read the worker or the
+    # dashboard actually makes; an index nothing uses is a write nobody needs.
+    "CREATE INDEX IF NOT EXISTS ix_lex_ref ON learning_examples(dataset_version, reference_ts)",
+    "CREATE INDEX IF NOT EXISTS ix_lex_elig ON learning_examples(dataset_version, eligibility, reference_ts)",
+    "CREATE INDEX IF NOT EXISTS ix_lex_entity ON learning_examples(chain, entity_type, entity_id)",
+    "CREATE INDEX IF NOT EXISTS ix_lex_origin ON learning_examples(origin, origin_id)",
+    "CREATE INDEX IF NOT EXISTS ix_lex_split ON learning_examples(dataset_version, split)",
+    "CREATE INDEX IF NOT EXISTS ix_lfeat_family ON learning_features(family, data_state)",
+    "CREATE INDEX IF NOT EXISTS ix_lout_due ON learning_outcomes(maturity, due_ts)",
+    "CREATE INDEX IF NOT EXISTS ix_lout_metric ON learning_outcomes(metric, horizon, maturity)",
+    "CREATE INDEX IF NOT EXISTS ix_lmodel_status ON learning_models(status, target)",
+    "CREATE INDEX IF NOT EXISTS ix_lpred_model ON learning_predictions(model_id, evaluation)",
+    "CREATE INDEX IF NOT EXISTS ix_lpred_example ON learning_predictions(example_id)",
+    "CREATE INDEX IF NOT EXISTS ix_leval_model ON learning_evaluations(model_id, split)",
     "CREATE INDEX IF NOT EXISTS ix_auto_events_ts ON autonomous_events(chain, ts)",
     "CREATE INDEX IF NOT EXISTS ix_auto_events_state ON autonomous_events(state, priority)",
     "CREATE INDEX IF NOT EXISTS ix_auto_events_token ON autonomous_events(chain, token)",

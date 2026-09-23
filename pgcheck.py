@@ -111,21 +111,55 @@ def exercise(now: int) -> dict:
     universe.coverage(now - 90 * 86400)
     worker.health()
 
-    # Every admin route on both routers.
+    # The learning layer: examples, outcomes, splits, a fit and a refusal.
+    # Driven through the real passes rather than through hand-written SQL,
+    # because half the statements in this subsystem are built from f-strings
+    # whose fragments are column lists and IN-marks.
+    import tests_learning_fixtures as lfixtures
+    from learning import dataset as ldataset, models as lmodels
+    from learning import training as ltraining, worker as lworker
+
+    lfixtures.build(now, wallets=14, tokens=10, per_wallet=8)
+    for _ in range(8):
+        if not ldataset.build_pass(limit=200).get("read"):
+            break
+    for _ in range(8):
+        if not ldataset.outcome_pass(limit=200).get("read"):
+            break
+    ldataset.split_pass(limit=5000)
+    ldataset.health()
+    for target, spec in lmodels.TARGETS.items():
+        kind = "linear" if spec["kind"] == "REGRESSION" else "logistic"
+        got = ltraining.train(target, kind=kind)
+        ltraining.train(target, kind="base_rate")
+        if got.get("model_key"):
+            ltraining.shadow_predict(got["model_key"], limit=50)
+    ltraining.settle(limit=200)
+    ltraining.status()
+    lmodels.registry()
+    asyncio.run(lworker.pass_once())
+    lworker.health()
+
+    # Every admin route on all three routers.
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from dashboard.autonomous_api import router as auto_router
     from dashboard.patterns_api import router as pat_router
+    from dashboard.learning_api import router as learn_router
 
     app = FastAPI()
     app.include_router(auto_router)
     app.include_router(pat_router)
+    app.include_router(learn_router)
     client = TestClient(app)
     head = {"Authorization": f"Bearer {os.environ['ADMIN_API_TOKEN']}"}
     inv_id = dbe.scalar("SELECT MIN(id) AS n FROM autonomous_investigations",
                         default=1) or 1
     key = rows[0]["pattern_key"] if rows else "x"
-    for route in list(auto_router.routes) + list(pat_router.routes):
+    example_id = dbe.scalar("SELECT MIN(id) AS n FROM learning_examples",
+                            default=1) or 1
+    for route in (list(auto_router.routes) + list(pat_router.routes)
+                  + list(learn_router.routes)):
         path = getattr(route, "path", "")
         if "POST" in getattr(route, "methods", set()):
             continue
@@ -139,6 +173,8 @@ def exercise(now: int) -> dict:
             url += "?chain=solana&entity_id=" + "A1phaWa11et00" + "a" * 30
         elif "/patterns/cases" in url:
             url += "?chain=solana&predicates=alert_dormant,whale_wallet"
+        elif "/learning/example" in url and "/examples" not in url:
+            url += f"?example_id={example_id}"
         got = client.get(url, headers=head)
         out["routes"] += 1
         if got.status_code >= 500:

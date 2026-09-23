@@ -58,12 +58,13 @@ _worker: asyncio.Task | None = None
 _deploy_worker: asyncio.Task | None = None
 _autonomous_worker: asyncio.Task | None = None
 _patterns_worker: asyncio.Task | None = None
+_learning_worker: asyncio.Task | None = None
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     global client, _worker, _deploy_worker, _autonomous_worker
-    global _patterns_worker
+    global _patterns_worker, _learning_worker
     db.init()
     store.load_settings()
     # The durable store, opened and migrated on every boot. Idempotent, and it
@@ -150,9 +151,12 @@ async def lifespan(_: FastAPI):
     # from watching, and an operator has to be able to stop one without
     # stopping the other.
     _patterns_worker = asyncio.create_task(patterns_worker())
+    _learning_worker = asyncio.create_task(learning_worker())
     yield
     if _patterns_worker:
         _patterns_worker.cancel()
+    if _learning_worker:
+        _learning_worker.cancel()
     if _autonomous_worker:
         _autonomous_worker.cancel()
     _backfill_worker.cancel()
@@ -2122,6 +2126,8 @@ try:
     try:
         from dashboard.patterns_api import router as _patterns_router
         app.include_router(_patterns_router)
+        from dashboard.learning_api import router as _learning_router
+        app.include_router(_learning_router)
     except Exception as _e:                                  # noqa: BLE001
         print("[admin] pattern routes unavailable:",
               type(_e).__name__, str(_e)[:120])
@@ -2232,6 +2238,39 @@ def _patterns_health() -> dict:
     try:
         from autonomous.patterns import worker as _patterns
         return _patterns.health()
+    except Exception as e:                                   # noqa: BLE001
+        return {"error": type(e).__name__}
+
+
+async def learning_worker() -> None:
+    """The training-data layer's loop.
+
+    It builds point-in-time examples out of rows the bot already wrote,
+    measures what happened after them, and fits baselines into a registry.
+    It has no alert seam and no ACTIVE state to reach: nothing in this
+    process reads a prediction, so the worst a broken pass can do is stop
+    producing data nobody is waiting for.
+    """
+    try:
+        from learning import worker as _learning
+        await _learning.worker()
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:                                   # noqa: BLE001
+        print("[learning worker]", type(e).__name__, redact(e)[:160])
+
+
+def _learning_health() -> dict:
+    """Never let the newest layer break the one window into the bot."""
+    try:
+        from learning import worker as _learning
+        from learning import dataset as _dataset
+        got = _learning.health()
+        got["dataset"] = {k: v for k, v in (_dataset.health() or {}).items()
+                          if k in ("examples", "eligible", "waiting",
+                                   "excluded", "dataset_version",
+                                   "by_eligibility")}
+        return got
     except Exception as e:                                   # noqa: BLE001
         return {"error": type(e).__name__}
 
@@ -2462,6 +2501,7 @@ async def health():
         # has its own switch: "watching but not mining" is a real state and a
         # combined block could not say it.
         "patterns":    _patterns_health(),
+        "learning":    _learning_health(),
     }
     if state["lockdown"]:
         missing.append("LOCKDOWN IS ON (only the home rooms answer)")

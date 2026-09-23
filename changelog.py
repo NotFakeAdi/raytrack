@@ -16,6 +16,38 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.24.210",
+        "headline": "RayTrack now keeps a record of what it knew, and when",
+        "added": [
+            "<b>The bot now writes down what it knew at the moment of each "
+            "thing it noticed</b> — and, once enough time has passed, what "
+            "happened afterwards. Not what it knows today about that "
+            "moment: what was actually on its own records at the time.",
+            "<b>Results are only counted once the clock has run out.</b> "
+            "Eight windows, from five minutes to seven days. A window that "
+            "has not closed is reported as not closed, and a token nothing "
+            "would quote is reported as unquotable — neither is written "
+            "down as a flat result.",
+            "<b>A Learning section in the dashboard, under Autonomous.</b> "
+            "What has been recorded, how much of it is usable, which "
+            "records can be placed in time at all, and the table of what a "
+            "measurement is and is not allowed to read.",
+        ],
+        "known": [
+            "Nothing here changes a single alert, and nothing can. There is "
+            "no setting that would let it — the state a model would need in "
+            "order to be switched on does not exist.",
+            "Most of what has been recorded so far cannot be learned from "
+            "yet: either too little was known at the time, or the windows "
+            "have not closed. The page says which, rather than counting it "
+            "as a result.",
+            "Trades recorded before last week cannot say when the bot "
+            "learned them, so they are left out of anything measured this "
+            "way rather than being treated as though it knew them all "
+            "along. That fills in going forward only.",
+        ],
+    },
+    {
         "version": "2026.09.24.209",
         "headline": "A page for whether the records can be trusted",
         "added": [

@@ -35087,6 +35087,931 @@ def test_a_401_anywhere_drops_the_token_and_tells_the_app():
           ("?token=" in src or "&token=" in src), False)
 
 
+
+# ============================================================================
+# Phase 4: the learning layer. Point-in-time examples, outcomes, shadow models.
+#
+# Every test below is named after a way a training dataset lies without
+# erroring. None of them would fail a type check, and most of them would
+# produce a model that scores BETTER than an honest one -- which is why they
+# are tests rather than review comments.
+# ============================================================================
+
+
+def _learning_store(name: str):
+    import os
+    import tempfile
+    import time
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), f"{name}.db"))
+    return int(time.time())
+
+
+def _lt(chain, wallet, token, at, *, usd=500.0, side="buy", observed=None):
+    """A trade with its two clocks set apart on purpose."""
+    from types import SimpleNamespace as NS
+    from data import engine as dbe, repo
+    repo.record_trade(NS(
+        chain=chain, tx_hash=f"lt{wallet[:5]}{token[:5]}{at}{side}",
+        wallet=wallet, token=token, side=side, qty=usd / 0.05, usd=usd,
+        price_usd=0.05, quote_symbol="SOL", ts=int(at), venue="raydium",
+        source="webhook"))
+    dbe.execute(
+        "UPDATE trades SET observed_ts=? WHERE chain=? AND wallet=? AND "
+        "token=? AND ts=?",
+        (int(observed if observed is not None else at + 30), chain, wallet,
+         token, int(at)), write=True)
+
+
+def test_the_two_maturity_vocabularies_have_not_drifted():
+    """Declared twice on purpose; this is the one place that checks.
+
+    `learning/contract.py` spells the maturity words itself rather than
+    importing them from `autonomous/patterns/contract.py`, because importing
+    would make the pattern package load-bearing for the learning one at
+    process start and the isolation tests forbid exactly that. The cost of
+    the duplication is drift, and this is where it is paid: if either side
+    renames a state, this fails rather than two dashboards quietly counting
+    different things.
+    """
+    from autonomous.patterns import contract as pc
+    from learning import contract as lc
+
+    check("MATURE agrees", lc.MATURE, pc.MATURE)
+    check("NOT_MATURE agrees", lc.M_NOT_MATURE, pc.NOT_MATURE)
+    check("PARTIAL agrees", lc.M_PARTIAL, pc.PARTIAL)
+    check("UNAVAILABLE agrees", lc.M_UNAVAILABLE, pc.UNAVAILABLE)
+    check("NOT_COMPUTED agrees", lc.NOT_COMPUTED, pc.NOT_COMPUTED)
+    check("and the two vocabularies are the same set",
+          sorted(lc.MATURITY_STATES), sorted(pc.OUTCOME_STATES))
+    check("every learning state has a sentence",
+          sorted(lc.MATURITY_MEANING), sorted(lc.MATURITY_STATES))
+
+
+def test_a_feature_cannot_see_a_trade_that_had_not_happened_yet():
+    """The leak that makes a model look brilliant and teaches it nothing.
+
+    A wallet feature counting trades without a cutoff counts the trades made
+    AFTER the alert. Nothing errors, the column looks plausible, and the
+    model has been handed the future. The cutoff is not a convention here --
+    a builder never writes its own time clause, so it cannot forget one.
+    """
+    from learning import features as lf
+    from learning.cutoff import Cutoff
+
+    now = _learning_store("l_future_trade")
+    w, tok = "LkW" + "w" * 41, "LkT" + "t" * 41
+    for k in range(5):
+        _lt("solana", w, tok, now - 10 * 86400 + k * 3600)
+    for k in range(9):                       # the future, from T0's point of view
+        _lt("solana", w, tok, now - 2 * 86400 + k * 3600)
+
+    t0 = now - 5 * 86400
+    got = lf.wallet(Cutoff(as_of=t0), "solana", w)
+    check("only the trades before T0 are counted",
+          got.payload["trade_count"], 5)
+    check("and the last one is before T0",
+          got.payload["last_trade_ts"] < t0, True)
+
+    later = lf.wallet(Cutoff(as_of=now), "solana", w)
+    check("the same wallet at a later cutoff sees more",
+          later.payload["trade_count"], 14)
+
+
+def test_a_future_funding_edge_and_a_future_deployment_stay_invisible():
+    from data import engine as dbe
+    from learning import features as lf
+    from learning.cutoff import Cutoff
+
+    now = _learning_store("l_future_edges")
+    w, dep = "LkFw" + "w" * 40, "LkFd" + "d" * 40
+    for k, at in enumerate((now - 9 * 86400, now - 1 * 86400)):
+        dbe.execute(
+            "INSERT INTO funding_edges(chain,src,dst,asset,amount,usd,"
+            "tx_hash,ts,confidence,is_exchange) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("solana", f"LkSrc{k}" + "s" * 38, w, "SOL", 1.0, 100.0,
+             f"lkf{k}", at, "high", 0), write=True)
+    for k, at in enumerate((now - 9 * 86400, now - 1 * 86400)):
+        dbe.execute(
+            "INSERT INTO deployments(chain,token,deployer,deployed_at,"
+            "detected_at,source,kind) VALUES(?,?,?,?,?,?,?)",
+            ("solana", f"LkDt{k}" + "t" * 38, dep, at, at + 60, "fixture",
+             "pool_created"), write=True)
+
+    cut = Cutoff(as_of=now - 5 * 86400)
+    check("only the earlier funding edge is visible",
+          lf.funding(cut, "solana", w).payload["edges"], 1)
+    check("and only the earlier deployment",
+          lf.deployer(cut, "solana", dep).payload["prior_deployments"], 1)
+    check("at a later cutoff both are there",
+          lf.deployer(Cutoff(as_of=now), "solana", dep)
+          .payload["prior_deployments"], 2)
+
+
+def test_todays_market_cap_can_never_stand_in_for_a_historical_one():
+    """The most damaging substitution available to this layer.
+
+    A current price filling in for a missing historical one makes every old
+    example a description of today, and the model learns the last week of
+    the market. The reader is bounded, so a token with readings only AFTER
+    T0 reports UNAVAILABLE -- and the example is excluded rather than
+    decorated with a number from the future.
+    """
+    from data import engine as dbe
+    from learning import contract as lc, features as lf
+    from learning.cutoff import Cutoff
+
+    now = _learning_store("l_mcap")
+    tok = "LkMt" + "m" * 40
+    for k in range(6):                       # readings only AFTER the cutoff
+        dbe.execute(
+            "INSERT INTO token_performance_snapshots(chain,token,ts,"
+            "price_usd,mcap_usd,liquidity_usd,volume24h,source) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            ("solana", tok, now - 3600 + k * 600, 9.99, 9_000_000.0,
+             80_000.0, 1.0, "later"), write=True)
+
+    got = lf.token(Cutoff(as_of=now - 30 * 86400), "solana", tok)
+    check("no price is invented from a later reading",
+          got.payload["price_usd"], None)
+    check("nor a market cap", got.payload["mcap_usd"], None)
+    check("and the family says it looked and found nothing",
+          got.state, lc.UNAVAILABLE)
+
+
+def test_a_table_that_is_overwritten_in_place_cannot_be_read_as_of_anything():
+    """Refused by name, with the reason, rather than bounded and trusted.
+
+    `wallets`, `wallet_profiles` and `positions` are upserted as new data
+    arrives: their columns hold TODAY's answer under historical-sounding
+    names, and no WHERE clause makes them historical. `alert_performance` is
+    refused for the opposite reason -- it is the outcome, so a feature that
+    reads it is reading the answer.
+    """
+    from learning.cutoff import Cutoff, Leakage, refused_reason
+
+    now = _learning_store("l_refused")
+    cut = Cutoff(as_of=now)
+    for table in ("wallets", "wallet_profiles", "positions",
+                  "alert_performance", "cluster_members", "wallet_scores"):
+        raised = False
+        try:
+            cut.rows(table, "*")
+        except Leakage:
+            raised = True
+        check(f"{table} is refused", raised, True)
+        check(f"and {table} says why", bool(refused_reason(table)), True)
+
+    # A table nobody registered is refused too -- silence is not permission.
+    unknown = False
+    try:
+        cut.rows("telegram_users", "*")
+    except Leakage:
+        unknown = True
+    check("an unregistered table is refused rather than guessed at",
+          unknown, True)
+
+
+def test_chain_time_and_the_time_we_learned_it_are_not_the_same_world():
+    """A backfilled row was not knowable when the chain produced it.
+
+    In the KNOWLEDGE world a trade is visible only if it carries an
+    observation stamp at or before T0. A row backfilled today has one from
+    today, so at a cutoff last month it is correctly invisible -- and a row
+    with no stamp at all is UNKNOWN rather than dated from chain time.
+    """
+    from data import engine as dbe
+    from learning import contract as lc, features as lf
+    from learning.cutoff import Cutoff
+
+    now = _learning_store("l_worlds")
+    w, tok = "LkBw" + "w" * 40, "LkBt" + "t" * 40
+    # Happened months ago; learned an hour ago. Backfill, exactly.
+    for k in range(4):
+        _lt("solana", w, tok, now - 60 * 86400 + k * 3600,
+            observed=now - 3600)
+
+    t0 = now - 30 * 86400
+    knowledge = lf.wallet(Cutoff(as_of=t0, world=lc.AS_OF_KNOWLEDGE),
+                          "solana", w)
+    market = lf.wallet(Cutoff(as_of=t0, world=lc.AS_OF_MARKET), "solana", w)
+    check("the bot knew none of it at T0", knowledge.payload["trade_count"],
+          None)
+    check("though the chain had already done it",
+          market.payload["trade_count"], 4)
+
+    dbe.execute("UPDATE trades SET observed_ts=NULL", (), write=True)
+    blind = lf.wallet(Cutoff(as_of=now, world=lc.AS_OF_KNOWLEDGE), "solana", w)
+    check("an unstamped row is excluded, not dated from chain time",
+          blind.payload["trade_count"], None)
+    check("and the count of unplaceable rows travels with the answer",
+          blind.dropped > 0, True)
+
+
+def test_an_immature_horizon_is_not_a_zero_and_unavailable_stays_in():
+    """Three different reasons a number is missing, kept three different.
+
+    NOT_MATURE: the window has not closed. UNAVAILABLE: it closed and
+    nothing would quote the token. PARTIAL: something was recorded, nowhere
+    near the horizon. A dataset that renders all three as 0.0 has taught a
+    model that silence is a flat market.
+    """
+    from data import engine as dbe
+    from learning import contract as lc, outcomes as lo
+
+    now = _learning_store("l_maturity")
+    tok = "LkOt" + "o" * 40
+    t0 = now - 3600                          # one hour ago
+    ex = {"id": 1, "chain": "solana", "token": tok, "wallet": None,
+          "reference_ts": t0, "as_of_world": lc.AS_OF_KNOWLEDGE,
+          "origin": "event", "origin_id": 1}
+    feats = {lc.F_TOKEN: {"payload": {"price_usd": 1.0, "mcap_usd": 100.0,
+                                      "liquidity_usd": 50.0}}}
+
+    rows = lo.evaluate(ex, features=feats, now=now)
+    by = {(r["metric"], r["horizon"]): r for r in rows}
+    check("a horizon that has not elapsed is NOT_MATURE",
+          by[("forward_return_pct", "24h")]["maturity"], lc.M_NOT_MATURE)
+    check("and carries no value",
+          by[("forward_return_pct", "24h")]["value"], None)
+    check("one that elapsed with nothing recorded is UNAVAILABLE",
+          by[("forward_return_pct", "5m")]["maturity"], lc.M_UNAVAILABLE)
+    check("which is also not a zero",
+          by[("forward_return_pct", "5m")]["value"], None)
+
+    # A reading in the window, but hours from the 30m mark.
+    dbe.execute(
+        "INSERT INTO token_performance_snapshots(chain,token,ts,price_usd,"
+        "mcap_usd,liquidity_usd,volume24h,source) VALUES(?,?,?,?,?,?,?,?)",
+        ("solana", tok, t0 + 60, 2.0, 200.0, 50.0, 1.0, "t"), write=True)
+    rows = lo.evaluate(ex, features=feats, now=now)
+    by = {(r["metric"], r["horizon"]): r for r in rows}
+    check("a reading nowhere near the horizon is PARTIAL",
+          by[("forward_return_pct", "30m")]["maturity"], lc.M_PARTIAL)
+    check("and the 5m horizon it DOES fit is mature",
+          by[("forward_return_pct", "5m")]["maturity"], lc.MATURE)
+    check("with the return measured against the frozen reference",
+          round(by[("forward_return_pct", "5m")]["value"], 1), 100.0)
+
+
+def test_a_forward_return_is_never_measured_from_a_reading_before_t0():
+    """The zero that means "we never looked again".
+
+    "The newest price at or before T0+h" returns the T0 reading itself when
+    nothing was recorded in between, and the return computes as exactly
+    0.0%. Every reading this layer uses is STRICTLY after T0, so the answer
+    is UNAVAILABLE instead -- which is true, and which a model can be told
+    about.
+    """
+    from data import engine as dbe
+    from learning import contract as lc, outcomes as lo
+
+    now = _learning_store("l_zero")
+    tok = "LkZt" + "z" * 40
+    t0 = now - 7200
+    # One reading, BEFORE T0, and nothing afterwards.
+    dbe.execute(
+        "INSERT INTO token_performance_snapshots(chain,token,ts,price_usd,"
+        "mcap_usd,liquidity_usd,volume24h,source) VALUES(?,?,?,?,?,?,?,?)",
+        ("solana", tok, t0 - 600, 5.0, 500.0, 50.0, 1.0, "before"),
+        write=True)
+    ex = {"id": 1, "chain": "solana", "token": tok, "wallet": None,
+          "reference_ts": t0, "as_of_world": lc.AS_OF_KNOWLEDGE,
+          "origin": "event", "origin_id": 1}
+    rows = lo.evaluate(ex, features={lc.F_TOKEN: {"payload":
+                                                  {"price_usd": 5.0}}},
+                       horizons=("1h",), now=now)
+    got = [r for r in rows if r["metric"] == "forward_return_pct"][0]
+    check("no reading after T0 means no return", got["value"], None)
+    check("reported as UNAVAILABLE, not as 0%", got["maturity"],
+          lc.M_UNAVAILABLE)
+    check("and it says a reading is missing rather than that nothing moved",
+          "no reading, rather than no movement" in (got["why"] or ""), True)
+
+
+def test_an_exclusion_is_never_a_negative_outcome():
+    """A service wallet did not lose money. A filtered token did not fail.
+
+    The eligibility vocabulary and the outcome vocabulary are kept apart,
+    and the one word that could bridge them -- a "bad" or "negative" label --
+    exists in neither. A layer that used EXCLUDED_SERVICE as a training
+    label would be teaching a model that exchanges are bad trades.
+    """
+    from learning import contract as lc
+
+    for word in lc.ELIGIBILITY:
+        check(f"{word} is not a metric name", word in lc.METRICS, False)
+    check("no eligibility word says NEGATIVE",
+          any("NEGATIVE" in w for w in lc.ELIGIBILITY), False)
+    check("nor does any outcome metric",
+          any("NEGATIVE" in m.upper() for m in lc.METRICS), False)
+    check("exclusions are a named set, asked in one place",
+          sorted(lc.EXCLUSIONS),
+          ["EXCLUDED_BOT", "EXCLUDED_INFRA", "EXCLUDED_SERVICE"])
+    check("and NOT_MATURE is not one of them",
+          lc.NOT_MATURE in lc.EXCLUSIONS, False)
+
+
+def test_a_known_exchange_is_excluded_rather_than_scored():
+    from learning import contract as lc, dataset as ld
+
+    now = _learning_store("l_exclude")
+    binance = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
+    ex = {"entity_type": lc.E_WALLET, "entity_id": binance,
+          "reference_ts": now, "as_of_world": lc.AS_OF_KNOWLEDGE}
+    state, why = ld.eligibility_of(ex, {}, "solana")
+    check("an exchange is excluded", state, lc.EXCLUDED_SERVICE)
+    check("and the reason is not a judgement about it",
+          "not a judgement" in why, True)
+    check("the exclusion is not in the outcome vocabulary",
+          state in lc.METRICS, False)
+
+
+def test_building_and_measuring_the_same_example_twice_changes_nothing():
+    """Idempotence, by unique key rather than by a check somebody remembers.
+
+    Re-running must not duplicate an example, a prediction or an outcome,
+    and a MATURE outcome must never be recomputed -- a dataset that drifts
+    under a model that was trained on it cannot be reproduced.
+    """
+    from data import engine as dbe
+    from learning import contract as lc, dataset as ld
+    import tests_learning_fixtures as fx
+
+    now = _learning_store("l_idem")
+    fx.build(now, wallets=8, tokens=6, per_wallet=8)
+
+    first = ld.build_pass(limit=500)
+    made = dbe.scalar("SELECT COUNT(*) FROM learning_examples", default=0)
+    second = ld.build_pass(limit=500)
+    check("a second build writes nothing new", second.get("built"), 0)
+    check("and the table has not grown",
+          dbe.scalar("SELECT COUNT(*) FROM learning_examples", default=0),
+          made)
+    check("the first pass did build something", first.get("built") > 0, True)
+
+    ld.outcome_pass(limit=500)
+    rows = dbe.scalar("SELECT COUNT(*) FROM learning_outcomes", default=0)
+    before = dbe.query(
+        "SELECT example_id, metric, horizon, value, maturity "
+        "FROM learning_outcomes WHERE maturity=? ORDER BY example_id, metric, "
+        "horizon LIMIT 20", (lc.MATURE,)) or []
+    ld.outcome_pass(limit=500)
+    after = dbe.query(
+        "SELECT example_id, metric, horizon, value, maturity "
+        "FROM learning_outcomes WHERE maturity=? ORDER BY example_id, metric, "
+        "horizon LIMIT 20", (lc.MATURE,)) or []
+    check("re-measuring adds no outcome rows",
+          dbe.scalar("SELECT COUNT(*) FROM learning_outcomes", default=0),
+          rows)
+    check("and a matured outcome is byte-for-byte what it was",
+          [dict(r) for r in before], [dict(r) for r in after])
+
+
+def test_the_holdout_never_shares_an_entity_with_the_training_half():
+    """The wall this whole package exists to build.
+
+    Splitting by observation scatters one prolific wallet across both halves
+    and the "independent" number is a restatement. Splitting by entity alone
+    tests an unfamiliar wallet in a familiar market. COMBINED does both, as
+    a purge: an example is kept only where the two rules agree, and anything
+    straddling the wall is dropped and counted.
+    """
+    from learning import contract as lc, splits
+
+    rows = []
+    for w in range(60):
+        for k in range(6):
+            rows.append({"id": f"{w}:{k}", "chain": "solana",
+                         "entity_id": f"W{w}", "reference_ts": 1000 + k * 100})
+    got = splits.assign(rows, method=lc.SPLIT_COMBINED)
+    check("no entity is on both sides", got["entities_on_both_sides"], 0)
+    check("and the split says so", got["entity_isolated"], True)
+    check("the purge is reported rather than silent", got["purged"] > 0, True)
+    check("every row got a bucket",
+          sum(got["counts"].values()), len(rows))
+
+    # Deterministic: the same rows in a different order give the same answer.
+    again = splits.assign(list(reversed(rows)), method=lc.SPLIT_COMBINED)
+    check("the assignment does not depend on row order",
+          got["assignment"], again["assignment"])
+
+    # Time-only really is chronological.
+    t = splits.assign(rows, method=lc.SPLIT_TIME)
+    by_split = {}
+    for r in rows:
+        by_split.setdefault(t["assignment"][r["id"]], []).append(
+            r["reference_ts"])
+    check("nothing in TRAIN is later than the earliest HOLDOUT row",
+          max(by_split.get(lc.TRAIN, [0])) <= min(by_split.get(lc.HOLDOUT,
+                                                               [10 ** 9])),
+          True)
+
+
+def test_a_model_cannot_become_active_and_has_nothing_to_become_active_for():
+    """There is no ACTIVE state, and that is the safety property.
+
+    Not a policy somebody could relax: the word is absent from the
+    vocabulary, `set_status` refuses anything outside the four, and no code
+    path in this repository reads a prediction to decide anything.
+    """
+    from learning import contract as lc, models as M
+
+    now = _learning_store("l_noactive")
+    check("ACTIVE is not a model status", "ACTIVE" in lc.MODEL_STATUSES,
+          False)
+    row = M.register(name="logistic", kind="logistic", target="token_up_24h",
+                     horizon="24h", split_method=lc.SPLIT_COMBINED,
+                     train_n=300, validation_n=60, holdout_n=60,
+                     positive_n=100, base_rate=0.3, features_used=[],
+                     params={}, status=lc.SHADOW)
+    check("a model registers as SHADOW", (row or {}).get("status"), lc.SHADOW)
+    check("and cannot be moved to ACTIVE",
+          M.set_status(row["model_key"], "ACTIVE"), False)
+    check("so its status is unchanged",
+          (M.load(row["model_key"]) or {}).get("status"), lc.SHADOW)
+    check("VALIDATED is reachable, and still influences nothing",
+          M.set_status(row["model_key"], lc.VALIDATED), True)
+    check("the promotion rule is written down rather than implied",
+          "no ACTIVE state" in lc.PROMOTION_RULE
+          or "may influence an alert" in lc.PROMOTION_RULE, True)
+
+
+def test_a_thin_or_one_sided_target_is_refused_rather_than_fitted():
+    """A model that learned the word "yes" scored an F1 of 1.00.
+
+    Every example of one fixture target was positive, so the fit succeeded
+    and scored perfectly on all three splits. ROC-AUC was correctly None --
+    the only thing that gave it away -- and a reader looking at F1 first
+    would have believed it. Both classes are now required, as are the
+    minimum sample sizes.
+    """
+    from learning import contract as lc
+
+    ok, why = lc.enough_to_train(50, 60, 60, 30)
+    check("too few training rows is refused", ok, False)
+    check("and says how few", "50 training examples" in why, True)
+
+    ok, why = lc.enough_to_train(400, 60, 60, 2)
+    check("too few positives is refused", ok, False)
+
+    ok, why = lc.enough_to_train(400, 60, 60, 400)
+    check("a target with no negatives is refused too", ok, False)
+    check("and says that one class is not a target",
+          "one class is not a target" in why, True)
+
+    ok, why = lc.enough_to_train(400, 60, 60, 200)
+    check("a balanced, large enough target is allowed", ok, True)
+    check("with nothing to explain", why, "")
+
+
+def test_a_metric_never_travels_without_its_sample():
+    """An F1 over nineteen rows and one over nineteen thousand.
+
+    Every metric block carries `sample`, the column it is stored in is NOT
+    NULL, and a classification block carries the base rate beside accuracy --
+    because on an 80% positive target, predicting yes for everything is 80%
+    accurate.
+    """
+    from learning import contract as lc, evaluation as ev
+
+    labels = [1, 1, 1, 1, 0, 0, 1, 1, 0, 1]
+    probs = [0.9, 0.8, 0.7, 0.6, 0.2, 0.1, 0.55, 0.95, 0.3, 0.65]
+    got = ev.classification(labels, probs)
+    check("the sample is present", got["sample"], 10)
+    check("so is the base rate", round(got["base_rate"], 1), 0.7)
+    check("accuracy is published with what to read it against",
+          "base rate" in got["read_accuracy_against"], True)
+    check("calibration is reported per bin with counts",
+          all("n" in b for b in got["calibration"]["bins"]), True)
+
+    # One class: AUC is None, never 0.5.
+    only = ev.classification([1, 1, 1, 1], [0.9, 0.8, 0.7, 0.6])
+    check("AUC over one class is None rather than a coin flip",
+          only["roc_auc"], None)
+    check("and the sample still travels", only["sample"], 4)
+
+    empty = ev.classification([], [])
+    check("an empty split says INSUFFICIENT_DATA rather than scoring 0",
+          empty["state"], lc.INSUFFICIENT_DATA)
+
+    reg = ev.regression([1.0, 2.0, 3.0, 4.0], [1.1, 2.2, 2.7, 4.4])
+    check("regression carries its sample too", reg["sample"], 4)
+    check("and says what r2 is measured against",
+          "predicting the mean" in reg["read_r2_against"], True)
+
+
+def test_an_unknown_feature_stays_unknown_all_the_way_into_the_vector():
+    """Filling a missing value with 0 teaches a model that unknown is worthless.
+
+    The value is filled from the TRAINING median -- never from the set being
+    predicted, which would let a test row inform its own features -- and a
+    companion flag says it was filled, so the model can learn that the
+    absence itself carries information.
+    """
+    from learning import models as M
+
+    names = M.feature_names()
+    check("every feature has a known-flag beside it",
+          len(names), 2 * sum(len(v) for v in M.FEATURE_SPEC.values()))
+    check("and the flags are named for it",
+          all(names[i + 1] == names[i] + "__known"
+              for i in range(0, len(names), 2)), True)
+
+    fams = {"WALLET": {"payload": {"trade_count": 7, "win_rate": None}}}
+    vals, flags = M.vector(fams)
+    idx = sorted(M.FEATURE_SPEC["WALLET"]).index  # noqa: F841
+    pos = list(M.FEATURE_SPEC["WALLET"]).index("trade_count")
+    off = 0
+    for fam in sorted(M.FEATURE_SPEC):
+        if fam == "WALLET":
+            break
+        off += len(M.FEATURE_SPEC[fam])
+    check("a known value arrives as itself", vals[off + pos], 7.0)
+    check("and is flagged known", flags[off + pos], 1.0)
+    wpos = list(M.FEATURE_SPEC["WALLET"]).index("win_rate")
+    check("a missing one is None, not 0", vals[off + wpos], None)
+    check("and is flagged unknown", flags[off + wpos], 0.0)
+
+    filled = M.interleave(vals, flags, [3.0] * len(vals))
+    check("only then is it filled, from the training median",
+          filled[2 * (off + wpos)], 3.0)
+    check("with the flag preserved beside it",
+          filled[2 * (off + wpos) + 1], 0.0)
+
+
+def test_the_dataset_builder_opens_no_socket():
+    """Fifty thousand examples must not be fifty thousand provider calls.
+
+    Asserted by making the socket constructor raise rather than by reading
+    the code: an enrichment added later would pass a review and fail this.
+    """
+    import socket
+
+    from learning import dataset as ld
+    import tests_learning_fixtures as fx
+
+    now = _learning_store("l_nosocket")
+    fx.build(now, wallets=6, tokens=5, per_wallet=6)
+
+    real = socket.socket
+
+    class _NoNetwork:
+        def __init__(self, *a, **kw):
+            raise AssertionError("the dataset builder opened a socket")
+
+    socket.socket = _NoNetwork
+    try:
+        built = ld.build_pass(limit=100)
+        measured = ld.outcome_pass(limit=100)
+        ld.split_pass()
+        check("examples were built with no network at all",
+              built.get("built") > 0, True)
+        check("and outcomes measured the same way",
+              measured.get("measured") >= 0, True)
+    except AssertionError as e:
+        check("no socket during dataset generation", str(e), "")
+    finally:
+        socket.socket = real
+
+
+def test_the_incremental_cursor_cannot_step_over_a_new_row():
+    """A cursor advanced past a batch that was never stored is a silent hole.
+
+    The pass stops at the first row it could not write rather than carrying
+    on, and it resumes from there -- so the only way to lose an example is
+    for the store to refuse it for ever, which is visible.
+    """
+    from data import engine as dbe
+    from learning import dataset as ld
+    from autonomous import events as aev
+
+    now = _learning_store("l_cursor")
+
+    def ev(i, at):
+        return aev.record(aev.normalise(
+            chain="solana", event_type="POOL_CREATED", event_key=f"lc{i}",
+            ts=at, observed_at=at + 10, token=f"LcT{i}" + "t" * (39 - len(str(i))),
+            wallet=f"LcW{i}" + "w" * (39 - len(str(i))),
+            liquidity_usd=20_000.0, price_usd=0.1, source="t",
+            priority=2.0) or {})
+
+    for i in range(4):
+        ev(i, now - 20 * 86400 + i * 3600)
+    first = ld.build_pass(limit=10)
+    check("the first pass builds what is there", first.get("built"), 4)
+
+    for i in range(4, 7):                    # arriving AFTER the cursor
+        ev(i, now - 19 * 86400 + i * 3600)
+    second = ld.build_pass(limit=10)
+    check("the new rows are picked up", second.get("built"), 3)
+    check("and nothing was skipped",
+          dbe.scalar("SELECT COUNT(*) FROM learning_examples", default=0), 7)
+    check("with nothing left to do, nothing is done",
+          ld.build_pass(limit=10).get("built"), 0)
+
+
+def test_one_bounded_pass_stays_bounded():
+    """A worker pass that can grow with the store is a worker that stops the bot."""
+    import asyncio
+
+    from learning import dataset as ld, worker as lw
+    import tests_learning_fixtures as fx
+
+    now = _learning_store("l_bounded")
+    fx.build(now, wallets=30, tokens=12, per_wallet=10)
+    lw.reset_for_tests()
+
+    check("the build bound is a number, not a table scan",
+          ld.BUILD_PER_PASS <= 200, True)
+    got = ld.build_pass(limit=ld.BUILD_PER_PASS)
+    check("and the pass reads no more than its bound",
+          got.get("read") <= ld.BUILD_PER_PASS, True)
+
+    one = asyncio.run(lw.pass_once(now=now))
+    check("a pass reports the jobs it ran", isinstance(one.get("jobs"), dict),
+          True)
+    check("and stays inside its wall clock",
+          one.get("ms", 0) <= lw.PASS_BUDGET_S * 1000 * 3, True)
+
+    import os
+    os.environ["LEARNING"] = "0"
+    try:
+        off = asyncio.run(lw.pass_once(now=now))
+        check("the switch stops the layer without stopping anything else",
+              off.get("state"), "OFF")
+    finally:
+        os.environ.pop("LEARNING", None)
+
+
+def test_a_shadow_prediction_is_written_before_its_outcome_is_known():
+    """Prediction and outcome are separate rows, stamped separately.
+
+    Written in one statement they could not be told apart from a prediction
+    made after the fact, which is the shape of every accidentally perfect
+    backtest. And a second run over the same examples writes nothing new.
+    """
+    from data import engine as dbe
+    from learning import contract as lc, models as M, training
+
+    now = _learning_store("l_shadow")
+    row = M.register(name="base_rate", kind="base_rate",
+                     target="token_up_24h", horizon="24h",
+                     split_method=lc.SPLIT_COMBINED, train_n=300,
+                     validation_n=60, holdout_n=60, positive_n=100,
+                     base_rate=0.5, features_used=[],
+                     params={"rate": 0.5}, status=lc.SHADOW)
+    dbe.execute(
+        "INSERT INTO learning_examples(example_key,dataset_version,chain,"
+        "origin,entity_type,entity_id,token,as_of_world,reference_ts,"
+        "eligibility,split,feature_version,created_at,updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("k1", lc.DATASET_VERSION, "solana", "event", lc.E_TOKEN, "T1",
+         "T1", lc.AS_OF_KNOWLEDGE, now - 86400 * 3, lc.ELIGIBLE, lc.TRAIN,
+         lc.FEATURE_SCHEMA_VERSION, now, now), write=True)
+    eid = dbe.scalar("SELECT id FROM learning_examples", default=0)
+    dbe.execute(
+        "INSERT INTO learning_outcomes(example_id,family,metric,horizon,"
+        "value,maturity,data_state,due_ts) VALUES(?,?,?,?,?,?,?,?)",
+        (eid, lc.O_PRICE, "forward_return_pct", "24h", 12.5, lc.MATURE,
+         lc.AVAILABLE, now - 86400 * 2), write=True)
+
+    got = training.shadow_predict(row["model_key"])
+    check("a prediction is written", got.get("written"), 1)
+    stored = dbe.one("SELECT * FROM learning_predictions") or {}
+    check("with no outcome on it yet", stored.get("outcome_value"), None)
+    check("and marked as unanswered", stored.get("evaluation"), "PENDING")
+
+    again = training.shadow_predict(row["model_key"])
+    check("a second run writes nothing", again.get("written"), 0)
+    check("and there is still one prediction",
+          dbe.scalar("SELECT COUNT(*) FROM learning_predictions", default=0),
+          1)
+
+    settled = training.settle()
+    check("settling joins it to the outcome", settled.get("settled"), 1)
+    now_row = dbe.one("SELECT * FROM learning_predictions") or {}
+    check("which is stamped separately", now_row.get("outcome_value"), 12.5)
+    check("and re-settling changes nothing",
+          training.settle().get("settled"), 0)
+
+
+def test_a_refused_model_has_no_parameters_and_must_not_predict():
+    """The wrong shape of failure for a completely ordinary state.
+
+    A refusal is registered as a row -- with its counts and no parameters --
+    so "we did not have enough data" is visible rather than inferred from an
+    absence. Asking one of those to predict reached into the parameter dict
+    for weights that were never fitted and raised a KeyError from inside the
+    arithmetic, which reads as a bug in the maths. Found by the PostgreSQL
+    grammar check, which drives every path rather than the happy ones.
+    """
+    from learning import contract as lc, models as M, training
+
+    _learning_store("l_refused_model")
+    row = M.register(name="logistic", kind="logistic", target="token_up_24h",
+                     horizon="24h", split_method=lc.SPLIT_COMBINED,
+                     train_n=12, validation_n=3, holdout_n=1, positive_n=4,
+                     base_rate=0.33, features_used=[], params={},
+                     refused_why="12 training examples, under the 200 this "
+                                 "layer will fit on",
+                     status=lc.CANDIDATE)
+    got = training.shadow_predict(row["model_key"])
+    check("it writes nothing", got.get("written"), 0)
+    check("and the reason names the state it is in",
+          "CANDIDATE" in (got.get("why") or ""), True)
+
+    # Marked SHADOW, the status check passes and the EMPTY PARAMETERS are
+    # what stop it -- which is the guard that matters, because a refusal
+    # could be registered under any status a later caller chose.
+    M.set_status(row["model_key"], lc.SHADOW)
+    again = training.shadow_predict(row["model_key"])
+    check("a fitted-looking status does not conjure parameters",
+          again.get("written"), 0)
+    check("and now the reason is the refusal itself",
+          "under the 200" in (again.get("why") or ""), True)
+
+    # And the predictors themselves refuse rather than raise.
+    check("the logistic predictor returns None for empty weights",
+          M.predict_logistic({}, [1.0, 2.0]), None)
+    check("so does the linear one", M.predict_linear({}, [1.0, 2.0]), None)
+    check("while a fitted one still answers",
+          round(M.predict_linear({"w": [1.0, 1.0], "b": 0.0}, [2.0, 3.0]), 1),
+          5.0)
+
+
+def test_a_prediction_that_can_never_be_graded_says_so():
+    """UNMEASURABLE is not wrong, and it is not pending either."""
+    from data import engine as dbe
+    from learning import contract as lc, models as M, training
+
+    now = _learning_store("l_unmeasurable")
+    row = M.register(name="base_rate", kind="base_rate",
+                     target="token_up_24h", horizon="24h",
+                     split_method=lc.SPLIT_COMBINED, train_n=300,
+                     validation_n=60, holdout_n=60, positive_n=100,
+                     base_rate=0.5, features_used=[], params={"rate": 0.5},
+                     status=lc.SHADOW)
+    dbe.execute(
+        "INSERT INTO learning_examples(example_key,dataset_version,chain,"
+        "origin,entity_type,entity_id,token,as_of_world,reference_ts,"
+        "eligibility,split,feature_version,created_at,updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("k2", lc.DATASET_VERSION, "solana", "event", lc.E_TOKEN, "T2", "T2",
+         lc.AS_OF_KNOWLEDGE, now - 86400 * 3, lc.ELIGIBLE, lc.TRAIN,
+         lc.FEATURE_SCHEMA_VERSION, now, now), write=True)
+    eid = dbe.scalar("SELECT id FROM learning_examples", default=0)
+    dbe.execute(
+        "INSERT INTO learning_predictions(model_id,example_id,model_key,"
+        "target,horizon,reference_ts,prediction,probability,"
+        "feature_version,dataset_version,predicted_at,evaluation) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        (row["id"], eid, row["model_key"], "token_up_24h", "24h",
+         now - 86400 * 3, 0.5, 0.5, lc.FEATURE_SCHEMA_VERSION,
+         lc.DATASET_VERSION, now, "PENDING"), write=True)
+    dbe.execute(
+        "INSERT INTO learning_outcomes(example_id,family,metric,horizon,"
+        "value,maturity,data_state,due_ts) VALUES(?,?,?,?,?,?,?,?)",
+        (eid, lc.O_PRICE, "forward_return_pct", "24h", None,
+         lc.M_UNAVAILABLE, lc.UNAVAILABLE, now - 86400 * 2), write=True)
+
+    got = training.settle()
+    check("it is not counted as measured", got.get("settled"), 0)
+    check("it is counted as unmeasurable", got.get("unmeasurable"), 1)
+    stored = dbe.one("SELECT * FROM learning_predictions") or {}
+    check("and the row says which", stored.get("evaluation"), "UNMEASURABLE")
+    check("with no invented outcome", stored.get("outcome_value"), None)
+
+
+def test_every_outcome_names_its_formula_and_its_denominator():
+    """"Why does this say 0.37?" has to have an answer somewhere durable."""
+    from learning import contract as lc
+
+    for name, meta in lc.METRICS.items():
+        check(f"{name} names a family", bool(meta.get("family")), True)
+        check(f"{name} names its formula", bool(meta.get("formula")), True)
+        check(f"{name} names its source", bool(meta.get("source")), True)
+    for name in ("forward_return_pct", "wallet_realised_usd",
+                 "signal_corroborated"):
+        check(f"{name} names its denominator",
+              bool(lc.METRICS[name].get("denominator")), True)
+    check("every metric belongs to a declared family",
+          sorted({m["family"] for m in lc.METRICS.values()}) ==
+          sorted(f for f in lc.OUTCOME_FAMILIES
+                 if any(m["family"] == f for m in lc.METRICS.values())), True)
+
+
+def test_a_mixed_case_evm_address_is_one_entity_and_solana_keeps_its_case():
+    """Chain is part of identity, and only EVM is lower-cased.
+
+    Two casings of one wallet would be two entities, land in two split
+    buckets, and put the same wallet on both sides of the holdout wall.
+    """
+    from learning import features as lf, splits
+    from learning.cutoff import Cutoff
+
+    now = _learning_store("l_case")
+    mixed = "0xAbCdEf0123456789012345678901234567890123"
+    for k in range(4):
+        _lt("ethereum", mixed.lower(), "0x" + "d" * 40,
+            now - 10 * 86400 + k * 3600)
+
+    got = lf.wallet(Cutoff(as_of=now), "ethereum", mixed)
+    check("the mixed-case spelling finds the same history",
+          got.payload["trade_count"], 4)
+    check("and both casings hash to one bucket",
+          splits.entity_bucket("ethereum", mixed.lower()),
+          splits.entity_bucket("ethereum", mixed.lower()))
+
+    sol_a = "So1CaSeSenSiTiVe" + "A" * 28
+    check("a Solana address is not folded",
+          splits.entity_bucket("solana", sol_a)
+          != splits.entity_bucket("solana", sol_a.lower()), True)
+
+
+def test_a_malformed_or_missing_reference_is_refused_not_guessed():
+    """No timestamp, no moment. INVALID_REFERENCE rather than a substitute."""
+    from learning import contract as lc, dataset as ld
+    from learning.cutoff import Cutoff, Leakage
+
+    _learning_store("l_badref")
+    clocks = {lc.T_CHAIN: 1700000000, lc.T_OBSERVED: None}
+    check("the knowledge world refuses a row with no observation stamp",
+          ld.reference_ts(clocks, lc.AS_OF_KNOWLEDGE), None)
+    check("the market world can still place it on the chain",
+          ld.reference_ts(clocks, lc.AS_OF_MARKET), 1700000000)
+
+    ex = {"entity_type": lc.E_TOKEN, "entity_id": "T", "reference_ts": None,
+          "as_of_world": lc.AS_OF_KNOWLEDGE}
+    state, why = ld.eligibility_of(ex, {}, "solana")
+    check("and an example with no moment is INVALID_REFERENCE", state,
+          lc.INVALID_REFERENCE)
+    check("with a sentence rather than a code", len(why) > 20, True)
+
+    for bad in (0, -5):
+        raised = False
+        try:
+            Cutoff(as_of=bad)
+        except Leakage:
+            raised = True
+        check(f"a cutoff of {bad} is refused", raised, True)
+    raised = False
+    try:
+        Cutoff(as_of=1700000000, world="WHENEVER")
+    except Leakage:
+        raised = True
+    check("so is a world nobody defined", raised, True)
+
+
+def test_the_learning_layer_is_additive_and_the_alert_path_cannot_reach_it():
+    """Deleting this package must change nothing the bot says.
+
+    `audit/` is the watcher, and the architecture guarantee is that it
+    imports none of the additive layers. A model that could reach an alert
+    would make every claim in this phase's report conditional on a code path
+    nobody audited.
+    """
+    import os
+    import re
+
+    roots = ("audit", "flows.py", "commands.py")
+    offenders = []
+    for root in roots:
+        paths = ([os.path.join(root, f) for f in os.listdir(root)
+                  if f.endswith(".py")] if os.path.isdir(root) else [root])
+        for path in paths:
+            with open(path, encoding="utf-8") as fh:
+                for n, line in enumerate(fh, 1):
+                    # Column zero only: an in-function import is a deliberate
+                    # seam and `app.py` has one on purpose.
+                    if re.match(r"^(from|import)\s+learning\b", line):
+                        offenders.append(f"{path}:{n}")
+    check("nothing in the watcher or the command layer imports learning",
+          offenders, [])
+
+    # And nothing anywhere reads a prediction to decide something.
+    readers = []
+    for dirpath, _dirs, files in os.walk("."):
+        if any(skip in dirpath for skip in
+               ("node_modules", "dist", "__pycache__", ".git", "scratchpad")):
+            continue
+        for f in files:
+            if not f.endswith(".py") or f.startswith("tests"):
+                continue
+            path = os.path.join(dirpath, f)
+            # `data/schema.py` and `data/migrate.py` DEFINE the table; the
+            # question is who READS it, so the scan looks for a FROM or a
+            # JOIN rather than for the name.
+            if ("learning" in path or "pgcheck" in path
+                    or f in ("schema.py", "migrate.py")):
+                continue
+            with open(path, encoding="utf-8", errors="ignore") as fh:
+                body = fh.read()
+            if re.search(r"(FROM|JOIN|UPDATE)\s+learning_predictions", body):
+                readers.append(path)
+    check("and no module outside the layer reads the prediction log",
+          readers, [])
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

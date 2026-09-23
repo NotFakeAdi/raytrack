@@ -47,6 +47,10 @@ import PatternCandidates from "./pages/PatternCandidates";
 import PatternArchetypes from "./pages/PatternArchetypes";
 import PatternAnomalies from "./pages/PatternAnomalies";
 import PatternFoundation from "./pages/PatternFoundation";
+import Learning from "./pages/Learning";
+import LearningQuality from "./pages/LearningQuality";
+import LearningModels from "./pages/LearningModels";
+import LearningPredictions from "./pages/LearningPredictions";
 import { RouteError } from "./components/ErrorBoundary";
 import "./styles.css";
 
@@ -133,6 +137,13 @@ const router = createBrowserRouter([
       { path: "patterns/archetypes", element: <PatternArchetypes /> },
       { path: "patterns/anomalies", element: <PatternAnomalies /> },
       { path: "patterns/foundation", element: <PatternFoundation /> },
+      // The learning layer. A sibling of the pattern pages rather than a
+      // child: patterns ask what recurs in the record, this asks whether the
+      // record can support a model at all.
+      { path: "learning", element: <Learning /> },
+      { path: "learning/quality", element: <LearningQuality /> },
+      { path: "learning/models", element: <LearningModels /> },
+      { path: "learning/predictions", element: <LearningPredictions /> },
       { path: "*", element: <NotFound /> },
     ],
   },

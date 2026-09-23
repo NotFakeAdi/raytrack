@@ -11344,6 +11344,75 @@ def test_the_engine_observes_investigates_and_follows_up_on_its_own():
             os.environ["AUTONOMOUS_ENGINE"] = saved
 
 
+def test_a_failed_look_backs_off_instead_of_spinning():
+    """Seen on production within minutes of the first deploy (.203): the
+    engine ran 198 passes in three and a half minutes -- about one a second,
+    where the idle poll is twenty.
+
+    Two causes, both fixed here. `_look` claims a row and every SUCCESS path
+    puts a clock back on it, but an exception between the claim and the
+    schedule left the row due again immediately, so six investigations were
+    re-looked at forever. And the worker's fast path counted `looks`, which is
+    steady-state work over rows that already carry their own next_check --
+    so every pass looked "busy" and the poll never applied. The fast path is
+    for NEW input now, which is what a launch burst actually looks like."""
+    import asyncio
+    import os
+    import tempfile
+    import time
+    from data import deploy_store, engine as dbe, store as ds
+    from autonomous import engine as auto, watchers
+
+    saved = os.environ.get("AUTONOMOUS_ENGINE")
+    os.environ.pop("AUTONOMOUS_ENGINE", None)
+    orig = auto._evidence
+    try:
+        ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "auto_spin.db"))
+        watchers.seed_defaults()
+        now = int(time.time())
+        for i in range(3):
+            deploy_store.record_deployment(
+                {"chain": "solana", "token": f"Spin{i}" + "t" * 39,
+                 "pool": f"SP{i}" + "p" * 41, "kind": "pool_created",
+                 "source": "geckoterminal/new_pools",
+                 "deployed_at": now - 120, "liq_usd": 20_000.0}, None)
+        asyncio.run(auto.pass_once())
+
+        def boom(inv):
+            raise RuntimeError("a provider blew up mid-look")
+
+        auto._evidence = boom
+        dbe.execute("UPDATE autonomous_investigations SET next_check_at=0",
+                    write=True)
+        first = asyncio.run(auto.pass_once())
+        check("the failure is counted, not swallowed",
+              first.get("errors") >= 1, True)
+        second = asyncio.run(auto.pass_once())
+        check("and the row does not come straight back",
+              second.get("looks"), 0)
+        due_in = dbe.scalar("SELECT MIN(next_check_at) FROM "
+                            "autonomous_investigations", default=0) - now
+        check("it is scheduled minutes out, not seconds", due_in > 60, True)
+        check("and it is still open, not thrown away",
+              dbe.scalar("SELECT COUNT(*) FROM autonomous_investigations "
+                         "WHERE status=?", ("WATCHING",), default=0), 3)
+
+        # The fast path must need NEW input, so no future bug can pin the loop.
+        import inspect
+        src = inspect.getsource(auto.worker)
+        check("a pass with nothing new is not 'busy'",
+              'busy = (m.get("promoted") or m.get("watcher_events"))' in src,
+              True)
+        check("and looks alone no longer shortcuts the poll",
+              'm.get("looks") or m.get("watcher_events")' in src, False)
+    finally:
+        auto._evidence = orig
+        if saved is None:
+            os.environ.pop("AUTONOMOUS_ENGINE", None)
+        else:
+            os.environ["AUTONOMOUS_ENGINE"] = saved
+
+
 def test_a_launchpad_needs_evidence_not_a_name_or_a_route():
     """Jupiter ROUTING is not Jupiter Studio ATTRIBUTION, and a token called
     PUMPKING was not launched on Pump.fun.

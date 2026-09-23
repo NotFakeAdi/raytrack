@@ -16,6 +16,19 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.24.203",
+        "headline": "The new engine was working too hard doing nothing",
+        "fixed": [
+            "<b>The autonomous engine ran about once a second instead of "
+            "every twenty.</b> When gathering evidence failed, the "
+            "investigation was left due immediately instead of being given "
+            "another time to try, so the same handful came back on every "
+            "pass. A failed look now waits fifteen minutes and says what went "
+            "wrong, and only genuinely new activity makes the engine skip its "
+            "normal wait.",
+        ],
+    },
+    {
         "version": "2026.09.24.202",
         "headline": "RayTrack can now look for things on its own",
         "added": [

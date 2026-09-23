@@ -580,8 +580,20 @@ async def _look(inv: dict, m: dict) -> None:
     if not investigations.claim(inv_id):
         m["contended"] += 1
         return
-    ev = _evidence(inv)
-    verdict = decisions.assess(ev)
+    # A claimed row that throws before it is scheduled comes back DUE on
+    # every pass, forever. Measured on production: six investigations looked
+    # at ~once a second for three minutes, because the claim was taken and no
+    # path put a clock back on the row. A failed look is still a look: it gets
+    # a backoff and a recorded error, never another turn immediately.
+    try:
+        ev = _evidence(inv)
+        verdict = decisions.assess(ev)
+    except Exception as e:                                   # noqa: BLE001
+        m["errors"] += 1
+        investigations.schedule(inv_id, ERROR_RETRY_S, _err(e))
+        investigations.settle(inv_id, c.WATCHING, decision=c.D_INSUFFICIENT,
+                              why=f"the look failed: {_err(e)}")
+        return
     decision = verdict.get("decision")
     why = verdict.get("why") or ""
     seconds = verdict.get("next_check_seconds")
@@ -745,7 +757,13 @@ async def worker(stop: asyncio.Event | None = None,
             print("[autonomous]", STATE["last_error"])
             await asyncio.sleep(ERROR_BACKOFF_S)
             continue
-        busy = (m.get("promoted") or m.get("looks") or m.get("watcher_events"))
+        # NEW input only. `looks` is steady-state work over rows that are
+        # already queued and already carry their own next_check, so counting
+        # it here made every pass "busy" and pinned the loop at one pass a
+        # second -- a hot loop the 20s poll exists to prevent. A launch burst
+        # arrives as watcher_events or promoted, which is what deserves the
+        # immediate second pass.
+        busy = (m.get("promoted") or m.get("watcher_events"))
         if busy:
             print(f"[autonomous] events {m['watcher_events']} "
                   f"promoted {m['promoted']} filtered {m['filtered']} "

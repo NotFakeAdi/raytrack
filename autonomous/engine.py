@@ -104,6 +104,16 @@ EXPIRE_PER_PASS = c._int_env("AUTONOMOUS_EXPIRE_PER_PASS", 60)
 # evidence block whose cost grows with the token's popularity.
 BUYERS_PER_LOOK = c._int_env("AUTONOMOUS_BUYERS_PER_LOOK", 25)
 
+# How long one pass may spend LOOKING before it stops and comes back next
+# time. A wall-clock budget rather than a count, because a count costs a
+# different amount on every backend: twenty looks are 3 seconds against a
+# local SQLite file and 32 seconds against Railway's networked volume, and
+# the number that is safe for one is an event loop held shut for the other.
+# The queue is not harmed by stopping early -- every row keeps its place and
+# its clock -- so the honest control is "how long am I allowed to hold the
+# loop", which is a question with one answer everywhere.
+PASS_BUDGET_S = float(c._int_env("AUTONOMOUS_PASS_BUDGET_S", 10))
+
 POLL_S = float(c._int_env("AUTONOMOUS_POLL_S", 20))
 OFF_POLL_S = 60.0                   # how often a switched-off worker re-checks
 ERROR_BACKOFF_S = 30.0
@@ -880,7 +890,8 @@ async def pass_once(budget: dict | None = None) -> dict:
                "no_runner": 0,
                "triaged": 0, "promoted": 0, "joined": 0, "filtered": 0,
                "deferred": 0, "unstored": 0, "queue_due": 0,
-               "backpressure": 0, "expired": 0, "looks": 0, "contended": 0,
+               "backpressure": 0, "expired": 0, "looks": 0, "out_of_time": 0,
+               "contended": 0,
                "rescheduled": 0, "settled": 0, "handed_off": 0,
                "awaiting_gate": 0, "decisions": {}, "errors": 0}
 
@@ -942,6 +953,13 @@ async def pass_once(budget: dict | None = None) -> dict:
         print("[autonomous queue]", _err(e))
         due = []
     for inv in due or []:
+        if time.perf_counter() - t0 > PASS_BUDGET_S:
+            # Out of time, not out of work. The rest of the page keeps its
+            # place in the queue and its own clock; stopping here is what
+            # keeps one slow backend from turning a background engine into a
+            # stall for the webhook that shares this loop.
+            m["out_of_time"] = len(due) - m["looks"]
+            break
         try:
             await _look(inv, m)
             m["looks"] += 1

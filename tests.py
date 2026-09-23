@@ -12154,6 +12154,33 @@ def test_a_burst_of_events_stays_inside_one_bounded_pass():
                            "WHERE state='NEW'", default=0)
         check("the next pass takes another bite of the backlog",
               after < before, True)
+
+        # And the pass is bounded by the CLOCK as well as by a count, which
+        # is the bound that survives a change of backend. Twenty looks are
+        # three seconds against a local SQLite file and thirty-two against
+        # Railway's networked volume (measured, on the release this was added
+        # in); a count that is safe for one holds the event loop shut for the
+        # other, and the webhook is on that loop.
+        real_look = auto._look
+        saved_budget = auto.PASS_BUDGET_S
+        auto.PASS_BUDGET_S = 0.5
+
+        async def slow(inv, m):
+            await asyncio.sleep(0.09)
+            return await real_look(inv, m)
+
+        auto._look = slow
+        try:
+            slowed = asyncio.run(auto.pass_once())
+        finally:
+            auto._look = real_look
+            auto.PASS_BUDGET_S = saved_budget
+        check("a pass stops looking when it runs out of time",
+              slowed.get("looks") < auto.INVESTIGATIONS_PER_PASS, True)
+        check("and says how much it did not get to",
+              slowed.get("out_of_time") > 0, True)
+        check("out of time is not out of work: nothing was settled by it",
+              slowed.get("errors"), 0)
     finally:
         if saved is None:
             os.environ.pop("AUTONOMOUS_ENGINE", None)

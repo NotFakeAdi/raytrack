@@ -42649,6 +42649,64 @@ def test_health_and_the_lab_report_in_sample_apart_from_out_of_sample():
     check("the vocabulary agrees with the page", lc.NO_OOS in page, True)
 
 
+
+def test_the_investigate_form_offers_only_what_the_route_accepts():
+    """Two places deciding one fact, so this is where they are compared.
+
+    `dashboard/agent_api.investigate` refuses any subject_type but `token`
+    and `wallet` -- it used to accept `deployer` and `pool`, which fell
+    through to the token path and investigated the wrong subject. The page
+    that queues one carries its OWN list of choices, and a picker offering
+    what the server turns down is a button that fails after the operator
+    has typed an address.
+
+    The page shipped read-only, which is why this test did not exist: the
+    only way to give the agent a subject was a POST from a terminal, and
+    the operator it was built for ended up handing over an admin token to
+    get around that.
+    """
+    import io as _io
+    import re
+
+    page = _io.open("dashboard/web/src/pages/AgentInvestigations.tsx",
+                    encoding="utf-8").read()
+    api = _io.open("dashboard/agent_api.py", encoding="utf-8").read()
+
+    offered = set(re.findall(r'\["(token|wallet|deployer|pool|cluster)", "',
+                             page))
+    check("the picker offers token and wallet", sorted(offered),
+          ["token", "wallet"])
+    seg = api.split("def investigate(", 1)[1].split("return _doc", 1)[0]
+    check("and the route accepts exactly those",
+          'subject_type not in ("token", "wallet")' in seg, True)
+
+    # It posts to the route that exists, and reloads the list it already
+    # reads rather than keeping a second copy of it.
+    check("the form posts to the agent route",
+          "/investigate?" in page and "api.post" in page, True)
+    check("and refreshes the one read this page makes",
+          "onDone={live.reload}" in page, True)
+
+    # A refusal is shown. `ApiError.message` carries FastAPI's `detail`,
+    # and "failed" tells an operator nothing they can act on.
+    check("a refusal surfaces the server's sentence",
+          "ApiError" in page and "Refused" in page, True)
+    check("and a future reference time is named rather than swallowed",
+          "refused" in page and "FUTURE" in page.upper(), True)
+
+    # Queueing while the agent is off succeeds and then sits there. A tick
+    # that means "recorded" while the operator reads it as "done" is the
+    # failure this page is otherwise careful about.
+    check("it says when nothing will actually run",
+          "The agent is off" in page, True)
+    check("the address is trimmed before it is sent",
+          "subject.trim()" in page, True)
+    # `enqueue` is idempotent by (subject, MOMENT), so a second click a few
+    # seconds later is a different moment and makes a SECOND investigation.
+    check("the field is cleared so a double click cannot duplicate",
+          'setSubject("")' in page, True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

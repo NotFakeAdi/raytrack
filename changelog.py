@@ -16,6 +16,30 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.221",
+        "headline": "You can ask the bot to investigate something from the "
+                    "dashboard",
+        "added": [
+            "<b>An Investigate button on the Investigations page.</b> Pick "
+            "token or wallet, pick a chain, paste an address, press it. "
+            "Leave <i>As of</i> empty to ask about now, or set it to ask "
+            "about a past moment — everything is then bounded to what "
+            "the bot knew then, and a time in the future is refused rather "
+            "than answered.",
+            "<b>It says what actually happened.</b> A refusal shows the "
+            "reason rather than the word “failed”; asking about "
+            "a moment already covered opens the existing reading instead of "
+            "making a second one; and queueing while the agent is switched "
+            "off says so rather than showing a tick.",
+        ],
+        "fixed": [
+            "<b>The page could show investigations and not start one.</b> "
+            "The only way to give the agent a subject was a command line, "
+            "which is a gap in the page rather than something you should "
+            "have had to work around.",
+        ],
+    },
+    {
         "version": "2026.09.25.220",
         "headline": "A model can no longer be scored on the data it learned "
                     "from",

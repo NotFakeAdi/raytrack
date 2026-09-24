@@ -333,6 +333,10 @@ def _lifecycle_health() -> dict:
         "promotion_enabled": promo.get("promotion_enabled", False),
         "rejected": int(by.get(c.REJECTED) or 0),
         "retired": int(by.get(c.RETIRED) or 0),
+        # §13. Four counts over `ix_lpred_oos`, so an operator can see
+        # whether "shadow evaluated" has anything real behind it without
+        # opening a page.
+        "shadow": promo.get("shadow") or {},
         "retrain_candidate": dr.get("retrain_candidate", 0),
         "drift": dr.get("by_state") or {},
         "replays": (replay.health() or {}).get("replays", 0),

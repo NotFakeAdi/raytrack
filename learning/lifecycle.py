@@ -194,22 +194,30 @@ def _step_validate(now: int, target: str | None):
 
 
 def _step_shadow(now: int, target: str | None):
-    """Write shadow predictions for a measured model that has none.
+    """Write OUT-OF-SAMPLE predictions for a measured model that has none.
 
-    Reusing `training.shadow_predict` rather than a Phase 7 copy: it already
-    writes one row per (model, example) with the model's own version on it,
-    which is what "old model predictions remain attributable" means.
+    `replay.shadow_pass` rather than `training.shadow_predict`, since Phase
+    7.1: the phase 4 writer predicts over every eligible matured example
+    with a split, TRAIN rows included, so the rows it produces cannot be
+    evidence about generalisation. The OOS pass reuses replay's own
+    post-cutoff selection and its T0-frozen vectors, so there is one
+    definition of "rows this model was not fitted on" and the loop and the
+    backtest share it.
+
+    Both writers keep the model's version on every row, which is what "old
+    model predictions remain attributable" means.
     """
     rows = engine.query(
         "SELECT m.model_key, m.target FROM learning_models m "
         "WHERE m.status IN (?,?) AND m.dataset_id IS NOT NULL "
         "AND NOT EXISTS (SELECT 1 FROM learning_predictions p "
-        "WHERE p.model_id = m.id) ORDER BY m.created_at ASC LIMIT 5",
-        (c.SHADOW, c.VALIDATED)) or []
+        "WHERE p.model_id = m.id AND p.oos_state = ?) "
+        "ORDER BY m.created_at ASC LIMIT 5",
+        (c.SHADOW, c.VALIDATED, c.OOS)) or []
     for r in rows:
         if target and r["target"] != target:
             continue
-        got = training.shadow_predict(r["model_key"], limit=300, now=now)
+        got = RP.shadow_pass(r["model_key"], limit=300, now=now)
         if not int(got.get("written") or 0):
             # Nothing written means this step has nothing to do for this
             # model, and CLAIMING the step would stall the loop on it for
@@ -218,7 +226,16 @@ def _step_shadow(now: int, target: str | None):
             continue
         return {"step": S_SHADOW, "model_key": r["model_key"],
                 "target": r["target"], "written": got.get("written"),
-                "why": got.get("why")}
+                "oos_rows": got.get("oos_rows"), "why": got.get("why")}
+    # Nothing to write. Label whatever is unlabelled instead, so an old
+    # in-sample prediction says IN_SAMPLE on the page rather than nothing --
+    # the gate never depended on this, because NULL is not OOS.
+    got = CA.label_predictions(limit=2000)
+    if int(got.get("labelled") or 0):
+        return {"step": S_SHADOW, "labelled": got["labelled"],
+                "by_state": got.get("by_state"),
+                "why": "no new out-of-sample row to write; named the ones "
+                       "that were written before the distinction existed"}
     return None
 
 

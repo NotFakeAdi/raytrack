@@ -52,7 +52,12 @@ interface Doc {
                                 split_method: string | null;
                                 metrics: Record<string, unknown> | null }>;
   shadow: { predictions: number; matured: number; from: number | null;
-            to: number | null };
+            to: number | null; in_sample?: number; oos?: number;
+            qualifying_oos?: number; mature_oos?: number;
+            passes?: boolean; why?: string;
+            entities_also_in_training?: number;
+            by_state?: Record<string, number>;
+            state_meaning?: Record<string, string> };
   replays: Array<{ replay_key: string; grouped_by: string | null;
                    window_from: number; window_to: number; sample: number;
                    matured: number | null; skipped_trained: number | null;
@@ -194,11 +199,62 @@ export default function ModelDetail() {
                 empty="Nothing has been measured yet."
               />
               <p className="col-note">
-                Shadow predictions: {num(d.shadow.predictions)}, of which{" "}
-                {num(d.shadow.matured)} have matured. A holdout is a sample of
-                the dataset chosen by a hash and a date; a shadow figure is
-                measured on rows as they arrived.
+                A holdout is a sample of the dataset chosen by a hash and a
+                date; a shadow figure is a prediction written BEFORE the
+                outcome existed.
               </p>
+            </Panel>
+
+            <Panel
+              title="Shadow predictions"
+              note="Split by whether the model was fitted on the row. Until Phase 7.1 these were one number, so a model scored on its own training set reported itself as shadow evaluated."
+              actions={
+                <Action label="Write out-of-sample predictions"
+                        path={`${API}/lab/shadow?model_key=${
+                          encodeURIComponent(key)}`} body={{}}
+                        onDone={live.reload} />
+              }
+            >
+              <div className="stat-row">
+                <Stat label="In sample"
+                      value={num(d.shadow.in_sample ?? 0)}
+                      hint="fitted on, or contemporaneous with the fit" />
+                <Stat label="Out of sample"
+                      value={num(d.shadow.oos ?? 0)}
+                      hint="after the cutoff, not TRAIN, not VALIDATION" />
+                <Stat label="Matured out of sample"
+                      value={num(d.shadow.mature_oos ?? 0)}
+                      tone={d.shadow.mature_oos ? "ok" : undefined}
+                      hint="what the promotion gate counts" />
+                <Stat label="Entities also in training"
+                      value={num(d.shadow.entities_also_in_training ?? 0)}
+                      hint="the ENTITY holdout is the gate for this" />
+              </div>
+              {d.shadow.mature_oos ? (
+                <Table
+                  dense
+                  head={["State", "Rows", "What it means"]}
+                  rows={Object.entries(d.shadow.by_state ?? {}).map(
+                    ([st, n]) => [
+                      <Badge key="s" tone={st === "OOS" ? "ok" : "muted"}>
+                        {words(st)}</Badge>,
+                      <span key="n">{num(n)}</span>,
+                      <span key="w" className="col-note">
+                        {(d.shadow.state_meaning ?? {})[st]
+                          ?? ("written before the distinction existed, and "
+                              + "never counted as evidence")}</span>,
+                    ])}
+                />
+              ) : (
+                <p className="gap-note">
+                  {/* `why` is the same sentence when there is nothing to
+                      report, so printing both said it twice. */}
+                  <b>NO QUALIFYING OUT-OF-SAMPLE SHADOW DATA.</b>{" "}
+                  {num(d.shadow.in_sample ?? 0)} prediction(s) exist on rows
+                  this model was fitted on or had already seen; none of them
+                  is evidence about anything.
+                </p>
+              )}
             </Panel>
 
             <Panel

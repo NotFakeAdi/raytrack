@@ -315,6 +315,28 @@ pass" is never true without a person. `lifecycle.advance` runs steps 1-10 and
 appears as ELIGIBLE without anything having written PROMOTION_PENDING,
 because PENDING means somebody asked and nobody did.
 
+**A shadow figure has to be able to say it was not fitted on the row.**
+`training.shadow_predict` predicts over whatever `assemble` returns -- every
+eligible matured example with a split, TRAIN ROWS INCLUDED -- so before 7.1
+the `shadow_evaluated` gate passed for a model scored on its own training
+set. `candidates.classify_one` is now the ONE place that decides, and it
+reads the FROZEN split from `learning_dataset_members`, never
+`learning_examples.split`: that column is rewritten by `split_pass` as the
+population grows, so a row could move from TRAIN to HOLDOUT under a model
+that was fitted while it was TRAIN. `replay.shadow_pass` is the writer, and
+it selects through `replay.post_cutoff_rows` -- the same helper `replay()`
+uses, because two definitions of "rows this model was not fitted on" would
+drift into disagreeing about what a shadow figure means.
+
+**A NULL `oos_state` is never OOS**, which is what makes the migration
+additive: a prediction written before 7.1 cannot be shown to be out of
+sample, so it is not, and correctness never depends on
+`candidates.label_predictions` having run.
+
+**The gate re-derives every clause rather than trusting the label.** A gate
+that reads a stored verdict cannot fail when the verdict is wrong, so
+`oos_summary` checks model, dataset, target, horizon and cutoff itself.
+
 **`LEARNING_AUTOTRAIN` gates the phase 4 daily fit too.** A flag named
 autotrain that leaves a trainer running is a flag that lies, and an operator
 reading `autotrain: false` on /health would reasonably conclude nothing is

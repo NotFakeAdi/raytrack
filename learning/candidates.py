@@ -390,6 +390,209 @@ def _measure(model: dict, spec: dict, subset: list, split_name: str,
     return training.evaluate(model, spec, subset, split_name, method, now)
 
 
+# --------------------------------------------- in sample, or not (7.1) -----
+#
+# ONE function decides whether a prediction is evidence, and everything else
+# asks it. The gate, the health block, the labeller and the page all read
+# the same answer, because two places deciding one fact will drift -- and
+# the fact here is the difference between "the model generalises" and "the
+# model remembers".
+
+
+def classify_one(member: dict | None, reference_ts: int, cutoff: int,
+                 method: str) -> str:
+    """Which of the five states one prediction is in, for one model.
+
+    The order is the argument:
+
+    - **not a frozen member** -> NOT_ELIGIBLE. Nothing about this model can
+      be concluded from a row that is not in its dataset, whatever its date.
+    - **frozen split TRAIN** -> TRAINING. Fitted on. Named rather than
+      folded into IN_SAMPLE, because "we scored it on its training set" and
+      "we scored it on a contemporaneous row" are different mistakes.
+    - **frozen split VALIDATION** -> VALIDATION. Not fitted on, and used to
+      choose between fits, so not untouched either. This layer does not call
+      it shadow, and §6 of the brief is explicit that it must not count
+      unless it is explicitly designated -- it is not.
+    - **at or before the cutoff** -> IN_SAMPLE. Contemporaneous with the
+      fit.
+    - otherwise -> OOS.
+
+    The FROZEN split, never `learning_examples.split`: that column carries
+    one assignment from one method and is rewritten by `split_pass` as the
+    population grows, so a row could change from TRAIN to HOLDOUT under a
+    model that was fitted while it was TRAIN.
+    """
+    if not member:
+        return c.NOT_ELIGIBLE
+    split = member.get(D.SPLIT_COLUMN.get(method) or "split_combined")
+    if split == c.TRAIN:
+        return c.TRAINING
+    if split == c.VALIDATION:
+        return c.OOS_VALIDATION
+    if int(reference_ts or 0) <= int(cutoff or 0):
+        return c.IN_SAMPLE
+    return c.OOS
+
+
+@safe({})
+def oos_index(model_key: str) -> dict:
+    """Everything needed to label this model's predictions, read once.
+
+    One query for the members rather than one per prediction: a dataset is
+    twenty thousand rows and the labeller runs over a prediction log that
+    grows by five hundred a pass.
+    """
+    model = M.load(str(model_key))
+    if not model or not model.get("dataset_id"):
+        return {"members": {}, "cutoff": 0, "method": c.SPLIT_COMBINED,
+                "model": model, "dataset_id": None,
+                "why": "this model has no frozen dataset, so no prediction "
+                       "about it can be shown to be out of sample"}
+    ds = D.get(int(model["dataset_id"])) or {}
+    rows = engine.query(
+        "SELECT example_id, chain, entity_id, reference_ts, split_time, "
+        "split_entity, split_combined FROM learning_dataset_members "
+        "WHERE dataset_id = ?", (int(model["dataset_id"]),)) or []
+    return {
+        "members": {int(r["example_id"]): dict(r) for r in rows},
+        "cutoff": int(model.get("training_cutoff") or 0),
+        "method": ds.get("split_method") or c.SPLIT_COMBINED,
+        "model": model, "dataset_id": int(model["dataset_id"]),
+    }
+
+
+@safe({"labelled": 0})
+def label_predictions(model_key: str | None = None, *, limit: int = 5000,
+                      relabel: bool = False) -> dict:
+    """Give every unlabelled prediction its state. Bounded and idempotent.
+
+    Rows written before Phase 7.1 have NULL, and NULL is never OOS -- so
+    correctness does not depend on this having run. What it buys is that an
+    old in-sample prediction says IN_SAMPLE on the page rather than nothing,
+    which §9 asks for: they are marked, not deleted.
+    """
+    where = ["1 = 1"]
+    args: list = []
+    if not relabel:
+        where.append("p.oos_state IS NULL")
+    if model_key:
+        where.append("p.model_key = ?")
+        args.append(str(model_key))
+    rows = engine.query(
+        "SELECT p.id, p.model_key, p.example_id, p.reference_ts, p.target, "
+        "p.horizon FROM learning_predictions p WHERE "
+        + " AND ".join(where) + " ORDER BY p.id ASC LIMIT ?",
+        tuple(args) + (int(limit),)) or []
+    if not rows:
+        return {"labelled": 0, "read": 0,
+                "why": "every prediction already carries a state"}
+
+    out = {"labelled": 0, "read": len(rows), "by_state": {}}
+    cache: dict = {}
+    for r in rows:
+        key = r["model_key"]
+        if key not in cache:
+            cache[key] = oos_index(key)
+        idx = cache[key] or {}
+        model = idx.get("model") or {}
+        member = (idx.get("members") or {}).get(int(r["example_id"]))
+        # Target and horizon are checked here as well as in the gate. A
+        # prediction whose target does not match the model it names is a
+        # bug somewhere else, and labelling it OOS would hide that bug
+        # behind a passing gate.
+        if (model.get("target") != r["target"]
+                or (model.get("horizon") or None) != (r["horizon"] or None)):
+            state = c.NOT_ELIGIBLE
+        else:
+            state = classify_one(member, int(r["reference_ts"] or 0),
+                                 idx.get("cutoff") or 0,
+                                 idx.get("method") or c.SPLIT_COMBINED)
+        engine.execute(
+            "UPDATE learning_predictions SET oos_state=?, dataset_id=?, "
+            "training_cutoff=? WHERE id=?",
+            (state, idx.get("dataset_id"), idx.get("cutoff") or None,
+             int(r["id"])), write=True)
+        out["labelled"] += 1
+        out["by_state"][state] = out["by_state"].get(state, 0) + 1
+    return out
+
+
+# The one query that decides `shadow_evaluated`, spelled once.
+#
+# Every clause is re-derived rather than trusted to the label: the label
+# could have been written by an older rule, and a gate that reads a stored
+# verdict is a gate that cannot fail when the verdict is wrong.
+_OOS_WHERE = (
+    "p.model_id = ? AND p.oos_state = ? AND p.dataset_id = ? "
+    "AND p.target = ? AND p.reference_ts > ? "
+    "AND (p.horizon = ? OR (p.horizon IS NULL AND ? IS NULL))")
+
+
+@safe({})
+def oos_summary(model_key: str) -> dict:
+    """In sample, out of sample, matured, and what the gate will count.
+
+    Cheap: three counts over `ix_lpred_oos` plus one entity overlap read.
+    """
+    model = M.load(str(model_key))
+    if not model:
+        return {"state": c.UNAVAILABLE, "why": f"no model {model_key!r}"}
+    mid, dsid = int(model["id"]), model.get("dataset_id")
+    cutoff = int(model.get("training_cutoff") or 0)
+    hz = model.get("horizon")
+
+    by_state = {r["oos_state"] or "UNLABELLED": r["n"] for r in engine.query(
+        "SELECT oos_state, COUNT(*) AS n FROM learning_predictions "
+        "WHERE model_id = ? GROUP BY oos_state", (mid,)) or []}
+    qualifying = 0
+    matured = 0
+    if dsid:
+        args = (mid, c.OOS, int(dsid), model["target"], cutoff, hz, hz)
+        qualifying = engine.scalar(
+            "SELECT COUNT(*) AS n FROM learning_predictions p WHERE "
+            + _OOS_WHERE, args, default=0) or 0
+        matured = engine.scalar(
+            "SELECT COUNT(*) AS n FROM learning_predictions p WHERE "
+            + _OOS_WHERE + " AND p.outcome_maturity = ? "
+            "AND p.outcome_value IS NOT NULL",
+            args + (c.MATURE,), default=0) or 0
+
+    # How much of the out-of-sample evidence is about entities the model
+    # already met. Not a filter -- the ENTITY holdout is the gate that
+    # answers that question -- but a number a reader should see, because a
+    # PURGED row after the cutoff can belong to a training entity.
+    overlap = 0
+    if dsid:
+        overlap = engine.scalar(
+            "SELECT COUNT(DISTINCT m.entity_id) AS n "
+            "FROM learning_dataset_members m "
+            "JOIN learning_predictions p ON p.example_id = m.example_id "
+            "AND p.model_id = ? AND p.oos_state = ? "
+            "WHERE m.dataset_id = ? AND m.entity_id IN ("
+            "  SELECT entity_id FROM learning_dataset_members "
+            "  WHERE dataset_id = ? AND split_combined = ?)",
+            (mid, c.OOS, int(dsid), int(dsid), c.TRAIN), default=0) or 0
+
+    return {
+        "state": c.AVAILABLE,
+        "model_key": str(model_key), "dataset_id": dsid,
+        "training_cutoff": cutoff,
+        "by_state": by_state,
+        "in_sample": sum(n for st, n in by_state.items() if st != c.OOS),
+        "oos": int(by_state.get(c.OOS) or 0),
+        "qualifying_oos": int(qualifying),
+        "mature_oos": int(matured),
+        "entities_also_in_training": int(overlap),
+        "threshold": c.MIN_OOS_SHADOW,
+        "passes": int(matured) >= c.MIN_OOS_SHADOW,
+        "why": (c.NO_OOS if not matured else
+                f"{matured} matured prediction(s) on rows this model was "
+                f"not fitted on and did not see"),
+        "state_meaning": c.OOS_STATE_MEANING,
+    }
+
+
 # ------------------------------------------------------------ comparison ---
 
 @safe({})

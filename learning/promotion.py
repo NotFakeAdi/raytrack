@@ -155,14 +155,22 @@ def gate(model_key: str) -> dict:
               "why": "a regression output has no probability to calibrate"},
         "calibration_measured"))
 
-    shadow = engine.one(
-        "SELECT COUNT(*) AS n, SUM(CASE WHEN outcome_maturity = ? THEN 1 "
-        "ELSE 0 END) AS matured FROM learning_predictions WHERE model_id = ?",
-        (c.MATURE, int(model["id"]))) or {}
-    matured = int(shadow.get("matured") or 0)
-    out.append(_verdict(matured >= 1,
-                        {"predictions": int(shadow.get("n") or 0),
-                         "matured": matured}, "shadow_evaluated"))
+    # Phase 7.1. This used to count ANY matured prediction for the model,
+    # which a model scored on its own training set satisfies -- so the gate
+    # read as evidence of generalisation and was evidence of arithmetic.
+    # `oos_summary` re-derives every clause rather than trusting the stored
+    # label, because a gate that reads a stored verdict cannot fail when the
+    # verdict is wrong.
+    oos = CA.oos_summary(str(model_key)) or {}
+    out.append(_verdict(
+        bool(oos.get("passes")),
+        {"mature_oos": oos.get("mature_oos", 0),
+         "qualifying_oos": oos.get("qualifying_oos", 0),
+         "in_sample": oos.get("in_sample", 0),
+         "by_state": oos.get("by_state", {}),
+         "entities_also_in_training": oos.get("entities_also_in_training"),
+         "why": oos.get("why")},
+        "shadow_evaluated"))
 
     coverage = (ds or {}).get("coverage") or {}
     # The NANSEN family is optional and absent by design, so its absence is
@@ -547,12 +555,54 @@ def lineage(model_key: str) -> dict:
         "evaluations": evals,
         "shadow": {"predictions": int(preds.get("n") or 0),
                    "matured": int(preds.get("matured") or 0),
-                   "from": preds.get("first_ts"), "to": preds.get("last_ts")},
+                   "from": preds.get("first_ts"), "to": preds.get("last_ts"),
+                   **{k: v for k, v in (CA.oos_summary(str(model_key)) or {})
+                      .items()
+                      if k in ("in_sample", "oos", "qualifying_oos",
+                               "mature_oos", "by_state", "passes",
+                               "entities_also_in_training", "why",
+                               "state_meaning")}},
         "replays": [dict(r) for r in replays],
         "drift": [dict(r) for r in drift],
         "promotions": history(str(model_key), limit=20),
         "stage_meaning": c.STAGE_MEANING,
         "no_alert_path": c.no_alert_path(),
+    }
+
+
+@safe({})
+def shadow_health() -> dict:
+    """§13. Four counts, each one served by `ix_lpred_oos`.
+
+    `promotion_eligible_oos` is the only one that decides anything, and it
+    is the number of MODELS with qualifying evidence rather than the number
+    of rows -- a thousand matured predictions about one model is one model
+    that could be reviewed.
+    """
+    by_state = {r["oos_state"] or "UNLABELLED": int(r["n"]) for r in
+                engine.query("SELECT oos_state, COUNT(*) AS n FROM "
+                             "learning_predictions GROUP BY oos_state") or []}
+    eligible = engine.scalar(
+        "SELECT COUNT(DISTINCT p.model_id) AS n FROM learning_predictions p "
+        "JOIN learning_models m ON m.id = p.model_id "
+        "WHERE p.oos_state = ? AND p.outcome_maturity = ? "
+        "AND p.outcome_value IS NOT NULL AND p.dataset_id = m.dataset_id "
+        "AND p.reference_ts > m.training_cutoff",
+        (c.OOS, c.MATURE), default=0) or 0
+    mature_oos = engine.scalar(
+        "SELECT COUNT(*) AS n FROM learning_predictions WHERE oos_state = ? "
+        "AND outcome_maturity = ? AND outcome_value IS NOT NULL",
+        (c.OOS, c.MATURE), default=0) or 0
+    return {
+        "in_sample": sum(n for st, n in by_state.items() if st != c.OOS),
+        "oos": int(by_state.get(c.OOS) or 0),
+        "mature_oos": int(mature_oos),
+        "promotion_eligible_oos": int(eligible),
+        "by_state": by_state,
+        "why": ("a prediction counts as shadow evidence only when the model "
+                "was not fitted on it and had not seen it. Unlabelled rows "
+                "were written before that could be established and are "
+                "never counted"),
     }
 
 
@@ -572,5 +622,6 @@ def health() -> dict:
             "SELECT COUNT(*) AS n FROM learning_promotions WHERE action = ?",
             (A_APPROVE,), default=0) or 0,
         "active_production_reachable": c.active_production_enabled(),
+        "shadow": shadow_health(),
         "why": c.active_production_refusal(),
     }

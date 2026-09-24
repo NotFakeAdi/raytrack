@@ -684,11 +684,18 @@ PROMOTION_GATES = {
                "likelihood is the single most common way a model lies",
     },
     "shadow_evaluated": {
-        "criterion": "the model has written shadow predictions and at least "
-                     "some of them have matured",
+        "criterion": "at least one MATURED prediction that is genuinely "
+                     "OUT OF SAMPLE: a frozen member of this model's own "
+                     "dataset, observed strictly after the model's training "
+                     "cutoff, whose frozen split is neither TRAIN nor "
+                     "VALIDATION, with a matured outcome and a value",
         "threshold": 1,
-        "why": "holdout performance is measured on rows chosen by the split; "
-               "shadow performance is measured on rows as they arrive",
+        "why": "a holdout figure is measured on rows a hash and a date "
+               "chose; a shadow figure is a prediction WRITTEN BEFORE the "
+               "outcome existed. Until Phase 7.1 this gate counted any "
+               "matured prediction, TRAIN rows included -- so it passed for "
+               "a model scored on its own training set and read as evidence "
+               "of generalisation",
     },
     "coverage_acceptable": {
         "criterion": "the dataset's feature coverage was recorded and no "
@@ -712,6 +719,57 @@ PROMOTION_GATES = {
                "arrangement of data promotes a model by itself",
     },
 }
+
+# ------------------------------------------------- in sample, or not ------
+#
+# Phase 7.1. The one question a "shadow" figure has to be able to answer:
+# WAS THIS ROW USED TO FIT THE MODEL?
+#
+# It could not, before. `training.shadow_predict` predicts over whatever
+# `assemble` returns -- every eligible, matured example with a split, TRAIN
+# rows included -- so "shadow evaluated" meant "predictions exist and some
+# matured", which is true of a model scored on its own training set. The
+# gate read as evidence of generalisation and was evidence of arithmetic.
+#
+# Five states, and only one of them is evidence. A row is OOS when it is a
+# frozen member of THIS model's dataset, its reference time is strictly
+# after the moment the model last saw, and its frozen split is neither
+# TRAIN nor VALIDATION. Everything else is named rather than dropped,
+# because a prediction that cannot count still happened and deleting it
+# would lose the record of what the layer used to do.
+OOS = "OOS"
+IN_SAMPLE = "IN_SAMPLE"
+TRAINING = "TRAINING"
+OOS_VALIDATION = "VALIDATION"
+NOT_ELIGIBLE = "NOT_ELIGIBLE"
+OOS_STATES = (OOS, IN_SAMPLE, TRAINING, OOS_VALIDATION, NOT_ELIGIBLE)
+
+OOS_STATE_MEANING = {
+    OOS: "a frozen member of this model's dataset, observed strictly after "
+         "the last moment the model saw, whose frozen split is neither "
+         "TRAIN nor VALIDATION. The only state that is evidence about a "
+         "model's behaviour on data it did not fit",
+    IN_SAMPLE: "observed at or before the moment the model last saw. Not "
+               "necessarily fitted on -- contemporaneous with the fit, "
+               "which is close enough to be worthless as evidence",
+    TRAINING: "its frozen split is TRAIN. The model was fitted on this row; "
+              "scoring it measures memory",
+    OOS_VALIDATION: "its frozen split is VALIDATION. Not fitted on, and "
+                    "used to choose between fits -- so it is not untouched "
+                    "either, and this layer does not call it shadow",
+    NOT_ELIGIBLE: "not a frozen member of this model's dataset, or its "
+                  "target, horizon or dataset does not match. Nothing can "
+                  "be concluded from it about this model",
+}
+
+# What the promotion gate counts. One matured OOS prediction is not much and
+# the number is deliberately NOT raised here: the threshold was 1 before
+# this fix and raising it while fixing the semantics would hide which change
+# made a model stop qualifying. It is reported beside the figure instead.
+MIN_OOS_SHADOW = 1
+
+NO_OOS = "NO QUALIFYING OUT-OF-SAMPLE SHADOW DATA"
+
 
 # ---------------------------------------------------------------- drift ----
 #

@@ -16,6 +16,34 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.220",
+        "headline": "A model can no longer be scored on the data it learned "
+                    "from",
+        "fixed": [
+            "<b>Checking a model against examples it had already learned "
+            "from counted as a real test.</b> It is the oldest mistake in "
+            "the subject and the numbers look excellent when you make it. "
+            "Only predictions about things that happened AFTER the model "
+            "was built now count as evidence, and the one condition that "
+            "asks for that will not pass without them.",
+            "<b>Predictions already recorded are kept and labelled</b> as "
+            "what they are — learned from, seen at the time, or "
+            "genuinely new. Nothing was deleted and nothing was rewritten.",
+        ],
+        "added": [
+            "<b>The model page now shows the two apart.</b> How many "
+            "predictions were about things the model had already seen, how "
+            "many were genuinely new, and how many of those have a result "
+            "yet. With nothing new to show it says so in those words "
+            "rather than showing a count that reads like a pass.",
+        ],
+        "known": [
+            "<b>Still nothing can be switched on without you.</b> "
+            "Unchanged: no automatic approval, nothing that changes an "
+            "alert, no trading.",
+        ],
+    },
+    {
         "version": "2026.09.25.219",
         "headline": "The bot can now build a model properly \u2014 and nobody "
                     "but you can switch one on",

@@ -41024,15 +41024,23 @@ def _lab_measure(model_key, now):
     not. The lifecycle does this by itself -- `_step_validate` picks up
     every CANDIDATE with a dataset, comparators included -- so a fixture
     that skipped it was testing a state the loop never produces.
+
+    Phase 7.1: the predictions come from `replay.shadow_pass`, not
+    `training.shadow_predict`. The phase 4 writer produces rows the model
+    was fitted on, and those no longer satisfy the `shadow_evaluated` gate
+    -- which is the whole of 7.1, and which broke three fixtures here. That
+    is the fix working: a gate that had been passing on a model scored
+    against its own training set stopped.
     """
-    from learning import candidates as CA, models as M, training as TR
+    from learning import candidates as CA, models as M
+    from learning import replay as RP, training as TR
 
     CA.validate(model_key, now=now)
     base = (M.load(model_key) or {}).get("baseline_key")
     if base:
         CA.validate(base, now=now)
-        TR.shadow_predict(base, limit=400, now=now)
-    TR.shadow_predict(model_key, limit=400, now=now)
+        RP.shadow_pass(base, limit=400, now=now)
+    RP.shadow_pass(model_key, limit=400, now=now)
     TR.settle(limit=6000, now=now + 200_000)
 
 
@@ -42081,6 +42089,564 @@ def test_the_dataset_build_and_the_replay_are_both_bounded():
           ds["candidate_n"] >= ds["member_n"], True)
     check("and what it excluded", ds["excluded_n"],
           ds["candidate_n"] - ds["member_n"])
+
+
+
+# --------------------------------------------------------------------------
+# Phase 7.1 -- the shadow gate now means what it says.
+#
+# `training.shadow_predict` predicts over whatever `assemble` returns: every
+# eligible, matured example with a split, TRAIN ROWS INCLUDED. So
+# "shadow evaluated" was satisfied by a model scored on its own training set,
+# and the gate read as evidence of generalisation while being evidence of
+# arithmetic.
+# --------------------------------------------------------------------------
+
+_OOS_DAY = 86400
+
+
+def _oos_seed(jan1, lo_day, hi_day, n, tag):
+    """Examples whose T0 falls inside [jan1 + lo_day, jan1 + hi_day) days.
+
+    Deterministic: the same call always produces the same timestamps, the
+    same tokens and the same labels, because a fixture whose split moves
+    between two runs cannot prove anything about a split.
+    """
+    from learning import contract as lc, dataset as LD
+
+    made, span = [], max(1, hi_day - lo_day)
+    for i in range(n):
+        t0 = jan1 + (lo_day + (i % span)) * _OOS_DAY + (i // span) * 900
+        token = "So" + f"{tag}{i}".rjust(30, "t")
+        strong = (i % 2 == 0)
+        got = LD.store({
+            "example_key": f"event:{tag}:{i}:KNOWLEDGE:v1",
+            "dataset_version": lc.DATASET_VERSION, "chain": "solana",
+            "origin": "event", "origin_id": i, "entity_type": lc.E_TOKEN,
+            "entity_id": token, "wallet": "So" + f"{tag}{i}".rjust(30, "w"),
+            "token": token, "as_of_world": lc.AS_OF_KNOWLEDGE,
+            "reference_ts": t0, "observed_ts": t0,
+            "eligibility": lc.ELIGIBLE, "data_state": lc.AVAILABLE,
+            "feature_version": lc.FEATURE_SCHEMA_VERSION,
+            "families": {
+                lc.F_WALLET: {"data_state": lc.AVAILABLE, "sample": 9,
+                              "payload": {"trade_count": 40 if strong else 4,
+                                          "win_rate": 0.7 if strong
+                                          else 0.1}},
+                lc.F_TOKEN: {"data_state": lc.AVAILABLE, "sample": 3,
+                             "payload": {"liquidity_usd": 60000.0 if strong
+                                         else 5000.0}},
+                lc.F_SIGNAL: {"data_state": lc.AVAILABLE, "sample": 1,
+                              "payload": {"priority": 3 if strong else 1}},
+                lc.F_DEPLOYER: {"data_state": lc.UNKNOWN, "payload": {}},
+                lc.F_FUNDING: {"data_state": lc.UNKNOWN, "payload": {}},
+                lc.F_CLUSTER: {"data_state": lc.UNKNOWN, "payload": {}},
+            },
+        })
+        eid = got.get("id")
+        if not eid:
+            continue
+        LD._write_outcomes(eid, [{
+            "family": lc.O_PRICE, "metric": "forward_return_pct",
+            "horizon": "24h", "value": 12.0 if strong else -9.0,
+            "reference": 0.05, "observed": 0.056, "samples": 2,
+            "maturity": lc.MATURE, "data_state": lc.AVAILABLE,
+            "source": "prices", "reading_ts": t0 + _OOS_DAY,
+            "due_ts": t0 + _OOS_DAY, "measured_at": t0 + _OOS_DAY + 100,
+            "why": None}])
+        made.append(eid)
+    return made
+
+
+def _oos_store(name, *, early=900, late=900):
+    """The mandatory §11 fixture: TRAIN in the first ten days, OOS after.
+
+    Returns (now, jan1, dataset, model_key) with the model FITTED and
+    MEASURED but with no predictions written -- each test writes the ones
+    it needs, because which writer produced a row is the whole subject.
+    """
+    from learning import candidates as CA, dataset as LD
+    from learning import contract as lc, datasets as D
+
+    now = _lab_store(name)
+    jan1 = now - 300 * _OOS_DAY
+    _oos_seed(jan1, 0, 10, early, "E")
+    _oos_seed(jan1, 10, 20, late, "L")
+    LD.split_pass()
+    ds = D.build("token_up_24h", lc.P_EVENT, now=now)["dataset"]
+    got = CA.train_candidate(ds["id"], now=now)
+    CA.validate(got["model_key"], now=now)
+    base = got.get("baseline_key")
+    if base:
+        CA.validate(base, now=now)
+    return now, jan1, ds, got["model_key"]
+
+
+def test_a_model_scored_on_its_own_training_set_is_not_shadow_evaluated():
+    """§11, and it is the whole phase. THE mandatory fixture.
+
+    TRAIN sits in the first ten days, everything after the model's cutoff is
+    out of sample. Writing nine hundred predictions through the phase 4
+    path leaves the gate FAILING, because every one of them is on a row the
+    model was fitted on or had already seen. Only the out-of-sample pass
+    moves it.
+    """
+    from learning import candidates as CA, contract as lc
+    from learning import promotion as P, replay as R, training as TR
+
+    now, jan1, ds, key = _oos_store("p71_gate")
+
+    # 1. The phase 4 writer, on its own. Predictions exist and mature.
+    wrote = TR.shadow_predict(key, limit=900, now=now)
+    TR.settle(limit=4000, now=now + 400_000)
+    check("the phase 4 path wrote predictions", wrote["written"] > 0, True)
+
+    summary = CA.oos_summary(key)
+    check("and every one of them is in sample", summary["oos"], 0)
+    check("they are NAMED rather than dropped",
+          sorted(summary["by_state"]),
+          [lc.IN_SAMPLE, lc.TRAINING, lc.OOS_VALIDATION])
+    check("nothing qualifies", summary["mature_oos"], 0)
+
+    got = _gate_of(P.gate(key), "shadow_evaluated")
+    check("so the gate FAILS", got["verdict"], lc.GATE_FAIL)
+    check("and says exactly that", got["measured"]["why"], lc.NO_OOS)
+    check("the model is not eligible for review",
+          P.gate(key)["ready_for_review"], False)
+
+    # 2. The out-of-sample pass. The same model, evidence it did not fit.
+    oos = R.shadow_pass(key, limit=900, now=now)
+    TR.settle(limit=4000, now=now + 400_000)
+    check("it wrote something", oos["written"] > 0, True)
+    check("and skipped the rows the model was fitted on",
+          oos["skipped_trained"] > 0, True)
+
+    summary = CA.oos_summary(key)
+    check("now there is out-of-sample evidence", summary["oos"] > 0, True)
+    check("and it matured", summary["mature_oos"] > 0, True)
+    check("the in-sample rows are still there, still named",
+          summary["by_state"][lc.TRAINING] > 0, True)
+
+    got = _gate_of(P.gate(key), "shadow_evaluated")
+    check("the gate PASSES", got["verdict"], lc.GATE_PASS)
+    check("on the out-of-sample count, not the total",
+          got["measured"]["mature_oos"], summary["mature_oos"])
+    check("and the model is eligible for review",
+          P.gate(key)["ready_for_review"], True)
+
+
+def _gate_of(report, name):
+    return [g for g in report["gates"] if g["gate"] == name][0]
+
+
+def test_no_out_of_sample_row_is_at_or_before_the_cutoff_or_a_train_row():
+    """§14. The invariant, asserted against the table rather than the code.
+
+    A rule enforced only by the function that writes the rows is a rule that
+    the next writer does not have. This asks the stored rows directly.
+    """
+    from data import engine as dbe
+    from learning import contract as lc, replay as R, training as TR
+
+    now, jan1, ds, key = _oos_store("p71_invariant")
+    TR.shadow_predict(key, limit=900, now=now)
+    R.shadow_pass(key, limit=900, now=now)
+
+    check("no OOS row is at or before the cutoff", dbe.scalar(
+        "SELECT COUNT(*) AS n FROM learning_predictions WHERE oos_state=? "
+        "AND reference_ts <= training_cutoff", (lc.OOS,), default=-1), 0)
+    check("no OOS row has a TRAIN or VALIDATION frozen split", dbe.scalar(
+        "SELECT COUNT(*) AS n FROM learning_predictions p "
+        "JOIN learning_dataset_members m ON m.example_id = p.example_id "
+        "AND m.dataset_id = p.dataset_id "
+        "WHERE p.oos_state = ? AND m.split_combined IN (?,?)",
+        (lc.OOS, lc.TRAIN, lc.VALIDATION), default=-1), 0)
+    check("every OOS row names the dataset it belongs to", dbe.scalar(
+        "SELECT COUNT(*) AS n FROM learning_predictions WHERE oos_state=? "
+        "AND (dataset_id IS NULL OR training_cutoff IS NULL)",
+        (lc.OOS,), default=-1), 0)
+    check("and the entity is still attributable", dbe.scalar(
+        "SELECT COUNT(*) AS n FROM learning_predictions p "
+        "JOIN learning_dataset_members m ON m.example_id = p.example_id "
+        "WHERE p.oos_state=? AND (m.entity_id IS NULL OR m.chain IS NULL)",
+        (lc.OOS,), default=-1), 0)
+
+    # The classifier itself, on the four inputs that decide it.
+    from learning import candidates as CA
+    member = {"split_combined": lc.HOLDOUT}
+    check("a holdout row after the cutoff is OOS",
+          CA.classify_one(member, 200, 100, lc.SPLIT_COMBINED), lc.OOS)
+    check("the same row at the cutoff is in sample",
+          CA.classify_one(member, 100, 100, lc.SPLIT_COMBINED), lc.IN_SAMPLE)
+    check("a TRAIN row is never OOS, whatever its date",
+          CA.classify_one({"split_combined": lc.TRAIN}, 9999, 100,
+                          lc.SPLIT_COMBINED), lc.TRAINING)
+    check("nor is a VALIDATION row",
+          CA.classify_one({"split_combined": lc.VALIDATION}, 9999, 100,
+                          lc.SPLIT_COMBINED), lc.OOS_VALIDATION)
+    check("a row that is not a member is NOT_ELIGIBLE",
+          CA.classify_one(None, 9999, 100, lc.SPLIT_COMBINED),
+          lc.NOT_ELIGIBLE)
+
+
+def test_an_out_of_sample_prediction_uses_the_features_frozen_at_its_own_t0():
+    """§4. The model receives the snapshot, never the current state.
+
+    Changing the stored feature payload for a FUTURE example cannot change
+    what the model said about an earlier one -- and changing the payload of
+    the row itself changes the prediction, which is what proves the vector
+    is being read from the table rather than invented.
+    """
+    from data import engine as dbe
+    from learning import contract as lc, replay as R
+
+    now, jan1, ds, key = _oos_store("p71_frozen")
+    R.shadow_pass(key, limit=900, now=now)
+    rows = dbe.query(
+        "SELECT example_id, prediction, reference_ts FROM "
+        "learning_predictions WHERE oos_state=? ORDER BY reference_ts ASC "
+        "LIMIT 2", (lc.OOS,)) or []
+    check("there are out-of-sample rows to check", len(rows), 2)
+    first, second = rows[0], rows[1]
+
+    # Rewrite the LATER example's features. The earlier prediction is a
+    # record of what was said and must not move.
+    dbe.execute(
+        "UPDATE learning_features SET payload=? WHERE example_id=? "
+        "AND family=?",
+        ('{"trade_count": 9999, "win_rate": 0.99}', second["example_id"],
+         lc.F_WALLET), write=True)
+    R.shadow_pass(key, limit=900, now=now)
+    after = dbe.one("SELECT prediction FROM learning_predictions WHERE "
+                    "example_id=?", (first["example_id"],)) or {}
+    check("the earlier prediction is unchanged",
+          after.get("prediction"), first["prediction"])
+
+    # And the vector really is read from the frozen row: a model asked
+    # again about an example whose payload moved gives a different answer.
+    from learning import candidates as CA
+    fresh = CA.rows_of(ds["id"])["rows"]
+    changed = [r for r in fresh if r["id"] == second["example_id"]]
+    check("the rebuilt vector reflects the STORED payload",
+          bool(changed) and 9999.0 in changed[0]["vec"][0], True)
+
+
+def test_an_immature_or_unmeasurable_outcome_cannot_satisfy_the_gate():
+    """§11.8, §11.9. NOT_MATURE is a wait and UNAVAILABLE is a coverage fact.
+
+    Neither is a result, and a gate that counted either would be counting
+    the absence of an answer as an answer.
+    """
+    from data import engine as dbe
+    from learning import candidates as CA, contract as lc
+    from learning import promotion as P, replay as R, training as TR
+
+    now, jan1, ds, key = _oos_store("p71_maturity")
+    R.shadow_pass(key, limit=900, now=now)
+    check("nothing has settled yet", CA.oos_summary(key)["mature_oos"], 0)
+    check("so the gate fails",
+          _gate_of(P.gate(key), "shadow_evaluated")["verdict"], lc.GATE_FAIL)
+
+    # Every outcome goes immature. Settling can then measure nothing.
+    dbe.execute("UPDATE learning_outcomes SET maturity=?",
+                (lc.M_NOT_MATURE,), write=True)
+    TR.settle(limit=4000, now=now + 400_000)
+    check("an immature outcome settles nothing",
+          CA.oos_summary(key)["mature_oos"], 0)
+    check("the gate still fails",
+          _gate_of(P.gate(key), "shadow_evaluated")["verdict"], lc.GATE_FAIL)
+
+    # Mature, and with nothing measurable. Still not evidence.
+    dbe.execute("UPDATE learning_outcomes SET maturity=?, value=NULL",
+                (lc.M_UNAVAILABLE,), write=True)
+    TR.settle(limit=4000, now=now + 400_000)
+    check("an unavailable outcome is not a result either",
+          CA.oos_summary(key)["mature_oos"], 0)
+    check("and the gate still fails",
+          _gate_of(P.gate(key), "shadow_evaluated")["verdict"], lc.GATE_FAIL)
+
+    dbe.execute("UPDATE learning_outcomes SET maturity=?, value=5.0",
+                (lc.MATURE,), write=True)
+    dbe.execute("UPDATE learning_predictions SET evaluation='PENDING', "
+                "outcome_maturity=NULL, outcome_value=NULL", write=True)
+    TR.settle(limit=4000, now=now + 400_000)
+    check("a matured outcome with a value finally is",
+          CA.oos_summary(key)["mature_oos"] > 0, True)
+
+
+def test_a_prediction_from_another_model_or_dataset_cannot_satisfy_the_gate():
+    """§11.12, §11.13, §11.14. Every clause is re-derived, not trusted.
+
+    The stored label could have been written by an older rule, so the gate
+    checks model, dataset, target, horizon and cutoff itself -- a gate that
+    reads a stored verdict cannot fail when the verdict is wrong.
+    """
+    from data import engine as dbe
+    from learning import candidates as CA, contract as lc
+    from learning import models as M, promotion as P
+    from learning import replay as R, training as TR
+
+    now, jan1, ds, key = _oos_store("p71_lineage")
+    R.shadow_pass(key, limit=900, now=now)
+    TR.settle(limit=4000, now=now + 400_000)
+    check("it qualifies to begin with",
+          _gate_of(P.gate(key), "shadow_evaluated")["verdict"], lc.GATE_PASS)
+    mid = int(M.load(key)["id"])
+
+    # A dataset that is not this model's.
+    dbe.execute("UPDATE learning_predictions SET dataset_id=? WHERE "
+                "model_id=?", (9999, mid), write=True)
+    check("a prediction against another dataset does not count",
+          CA.oos_summary(key)["mature_oos"], 0)
+    dbe.execute("UPDATE learning_predictions SET dataset_id=? WHERE "
+                "model_id=?", (int(ds["id"]), mid), write=True)
+
+    # A target that is not this model's.
+    dbe.execute("UPDATE learning_predictions SET target=? WHERE model_id=?",
+                ("wallet_holds_24h", mid), write=True)
+    check("nor one about another target",
+          CA.oos_summary(key)["mature_oos"], 0)
+    dbe.execute("UPDATE learning_predictions SET target=? WHERE model_id=?",
+                ("token_up_24h", mid), write=True)
+
+    # A horizon that is not this model's.
+    dbe.execute("UPDATE learning_predictions SET horizon=? WHERE model_id=?",
+                ("6h", mid), write=True)
+    check("nor one at another horizon",
+          CA.oos_summary(key)["mature_oos"], 0)
+    dbe.execute("UPDATE learning_predictions SET horizon=? WHERE model_id=?",
+                ("24h", mid), write=True)
+
+    # A row LABELLED OOS whose reference time is before the cutoff. The
+    # label lies; the gate re-derives and refuses it.
+    dbe.execute("UPDATE learning_predictions SET reference_ts=? WHERE "
+                "model_id=?", (jan1, mid), write=True)
+    check("a mislabelled row is caught by the re-derivation",
+          CA.oos_summary(key)["mature_oos"], 0)
+
+
+def test_old_in_sample_predictions_are_kept_named_and_never_counted():
+    """§9. Nothing is deleted and nothing is rewritten into evidence.
+
+    A prediction written before Phase 7.1 has NULL, and NULL is not OOS --
+    so correctness never depended on the labeller having run. What the
+    labeller buys is that the row says IN_SAMPLE on the page rather than
+    nothing.
+    """
+    from data import engine as dbe
+    from learning import candidates as CA, contract as lc
+    from learning import promotion as P, replay as R, training as TR
+
+    now, jan1, ds, key = _oos_store("p71_legacy")
+    R.shadow_pass(key, limit=900, now=now)
+    TR.settle(limit=4000, now=now + 400_000)
+    total = dbe.scalar("SELECT COUNT(*) AS n FROM learning_predictions",
+                       default=0)
+
+    # Wind every row back to the state the previous release left them in.
+    dbe.execute("UPDATE learning_predictions SET oos_state=NULL, "
+                "dataset_id=NULL, training_cutoff=NULL", write=True)
+    check("nothing was lost", dbe.scalar(
+        "SELECT COUNT(*) AS n FROM learning_predictions", default=0), total)
+    check("an unlabelled row is not evidence",
+          CA.oos_summary(key)["mature_oos"], 0)
+    check("so the gate fails on a store full of them",
+          _gate_of(P.gate(key), "shadow_evaluated")["verdict"], lc.GATE_FAIL)
+    check("and health counts them apart",
+          P.shadow_health()["by_state"].get("UNLABELLED"), total)
+
+    got = CA.label_predictions(limit=5000)
+    check("the labeller names them", got["labelled"], total)
+    check("and it is bounded", CA.label_predictions(limit=5000)["labelled"],
+          0)
+    after = CA.oos_summary(key)
+    check("the out-of-sample ones come back as evidence",
+          after["mature_oos"] > 0, True)
+    check("and every row still exists", sum(after["by_state"].values()),
+          total)
+
+
+def test_writing_out_of_sample_predictions_twice_writes_them_once():
+    """§11.11. Idempotent, and counted by reading rather than by statements.
+
+    `ON CONFLICT DO NOTHING` runs perfectly while writing nothing, and a
+    pass that counted successful statements reported five hundred rows it
+    had never inserted -- in this exact table, in phase 4.
+    """
+    from data import engine as dbe
+    from learning import contract as lc, replay as R
+
+    now, jan1, ds, key = _oos_store("p71_idempotent")
+    first = R.shadow_pass(key, limit=900, now=now)
+    total = dbe.scalar("SELECT COUNT(*) AS n FROM learning_predictions "
+                       "WHERE oos_state=?", (lc.OOS,), default=0)
+    check("the first pass wrote rows", first["written"] > 0, True)
+    check("and reported what it actually wrote", first["written"], total)
+
+    second = R.shadow_pass(key, limit=900, now=now)
+    check("the second writes nothing", second["written"], 0)
+    check("and the table has not grown", dbe.scalar(
+        "SELECT COUNT(*) AS n FROM learning_predictions WHERE oos_state=?",
+        (lc.OOS,), default=0), total)
+    check("nor has the total", dbe.scalar(
+        "SELECT COUNT(*) AS n FROM learning_predictions", default=0), total)
+
+
+def test_the_out_of_sample_pass_reuses_replay_and_stays_post_cutoff():
+    """§8. One definition of "rows this model was not fitted on".
+
+    Two would drift into disagreeing about what a shadow figure means, so
+    `replay.replay` and `replay.shadow_pass` both select through
+    `post_cutoff_rows` -- and that helper reads `learning_dataset_members`
+    joined to features stamped at each example's own T0, so nothing in
+    either path re-derives a feature from today's store.
+    """
+    import io as _io
+
+    from learning import contract as lc, models as M, replay as R
+
+    now, jan1, ds, key = _oos_store("p71_reuse")
+    cutoff = int(M.load(key)["training_cutoff"])
+
+    body = _io.open("learning/replay.py", encoding="utf-8").read()
+    check("there is one selection helper",
+          body.count("def post_cutoff_rows("), 1)
+    seg = body.split("def replay(", 1)[1].split("def post_cutoff_rows", 1)[0]
+    check("replay selects through it", "post_cutoff_rows(" in seg, True)
+    seg = body.split("def shadow_pass(", 1)[1]
+    check("and so does the out-of-sample pass",
+          "post_cutoff_rows(" in seg, True)
+    # NOT a substring scan for "market": the module's own docstring says it
+    # does not read one, which fails a scan for the word and makes the
+    # check impossible to satisfy honestly. What matters is what it
+    # IMPORTS -- the same shape as the RETRAIN_NOW check in `drift.py`.
+    for banned in ("from audit", "import audit", "from providers",
+                   "import providers", "from services", "market_for("):
+        check(f"replay.py does not reach {banned}", banned in body, False)
+
+    picked = R.post_cutoff_rows(ds["id"], cutoff, cutoff + 1, now)
+    check("every selected row is after the cutoff",
+          all(r["reference_ts"] > cutoff for r in picked["rows"]), True)
+    check("and the ones before it are counted rather than dropped",
+          picked["skipped_trained"] > 0, True)
+    check("the replay itself is still post-cutoff",
+          R.replay(key, now=now)["skipped_trained"] > 0, True)
+
+
+def test_the_shadow_gate_still_needs_a_person_and_reaches_no_alert():
+    """§10, §11.17, §11.18. The phase changed one gate and nothing else.
+
+    A stricter gate that also removed the operator would be a worse system
+    with a better number, so this asserts the parts that must NOT have
+    moved.
+    """
+    import io as _io
+    import os as _os
+
+    from learning import contract as lc, promotion as P
+    from learning import replay as R, training as TR
+
+    now, jan1, ds, key = _oos_store("p71_person")
+    R.shadow_pass(key, limit=900, now=now)
+    TR.settle(limit=4000, now=now + 400_000)
+    check("every automatic gate passes", P.gate(key)["ready_for_review"],
+          True)
+
+    was = _os.environ.get("MODEL_PROMOTION")
+    try:
+        _os.environ.pop("MODEL_PROMOTION", None)
+        check("it is still not promotable with the flag off",
+              P.approve(key, "aditya")["ok"], False)
+        _os.environ["MODEL_PROMOTION"] = "1"
+        check("nor without a person",
+              P.approve(key, "  ")["ok"], False)
+        check("nor without a review request",
+              P.approve(key, "aditya")["ok"], False)
+        check("nor at production stage",
+              P.approve(key, "aditya",
+                        stage=lc.ACTIVE_PRODUCTION)["ok"], False)
+        P.request_review(key, "aditya")
+        check("a person can still approve it",
+              P.approve(key, "aditya")["ok"], True)
+    finally:
+        if was is None:
+            _os.environ.pop("MODEL_PROMOTION", None)
+        else:
+            _os.environ["MODEL_PROMOTION"] = was
+
+    body = _io.open("learning/replay.py", encoding="utf-8").read()
+    for banned in ("send_message", "broadcast", "ALERT_SINK", "telegram",
+                   "requests.", "httpx", "urllib"):
+        check(f"the OOS writer does not reach {banned.strip('.')}",
+              banned in body, False)
+
+
+def test_the_out_of_sample_pass_opens_no_socket_and_is_bounded():
+    """§11.19, §11.22. Stored data only, and a ceiling that is reported."""
+    import socket as _socket
+
+    from learning import contract as lc, replay as R
+
+    now, jan1, ds, key = _oos_store("p71_nosocket")
+    real = _socket.socket
+
+    class _Refused(Exception):
+        pass
+
+    try:
+        _socket.socket = lambda *a, **k: (_ for _ in ()).throw(
+            _Refused("the OOS pass opened a socket"))
+        got = R.shadow_pass(key, limit=25, now=now)
+        check("it ran with no network at all", got["state"], lc.AVAILABLE)
+    finally:
+        _socket.socket = real
+    check("and it stopped at the limit it was given",
+          got["written"] <= 25, True)
+    check("the selection reports its own ceiling",
+          R.post_cutoff_rows(ds["id"], 0, 0, now + 10**9,
+                             limit=5)["truncated"] > 0, True)
+
+
+def test_health_and_the_lab_report_in_sample_apart_from_out_of_sample():
+    """§12, §13. Two numbers, because they were one and it misled.
+
+    With no qualifying evidence the page must say NO QUALIFYING
+    OUT-OF-SAMPLE SHADOW DATA rather than a count that reads as a result.
+    """
+    import io as _io
+
+    from learning import contract as lc, promotion as P
+    from learning import replay as R, training as TR, worker as W
+
+    now, jan1, ds, key = _oos_store("p71_health")
+    TR.shadow_predict(key, limit=400, now=now)
+    TR.settle(limit=4000, now=now + 400_000)
+
+    got = P.shadow_health()
+    for field in ("in_sample", "oos", "mature_oos",
+                  "promotion_eligible_oos"):
+        check(f"health reports {field}", field in got, True)
+    check("with only in-sample rows, nothing is eligible",
+          got["promotion_eligible_oos"], 0)
+    check("and the in-sample count is not zero", got["in_sample"] > 0, True)
+
+    block = (W.health() or {}).get("lifecycle") or {}
+    check("the lifecycle block carries it", "shadow" in block, True)
+    check("and it is the same numbers",
+          block["shadow"]["in_sample"], got["in_sample"])
+
+    R.shadow_pass(key, limit=400, now=now)
+    TR.settle(limit=4000, now=now + 400_000)
+    check("after the OOS pass a model becomes eligible",
+          P.shadow_health()["promotion_eligible_oos"], 1)
+
+    page = _io.open("dashboard/web/src/pages/ModelDetail.tsx",
+                    encoding="utf-8").read()
+    check("the page names the empty state rather than a count",
+          "NO QUALIFYING OUT-OF-SAMPLE SHADOW DATA" in page, True)
+    check("and shows the two apart",
+          "In sample" in page and "Out of sample" in page, True)
+    check("the vocabulary agrees with the page", lc.NO_OOS in page, True)
 
 
 if __name__ == "__main__":

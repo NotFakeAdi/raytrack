@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 37
+SCHEMA_VERSION = 38
 
 
 # --------------------------------------------------------------- reference --
@@ -2499,6 +2499,10 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_lmodel_status ON learning_models(status, target)",
     "CREATE INDEX IF NOT EXISTS ix_lpred_model ON learning_predictions(model_id, evaluation)",
     "CREATE INDEX IF NOT EXISTS ix_lpred_example ON learning_predictions(example_id)",
+    # v38: the one query the promotion gate makes. Without it, asking "does
+    # this model have matured out-of-sample evidence" walks the prediction
+    # log, and that log grows by five hundred rows a pass.
+    "CREATE INDEX IF NOT EXISTS ix_lpred_oos ON learning_predictions(model_id, oos_state, outcome_maturity)",
     "CREATE INDEX IF NOT EXISTS ix_leval_model ON learning_evaluations(model_id, split)",
     # Scans and cases.
     "CREATE INDEX IF NOT EXISTS ix_scanassess_token ON scan_assessments(chain, token, reference_ts)",

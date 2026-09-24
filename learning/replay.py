@@ -102,24 +102,13 @@ def replay(model_key: str, *, dataset_id: int | None = None,
         return {"state": c.UNAVAILABLE,
                 "why": f"the window ends at or before it starts ({frm}-{to})"}
 
-    got = CA.rows_of(ds_id)
-    rows = got.get("rows") or []
-    if not rows:
-        return {"state": c.INSUFFICIENT_DATA, "why": "no frozen members"}
-
-    chosen, skipped_trained, outside = [], 0, 0
-    for r in sorted(rows, key=lambda x: x["reference_ts"]):
-        ts = int(r["reference_ts"])
-        if ts <= cutoff:
-            # Fitted on, or contemporaneous with, the fit. Not evidence.
-            skipped_trained += 1
-            continue
-        if ts < frm or ts > to:
-            outside += 1
-            continue
-        chosen.append(r)
-    truncated = max(0, len(chosen) - int(limit))
-    chosen = chosen[:int(limit)]
+    picked = post_cutoff_rows(ds_id, cutoff, frm, to, limit=limit)
+    if picked.get("state") == c.INSUFFICIENT_DATA:
+        return {"state": c.INSUFFICIENT_DATA, "why": picked.get("why")}
+    chosen = picked["rows"]
+    skipped_trained = picked["skipped_trained"]
+    outside = picked["outside_window"]
+    truncated = picked["truncated"]
 
     if not chosen:
         return _store(model, ds, frm, to, grouped_by, {
@@ -165,6 +154,170 @@ def replay(model_key: str, *, dataset_id: int | None = None,
                 "training cutoff. The features are the ones frozen at each "
                 "T0; nothing was re-read"),
     }, now)
+
+
+@safe({"rows": [], "state": "INSUFFICIENT_DATA",
+       "why": "the row selection raised"})
+def post_cutoff_rows(dataset_id: int, cutoff: int, frm: int, to: int, *,
+                     limit: int = MAX_REPLAY) -> dict:
+    """The frozen members a model did NOT see, in order, with their vectors.
+
+    Extracted from `replay` rather than copied, because Phase 7.1 needs the
+    same selection to write out-of-sample shadow predictions and two places
+    deciding "which rows was this model not fitted on" would drift into
+    disagreeing about what a shadow figure means.
+
+    `CA.rows_of` reads `learning_dataset_members` joined to the feature rows
+    stamped at each example's own T0, so nothing here re-derives a feature
+    from today's store.
+    """
+    got = CA.rows_of(int(dataset_id))
+    rows = got.get("rows") or []
+    if not rows:
+        return {"rows": [], "state": c.INSUFFICIENT_DATA,
+                "why": "no frozen members", "skipped_trained": 0,
+                "outside_window": 0, "truncated": 0}
+    chosen, skipped_trained, outside = [], 0, 0
+    for r in sorted(rows, key=lambda x: x["reference_ts"]):
+        ts = int(r["reference_ts"])
+        if ts <= int(cutoff or 0):
+            # Fitted on, or contemporaneous with the fit. Not evidence.
+            skipped_trained += 1
+            continue
+        if ts < int(frm) or ts > int(to):
+            outside += 1
+            continue
+        chosen.append(r)
+    truncated = max(0, len(chosen) - int(limit))
+    return {"rows": chosen[:int(limit)], "state": c.AVAILABLE,
+            "skipped_trained": skipped_trained, "outside_window": outside,
+            "truncated": truncated, "considered": len(rows)}
+
+
+# ------------------------------------------- out-of-sample shadow (7.1) ----
+
+@safe({"written": 0, "state": "UNAVAILABLE", "why": "the OOS pass raised"})
+def shadow_pass(model_key: str, *, limit: int = 500,
+                now: int | None = None) -> dict:
+    """Write predictions on rows this model was NOT fitted on. THE OOS source.
+
+    §8: the replay pipeline already selects exactly these rows and already
+    rebuilds each vector from the features frozen at that observation's T0,
+    so this reuses it rather than growing a second definition of
+    "post-training". What it adds is that the prediction is WRITTEN, before
+    the outcome is joined to it -- `training.settle` stamps that later, in
+    its own pass, which is the property that makes a shadow figure different
+    from a holdout figure measured over the same rows.
+
+    Idempotent by the table's own UNIQUE (model_id, example_id): a second
+    run over the same window writes nothing rather than inflating the log.
+    """
+    now = int(now or _now())
+    model = M.load(str(model_key))
+    if not model:
+        return {"written": 0, "state": c.UNAVAILABLE,
+                "why": f"no model {model_key!r}"}
+    if not model.get("dataset_id"):
+        return {"written": 0, "state": c.UNAVAILABLE,
+                "why": "this model has no frozen dataset, so no prediction "
+                       "about it can be shown to be out of sample"}
+    if model.get("status") not in (c.SHADOW, c.VALIDATED, c.PROMOTION_PENDING,
+                                   c.ACTIVE):
+        return {"written": 0, "state": c.INSUFFICIENT_DATA,
+                "why": f"a {model.get('status')} model does not predict"}
+    if model.get("refused_why") or not (model.get("params") or {}):
+        return {"written": 0, "state": c.INSUFFICIENT_DATA,
+                "why": model.get("refused_why")
+                or "this model has no fitted parameters"}
+    spec = M.TARGETS.get(model["target"]) or {}
+    if not spec:
+        return {"written": 0, "state": c.UNAVAILABLE,
+                "why": "the model names an unknown target"}
+
+    ds = D.get(int(model["dataset_id"])) or {}
+    method = ds.get("split_method") or c.SPLIT_COMBINED
+    cutoff = int(model.get("training_cutoff") or 0)
+    picked = post_cutoff_rows(int(model["dataset_id"]), cutoff, cutoff + 1,
+                              now, limit=MAX_REPLAY)
+    rows = picked.get("rows") or []
+    if not rows:
+        return {"written": 0, "state": c.INSUFFICIENT_DATA,
+                "considered": picked.get("considered", 0),
+                "skipped_trained": picked.get("skipped_trained", 0),
+                "why": c.NO_OOS}
+
+    # Already written, read ONCE. `engine.execute` returns True for a
+    # statement that RAN, and an ON CONFLICT DO NOTHING runs perfectly while
+    # writing nothing -- counting successful statements reported five
+    # hundred rows that were never inserted, in this exact table, in phase 4.
+    done = {r["example_id"] for r in (engine.query(
+        "SELECT example_id FROM learning_predictions WHERE model_id=?",
+        (int(model["id"]),)) or [])}
+    members = {int(m["example_id"]): dict(m) for m in D.members(
+        int(model["dataset_id"]), method=method)}
+
+    subset, states = [], []
+    for r in rows:
+        if r["id"] in done:
+            continue
+        state = CA.classify_one(members.get(int(r["id"])),
+                                int(r["reference_ts"]), cutoff, method)
+        # Only the rows that ARE evidence are written by this pass. A
+        # TRAINING or VALIDATION row after the cutoff cannot exist by
+        # construction for TRAIN, and for VALIDATION it can -- writing it
+        # here and labelling it VALIDATION would be honest and useless, so
+        # it is left to `shadow_predict` to write if it wants to.
+        if state != c.OOS:
+            continue
+        subset.append(r)
+        states.append(state)
+        if len(subset) >= int(limit):
+            break
+    if not subset:
+        return {"written": 0, "state": c.INSUFFICIENT_DATA,
+                "already": len(done), "why": c.NO_OOS}
+
+    before = engine.scalar(
+        "SELECT COUNT(*) AS n FROM learning_predictions WHERE model_id=? "
+        "AND oos_state=?", (int(model["id"]), c.OOS), default=0) or 0
+    preds = training._predict_all(model, spec, subset)
+    is_class = spec["kind"] == c.EVAL_CLASSIFICATION
+    for r, p, state in zip(subset, preds, states):
+        if p is None:
+            continue
+        prob = p if is_class else None
+        engine.execute(
+            "INSERT INTO learning_predictions(model_id,example_id,model_key,"
+            "target,horizon,reference_ts,prediction,probability,band,"
+            "feature_version,dataset_version,split,predicted_at,evaluation,"
+            "oos_state,dataset_id,training_cutoff) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT (model_id, example_id) DO NOTHING",
+            (int(model["id"]), int(r["id"]), model["model_key"],
+             model["target"], spec["horizon"], int(r["reference_ts"]), p,
+             prob, training._band(prob), model["feature_version"],
+             model["dataset_version"],
+             (members.get(int(r["id"])) or {}).get(
+                 D.SPLIT_COLUMN.get(method) or "split_combined"),
+             now, "PENDING", state, int(model["dataset_id"]), cutoff),
+            write=True)
+    # Counted by reading the table, not by counting statements that ran.
+    # `ON CONFLICT DO NOTHING` runs perfectly while writing nothing, and a
+    # pass that reported five hundred rows it had not inserted is a bug this
+    # exact table has already produced once.
+    after = engine.scalar(
+        "SELECT COUNT(*) AS n FROM learning_predictions WHERE model_id=? "
+        "AND oos_state=?", (int(model["id"]), c.OOS), default=0) or 0
+    return {
+        "written": max(0, int(after) - int(before)),
+        "oos_rows": int(after), "state": c.AVAILABLE,
+        "considered": picked.get("considered", 0),
+        "skipped_trained": picked.get("skipped_trained", 0),
+        "model_key": str(model_key), "training_cutoff": cutoff,
+        "why": ("predictions on rows strictly after the moment this model "
+                "last saw, from the features frozen at each of those "
+                "moments. The outcome is joined later, by `settle`"),
+    }
 
 
 # --------------------------------------------------------- concentration ---

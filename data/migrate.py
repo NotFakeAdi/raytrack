@@ -293,6 +293,19 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("learning_models", "ADD COLUMN promoted_by TEXT_"),
     ("learning_models", "ADD COLUMN retired_at INT_"),
     ("learning_models", "ADD COLUMN drift_state TEXT_"),
+    # v38: whether a prediction was made on a row the model was fitted on.
+    #
+    # NULL on every existing row and never treated as OOS. That is the whole
+    # migration: a prediction written before this column existed cannot be
+    # shown to be out of sample, so it is not, and the gate that reads
+    # `oos_state = 'OOS'` can never be satisfied by one. Nothing is deleted
+    # and nothing is rewritten -- `candidates.label_predictions` fills them
+    # in going forward, and until it has run the answer is the safe one.
+    ("learning_predictions", "ADD COLUMN oos_state TEXT_"),
+    # The lineage the gate checks against. `model_id` alone cannot say which
+    # dataset a prediction belongs to once a model has been refitted.
+    ("learning_predictions", "ADD COLUMN dataset_id INT_"),
+    ("learning_predictions", "ADD COLUMN training_cutoff INT_"),
 ]
 
 

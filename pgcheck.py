@@ -277,6 +277,16 @@ def exercise(now: int) -> dict:
     lcand.compare("token_up_24h")
     lreplay.replay(mkey, now=now)
     lreplay.replay(mkey, grouped_by="deployer", now=now)
+    # Phase 7.1: the out-of-sample writer and the labeller. Both write, and
+    # a grammar check that exercised only the reads would be a number about
+    # the half of the code that cannot fail on Postgres.
+    lreplay.post_cutoff_rows(ds_id or 1, 0, 0, now)
+    lreplay.shadow_pass(mkey, limit=20, now=now)
+    lcand.label_predictions(limit=50)
+    lcand.label_predictions(mkey, limit=50, relabel=True)
+    lcand.oos_index(mkey)
+    lcand.oos_summary(mkey)
+    lprom.shadow_health()
     lreplay.listing(mkey)
     lreplay.health()
     ldrift.observe(mkey, now=now)

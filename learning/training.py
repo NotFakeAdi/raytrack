@@ -288,6 +288,16 @@ def shadow_predict(model_key: str, *, limit: int = 500,
     if not spec:
         return {"written": 0, "why": "the model names an unknown target"}
 
+    # Phase 7.1: this path predicts over whatever `assemble` returns --
+    # every eligible, matured example with a split, TRAIN ROWS INCLUDED. It
+    # is left alone, because it is the phase 4 behaviour and a log of what a
+    # model says about rows it knows is not harmful. What changed is that
+    # every row it writes is now LABELLED, so "shadow evaluated" can no
+    # longer be satisfied by a model scored on its own training set.
+    # `replay.shadow_pass` is the pass that writes genuine OOS rows.
+    from . import candidates as _cand
+
+    idx = _cand.oos_index(model_key) or {}
     got = assemble(model["target"], version=model.get("dataset_version"))
     # Already predicted, read once. `engine.execute` returns True for a
     # statement that RAN, and an ON CONFLICT DO NOTHING runs perfectly while
@@ -307,16 +317,22 @@ def shadow_predict(model_key: str, *, limit: int = 500,
     n = 0
     for r, p in zip(subset, preds):
         prob = p if spec["kind"] == c.EVAL_CLASSIFICATION else None
+        state = _cand.classify_one(
+            (idx.get("members") or {}).get(int(r["id"])),
+            int(r["reference_ts"] or 0), idx.get("cutoff") or 0,
+            idx.get("method") or c.SPLIT_COMBINED)
         ok = engine.execute(
             "INSERT INTO learning_predictions(model_id,example_id,model_key,"
             "target,horizon,reference_ts,prediction,probability,band,"
-            "feature_version,dataset_version,split,predicted_at,evaluation) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "feature_version,dataset_version,split,predicted_at,evaluation,"
+            "oos_state,dataset_id,training_cutoff) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT (model_id, example_id) DO NOTHING",
             (model["id"], r["id"], model["model_key"], model["target"],
              spec["horizon"], r["reference_ts"], p, prob, _band(prob),
              model["feature_version"], model["dataset_version"], r["split"],
-             now, "PENDING"), write=True)
+             now, "PENDING", state, idx.get("dataset_id"),
+             idx.get("cutoff") or None), write=True)
         n += 1 if ok else 0
     return {"written": n, "model_key": model_key, "considered": len(subset),
             "already": len(done)}

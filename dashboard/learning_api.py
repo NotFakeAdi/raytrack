@@ -850,10 +850,12 @@ def gate_report(model_key: str = Query(...),
     _auth(authorization)
     from learning import promotion as lprom
 
+    from learning import candidates as lcand
+
     return _doc("the gates check that the evidence EXISTS and is big enough "
                 "to read. Whether it is persuasive is the operator's "
                 "judgement",
-                **lprom.gate(model_key))
+                shadow=lcand.oos_summary(model_key), **lprom.gate(model_key))
 
 
 @router.get("/lab/replays")
@@ -972,6 +974,28 @@ def run_replay(model_key: str = Query(...),
         raise HTTPException(status_code=400,
                             detail=str(got.get("why") or "could not replay"))
     return _doc("bounded, and it opens no socket", **got)
+
+
+@router.post("/lab/shadow")
+def run_shadow(model_key: str = Query(...),
+               authorization: str | None = Header(default=None)):
+    """Write OUT-OF-SAMPLE predictions for one model. §7.1.
+
+    The only way the `shadow_evaluated` gate can come to pass by an
+    operator's hand, and it produces rows strictly after the model's
+    training cutoff from the features frozen at each of those moments.
+    Idempotent: a second call over the same window writes nothing.
+    """
+    _auth(authorization)
+    from learning import candidates as lcand, replay as lreplay
+
+    got = lreplay.shadow_pass(model_key)
+    if got.get("state") == c.UNAVAILABLE:
+        raise HTTPException(status_code=400,
+                            detail=str(got.get("why") or "could not write"))
+    return _doc("a prediction is shadow evidence only when the model was "
+                "not fitted on the row and had not seen it",
+                shadow=lcand.oos_summary(model_key), **got)
 
 
 @router.post("/lab/drift")

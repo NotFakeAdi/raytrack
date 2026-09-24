@@ -16,6 +16,19 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.24.213",
+        "headline": "The reading improvements now reach the scans already on record",
+        "fixed": [
+            "<b>Yesterday's improvements were only reaching new scans.</b> "
+            "The three kinds of evidence the bot had been silently missing "
+            "were fixed, but the fix was never applied to the scans already "
+            "on record — it is reading them again now. Nothing is being "
+            "invented: that evidence was written down at the time and "
+            "simply never read, and the original readings are kept beside "
+            "the new ones rather than replaced.",
+        ],
+    },
+    {
         "version": "2026.09.24.212",
         "headline": "The bot now checks what its own readings were followed by",
         "added": [

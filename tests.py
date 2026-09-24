@@ -37228,6 +37228,50 @@ def test_a_calibration_candidate_cannot_change_a_production_threshold():
           refused.get("written"), 0)
 
 
+def test_bumping_the_assessment_version_re_reads_the_stored_scans():
+    """A version bump that only affects future scans fixes nothing.
+
+    The .212 entry fix works retroactively: the per-holder entry timestamps
+    were recorded at scan time and merely unread, so re-reading a stored
+    scan under the new rules is not inventing anything. But the assessment
+    cursor was shared across versions, so it already sat past every stored
+    run and v2 never revisited one -- on production the job reported "0
+    assessed" pass after pass while the coverage fix reached nothing.
+    """
+    from data import engine as dbe
+    from learning import dataset as ld, scan as ls
+    import tests_learning_fixtures as fx
+
+    now = _eval_store("ev_version_cursor")
+    fx.build(now, wallets=10, tokens=6, per_wallet=8)
+    rid = _eval_scan(fx.addr("LT", 1), now, at=now - 20 * 86400)
+    ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
+
+    real = ls.ASSESSMENT_VERSION
+    try:
+        ls.ASSESSMENT_VERSION = 1
+        check("the first version assesses it", ld.assess_pass(limit=20)
+              .get("assessed"), 1)
+        check("and a second pass at the same version does not",
+              ld.assess_pass(limit=20).get("assessed"), 0)
+
+        ls.ASSESSMENT_VERSION = 2
+        check("a new version re-reads the SAME stored scan",
+              ld.assess_pass(limit=20).get("assessed"), 1)
+        check("and stops once it has caught up",
+              ld.assess_pass(limit=20).get("assessed"), 0)
+    finally:
+        ls.ASSESSMENT_VERSION = real
+
+    versions = [r["version"] for r in (dbe.query(
+        "SELECT version FROM scan_assessments WHERE run_id=? "
+        "ORDER BY version", (rid,)) or [])]
+    check("both readings are kept", versions, [1, 2])
+    check("neither overwrote the other",
+          dbe.scalar("SELECT COUNT(*) FROM scan_assessments WHERE run_id=?",
+                     (rid,), default=0), 2)
+
+
 def test_two_assessment_versions_are_never_pooled():
     """Different rules. A rate across both describes a reading nothing made."""
     from data import engine as dbe

@@ -648,7 +648,17 @@ def assess_pass(limit: int = 40, now: int | None = None) -> dict:
     from autonomous.patterns import ledger
     from . import scan as ls
 
-    job = "learning:assess"
+    # THE CURSOR IS PER VERSION. Without that, bumping ASSESSMENT_VERSION
+    # changes nothing for scans already seen: the shared cursor sits past
+    # them and v2 only ever reads scans that arrive afterwards. The whole
+    # point of a version bump is to re-read the stored scans under the
+    # improved rules -- the .212 entry fix works retroactively precisely
+    # because the evidence was recorded at scan time and merely unread.
+    #
+    # Starting v2 from zero re-walks the ledger once. The LEFT JOIN below
+    # already skips runs that have a v2 assessment, so it is a single
+    # bounded catch-up and not a repeating scan.
+    job = f"learning:assess:v{ls.ASSESSMENT_VERSION}"
     after = int((ledger.cursor(job) or {}).get("cursor_id") or 0)
     rows = engine.query(
         "SELECT r.id FROM discovery_runs r LEFT JOIN scan_assessments a "

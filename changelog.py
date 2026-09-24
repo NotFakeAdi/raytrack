@@ -16,6 +16,26 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.216",
+        "headline": "The outside service now refuses a call it cannot pay for",
+        "fixed": [
+            "<b>The first real calls showed what one costs.</b> Asking "
+            "about a whole page of holders is cheap; asking about a single "
+            "wallet on its own costs twenty times as much for a twentieth "
+            "of the answer. The bot now knows the real price of each "
+            "question, prefers the cheap one, and refuses an expensive "
+            "call before making it rather than after it fails.",
+            "<b>It reads the balance from the service itself.</b> Running "
+            "out of credit used to look like the service not covering a "
+            "chain — two very different problems. It is now reported "
+            "as what it is, and the bot stops asking instead of repeatedly "
+            "being turned away.",
+            "<b>A daily spending limit is on by default.</b> Set to the "
+            "free allowance, so an account nobody has configured cannot "
+            "quietly spend past it.",
+        ],
+    },
+    {
         "version": "2026.09.25.215",
         "headline": "An optional second opinion on wallets and tokens",
         "added": [

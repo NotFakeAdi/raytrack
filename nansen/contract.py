@@ -267,6 +267,50 @@ HISTORICAL = frozenset(
     k for k, e in ENDPOINTS.items() if e["point_in_time"] == POINT_IN_TIME)
 
 
+# ------------------------------------------------------------- credits -----
+
+# MEASURED against the live API on 2026-09-24, not documented anywhere and
+# not guessable. The spread is the whole story: a page of labelled holders
+# costs 5, and labelling ONE wallet individually costs 100. Twenty times as
+# much for a twentieth of the answer.
+#
+# That is why `enrich` prefers `token_holders` and why the per-wallet label
+# path is a last resort rather than the obvious first call it looks like.
+CREDIT_COST = {
+    "token_flow": 1.0,
+    "token_holders": 5.0,
+    "smart_money_netflow": 5.0,
+    "historical_top_holders": 25.0,
+    "labels_wallet": 100.0,
+}
+
+# Not yet measured. An unmeasured endpoint is treated as expensive rather
+# than free: the failure mode of guessing low is spending money, and the
+# failure mode of guessing high is a refusal that says why.
+UNMEASURED_COST = 25.0
+
+COST_NOTE = (
+    "credit costs are MEASURED from the provider's own per-call quote, not "
+    "documented. An endpoint nobody has called yet is assumed to cost "
+    f"{UNMEASURED_COST:.0f} rather than nothing")
+
+
+def cost_of(endpoint_key: str) -> float:
+    return CREDIT_COST.get(endpoint_key, UNMEASURED_COST)
+
+
+# The free tier's daily grant, measured from `x-nansen-plan-notice`. It is
+# the default daily ceiling precisely because it is small: one holder call
+# is half of it and one historical call is two and a half days of it, so an
+# install nobody has configured must not be able to exceed the free grant
+# by accident.
+FREE_TIER_DAILY_CREDITS = 10
+
+PLAN_NOTE = (
+    "on the free tier this is 10 credits a day, resetting at midnight UTC. "
+    "One page of labelled holders costs 5 of them")
+
+
 # ------------------------------------------------------ reconciliation ------
 
 # §12. `DISAGREE` and `CONFLICT` are deliberately separate: two sources

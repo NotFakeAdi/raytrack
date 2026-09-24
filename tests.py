@@ -38619,6 +38619,127 @@ def test_a_case_batch_plans_before_it_spends_and_shares_repeats():
           "promotes no model" in got["promotes_nothing"], True)
 
 
+def test_the_credit_gate_refuses_a_call_it_cannot_afford_before_making_it():
+    """Measured on the live API, not documented anywhere.
+
+    One page of labelled holders costs 5 credits. Labelling ONE wallet
+    individually costs 100 -- twenty times as much for a twentieth of the
+    answer -- and the free tier grants 10 credits a DAY. None of that is in
+    the documentation; the first live call found it, and the first live
+    call also found the layer's defaults would have spent the whole daily
+    grant in one pass.
+
+    The provider's own `x-nansen-credits-remaining` is the budget signal,
+    because it survives a restart and counts credits this process did not
+    spend. A call that cannot be afforded is refused BEFORE it is made:
+    the API rate-limits credit FAILURES on their own counter, so a caller
+    that keeps trying while broke gets throttled for being unable to pay,
+    and an affordable endpoint is then blocked by an unaffordable one.
+    """
+    from nansen import contract as nc, gate as ngate
+
+    _nansen_store("n_credits")
+    with _nansen_on():
+        check("labelling one wallet costs twenty holder pages",
+              nc.cost_of("labels_wallet") / nc.cost_of("token_holders"), 20.0)
+        check("an unmeasured endpoint is assumed expensive, not free",
+              nc.cost_of("something_nobody_has_called") > 0, True)
+        check("the daily ceiling defaults to the free tier's whole grant",
+              ngate.setting("NANSEN_DAY_CREDITS"),
+              nc.FREE_TIER_DAILY_CREDITS)
+
+        # Nothing has been called yet: the balance is UNKNOWN, which is not
+        # zero and must not block the first call.
+        check("an unknown balance does not refuse",
+              ngate.may_spend("token_holders", "ethereum"), None)
+
+        ngate.note_balance(53, "Free tier gets 10 free credits every day.")
+        check("an affordable call goes ahead",
+              ngate.may_spend("token_holders", "ethereum"), None)
+        refused = ngate.may_spend("labels_wallet", "ethereum") or {}
+        check("one it cannot afford is refused", refused.get("refusal"),
+              "CANNOT_AFFORD")
+        check("with both numbers in the reason",
+              "100 credits and 53 remain" in refused.get("why", ""), True)
+
+        ngate.note_balance(0)
+        check("no credits at all is its own refusal",
+              (ngate.may_spend("token_flow", "ethereum") or {}).get("refusal"),
+              "NO_CREDITS")
+        check("which is not the same as an unsupported chain",
+              "NO_CREDITS" in ngate.REFUSALS and
+              ngate.REFUSALS["NO_CREDITS"] != ngate.REFUSALS["CHAIN"], True)
+
+        ngate.reset_for_tests()
+        ngate.note_exhausted(60)
+        check("and a credit refusal stops everything for a while",
+              (ngate.may_spend("token_flow", "ethereum") or {}).get("refusal"),
+              "NO_CREDITS")
+
+
+def test_insufficient_credits_is_a_balance_not_a_capability_gap():
+    """A 403 that `core` would read as "your plan does not serve this".
+
+    "You cannot afford this" and "this chain is not on your plan" need
+    different actions, and reading the first as the second would have the
+    layer report a capability gap while the real answer was a balance.
+    """
+    import asyncio
+    import httpx
+    from nansen import gate as ngate
+    from providers import nansen as napi
+
+    _nansen_store("n_insufficient")
+    body = {"error": "Insufficient credits",
+            "code": "insufficient_credits", "status": 403}
+    _nansen_reply(lambda req: httpx.Response(
+        403, json=body, headers={"X-Nansen-Credits-Cost": "100"}))
+    with _nansen_on():
+        res = asyncio.run(napi.token_holders("ethereum", "0x" + "1" * 40))
+
+        check("it is not reported as unsupported",
+              res.state == "unsupported", False)
+        check("it is a rate/budget state", res.state, "rate_limited")
+        check("and says which of the two it is",
+              "cannot pay" in (res.why or ""), True)
+        check("the provider is put into cooldown",
+              napi.PROVIDER.cooldown_until > 0, True)
+        # INSIDE the env block. Outside it the layer is off, and the
+        # refusal would be OFF -- which would pass for the wrong reason
+        # if the assertion were merely "it refused".
+        check("and the gate stops asking, for the credit reason",
+              (ngate.may_spend("token_flow", "ethereum") or {}).get("refusal"),
+              "NO_CREDITS")
+
+
+def test_the_provider_balance_is_read_from_its_own_header():
+    """`x-nansen-credits-remaining` exists. It is not in the documentation."""
+    import asyncio
+    import httpx
+    from nansen import gate as ngate
+    from providers import nansen as napi
+
+    _nansen_store("n_balance")
+    _nansen_reply(lambda req: httpx.Response(
+        200, json={"data": [], "pagination": {"is_last_page": True}},
+        headers={"X-Nansen-Credits-Cost": "5",
+                 "X-Nansen-Credits-Remaining": "48",
+                 "X-Nansen-Credits-Used": "2",
+                 "X-Nansen-Plan-Notice": "Free tier gets 10 free credits "
+                                         "every day."}))
+    with _nansen_on():
+        res = asyncio.run(napi.token_holders("ethereum", "0x" + "2" * 40))
+
+    check("the per-call cost is read", res.meta.get("credits"), 5.0)
+    check("and the remaining balance with it",
+          res.meta.get("credits_remaining"), 48.0)
+    check("the gate now knows it", ngate.balance()["remaining"], 48.0)
+    check("and the plan notice travels to health",
+          "10 free credits" in (ngate.balance()["plan_notice"] or ""), True)
+    check("measured costs are published beside it",
+          ngate.balance()["measured_costs"]["token_holders"], 5.0)
+
+
 def test_nansen_activates_no_model_and_no_pattern_and_sends_no_alert():
     """The four things this phase is forbidden to do, in one place."""
     import os

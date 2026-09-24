@@ -31,7 +31,12 @@ DEFAULTS = {
     "NANSEN_MAX_PER_MINUTE": 60,     # across the process
     "NANSEN_CONCURRENCY": 2,
     "NANSEN_DAY_CALLS": 0,           # 0 = no daily request ceiling
-    "NANSEN_DAY_CREDITS": 0,         # 0 = no daily credit ceiling
+    # The FREE TIER's whole daily grant, measured from the provider's own
+    # plan notice. It is the default because it is small: one page of
+    # labelled holders costs 5 of it and one historical snapshot costs 25,
+    # so an install nobody has configured must not be able to spend past
+    # the free allowance by accident. Raise it deliberately on a paid plan.
+    "NANSEN_DAY_CREDITS": 10,
     "NANSEN_CACHE_TTL_S": 21600,     # 6h for a label; see TTL below
     "NANSEN_TRIES": 3,
     "NANSEN_TIMEOUT_S": 20,
@@ -70,6 +75,12 @@ REFUSALS = {
     "DAY_CALLS": "the daily request ceiling is spent",
     "DAY_CREDITS": "the daily credit budget is spent",
     "COOLDOWN": "the provider is in cooldown after repeated failure",
+    # Two separate refusals, because they need different actions. The first
+    # is a balance the provider reported; the second is this call in
+    # particular costing more than is left, which can happen with plenty of
+    # credits for a cheaper endpoint.
+    "NO_CREDITS": "the provider reports no credits remaining",
+    "CANNOT_AFFORD": "this endpoint costs more credits than remain",
 }
 
 
@@ -160,6 +171,49 @@ class Budget:
 _MINUTE = {"at": 0, "n": 0}
 _DAY = {"at": 0, "calls": 0, "credits": 0.0}
 
+# The provider's OWN balance, from `x-nansen-credits-remaining`. This is a
+# better budget signal than anything this process can count: it survives a
+# restart and it accounts for credits spent elsewhere. None means nobody has
+# made a call yet, which is not the same as zero.
+_BALANCE = {"remaining": None, "plan_notice": None, "exhausted_until": 0}
+
+
+def note_balance(remaining, plan_notice=None) -> None:
+    """Record what the provider says is left. Called after every response."""
+    try:
+        _BALANCE["remaining"] = float(remaining)
+    except (TypeError, ValueError):
+        return
+    if plan_notice:
+        _BALANCE["plan_notice"] = str(plan_notice)[:200]
+    if _BALANCE["remaining"] > 0:
+        _BALANCE["exhausted_until"] = 0
+
+
+def note_exhausted(seconds: int | None = None) -> None:
+    """The provider refused for credits. Stop asking.
+
+    The API rate-limits credit FAILURES on their own counter, so a caller
+    that keeps trying while broke gets throttled for being unable to pay --
+    which then looks like a rate problem rather than a billing one.
+    """
+    _BALANCE["exhausted_until"] = int(time.time()) + int(
+        seconds or setting("NANSEN_COOLDOWN_S"))
+
+
+def balance() -> dict:
+    now = int(time.time())
+    return {
+        "remaining": _BALANCE["remaining"],
+        "plan_notice": _BALANCE["plan_notice"],
+        "exhausted": _BALANCE["exhausted_until"] > now,
+        "exhausted_for_s": max(0, _BALANCE["exhausted_until"] - now) or None,
+        "measured_costs": dict(nc.CREDIT_COST),
+        "unmeasured_cost": nc.UNMEASURED_COST,
+        "cost_note": nc.COST_NOTE,
+        "plan_note": nc.PLAN_NOTE,
+    }
+
 
 def _tick(credits: float | None = None) -> None:
     now = int(time.time())
@@ -223,6 +277,31 @@ def may_spend(endpoint_key: str, chain: str | None,
         return (budget.refuse("DAY_CREDITS") if budget else
                 {"state": nc.UNAVAILABLE, "why": REFUSALS["DAY_CREDITS"],
                  "refusal": "DAY_CREDITS"})
+
+    # THE BALANCE THE PROVIDER ITSELF REPORTS, which is the only one that
+    # is actually true. Checked last because it is the only one that needs
+    # a previous call to have happened.
+    if _BALANCE["exhausted_until"] > now:
+        return (budget.refuse("NO_CREDITS") if budget else
+                {"state": nc.UNAVAILABLE, "why": REFUSALS["NO_CREDITS"],
+                 "refusal": "NO_CREDITS"})
+    left = _BALANCE["remaining"]
+    if left is not None:
+        cost = nc.cost_of(endpoint_key)
+        if left <= 0:
+            return (budget.refuse("NO_CREDITS") if budget else
+                    {"state": nc.UNAVAILABLE, "why": REFUSALS["NO_CREDITS"],
+                     "refusal": "NO_CREDITS"})
+        if left < cost:
+            # Refused BEFORE the call. Making it would spend nothing and
+            # still count against the provider's separate credit-failure
+            # rate limit, so an affordable endpoint would then be throttled
+            # because of an unaffordable one.
+            return (budget.refuse("CANNOT_AFFORD") if budget else
+                    {"state": nc.UNAVAILABLE,
+                     "why": f"{endpoint_key} costs {cost:.0f} credits and "
+                            f"{left:.0f} remain",
+                     "refusal": "CANNOT_AFFORD"})
     return None
 
 
@@ -240,6 +319,7 @@ def counters() -> dict:
         # Credits are the provider's own quote. If a call was rejected
         # before pricing there is no quote, and that is None rather than 0.
         "credits_are_measured": True,
+        **balance(),
         "dollars": None,
         "why_no_dollars": (
             "Nansen bills in credits and the credit-to-dollar rate belongs "
@@ -272,3 +352,5 @@ def spend_today() -> dict:
 def reset_for_tests() -> None:
     _MINUTE.update({"at": 0, "n": 0})
     _DAY.update({"at": 0, "calls": 0, "credits": 0.0})
+    _BALANCE.update({"remaining": None, "plan_notice": None,
+                     "exhausted_until": 0})

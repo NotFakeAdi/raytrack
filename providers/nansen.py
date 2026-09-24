@@ -93,7 +93,20 @@ class _Nansen(core.Provider):
             "credits": credits,
             "request_id": h.get("x-request-id") or None,
             "rate_scope": h.get("x-nansen-ratelimit-scope") or None,
+            # The provider's OWN balance, which is the only trustworthy
+            # budget signal: it survives a restart, and it accounts for
+            # credits this process did not spend. Measured on a live call
+            # -- it is not in the documentation.
+            "plan_notice": h.get("x-nansen-plan-notice") or None,
         }
+        for src, dst in (("x-nansen-credits-remaining", "credits_remaining"),
+                         ("x-nansen-credits-used", "credits_used")):
+            v = h.get(src)
+            if v is not None:
+                try:
+                    out[dst] = float(v)
+                except (TypeError, ValueError):
+                    pass
         for src, dst in (("x-ratelimit-remaining", "rate_remaining"),
                          ("x-ratelimit-limit", "rate_limit"),
                          ("x-ratelimit-reset", "rate_reset")):
@@ -131,6 +144,12 @@ PROVIDER = _Nansen(
 )
 
 
+# The last balance the provider reported. In memory, because it is a
+# throttle reading and not a ledger -- the durable record of what was spent
+# is `nansen_calls`.
+_BALANCE: dict = {"remaining": None, "plan_notice": None}
+
+
 def _headers() -> dict:
     return {nc.AUTH_HEADER: PROVIDER.key() or "",
             "Content-Type": "application/json"}
@@ -141,6 +160,8 @@ def status() -> dict:
     st = PROVIDER.status()
     st.update({
         "enabled": enabled(),
+        "credits_remaining": _BALANCE.get("remaining"),
+        "plan_notice": _BALANCE.get("plan_notice"),
         # Configured and switched off is its own state. Without this,
         # "nothing is happening" and "the key is missing" look identical,
         # which is the failure mode this repo has paid for repeatedly.
@@ -177,10 +198,58 @@ async def call(endpoint_key: str, body: dict, *, chain: str | None = None,
         # serves under a name we have verified.
         return core.Result(core.UNSUPPORTED, provider="nansen",
                            why=f"{chain} has no verified Nansen chain slug")
-    return await PROVIDER.request(
+    res = await PROVIDER.request(
         "POST", ep["url"], feature=f"nansen:{endpoint_key}", chain=chain,
         entity=entity, json=body, headers=_headers(), priority=priority,
         cache=cache, parse=_parse)
+    return _note_balance(res)
+
+
+# The provider says "insufficient_credits" with a 403, which `core` classifies
+# as UNSUPPORTED -- a plan refusal. It is not one. "You cannot afford this"
+# and "your plan does not serve this chain" are different problems with
+# different fixes, and reading the first as the second would have the layer
+# report a capability gap while the real answer was a balance.
+#
+# It is also the one error worth stopping on immediately: the API rate-limits
+# credit FAILURES separately (`x-ratelimit-limit-credit-fails-minute`), so a
+# caller that keeps trying gets throttled for being unable to pay.
+INSUFFICIENT = "insufficient_credits"
+
+
+def out_of_credits(res: core.Result) -> bool:
+    return (res.status in (402, 403)
+            and INSUFFICIENT in (res.why or "").lower())
+
+
+def _note_balance(res: core.Result) -> core.Result:
+    """Record the provider's own balance, and stop on an unaffordable call."""
+    meta = res.meta or {}
+    if meta.get("credits_remaining") is not None:
+        try:
+            from nansen import gate as _gate
+            _gate.note_balance(meta["credits_remaining"],
+                               meta.get("plan_notice"))
+        except Exception:                                    # noqa: BLE001
+            pass
+    if out_of_credits(res):
+        # Everybody waits, and the reason says balance rather than capability.
+        PROVIDER.cooldown_until = max(
+            PROVIDER.cooldown_until,
+            time.time() + _float_env("NANSEN_COOLDOWN_S", 120.0))
+        PROVIDER.last_error = "insufficient credits"
+        try:
+            from nansen import gate as _gate
+            _gate.note_exhausted()
+        except Exception:                                    # noqa: BLE001
+            pass
+        return core.Result(core.RATE_LIMITED, provider="nansen",
+                           status=res.status, meta=dict(meta),
+                           why="the Nansen credit balance will not cover "
+                               "this call. Not a capability problem: the "
+                               "endpoint works and the account cannot pay "
+                               "for it")
+    return res
 
 
 def _parse(body):

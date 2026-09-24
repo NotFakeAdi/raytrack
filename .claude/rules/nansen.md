@@ -111,3 +111,44 @@ and a column of nulls says neither.
 - **Every GET route is free.** `POST /caselab/run` is the only route that
   can spend, which is why it is a POST: opening a page must never cost a
   credit.
+
+## What the first live calls found (2026-09-24), which the docs do not say
+
+**Credit costs are MEASURED, per call, from `x-nansen-credits-cost`:**
+
+| Endpoint | Credits |
+|---|---|
+| `tgm/flow-intelligence` | 1 |
+| `tgm/holders` | 5 |
+| `smart-money/netflow` | 5 |
+| `v1beta1/historical-top-holders` | 25 |
+| `profiler/address/labels` | **100** |
+
+**Labelling one wallet costs twenty holder pages.** `tgm/holders` returns
+`address_label` for every holder on the page for 5 credits; the per-wallet
+labels endpoint costs 100 for one. That is why `enrich` prefers holders and
+why the per-wallet path is a last resort, and it is not in the docs.
+
+**The free tier grants 10 credits a DAY** (`x-nansen-plan-notice`), resetting
+midnight UTC. One holder call is half of it. `NANSEN_DAY_CREDITS` therefore
+defaults to 10 rather than unlimited: an install nobody configured must not
+be able to spend past the free grant.
+
+**`x-nansen-credits-remaining` exists** and is the real budget signal — it
+survives a restart and counts credits spent elsewhere. `gate.note_balance`
+records it from every response.
+
+**"Insufficient credits" is a 403, which `core` classifies as UNSUPPORTED —
+a plan refusal. It is not one.** "You cannot afford this" and "your plan
+does not serve this chain" need different actions. `providers/nansen.py`
+re-classifies it as RATE_LIMITED, puts the provider in cooldown, and tells
+the gate to stop. The API rate-limits credit FAILURES on their own counter
+(`x-ratelimit-limit-credit-fails-minute: 10`), so a caller that keeps trying
+while broke gets throttled for being unable to pay — and an affordable
+endpoint is then blocked by an unaffordable one. Hence the gate refuses an
+unaffordable call BEFORE making it.
+
+**Verified working against the live API:** `tgm/holders` (ethereum and
+solana), `smart-money/netflow` (the singular path), `tgm/flow-intelligence`,
+and `v1beta1/tgm/historical-top-holders` with `as_of_date`. Every field the
+adapter reads was present in every response.

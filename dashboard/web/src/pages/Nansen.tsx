@@ -83,7 +83,13 @@ interface UsageDoc {
   dollars: null;
   why_no_dollars: string;
   settings: Record<string, number> | null;
-  counters: Record<string, unknown> | null;
+  counters: {
+    remaining?: number | null; plan_notice?: string | null;
+    exhausted?: boolean; day_credits?: number;
+    day_credit_ceiling?: number | null;
+    measured_costs?: Record<string, number> | null;
+    cost_note?: string; plan_note?: string;
+  } | null;
   refusals: Record<string, string> | null;
 }
 
@@ -232,6 +238,38 @@ export default function Nansen() {
                 ])}
               />
             )}
+            {/* The balance the PROVIDER reports, not one this process
+                counted. It survives a restart and accounts for credits
+                spent elsewhere, which is why it is the number shown. */}
+            <div className="stats">
+              <Stat label="Credits remaining" big
+                    tone={u.counters?.exhausted ? "warn" : undefined}
+                    value={<span>{u.counters?.remaining == null
+                      ? "not yet known"
+                      : Math.round(u.counters.remaining)}</span>}
+                    hint="reported by the provider on its own responses" />
+              <Stat label="Spent today"
+                    value={<span>{Math.round(
+                      Number(u.counters?.day_credits ?? 0))}</span>}
+                    hint={`of a ${u.counters?.day_credit_ceiling
+                      ?? "—"} credit ceiling`} />
+            </div>
+            {u.counters?.plan_notice && (
+              <p className="col-note">{u.counters.plan_notice}</p>
+            )}
+            <p className="col-note">{u.counters?.plan_note}</p>
+            <Table
+              dense
+              head={["Endpoint", "Credits per call"]}
+              rows={Object.entries(u.counters?.measured_costs ?? {})
+                .sort((a, b) => b[1] - a[1])
+                .map(([k, v]) => [
+                  <span key="k">{words(k)}</span>,
+                  <b key="v">{v}</b>,
+                ])}
+              empty="No cost has been measured yet."
+            />
+            <p className="col-note">{u.counters?.cost_note}</p>
             <div className="gap-note">
               <b>No dollar figure appears on this page.</b>{" "}
               {u.why_no_dollars}

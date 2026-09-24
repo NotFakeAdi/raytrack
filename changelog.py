@@ -16,6 +16,35 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.217",
+        "headline": "The bot can now investigate something and show its working",
+        "added": [
+            "<b>An investigation writes down what it read, what it could "
+            "NOT read, and what follows from both.</b> Every number on the "
+            "page can be opened to see where it came from and when. It is "
+            "switched off, and it cannot send an alert.",
+            "<b>What it could not find out is a column of its own.</b> A "
+            "thing the bot could not check is never quietly counted "
+            "against a token — it lowers the coverage figure shown "
+            "beside every conclusion instead.",
+            "<b>It checks itself before concluding.</b> Twelve questions, "
+            "including whether it used anything it only learned later. A "
+            "failed check withdraws the conclusion rather than adding a "
+            "warning nobody reads.",
+            "<b>Where two sources disagree, both are shown.</b> Nothing is "
+            "averaged and neither wins for being newer or paid for.",
+            "<b>Every investigation is bounded.</b> A fixed number of "
+            "lookups and a time limit, and it says which limit stopped it "
+            "— so \"nothing found\" and \"stopped looking\" are "
+            "never the same answer.",
+        ],
+        "fixed": [
+            "<b>Alerts, scans and everything already working are "
+            "untouched.</b> The new layer only reads, runs on its own, and "
+            "can be deleted without the bot noticing.",
+        ],
+    },
+    {
         "version": "2026.09.25.216",
         "headline": "The outside service now refuses a call it cannot pay for",
         "fixed": [

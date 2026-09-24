@@ -60,12 +60,14 @@ _autonomous_worker: asyncio.Task | None = None
 _patterns_worker: asyncio.Task | None = None
 _learning_worker: asyncio.Task | None = None
 _nansen_worker: asyncio.Task | None = None
+_agent_worker: asyncio.Task | None = None
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     global client, _worker, _deploy_worker, _autonomous_worker
     global _patterns_worker, _learning_worker, _nansen_worker
+    global _agent_worker
     db.init()
     store.load_settings()
     # The durable store, opened and migrated on every boot. Idempotent, and it
@@ -157,6 +159,10 @@ async def lifespan(_: FastAPI):
     # loop inside it returns immediately while the switch is off, so
     # "is it running" and "is it enabled" stay two separate questions.
     _nansen_worker = asyncio.create_task(nansen_worker())
+    # The newest layer and the most optional. DISABLED by default: the
+    # task exists and its loop returns immediately, so "is it running"
+    # and "is it switched on" stay two separate questions.
+    _agent_worker = asyncio.create_task(agent_worker())
     yield
     if _patterns_worker:
         _patterns_worker.cancel()
@@ -164,6 +170,8 @@ async def lifespan(_: FastAPI):
         _learning_worker.cancel()
     if _nansen_worker:
         _nansen_worker.cancel()
+    if _agent_worker:
+        _agent_worker.cancel()
     if _autonomous_worker:
         _autonomous_worker.cancel()
     _backfill_worker.cancel()
@@ -2150,6 +2158,15 @@ try:
         print("[admin] nansen routes unavailable:",
               type(_e).__name__, str(_e)[:120])
 
+    # Its own try again. Each optional layer must cost the dashboard
+    # nothing when it is absent, including the layers beside it.
+    try:
+        from dashboard.agent_api import router as _agent_router
+        app.include_router(_agent_router)
+    except Exception as _e:                                  # noqa: BLE001
+        print("[admin] agent routes unavailable:",
+              type(_e).__name__, str(_e)[:120])
+
     @app.middleware("http")
     async def _admin_latency(request: Request, call_next):
         """Part 58: dashboard API latency per route template."""
@@ -2258,6 +2275,33 @@ def _patterns_health() -> dict:
         return _patterns.health()
     except Exception as e:                                   # noqa: BLE001
         return {"error": type(e).__name__}
+
+
+async def agent_worker() -> None:
+    """The investigation agent's loop. Additive, and off by default.
+
+    Wrapped like every other worker here. It reads rows this bot already
+    wrote, weighs them with the assessor the engine already uses, and
+    writes an investigation record. It has no alert seam, cannot activate
+    a model or a pattern, and cannot execute anything.
+    """
+    try:
+        from agent import worker as _agent
+        await _agent.worker()
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:                                   # noqa: BLE001
+        print("[agent worker]", type(e).__name__, redact(e)[:160])
+
+
+def _agent_health() -> dict:
+    """Never let the newest layer break the one window into the bot."""
+    try:
+        from agent import worker as _agent
+        return _agent.health()
+    except Exception as e:                                   # noqa: BLE001
+        return {"error": type(e).__name__, "enabled": False,
+                "mode": "DISABLED"}
 
 
 async def nansen_worker() -> None:
@@ -2551,6 +2595,10 @@ async def health():
         # autonomous block is: "off" and "on but finding nothing" look
         # identical from outside and are completely different problems.
         "nansen":      _nansen_health(),
+        # Reported even when disabled, for the reason every other block
+        # here is: "off" and "on and finding nothing" are different
+        # problems that look identical from outside.
+        "agent":       _agent_health(),
     }
     if state["lockdown"]:
         missing.append("LOCKDOWN IS ON (only the home rooms answer)")

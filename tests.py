@@ -36028,8 +36028,21 @@ def test_the_learning_layer_is_additive_and_the_alert_path_cannot_reach_it():
                 body = fh.read()
             if re.search(r"(FROM|JOIN|UPDATE)\s+learning_predictions", body):
                 readers.append(path)
+    # Phase 6 gave the investigation agent a READER, deliberately: §9 says
+    # it may read a shadow prediction as attributed evidence. What it may
+    # not do is act on one, and that is asserted below rather than by the
+    # absence of a SELECT.
+    allowed = {os.path.join(".", "agent", "tools.py")}
     check("and no module outside the layer reads the prediction log",
-          readers, [])
+          [p for p in readers if p not in allowed], [])
+
+    with open("agent/tools.py", encoding="utf-8") as fh:
+        body = fh.read()
+    check("the agent only reads it", bool(re.search(
+        r"(UPDATE|INSERT INTO|DELETE FROM)\s+learning_predictions", body)),
+        False)
+    check("and marks what it reads as SHADOW",
+          '"status": "SHADOW"' in body or 'status="SHADOW"' in body, True)
 
 
 # ============================================================================
@@ -38832,6 +38845,862 @@ def test_nansen_health_answers_when_the_layer_is_missing_entirely():
     check("with no key anywhere in it",
           "NANSEN_API_KEY" in repr(got.get("env") or []), True)
     check("but no value", "nk_" in repr(got), False)
+
+
+
+# ============================================================== phase 6 =====
+#
+# The investigation agent. Every test here is a way it could quietly start
+# claiming more than it read.
+
+def _agent_store(name: str):
+    from agent import memory, worker as aw, reason
+    now = _eval_store(name)
+    aw.reset_for_tests()
+    reason.reset_for_tests()
+    return now
+
+
+def _agent_on(mode: str = "SHADOW", **extra):
+    return _with_env(AGENT_ENABLED="1", AGENT_MODE=mode, **extra)
+
+
+def test_the_agent_is_disabled_by_default_and_a_pass_does_nothing():
+    """§38: infrastructure ships off, is verified, then switched on.
+
+    Two switches rather than one, matching the Nansen layer. Somebody
+    setting AGENT_MODE to read the code must not thereby start it.
+    """
+    import asyncio
+    from agent import contract as ac, worker as aw
+
+    _agent_store("ag_off")
+    with _with_env(AGENT_ENABLED=None, AGENT_MODE="CONTROLLED"):
+        check("the switch is off", ac.enabled(), False)
+        check("and the mode is DISABLED whatever AGENT_MODE says",
+              ac.mode(), ac.DISABLED)
+        check("a candidate cannot be produced",
+              ac.may_alert_candidate(), False)
+
+        loop = asyncio.new_event_loop()
+        try:
+            got = loop.run_until_complete(aw.pass_once())
+        finally:
+            loop.close()
+        check("a pass reads nothing", got.get("state"), "OFF")
+        check("and names the switch", "AGENT_ENABLED" in got["why"], True)
+        check("nothing was investigated", got.get("investigations"), 0)
+
+
+def test_an_unknown_or_unauthorised_tool_is_refused_not_called():
+    """The registry IS the authorisation boundary (§31).
+
+    A planner bug must be a refusal, not an arbitrary function call, and
+    the refusal must be a fact on the record rather than a silent gap.
+    """
+    from agent import budget as ab, tools as T
+
+    _agent_store("ag_registry")
+    run = ab.Run()
+    got = run.call("definitely_not_a_tool", chain="solana", token="x")
+    check("an unknown tool returns a fact, not an exception",
+          isinstance(got, list) and len(got) == 1, True)
+    check("and the fact is UNAVAILABLE", got[0]["data_state"], "UNAVAILABLE")
+    check("the refusal is counted by name",
+          run.refusals.get("UNKNOWN_TOOL"), 1)
+    check("no call was spent", run.calls, 0)
+    check("and it is on the log",
+          [e["state"] for e in run.log], ["REFUSED"])
+    check("every registered tool declares what it costs",
+          all(set(("provider", "nansen", "point_in_time")) <= set(t)
+              for t in T.REGISTRY.values()), True)
+
+
+def test_the_tool_budget_is_enforced_and_names_the_ceiling_that_stopped_it():
+    """"No data" and "we stopped looking" must never look the same."""
+    from agent import budget as ab
+
+    _agent_store("ag_budget")
+    run = ab.Run({"max_steps": 9, "max_tool_calls": 2, "max_duration_s": 30,
+                  "max_repeated_tool": 9, "max_provider_calls": 0,
+                  "max_nansen_calls": 0, "max_context_items": 50,
+                  "max_funding_hops": 1})
+    for i in range(5):
+        run.call("get_token", chain="solana", token="So%s" % str(i) * 30)
+    check("the ceiling was obeyed", run.calls, 2)
+    check("and it says which one stopped it", run.stopped, "max_tool_calls")
+    rep = run.report()
+    check("the report admits it did not finish", rep["within_budget"], False)
+    check("with the refusals counted",
+          rep["refused"].get("MAX_TOOL_CALLS"), 3)
+
+    # A repeat ceiling is separate: the same tool over and over is a
+    # different failure from many different tools.
+    run2 = ab.Run({**run.limits, "max_tool_calls": 50, "max_repeated_tool": 2})
+    for i in range(5):
+        run2.call("get_token", chain="solana", token="So%s" % str(i) * 30)
+    check("the repeat ceiling stops one tool looping", run2.calls, 2)
+    check("named separately", run2.refusals.get("MAX_REPEATED_TOOL"), 3)
+
+
+def test_the_agent_spends_no_provider_or_nansen_call_by_default():
+    """A default investigation reads stored records and costs nothing."""
+    import socket
+    from agent import contract as ac, plan
+
+    _agent_store("ag_free")
+    b = ac.budget()
+    check("the provider ceiling defaults to zero", b["max_provider_calls"], 0)
+    check("and the Nansen ceiling too", b["max_nansen_calls"], 0)
+
+    real = socket.socket
+    socket.socket = _no_socket
+    try:
+        with _agent_on():
+            inv = plan.investigate("token", "So" + "n" * 30, "solana",
+                                   trigger="TEST")
+    finally:
+        socket.socket = real
+    check("a whole investigation ran with the network removed",
+          inv["status"], ac.COMPLETED)
+    check("no provider call was made", inv["budget"]["provider_calls"], 0)
+    check("nor a Nansen one", inv["budget"]["nansen_calls"], 0)
+
+
+def test_every_fact_the_agent_holds_carries_its_provenance():
+    """A sentence cannot be checked. A fact with a source can."""
+    from agent import plan
+
+    _agent_store("ag_prov")
+    with _agent_on():
+        inv = plan.investigate("token", "So" + "p" * 30, "solana",
+                               trigger="TEST")
+    facts = inv["facts"]
+    check("facts were gathered", len(facts) > 0, True)
+    for f in facts:
+        check(f"{f['fact']} names a source", bool(f.get("source")), True)
+        check(f"{f['fact']} carries a data state",
+              f.get("data_state") in ("AVAILABLE", "PARTIAL", "UNKNOWN",
+                                      "UNAVAILABLE", "STALE"), True)
+    check("nothing is a free-text blob",
+          all(isinstance(f.get("fact"), str) for f in facts), True)
+
+
+def test_an_identical_tool_call_is_coalesced_within_one_investigation():
+    """The same question asked twice is one answer, not two reads."""
+    from agent import budget as ab
+
+    _agent_store("ag_coalesce")
+    run = ab.Run()
+    a = run.call("get_token", chain="solana", token="So" + "c" * 30)
+    b = run.call("get_token", chain="solana", token="So" + "c" * 30)
+    check("one call was spent", run.calls, 1)
+    check("the second was coalesced", run.cache_hits, 1)
+    check("and returned the same answer", a is b, True)
+    check("a DIFFERENT argument is a different question",
+          (run.call("get_token", chain="solana", token="So" + "d" * 30)
+           is not None and run.calls), 2)
+
+
+def test_a_tool_that_raises_does_not_corrupt_the_investigation():
+    """One bad tool is one UNAVAILABLE fact and one line in the log."""
+    from agent import budget as ab, plan, tools as T
+
+    _agent_store("ag_badtool")
+    real = T.REGISTRY["get_market"]["fn"]
+
+    def explode(**kw):
+        raise RuntimeError("the store fell over")
+
+    T.REGISTRY["get_market"]["fn"] = explode
+    try:
+        with _agent_on():
+            inv = plan.investigate("token", "So" + "b" * 30, "solana",
+                                   trigger="TEST")
+    finally:
+        T.REGISTRY["get_market"]["fn"] = real
+
+    check("the investigation still finished", inv["status"], "COMPLETED")
+    check("and still reached a decision", bool(inv["decision"]), True)
+    check("the failure is counted", inv["budget"]["errors"] >= 1, True)
+    check("and is on the tool log",
+          any(e["state"] == "ERROR" for e in inv["tool_log"]), True)
+
+
+def test_a_fact_the_bot_learned_after_t0_cannot_enter_a_past_investigation():
+    """THE check the whole point-in-time story rests on.
+
+    A fact retrieved after the reference time was not available then.
+    Letting one in would make a historical investigation a description of
+    the answer, and it would be invisible -- the numbers would simply look
+    unusually good.
+    """
+    from agent import contract as ac, selfcheck
+
+    _agent_store("ag_future")
+    t0 = 1_700_000_000
+    inv = {
+        "reference_ts": t0, "is_historical": True,
+        "facts": [
+            {"fact": "nansen_smart_money_holders", "value": 4,
+             "source": "NANSEN", "record": "nansen_facts",
+             "data_state": "AVAILABLE", "knowledge_ts": t0 + 86400},
+        ],
+        "adverse": [], "unknown": [], "conflicts": [], "summary_lines": [],
+        "budget": {"within_budget": True},
+    }
+    got = selfcheck.run(inv)
+    check("the check fails", got["checks"]["future_information"]["passed"],
+          False)
+    check("and it is fatal", "future_information" in got["fatal"], True)
+    check("the offender is named",
+          got["checks"]["future_information"]["offenders"],
+          ["nansen_smart_money_holders"])
+
+    decision, why = selfcheck.degrade(ac.WATCH, got)
+    check("a positive reading is withdrawn", decision, ac.BLOCKED)
+    check("with the reason kept",
+          "did not have at the reference time" in why, True)
+
+
+def test_a_current_reading_cannot_stand_in_for_a_historical_one():
+    """The quiet version of the same leak.
+
+    `wallets` and the market block are mutated in place: they say what is
+    true now however they are asked for. Using one for a past moment is
+    look-ahead with no timestamp to catch it, so the tools mark themselves
+    and the check reads the mark.
+    """
+    from agent import contract as ac, selfcheck, tools as T
+
+    _agent_store("ag_current")
+    check("the market tool declares it cannot do point-in-time",
+          T.REGISTRY["get_market"]["point_in_time"], False)
+    check("and so does the wallet row tool",
+          T.REGISTRY["get_wallet"]["point_in_time"], False)
+
+    inv = {
+        "reference_ts": 1_700_000_000, "is_historical": True,
+        "facts": [{"fact": "market_cap_usd", "value": 900_000.0,
+                   "source": "RAYTRACK", "record": "market",
+                   "data_state": "AVAILABLE", "current_only": True}],
+        "adverse": [], "unknown": [], "conflicts": [], "summary_lines": [],
+        "budget": {"within_budget": True},
+    }
+    got = selfcheck.run(inv)
+    check("the check fails for a historical investigation",
+          got["checks"]["current_for_historical"]["passed"], False)
+    check("and it is fatal", "current_for_historical" in got["fatal"], True)
+    check("the reading is withdrawn rather than downgraded",
+          selfcheck.degrade(ac.INVESTIGATE, got)[0], ac.BLOCKED)
+
+    # The SAME fact in a CURRENT investigation is fine: it describes now,
+    # and now is what was asked about.
+    inv["is_historical"] = False
+    check("a current reading in a current investigation passes",
+          selfcheck.run(inv)["checks"]["current_for_historical"]["passed"],
+          True)
+
+    # AND the check must not fire on a mutable source that answered
+    # NOTHING. It carries no value into the reading, so flagging it would
+    # block every historical investigation that merely asked -- which is a
+    # check that fires on everything and therefore says nothing. Found by
+    # opening a seeded historical investigation in a browser.
+    inv["is_historical"] = True
+    inv["facts"] = [{"fact": "market_cap_usd", "value": None,
+                     "source": "RAYTRACK", "record": "market",
+                     "data_state": "UNKNOWN", "current_only": True}]
+    inv["unknown"] = list(inv["facts"])
+    got = selfcheck.run(inv)
+    check("an UNKNOWN current reading does not block a historical run",
+          got["checks"]["current_for_historical"]["passed"], True)
+    check("and nothing fatal is raised by it", got["fatal"], [])
+
+
+def test_an_unreadable_axis_never_becomes_evidence_against_the_subject():
+    """A wallet nobody could read is not a suspicious wallet."""
+    from agent import contract as ac, plan, selfcheck
+
+    _agent_store("ag_unknown")
+    with _agent_on():
+        inv = plan.investigate("token", "So" + "u" * 30, "solana",
+                               trigger="TEST")
+    unknown_names = {f["fact"] for f in inv["unknown"]}
+    adverse_names = {f["fact"] for f in inv["adverse"]}
+    check("nothing unreadable is in the adverse column",
+          sorted(unknown_names & adverse_names), [])
+    check("the unknowns are kept as their own column",
+          len(inv["unknown"]) > 0, True)
+    check("and the check agrees",
+          inv["self_check"]["checks"]["unknown_as_negative"]["passed"], True)
+
+    # And the check actually catches it when it happens.
+    bad = {"reference_ts": 0, "facts": [
+        {"fact": "deployer", "value": None, "source": "RAYTRACK",
+         "record": "deployments", "data_state": "UNAVAILABLE"}],
+        "adverse": [{"fact": "deployer"}], "unknown": [], "conflicts": [],
+        "summary_lines": [], "budget": {"within_budget": True}}
+    got = selfcheck.run(bad)
+    check("an unreadable axis in the adverse column is caught",
+          got["checks"]["unknown_as_negative"]["passed"], False)
+    check("and degrading it does not leave a conclusion standing",
+          selfcheck.degrade(ac.ALERT_CANDIDATE, got)[0],
+          ac.INSUFFICIENT_EVIDENCE)
+
+
+def test_a_shadow_model_output_is_attributed_and_never_stated_as_a_chance():
+    """§9. A fitted function's output is not a probability of anything.
+
+    Calling 0.72 a "72% chance this token is good" requires a calibration
+    on a holdout that nobody has demonstrated, and the sentence is far
+    easier to write than the calibration.
+    """
+    from agent import selfcheck, tools as T
+    from learning import contract as lc
+
+    now = _agent_store("ag_model")
+    from data import engine as dbe
+    dbe.execute(
+        "INSERT INTO learning_examples(example_key,dataset_version,chain,"
+        "origin,entity_type,entity_id,token,as_of_world,reference_ts,"
+        "eligibility,data_state,created_at,updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("agk", 1, "solana", "scan", "TOKEN", "So" + "m" * 30,
+         "So" + "m" * 30, "KNOWLEDGE", now - 86400, "ELIGIBLE", "AVAILABLE",
+         now, now), write=True)
+    ex = dbe.scalar("SELECT id AS n FROM learning_examples WHERE "
+                    "example_key=?", ("agk",), default=0)
+    dbe.execute(
+        "INSERT INTO learning_predictions(model_id,example_id,model_key,"
+        "target,horizon,reference_ts,prediction,probability,band,"
+        "feature_version,dataset_version,predicted_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        (1, ex, "m1", "up_24h", "24h", now - 86400, 1, 0.72, "high",
+         lc.FEATURE_SCHEMA_VERSION, lc.DATASET_VERSION, now), write=True)
+
+    facts = T.get_model_predictions("solana", "So" + "m" * 30,
+                                    reference_ts=now)
+    check("the prediction was found", len(facts), 1)
+    f = facts[0]
+    check("it is attributed to the MODEL", f["source"], "MODEL")
+    check("it names the model", f["model"], "m1")
+    check("and says it is shadow", f["status"], "SHADOW")
+    check("and refuses to call itself a probability of anything",
+          "Not a probability of anything" in f["why"], True)
+
+    said = {"reference_ts": now, "facts": facts, "adverse": [],
+            "unknown": [], "conflicts": [],
+            "summary_lines": ["There is a 72% chance this token goes up."],
+            "budget": {"within_budget": True}}
+    got = selfcheck.run(said)
+    check("a summary that states it as a chance is caught",
+          got["checks"]["overstated_model"]["passed"], False)
+    check("and that is fatal", "overstated_model" in got["fatal"], True)
+
+
+def test_a_nansen_label_does_not_become_a_universal_positive():
+    """A label is evidence with a source, and an absent one is not a
+    negative finding."""
+    from agent import tools as T
+
+    now = _agent_store("ag_nansen_label")
+    facts = T.get_nansen_enrichment("solana", "So" + "l" * 30,
+                                    reference_ts=now)
+    check("something came back", len(facts) >= 1, True)
+    f = facts[0]
+    check("an absent Nansen answer is UNKNOWN, not a verdict",
+          f["data_state"] in ("UNKNOWN", "UNAVAILABLE"), True)
+    check("and it is attributed", f["source"], "NANSEN")
+    check("no value was invented", f["value"], None)
+
+
+def test_a_high_fanout_funder_is_not_turned_into_a_relationship():
+    """§15. A funder of hundreds is infrastructure.
+
+    Two wallets sharing an exchange hot wallet share nothing: exchanges
+    fund millions of addresses, and counting that as a link would make
+    every wallet related to every other.
+    """
+    from agent import tools as T
+
+    now = _agent_store("ag_fanout")
+    from data import engine as dbe, repo
+    hub = "So" + "H" * 30
+    target = "So" + "T" * 30
+    # One ordinary funder, and one that has funded 600 addresses.
+    repo.record_funding("solana", {"src": "So" + "P" * 30, "dst": target,
+                                   "sig": "agf1", "ts": now - 7200,
+                                   "usd": 200.0, "kind": "transfer"})
+    repo.record_funding("solana", {"src": hub, "dst": target, "sig": "agf2",
+                                   "ts": now - 7100, "usd": 50.0,
+                                   "kind": "transfer"})
+    rows = [("solana", hub, "So%s" % str(i).rjust(30, "z"), "agh%s" % i,
+             now - 9000, 0.0) for i in range(600)]
+    dbe.executemany(
+        "INSERT INTO funding_edges(chain,src,dst,tx_hash,ts,usd,confidence) "
+        "VALUES(?,?,?,?,?,?,'high')", rows, write=True)
+
+    facts = T.get_funding_graph("solana", target, reference_ts=now)
+    private = next(f for f in facts
+                   if f["fact"] == "funding_private_sources")
+    check("the high fan-out source was dropped",
+          private["dropped_high_fanout"], 1)
+    check("leaving the one that means something", private["value"], 1)
+    check("and the reason is recorded",
+          "infrastructure" in private["why"], True)
+
+
+def test_a_cash_out_to_an_exchange_is_not_funding_from_one():
+    """The bug `repo.service_flags` was fixed for, held at this layer too.
+
+    `funding_edges.is_exchange` is about the SOURCE. The agent's tool reads
+    only rows where the subject was the DESTINATION, so a wallet sending
+    money TO an exchange cannot appear as one funded BY it.
+    """
+    from agent import tools as T
+
+    now = _agent_store("ag_cashout")
+    from data import repo
+    w = "So" + "C" * 30
+    ex = "So" + "X" * 30
+    # The wallet sends TO the exchange. Nothing funded it.
+    repo.record_funding("solana", {"src": w, "dst": ex, "sig": "agc1",
+                                   "ts": now - 3600, "usd": 5000.0,
+                                   "kind": "transfer"})
+    facts = T.get_funding_graph("solana", w, reference_ts=now)
+    check("no funding source was found for the sender",
+          facts[0]["data_state"], "UNKNOWN")
+    check("and it says so rather than reporting the exchange",
+          "no funding edge" in facts[0]["why"], True)
+
+    # The other direction IS funding, and is reported as such.
+    repo.record_funding("solana", {"src": ex, "dst": w, "sig": "agc2",
+                                   "ts": now - 1800, "usd": 100.0,
+                                   "kind": "transfer"})
+    facts = T.get_funding_graph("solana", w, reference_ts=now)
+    total = next(f for f in facts if f["fact"] == "funding_sources")
+    check("now there is one", total["value"], 1)
+    check("and the edges read are the ones where it RECEIVED",
+          "DESTINATION" in total["why"], True)
+
+
+def test_a_funding_hop_bound_cannot_be_argued_upward():
+    """One hop by default. Two hops through a service reaches most of a
+    chain, which is why the ceiling is a ceiling and not a suggestion."""
+    from agent import contract as ac, tools as T
+
+    now = _agent_store("ag_hops")
+    check("the default is one hop", ac.budget()["max_funding_hops"], 1)
+    facts = T.get_funding_graph("solana", "So" + "h" * 30,
+                                reference_ts=now, hops=9)
+    hop_fact = [f for f in facts if f.get("hops") is not None]
+    if hop_fact:
+        check("a caller asking for nine gets one", hop_fact[0]["hops"], 1)
+    else:
+        check("nothing was found, and no hop was taken",
+              facts[0]["data_state"], "UNKNOWN")
+
+
+def test_a_relationship_drawn_after_t0_is_excluded_from_a_past_reading():
+    """`first_observed` is when THIS BOT drew the link."""
+    from agent import tools as T
+
+    now = _agent_store("ag_rel_time")
+    from intel import relations as rel
+    from data import engine as dbe
+    a, b = "So" + "A" * 30, "So" + "B" * 30
+    rel.record("solana", a, b, "funded", 70.0, confidence="likely",
+               evidence={"why": "t"})
+    drawn = dbe.scalar("SELECT first_observed AS n FROM wallet_relationships "
+                       "LIMIT 1", default=0)
+
+    past = T.get_wallet_relationships("solana", a, reference_ts=drawn - 60)
+    check("a link drawn later is not in an earlier reading",
+          past[0]["data_state"], "UNKNOWN")
+    check("and the reason names the stamp",
+          "at or before the reference time" in past[0]["why"], True)
+
+    later = T.get_wallet_relationships("solana", a, reference_ts=drawn + 60)
+    check("and it IS in a later one", later[0]["value"], 1)
+
+
+def test_a_cluster_joined_after_t0_is_excluded_too():
+    """Same rule, different table: `cluster_members.observed_at`."""
+    from agent import tools as T
+
+    now = _agent_store("ag_cluster_time")
+    from intel import relations as rel
+    from data import engine as dbe
+    a, b = "So" + "D" * 30, "So" + "E" * 30
+    rel.save_cluster("solana", {"kind": "funded_by_one", "score": 70.0,
+                                "size": 2, "members": [a, b],
+                                "evidence": {"why": "t"}})
+    seen = dbe.scalar("SELECT observed_at AS n FROM cluster_members LIMIT 1",
+                      default=0)
+    check("a membership seen later is not in an earlier reading",
+          T.get_cluster("solana", a,
+                        reference_ts=seen - 60)[0]["data_state"], "UNKNOWN")
+    check("and it is in a later one",
+          T.get_cluster("solana", a, reference_ts=seen + 60)[0]["value"], 1)
+
+
+def test_a_contradiction_is_carried_and_never_silently_resolved():
+    """§17. Two sources differing IS the finding."""
+    from agent import contract as ac, plan
+
+    _agent_store("ag_conflict")
+    facts = [
+        {"fact": "scan_notable_wallets", "value": 0, "source": "RAYTRACK",
+         "record": "discovery_runs", "data_state": "AVAILABLE"},
+        {"fact": "nansen_labelled_holders", "value": 3, "source": "NANSEN",
+         "record": "nansen_labels", "data_state": "AVAILABLE"},
+    ]
+    got = plan._conflicts(facts)
+    check("the disagreement is recorded", len(got), 1)
+    check("both sides are kept",
+          (got[0]["a"]["source"], got[0]["b"]["source"]),
+          ("RAYTRACK", "NANSEN"))
+    check("and neither is chosen", got[0]["resolution"],
+          ac.CONFLICT_NOT_COMPARABLE)
+    check("with the reason stated",
+          "Both can be true at once" in got[0]["why"], True)
+
+    # Two readings of the SAME fact that differ have no such excuse.
+    same = [
+        {"fact": "holder_count", "value": 40, "source": "RAYTRACK",
+         "record": "market", "data_state": "AVAILABLE"},
+        {"fact": "holder_count", "value": 900, "source": "NANSEN",
+         "record": "tgm/holders", "data_state": "AVAILABLE"},
+    ]
+    got = plan._conflicts(same)
+    check("a genuine disagreement is UNRESOLVED",
+          got[0]["resolution"], ac.CONFLICT_UNRESOLVED)
+    check("and says nothing decided between them",
+          "nothing here decides" in got[0]["why"], True)
+
+
+def test_an_alert_candidate_never_becomes_a_production_alert():
+    """§26. The candidate is a row. It waits for the existing gate.
+
+    And in SHADOW it is not even produced: the reading is recorded as
+    INVESTIGATE with the withholding stated, so nobody reads a missing
+    candidate as an absence of evidence.
+    """
+    import os
+    import re
+    from agent import contract as ac
+
+    _agent_store("ag_candidate")
+    with _with_env(AGENT_ENABLED="1", AGENT_MODE="SHADOW"):
+        check("shadow may not produce a candidate",
+              ac.may_alert_candidate(), False)
+    with _with_env(AGENT_ENABLED="1", AGENT_MODE="CONTROLLED"):
+        check("controlled may", ac.may_alert_candidate(), True)
+
+    # Nothing in the package can send anything.
+    for path in ("agent/plan.py", "agent/worker.py", "agent/tools.py",
+                 "agent/memory.py", "agent/budget.py", "agent/selfcheck.py",
+                 "dashboard/agent_api.py"):
+        with open(path, encoding="utf-8") as fh:
+            body = fh.read()
+        for banned in ("send_message", "broadcast", "ALERT_SINK",
+                       "_hand_off", "telegram", "execute_trade"):
+            check(f"{path} does not reach {banned}",
+                  banned in body.lower() if banned.islower()
+                  else banned in body, False)
+
+
+def test_the_agent_cannot_reach_the_production_alert_path():
+    """The same wall every additive layer here stands behind."""
+    import os
+    import re
+
+    _agent_store("ag_isolation")
+    roots = ["audit", "flows.py", "commands.py",
+             "services/wallet_discovery.py", "services/watch_service.py"]
+    offenders = []
+    for root in roots:
+        paths = ([os.path.join(root, f) for f in os.listdir(root)
+                  if f.endswith(".py")] if os.path.isdir(root)
+                 else [root] if os.path.exists(root) else [])
+        for path in paths:
+            with open(path, encoding="utf-8", errors="ignore") as fh:
+                body = fh.read()
+            for n, line in enumerate(body.split("\n"), 1):
+                if re.match(r"^(from|import)\s+agent\b", line.strip()):
+                    offenders.append(f"{path}:{n}")
+            for table in ("agent_investigations", "agent_tool_calls",
+                          "agent_evidence"):
+                if table in body:
+                    offenders.append(f"{path}: reads {table}")
+    check("no alert-path module imports the agent or reads its tables",
+          offenders, [])
+
+
+def test_an_investigation_is_idempotent_and_survives_a_restart():
+    """§33. The lease is what makes a restart safe.
+
+    A worker that died mid-pass leaves a row nobody would otherwise pick
+    up. It goes back to the queue, and after its attempts it EXPIRES --
+    which is a state somebody can look at, unlike an infinite retry.
+    """
+    from data import engine as dbe
+    from agent import contract as ac, memory, worker as aw
+
+    now = _agent_store("ag_restart")
+    with _agent_on():
+        first = aw.enqueue("token", "So" + "r" * 30, "solana",
+                           reference_ts=now, now=now)
+        again = aw.enqueue("token", "So" + "r" * 30, "solana",
+                           reference_ts=now, now=now)
+    check("the second enqueue finds the first", again["id"], first["id"])
+    check("and says so", again["existing"], True)
+    check("one row, not two",
+          dbe.scalar("SELECT COUNT(*) AS n FROM agent_investigations",
+                     default=0), 1)
+
+    # Simulate a worker that took it and died.
+    dbe.execute("UPDATE agent_investigations SET status=?, lease_until=?, "
+                "attempts=? WHERE id=?",
+                (ac.RUNNING, now - 10, 1, first["id"]), write=True)
+    memory.expire(now)
+    check("an expired lease goes back to the queue",
+          dbe.scalar("SELECT status AS n FROM agent_investigations WHERE "
+                     "id=?", (first["id"],), default=""), ac.PENDING)
+
+    dbe.execute("UPDATE agent_investigations SET status=?, lease_until=?, "
+                "attempts=? WHERE id=?",
+                (ac.RUNNING, now - 10, memory.MAX_ATTEMPTS, first["id"]),
+                write=True)
+    memory.expire(now)
+    check("past its attempts it EXPIRES rather than retrying for ever",
+          dbe.scalar("SELECT status AS n FROM agent_investigations WHERE "
+                     "id=?", (first["id"],), default=""), ac.EXPIRED)
+
+
+def test_a_prior_investigation_is_reused_only_where_it_still_means_something():
+    """§19: do not blindly reuse stale facts."""
+    from agent import contract as ac, memory
+
+    now = _agent_store("ag_reuse")
+    base = {"status": ac.COMPLETED, "agent_version": ac.AGENT_VERSION,
+            "completed_at": now, "is_historical": 0}
+    check("a fresh current reading is reusable",
+          memory.reusable(base, now=now)["reuse"], True)
+    old = {**base, "completed_at": now - memory.REUSE_CURRENT_S - 60}
+    check("a stale current reading is not",
+          memory.reusable(old, now=now)["reuse"], False)
+    check("and says how old it is", "past the" in
+          memory.reusable(old, now=now)["why"], True)
+    hist = {**old, "is_historical": 1}
+    check("a historical reading does not go stale",
+          memory.reusable(hist, now=now)["reuse"], True)
+    other = {**base, "agent_version": ac.AGENT_VERSION + 1}
+    check("a different agent version is a different set of rules",
+          memory.reusable(other, now=now)["reuse"], False)
+    check("nothing reuses an unfinished one",
+          memory.reusable({**base, "status": ac.RUNNING},
+                          now=now)["reuse"], False)
+
+
+def test_the_agent_concludes_with_no_llm_and_says_which_it_used():
+    """§30. No LLM is configured, and the deterministic path is the real
+    one rather than a fallback nobody has run."""
+    from agent import plan, reason
+
+    _agent_store("ag_llm")
+    check("no reasoner is registered", reason.available(), False)
+    check("and the mode says so", reason.mode(), "DETERMINISTIC")
+    with _agent_on():
+        inv = plan.investigate("token", "So" + "z" * 30, "solana",
+                               trigger="TEST")
+    got = reason.summarise(inv)
+    check("it still produces a summary", bool(got["lines"]), True)
+    check("named as deterministic", got["mode"], "DETERMINISTIC")
+    check("and does not apologise for being one",
+          "it is what runs" in got["why"], True)
+    check("the summary is grounded in the facts gathered",
+          got["grounded_in"], len(inv["facts"]))
+
+
+def test_a_reasoner_cannot_add_a_fact_no_tool_returned():
+    """§28. A reasoner summarises; it never introduces evidence."""
+    from agent import plan, reason
+
+    _agent_store("ag_reasoner")
+    seen = {}
+
+    def fake(payload):
+        seen.update(payload)
+        return {"lines": ["I also found a hidden wallet."]}
+
+    reason.register(fake, name="fake")
+    try:
+        with _agent_on(AGENT_LLM="1"):
+            inv = plan.investigate("token", "So" + "y" * 30, "solana",
+                                   trigger="TEST")
+            got = reason.summarise(inv)
+        check("the reasoner was given facts, not a connection",
+              sorted(seen), ["conflicts", "decision", "facts",
+                             "must_not_claim", "reference_ts", "subject"])
+        check("it cannot see a database handle",
+              any("engine" in str(k) for k in seen), False)
+        check("its words are kept", got["lines"],
+              ["I also found a hidden wallet."])
+        check("but the deterministic summary is kept BESIDE them",
+              bool(got["deterministic_lines"]), True)
+        # The crucial part: nothing it said became a FACT.
+        names = {f["fact"] for f in inv["facts"]}
+        check("no fact was added by the reasoner",
+              "hidden wallet" in " ".join(names), False)
+    finally:
+        reason.reset_for_tests()
+
+
+def test_the_agent_never_claims_to_predict_or_to_know_who_anybody_is():
+    """The four sentences this layer must never be read as contradicting."""
+    from agent import contract as ac, plan
+
+    _agent_store("ag_claims")
+    with _agent_on():
+        inv = plan.investigate("token", "So" + "w" * 30, "solana",
+                               trigger="TEST")
+    text = " ".join(inv["summary_lines"]).lower()
+    for banned in ("will go", "guaranteed", "scam", "fraud", "criminal",
+                   "owned by", "this person"):
+        check(f"the summary never says {banned!r}", banned in text, False)
+    check("every disclaimer travels with the record",
+          len(inv["disclaimers"]), len(ac.DISCLAIMERS))
+    check("including that it is not predictive",
+          any("not a forecast" in d for d in inv["disclaimers"]), True)
+    check("and that coordination is not criminality",
+          any("not a claim about people" in d for d in inv["disclaimers"]),
+          True)
+
+
+def test_a_null_or_off_chain_subject_is_blocked_rather_than_investigated():
+    """A nameless subject is not an uninteresting one."""
+    from agent import contract as ac, plan
+
+    _agent_store("ag_null")
+    with _agent_on():
+        for chain, subject in (("solana", ""), ("polygon", "0x" + "a" * 40),
+                               ("", "So" + "q" * 30)):
+            inv = plan.investigate("token", subject, chain, trigger="TEST")
+            check(f"{chain or 'no chain'}/{subject[:6] or 'no subject'} is "
+                  f"blocked", inv["decision"], ac.BLOCKED)
+            check("  and no tool was called",
+                  inv["budget"]["tool_calls"], 0)
+
+
+def test_a_mixed_case_evm_subject_is_one_investigation_not_two():
+    """Chain is part of identity, and EVM addresses are lower-cased.
+
+    Solana's are NOT: base58 is case-sensitive and folding it corrupts
+    every mint.
+    """
+    from agent import memory
+
+    _agent_store("ag_case")
+    mixed = "0xAbCdEf" + "1" * 34
+    a = memory.run_key("ethereum", "token", mixed.lower(), 100)
+    b = memory.run_key("ethereum", "token", mixed.lower(), 100)
+    check("the same EVM address is one key", a, b)
+    sol = "So" + "K" * 30
+    check("a Solana address keeps its case",
+          memory.run_key("solana", "token", sol, 100)
+          != memory.run_key("solana", "token", sol.lower(), 100), True)
+    check("and a different chain is a different key",
+          memory.run_key("base", "token", mixed.lower(), 100) != a, True)
+    check("as is a different reference time",
+          memory.run_key("ethereum", "token", mixed.lower(), 200) != a, True)
+
+
+def test_the_agent_makes_no_unbounded_query():
+    """Every read in the package has a LIMIT or a grouped aggregate."""
+    import io
+    import re
+
+    _agent_store("ag_bounds")
+    offenders = []
+    for path in ("agent/tools.py", "agent/memory.py", "agent/worker.py"):
+        body = io.open(path, encoding="utf-8").read()
+        # Every SELECT that is not an aggregate must bound its rows.
+        for stmt in re.findall(r'"(SELECT [^"]*)"(?:\s*\n\s*"([^"]*)")*',
+                               body):
+            pass
+        text = body
+        for m in re.finditer(r'engine\.query\(', text):
+            window = text[m.start():m.start() + 700]
+            has_limit = "LIMIT" in window
+            grouped = "GROUP BY" in window
+            if not has_limit and not grouped:
+                offenders.append(f"{path}:{text[:m.start()].count(chr(10)) + 1}")
+    check("every multi-row read is bounded or grouped", offenders, [])
+
+
+def test_the_agent_health_block_answers_when_the_package_is_broken():
+    """/health is the one window into the bot. The newest layer must not
+    be able to close it."""
+    import app as _app
+    from agent import worker as aw
+
+    _agent_store("ag_health")
+    got = _app._agent_health()
+    check("health answers", isinstance(got, dict), True)
+    check("and reports disabled by default", got.get("enabled"), False)
+    check("with the mode named", got.get("mode"), "DISABLED")
+
+    real = aw.health
+    try:
+        aw.health = lambda: (_ for _ in ()).throw(RuntimeError("boom"))
+        got = _app._agent_health()
+        check("a raising layer does not break health",
+              got.get("error"), "RuntimeError")
+        check("and it still reports disabled", got.get("enabled"), False)
+    finally:
+        aw.health = real
+
+
+def test_every_agent_route_answers_with_the_layer_switched_off():
+    """The same 500 the Nansen router had, pinned before it happens twice."""
+    from fastapi.testclient import TestClient
+    import app as _app
+
+    _agent_store("ag_routes")
+    old = os.environ.get("ADMIN_API_TOKEN")
+    os.environ["ADMIN_API_TOKEN"] = "agent-local-only"
+    head = {"Authorization": "Bearer agent-local-only"}
+    try:
+        with TestClient(_app.app) as client:
+            for path in ("/admin/api/agent/health",
+                         "/admin/api/agent/investigations",
+                         "/admin/api/agent/tools"):
+                r = client.get(path, headers=head)
+                check(f"GET {path} answers", r.status_code, 200)
+                check("  and says the agent is off", r.json()["enabled"],
+                      False)
+            r = client.get("/admin/api/agent/investigation?id=999999",
+                           headers=head)
+            check("a missing investigation is a 404, not a 500",
+                  r.status_code, 404)
+            r = client.post("/admin/api/agent/investigate?subject_type=token"
+                            "&subject_id=So" + "v" * 30 + "&chain=solana",
+                            headers=head)
+            check("the enqueue route answers", r.status_code, 200)
+            check("and says it will sit in the queue",
+                  "queue" in (r.json().get("queued_only") or ""), True)
+            r = client.post("/admin/api/agent/investigate?subject_type=cheese"
+                            "&subject_id=x&chain=solana", headers=head)
+            check("a subject type nobody defined is refused",
+                  r.status_code, 400)
+            check("no token, no answer",
+                  client.get("/admin/api/agent/health").status_code, 401)
+    finally:
+        if old is None:
+            os.environ.pop("ADMIN_API_TOKEN", None)
+        else:
+            os.environ["ADMIN_API_TOKEN"] = old
 
 
 if __name__ == "__main__":

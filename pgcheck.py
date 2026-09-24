@@ -185,17 +185,53 @@ def exercise(now: int) -> dict:
     asyncio.run(lworker.pass_once())
     lworker.health()
 
-    # Every admin route on all three routers.
+    # The optional layers, so their SQL is captured too. Both are OFF in
+    # production and their READS still have to parse on Postgres -- a
+    # grammar check that skipped them would have been reporting a number
+    # about the code it already covered.
+    from nansen import facts as nfacts, gate as ngate, reconcile as nrec
+    from nansen import caselab as ncase, worker as nworker
+    nfacts.call_summary(24)
+    nfacts.health()
+    nrec.report(limit=5)
+    nrec.wallet("solana", "A1phaWa11et00" + "a" * 30)
+    ncase.plan(limit=5)
+    ngate.spend_today()
+    nworker.health()
+    asyncio.run(nworker.pass_once())
+
+    from agent import memory as agmem, plan as agplan, worker as agworker
+    got_inv = agplan.investigate(
+        "token", dbe.scalar("SELECT token AS n FROM discovery_runs LIMIT 1",
+                            default="So" + "a" * 30) or "So" + "a" * 30,
+        "solana", trigger="PGCHECK")
+    ag_id = agmem.store(got_inv) or 1
+    agmem.evidence(ag_id)
+    agmem.tool_calls(ag_id)
+    agmem.recent(limit=5)
+    agmem.health()
+    agmem.expire()
+    agplan.investigate("wallet", "A1phaWa11et00" + "a" * 30, "solana",
+                       trigger="PGCHECK")
+    agworker.enqueue("token", "So" + "b" * 30, "solana")
+    asyncio.run(agworker.pass_once())
+    agworker.health()
+
+    # Every admin route on all five routers.
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from dashboard.autonomous_api import router as auto_router
     from dashboard.patterns_api import router as pat_router
     from dashboard.learning_api import router as learn_router
+    from dashboard.nansen_api import router as nansen_router
+    from dashboard.agent_api import router as agent_router
 
     app = FastAPI()
     app.include_router(auto_router)
     app.include_router(pat_router)
     app.include_router(learn_router)
+    app.include_router(nansen_router)
+    app.include_router(agent_router)
     client = TestClient(app)
     head = {"Authorization": f"Bearer {os.environ['ADMIN_API_TOKEN']}"}
     inv_id = dbe.scalar("SELECT MIN(id) AS n FROM autonomous_investigations",
@@ -204,7 +240,8 @@ def exercise(now: int) -> dict:
     example_id = dbe.scalar("SELECT MIN(id) AS n FROM learning_examples",
                             default=1) or 1
     for route in (list(auto_router.routes) + list(pat_router.routes)
-                  + list(learn_router.routes)):
+                  + list(learn_router.routes) + list(nansen_router.routes)
+                  + list(agent_router.routes)):
         path = getattr(route, "path", "")
         if "POST" in getattr(route, "methods", set()):
             continue
@@ -226,6 +263,10 @@ def exercise(now: int) -> dict:
             url += f"?case_id={dbe.scalar('SELECT MIN(id) AS n FROM learning_cases', default=1) or 1}"
         elif url.endswith("/learning/case"):
             url += f"?case_id={dbe.scalar('SELECT MIN(id) AS n FROM learning_cases', default=1) or 1}"
+        elif url.endswith("/nansen/subject"):
+            url += "?chain=solana&address=A1phaWa11et00" + "a" * 30
+        elif url.endswith("/agent/investigation"):
+            url += f"?id={ag_id}"
         got = client.get(url, headers=head)
         out["routes"] += 1
         if got.status_code >= 500:

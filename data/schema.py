@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 34
+SCHEMA_VERSION = 35
 
 
 # --------------------------------------------------------------- reference --
@@ -2091,6 +2091,101 @@ CREATE TABLE IF NOT EXISTS nansen_reconciliations (
 )"""
 
 
+# ---------------------------------------------------------------- agent ----
+#
+# Three tables, and §32 asked for the smallest practical set. A decision is
+# a COLUMN on the investigation rather than a table of its own: there is
+# exactly one decision per investigation and a separate table would only
+# add a join and the possibility of two.
+
+# One investigation. `run_key` is what makes a repeat idempotent -- the same
+# subject at the same reference time under the same agent version is the
+# same investigation, and asking twice returns the first rather than
+# writing a rival.
+TABLES["agent_investigations"] = """
+CREATE TABLE IF NOT EXISTS agent_investigations (
+  id             PK_,
+  run_key        TEXT_ NOT NULL UNIQUE,
+  chain          TEXT_ NOT NULL,
+  subject_type   TEXT_ NOT NULL,
+  subject_id     TEXT_ NOT NULL,
+  reference_ts   INT_ NOT NULL,
+  is_historical  BOOL_ NOT NULL DEFAULT 0,
+  trigger        TEXT_ NOT NULL,
+  mode           TEXT_ NOT NULL,
+  agent_version  INT_ NOT NULL,
+  status         TEXT_ NOT NULL,
+  decision       TEXT_,
+  why            TEXT_,
+  coverage       REAL_,
+  -- The five columns that make a decision auditable without opening the
+  -- evidence: how much was read, how much could not be, whether the
+  -- self-check held, and what it cost.
+  facts_total    INT_,
+  facts_unknown  INT_,
+  conflicts      INT_,
+  self_check_ok  BOOL_,
+  self_check     JSON_,
+  budget         JSON_,
+  triage         JSON_,
+  gaps           JSON_,
+  summary        JSON_,
+  engine_verdict JSON_,
+  -- Set only when the outcome layer later has something to say. An
+  -- investigation with no outcome is not a wrong investigation.
+  outcome_status TEXT_,
+  outcome        JSON_,
+  attempts       INT_ NOT NULL DEFAULT 0,
+  lease_until    INT_,
+  created_at     INT_ NOT NULL,
+  started_at     INT_,
+  completed_at   INT_,
+  updated_at     INT_ NOT NULL
+)"""
+
+# One row per tool call ATTEMPT, including the refused and the coalesced.
+# A log of only the successful calls could not answer "why did this
+# investigation stop", which is the question it exists for.
+TABLES["agent_tool_calls"] = """
+CREATE TABLE IF NOT EXISTS agent_tool_calls (
+  id             PK_,
+  investigation_id INT_ NOT NULL,
+  seq            INT_ NOT NULL,
+  tool           TEXT_ NOT NULL,
+  state          TEXT_ NOT NULL,
+  args           JSON_,
+  facts          INT_,
+  ms             INT_,
+  why            TEXT_,
+  created_at     INT_ NOT NULL
+)"""
+
+# The facts themselves, one row each, with the provenance that makes them
+# checkable. `role` is supporting / adverse / unknown / context, and an
+# UNKNOWN fact is stored as a row rather than as an absence -- an absent
+# row and an unreadable one are different findings and a reader must be
+# able to tell.
+TABLES["agent_evidence"] = """
+CREATE TABLE IF NOT EXISTS agent_evidence (
+  id             PK_,
+  investigation_id INT_ NOT NULL,
+  role           TEXT_ NOT NULL,
+  fact           TEXT_ NOT NULL,
+  value_num      REAL_,
+  value_text     TEXT_,
+  source         TEXT_ NOT NULL,
+  record         TEXT_,
+  data_state     TEXT_ NOT NULL,
+  reference_ts   INT_,
+  observed_at    INT_,
+  knowledge_ts   INT_,
+  sample         INT_,
+  why            TEXT_,
+  detail         JSON_,
+  created_at     INT_ NOT NULL
+)"""
+
+
 INDEXES = [
     # Nansen. Every one of these serves a lookup the enrichment ladder
     # makes before it decides whether to spend a request.
@@ -2103,6 +2198,16 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_ncall_at ON nansen_calls(created_at)",
     "CREATE INDEX IF NOT EXISTS ix_nrecon_subject ON nansen_reconciliations(chain, subject, field)",
     "CREATE INDEX IF NOT EXISTS ix_nrecon_state ON nansen_reconciliations(state, computed_at)",
+    # The agent. Each one serves a query the queue or the dashboard makes.
+    "CREATE INDEX IF NOT EXISTS ix_aginv_subject ON agent_investigations(chain, subject_id, reference_ts)",
+    "CREATE INDEX IF NOT EXISTS ix_aginv_status ON agent_investigations(status, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_aginv_decision ON agent_investigations(decision, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_aginv_trigger ON agent_investigations(trigger, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_aginv_outcome ON agent_investigations(outcome_status, completed_at)",
+    "CREATE INDEX IF NOT EXISTS ix_aginv_lease ON agent_investigations(status, lease_until)",
+    "CREATE INDEX IF NOT EXISTS ix_agcall_inv ON agent_tool_calls(investigation_id, seq)",
+    "CREATE INDEX IF NOT EXISTS ix_agev_inv ON agent_evidence(investigation_id, role)",
+    "CREATE INDEX IF NOT EXISTS ix_agev_fact ON agent_evidence(fact, created_at)",
     "CREATE INDEX IF NOT EXISTS ix_wallets_chain ON wallets(chain)",
     "CREATE INDEX IF NOT EXISTS ix_tokens_chain ON tokens(chain)",
     "CREATE INDEX IF NOT EXISTS ix_tx_chain_ts ON transactions(chain, ts)",

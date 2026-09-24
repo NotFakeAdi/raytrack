@@ -14,11 +14,10 @@ Context is the scarce resource. For every task, however it is phrased:
 - **Navigate, don't scan.** Start from `docs/CLAUDE_PROJECT_MAP.md`, Grep for
   the symbol, then Read only that window with offset/limit. Don't list or
   read the tree to get oriented, and don't re-read a file you just edited.
-- **Never read these whole:** `tests.py` (27k lines), `changelog.py`,
+- **Never read these whole:** `tests.py` (28k lines), `changelog.py`,
   `PRODUCTION_REPORT.md`, `SOURCE_OF_TRUTH.md`, `IMPLEMENTATION_PLAN.md`,
   `audit/render.py`, `dashboard/api.py`, `app.py`, `commands.py`. Grep for
-  headings (`grep -n '^## '`) or symbols instead. `.claude/hooks/read_guard.py`
-  refuses an unbounded Read of any large file; pass offset and limit.
+  symbols instead; `.claude/hooks/read_guard.py` refuses an unbounded Read.
 - **Never open** `dashboard/web/node_modules/`, `dashboard/web/dist/` (build
   output: rebuild it, never read it), `__pycache__/`, `*.db`, `.env*`, or the
   local runtime JSON (`access.json`, `watches.json`, `wallets.json` are stale
@@ -34,7 +33,7 @@ Context is the scarce resource. For every task, however it is phrased:
 - **Details load on demand.** `.claude/rules/*.md` load automatically when you
   touch matching files: cards, evm-chains, solana-buys, market-data, data-store,
   wallet-ledger, intel, services, deploy-intel, dashboard, tests, providers,
-  autonomous, learning, nansen. Skills: `ship-release`, `verify-dashboard`,
+  autonomous, learning, nansen, agent. Skills: `ship-release`, `verify-dashboard`,
   `postgres-check`. A code comment saying "CLAUDE.md records…" means these
   notes as a whole: this file plus the rules.
 - **Keep this file at 200 lines or fewer** (a test enforces it). A new trap
@@ -86,6 +85,7 @@ Full map: `docs/CLAUDE_PROJECT_MAP.md`. The files everything touches:
 | `dashboard/web` | The admin SPA. **`dist/` is committed**: rebuild it or it is not deployed |
 | `learning/` | Point-in-time training examples, outcomes, shadow models. No ACTIVE state |
 | `nansen/` | Optional paid enrichment. OFF unless `NANSEN_ENABLED=1`; never the source of truth |
+| `agent/` | Bounded investigations over the above. OFF unless `AGENT_ENABLED=1`; no alert seam |
 | `tests.py` / `changelog.py` | One test per shipped bug / release notes and the version string |
 
 ## Architecture guarantees
@@ -93,7 +93,7 @@ Full map: `docs/CLAUDE_PROJECT_MAP.md`. The files everything touches:
 `data/` (durable store), `intel/` (trades → positions → features → scores),
 `services/` (ONE implementation per operation, shared by Telegram and web),
 `ai/`, `dashboard/` (fails closed without `ADMIN_API_TOKEN`), `autonomous/`,
-`learning/` and `nansen/` are additive. **`audit/` imports none of them**, so
+`learning/`, `nansen/` and `agent/` are additive. **`audit/` imports none of them**, so
 the watcher runs with any deleted, reaching services through a hook. Nothing in `data/` is
 awaited by anything deciding an alert, and every writer is wrapped. `/watch
 CA` and a dashboard button both end in `watch_service.start`;

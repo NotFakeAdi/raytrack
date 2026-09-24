@@ -3,16 +3,26 @@ paths:
   - learning/**
   - dashboard/learning_api.py
   - dashboard/web/src/pages/Learning*.tsx
+  - dashboard/web/src/pages/Model*.tsx
   - tests_learning_fixtures.py
 ---
 
 # The learning layer (`learning/`)
 
-Point-in-time training examples, outcomes, and shadow baselines. Additive
-and isolated: `audit/` imports none of it, no alert path reads it, and
-**there is no ACTIVE model state** -- deleting the package would change
-nothing the bot says. `LEARNING=0` stops the worker without stopping
+Point-in-time training examples, outcomes, shadow baselines and, since
+phase 7, a controlled promotion lifecycle. Additive and isolated: `audit/`
+imports none of it and no alert path reads it -- deleting the package would
+change nothing the bot says. `LEARNING=0` stops the worker without stopping
 anything else.
+
+**The safety property changed shape in phase 7 and got harder.** It used to
+be "the word ACTIVE is not in the vocabulary", which a test asserted against
+a tuple. Good guard, one fatal shape: the only way to build a promotion gate
+was to delete it, and a guard deleted to ship a feature protects nothing. So
+ACTIVE exists now and `contract.no_alert_path()` is what the tests assert --
+the highest reachable stage is ACTIVE_SHADOW, `models.set_status` refuses
+ACTIVE and PROMOTION_PENDING outright, and every function that can write them
+takes an operator's name POSITIONALLY.
 
 The pipeline is: OBSERVATION -> FEATURES KNOWN AT T0 -> DECISION -> wait ->
 OUTCOME -> MATURITY -> TRAINING EXAMPLE. Each stage writes its own table and
@@ -249,3 +259,81 @@ stamped only from `.212`, so they improve with new observations and with
 nothing else (FUTURE_ONLY). Reporting both as "fixed" turns a wait into a
 promise. A recoverable gap is only actually recovered once the catch-up has
 run, which is why the coverage page shows both together.
+
+## Phase 7: the controlled lifecycle
+
+DATA, MODEL, EVALUATION and PROMOTION are separate rows. `learning_models`
+is still the registry -- there is no second one -- and the lifecycle hangs
+off it by columns (`dataset_id`, `stage`, `seed`, the hashes).
+
+**A dataset version is a table, not a query.** `training.assemble` runs a
+SELECT every time, so two runs a week apart fit different populations and
+nothing records that they differed. `datasets.build` freezes the example ids
+and keys the row on a hash of the DEFINITION, so asking twice returns the
+same dataset and a changed feature schema, outcome contract, population or
+cutoff produces a different one. `verify()` recomputes the row hash from the
+member table -- that recomputation IS the `reproducible` gate.
+
+**All three splits are frozen together.** `learning_examples.split` holds ONE
+assignment from one method, so deriving TIME and ENTITY later, from a
+population that has grown since, measures a different dataset each time.
+`learning_dataset_members` carries `split_time`, `split_entity` and
+`split_combined`.
+
+**`learning_evaluations` is UNIQUE on (model_id, split, horizon)** with
+`split_method` as an ordinary column. Writing three holdouts under the bare
+name HOLDOUT upserts each over the last and leaves one row whose method says
+COMBINED and whose numbers are whichever ran last -- a gate reading it would
+report a TIME holdout that was never stored. Hence `HOLDOUT:TIME`,
+`HOLDOUT:ENTITY`, `HOLDOUT:COMBINED`.
+
+**`set_status`'s third argument lands in `refused_why`, and that column is
+load-bearing.** `shadow_predict` reads a non-empty `refused_why` as "refused
+for want of data" and declines to predict, so a progress note passed there
+does not annotate the move -- it disables the model. The lifecycle's SHADOW
+step then looped for ever finding a model with no predictions that would not
+make any.
+
+**A model's `training_cutoff` is the last moment it SAW, not the dataset's
+cutoff.** The dataset's cutoff is when it was built, so everything in it is
+before that -- and a replay that skipped everything at or before it skipped
+the whole dataset. What a model was fitted on is its TRAIN split; the holdout
+rows are later by construction and are legitimately replayable.
+
+**Two positive counts and they are not interchangeable.** `enough_to_train`
+derives negatives as `train - positives`, so it needs the positives IN THE
+TRAINING SPLIT; the dataset's own count belongs to the one-class check.
+Passing the dataset figure to the first produced a refusal reading "-167
+negative examples".
+
+**Every `@safe` default in `promotion.py` says `"ok": False`.** The opposite
+arrangement turns an exception inside a gate into an approval.
+
+**`operator_review` is a gate that can never PASS from data**, so "all gates
+pass" is never true without a person. `lifecycle.advance` runs steps 1-10 and
+`promotion.eligible()` computes the rest on demand -- a gate-passing model
+appears as ELIGIBLE without anything having written PROMOTION_PENDING,
+because PENDING means somebody asked and nobody did.
+
+**`LEARNING_AUTOTRAIN` gates the phase 4 daily fit too.** A flag named
+autotrain that leaves a trainer running is a flag that lies, and an operator
+reading `autotrain: false` on /health would reasonably conclude nothing is
+fitting.
+
+**Model Lab routes live in `dashboard/learning_api.py`.**
+`test_the_learning_layer_is_additive_and_the_alert_path_cannot_reach_it`
+walks every .py whose path does not contain "learning" and fails on a SELECT
+from `learning_predictions`; a `model_lab_api.py` would be a correct-looking
+module that broke the isolation test. `_doc` there is now
+`def _doc(note, /, **fields)` for the same reason the Nansen and agent
+routers are -- every lifecycle step splats a dict carrying its own `note`.
+
+**`pct()` SIGNS its input**; it is for deltas. A feature family that was 100%
+available rendered as "+1.0%", which reads as a tiny increase rather than
+complete coverage. A share is formatted by hand.
+
+**Nav: register a nested page in BOTH `main.tsx` and `lib/nav.ts` by hand.**
+`test_the_navigation_lost_no_page` matches single-segment lowercase paths
+only, so `learning/lab/datasets` added to one and forgotten in the other
+passes the suite and is invisible in the sidebar, breadcrumbs, Back and the
+command palette.

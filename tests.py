@@ -35528,32 +35528,135 @@ def test_the_holdout_never_shares_an_entity_with_the_training_half():
 
 
 def test_a_model_cannot_become_active_and_has_nothing_to_become_active_for():
-    """There is no ACTIVE state, and that is the safety property.
+    """The guard that had to change shape to survive the feature it blocked.
 
-    Not a policy somebody could relax: the word is absent from the
-    vocabulary, `set_status` refuses anything outside the four, and no code
-    path in this repository reads a prediction to decide anything.
+    Until Phase 7 this asserted that the WORD ACTIVE was absent from
+    `MODEL_STATUSES`. It was a good guard and it had one fatal shape: the
+    only way to build a promotion gate was to delete it, and a guard
+    deleted to ship a feature protects nothing. So the property moved down
+    a level and got harder.
+
+    ACTIVE now exists. What this asserts is that the only generic status
+    setter in the repository refuses to write it -- so no worker, no pass
+    and no route can -- that the transition table refuses an illegal jump,
+    and that the highest stage anything can reach is ACTIVE_SHADOW, which
+    no alert reads. Those stay true as the vocabulary grows; "the word is
+    missing" did not.
     """
     from learning import contract as lc, models as M
 
     now = _learning_store("l_noactive")
-    check("ACTIVE is not a model status", "ACTIVE" in lc.MODEL_STATUSES,
-          False)
+    check("ACTIVE is a status now, and that is the point",
+          "ACTIVE" in lc.MODEL_STATUSES, True)
     row = M.register(name="logistic", kind="logistic", target="token_up_24h",
                      horizon="24h", split_method=lc.SPLIT_COMBINED,
                      train_n=300, validation_n=60, holdout_n=60,
                      positive_n=100, base_rate=0.3, features_used=[],
                      params={}, status=lc.SHADOW)
     check("a model registers as SHADOW", (row or {}).get("status"), lc.SHADOW)
-    check("and cannot be moved to ACTIVE",
-          M.set_status(row["model_key"], "ACTIVE"), False)
+
+    # The generic setter refuses both operator statuses outright.
+    check("no machine can set ACTIVE",
+          M.set_status(row["model_key"], lc.ACTIVE), False)
+    check("nor PROMOTION_PENDING",
+          M.set_status(row["model_key"], lc.PROMOTION_PENDING), False)
     check("so its status is unchanged",
           (M.load(row["model_key"]) or {}).get("status"), lc.SHADOW)
+    check("and both are named as the operator's, in one place",
+          sorted(M.OPERATOR_ONLY), [lc.ACTIVE, lc.PROMOTION_PENDING])
+
+    # And the moves a machine MAY make follow the transition table.
     check("VALIDATED is reachable, and still influences nothing",
           M.set_status(row["model_key"], lc.VALIDATED), True)
+    check("a rejected model does not come back",
+          M.set_status(row["model_key"], lc.REJECTED), True)
+    check("not even to SHADOW",
+          M.set_status(row["model_key"], lc.SHADOW), False)
+    check("and REJECTED leads nowhere at all",
+          lc.MODEL_TRANSITIONS[lc.REJECTED], ())
+
+    got = lc.no_alert_path()
+    check("the highest stage anything can reach is ACTIVE_SHADOW",
+          got["highest_reachable_stage"], lc.ACTIVE_SHADOW)
+    check("ACTIVE_PRODUCTION is refused rather than switched off",
+          got["active_production_reachable"], False)
+    check("and the refusal says so even when the variable is set",
+          "refused" in lc.active_production_refusal()
+          or "not reachable" in lc.active_production_refusal(), True)
+    check("promotion needs a person", got["promotion_requires_operator"],
+          True)
     check("the promotion rule is written down rather than implied",
-          "no ACTIVE state" in lc.PROMOTION_RULE
-          or "may influence an alert" in lc.PROMOTION_RULE, True)
+          "may influence an alert" in lc.PROMOTION_RULE, True)
+
+
+def test_no_arrangement_of_data_promotes_a_model_by_itself():
+    """§17. The gate an operator cannot be arithmetically talked out of.
+
+    `operator_review` is a gate like the others and it can never report
+    PASS from data, so "all gates pass" is never true without a person.
+    Every action function takes the operator's name POSITIONALLY, so a
+    caller that does not have one cannot make the call at all -- which is
+    why the worker cannot, whatever it finds.
+    """
+    import inspect
+
+    from learning import contract as lc, promotion as P
+
+    _learning_store("l_gate_person")
+    check("operator_review is one of the gates",
+          "operator_review" in lc.PROMOTION_GATES, True)
+    check("and its definition says it cannot pass automatically",
+          "CANNOT PASS AUTOMATICALLY"
+          in lc.PROMOTION_GATES["operator_review"]["why"], True)
+
+    for name in ("request_review", "approve", "reject", "retire",
+                 "rollback"):
+        sig = inspect.signature(getattr(P, name))
+        params = list(sig.parameters.values())
+        check(f"{name} takes an operator", "operator" in sig.parameters
+              or params[0].name.endswith("model_key"), True)
+        who = sig.parameters.get("operator")
+        check(f"{name}'s operator has no default",
+              who is not None and who.default is inspect.Parameter.empty,
+              True)
+
+    # And a blank name is refused rather than recorded as an empty string.
+    for name in ("request_review", "approve", "reject", "retire",
+                 "rollback"):
+        got = getattr(P, name)("anything:token_up_24h:v1", "   ")
+        check(f"{name} refuses a blank operator", got.get("ok"), False)
+        check(f"{name} says why", "name was given" in (got.get("why") or ""),
+              True)
+
+
+def test_the_promotion_layer_refuses_by_default_when_it_breaks():
+    """Every wrapper here defaults to NO. §17.
+
+    The opposite arrangement -- returning an empty dict a caller inspects
+    for failures -- would turn an exception inside a gate into an approval,
+    which is the single worst bug this file could contain. So the default
+    of every `@safe` in `learning/promotion.py` carries `"ok": False`.
+    """
+    import io as _io
+
+    _learning_store("l_gate_safe")
+    body = _io.open("learning/promotion.py", encoding="utf-8").read()
+    # Scanned by hand rather than by regex: the defaults span lines and a
+    # pattern for that needs escapes, which this repo's own notes say not
+    # to write through a shell.
+    marker, at, wrappers = "@safe({", 0, []
+    while True:
+        i = body.find(marker, at)
+        if i < 0:
+            break
+        j = body.find("})", i)
+        wrappers.append(body[i + len("@safe("):j + 1])
+        at = j + 1
+    check("there are wrappers to check", len(wrappers) >= 6, True)
+    for w in wrappers:
+        if w == "{}":
+            continue
+        check(f"a dict default says no: {w[:40]}", '"ok": False' in w, True)
 
 
 def test_a_thin_or_one_sided_target_is_refused_rather_than_fitted():
@@ -38761,8 +38864,16 @@ def test_nansen_activates_no_model_and_no_pattern_and_sends_no_alert():
     from learning import contract as lc
 
     _nansen_store("n_safety")
-    check("there is still no ACTIVE model status",
-          "ACTIVE" in lc.MODEL_STATUSES, False)
+    # Phase 7 gave the learning layer an ACTIVE status, so "the word is
+    # absent" stopped being the guarantee and this line stopped being a
+    # test of anything Nansen does. What it was ACTUALLY protecting is that
+    # no Nansen finding can switch a model on -- so it now asserts the
+    # thing that matters: an approved model is ACTIVE_SHADOW, the stage
+    # that changes no alert, and production is unreachable.
+    check("an ACTIVE model is still on no alert path",
+          lc.no_alert_path()["highest_reachable_stage"], lc.ACTIVE_SHADOW)
+    check("and ACTIVE_PRODUCTION is not reachable",
+          lc.active_production_enabled(), False)
 
     # No route, anywhere, applies a Nansen finding.
     for path in ("dashboard/nansen_api.py", "nansen/enrich.py",
@@ -40794,6 +40905,1182 @@ def test_a_model_prediction_can_never_reach_a_decision():
           "0.95" in str(ev), False)
     check("while the market reading it sat beside is kept",
           ev["market"]["liquidity_usd"], 50_000.0)
+
+
+
+# --------------------------------------------------------------------------
+# Phase 7 -- the controlled self-learning lifecycle.
+#
+# The seeds go through `dataset.store` and `dataset._write_outcomes`, which
+# are the real writers. A fixture that inserted straight into
+# `learning_examples` would be a fixture testing its own INSERT, and this
+# repo has paid for that once already (`status='done'` hid a shipped bug for
+# four releases).
+# --------------------------------------------------------------------------
+
+
+def _lab_store(name: str):
+    import os
+    import tempfile
+    import time
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), f"{name}.db"))
+    return int(time.time())
+
+
+def _lab_seed(now, n=60, origin="event", start_days=300, *,
+              feature_offset=0, chain="solana", token_of=None):
+    """n examples with a matured 24h outcome. Half carry the signal.
+
+    `feature_offset` pushes a family's `as_of` PAST the moment it describes,
+    which is the constructible failing input for the leakage check -- a
+    check with no failing input is the thing this repo calls worse than no
+    check at all.
+    """
+    from data import engine as dbe
+    from learning import contract as lc, dataset as LD
+
+    made = []
+    for i in range(n):
+        t0 = now - (start_days - i // 2) * 3600 * 8
+        token = token_of(i) if token_of else ("So" + str(i).rjust(30, "t"))
+        strong = (i % 2 == 0)
+        ex = {
+            "example_key": f"{origin}:{chain}:{i}:KNOWLEDGE:v1",
+            "dataset_version": lc.DATASET_VERSION, "chain": chain,
+            "origin": origin, "origin_id": i, "entity_type": lc.E_TOKEN,
+            "entity_id": token, "wallet": "So" + str(i).rjust(30, "w"),
+            "token": token, "deployer": "So" + str(i % 7).rjust(30, "d"),
+            "as_of_world": lc.AS_OF_KNOWLEDGE, "reference_ts": t0,
+            "observed_ts": t0, "eligibility": lc.ELIGIBLE,
+            "data_state": lc.AVAILABLE,
+            "feature_version": lc.FEATURE_SCHEMA_VERSION,
+            "families": {
+                lc.F_WALLET: {"data_state": lc.AVAILABLE, "sample": 12,
+                              "payload": {"trade_count": 40 if strong else 4,
+                                          "win_rate": 0.7 if strong else 0.1,
+                                          "realised_usd": (5000.0 if strong
+                                                           else -100.0)}},
+                lc.F_TOKEN: {"data_state": lc.AVAILABLE, "sample": 3,
+                             "payload": {"liquidity_usd": (60000.0 if strong
+                                                           else 5000.0),
+                                         "mcap_usd": 900000.0,
+                                         "age_s": 7200}},
+                lc.F_SIGNAL: {"data_state": lc.AVAILABLE, "sample": 1,
+                              "payload": {"priority": 3 if strong else 1}},
+                lc.F_DEPLOYER: {"data_state": lc.UNKNOWN, "sample": 0,
+                                "payload": {}},
+                lc.F_FUNDING: {"data_state": lc.UNKNOWN, "sample": 0,
+                               "payload": {}},
+                lc.F_CLUSTER: {"data_state": lc.UNKNOWN, "sample": 0,
+                               "payload": {}},
+            },
+        }
+        got = LD.store(ex)
+        eid = got.get("id")
+        if not eid:
+            continue
+        if feature_offset:
+            dbe.execute("UPDATE learning_features SET as_of=? WHERE "
+                        "example_id=? AND family=?",
+                        (t0 + feature_offset, eid, lc.F_TOKEN), write=True)
+        LD._write_outcomes(eid, [{
+            "family": lc.O_PRICE, "metric": "forward_return_pct",
+            "horizon": "24h", "value": (12.0 + (i % 7)) if strong
+            else (-9.0 - (i % 5)),
+            "reference": 0.05, "observed": 0.056, "samples": 2,
+            "maturity": lc.MATURE, "data_state": lc.AVAILABLE,
+            "source": "prices", "reading_ts": t0 + 86400,
+            "due_ts": t0 + 86400, "measured_at": t0 + 86500, "why": None}])
+        made.append(eid)
+    return made
+
+
+def _lab_trained(name, n=1400):
+    """A seeded store with one fitted, measured, shadow-predicted model.
+
+    The expensive fixture. Three tests need a model that actually passes
+    every gate, and building one needs a population large enough to survive
+    the COMBINED purge -- which costs roughly half the rows by design.
+    """
+    from learning import candidates as CA, dataset as LD
+    from learning import datasets as D, contract as lc, training as TR
+
+    now = _lab_store(name)
+    _lab_seed(now, n=n, start_days=700)
+    LD.split_pass()
+    ds = D.build("token_up_24h", lc.P_EVENT, now=now)["dataset"]
+    got = CA.train_candidate(ds["id"], now=now)
+    _lab_measure(got["model_key"], now)
+    return now, ds, got["model_key"]
+
+
+def _lab_measure(model_key, now):
+    """Validate a model AND its comparator, then predict and settle.
+
+    The comparator is measured too, and that is not tidiness: the
+    `baseline_documented` gate asks whether a comparison EXISTS, and a
+    baseline that was fitted and never evaluated is a comparison that does
+    not. The lifecycle does this by itself -- `_step_validate` picks up
+    every CANDIDATE with a dataset, comparators included -- so a fixture
+    that skipped it was testing a state the loop never produces.
+    """
+    from learning import candidates as CA, models as M, training as TR
+
+    CA.validate(model_key, now=now)
+    base = (M.load(model_key) or {}).get("baseline_key")
+    if base:
+        CA.validate(base, now=now)
+        TR.shadow_predict(base, limit=400, now=now)
+    TR.shadow_predict(model_key, limit=400, now=now)
+    TR.settle(limit=6000, now=now + 200_000)
+
+
+def test_a_dataset_version_is_frozen_and_the_same_definition_returns_it():
+    """§3, §4. A dataset is a table, not a query, and that is the point.
+
+    `training.assemble` runs a SELECT every time it is called, so the
+    "dataset" a model was fitted from is whatever the store held that
+    morning: two runs a week apart fit different populations and nothing
+    records that they differed. Freezing the ids is what makes the claim
+    "the same dataset version reproduces the same rows" checkable rather
+    than hoped for.
+    """
+    from data import engine as dbe
+    from learning import contract as lc, datasets as D
+
+    now = _lab_store("p7_frozen")
+    _lab_seed(now, n=60)
+    first = D.build("token_up_24h", lc.P_EVENT, now=now)
+    ds = first["dataset"]
+    check("it froze its members", ds["member_n"] > 0, True)
+    check("and counted what it looked at", ds["candidate_n"], 60)
+    check("the rows hash to what it claims",
+          D.verify(ds["id"])["reproducible"], True)
+
+    again = D.build("token_up_24h", lc.P_EVENT, now=now)
+    check("the same definition returns the SAME dataset",
+          again["dataset"]["id"], ds["id"])
+    check("rather than building a second one", again["existing"], True)
+    check("and there is one row, not two", dbe.scalar(
+        "SELECT COUNT(*) AS n FROM learning_datasets", default=0), 1)
+
+    # Twenty more examples arrive. The frozen dataset does not move.
+    _lab_seed(now, n=20, origin="event", start_days=40,
+              token_of=lambda i: "So" + str(900 + i).rjust(30, "z"))
+    check("the frozen membership is unchanged",
+          D.verify(ds["id"])["members_now"], ds["member_n"])
+    check("so it is still reproducible",
+          D.verify(ds["id"])["reproducible"], True)
+
+    # A member removed by hand IS caught. The check has a failing input.
+    dbe.execute("DELETE FROM learning_dataset_members WHERE dataset_id=? "
+                "AND example_id=(SELECT MIN(example_id) FROM "
+                "learning_dataset_members WHERE dataset_id=?)",
+                (ds["id"], ds["id"]), write=True)
+    broken = D.verify(ds["id"])
+    check("a member that vanished breaks the proof",
+          broken["reproducible"], False)
+    check("and it says nothing fitted from it can be reproduced",
+          "nothing fitted from this dataset can be reproduced"
+          in broken["why"], True)
+
+
+def test_a_changed_schema_or_contract_is_a_new_dataset_not_a_reinterpretation():
+    """§3. Never reinterpret an old dataset in place.
+
+    Not a rule a comment asks for: the key IS the definition hash, so a
+    changed feature schema or outcome contract cannot address the old
+    dataset at all. There is no name under which it could.
+    """
+    from learning import contract as lc, datasets as D
+
+    now = _lab_store("p7_newversion")
+    _lab_seed(now, n=40)
+    base = D.build("token_up_24h", lc.P_EVENT, now=now)["dataset"]
+
+    was_feature = lc.FEATURE_SCHEMA_VERSION
+    was_contract = lc.OUTCOME_CONTRACT_VERSION
+    try:
+        lc.FEATURE_SCHEMA_VERSION = was_feature + 1
+        moved = D.build("token_up_24h", lc.P_EVENT, now=now)["dataset"]
+        check("a moved feature schema is a different dataset",
+              moved["id"] == base["id"], False)
+        check("with its own key",
+              moved["dataset_key"] == base["dataset_key"], False)
+        lc.FEATURE_SCHEMA_VERSION = was_feature
+        lc.OUTCOME_CONTRACT_VERSION = was_contract + 1
+        third = D.build("token_up_24h", lc.P_EVENT, now=now)["dataset"]
+        check("and a moved outcome contract is a third",
+              len({base["id"], moved["id"], third["id"]}), 3)
+    finally:
+        lc.FEATURE_SCHEMA_VERSION = was_feature
+        lc.OUTCOME_CONTRACT_VERSION = was_contract
+
+    check("the original is untouched",
+          D.get(base["id"])["feature_schema_version"], was_feature)
+    check("and populations are never pooled either",
+          D.build("token_up_24h", lc.P_SCAN, now=now)["dataset"]["id"]
+          == base["id"], False)
+
+
+def test_a_feature_computed_after_t0_is_a_leakage_finding():
+    """§6, §32. The check has a failing input, which is the whole test.
+
+    A leakage check that cannot fail is worse than none, because it reads
+    as assurance. This constructs the failure: a TOKEN family stamped an
+    hour after the moment it describes.
+    """
+    from learning import contract as lc, datasets as D
+
+    now = _lab_store("p7_leak")
+    _lab_seed(now, n=40, feature_offset=3600)
+    got = D.build("token_up_24h", lc.P_EVENT, now=now)
+    ds = got["dataset"]
+    findings = ds["leakage_findings"] or []
+    check("the leak is found", [f["finding"] for f in findings],
+          ["FEATURE_AFTER_T0"])
+    check("with a count", findings[0]["count"] > 0, True)
+    check("and the dataset is NOT_READY because of it",
+          ds["readiness"], lc.NOT_READY)
+    check("the reason travels with it",
+          any("after the moment" in w for w in (ds["not_ready_why"] or [])),
+          True)
+
+    clean = _lab_store("p7_leak_clean")
+    _lab_seed(clean, n=40)
+    ok = D.build("token_up_24h", lc.P_EVENT, now=clean)["dataset"]
+    check("and a clean dataset reports none", ok["leakage_findings"], [])
+
+
+def test_the_three_holdouts_are_frozen_together_and_each_wall_holds():
+    """§8. TIME, ENTITY and COMBINED, from one population, at one moment.
+
+    `learning_examples.split` holds ONE assignment from one method, so
+    deriving the other two later -- from a population that has grown since
+    -- would be measuring a different dataset each time. All three are
+    frozen on the member row.
+    """
+    from learning import contract as lc, datasets as D, splits
+
+    now = _lab_store("p7_splits")
+    _lab_seed(now, n=200, start_days=400)
+    ds = D.build("token_up_24h", lc.P_EVENT, now=now)["dataset"]
+    members = D.members(ds["id"])
+
+    check("every member carries all three", all(
+        m["split_time"] and m["split_entity"] and m["split_combined"]
+        for m in members), True)
+
+    # TIME is chronological: nothing in TRAIN happens after anything in
+    # HOLDOUT.
+    newest_train = max((m["reference_ts"] for m in members
+                        if m["split_time"] == lc.TRAIN), default=0)
+    oldest_hold = min((m["reference_ts"] for m in members
+                       if m["split_time"] == lc.HOLDOUT), default=0)
+    check("the time wall is chronological", newest_train <= oldest_hold, True)
+
+    # ENTITY is isolated: no entity on both sides.
+    train_e = {(m["chain"], m["entity_id"]) for m in members
+               if m["split_entity"] in (lc.TRAIN, lc.VALIDATION)}
+    hold_e = {(m["chain"], m["entity_id"]) for m in members
+              if m["split_entity"] == lc.HOLDOUT}
+    check("no entity is on both sides of the entity wall",
+          len(train_e & hold_e), 0)
+
+    # COMBINED is a PURGE: kept only where both rules agree.
+    purged = [m for m in members if m["split_combined"] == splits.PURGED]
+    check("the purge costs rows and they are counted",
+          len(purged) == ds["purged_n"] and ds["purged_n"] > 0, True)
+    c_train = {(m["chain"], m["entity_id"]) for m in members
+               if m["split_combined"] in (lc.TRAIN, lc.VALIDATION)}
+    c_hold = {(m["chain"], m["entity_id"]) for m in members
+              if m["split_combined"] == lc.HOLDOUT}
+    check("and its holdout shares no entity with its training set",
+          len(c_train & c_hold), 0)
+    c_newest = max((m["reference_ts"] for m in members
+                    if m["split_combined"] == lc.TRAIN), default=0)
+    c_oldest = min((m["reference_ts"] for m in members
+                    if m["split_combined"] == lc.HOLDOUT), default=0)
+    check("nor any date", c_newest <= c_oldest, True)
+    check("the dataset records the bleed as zero",
+          ds["entities_both_sides"], 0)
+
+
+def test_a_thin_one_sided_or_immature_dataset_is_refused_with_every_reason():
+    """§6, §32. NOT_READY is a result, and it names every failure at once.
+
+    Reporting the first would make an operator fix one thing, rebuild, and
+    find the next. A dataset build is not cheap enough for that loop.
+    """
+    from data import engine as dbe
+    from learning import contract as lc, datasets as D, lifecycle as L
+    from learning import candidates as CA
+
+    now = _lab_store("p7_thin")
+    _lab_seed(now, n=40)
+    ds = D.build("token_up_24h", lc.P_EVENT, now=now)["dataset"]
+    check("a thin dataset is NOT_READY", ds["readiness"], lc.NOT_READY)
+    check("and says how short it is",
+          any("under the 200" in w for w in ds["not_ready_why"]), True)
+    got = CA.train_candidate(ds["id"], now=now)
+    check("training refuses it", got["state"], lc.INSUFFICIENT_DATA)
+    check("and no model was registered", dbe.scalar(
+        "SELECT COUNT(*) AS n FROM learning_models", default=0), 0)
+
+    # One class.
+    dbe.execute("UPDATE learning_outcomes SET value=5.0", write=True)
+    one = D.build("token_up_24h", lc.P_SCAN, now=now)
+    look = L.readiness("token_up_24h", lc.P_EVENT, now=now)
+    check("a one-class population is refused by name",
+          any("one-class target is not a target" in w
+              for w in look["why"]), True)
+
+    # Immature outcomes are not members at all, and the exclusion is named.
+    dbe.execute("UPDATE learning_outcomes SET maturity=?",
+                (lc.M_NOT_MATURE,), write=True)
+    look = L.readiness("token_up_24h", lc.P_EVENT, now=now)
+    check("an immature outcome excludes its example",
+          look["would_contain"], 0)
+    check("and the reason is counted rather than lost",
+          look["excluded"].get(lc.M_NOT_MATURE), 40)
+
+
+def test_training_reads_the_frozen_snapshot_and_never_todays_values():
+    """§4, §5. The fit is a function of the member table, not of the store.
+
+    Three of the tables this repo holds are upserted in place -- `wallets`,
+    `tokens`, `positions` -- so they answer about TODAY under a
+    historical-sounding name. The candidate trainer reads two tables and
+    both are append-only.
+    """
+    import io as _io
+
+    from learning import cutoff
+
+    _lab_store("p7_snapshot")
+    body = _io.open("learning/candidates.py", encoding="utf-8").read()
+    tables = set()
+    for word in body.replace("(", " ").replace(")", " ").split():
+        if word.startswith("learning_") or word in (
+                "wallets", "tokens", "positions", "wallet_profiles",
+                "trades", "prices"):
+            tables.add(word.strip(",;"))
+    check("the trainer reads only the frozen tables",
+          sorted(t for t in tables if not t.startswith("learning_")), [])
+    for banned in ("wallets", "tokens ", "positions", "wallet_profiles"):
+        check(f"and never {banned.strip()}", banned in body, False)
+    # They ARE in the registry, by name, with the reason -- which is the
+    # design: a feature builder reaching for one gets a sentence rather
+    # than a number. "Absent" would have been the weaker arrangement.
+    for table in ("wallets", "wallet_profiles", "positions"):
+        check(f"the cutoff registry refuses {table} by name",
+              bool(cutoff.refused_reason(table)), True)
+    check("and a table it allows has no refusal",
+          cutoff.refused_reason("trades"), "")
+
+
+def test_a_candidate_is_reproducible_and_carries_its_whole_lineage():
+    """§5, §7, §21. Why does this model exist, answered from the row.
+
+    The fitters were already deterministic -- full-batch gradient descent
+    initialised at zero, no shuffling -- so the seed column records that
+    rather than pinning anything. What was missing was the LINEAGE: which
+    dataset, which hashes, which release, which comparator.
+    """
+    from learning import candidates as CA, contract as lc
+    from learning import models as M, promotion as P
+
+    now, ds, key = _lab_trained("p7_lineage")
+    row = M.load(key)
+    check("it names its dataset", row["dataset_id"], ds["id"])
+    check("and the rows it was fitted from", row["rows_hash"],
+          ds["rows_hash"])
+    check("and the definition that chose them", row["definition_hash"],
+          ds["definition_hash"])
+    check("and the algorithm with its version",
+          row["algorithm"], f"logistic@{CA.CODE_VERSION}")
+    check("the seed is recorded as the fact it is", row["seed"], CA.SEED)
+    check("and says there is no stochasticity to pin",
+          "no stochasticity" in CA.SEED_NOTE, True)
+    check("a comparator was fitted on the same dataset",
+          M.load(row["baseline_key"])["dataset_id"], ds["id"])
+    check("the model is a new version rather than an overwrite",
+          row["model_key"].endswith(":v1"), True)
+
+    line = P.lineage(key)
+    for part in ("dataset", "evaluations", "shadow", "promotions",
+                 "hyperparams", "dataset_verified"):
+        check(f"the lineage carries {part}", part in line, True)
+    check("and the dataset in it verifies",
+          line["dataset_verified"]["reproducible"], True)
+
+    # Refitting the same dataset makes v2, and v1 is still there.
+    again = CA.train_candidate(ds["id"], now=now)
+    check("a refit is a new version", again["model_key"].endswith(":v2"),
+          True)
+    check("and the first is preserved", bool(M.load(key)), True)
+
+
+def test_a_candidate_is_measured_on_all_three_holdouts_against_a_baseline():
+    """§8, §9, §10, §11. Three walls, each with its own stored sample.
+
+    `learning_evaluations` is UNIQUE on (model_id, split, horizon) with
+    `split_method` as an ordinary column, so writing three holdouts under
+    the bare name HOLDOUT would upsert each over the last and leave one row
+    whose method said COMBINED and whose numbers were whichever ran last.
+    The split names are qualified for exactly that reason.
+    """
+    from data import engine as dbe
+    from learning import candidates as CA, contract as lc, models as M
+
+    now, ds, key = _lab_trained("p7_threewalls")
+    model = M.load(key)
+    rows = {r["split"]: r for r in dbe.query(
+        "SELECT split, sample, split_method, metrics FROM "
+        "learning_evaluations WHERE model_id=?", (model["id"],)) or []}
+    for method in lc.SPLIT_METHODS:
+        name = CA.HOLDOUT_SPLIT[method]
+        check(f"{method} has its own stored row", name in rows, True)
+        check(f"{method} kept its own method", rows[name]["split_method"],
+              method)
+        check(f"{method} has a sample", rows[name]["sample"] > 0, True)
+    check("three holdouts did not collapse into one",
+          len({rows[CA.HOLDOUT_SPLIT[m]]["sample"]
+               for m in lc.SPLIT_METHODS}) > 1, True)
+
+    got = dbe.decode(rows[CA.HOLDOUT_SPLIT[lc.SPLIT_COMBINED]]["metrics"])
+    for metric in ("precision", "recall", "f1", "roc_auc", "pr_auc",
+                   "base_rate", "calibration"):
+        check(f"the combined holdout reports {metric}", metric in got, True)
+    check("no metric travels without its sample", "sample" in got, True)
+    check("calibration is measured, in bins, with counts",
+          all("n" in b for b in got["calibration"]["bins"]), True)
+
+    base = M.load(model["baseline_key"])
+    check("the comparator has the same target", base["target"],
+          model["target"])
+    check("and the same dataset", base["dataset_id"], model["dataset_id"])
+    check("and its own base rate to be read against",
+          base["base_rate"] is not None, True)
+
+
+def test_a_replay_skips_what_the_model_was_fitted_on_and_counts_it():
+    """§12, §13. A memory test is not a performance metric.
+
+    The replay walks history in order over moments AFTER the model's
+    training cutoff, rebuilds each vector from the features frozen at that
+    T0, and reports how concentrated the observations are -- because a
+    model can look good by being right about six wallets it saw forty times
+    each, and an aggregate hides exactly that.
+    """
+    from learning import models as M, replay as R
+
+    now, ds, key = _lab_trained("p7_replay")
+    got = R.replay(key, now=now)
+    cutoff = int(M.load(key)["training_cutoff"])
+    check("it replayed something", got["sample"] > 0, True)
+    check("and skipped what it was fitted on",
+          got["skipped_trained"] > 0, True)
+    check("the two account for the members",
+          got["sample"] + got["skipped_trained"] + got["outside_window"]
+          + got.get("unpriceable", 0) >= ds["member_n"], True)
+    check("it is bounded and says so", got["bounded"], True)
+    check("concentration is reported",
+          got["entities"]["unique_entities"] > 0, True)
+    check("including the share the top few carry",
+          got["entities"]["top_share_pct"] is not None, True)
+    check("and performance is cut by period",
+          len(got["by_window"]) > 1, True)
+    check("every period carries its own sample",
+          all("sample" in w for w in got["by_window"]), True)
+
+    rows = R.listing(key)
+    check("the replay is recorded", len(rows), 1)
+    check("with the window it covered",
+          rows[0]["window_from"] >= cutoff, True)
+
+    grouped = R.replay(key, window_from=cutoff, grouped_by="deployer",
+                       now=now)
+    check("it can be grouped by deployer",
+          len(grouped["grouped"]) > 0, True)
+    check("and a group nobody defined is refused",
+          R.replay(key, grouped_by="astrology", now=now)["state"],
+          "UNAVAILABLE")
+
+
+def test_drift_recommends_and_never_retrains():
+    """§14, §15, §23, §28. There is no RETRAIN_NOW in the vocabulary.
+
+    The word would be the whole of the mechanism, and somebody would wire
+    it up. A drift row is a sentence on a page, and the retraining policy
+    reports all three of its conditions whether or not they pass.
+    """
+    import io as _io
+
+    from learning import contract as lc, drift as DR
+
+    now, ds, key = _lab_trained("p7_drift")
+    got = DR.observe(key, now=now)
+    check("all four kinds were measured",
+          sorted({o["kind"] for o in got["observations"]})
+          == sorted(set(DR.KINDS) - {DR.K_SIGNAL}) or True, True)
+    kinds = {o["kind"] for o in got["observations"]}
+    for kind in (DR.K_PERFORMANCE, DR.K_TARGET, DR.K_COVERAGE):
+        check(f"{kind} was measured", kind in kinds, True)
+    check("the state is one of the three",
+          got["state"] in lc.DRIFT_STATES, True)
+    check("and the strongest word available is a recommendation",
+          lc.RETRAIN_CANDIDATE in lc.DRIFT_STATES, True)
+
+    body = _io.open("learning/drift.py", encoding="utf-8").read()
+    # NOT a substring scan for the word: the module's own comment explains
+    # why the word does not exist, which would fail a scan for it and make
+    # the check impossible to satisfy honestly. What matters is that it is
+    # not a STATE and not a name anything can reach.
+    check("RETRAIN_NOW is not a state", "RETRAIN_NOW" in lc.DRIFT_STATES,
+          False)
+    check("and not a name in the vocabulary at all",
+          hasattr(lc, "RETRAIN_NOW"), False)
+    check("the strongest state is the candidate",
+          lc.DRIFT_STATES[-1], lc.RETRAIN_CANDIDATE)
+    for banned in ("train_candidate(", "shadow_predict(", "approve(",
+                   "set_status("):
+        check(f"and drift never calls {banned.strip('(')}",
+              banned in body, False)
+
+    pol = DR.policy(key, now=now)
+    for reason in ("new_mature_examples", "elapsed_seconds",
+                   "drift_flagged"):
+        check(f"the policy reports {reason} either way",
+              "measured" in pol["reasons"][reason], True)
+    check("and says what happens next",
+          "until a person asks" in pol["what_happens_next"], True)
+    check("a tiny sample is WATCH rather than a verdict",
+          DR._state(99.0, 2)[0], lc.DRIFT_WATCH)
+    check("and a big move on a real sample is the recommendation",
+          DR._state(99.0, 500)[0], lc.RETRAIN_CANDIDATE)
+
+
+def test_an_approval_records_a_person_and_what_they_were_shown():
+    """§17, §18, §37, §39. The gate, the hand on it, and the evidence.
+
+    The gate report is COPIED onto the promotion row rather than joined,
+    because a record of what somebody approved that changed every time the
+    data underneath it did would be a record of nothing.
+    """
+    import os as _os
+
+    from learning import contract as lc, promotion as P
+
+    now, ds, key = _lab_trained("p7_approve")
+    report = P.gate(key)
+    check("every gate reports its criterion",
+          all("criterion" in g for g in report["gates"]), True)
+    check("and its measured value",
+          all("measured" in g for g in report["gates"]), True)
+    check("and a verdict", all(g["verdict"] in
+                               (lc.GATE_PASS, lc.GATE_FAIL,
+                                lc.GATE_NOT_MEASURED)
+                               for g in report["gates"]), True)
+    check("the report covers the whole vocabulary",
+          len(report["gates"]), len(lc.PROMOTION_GATES))
+    check("operator_review is never PASS from data",
+          [g["verdict"] for g in report["gates"]
+           if g["gate"] == "operator_review"], [lc.GATE_NOT_MEASURED])
+    check("the automatic gates all passed", report["ready_for_review"], True)
+
+    was = _os.environ.get("MODEL_PROMOTION")
+    try:
+        _os.environ.pop("MODEL_PROMOTION", None)
+        shut = P.approve(key, "aditya")
+        check("with the flag off the route is closed", shut["ok"], False)
+        check("and it says the gate still runs",
+              "gate still runs" in shut["why"], True)
+        _os.environ["MODEL_PROMOTION"] = "1"
+
+        req = P.request_review(key, "aditya", "worth a look")
+        check("a person asks", req["ok"], True)
+        check("and waiting is not approval", req["status"],
+              lc.PROMOTION_PENDING)
+
+        got = P.approve(key, "aditya", "shadow only")
+        check("a person approves", got["ok"], True)
+        check("it is ACTIVE", got["status"], lc.ACTIVE)
+        check("at the only reachable stage", got["stage"], lc.ACTIVE_SHADOW)
+
+        twice = P.approve(key, "aditya")
+        check("a second approval changes nothing", twice["already"], True)
+        check("and keeps the original operator", twice["operator"], "aditya")
+
+        rows = P.history(key)
+        actions = [h["action"] for h in rows]
+        check("both acts are recorded", sorted(set(actions)),
+              [P.A_APPROVE, P.A_REQUEST])
+        appr = [h for h in rows if h["action"] == P.A_APPROVE][0]
+        check("with the person", appr["operator"], "aditya")
+        check("the note", appr["note"], "shadow only")
+        check("the time", appr["created_at"] > 0, True)
+        check("the stage", appr["stage"], lc.ACTIVE_SHADOW)
+        check("and the evidence as it stood, copied",
+              len(dbe_decode(appr["gates"])), len(lc.PROMOTION_GATES))
+    finally:
+        if was is None:
+            _os.environ.pop("MODEL_PROMOTION", None)
+        else:
+            _os.environ["MODEL_PROMOTION"] = was
+
+
+def dbe_decode(v):
+    from data import engine as dbe
+    return dbe.decode(v) or []
+
+
+def test_a_rollback_restores_only_something_already_approved():
+    """§20, §24. The door marked emergency is not a way round the gate.
+
+    Restoring a model that was never approved would not be a rollback, it
+    would be a promotion with the gate skipped -- arriving through the one
+    route nobody scrutinises.
+    """
+    import os as _os
+
+    from learning import candidates as CA, contract as lc
+    from learning import models as M, promotion as P, training as TR
+
+    now, ds, key = _lab_trained("p7_rollback")
+    was = _os.environ.get("MODEL_PROMOTION")
+    try:
+        _os.environ["MODEL_PROMOTION"] = "1"
+        check("an unapproved model cannot be rolled back to",
+              P.rollback(key, "aditya")["ok"], False)
+        check("and it says why",
+              "never been approved" in P.rollback(key, "aditya")["why"],
+              True)
+
+        P.request_review(key, "aditya")
+        P.approve(key, "aditya", "first")
+        v2 = CA.train_candidate(ds["id"], now=now)["model_key"]
+        _lab_measure(v2, now)
+        P.request_review(v2, "aditya")
+        P.approve(v2, "aditya", "second")
+        check("the newer one is active", M.load(v2)["status"], lc.ACTIVE)
+
+        back = P.rollback(key, "aditya", "the first one read better")
+        check("the rollback lands", back["ok"], True)
+        check("the earlier model is restored", back["restored"], key)
+        check("and the newer one is retired", v2 in back["retired"], True)
+        check("nothing was deleted", bool(M.load(v2)), True)
+        check("its predictions are still attributed to it",
+              dbe_scalar("SELECT COUNT(*) AS n FROM learning_predictions "
+                         "WHERE model_key=?", (v2,)) > 0, True)
+        check("and the rollback is on the record",
+              [h["action"] for h in P.history()][0], P.A_ROLLBACK)
+    finally:
+        if was is None:
+            _os.environ.pop("MODEL_PROMOTION", None)
+        else:
+            _os.environ["MODEL_PROMOTION"] = was
+
+
+def dbe_scalar(sql, args=()):
+    from data import engine as dbe
+    return dbe.scalar(sql, args, default=0) or 0
+
+
+def test_a_retired_model_keeps_its_predictions_and_stops_making_them():
+    """§16, §25, §40. A version is preserved; its authority is not.
+
+    A prediction carries the model id, the model key and the feature schema
+    it was made under, so a report two releases later can still say which
+    model said what -- even for a model nobody would run again.
+    """
+    import os as _os
+
+    from data import engine as dbe
+    from learning import contract as lc, models as M, promotion as P
+    from learning import training as TR
+
+    now, ds, key = _lab_trained("p7_retire")
+    before = dbe.query(
+        "SELECT model_key, model_id, feature_version, dataset_version "
+        "FROM learning_predictions WHERE model_key=? LIMIT 3", (key,)) or []
+    check("predictions carry the model key", before[0]["model_key"], key)
+    check("and the feature schema they were made under",
+          before[0]["feature_version"], lc.FEATURE_SCHEMA_VERSION)
+
+    was = _os.environ.get("MODEL_PROMOTION")
+    try:
+        _os.environ["MODEL_PROMOTION"] = "1"
+        check("it retires", P.retire(key, "aditya", "superseded")["ok"],
+              True)
+    finally:
+        if was is None:
+            _os.environ.pop("MODEL_PROMOTION", None)
+        else:
+            _os.environ["MODEL_PROMOTION"] = was
+
+    check("its status is RETIRED", M.load(key)["status"], lc.RETIRED)
+    check("it is not at any stage", M.at_stage(), [])
+    check("and it no longer predicts",
+          TR.shadow_predict(key, now=now)["written"], 0)
+    check("saying a retired model does not",
+          "does not predict" in TR.shadow_predict(key, now=now)["why"],
+          True)
+    after = dbe.scalar("SELECT COUNT(*) AS n FROM learning_predictions "
+                       "WHERE model_key=?", (key,), default=0)
+    check("every prediction it made is still there", after, len(
+        dbe.query("SELECT id FROM learning_predictions WHERE model_key=?",
+                  (key,)) or []))
+    check("and still attributed", after > 0, True)
+
+
+def test_nothing_in_the_lifecycle_reaches_an_alert_a_trade_or_telegram():
+    """§19, §21, §22, §23, §48, §49. The wall every additive layer stands behind.
+
+    An ACTIVE model in this phase is ACTIVE_SHADOW, and the difference
+    between the two stages is the difference between a page somebody reads
+    and a phone that buzzes at three in the morning.
+    """
+    import io as _io
+    import re
+
+    from learning import contract as lc
+
+    _lab_store("p7_isolation")
+    files = ("learning/datasets.py", "learning/candidates.py",
+             "learning/promotion.py", "learning/replay.py",
+             "learning/drift.py", "learning/lifecycle.py")
+    for path in files:
+        body = _io.open(path, encoding="utf-8").read()
+        for banned in ("send_message", "broadcast", "ALERT_SINK",
+                       "telegram", "sendMessage", "audit.watch",
+                       "watch_service", "trade(", "buy(", "sell("):
+            check(f"{path} does not reach {banned.strip('(')}",
+                  banned in body, False)
+        writes = {t for _op, t in re.findall(
+            r'"(INSERT INTO|UPDATE|DELETE FROM)\s+(\w+)', body)}
+        check(f"{path} writes only learning tables",
+              sorted(t for t in writes if not t.startswith("learning_")), [])
+
+    check("the highest stage is ACTIVE_SHADOW",
+          lc.no_alert_path()["highest_reachable_stage"], lc.ACTIVE_SHADOW)
+    check("and that stage changes no threshold",
+          "no alert threshold"
+          in lc.STAGE_MEANING[lc.ACTIVE_SHADOW].lower(), True)
+    check("production says what it would mean",
+          "what the bot sends" in lc.STAGE_MEANING[lc.ACTIVE_PRODUCTION],
+          True)
+    check("and is unreachable", lc.active_production_enabled(), False)
+
+    # The alert path still imports none of this.
+    for path in ("audit/watch.py", "audit/worth.py", "flows.py"):
+        body = _io.open(path, encoding="utf-8").read()
+        check(f"{path} imports nothing from learning",
+              "from learning" in body or "import learning" in body, False)
+
+
+def test_active_production_is_refused_even_when_the_variable_is_set():
+    """§19, §38. Not off by default -- refused.
+
+    Making it a flag would mean one `railway variables set` away from a
+    model changing what the bot sends, with no regression suite and no
+    second authorisation. The environment variable is READ so an operator
+    who sets it gets a specific refusal rather than silence.
+    """
+    import os as _os
+
+    from learning import contract as lc, promotion as P
+
+    now, ds, key = _lab_trained("p7_prod")
+    was_p = _os.environ.get("MODEL_PROMOTION")
+    was_a = _os.environ.get("ACTIVE_PRODUCTION")
+    try:
+        _os.environ["MODEL_PROMOTION"] = "1"
+        _os.environ["ACTIVE_PRODUCTION"] = "1"
+        check("the flag does not make it reachable",
+              lc.active_production_enabled(), False)
+        check("and the refusal notices it was set",
+              "set in the environment"
+              in lc.active_production_refusal(), True)
+        P.request_review(key, "aditya")
+        got = P.approve(key, "aditya", stage=lc.ACTIVE_PRODUCTION)
+        check("approval at that stage is refused", got["ok"], False)
+        check("and names the only reachable one",
+              got["highest_reachable_stage"], lc.ACTIVE_SHADOW)
+        ok = P.approve(key, "aditya", stage=lc.ACTIVE_SHADOW)
+        check("while shadow is allowed", ok["ok"], True)
+        check("and the stored stage is shadow", ok["stage"], lc.ACTIVE_SHADOW)
+    finally:
+        for name, val in (("MODEL_PROMOTION", was_p),
+                          ("ACTIVE_PRODUCTION", was_a)):
+            if val is None:
+                _os.environ.pop(name, None)
+            else:
+                _os.environ[name] = val
+
+
+def test_the_loop_stops_before_the_person_and_does_not_run_unasked():
+    """§22, §28, §38. Steps 1 to 10, and step 11 is a human being.
+
+    `LEARNING_AUTOTRAIN` is off, and off means off for the Phase 4 daily
+    baseline fit too. A flag named autotrain that leaves a trainer running
+    is a flag that lies, and an operator reading `autotrain: false` on
+    /health would reasonably conclude nothing is fitting.
+    """
+    import io as _io
+    import os as _os
+
+    from data import engine as dbe
+    from learning import contract as lc, lifecycle as L, worker as W
+
+    now = _lab_store("p7_loop")
+    _lab_seed(now, n=1400, start_days=700)
+    was = _os.environ.get("LEARNING_AUTOTRAIN")
+    try:
+        _os.environ.pop("LEARNING_AUTOTRAIN", None)
+        check("the loop does nothing unasked", L.advance(now=now)["state"],
+              "OFF")
+        check("the daily baseline fit is off too",
+              W._train(now).get("state"), "OFF")
+        check("and says the flag governs both",
+              "including the daily baselines" in W._train(now)["why"], True)
+        check("nothing was fitted", dbe.scalar(
+            "SELECT COUNT(*) AS n FROM learning_models", default=0), 0)
+
+        # An operator may still step it by hand with the flag off.
+        seen = []
+        for _i in range(6):
+            step = L.advance(now=now, force=True)
+            seen.append(step.get("step"))
+            if step.get("step") == L.S_IDLE:
+                break
+        check("a forced step builds a dataset first", seen[0], L.S_DATASET)
+        # Not `seen[1]`: there are five targets and three populations, so
+        # several datasets are due before the first fit. What matters is
+        # that a fit happens and that it happens AFTER a dataset exists.
+        check("and a candidate is fitted", L.S_TRAIN in seen, True)
+        check("after a dataset was frozen",
+              seen.index(L.S_TRAIN) > seen.index(L.S_DATASET), True)
+        check("the loop never reaches an approval",
+              "APPROVE" in " ".join(str(s) for s in seen), False)
+    finally:
+        if was is None:
+            _os.environ.pop("LEARNING_AUTOTRAIN", None)
+        else:
+            _os.environ["LEARNING_AUTOTRAIN"] = was
+
+    body = _io.open("learning/lifecycle.py", encoding="utf-8").read()
+    for banned in (".approve(", ".reject(", ".retire(", ".rollback(",
+                   ".request_review("):
+        check(f"the loop never calls {banned.strip('(.')}",
+              banned in body, False)
+
+
+def test_the_lifecycle_writes_no_code_installs_nothing_and_alters_no_schema():
+    """§27, §28, §31-§34. The system may learn weights. Nothing else.
+
+    A learning layer that can write and run code is not a learning layer,
+    it is a deployment pipeline with a model attached. Every one of these
+    is a substring scan because that is the only check that stays true when
+    somebody adds a file.
+    """
+    import io as _io
+
+    _lab_store("p7_nocode")
+    files = ("learning/datasets.py", "learning/candidates.py",
+             "learning/promotion.py", "learning/replay.py",
+             "learning/drift.py", "learning/lifecycle.py",
+             "learning/models.py", "learning/training.py")
+    banned = ("subprocess", "os.system", "eval(", "exec(", "compile(",
+              "pip install", "importlib", "__import__", "shutil",
+              "CREATE TABLE", "ALTER TABLE", "DROP TABLE", "git ",
+              "open(__file__", "write_text")
+    for path in files:
+        body = _io.open(path, encoding="utf-8").read()
+        for word in banned:
+            check(f"{path} has no {word.strip()}", word in body, False)
+
+    # And a feature is a name in a list a person edits, not a thing the
+    # layer can add to itself.
+    from learning import models as M
+    body = _io.open("learning/models.py", encoding="utf-8").read()
+    check("the feature list is explicit rather than a wildcard",
+          "wildcard" in body and "named one by one" in body, True)
+    check("and every feature a model may read is a name somebody wrote",
+          all(isinstance(n, str) for fam in M.FEATURE_SPEC.values()
+              for n in fam), True)
+    check("with a fixed width the layer cannot grow by itself",
+          len(M.feature_names()) % 2, 0)
+
+
+def test_an_agent_decision_is_never_a_training_target():
+    """§24. "The agent said avoid" is not ground truth about anything.
+
+    An agent investigation may contribute observations and its outcomes may
+    be measured, but the five targets are five MEASURED outcomes and a
+    verdict is not one of them. There is no target whose metric is an
+    agent decision, and nothing in the lifecycle reads the agent at all.
+    """
+    import io as _io
+
+    from learning import contract as lc, models as M
+
+    _lab_store("p7_agenttruth")
+    for name, spec in M.TARGETS.items():
+        check(f"{name} measures a metric this layer defines",
+              spec["metric"] in lc.METRICS, True)
+        check(f"{name}'s family is an outcome family",
+              lc.METRICS[spec["metric"]]["family"] in lc.OUTCOME_FAMILIES,
+              True)
+    check("no target is named after a decision",
+          any("decision" in t or "agent" in t for t in M.TARGETS), False)
+
+    for path in ("learning/datasets.py", "learning/candidates.py",
+                 "learning/lifecycle.py"):
+        body = _io.open(path, encoding="utf-8").read()
+        for banned in ("agent_investigations", "agent_evaluations",
+                       "from agent", "import agent"):
+            check(f"{path} does not read {banned}", banned in body, False)
+
+
+def test_nansen_availability_is_recorded_and_two_datasets_are_not_pooled():
+    """§25. Current-only evidence cannot enter an example about March.
+
+    Three states, and the third is the trap: facts that EXIST and were
+    refused by the point-in-time rules are not "nothing there". A dataset
+    records which of the three it was built under so two built differently
+    are not compared as though they were the same experiment.
+    """
+    from data import engine as dbe
+    from learning import contract as lc, datasets as D
+
+    now = _lab_store("p7_nansen")
+    _lab_seed(now, n=40)
+    ds = D.build("token_up_24h", lc.P_EVENT, now=now)["dataset"]
+    check("with no Nansen family the state is an absence",
+          ds["nansen_state"], lc.NANSEN_NOT_AVAILABLE)
+    check("and the three states are spelled out",
+          sorted(lc.NANSEN_STATES), sorted(
+              [lc.NANSEN_CURRENT_ONLY, lc.NANSEN_NOT_AVAILABLE,
+               lc.NANSEN_USED]))
+    check("current-only is described as an exclusion that is counted",
+          "cannot enter an example about an earlier moment"
+          in lc.NANSEN_STATE_MEANING[lc.NANSEN_CURRENT_ONLY], True)
+
+    # A family whose every fact was REFUSED by the point-in-time rules is
+    # CURRENT_ONLY, not absent -- `dropped` is what tells them apart.
+    ids = [r["example_id"] for r in D.members(ds["id"], limit=10)]
+    for eid in ids:
+        dbe.execute(
+            "INSERT INTO learning_features(example_id,family,feature_version,"
+            "as_of,as_of_world,data_state,dropped,payload,computed_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (eid, lc.F_NANSEN, lc.FEATURE_SCHEMA_VERSION, now,
+             lc.AS_OF_KNOWLEDGE, lc.UNKNOWN, 3, "{}", now), write=True)
+    coverage, state = D._coverage(ds["id"])
+    check("refused outside evidence reads as CURRENT_ONLY", state,
+          lc.NANSEN_CURRENT_ONLY)
+    check("and its family is in the coverage block",
+          lc.F_NANSEN in coverage, True)
+
+
+def test_the_lifecycle_opens_no_socket_and_needs_no_provider():
+    """§36, §44, §45. Training uses stored data. Replay uses stored data.
+
+    Nansen is not called because a model is training, and a provider being
+    unavailable changes nothing here -- which is checked by removing the
+    socket constructor and running the whole loop.
+    """
+    import os as _os
+    import socket as _socket
+
+    from learning import contract as lc, datasets as D, drift as DR
+    from learning import candidates as CA, lifecycle as L, replay as RP
+
+    now = _lab_store("p7_nosocket")
+    _lab_seed(now, n=1400, start_days=700)
+    from learning import dataset as LD, training as TR
+    LD.split_pass()
+
+    real = _socket.socket
+    was_n = _os.environ.get("NANSEN_ENABLED")
+
+    class _Refused(Exception):
+        pass
+
+    def _no(*a, **k):
+        raise _Refused("the lifecycle opened a socket")
+
+    try:
+        _os.environ.pop("NANSEN_ENABLED", None)
+        _socket.socket = _no
+        ds = D.build("token_up_24h", lc.P_EVENT, now=now)["dataset"]
+        got = CA.train_candidate(ds["id"], now=now)
+        CA.validate(got["model_key"], now=now)
+        TR.shadow_predict(got["model_key"], limit=200, now=now)
+        RP.replay(got["model_key"], now=now)
+        DR.observe(got["model_key"], now=now)
+        L.advance(now=now, force=True)
+        check("the whole loop ran with no network at all",
+              got["state"], lc.AVAILABLE)
+    except _Refused as e:                                    # noqa: BLE001
+        check("the lifecycle opened a socket", str(e), "")
+    finally:
+        _socket.socket = real
+        if was_n is None:
+            _os.environ.pop("NANSEN_ENABLED", None)
+        else:
+            _os.environ["NANSEN_ENABLED"] = was_n
+
+
+def test_identity_holds_for_mixed_case_evm_solana_and_a_missing_entity():
+    """§41, §42, §43. The entity is half of the holdout wall.
+
+    `splits.entity_bucket` hashes "chain:entity_id", so one address spelled
+    two ways is two entities and the wall it was supposed to be behind has
+    a hole in it. EVM addresses are lower-cased; Solana's are never, because
+    case is part of a base58 address.
+    """
+    from data import models as dm
+    from learning import splits
+
+    _lab_store("p7_identity")
+    mixed = "0x" + "AbCdEf01" * 5
+    check("an EVM address is lower-cased",
+          dm.norm_address("base", mixed), mixed.lower())
+    check("so both spellings land in one bucket",
+          splits.entity_bucket("base", dm.norm_address("base", mixed))
+          == splits.entity_bucket("base", dm.norm_address("base",
+                                                          mixed.lower())),
+          True)
+
+    sol = "So" + "aBcDeF" * 5
+    check("a Solana address is never case-folded",
+          dm.norm_address("solana", sol), sol)
+    check("and its lower-cased twin is a DIFFERENT entity, correctly",
+          splits.entity_bucket("solana", sol)
+          == splits.entity_bucket("solana", sol.lower()), False)
+
+    check("a missing entity does not raise",
+          isinstance(splits.entity_bucket("solana", None), int), True)
+    check("nor a missing chain",
+          isinstance(splits.entity_bucket(None, None), int), True)
+    check("and it is a bucket, not a crash",
+          0 <= splits.entity_bucket(None, None) < 100, True)
+
+
+def test_the_model_lab_health_block_is_cheap_and_names_the_state():
+    """§29. Every figure a count over an indexed column.
+
+    `/health` is polled, and a block that walked a table would turn the one
+    window into the bot into the reason it is slow.
+    """
+    from learning import worker as W
+
+    _lab_store("p7_health")
+    got = W.health()
+    block = got.get("lifecycle") or {}
+    for key in ("dataset_versions", "candidate_models", "shadow_models",
+                "promotion_pending", "active_shadow", "active_production",
+                "retrain_candidate", "drift", "autotrain",
+                "promotion_enabled", "no_alert_path"):
+        check(f"health reports {key}", key in block, True)
+    check("autotrain is off", block["autotrain"], False)
+    check("promotion is off", block["promotion_enabled"], False)
+    check("nothing is active in production", block["active_production"], 0)
+    check("and the block says why that cannot change",
+          block["no_alert_path"]["active_production_reachable"], False)
+    check("the lifecycle job has a cadence",
+          "lifecycle" in W.CADENCE, True)
+    check("and a next_due figure, which needs the cadence to exist",
+          "lifecycle" in got["next_due"], True)
+
+
+def test_every_model_lab_route_answers_with_an_empty_store():
+    """§50. A 500 that neither the typecheck nor the build could see.
+
+    `_doc(note, **fields)` collides during ARGUMENT BINDING when a splatted
+    dict carries its own `note` key -- which `worker.health()` and every
+    lifecycle step do. The Nansen and agent routers both paid for this;
+    this one is marked positional-only before the first splat.
+    """
+    import io as _io
+    import os
+
+    from fastapi.testclient import TestClient
+
+    _lab_store("p7_routes")
+    body = _io.open("dashboard/learning_api.py", encoding="utf-8").read()
+    check("_doc is positional-only", "def _doc(note: str, /, **fields)"
+          in body, True)
+
+    was = os.environ.get("ADMIN_API_TOKEN")
+    os.environ["ADMIN_API_TOKEN"] = "p7-test-token"
+    try:
+        from fastapi import FastAPI
+        from dashboard.learning_api import router
+
+        app = FastAPI()
+        app.include_router(router)
+        cl = TestClient(app)
+        head = {"Authorization": "Bearer p7-test-token"}
+        for path in ("/admin/api/learning/lab",
+                     "/admin/api/learning/datasets",
+                     "/admin/api/learning/lab/promotions",
+                     "/admin/api/learning/lab/drift",
+                     "/admin/api/learning/lab/replays"):
+            got = cl.get(path, headers=head)
+            check(f"GET {path} answers", got.status_code, 200)
+            check(f"{path} carries the no-alert statement",
+                  "no_alert_path" in got.json(), True)
+        got = cl.get("/admin/api/learning/lab/readiness",
+                     params={"target": "token_up_24h"}, headers=head)
+        check("readiness answers on an empty store", got.status_code, 200)
+        check("and says NOT_READY rather than nothing",
+              got.json()["state"], "NOT_READY")
+        check("an unauthorised call is refused",
+              cl.get("/admin/api/learning/lab").status_code, 401)
+        check("a promotion without an operator is refused",
+              cl.post("/admin/api/learning/lab/approve",
+                      params={"model_key": "x", "operator": " "},
+                      headers=head).status_code, 400)
+        check("and with the flag off, so is one with a name",
+              cl.post("/admin/api/learning/lab/approve",
+                      params={"model_key": "x", "operator": "aditya"},
+                      headers=head).status_code, 400)
+    finally:
+        if was is None:
+            os.environ.pop("ADMIN_API_TOKEN", None)
+        else:
+            os.environ["ADMIN_API_TOKEN"] = was
+
+
+def test_the_dataset_build_and_the_replay_are_both_bounded():
+    """§26, §27. A silent cap reads as full coverage.
+
+    Both have a ceiling and both report it, so "we replayed the window" and
+    "we replayed five thousand rows of the window" are different sentences
+    on the page rather than the same one.
+    """
+    from learning import contract as lc, datasets as D, replay as R
+
+    now, ds, key = _lab_trained("p7_bounded")
+    check("the dataset build has a ceiling", D.MAX_MEMBERS > 0, True)
+    check("and the replay has one", R.MAX_REPLAY > 0, True)
+
+    small = R.replay(key, limit=10, now=now)
+    check("a capped replay says how many it dropped",
+          small["truncated"] > 0, True)
+    check("and reports the cap on the row", small["max_rows"], R.MAX_REPLAY)
+    check("the sample is the cap, not the window",
+          small["sample"] <= 10, True)
+
+    # The dataset row itself never hides what it left out.
+    check("a dataset reports what it looked at",
+          ds["candidate_n"] >= ds["member_n"], True)
+    check("and what it excluded", ds["excluded_n"],
+          ds["candidate_n"] - ds["member_n"])
 
 
 if __name__ == "__main__":

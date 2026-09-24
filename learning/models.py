@@ -337,20 +337,141 @@ def register(*, name: str, kind: str, target: str, horizon: str | None,
     return engine.one("SELECT * FROM learning_models WHERE model_key=?", (key,))
 
 
+# The two statuses this function will not write, whatever it is asked.
+#
+# They are the lifecycle's operator gate, and this is the ONLY generic status
+# setter in the repository -- so refusing them here is what makes "no worker
+# may promote a model" a property of the code rather than a convention.
+# `learning/promotion.py` writes them through its own path, which cannot be
+# called without an operator's name.
+#
+# Before Phase 7 the same protection was spelled "ACTIVE is not in the
+# vocabulary". That version could not survive the lifecycle needing the
+# word; this one can, because it does not depend on a constant being absent.
+OPERATOR_ONLY = frozenset({c.PROMOTION_PENDING, c.ACTIVE})
+
+
 @safe(False)
 def set_status(model_key_: str, status: str, why: str = "") -> bool:
-    """Move a model between the four states. There is no fifth.
+    """Move a model between the states a machine is allowed to move it to.
 
-    ACTIVE is not a status this function can be argued into: it is not in the
-    vocabulary, so a caller asking for it gets a refusal rather than a
-    typo that silently promotes a model nothing is ready to trust.
+    PROMOTION_PENDING and ACTIVE are refused outright: a caller asking for
+    either gets False rather than a typo that promotes a model nothing is
+    ready to trust. REJECTED and RETIRED are writable here because a machine
+    may stop trusting a model on its own; nothing may start.
+
+    **`why` lands in `refused_why`, and that column is load-bearing.**
+    `shadow_predict` reads a non-empty `refused_why` as "this model was
+    refused for want of data" and declines to predict -- so a progress note
+    passed here does not annotate the move, it disables the model. Pass one
+    only when the status really is a refusal.
     """
-    if status not in c.MODEL_STATUSES:
+    if status not in c.MODEL_STATUSES or status in OPERATOR_ONLY:
         return False
-    return bool(engine.execute(
+    row = engine.one("SELECT status FROM learning_models WHERE model_key=?",
+                     (str(model_key_),))
+    if not row:
+        return False
+    was = row.get("status") or c.CANDIDATE
+    if status == was:
+        return True
+    # A permissive setter beside a promotion gate is a door beside the gate.
+    # REJECTED and RETIRED lead nowhere, so a model cannot be quietly
+    # resurrected into SHADOW by a pass that found it convenient.
+    if status not in c.MODEL_TRANSITIONS.get(was, ()):
+        return False
+    engine.execute(
         "UPDATE learning_models SET status=?, refused_why=COALESCE(?, "
         "refused_why), updated_at=? WHERE model_key=?",
-        (status, why or None, _now(), str(model_key_)), write=True))
+        (status, why or None, _now(), str(model_key_)), write=True)
+    # The statement RUNNING is not the row MOVING. `bool(engine.execute(...))`
+    # was True for a model_key that does not exist, which a caller reads as
+    # a confirmation.
+    return (engine.scalar(
+        "SELECT COUNT(*) AS n FROM learning_models WHERE model_key=? "
+        "AND status=?", (str(model_key_), status), default=0) or 0) > 0
+
+
+@safe(1)
+def next_version(name: str, target: str) -> int:
+    """The next free version integer for this (name, target) lineage.
+
+    `model_key` is `name:target:vN` and `register` upserts on it, so a
+    lifecycle that always passed version=1 would OVERWRITE the model it was
+    meant to succeed -- and "never delete historical model versions" would
+    be false while looking true, because the row count never changed.
+    """
+    got = engine.scalar(
+        "SELECT MAX(version) AS n FROM learning_models WHERE name=? "
+        "AND target=?", (str(name), str(target)), default=0) or 0
+    return int(got) + 1
+
+
+# Only these. A lineage update built from arbitrary keyword names would be a
+# column name coming in from a caller, and eventually from a route.
+LINEAGE_COLUMNS = (
+    "dataset_id", "stage", "seed", "algorithm", "hyperparams", "rows_hash",
+    "definition_hash", "code_version", "baseline_key", "parent_model_key",
+    "entity_holdout_n", "combined_holdout_n", "nansen_state", "metrics",
+    "calibration", "drift_state",
+)
+
+JSON_LINEAGE = frozenset({"hyperparams", "metrics", "calibration"})
+
+
+@safe(False)
+def record_lineage(model_key_: str, **fields) -> bool:
+    """Write the lineage columns Phase 7 hangs off the Phase 4 registry.
+
+    Separate from `register` rather than folded into it. `register` is
+    called by the Phase 4 trainer too, which has no dataset and no seed to
+    give, and widening its signature would have meant inventing values for a
+    model that genuinely has none. NULL here means "fitted before there was
+    a lifecycle", which is the truth and reads as it.
+    """
+    sets, args = [], []
+    for k in LINEAGE_COLUMNS:
+        if k not in fields:
+            continue
+        v = fields[k]
+        sets.append(f"{k}=?")
+        args.append(engine.encode(v) if k in JSON_LINEAGE else v)
+    if not sets:
+        return False
+    args.extend([_now(), str(model_key_)])
+    return bool(engine.execute(
+        "UPDATE learning_models SET " + ", ".join(sets)
+        + ", updated_at=? WHERE model_key=?", tuple(args), write=True))
+
+
+@safe([])
+def at_stage(stage: str | None = None) -> list:
+    """Every ACTIVE model, optionally at one stage.
+
+    Used by the health block and by anything that wants to ask "is a model
+    live". The answer in this phase is a list that is either empty or full of
+    ACTIVE_SHADOW rows, and nothing on the alert path calls it.
+    """
+    if stage:
+        rows = engine.query(
+            "SELECT * FROM learning_models WHERE status=? AND stage=? "
+            "ORDER BY promoted_at DESC LIMIT 50", (c.ACTIVE, stage)) or []
+    else:
+        rows = engine.query(
+            "SELECT * FROM learning_models WHERE status=? "
+            "ORDER BY promoted_at DESC LIMIT 50", (c.ACTIVE,)) or []
+    return [dict(r) for r in rows]
+
+
+@safe(None)
+def by_id(model_id: int) -> dict | None:
+    row = engine.one("SELECT * FROM learning_models WHERE id=?",
+                     (int(model_id),))
+    if not row:
+        return None
+    out = dict(row)
+    out["params"] = engine.decode(out.get("params")) or {}
+    return out
 
 
 @safe([])

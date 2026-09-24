@@ -116,7 +116,8 @@ def exercise(now: int) -> dict:
     # because half the statements in this subsystem are built from f-strings
     # whose fragments are column lists and IN-marks.
     import tests_learning_fixtures as lfixtures
-    from learning import dataset as ldataset, models as lmodels
+    from learning import contract as lc, dataset as ldataset
+    from learning import models as lmodels
     from learning import training as ltraining, worker as lworker
 
     lfixtures.build(now, wallets=14, tokens=10, per_wallet=8)
@@ -226,6 +227,86 @@ def exercise(now: int) -> dict:
     agout.report()
     agout.health()
 
+    # The Phase 7 lifecycle, end to end. Every statement it writes has to
+    # parse on Postgres, and the writes are the half a route sweep cannot
+    # reach: the GETs below read these tables and never insert into them.
+    from learning import candidates as lcand, datasets as ldata
+    from learning import drift as ldrift, lifecycle as llife
+    from learning import promotion as lprom, replay as lreplay
+
+    for target in ("token_up_24h", "token_return_24h"):
+        for pop in (lc.P_EVENT, lc.P_SCAN, lc.P_ALERT, lc.P_CASE):
+            ldata.build(target, pop, now=now)
+    llife.readiness("token_up_24h", lc.P_EVENT, now=now)
+    ds_id = dbe.scalar("SELECT MIN(id) AS n FROM learning_datasets",
+                       default=0) or 0
+    if ds_id:
+        ldata.verify(ds_id)
+        ldata.leakage(ds_id)
+        ldata.members(ds_id, limit=5)
+        ldata.listing(limit=5)
+        ldata._coverage(ds_id)
+        lcand.rows_of(ds_id)
+        lcand.train_candidate(ds_id, now=now)
+    ldata.health()
+    lcand.health()
+
+    # A model registered by hand so the lifecycle's WRITES are exercised
+    # even on a fixture too small to fit anything -- which is the usual
+    # state, and the state whose SQL would otherwise never be parsed.
+    row = lmodels.register(
+        name="logistic", kind="logistic", target="token_up_24h",
+        horizon="24h", split_method=lc.SPLIT_COMBINED, train_n=300,
+        validation_n=60, holdout_n=60, positive_n=100, base_rate=0.4,
+        features_used=lmodels.feature_names(),
+        params={"w": [0.0] * len(lmodels.feature_names()), "b": 0.0,
+                "fills": [0.0] * len(lmodels.feature_names()),
+                "standardiser": None},
+        status=lc.SHADOW, training_cutoff=now - 86400,
+        version=lmodels.next_version("logistic", "token_up_24h"))
+    mkey = (row or {}).get("model_key") or "logistic:token_up_24h:v1"
+    lmodels.record_lineage(mkey, dataset_id=ds_id or None, seed=0,
+                           algorithm="logistic@1", hyperparams={"lr": 0.1},
+                           rows_hash="x", definition_hash="y",
+                           code_version="pgcheck", nansen_state=None,
+                           drift_state=lc.DRIFT_NONE)
+    lmodels.at_stage()
+    lmodels.at_stage(lc.ACTIVE_SHADOW)
+    lmodels.set_status(mkey, lc.VALIDATED)
+    lcand.validate(mkey, now=now)
+    lcand.compare("token_up_24h")
+    lreplay.replay(mkey, now=now)
+    lreplay.replay(mkey, grouped_by="deployer", now=now)
+    lreplay.listing(mkey)
+    lreplay.health()
+    ldrift.observe(mkey, now=now)
+    ldrift.policy(mkey, now=now)
+    ldrift.listing(mkey)
+    ldrift.listing(state=lc.DRIFT_NONE)
+    ldrift.health()
+
+    # The promotion path, including the writes an operator makes. The
+    # environment flag is set for this call only: what is being checked is
+    # that the UPDATE and the INSERT parse, not that anything is promoted.
+    lprom.gate(mkey)
+    lprom.eligible(limit=3)
+    lprom.queue(limit=3)
+    lprom.lineage(mkey)
+    lprom.health()
+    os.environ["MODEL_PROMOTION"] = "1"
+    try:
+        lprom.request_review(mkey, "pgcheck", "grammar")
+        lprom.approve(mkey, "pgcheck", "grammar")
+        lprom.reject(mkey, "pgcheck", "grammar")
+        lprom.retire(mkey, "pgcheck", "grammar")
+        lprom.rollback(mkey, "pgcheck", "grammar")
+    finally:
+        os.environ.pop("MODEL_PROMOTION", None)
+    lprom.history(mkey)
+    lprom.history()
+    llife.advance(now=now, force=True)
+    llife.health()
+
     # Every admin route on all five routers.
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -276,6 +357,15 @@ def exercise(now: int) -> dict:
             url += "?chain=solana&address=A1phaWa11et00" + "a" * 30
         elif url.endswith("/agent/investigation"):
             url += f"?id={ag_id}"
+        elif url.endswith("/learning/dataset"):
+            url += f"?dataset_id={ds_id or 1}"
+        elif url.endswith("/learning/lab/readiness"):
+            url += "?target=token_up_24h"
+        elif url.endswith("/learning/lab/candidates"):
+            url += "?target=token_up_24h"
+        elif (url.endswith("/learning/lab/model")
+              or url.endswith("/learning/lab/gates")):
+            url += f"?model_key={mkey}"
         got = client.get(url, headers=head)
         out["routes"] += 1
         if got.status_code >= 500:

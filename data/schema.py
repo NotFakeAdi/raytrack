@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 36
+SCHEMA_VERSION = 37
 
 
 # --------------------------------------------------------------- reference --
@@ -2226,6 +2226,201 @@ CREATE TABLE IF NOT EXISTS agent_evaluations (
 )"""
 
 
+# ------------------------------------------ the model lifecycle (v37) ------
+#
+# Phase 7. Four tables and one rule: DATA, MODEL, EVALUATION and PROMOTION
+# are separate rows, so each arrow between them is something a reader can
+# look at afterwards rather than something inferred from a status.
+#
+# There is deliberately NO new model table. `learning_models` is already the
+# registry -- Phase 4 built it and the dashboard reads it -- and a second
+# one would be a second answer to "what models exist", which is the split
+# this repo has closed three times now. The lifecycle hangs off it by
+# columns (`dataset_id`, `stage`, `seed`, the hashes) added in
+# COLUMN_MIGRATIONS.
+
+# One dataset version. IMMUTABLE, and the key is what makes it so.
+#
+# `dataset_key` is a hash of the DEFINITION -- target, horizon, population,
+# the three version integers, split method, world, cutoff -- so asking for
+# the same dataset twice returns the same row rather than building a second
+# one, and changing any part of the definition produces a different key and
+# therefore a different dataset. Nothing reinterprets an old dataset in
+# place, because there is no name under which it could.
+#
+# `rows_hash` is the other half: the frozen member ids and their reference
+# times, hashed. It is what lets "the same dataset version reproduces the
+# same rows" be CHECKED rather than asserted -- a member table that quietly
+# gained a row would change this hash and fail its own gate.
+TABLES["learning_datasets"] = """
+CREATE TABLE IF NOT EXISTS learning_datasets (
+  id               PK_,
+  dataset_key      TEXT_ NOT NULL UNIQUE,
+  target           TEXT_ NOT NULL,
+  horizon          TEXT_,
+  population       TEXT_ NOT NULL,
+  feature_schema_version   INT_ NOT NULL,
+  dataset_version          INT_ NOT NULL,
+  outcome_contract_version INT_ NOT NULL,
+  split_method     TEXT_ NOT NULL,
+  world            TEXT_ NOT NULL,
+  training_cutoff  INT_ NOT NULL,
+  maturity_required TEXT_ NOT NULL,
+  -- What was there, what was kept, and what the difference was made of.
+  -- `eligible_n` without `excluded_n` is a survivor count, which is the
+  -- number this layer exists not to print on its own.
+  candidate_n      INT_ NOT NULL DEFAULT 0,
+  eligible_n       INT_ NOT NULL DEFAULT 0,
+  excluded_n       INT_ NOT NULL DEFAULT 0,
+  member_n         INT_ NOT NULL DEFAULT 0,
+  positives_n      INT_,
+  negatives_n      INT_,
+  entities_n       INT_,
+  -- All THREE splits are frozen at build time, not one. A candidate has to
+  -- pass TIME, ENTITY and COMBINED, and deriving two of them later from a
+  -- population that has grown would be measuring a different dataset.
+  train_n          INT_, validation_n INT_, holdout_n INT_, purged_n INT_,
+  time_train_n     INT_, time_validation_n INT_, time_holdout_n INT_,
+  entity_train_n   INT_, entity_validation_n INT_, entity_holdout_n INT_,
+  entities_both_sides INT_,
+  exclusions       JSON_,
+  coverage         JSON_,
+  source_versions  JSON_,
+  definition       JSON_ NOT NULL,
+  definition_hash  TEXT_ NOT NULL,
+  rows_hash        TEXT_ NOT NULL,
+  feature_hash     TEXT_,
+  nansen_state     TEXT_,
+  readiness        TEXT_ NOT NULL,
+  not_ready_why    JSON_,
+  leakage_findings JSON_,
+  created_at       INT_ NOT NULL,
+  frozen_at        INT_
+)"""
+
+# The frozen membership. One row per example that is IN the dataset.
+#
+# A dataset that stored only its filters would be a query, and a query
+# returns different rows every day. Freezing the ids is what makes
+# "reproducible" a property rather than a hope, and it is why the split
+# columns live here rather than on `learning_examples`: that column carries
+# ONE split from one method, and a dataset needs all three at once.
+TABLES["learning_dataset_members"] = """
+CREATE TABLE IF NOT EXISTS learning_dataset_members (
+  id             PK_,
+  dataset_id     INT_ NOT NULL,
+  example_id     INT_ NOT NULL,
+  chain          TEXT_,
+  entity_type    TEXT_,
+  entity_id      TEXT_,
+  origin         TEXT_,
+  reference_ts   INT_ NOT NULL,
+  outcome_value  REAL_,
+  label          REAL_,
+  split_time     TEXT_,
+  split_entity   TEXT_,
+  split_combined TEXT_,
+  UNIQUE (dataset_id, example_id)
+)"""
+
+# Every lifecycle action a PERSON took, and the evidence in front of them.
+#
+# Append-only. An approval that could be edited afterwards is not a record
+# of a decision, it is a record of the last person to touch the row, and
+# "who approved this and what did they see" is the whole question this
+# table exists to answer. `gates` is the gate report as it stood at the
+# moment of the action, copied rather than joined, for the same reason
+# `agent_evaluations` copies the decision.
+TABLES["learning_promotions"] = """
+CREATE TABLE IF NOT EXISTS learning_promotions (
+  id           PK_,
+  model_id     INT_,
+  model_key    TEXT_ NOT NULL,
+  dataset_id   INT_,
+  action       TEXT_ NOT NULL,
+  from_status  TEXT_,
+  to_status    TEXT_,
+  stage        TEXT_,
+  operator     TEXT_ NOT NULL,
+  note         TEXT_,
+  gates        JSON_,
+  gates_passed INT_,
+  gates_total  INT_,
+  restored_key TEXT_,
+  created_at   INT_ NOT NULL
+)"""
+
+# One controlled historical replay.
+#
+# Separate from `learning_evaluations` on purpose. An evaluation measures a
+# model on a SPLIT of the dataset it was fitted from; a replay walks a
+# window of history in order, asks what the model would have said at each
+# T0 from what was knowable then, and compares it with what actually
+# happened. They answer different questions and pooling them would let the
+# easier number stand in for the harder one.
+TABLES["learning_replays"] = """
+CREATE TABLE IF NOT EXISTS learning_replays (
+  id            PK_,
+  replay_key    TEXT_ NOT NULL UNIQUE,
+  model_id      INT_,
+  model_key     TEXT_ NOT NULL,
+  dataset_id    INT_,
+  target        TEXT_ NOT NULL,
+  horizon       TEXT_,
+  grouped_by    TEXT_,
+  window_from   INT_ NOT NULL,
+  window_to     INT_ NOT NULL,
+  sample        INT_ NOT NULL,
+  matured       INT_,
+  not_mature    INT_,
+  unavailable   INT_,
+  -- Named for what is actually skipped. A member at or before the
+  -- training cutoff was part of the fit, so replaying it is a memory test
+  -- with a performance metric's name on it; a member outside the window
+  -- was simply not asked about. Two different exclusions, two columns.
+  skipped_trained INT_,
+  outside_window INT_,
+  metrics       JSON_,
+  entities      JSON_,
+  by_window     JSON_,
+  concentration JSON_,
+  bounded       BOOL_ NOT NULL DEFAULT 1,
+  state         TEXT_ NOT NULL,
+  why           TEXT_,
+  created_at    INT_ NOT NULL
+)"""
+
+# One drift observation. A RECOMMENDATION at most.
+#
+# `kind` keeps four different questions apart: did performance move, did
+# coverage move, did the target distribution move, and is one signal family
+# losing its relationship with outcomes. A single "drift score" over the
+# four would be the universal model score this layer refuses to build,
+# wearing a different hat.
+TABLES["learning_drift"] = """
+CREATE TABLE IF NOT EXISTS learning_drift (
+  id            PK_,
+  model_key     TEXT_ NOT NULL,
+  model_id      INT_,
+  kind          TEXT_ NOT NULL,
+  subject       TEXT_ NOT NULL,
+  metric        TEXT_,
+  horizon       TEXT_,
+  window_from   INT_,
+  window_to     INT_,
+  recent_sample INT_ NOT NULL DEFAULT 0,
+  reference_sample INT_,
+  recent_value  REAL_,
+  reference_value REAL_,
+  delta_pct     REAL_,
+  detail        JSON_,
+  state         TEXT_ NOT NULL,
+  why           TEXT_,
+  observed_at   INT_ NOT NULL,
+  UNIQUE (model_key, kind, subject, horizon, observed_at)
+)"""
+
+
 INDEXES = [
     # Nansen. Every one of these serves a lookup the enrichment ladder
     # makes before it decides whether to spend a request.
@@ -2316,6 +2511,21 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_lcase_token ON learning_cases(chain, token)",
     "CREATE INDEX IF NOT EXISTS ix_lcase_status ON learning_cases(status, case_type)",
     "CREATE INDEX IF NOT EXISTS ix_lcaselink_case ON learning_case_links(case_id, kind)",
+    # The model lifecycle. Each one serves a query the lifecycle, the gate
+    # or the Model Lab makes; none of them is speculative.
+    "CREATE INDEX IF NOT EXISTS ix_lds_target ON learning_datasets(target, population, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_lds_ready ON learning_datasets(readiness, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_ldsm_dataset ON learning_dataset_members(dataset_id, split_combined)",
+    "CREATE INDEX IF NOT EXISTS ix_ldsm_example ON learning_dataset_members(example_id)",
+    "CREATE INDEX IF NOT EXISTS ix_ldsm_entity ON learning_dataset_members(dataset_id, chain, entity_id)",
+    "CREATE INDEX IF NOT EXISTS ix_lprom_model ON learning_promotions(model_key, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_lprom_action ON learning_promotions(action, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_lreplay_model ON learning_replays(model_key, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_lreplay_dataset ON learning_replays(dataset_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_ldrift_model ON learning_drift(model_key, kind, observed_at)",
+    "CREATE INDEX IF NOT EXISTS ix_ldrift_state ON learning_drift(state, observed_at)",
+    "CREATE INDEX IF NOT EXISTS ix_lmodel_stage ON learning_models(stage, status)",
+    "CREATE INDEX IF NOT EXISTS ix_lmodel_dataset ON learning_models(dataset_id, target)",
     # Evaluation. Every one of these serves a report the dashboard makes.
     "CREATE INDEX IF NOT EXISTS ix_aeval_verdict ON assessment_evaluations(metric, horizon, verdict)",
     "CREATE INDEX IF NOT EXISTS ix_aeval_run ON assessment_evaluations(run_id, version)",

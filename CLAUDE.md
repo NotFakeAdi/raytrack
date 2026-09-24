@@ -83,7 +83,7 @@ Full map: `docs/CLAUDE_PROJECT_MAP.md`. The files everything touches:
 | `providers/`, `services/wallet_backfill.py` | Optional Zerion/Alchemy/CoinGecko/Etherscan/Solscan; bounded history backfill |
 | `data/` | The durable store. `data/repo.py` is the only writer |
 | `dashboard/web` | The admin SPA. **`dist/` is committed**: rebuild it or it is not deployed |
-| `learning/` | Point-in-time training examples, outcomes, shadow models. No ACTIVE state |
+| `learning/` | Point-in-time examples, outcomes, shadow models, and the promotion lifecycle. ACTIVE means ACTIVE_SHADOW; no alert reads one |
 | `nansen/` | Optional paid enrichment. OFF unless `NANSEN_ENABLED=1`; never the source of truth |
 | `agent/` | Bounded point-in-time investigations + outcomes. OFF unless `AGENT_ENABLED=1` |
 | `tests.py` / `changelog.py` | One test per shipped bug / release notes and the version string |

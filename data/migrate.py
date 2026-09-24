@@ -271,6 +271,28 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # members, so a pin is the only mechanism that reaches all of them --
     # and the id is kept so the next day can unpin the last one.
     ("daily_reports", "ADD COLUMN pinned_message_id INT_"),
+    # v37: the model lifecycle hangs off `learning_models` rather than off a
+    # second registry table. Every one of these is NULL on the rows Phase 4
+    # wrote, and NULL means "fitted before there was a lifecycle" -- it is
+    # never backfilled, because a dataset id invented for a model that was
+    # fitted from a live query would be a lineage that reads as real.
+    ("learning_models", "ADD COLUMN dataset_id INT_"),
+    ("learning_models", "ADD COLUMN stage TEXT_"),
+    ("learning_models", "ADD COLUMN seed INT_"),
+    ("learning_models", "ADD COLUMN algorithm TEXT_"),
+    ("learning_models", "ADD COLUMN hyperparams JSON_"),
+    ("learning_models", "ADD COLUMN rows_hash TEXT_"),
+    ("learning_models", "ADD COLUMN definition_hash TEXT_"),
+    ("learning_models", "ADD COLUMN code_version TEXT_"),
+    ("learning_models", "ADD COLUMN baseline_key TEXT_"),
+    ("learning_models", "ADD COLUMN parent_model_key TEXT_"),
+    ("learning_models", "ADD COLUMN entity_holdout_n INT_"),
+    ("learning_models", "ADD COLUMN combined_holdout_n INT_"),
+    ("learning_models", "ADD COLUMN nansen_state TEXT_"),
+    ("learning_models", "ADD COLUMN promoted_at INT_"),
+    ("learning_models", "ADD COLUMN promoted_by TEXT_"),
+    ("learning_models", "ADD COLUMN retired_at INT_"),
+    ("learning_models", "ADD COLUMN drift_state TEXT_"),
 ]
 
 

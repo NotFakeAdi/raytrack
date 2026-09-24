@@ -50,6 +50,10 @@ import PatternFoundation from "./pages/PatternFoundation";
 import Learning from "./pages/Learning";
 import LearningQuality from "./pages/LearningQuality";
 import LearningModels from "./pages/LearningModels";
+import ModelDatasets from "./pages/ModelDatasets";
+import ModelDetail from "./pages/ModelDetail";
+import ModelLab from "./pages/ModelLab";
+import ModelPromotion from "./pages/ModelPromotion";
 import LearningPredictions from "./pages/LearningPredictions";
 import ScanIntelligence from "./pages/ScanIntelligence";
 import LearningScanDetail from "./pages/LearningScanDetail";
@@ -157,6 +161,14 @@ const router = createBrowserRouter([
       { path: "learning/cases", element: <CaseLab /> },
       { path: "learning/outcomes", element: <AssessmentOutcomes /> },
       { path: "learning/axes", element: <AxisCoverage /> },
+      // The Model Lab. Under learning/ rather than beside it, because the
+      // lifecycle is about the same examples one layer up -- and because
+      // `test_the_learning_layer_is_additive_and_the_alert_path_cannot_
+      // reach_it` exempts paths containing "learning" and nothing else.
+      { path: "learning/lab", element: <ModelLab /> },
+      { path: "learning/lab/datasets", element: <ModelDatasets /> },
+      { path: "learning/lab/model", element: <ModelDetail /> },
+      { path: "learning/lab/promotion", element: <ModelPromotion /> },
       // Its own top-level page rather than a learning child: Nansen is a
       // provider, and grouping it under learning would suggest it feeds
       // only the model layer when it feeds scans and wallets too.

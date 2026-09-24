@@ -55,6 +55,11 @@ CADENCE = {
     "train": 86400,
     "predict": 3600,
     "settle": 900,
+    # Phase 7. ONE lifecycle step per run, and six hours apart, because a
+    # dataset version per day would be a registry nobody can read and a
+    # hundred models nobody fitted on purpose. It does nothing at all
+    # unless LEARNING_AUTOTRAIN is set.
+    "lifecycle": 21600,
 }
 
 # The whole pass. If the jobs cannot finish inside it they stop where they
@@ -106,6 +111,7 @@ async def pass_once(now: int | None = None) -> dict:
             ("predict", _predict),
             ("cases", _cases),
             ("calibrate", _calibrate),
+            ("lifecycle", _lifecycle),
     ):
         if left() <= 0:
             m["out_of_time"] = m.get("out_of_time", 0) + 1
@@ -210,9 +216,21 @@ def _train(now: int) -> dict:
     All five, every time it runs. Fitting only the ones that worked last time
     would let a target that has just become trainable sit unfitted until
     somebody noticed, and the refusals are the interesting output anyway.
+
+    GATED ON `LEARNING_AUTOTRAIN` SINCE PHASE 7, and the gate covers this
+    Phase 4 pass as well as the new lifecycle. That is a deliberate change
+    in behaviour: the flag is named autotrain, an operator reading
+    `autotrain: false` on /health would reasonably conclude nothing is
+    fitting, and a flag that leaves a trainer running is a flag that lies.
+    Everything already fitted stays exactly where it is; only new fits stop.
     """
     from . import models as M
 
+    if not c.autotrain():
+        return {"state": "OFF", "fitted": 0,
+                "why": "LEARNING_AUTOTRAIN is not set. Nothing is fitted "
+                       "automatically, including the daily baselines. "
+                       "Existing models are untouched"}
     out = {}
     for target, spec in M.TARGETS.items():
         kind = ("linear" if spec["kind"] == c.EVAL_REGRESSION else "logistic")
@@ -236,6 +254,18 @@ def _predict(now: int) -> dict:
         out["models"] += 1
         out["written"] += int(got.get("written") or 0)
     return out
+
+
+@safe({})
+def _lifecycle(now: int) -> dict:
+    """One step of the controlled self-learning loop, or nothing at all.
+
+    `advance` refuses on its own when the flag is off, so this is not the
+    only guard -- but the job is cheap enough to run and say OFF, and a
+    cursor that moves either way keeps the next-due figure honest.
+    """
+    from . import lifecycle
+    return lifecycle.advance(now=now)
 
 
 @safe({})
@@ -266,7 +296,48 @@ def health() -> dict:
             "last_pass": (_STATE["last_pass"].get("jobs") or {}).get("assess"),
             "errors": _STATE["errors"],
         },
+        # Phase 7. Every figure here is a COUNT over an indexed column --
+        # `/health` is polled and a block that walked a table would turn the
+        # one window into the bot into the reason it is slow.
+        "lifecycle": _lifecycle_health(),
         "note": c.NOTE,
+    }
+
+
+@safe({"error": "unavailable"})
+def _lifecycle_health() -> dict:
+    """The model lifecycle, cheap. §29.
+
+    Wrapped separately from `health()` so a fault in the newest block costs
+    the older ones nothing: `health()` is itself `@safe({})`, and an
+    exception raised inside it would empty the WHOLE learning block rather
+    than this corner of it.
+    """
+    from . import candidates, datasets, drift, lifecycle, promotion, replay
+
+    ds = datasets.health() or {}
+    mods = candidates.health() or {}
+    promo = promotion.health() or {}
+    dr = drift.health() or {}
+    by = mods.get("by_status") or {}
+    return {
+        "autotrain": c.autotrain(),
+        "dataset_versions": ds.get("datasets", 0),
+        "datasets_ready": ds.get("ready", 0),
+        "candidate_models": int(by.get(c.CANDIDATE) or 0),
+        "shadow_models": int(by.get(c.SHADOW) or 0),
+        "validated_models": int(by.get(c.VALIDATED) or 0),
+        "promotion_pending": promo.get("promotion_pending", 0),
+        "active_shadow": promo.get("active_shadow", 0),
+        "active_production": promo.get("active_production", 0),
+        "promotion_enabled": promo.get("promotion_enabled", False),
+        "rejected": int(by.get(c.REJECTED) or 0),
+        "retired": int(by.get(c.RETIRED) or 0),
+        "retrain_candidate": dr.get("retrain_candidate", 0),
+        "drift": dr.get("by_state") or {},
+        "replays": (replay.health() or {}).get("replays", 0),
+        "steps": lifecycle.STEPS,
+        "no_alert_path": c.no_alert_path(),
     }
 
 

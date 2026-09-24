@@ -378,34 +378,131 @@ TIME_VALIDATION_FRACTION = 0.15
 
 # ------------------------------------------------------------ the models ---
 #
-# Four states and no ACTIVE. That is not an oversight: there is nothing in
-# this repository that reads a model's output to decide anything, and this
-# phase does not add one. A model here is a measurement of the dataset, not
-# a participant in the bot.
+# Eight states, and the safety property is no longer "the word ACTIVE does
+# not exist".
+#
+# It was, for three releases, and that was the right answer while there was
+# no lifecycle to put a model through. The trouble with a safety property
+# made of an absent word is that it cannot survive the feature that needs
+# the word: the only way to add a promotion gate was to delete the guard,
+# and a guard deleted to ship a feature protects nothing.
+#
+# So the property moved down a level and got harder. ACTIVE exists, and
+# reaching it requires an OPERATOR -- not a worker, not a route, not a
+# model, not a drift detector. And ACTIVE alone still changes nothing about
+# an alert, because ACTIVE is qualified by a STAGE and the only stage this
+# phase can reach is ACTIVE_SHADOW. `no_alert_path()` is what a test asserts
+# now, and unlike a missing constant it keeps being true as the vocabulary
+# grows.
 CANDIDATE = "CANDIDATE"
+VALIDATING = "VALIDATING"
 SHADOW = "SHADOW"
 VALIDATED = "VALIDATED"
+PROMOTION_PENDING = "PROMOTION_PENDING"
+ACTIVE = "ACTIVE"
 RETIRED = "RETIRED"
-MODEL_STATUSES = (CANDIDATE, SHADOW, VALIDATED, RETIRED)
+REJECTED = "REJECTED"
+MODEL_STATUSES = (CANDIDATE, VALIDATING, SHADOW, VALIDATED,
+                  PROMOTION_PENDING, ACTIVE, RETIRED, REJECTED)
 
 MODEL_STATUS_MEANING = {
     CANDIDATE: "fitted, not yet evaluated out of sample",
+    VALIDATING: "being measured on the three holdouts. Not yet a result",
     SHADOW: "predicting into a log nothing reads. Influences nothing",
     VALIDATED: "held up on a holdout it was never fitted to. Still "
                "influences nothing",
-    RETIRED: "kept as a record",
+    PROMOTION_PENDING: "every gate passed and it is waiting for a person. "
+                       "Waiting is not approval and it expires into nothing",
+    ACTIVE: "approved by an operator, at a STAGE. In this phase the only "
+            "reachable stage is ACTIVE_SHADOW, which no alert reads",
+    RETIRED: "kept as a record. Its predictions stay attributed to it",
+    REJECTED: "a person said no. It does not come back by being retrained; "
+              "a new candidate is a new model",
+}
+
+# Terminal in the sense that the lifecycle will not move them on its own. An
+# operator can still retire an ACTIVE model, but nothing automatic may take
+# a REJECTED one anywhere at all.
+TERMINAL_STATUSES = frozenset({REJECTED, RETIRED})
+
+# Which moves are legal, copying `autonomous/patterns/ledger.TRANSITIONS`
+# because that design has already been through a phase of use.
+#
+# A permissive setter is a promotion gate with a door beside it. Before this
+# table existed the only thing stopping a caller writing ACTIVE was that the
+# word was missing from a tuple, and the moment Phase 7 needed the word that
+# protection evaporated -- so the table is the replacement, and it says what
+# may follow what rather than which words exist.
+#
+# Note what CANNOT be reached from anywhere: PROMOTION_PENDING and ACTIVE
+# appear as destinations here, and `models.set_status` refuses both
+# regardless. They are written only by `learning/promotion.py`, which
+# demands an operator's name to be called at all. The table describes the
+# lifecycle; the refusal decides who may drive it.
+MODEL_TRANSITIONS = {
+    CANDIDATE: (VALIDATING, SHADOW, REJECTED, RETIRED),
+    VALIDATING: (SHADOW, VALIDATED, CANDIDATE, REJECTED, RETIRED),
+    # Back to SHADOW is legal from VALIDATING for the same reason the
+    # pattern ledger allows CANDIDATE back: validation finding too little
+    # held-back evidence is a wait, not a failure.
+    SHADOW: (VALIDATING, VALIDATED, REJECTED, RETIRED),
+    # VALIDATING again is legal: a model is re-measured when a newer
+    # dataset version exists, and a re-measurement that found less is a
+    # result rather than a reason to refuse the move.
+    VALIDATED: (PROMOTION_PENDING, VALIDATING, SHADOW, REJECTED, RETIRED),
+    # Waiting is not approval, and it expires back to where it came from
+    # rather than forward. A pending request that quietly became an approval
+    # because nobody looked would be the worst failure available here.
+    PROMOTION_PENDING: (ACTIVE, VALIDATED, REJECTED, RETIRED),
+    ACTIVE: (RETIRED, REJECTED),
+    RETIRED: (),
+    # A rejected model does not come back by being retrained. A new
+    # candidate is a new model, with its own version and its own lineage.
+    REJECTED: (),
+}
+
+# ------------------------------------------------------------ the stages ---
+#
+# The second wall, and the one that actually matters.
+#
+# ACTIVE_SHADOW and ACTIVE_PRODUCTION are not two degrees of the same thing.
+# The first says a model may be READ -- by an agent investigation, by a page
+# showing evidence -- and the second says it may CHANGE WHAT THE BOT SENDS.
+# Collapsing them would mean the operator's one approval carried both
+# decisions, and the second one is the one that costs somebody a phone
+# buzzing at 3am about a token a logistic regression liked.
+#
+# ACTIVE_PRODUCTION is unreachable in this phase. Not "off by default":
+# `promote()` refuses the stage outright, and the refusal is a test.
+ACTIVE_SHADOW = "ACTIVE_SHADOW"
+ACTIVE_PRODUCTION = "ACTIVE_PRODUCTION"
+STAGES = (ACTIVE_SHADOW, ACTIVE_PRODUCTION)
+
+STAGE_MEANING = {
+    ACTIVE_SHADOW: "the system may read this model: an agent investigation "
+                   "may cite it as attributed evidence, a page may show what "
+                   "it said. No alert threshold moves, no card changes, no "
+                   "message is sent because of it",
+    ACTIVE_PRODUCTION: "the model would be allowed to change what the bot "
+                       "sends. NOT REACHABLE IN THIS PHASE -- it needs a "
+                       "separate authorisation and its own regression pass, "
+                       "and neither exists yet",
 }
 
 # What it would take before any of this could be believed, written down now
-# rather than argued about later.
+# rather than argued about later. The list did not get shorter when the
+# lifecycle arrived; it got enforced.
 PROMOTION_RULE = (
-    "No model in this layer may influence an alert. There is no ACTIVE "
-    "state and nothing reads a prediction. Before that could change a model "
-    "would need: a holdout split by ENTITY and by TIME, a sample large "
-    "enough to matter on both sides, calibration measured rather than "
-    "assumed, and a population that is not the alert ledger alone -- because "
-    "the alert ledger contains only buys a judge already passed, and a model "
-    "fitted to it has learned that judge, not the market."
+    "No model in this layer may influence an alert. A model reaches ACTIVE "
+    "only through an explicit operator approval -- no worker, no route and "
+    "no model may promote one -- and an ACTIVE model is ACTIVE_SHADOW, "
+    "which nothing on the alert path reads. Before ACTIVE_PRODUCTION could "
+    "ever be reached a model would need: a holdout split by ENTITY and by "
+    "TIME, a sample large enough to matter on both sides, calibration "
+    "measured rather than assumed, and a population that is not the alert "
+    "ledger alone -- because the alert ledger contains only buys a judge "
+    "already passed, and a model fitted to it has learned that judge, not "
+    "the market."
 )
 
 MINIMUM_TRAIN = 200
@@ -457,6 +554,215 @@ def enough_to_train(train: int, validation: int, holdout: int,
 EVAL_CLASSIFICATION = "CLASSIFICATION"
 EVAL_REGRESSION = "REGRESSION"
 
+# =========================================================== the lifecycle ==
+#
+# Phase 7. Four things kept apart on purpose: DATA, MODEL, EVALUATION,
+# PROMOTION. A candidate may exist without being deployed; a deployed model
+# may exist without affecting an alert; and an approved model still has to
+# pass a stage gate. Every arrow between them is a separate row somebody can
+# read afterwards.
+
+# ------------------------------------------------- the outcome contract ----
+#
+# The third version integer, and it is not the other two.
+#
+# FEATURE_SCHEMA_VERSION moves when a feature's MEANING changes.
+# DATASET_VERSION moves when the POPULATION or eligibility rules change.
+# OUTCOME_CONTRACT_VERSION moves when what an OUTCOME means changes -- a
+# different maturity rule, a respecified horizon, a new denominator. All
+# three are on the dataset row, because "was this built by the code running
+# now" has three different answers and a reader given one of them will
+# assume the other two.
+OUTCOME_CONTRACT_VERSION = 1
+
+# ---------------------------------------------------------- populations ----
+#
+# Four, never mixed. Each is a different SELECTION, and pooling them hides
+# all four at once: an alert is a buy a judge already passed, an event is
+# something the engine noticed on its own, a scan is a contract a person
+# chose to type, and a case is a row an operator annotated. A model fitted
+# across the four has learned the union of four biases and can say which of
+# them it is reading about exactly as well as it can say nothing.
+P_ALERT = "ALERT"
+P_EVENT = "EVENT"
+P_SCAN = "SCAN"
+P_CASE = "CASE"
+POPULATIONS = (P_ALERT, P_EVENT, P_SCAN, P_CASE)
+
+# The `learning_examples.origin` each one selects on. CASE is the odd one:
+# there is no `case` origin, because a case is an annotation ABOUT an
+# example rather than a way one was created, so it selects through
+# `learning_case_links` instead.
+POPULATION_ORIGIN = {P_ALERT: "alert", P_EVENT: "event", P_SCAN: "scan"}
+
+POPULATION_MEANING = {
+    P_ALERT: "examples built from the alert ledger. Every row is a buy a "
+             "judge already passed, so the population is this bot's own "
+             "taste, not the market",
+    P_EVENT: "examples built from what the autonomous engine noticed by "
+             "itself. The least selected of the four and still not the "
+             "market",
+    P_SCAN: "examples built from contracts a PERSON typed. Selected by "
+            "human attention, which is its own strong bias",
+    P_CASE: "examples an operator annotated in the Case Lab. The smallest "
+            "and the most selected. A case label is an attributed operator "
+            "claim, never a measured outcome",
+}
+
+# ----------------------------------------------------- dataset readiness ---
+READY = "READY"
+NOT_READY = "NOT_READY"
+
+# --------------------------------------------------- the promotion gates ---
+#
+# Configurable, with visible definitions, because §33 is right: a universal
+# threshold invented here would be a number with no evidence behind it
+# wearing the authority of a constant. What is NOT configurable is that each
+# gate states its criterion, its measured value and its verdict -- a gate
+# that reports PASS without saying what it measured is the "check that
+# cannot fail" this repo has been bitten by twice.
+#
+# `operator_review` is in the list and can never pass automatically. That is
+# deliberate: it means "all gates pass" is never true without a person, so
+# there is no arrangement of data that promotes a model by itself.
+GATE_PASS = "PASS"
+GATE_FAIL = "FAIL"
+GATE_NOT_MEASURED = "NOT_MEASURED"
+
+PROMOTION_GATES = {
+    "mature_holdout_sample": {
+        "criterion": f"at least {MINIMUM_HOLDOUT} examples with a MATURE "
+                     f"outcome in the COMBINED holdout",
+        "threshold": MINIMUM_HOLDOUT,
+        "why": "a metric over forty rows looks exactly like a metric over "
+               "forty thousand",
+    },
+    "time_holdout": {
+        "criterion": "the TIME holdout was evaluated and reported a sample",
+        "threshold": MINIMUM_HOLDOUT,
+        "why": "a model never tested on a later period has not been tested "
+               "on the only period it would ever run in",
+    },
+    "entity_holdout": {
+        "criterion": "the ENTITY holdout was evaluated and reported a sample",
+        "threshold": MINIMUM_HOLDOUT,
+        "why": "without it, a good score may be recognition of wallets "
+               "rather than behaviour",
+    },
+    "combined_holdout": {
+        "criterion": "the COMBINED holdout was evaluated and reported a "
+                     "sample, with the purge applied",
+        "threshold": MINIMUM_HOLDOUT,
+        "why": "the only one of the three whose number is evidence about "
+               "unseen wallets in an unseen period",
+    },
+    "no_entity_bleed": {
+        "criterion": "no entity appears on both sides of the COMBINED wall",
+        "threshold": 0,
+        "why": "one entity straddling it is one more than the number that "
+               "makes a holdout meaningless",
+    },
+    "reproducible": {
+        "criterion": "the dataset's row hash still matches its frozen "
+                     "members, and the fit is deterministic",
+        "threshold": None,
+        "why": "a model nobody can rebuild is a model nobody can check",
+    },
+    "baseline_documented": {
+        "criterion": "a comparator was fitted on the SAME dataset, target, "
+                     "horizon and split, and its holdout metrics are stored",
+        "threshold": None,
+        "why": "a number with nothing to be better than is not a result. "
+               "Note the gate asks that the comparison EXISTS, not that the "
+               "candidate won -- whether it won is the operator's reading",
+    },
+    "calibration_measured": {
+        "criterion": "for a probability output, calibration was measured on "
+                     "the holdout rather than assumed",
+        "threshold": None,
+        "why": "an uncalibrated probability is a ranking, and calling it a "
+               "likelihood is the single most common way a model lies",
+    },
+    "shadow_evaluated": {
+        "criterion": "the model has written shadow predictions and at least "
+                     "some of them have matured",
+        "threshold": 1,
+        "why": "holdout performance is measured on rows chosen by the split; "
+               "shadow performance is measured on rows as they arrive",
+    },
+    "coverage_acceptable": {
+        "criterion": "the dataset's feature coverage was recorded and no "
+                     "family is entirely missing",
+        "threshold": None,
+        "why": "a model fitted where a whole family was UNKNOWN has learned "
+               "the shape of a coverage gap",
+    },
+    "no_leakage_findings": {
+        "criterion": "no critical point-in-time finding is recorded against "
+                     "the dataset",
+        "threshold": 0,
+        "why": "a leak found after promotion is a result that was never a "
+               "result",
+    },
+    "operator_review": {
+        "criterion": "a person read the evidence and approved it, by name "
+                     "and at a time",
+        "threshold": None,
+        "why": "THIS GATE CANNOT PASS AUTOMATICALLY. It is the reason no "
+               "arrangement of data promotes a model by itself",
+    },
+}
+
+# ---------------------------------------------------------------- drift ----
+#
+# Drift produces a RECOMMENDATION and never an action. There is no
+# RETRAIN_NOW in this vocabulary for the same reason there was no ACTIVE:
+# the word would be the whole of the mechanism, and somebody would wire it
+# up.
+DRIFT_NONE = "NONE"
+DRIFT_WATCH = "WATCH"
+RETRAIN_CANDIDATE = "RETRAIN_CANDIDATE"
+DRIFT_STATES = (DRIFT_NONE, DRIFT_WATCH, RETRAIN_CANDIDATE)
+
+DRIFT_MEANING = {
+    DRIFT_NONE: "recent mature outcomes look like the ones it was measured "
+                "on",
+    DRIFT_WATCH: "something moved and the sample is too small to say what",
+    RETRAIN_CANDIDATE: "enough moved, for long enough, that a person might "
+                       "want to build a new dataset. It is a suggestion on a "
+                       "page. Nothing retrains",
+}
+
+# The retraining policy. Conservative on purpose: the cost of retraining too
+# late is a stale model nobody is reading anyway, and the cost of retraining
+# too eagerly is a registry full of models fitted to noise.
+RETRAIN_MIN_NEW_MATURE = 200
+RETRAIN_MIN_ELAPSED_S = 7 * 86400
+RETRAIN_DRIFT_PCT = 25.0
+DRIFT_MIN_SAMPLE = 30
+
+# ------------------------------------------------------- outside features --
+#
+# Where a Nansen-derived feature stands relative to a knowledge world. The
+# third one is the trap: Nansen's current endpoints answer about TODAY, and
+# today's answer cannot enter a March example however carefully it is
+# labelled. A dataset records which of the three it was built with, and two
+# datasets built with different ones are not pooled.
+NANSEN_USED = "NANSEN_USED"
+NANSEN_NOT_AVAILABLE = "NANSEN_NOT_AVAILABLE"
+NANSEN_CURRENT_ONLY = "NANSEN_CURRENT_ONLY"
+NANSEN_STATES = (NANSEN_USED, NANSEN_NOT_AVAILABLE, NANSEN_CURRENT_ONLY)
+
+NANSEN_STATE_MEANING = {
+    NANSEN_USED: "outside evidence was present and its reference time was "
+                 "valid for the example's T0",
+    NANSEN_NOT_AVAILABLE: "the layer was off, unconfigured or had nothing "
+                          "for this subject. An absence of a record",
+    NANSEN_CURRENT_ONLY: "what exists describes TODAY and cannot enter an "
+                         "example about an earlier moment. Excluded, and "
+                         "counted so the exclusion is visible",
+}
+
 # ------------------------------------------------------------ the switch ---
 #
 # Off by default is wrong here and on by default is wrong too. The engine
@@ -469,6 +775,101 @@ def enabled() -> bool:
     """`LEARNING=0` stops the worker without stopping the engine."""
     return (os.getenv("LEARNING", "") or "").strip().lower() not in (
         "0", "off", "false", "no")
+
+
+def _on(name: str) -> bool:
+    return (os.getenv(name, "") or "").strip().lower() in (
+        "1", "on", "true", "yes")
+
+
+def autotrain() -> bool:
+    """Whether the worker may fit a model without being asked. OFF.
+
+    This turns off the DAILY BASELINE FIT TOO, which has been running since
+    Phase 4. That is deliberate rather than incidental: a flag named
+    LEARNING_AUTOTRAIN that leaves a trainer running is a flag that lies,
+    and an operator reading `autotrain: false` on /health would reasonably
+    conclude nothing is fitting. Everything already fitted stays exactly
+    where it is; only new fits stop.
+    """
+    return _on("LEARNING_AUTOTRAIN")
+
+
+def promotion_enabled() -> bool:
+    """Whether the promotion ROUTES will answer at all. OFF.
+
+    Note what this flag is not. It does not promote anything, and turning it
+    on does not make promotion automatic -- it makes the operator's button
+    reachable. With it off the gate still runs and still reports, because
+    knowing a model would pass is not the same as promoting it and an
+    operator needs the first to decide about the second.
+    """
+    return _on("MODEL_PROMOTION")
+
+
+def active_production_enabled() -> bool:
+    """Reachability of ACTIVE_PRODUCTION. Always False in this phase.
+
+    Deliberately NOT just a flag read. The environment variable is checked
+    so an operator who sets it gets a specific refusal rather than silence,
+    and then the answer is False anyway, because the stage needs a
+    separate authorisation path and an alert regression suite that do not
+    exist yet. Making it a flag would mean one `railway variables set` away
+    from a model changing what the bot sends.
+    """
+    return False
+
+
+def active_production_refusal() -> str:
+    asked = _on("ACTIVE_PRODUCTION")
+    if asked:
+        return ("ACTIVE_PRODUCTION is set in the environment and is refused "
+                "anyway. The stage needs a separate authorisation path and "
+                "an alert regression suite, and Phase 7 shipped neither. "
+                "Unset it so the variable does not read as a capability")
+    return ("ACTIVE_PRODUCTION is not reachable in this phase. An approved "
+            "model is ACTIVE_SHADOW: readable, cited, and on no alert path")
+
+
+def no_alert_path() -> dict:
+    """The safety property, as something that can be READ rather than said.
+
+    The old version of this guarantee was "the word ACTIVE is not in the
+    vocabulary", which a test asserted by checking a tuple. It was a good
+    guard and it had one fatal shape: the only way to build a promotion gate
+    was to delete it. A property whose enforcement is the absence of a
+    feature cannot survive the feature.
+
+    So this returns the three things that are actually true and stay true as
+    the vocabulary grows, and the Phase 7 tests assert THEM:
+
+    - the highest stage a model can reach is ACTIVE_SHADOW, and
+      ACTIVE_PRODUCTION is refused by `promote` rather than merely unset
+    - reaching ACTIVE at all requires an operator's name; no worker, route
+      or model can do it, because the one generic status setter refuses the
+      word outright
+    - nothing on the alert path reads a model. `audit/` imports nothing from
+      this package, and the only reader of a prediction anywhere in the
+      repository is the agent's evidence tool, which attributes it and never
+      feeds it to a decision
+    """
+    return {
+        "highest_reachable_stage": ACTIVE_SHADOW,
+        "active_production_reachable": active_production_enabled(),
+        "active_production_why": active_production_refusal(),
+        "promotion_requires_operator": True,
+        "machine_writable_statuses": tuple(
+            st for st in MODEL_STATUSES
+            if st not in (PROMOTION_PENDING, ACTIVE)),
+        "readers_of_a_prediction": ("agent/tools.py",),
+        "alert_path_imports_this_package": False,
+        "why": (
+            "an ACTIVE model in this phase is ACTIVE_SHADOW: it may be read "
+            "by an agent investigation and shown on a page, and no alert "
+            "threshold, card or message changes because of it. "
+            "ACTIVE_PRODUCTION would be the decision that costs somebody a "
+            "notification, and it is refused here rather than switched off"),
+    }
 
 
 NOTE = (

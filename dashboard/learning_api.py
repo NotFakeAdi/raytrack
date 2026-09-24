@@ -37,7 +37,13 @@ def _auth(authorization: str | None) -> None:
         raise HTTPException(status_code=401, detail="unauthorised")
 
 
-def _doc(note: str, **fields) -> dict:
+def _doc(note: str, /, **fields) -> dict:
+    # POSITIONAL-ONLY, and it is load-bearing. `nansen_api` and `agent_api`
+    # carry the same marker because a route that splats a dict carrying its
+    # own `note` key -- `worker.health()` does, and so does every lifecycle
+    # step -- collides during ARGUMENT BINDING, before any body runs, and
+    # returns a 500 that neither a typecheck nor a build can see. The Model
+    # Lab routes below splat exactly such dicts.
     out = {
         "ok": True,
         "enabled": c.enabled(),
@@ -51,7 +57,12 @@ def _doc(note: str, **fields) -> dict:
         "shadow_note": (
             "a training example is a record of what this bot knew at one "
             "moment and what happened afterwards. No model here influences "
-            "an alert, and there is no ACTIVE state for one to be put into"),
+            "an alert. A model may reach ACTIVE, and ACTIVE means "
+            "ACTIVE_SHADOW: readable by an investigation, shown on a page, "
+            "and on no alert path"),
+        # On every document, because the one thing most likely to be
+        # misread about this layer is now a status somebody can see.
+        "no_alert_path": c.no_alert_path(),
     }
     out.update(fields)
     return out
@@ -683,3 +694,381 @@ def one_case_benchmark(case_id: int = Query(...),
     if not got:
         raise HTTPException(status_code=404, detail="no such case")
     return _doc("one case, reading by reading", **got)
+
+
+# ====================================================== the model lab (v37) ==
+#
+# Phase 7. Every route below is in THIS file rather than a `model_lab_api.py`
+# of its own, and that is not filing preference:
+# `test_the_learning_layer_is_additive_and_the_alert_path_cannot_reach_it`
+# walks every .py whose path does not contain "learning" and fails on a
+# SELECT from `learning_predictions`. A new router file would have been a
+# correct-looking module that broke the isolation test, and the test is
+# right -- the exemption is for this package, not for whoever adds a page.
+#
+# **About `operator`.** It is a name the caller supplies and it is
+# authenticated by nothing except possession of the admin token. That is
+# stated on the response of every action route rather than implied, because
+# an approval record that reads like an identity and is a text field is
+# worse than no name at all.
+
+
+def _who(operator: str) -> str:
+    got = (operator or "").strip()[:80]
+    if not got:
+        raise HTTPException(status_code=400,
+                            detail="every lifecycle action records who took "
+                                   "it; `operator` cannot be blank")
+    return got
+
+
+def _acted(got: dict, note: str) -> dict:
+    """Refuse loudly, or answer with the attribution caveat attached."""
+    if not got.get("ok"):
+        raise HTTPException(status_code=400,
+                            detail=got.get("why") or "refused")
+    return _doc(note, attribution=(
+        "`operator` is a name the caller supplied. It is authenticated by "
+        "possession of the admin token and by nothing else"), **got)
+
+
+@router.get("/lab")
+def model_lab(authorization: str | None = Header(default=None)):
+    """Everything the Model Lab landing page shows, in one document."""
+    _auth(authorization)
+    from learning import candidates as lcand, datasets as ldata
+    from learning import drift as ldrift, lifecycle as llife
+    from learning import promotion as lprom, replay as lreplay
+
+    return _doc(
+        "the controlled lifecycle: data, model, evaluation, promotion. A "
+        "candidate can exist without being deployed and a deployed model "
+        "can exist without affecting an alert",
+        datasets=ldata.health(), models=lcand.health(),
+        promotion=lprom.health(), drift=ldrift.health(),
+        replays=lreplay.health(), lifecycle=llife.health(),
+        queue=lprom.queue(limit=20), eligible=lprom.eligible(limit=20),
+        recent_datasets=ldata.listing(limit=8),
+        recent_drift=ldrift.listing(limit=10),
+        targets={k: v.get("asks") for k, v in M.TARGETS.items()},
+        populations=c.POPULATION_MEANING,
+        statuses=c.MODEL_STATUS_MEANING, stages=c.STAGE_MEANING,
+        gates={k: v["criterion"] for k, v in c.PROMOTION_GATES.items()},
+        autotrain=c.autotrain(), promotion_enabled=c.promotion_enabled(),
+        active_production=c.active_production_refusal())
+
+
+@router.get("/datasets")
+def dataset_versions(target: str | None = Query(default=None),
+                     population: str | None = Query(default=None),
+                     limit: int = Query(default=50, ge=1, le=200),
+                     authorization: str | None = Header(default=None)):
+    """Every frozen dataset version, newest first."""
+    _auth(authorization)
+    from learning import datasets as ldata
+
+    return _doc(
+        "a dataset version is frozen: its rows are a table rather than a "
+        "query, so the same version returns the same examples for ever",
+        datasets=ldata.listing(limit=limit, target=target,
+                               population=population),
+        populations=c.POPULATION_MEANING, targets=sorted(M.TARGETS),
+        versions={"feature_schema": c.FEATURE_SCHEMA_VERSION,
+                  "dataset": c.DATASET_VERSION,
+                  "outcome_contract": c.OUTCOME_CONTRACT_VERSION})
+
+
+@router.get("/dataset")
+def one_dataset(dataset_id: int = Query(...),
+                authorization: str | None = Header(default=None)):
+    """One dataset version: definition, counts, coverage, and its proof."""
+    _auth(authorization)
+    from learning import datasets as ldata
+
+    row = ldata.get(int(dataset_id))
+    if not row:
+        raise HTTPException(status_code=404, detail="no such dataset")
+    models = _rows(
+        "SELECT model_key, name, kind, status, stage, version, train_n, "
+        "holdout_n, created_at FROM learning_models WHERE dataset_id=? "
+        "ORDER BY created_at DESC LIMIT 25", (int(dataset_id),))
+    return _doc(
+        "the definition, what it excluded, and whether its rows still hash "
+        "to what it claims",
+        dataset=row, verification=ldata.verify(int(dataset_id)),
+        models=models,
+        sample=ldata.members(int(dataset_id), limit=40),
+        eligibility=c.ELIGIBILITY_MEANING)
+
+
+@router.get("/lab/readiness")
+def dataset_readiness(target: str = Query(...),
+                      population: str = Query(default=c.P_EVENT),
+                      authorization: str | None = Header(default=None)):
+    """Would a dataset built now be READY, and if not exactly why? §32."""
+    _auth(authorization)
+    from learning import lifecycle as llife
+
+    return _doc("NOT_READY is a result rather than a failure",
+                **llife.readiness(target, population))
+
+
+@router.get("/lab/candidates")
+def candidate_models(target: str = Query(...),
+                     horizon: str | None = Query(default=None),
+                     population: str | None = Query(default=None),
+                     authorization: str | None = Header(default=None)):
+    """Every shadow-or-later model for one target, side by side."""
+    _auth(authorization)
+    from learning import candidates as lcand
+
+    return _doc("comparable on target, horizon and population or not "
+                "comparable at all. There is no combined score",
+                **lcand.compare(target, horizon=horizon,
+                                population=population))
+
+
+@router.get("/lab/model")
+def model_detail(model_key: str = Query(...),
+                 authorization: str | None = Header(default=None)):
+    """MODEL to DATASET to FEATURES to SPLITS to EVALUATIONS to OUTCOMES."""
+    _auth(authorization)
+    from learning import promotion as lprom
+
+    got = lprom.lineage(model_key)
+    if not got.get("ok"):
+        raise HTTPException(status_code=404,
+                            detail=got.get("why") or "no such model")
+    return _doc("why this model exists, end to end",
+                gates=lprom.gate(model_key), **got)
+
+
+@router.get("/lab/gates")
+def gate_report(model_key: str = Query(...),
+                authorization: str | None = Header(default=None)):
+    """Criterion, measured value and verdict, one row per gate. §33."""
+    _auth(authorization)
+    from learning import promotion as lprom
+
+    return _doc("the gates check that the evidence EXISTS and is big enough "
+                "to read. Whether it is persuasive is the operator's "
+                "judgement",
+                **lprom.gate(model_key))
+
+
+@router.get("/lab/replays")
+def replay_list(model_key: str | None = Query(default=None),
+                limit: int = Query(default=30, ge=1, le=100),
+                authorization: str | None = Header(default=None)):
+    """Controlled historical replays, newest first."""
+    _auth(authorization)
+    from learning import replay as lreplay
+
+    return _doc("a replay walks history in order over moments after the "
+                "model's training cutoff, reading only features frozen at "
+                "each T0",
+                replays=lreplay.listing(model_key, limit=limit),
+                grouped_by=lreplay.GROUPS, bounded_to=lreplay.MAX_REPLAY)
+
+
+@router.get("/lab/drift")
+def drift_list(model_key: str | None = Query(default=None),
+               state: str | None = Query(default=None),
+               limit: int = Query(default=60, ge=1, le=200),
+               authorization: str | None = Header(default=None)):
+    """Drift observations. A recommendation at most. §14, §15."""
+    _auth(authorization)
+    from learning import drift as ldrift
+
+    return _doc("drift creates RETRAIN_CANDIDATE and nothing above it. "
+                "Nothing retrains and nothing promotes",
+                observations=ldrift.listing(model_key, state=state,
+                                            limit=limit),
+                states=c.DRIFT_MEANING, kinds=ldrift.KINDS,
+                policy=(ldrift.policy(model_key) if model_key else None),
+                thresholds={"drift_pct": c.RETRAIN_DRIFT_PCT,
+                            "min_sample": c.DRIFT_MIN_SAMPLE,
+                            "min_new_mature": c.RETRAIN_MIN_NEW_MATURE,
+                            "min_elapsed_s": c.RETRAIN_MIN_ELAPSED_S})
+
+
+@router.get("/lab/promotions")
+def promotion_log(model_key: str | None = Query(default=None),
+                  limit: int = Query(default=60, ge=1, le=200),
+                  authorization: str | None = Header(default=None)):
+    """Every lifecycle action a person took, and what they were looking at."""
+    _auth(authorization)
+    from learning import promotion as lprom
+
+    return _doc("append-only. An approval that could be edited afterwards "
+                "is a record of the last person to touch the row",
+                history=lprom.history(model_key, limit=limit),
+                queue=lprom.queue(limit=25), eligible=lprom.eligible(limit=25),
+                actions=lprom.ACTIONS, **lprom.health())
+
+
+# ------------------------------------------------- the operator's actions --
+
+@router.post("/lab/build-dataset")
+def build_dataset(target: str = Query(...),
+                  population: str = Query(default=c.P_EVENT),
+                  authorization: str | None = Header(default=None)):
+    """Freeze a dataset version. Idempotent by definition hash."""
+    _auth(authorization)
+    from learning import datasets as ldata
+
+    got = ldata.build(target, population)
+    if not got.get("dataset"):
+        raise HTTPException(status_code=400,
+                            detail=str(got.get("why") or "could not build"))
+    return _doc("frozen. The same definition returns this same dataset "
+                "rather than building a second one", **got)
+
+
+@router.post("/lab/train")
+def train_candidate(dataset_id: int = Query(...),
+                    authorization: str | None = Header(default=None)):
+    """Fit one candidate from one frozen dataset, with its comparator."""
+    _auth(authorization)
+    from learning import candidates as lcand
+
+    got = lcand.train_candidate(int(dataset_id))
+    if got.get("state") == c.UNAVAILABLE:
+        raise HTTPException(status_code=400,
+                            detail=str(got.get("why") or "could not train"))
+    return _doc("a fitted candidate is CANDIDATE and influences nothing. "
+                "INSUFFICIENT_DATA is the usual and honest result", **got)
+
+
+@router.post("/lab/validate")
+def run_validation(model_key: str = Query(...),
+                   authorization: str | None = Header(default=None)):
+    """Measure a candidate on the TIME, ENTITY and COMBINED holdouts."""
+    _auth(authorization)
+    from learning import candidates as lcand
+
+    got = lcand.validate(model_key)
+    if got.get("state") == c.UNAVAILABLE:
+        raise HTTPException(status_code=400,
+                            detail=str(got.get("why") or "could not measure"))
+    return _doc("VALIDATED says the walls held and the samples were big "
+                "enough to quote. It does not say the model is any good",
+                **got)
+
+
+@router.post("/lab/replay")
+def run_replay(model_key: str = Query(...),
+               window_from: int | None = Query(default=None),
+               window_to: int | None = Query(default=None),
+               grouped_by: str | None = Query(default=None),
+               authorization: str | None = Header(default=None)):
+    """Replay a model over a window of its own dataset."""
+    _auth(authorization)
+    from learning import replay as lreplay
+
+    got = lreplay.replay(model_key, window_from=window_from,
+                         window_to=window_to, grouped_by=grouped_by)
+    if got.get("state") == c.UNAVAILABLE:
+        raise HTTPException(status_code=400,
+                            detail=str(got.get("why") or "could not replay"))
+    return _doc("bounded, and it opens no socket", **got)
+
+
+@router.post("/lab/drift")
+def run_drift(model_key: str = Query(...),
+              authorization: str | None = Header(default=None)):
+    """Observe drift for one model. Produces a recommendation, never an act."""
+    _auth(authorization)
+    from learning import drift as ldrift
+
+    got = ldrift.observe(model_key)
+    if not got.get("ok"):
+        raise HTTPException(status_code=400,
+                            detail=str(got.get("why") or "could not observe"))
+    return _doc("RETRAIN_CANDIDATE is a suggestion on a page", **got)
+
+
+@router.post("/lab/request-review")
+def request_review(model_key: str = Query(...), operator: str = Query(...),
+                   note: str = Query(default=""),
+                   authorization: str | None = Header(default=None)):
+    """Put a model in front of a person. Requires every automatic gate."""
+    _auth(authorization)
+    from learning import promotion as lprom
+
+    return _acted(lprom.request_review(model_key, _who(operator), note),
+                  "waiting for an operator. Waiting is not approval, and "
+                  "PROMOTION_PENDING expires back to VALIDATED")
+
+
+@router.post("/lab/approve")
+def approve_model(model_key: str = Query(...), operator: str = Query(...),
+                  note: str = Query(default=""),
+                  stage: str = Query(default=c.ACTIVE_SHADOW),
+                  authorization: str | None = Header(default=None)):
+    """THE operator's act. The only path to ACTIVE, and only to one stage.
+
+    `MODEL_PROMOTION` gates this route and nothing else: with the flag unset
+    the gate still runs and still reports, because knowing a model would
+    pass is what an operator needs in order to decide about the flag.
+    """
+    _auth(authorization)
+    from learning import promotion as lprom
+
+    return _acted(lprom.approve(model_key, _who(operator), note, stage=stage),
+                  c.STAGE_MEANING[c.ACTIVE_SHADOW])
+
+
+@router.post("/lab/reject")
+def reject_model(model_key: str = Query(...), operator: str = Query(...),
+                 note: str = Query(default=""),
+                 authorization: str | None = Header(default=None)):
+    """A person says no, and it sticks."""
+    _auth(authorization)
+    from learning import promotion as lprom
+
+    return _acted(lprom.reject(model_key, _who(operator), note),
+                  "a rejected model does not come back by being retrained")
+
+
+@router.post("/lab/retire")
+def retire_model(model_key: str = Query(...), operator: str = Query(...),
+                 note: str = Query(default=""),
+                 authorization: str | None = Header(default=None)):
+    """Stand a model down. Nothing is deleted."""
+    _auth(authorization)
+    from learning import promotion as lprom
+
+    return _acted(lprom.retire(model_key, _who(operator), note),
+                  "retired and kept. Every prediction it made stays "
+                  "attributed to this version")
+
+
+@router.post("/lab/rollback")
+def rollback_model(model_key: str = Query(...), operator: str = Query(...),
+                   note: str = Query(default=""),
+                   authorization: str | None = Header(default=None)):
+    """Restore a PREVIOUSLY APPROVED model and retire what is active."""
+    _auth(authorization)
+    from learning import promotion as lprom
+
+    return _acted(lprom.rollback(model_key, _who(operator), note),
+                  "a rollback restores something a person already approved. "
+                  "Restoring one that was never approved would be a "
+                  "promotion with the gate skipped")
+
+
+@router.post("/lab/step")
+def lifecycle_step(target: str | None = Query(default=None),
+                   authorization: str | None = Header(default=None)):
+    """Run ONE step of the loop by hand. Steps 1 to 10 only.
+
+    `force=True`, so an operator can drive the pipeline with
+    `LEARNING_AUTOTRAIN` off: the flag governs whether the WORKER may call
+    it, which is a different question from whether a person may.
+    """
+    _auth(authorization)
+    from learning import lifecycle as llife
+
+    return _doc("one step, and the loop stops before the person",
+                **llife.advance(force=True, target=target))

@@ -16,6 +16,51 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.219",
+        "headline": "The bot can now build a model properly \u2014 and nobody "
+                    "but you can switch one on",
+        "added": [
+            "<b>A dataset is now a frozen list of examples rather than a "
+            "search.</b> Before, \u201cthe data we trained on\u201d meant "
+            "whatever was in the store that morning, so two runs a week "
+            "apart used different examples and nothing recorded that they "
+            "differed. A dataset version now names its exact rows and can "
+            "be checked later against them.",
+            "<b>Every model is measured three separate ways.</b> Against "
+            "unseen tokens, against a later period, and against both at "
+            "once \u2014 and always beside a dumb comparator, because a "
+            "number with nothing to be better than is not a result.",
+            "<b>A model can be replayed over history it was not fitted "
+            "on.</b> It reads only what was known at each moment, and it "
+            "reports how much of its apparent skill came from seeing the "
+            "same few wallets over and over.",
+            "<b>A Model Lab page</b> showing datasets, candidates, the "
+            "three measurements, the replay, drift, and exactly which "
+            "conditions a model has and has not met.",
+        ],
+        "changed": [
+            "<b>Nothing fits a model by itself any more.</b> The daily "
+            "automatic fit is switched off until you turn it on. Everything "
+            "already built is untouched.",
+            "<b>Drift is now watched and reported, and never acted on.</b> "
+            "If the world moves under a model, the page says so and "
+            "suggests you might want a fresh dataset. Nothing retrains.",
+        ],
+        "known": [
+            "<b>Nothing here changes an alert, and cannot.</b> Even an "
+            "approved model is only allowed to be READ \u2014 by an "
+            "investigation, or on a page. Letting one change what the bot "
+            "sends needs a separate decision that this release "
+            "deliberately does not offer.",
+            "<b>Approving a model takes you.</b> No background job and no "
+            "page can do it, every approval records who did it and what "
+            "they were shown, and a rejected model does not come back.",
+            "<b>There is not enough matured data yet to train anything on "
+            "production.</b> That is the expected answer and it is "
+            "reported as one, not hidden.",
+        ],
+    },
+    {
         "version": "2026.09.25.218",
         "headline": "Looking back at a past moment now really means that moment",
         "fixed": [

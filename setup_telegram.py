@@ -75,6 +75,19 @@ ADMIN_COMMANDS = [
     ("usage",          "Helius spend this month"),
     ("list",           "the system wallet registry: /list a | /list b"),
     ("top",            "registry wallets by profit"),
+    # Operations. Admin-scoped, so a trading room is never offered them.
+    #
+    # `/alerts` is NOT here: it has been an alias for /trackedwallets since
+    # .176 and re-pointing it would change what a room gets with nothing
+    # failing.
+    #
+    # `/ops` is not here either, and that is a BUDGET decision rather than
+    # an oversight: the All-commands help page has to fit a phone screen,
+    # a test measures it, and these two are the ones §35 and §45 ask for.
+    # `/ops` and `/opsstatus` still route, are still admin-only, and are
+    # documented on the admin page below.
+    ("notifications",  "where each kind of alert is delivered"),
+    ("qa",             "audit the dashboard and report what broke"),
 ]
 
 

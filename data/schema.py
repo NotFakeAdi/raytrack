@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 38
+SCHEMA_VERSION = 39
 
 
 # --------------------------------------------------------------- reference --
@@ -2421,7 +2421,230 @@ CREATE TABLE IF NOT EXISTS learning_drift (
 )"""
 
 
+# ------------------------------------------------------------ operations --
+#
+# Routing, supervision, repair and dashboard QA. Seven tables, and the
+# reason there are not more is that the existing ledgers were checked
+# first: `db.notifications` stays the wallet-alert recipient ledger and is
+# not touched here, `api_usage` stays the provider cost ledger, and
+# `learning_*` stays the model record. What these add is the one thing none
+# of them could say -- which CATEGORY of finding went to which DESTINATION,
+# under which policy, and why it did or did not go.
+
+# A place messages can be sent. DISCOVERED, never typed: `address` is only
+# ever a room the system already knows about (an env chat id, a room that
+# redeemed a code, an admin DM), and `provenance` records which. A row
+# whose provenance is not one of those three is refused at delivery, so a
+# chat id reaching the database by any other route still cannot be sent to.
+TABLES["notification_destinations"] = """
+CREATE TABLE IF NOT EXISTS notification_destinations (
+  id            PK_,
+  kind          TEXT_ NOT NULL,
+  address       TEXT_ NOT NULL,
+  name          TEXT_,
+  provenance    TEXT_ NOT NULL,
+  authorized    BOOL_ NOT NULL DEFAULT 0,
+  paused        BOOL_ NOT NULL DEFAULT 0,
+  -- Health is measured from deliveries, not declared. A destination that
+  -- has never been sent to is UNKNOWN, which is not HEALTHY: the
+  -- difference is the whole reason §37 exists.
+  health        TEXT_,
+  last_delivery_at INT_,
+  last_error    TEXT_,
+  consecutive_failures INT_ NOT NULL DEFAULT 0,
+  created_at    INT_ NOT NULL,
+  updated_at    INT_ NOT NULL,
+  UNIQUE (kind, address)
+)"""
+
+# One row per (destination, family): where a family of signals goes, how
+# often, and above what priority. Keyed on the FAMILY rather than the
+# category so the common case is one row and not forty; a category-level
+# override is a row whose `category` is set, and the resolver prefers it.
+TABLES["notification_routes"] = """
+CREATE TABLE IF NOT EXISTS notification_routes (
+  id            PK_,
+  destination_id INT_ NOT NULL,
+  family        TEXT_ NOT NULL,
+  -- EMPTY means "the whole family"; a category name is an override and
+  -- wins over the family row for that one category.
+  --
+  -- NOT NULL, and that is the whole reason this comment exists. NULLs are
+  -- DISTINCT in a unique index on both backends, so with a nullable
+  -- column `ON CONFLICT (destination_id, family, category)` never fired
+  -- for a family-level rule: changing a room from IMMEDIATE to OFF
+  -- inserted a SECOND row, `decide` found whichever came back first, and
+  -- switching a family off appeared to do nothing at all.
+  category      TEXT_ NOT NULL DEFAULT '',
+  mode          TEXT_ NOT NULL,
+  min_priority  TEXT_,
+  cooldown_s    INT_,
+  updated_at    INT_ NOT NULL,
+  updated_by    TEXT_,
+  UNIQUE (destination_id, family, category)
+)"""
+
+# Every routed signal, whether or not it left the process. §31: a signal
+# can be detected and not delivered, delivered to one room and held for
+# digest in another, and the reason has to be recoverable afterwards.
+TABLES["ops_deliveries"] = """
+CREATE TABLE IF NOT EXISTS ops_deliveries (
+  id            PK_,
+  -- Identity of the FACT, not of the send. Two providers reporting one
+  -- event share a dedup_key and therefore reach a room once.
+  dedup_key     TEXT_ NOT NULL,
+  category      TEXT_ NOT NULL,
+  family        TEXT_ NOT NULL,
+  priority      TEXT_ NOT NULL,
+  chain         TEXT_,
+  subject       TEXT_,
+  -- NOT NULL for the same reason `notification_routes.category` is: this
+  -- column is half of the unique key that IS the dedup, and a NULL in a
+  -- unique index is distinct from every other NULL, so one nullable
+  -- column would quietly turn the dedup off.
+  destination_id INT_ NOT NULL,
+  mode          TEXT_,
+  state         TEXT_ NOT NULL,
+  why           TEXT_,
+  -- Set when this row was folded into another. §12: three whale buys on
+  -- one token inside a window become ONE card, and the two that did not
+  -- send still have a row saying which one carried them.
+  coalesced_into TEXT_,
+  coalesce_group TEXT_,
+  attempts      INT_ NOT NULL DEFAULT 0,
+  created_at    INT_ NOT NULL,
+  sent_at       INT_,
+  message_id    TEXT_,
+  UNIQUE (dedup_key, destination_id)
+)"""
+
+# A thing that is wrong. Deduplicated on a FINGERPRINT rather than on the
+# text, so the same stalled watcher seen forty times is one incident with
+# an occurrence count and not forty rows and forty messages.
+TABLES["ops_incidents"] = """
+CREATE TABLE IF NOT EXISTS ops_incidents (
+  id            PK_,
+  fingerprint   TEXT_ NOT NULL UNIQUE,
+  subsystem     TEXT_ NOT NULL,
+  kind          TEXT_ NOT NULL,
+  severity      TEXT_ NOT NULL,
+  title         TEXT_ NOT NULL,
+  detail        JSON_,
+  -- The compact hand-over for an unknown code defect (§17). Evidence
+  -- only: symptom, timestamps, the route or worker, the likely module.
+  -- Never a patch, because nothing here may write source.
+  repair_packet JSON_,
+  needs_human   BOOL_ NOT NULL DEFAULT 0,
+  state         TEXT_ NOT NULL,
+  occurrences   INT_ NOT NULL DEFAULT 1,
+  detected_at   INT_ NOT NULL,
+  last_seen_at  INT_ NOT NULL,
+  updated_at    INT_ NOT NULL,
+  acked_at      INT_,
+  acked_by      TEXT_,
+  resolved_at   INT_,
+  reported_at   INT_
+)"""
+
+# What was done about it. Separate from the incident because one incident
+# can be attempted several times, and because "detected" and "repaired"
+# are different facts with different clocks.
+TABLES["ops_repairs"] = """
+CREATE TABLE IF NOT EXISTS ops_repairs (
+  id            PK_,
+  incident_id   INT_,
+  playbook      TEXT_ NOT NULL,
+  subsystem     TEXT_ NOT NULL,
+  issue         TEXT_ NOT NULL,
+  severity      TEXT_ NOT NULL,
+  action        TEXT_ NOT NULL,
+  previous_state TEXT_,
+  new_state     TEXT_,
+  -- REPAIRED means the action ran. VERIFIED means a separate check proved
+  -- the new state. They are two columns because a repair that "succeeds"
+  -- without changing anything is the exact failure §51 asks to be tested.
+  verification_result TEXT_,
+  verified      BOOL_ NOT NULL DEFAULT 0,
+  attempts      INT_ NOT NULL DEFAULT 1,
+  duration_ms   INT_,
+  repair_version INT_ NOT NULL,
+  status        TEXT_ NOT NULL,
+  detected_at   INT_,
+  created_at    INT_ NOT NULL,
+  reported_at   INT_
+)"""
+
+# One audit of the dashboard. A run is also the JOB: a browser run that
+# no runner has claimed sits here PENDING, which is how "the PC is off"
+# stays distinguishable from "it passed".
+TABLES["ops_qa_runs"] = """
+CREATE TABLE IF NOT EXISTS ops_qa_runs (
+  id            PK_,
+  run_key       TEXT_ NOT NULL UNIQUE,
+  kind          TEXT_ NOT NULL,
+  release       TEXT_,
+  trigger       TEXT_ NOT NULL,
+  state         TEXT_ NOT NULL,
+  routes_total  INT_,
+  routes_checked INT_,
+  passed        INT_,
+  warned        INT_,
+  failed        INT_,
+  viewports     JSON_,
+  detail        JSON_,
+  why           TEXT_,
+  runner        TEXT_,
+  lease_until   INT_,
+  created_at    INT_ NOT NULL,
+  started_at    INT_,
+  finished_at   INT_
+)"""
+
+# One problem on one route at one width. Fingerprinted so the same
+# overflow found every six hours is one finding that is still open,
+# rather than a table that grows until nobody reads it.
+TABLES["ops_qa_findings"] = """
+CREATE TABLE IF NOT EXISTS ops_qa_findings (
+  id            PK_,
+  fingerprint   TEXT_ NOT NULL UNIQUE,
+  run_id        INT_,
+  route         TEXT_ NOT NULL,
+  viewport      INT_,
+  kind          TEXT_ NOT NULL,
+  severity      TEXT_ NOT NULL,
+  problem       TEXT_ NOT NULL,
+  evidence      JSON_,
+  screenshot    TEXT_,
+  state         TEXT_ NOT NULL,
+  occurrences   INT_ NOT NULL DEFAULT 1,
+  first_seen_at INT_ NOT NULL,
+  last_seen_at  INT_ NOT NULL,
+  resolved_at   INT_,
+  qa_version    INT_ NOT NULL
+)"""
+
+
 INDEXES = [
+    # Operations. Each one serves a query the supervisor, the delivery
+    # gate or the dashboard actually makes -- the routing resolver reads
+    # routes by destination on every signal, and the Command Centre reads
+    # open incidents on every poll.
+    "CREATE INDEX IF NOT EXISTS ix_ndest_kind ON notification_destinations(kind, authorized)",
+    "CREATE INDEX IF NOT EXISTS ix_nroute_dest ON notification_routes(destination_id, family)",
+    "CREATE INDEX IF NOT EXISTS ix_nroute_family ON notification_routes(family, mode)",
+    "CREATE INDEX IF NOT EXISTS ix_opsdel_created ON ops_deliveries(created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_opsdel_state ON ops_deliveries(state, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_opsdel_group ON ops_deliveries(coalesce_group, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_opsdel_cat ON ops_deliveries(category, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_opsinc_state ON ops_incidents(state, severity, last_seen_at)",
+    "CREATE INDEX IF NOT EXISTS ix_opsinc_sub ON ops_incidents(subsystem, last_seen_at)",
+    "CREATE INDEX IF NOT EXISTS ix_opsrep_created ON ops_repairs(created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_opsrep_inc ON ops_repairs(incident_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_opsqa_state ON ops_qa_runs(state, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_opsqa_kind ON ops_qa_runs(kind, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_opsqaf_state ON ops_qa_findings(state, last_seen_at)",
+    "CREATE INDEX IF NOT EXISTS ix_opsqaf_run ON ops_qa_findings(run_id)",
+
     # Nansen. Every one of these serves a lookup the enrichment ladder
     # makes before it decides whether to spend a request.
     "CREATE INDEX IF NOT EXISTS ix_nfact_subject ON nansen_facts(chain, subject, name)",

@@ -1,15 +1,22 @@
 // Every page, once.
 //
-// The sidebar, the breadcrumbs, the Back button and the command palette all
-// read this list. They used to be three separate ideas of what the app
-// contains -- a GROUPS table in App.tsx and nothing at all for the other two --
-// which is how a page ends up in the navigation but unreachable from search,
-// or titled one thing in the sidebar and another in its own header.
+// The sidebar, the workspace tabs, the breadcrumbs, the Back button and the
+// command palette all read this list. They used to be three separate ideas of
+// what the app contains -- a GROUPS table in App.tsx and nothing at all for the
+// other two -- which is how a page ends up in the navigation but unreachable
+// from search, or titled one thing in the sidebar and another in its own header.
 //
-// Grouped by the question an operator arrives with (Part 4): what launched,
-// what the market is doing, which wallets matter, does any of it work, and is
-// the system healthy. Activity moved to System: it is the operator stream, and
-// Alpha -- the curated feed -- is what belongs next to the analytics.
+// PRIMARY vs WORKSPACE is the change the consolidation phase made, and it is
+// the only structural idea in this file. The sidebar had grown to fifty
+// entries across seven groups: everything the system could do was a permanent
+// destination, so nothing was. Now a small number of pages are `primary` and
+// appear in the sidebar, and every other page is a TAB of one of them.
+//
+// A tab is still a real route. It has its own URL, it is deep-linkable, the
+// palette finds it, and refreshing it works -- the only thing that changed is
+// that it stopped occupying sidebar space. Nothing was deleted and no page
+// component was rewritten: App.tsx renders the strip above the outlet from
+// what it reads here, so a page does not know it is in a workspace.
 
 import type { IconName } from "./icons";
 
@@ -19,6 +26,12 @@ export interface PageDef {
   title: string;
   icon: IconName;
   group: string;
+  /** In the sidebar. Everything else is reachable as a tab or by search. */
+  primary?: boolean;
+  /** The workspace this page is a tab of, by key. */
+  workspace?: string;
+  /** Its label in the tab strip, when the page title is too long for one. */
+  tabLabel?: string;
   /** Extra words the palette should match on. */
   keywords?: string[];
   /** Tab keys this page reads from `?tab=`, with their labels. */
@@ -32,175 +45,337 @@ export interface PageDef {
   tabOf?: { path: string; tab: string };
 }
 
-// Part 84: monitoring what is happening, then the intelligence built from it,
-// then the wallet tools, then launches, then the system -- which is last and
-// collapsible, because it is where an operator goes when something is wrong,
-// not where they start.
+// Five groups, and the order is the order of the questions an operator
+// arrives with: what is happening, what did we conclude from it, what is the
+// system doing by itself, and -- last, because it is where you go when
+// something is wrong rather than where you start -- is it healthy.
 export const GROUP_ORDER = [
   "Home",
-  "Monitoring",
+  "Monitor",
   "Intelligence",
-  "Wallets",
-  "Deployments",
-  // The autonomous subsystem is its OWN group, not scattered through the
-  // ones above. It is a different thing from the rest of this dashboard --
-  // everything else reports what the bot did because somebody asked, and
-  // this reports what it decided on its own -- and the brief asked for it to
-  // be visibly grouped rather than mixed in.
   "Autonomous",
   "System",
 ] as const;
 
+export interface WorkspaceDef {
+  key: string;
+  /** The primary page this workspace belongs to. */
+  home: string;
+  title: string;
+  /** Page paths, in tab order. The first is normally `home`. */
+  pages: string[];
+  /** A workspace nested inside another (Patterns inside the Engine). */
+  parent?: string;
+}
+
+// The tab strips. One entry per primary page that has more than one screen
+// behind it, plus Patterns, which is a workspace inside the Engine workspace
+// because it is six screens of its own and flattening it would have put
+// eleven tabs on one strip.
+export const WORKSPACES: WorkspaceDef[] = [
+  { key: "tokens", home: "tokens", title: "Tokens",
+    pages: ["tokens", "live", "watches"] },
+  { key: "wallets", home: "wallets", title: "Wallets",
+    pages: ["wallets", "top-wallets", "dormant", "watchers", "rankings",
+            "compare", "intelligence", "candidates"] },
+  { key: "scans", home: "scans", title: "Scans",
+    pages: ["scans", "learning/scans"] },
+  { key: "alerts", home: "alerts", title: "Alerts",
+    pages: ["alerts", "performance", "activity"] },
+  { key: "investigate", home: "agent/investigations", title: "Investigate",
+    pages: ["agent/investigations", "autonomous/investigations",
+            "learning/cases"] },
+  { key: "agent", home: "autonomous", title: "Engine",
+    pages: ["autonomous", "autonomous/watchers", "autonomous/events",
+            "autonomous/signals", "autonomous/health", "patterns"] },
+  { key: "patterns", home: "patterns", title: "Patterns", parent: "agent",
+    pages: ["patterns", "patterns/all", "patterns/candidates",
+            "patterns/archetypes", "patterns/anomalies",
+            "patterns/foundation"] },
+  { key: "learning", home: "learning", title: "Learning",
+    pages: ["learning", "learning/quality", "learning/outcomes",
+            "learning/models", "learning/predictions", "learning/lab",
+            "learning/lab/datasets", "learning/lab/promotion",
+            "learning/axes"] },
+  { key: "health", home: "health", title: "Health",
+    pages: ["health", "ops", "ops/incidents", "ops/qa"] },
+  { key: "providers", home: "providers", title: "Providers",
+    pages: ["providers", "api", "nansen", "coverage"] },
+  { key: "settings", home: "settings", title: "Settings",
+    pages: ["settings", "settings/notifications", "database", "users"] },
+];
+
 export const PAGES: PageDef[] = [
   { path: "", title: "Command Centre", icon: "home", group: "Home",
-    keywords: ["home", "overview", "dashboard", "command"] },
+    primary: true,
+    keywords: ["home", "overview", "dashboard", "command", "needs you"] },
 
-  { path: "deployments", title: "Deployment Intel", icon: "radar",
-    group: "Deployments",
+  // ------------------------------------------------------------ Monitor --
+  { path: "tokens", title: "Tokens", icon: "coins", group: "Monitor",
+    primary: true, workspace: "tokens",
+    keywords: ["token", "contract", "ca", "market cap"] },
+  { path: "live", title: "Watchboard", icon: "eye", group: "Monitor",
+    workspace: "tokens",
+    keywords: ["watch", "watches", "market", "watchlist"] },
+  { path: "watches", title: "Watches", icon: "eye", group: "Monitor",
+    workspace: "tokens",
+    keywords: ["watch", "tracking", "subscriptions"] },
+
+  { path: "wallets", title: "Wallets", icon: "wallet", group: "Monitor",
+    primary: true, workspace: "wallets", tabLabel: "Overview",
+    keywords: ["wallet", "address"] },
+  { path: "top-wallets", title: "Top Wallets", icon: "trophy",
+    group: "Monitor", workspace: "wallets",
+    keywords: ["best", "pnl", "profit", "performance", "30d", "60d",
+               "winners"] },
+  { path: "dormant", title: "Dormant", icon: "moon", group: "Monitor",
+    workspace: "wallets",
+    keywords: ["woke", "sleeper", "gap", "re-entry"] },
+  // "Watchers" was two different pages in two different groups, which Part 4
+  // names explicitly. This one is the wallets we monitor; the engine's is
+  // now "Pool Watchers", after what it actually watches.
+  { path: "watchers", title: "Wallet Watchers", icon: "binoculars",
+    group: "Monitor", workspace: "wallets", tabLabel: "Watchers",
+    keywords: ["monitoring", "approved", "watchers"] },
+  { path: "rankings", title: "Rankings", icon: "trophy", group: "Monitor",
+    workspace: "wallets",
+    keywords: ["top", "best", "leaderboard"] },
+  { path: "compare", title: "Compare", icon: "columns", group: "Monitor",
+    workspace: "wallets",
+    keywords: ["versus", "side by side"] },
+  { path: "intelligence", title: "Behaviour", icon: "cpu", group: "Monitor",
+    workspace: "wallets",
+    keywords: ["bot", "automation", "intelligence", "style", "dna"] },
+  // The other half of the duplicate pair: wallet candidates for promotion,
+  // not pattern candidates awaiting validation.
+  { path: "candidates", title: "Wallet Candidates", icon: "usercheck",
+    group: "Monitor", workspace: "wallets", tabLabel: "Candidates",
+    keywords: ["suggested", "approve", "promote", "lifecycle",
+               "candidates"] },
+
+  { path: "scans", title: "Scan History", icon: "scan", group: "Monitor",
+    primary: true, workspace: "scans", tabLabel: "History",
+    keywords: ["scan", "holders", "history", "telegram", "who scanned"] },
+  { path: "learning/scans", title: "Scan Intelligence", icon: "search",
+    group: "Monitor", workspace: "scans", tabLabel: "Intelligence",
+    keywords: ["scan", "assessment", "evidence", "coverage", "axis",
+               "shadow", "history", "telegram", "dashboard"] },
+
+  { path: "alerts", title: "Wallet Alerts", icon: "bell", group: "Monitor",
+    primary: true, workspace: "alerts", tabLabel: "Wallet",
+    keywords: ["alert", "buy", "dormant", "fresh", "whale"] },
+  { path: "performance", title: "Signal Outcomes", icon: "chart",
+    group: "Monitor", workspace: "alerts", tabLabel: "Outcomes",
+    keywords: ["roi", "outcome", "signal", "horizon", "performance",
+               "alpha decay", "shadow", "postmortem"] },
+  { path: "activity", title: "Activity", icon: "pulse", group: "Monitor",
+    workspace: "alerts",
+    keywords: ["log", "events", "stream", "operator"] },
+
+  // ------------------------------------------------------- Intelligence --
+  { path: "discovery", title: "Discovery", icon: "compass",
+    group: "Intelligence", primary: true,
+    keywords: ["find", "analyse", "holders", "run scan"] },
+  { path: "alpha", title: "Alpha", icon: "sparkles", group: "Intelligence",
+    primary: true,
+    keywords: ["alpha feed", "events", "interesting", "high value"] },
+  { path: "deployments", title: "Deployments", icon: "radar",
+    group: "Intelligence", primary: true,
     keywords: ["deploy", "launch", "deployer", "unresolved", "detected"],
     tabs: { alerts: "Alerts", feed: "Detected", launchpads: "Launchpads",
             deployers: "Deployers", unresolved: "Unresolved" } },
-  { path: "launchpads", title: "Launchpads", icon: "rocket", group: "Deployments",
-    keywords: ["launchpad", "pump", "bonk", "stonk", "bags", "boop", "meteora",
-               "jupiter studio"],
+  { path: "launchpads", title: "Launchpads", icon: "rocket",
+    group: "Intelligence",
+    keywords: ["launchpad", "pump", "bonk", "stonk", "bags", "boop",
+               "meteora", "jupiter studio"],
     tabOf: { path: "deployments", tab: "launchpads" } },
 
-  { path: "tokens", title: "Tokens", icon: "coins", group: "Monitoring",
-    keywords: ["token", "contract", "ca", "market cap"] },
-  { path: "live", title: "Watchboard", icon: "eye", group: "Monitoring",
-    keywords: ["watch", "watches", "market", "watchlist"] },
-  { path: "alerts", title: "Wallet Alerts", icon: "bell", group: "Monitoring",
-    keywords: ["alert", "buy", "dormant", "fresh", "whale"] },
-  { path: "scans", title: "Scan History", icon: "scan", group: "Monitoring",
-    keywords: ["scan", "holders", "history", "telegram", "who scanned"] },
-  { path: "watches", title: "Watches", icon: "eye", group: "Monitoring",
-    keywords: ["watch", "tracking", "subscriptions"] },
-
-  { path: "discovery", title: "Discovery", icon: "compass", group: "Intelligence",
-    keywords: ["find", "analyse", "holders", "run scan"] },
-  { path: "wallets", title: "Wallets", icon: "wallet", group: "Wallets",
-    keywords: ["wallet", "address"] },
-  { path: "top-wallets", title: "Top Wallets", icon: "trophy", group: "Intelligence",
-    keywords: ["best", "pnl", "profit", "performance", "30d", "60d", "winners"] },
-  { path: "dormant", title: "Dormant", icon: "moon", group: "Intelligence",
-    keywords: ["woke", "sleeper", "gap", "re-entry"] },
-  { path: "candidates", title: "Candidates", icon: "usercheck", group: "Intelligence",
-    keywords: ["suggested", "approve", "promote", "lifecycle"] },
-  { path: "watchers", title: "Watchers", icon: "binoculars", group: "Wallets",
-    keywords: ["monitoring", "approved"] },
-  { path: "rankings", title: "Rankings", icon: "trophy", group: "Wallets",
-    keywords: ["top", "best", "leaderboard"] },
-  { path: "compare", title: "Compare", icon: "columns", group: "Wallets",
-    keywords: ["versus", "side by side"] },
-
-  { path: "alpha", title: "Alpha", icon: "sparkles", group: "Intelligence",
-    keywords: ["alpha feed", "events", "interesting", "high value"] },
-  { path: "performance", title: "Signal Outcomes", icon: "chart", group: "Intelligence",
-    keywords: ["roi", "outcome", "signal", "horizon", "performance", "alpha decay",
-               "shadow", "postmortem"] },
-  { path: "intelligence", title: "Behaviour", icon: "cpu", group: "Intelligence",
-    keywords: ["bot", "automation", "intelligence", "style"] },
-
-  { path: "activity", title: "Activity", icon: "pulse", group: "System",
-    keywords: ["log", "events", "stream", "operator"] },
-  { path: "health", title: "Health", icon: "heart", group: "System",
-    keywords: ["status", "pipeline", "degraded"] },
-  { path: "api", title: "API Usage", icon: "plug", group: "System",
-    keywords: ["provider", "calls", "cost", "429"] },
-  { path: "coverage", title: "Coverage", icon: "layers", group: "System",
-    keywords: ["chains", "capabilities", "support"] },
-  { path: "autonomous", title: "Engine", icon: "cpu", group: "Autonomous",
-    keywords: ["autonomous", "agent", "engine", "intelligence", "control room"] },
-  { path: "autonomous/watchers", title: "Watchers", icon: "radar", group: "Autonomous",
-    keywords: ["autonomous", "watcher", "pool", "system watcher"] },
-  { path: "autonomous/events", title: "Events", icon: "pulse", group: "Autonomous",
-    keywords: ["autonomous", "event", "stream", "canonical"] },
-  { path: "autonomous/investigations", title: "Investigations", icon: "binoculars",
-    group: "Autonomous",
+  { path: "agent/investigations", title: "Investigate", icon: "binoculars",
+    group: "Intelligence", primary: true, workspace: "investigate",
+    tabLabel: "Agent",
+    keywords: ["agent", "investigation", "evidence", "decision", "triage",
+               "tool", "coverage", "self-check", "candidate"] },
+  { path: "autonomous/investigations", title: "Engine Investigations",
+    icon: "binoculars", group: "Intelligence", workspace: "investigate",
+    tabLabel: "Engine",
     keywords: ["autonomous", "investigation", "evidence", "checkpoint"] },
-  { path: "autonomous/signals", title: "Signals", icon: "bolt", group: "Autonomous",
-    keywords: ["autonomous", "signal", "confirmed", "alert"] },
-  { path: "autonomous/health", title: "Engine Health", icon: "heart", group: "Autonomous",
-    keywords: ["autonomous", "health", "cost", "queue", "provider"] },
-  { path: "patterns", title: "Patterns", icon: "sparkles", group: "Autonomous",
-    keywords: ["pattern", "learning", "discovery", "lift", "baseline"] },
-  { path: "patterns/all", title: "All Patterns", icon: "list", group: "Autonomous",
-    keywords: ["pattern", "validated", "candidate", "lift", "sample"] },
-  { path: "patterns/candidates", title: "Candidates", icon: "flask", group: "Autonomous",
-    keywords: ["pattern", "candidate", "unvalidated", "shadow"] },
-  { path: "patterns/archetypes", title: "Archetypes", icon: "users", group: "Autonomous",
-    keywords: ["archetype", "trait", "behaviour", "wallet", "token", "deployer"] },
-  { path: "patterns/anomalies", title: "Anomalies", icon: "alert", group: "Autonomous",
-    keywords: ["anomaly", "unusual", "baseline", "deviation"] },
-  { path: "patterns/foundation", title: "Data Foundation", icon: "database", group: "Autonomous",
-    keywords: ["foundation", "graph", "relationship", "observation", "universe",
-               "coverage", "timing", "trust", "integrity"] },
-  { path: "learning", title: "Learning Data", icon: "flask", group: "Autonomous",
-    keywords: ["learning", "dataset", "training", "example", "outcome",
-               "maturity", "horizon", "feature"] },
-  { path: "learning/quality", title: "Point-in-Time", icon: "clock", group: "Autonomous",
-    keywords: ["leakage", "lookahead", "holdout", "split", "entity", "time",
-               "validation", "point-in-time"] },
-  { path: "learning/models", title: "Models", icon: "sparkles", group: "Autonomous",
-    keywords: ["model", "baseline", "shadow", "logistic", "metric", "auc",
-               "calibration", "refused"] },
-  { path: "learning/predictions", title: "Shadow Predictions", icon: "list", group: "Autonomous",
-    keywords: ["prediction", "shadow", "log", "measured", "pending"] },
-  { path: "learning/scans", title: "Scan Intelligence", icon: "search", group: "Autonomous",
-    keywords: ["scan", "assessment", "evidence", "coverage", "axis", "shadow",
-               "history", "telegram", "dashboard"] },
-  { path: "learning/cases", title: "Case Lab", icon: "flask", group: "Autonomous",
+  { path: "learning/cases", title: "Case Lab", icon: "flask",
+    group: "Intelligence", workspace: "investigate", tabLabel: "Cases",
     keywords: ["case", "import", "annotation", "historical", "reconstruct",
                "library", "evidence"] },
-  { path: "learning/outcomes", title: "Assessment Outcomes", icon: "chart", group: "Autonomous",
-    keywords: ["outcome", "verdict", "distribution", "evaluation", "horizon",
-               "denominator", "sample", "validation"] },
+
+  // --------------------------------------------------------- Autonomous --
+  { path: "autonomous", title: "Engine", icon: "cpu", group: "Autonomous",
+    primary: true, workspace: "agent", tabLabel: "Control Room",
+    keywords: ["autonomous", "agent", "engine", "intelligence",
+               "control room"] },
+  { path: "autonomous/watchers", title: "Pool Watchers", icon: "radar",
+    group: "Autonomous", workspace: "agent", tabLabel: "Watchers",
+    keywords: ["autonomous", "watcher", "pool", "system watcher"] },
+  { path: "autonomous/events", title: "Events", icon: "pulse",
+    group: "Autonomous", workspace: "agent",
+    keywords: ["autonomous", "event", "stream", "canonical"] },
+  { path: "autonomous/signals", title: "Signals", icon: "bolt",
+    group: "Autonomous", workspace: "agent",
+    keywords: ["autonomous", "signal", "confirmed", "alert"] },
+  { path: "autonomous/health", title: "Engine Health", icon: "heart",
+    group: "Autonomous", workspace: "agent", tabLabel: "Health",
+    keywords: ["autonomous", "health", "cost", "queue", "provider"] },
+  { path: "patterns", title: "Patterns", icon: "sparkles",
+    group: "Autonomous", workspace: "patterns", tabLabel: "Overview",
+    keywords: ["pattern", "learning", "discovery", "lift", "baseline"] },
+  { path: "patterns/all", title: "All Patterns", icon: "list",
+    group: "Autonomous", workspace: "patterns", tabLabel: "All",
+    keywords: ["pattern", "validated", "candidate", "lift", "sample"] },
+  { path: "patterns/candidates", title: "Pattern Candidates", icon: "flask",
+    group: "Autonomous", workspace: "patterns", tabLabel: "Candidates",
+    keywords: ["pattern", "candidate", "unvalidated", "shadow"] },
+  { path: "patterns/archetypes", title: "Archetypes", icon: "users",
+    group: "Autonomous", workspace: "patterns",
+    keywords: ["archetype", "trait", "behaviour", "wallet", "token",
+               "deployer"] },
+  { path: "patterns/anomalies", title: "Anomalies", icon: "alert",
+    group: "Autonomous", workspace: "patterns",
+    keywords: ["anomaly", "unusual", "baseline", "deviation"] },
+  { path: "patterns/foundation", title: "Data Foundation", icon: "database",
+    group: "Autonomous", workspace: "patterns", tabLabel: "Foundation",
+    keywords: ["foundation", "graph", "relationship", "observation",
+               "universe", "coverage", "timing", "trust", "integrity"] },
+
+  { path: "learning", title: "Learning", icon: "flask", group: "Autonomous",
+    primary: true, workspace: "learning", tabLabel: "Data",
+    keywords: ["learning", "dataset", "training", "example", "outcome",
+               "maturity", "horizon", "feature"] },
+  { path: "learning/quality", title: "Point-in-Time", icon: "clock",
+    group: "Autonomous", workspace: "learning",
+    keywords: ["leakage", "lookahead", "holdout", "split", "entity", "time",
+               "validation", "point-in-time"] },
+  { path: "learning/outcomes", title: "Assessment Outcomes", icon: "chart",
+    group: "Autonomous", workspace: "learning", tabLabel: "Outcomes",
+    keywords: ["outcome", "verdict", "distribution", "evaluation",
+               "horizon", "denominator", "sample", "validation"] },
+  { path: "learning/models", title: "Models", icon: "sparkles",
+    group: "Autonomous", workspace: "learning",
+    keywords: ["model", "baseline", "shadow", "logistic", "metric", "auc",
+               "calibration", "refused"] },
+  { path: "learning/predictions", title: "Shadow Predictions", icon: "list",
+    group: "Autonomous", workspace: "learning", tabLabel: "Predictions",
+    keywords: ["prediction", "shadow", "log", "measured", "pending",
+               "out of sample", "oos"] },
   { path: "learning/lab", title: "Model Lab", icon: "flask",
-    group: "Autonomous",
-    keywords: ["model", "lab", "lifecycle", "candidate", "promotion", "gate",
-               "replay", "backtest", "drift", "holdout", "shadow"] },
-  { path: "learning/lab/datasets", title: "Dataset Versions", icon: "database",
-    group: "Autonomous",
+    group: "Autonomous", workspace: "learning", tabLabel: "Lab",
+    keywords: ["model", "lab", "lifecycle", "candidate", "promotion",
+               "gate", "replay", "backtest", "drift", "holdout", "shadow"] },
+  { path: "learning/lab/datasets", title: "Dataset Versions",
+    icon: "database", group: "Autonomous", workspace: "learning",
+    tabLabel: "Datasets",
     keywords: ["dataset", "version", "frozen", "immutable", "population",
                "split", "purge", "coverage", "reproducible", "hash"] },
   { path: "learning/lab/promotion", title: "Promotion", icon: "usercheck",
-    group: "Autonomous",
+    group: "Autonomous", workspace: "learning",
     keywords: ["promotion", "approve", "reject", "retire", "rollback",
                "operator", "queue", "eligible", "active", "shadow"] },
-  { path: "learning/axes", title: "Axis Validation", icon: "list", group: "Autonomous",
+  { path: "learning/axes", title: "Axis Validation", icon: "list",
+    group: "Autonomous", workspace: "learning", tabLabel: "Axes",
     keywords: ["axis", "coverage", "evidence", "unknown", "missing",
                "calibration", "threshold", "candidate"] },
-  { path: "agent/investigations", title: "Investigations", icon: "binoculars",
-    group: "Autonomous",
-    keywords: ["agent", "investigation", "evidence", "decision", "triage",
-               "tool", "coverage", "self-check", "candidate"] },
+
+  // ------------------------------------------------------------- System --
+  { path: "health", title: "Health", icon: "heart", group: "System",
+    primary: true, workspace: "health", tabLabel: "Pipeline",
+    keywords: ["status", "pipeline", "degraded"] },
+  { path: "ops", title: "Operations", icon: "cpu", group: "System",
+    workspace: "health", tabLabel: "Operations",
+    keywords: ["ops", "supervisor", "worker", "repair", "self-heal",
+               "restart", "playbook"] },
+  { path: "ops/incidents", title: "Incidents", icon: "alert",
+    group: "System", workspace: "health", tabLabel: "Incidents",
+    keywords: ["incident", "needs you", "escalated", "repair packet",
+               "acknowledge"] },
+  { path: "ops/qa", title: "Dashboard QA", icon: "scan", group: "System",
+    workspace: "health", tabLabel: "QA",
+    keywords: ["qa", "audit", "browser", "overflow", "viewport", "375",
+               "768", "1280", "playwright", "semantic"] },
+
+  { path: "providers", title: "Providers", icon: "plug", group: "System",
+    primary: true, workspace: "providers", tabLabel: "Overview",
+    keywords: ["provider", "helius", "dexscreener", "gecko", "zerion",
+               "alchemy", "cooldown", "429", "fallback"] },
+  { path: "api", title: "API Usage", icon: "plug", group: "System",
+    workspace: "providers", tabLabel: "Usage",
+    keywords: ["provider", "calls", "cost", "429"] },
   { path: "nansen", title: "Nansen", icon: "database", group: "System",
+    workspace: "providers",
     keywords: ["nansen", "provider", "enrichment", "credits", "labels",
                "smart money", "cost", "reconciliation"] },
+  { path: "coverage", title: "Coverage", icon: "layers", group: "System",
+    workspace: "providers",
+    keywords: ["chains", "capabilities", "support"] },
+
+  { path: "settings", title: "Settings", icon: "sliders", group: "System",
+    primary: true, workspace: "settings", tabLabel: "Overview",
+    keywords: ["settings", "configuration", "switches", "env", "modes"] },
+  { path: "settings/notifications", title: "Notifications", icon: "bell",
+    group: "System", workspace: "settings", tabLabel: "Notifications",
+    keywords: ["notification", "alerts", "destination", "route", "digest",
+               "category", "preset", "where do alerts go", "telegram",
+               "discord", "delivery", "cooldown", "mute"] },
   { path: "database", title: "Database", icon: "database", group: "System",
+    workspace: "settings",
     keywords: ["store", "tables", "rows", "postgres", "sqlite"] },
   { path: "users", title: "Users", icon: "users", group: "System",
+    workspace: "settings",
     keywords: ["telegram", "people", "chats"] },
 ];
 
-/** Pages hidden from the sidebar but still real routes. */
-const SIDEBAR_HIDDEN = new Set(["watches"]);
-
+/**
+ * The sidebar: primary pages only.
+ *
+ * Everything else is one tab click away and findable in the palette. A
+ * `tabOf` entry is never primary -- it exists so its URL is real, not so it
+ * takes a second line in the navigation.
+ */
 export function sidebarGroups(): { title: string; pages: PageDef[] }[] {
   return GROUP_ORDER.map((g) => ({
     title: g,
-    pages: PAGES.filter((p) => p.group === g && !SIDEBAR_HIDDEN.has(p.path)),
+    pages: PAGES.filter((p) => p.group === g && p.primary && !p.tabOf),
   })).filter((g) => g.pages.length);
 }
 
 export const pageByPath = (path: string) => PAGES.find((p) => p.path === path);
+
+export const workspaceByKey = (key: string) =>
+  WORKSPACES.find((w) => w.key === key);
+
+/** The workspace a page belongs to, or null if it stands alone. */
+export function workspaceOf(path: string): WorkspaceDef | null {
+  const page = pageByPath(path);
+  if (!page?.workspace) return null;
+  return workspaceByKey(page.workspace) ?? null;
+}
+
+/** The tabs of a workspace, as pages, in the declared order. */
+export function workspaceTabs(ws: WorkspaceDef): PageDef[] {
+  return ws.pages
+    .map((p) => pageByPath(p))
+    .filter((p): p is PageDef => Boolean(p));
+}
+
+export const tabLabel = (p: PageDef) => p.tabLabel ?? p.title;
 
 /** Where a sidebar entry links: a tab entry links straight to its tab. */
 export function linkOf(p: PageDef): string {
   return p.tabOf ? `/admin/${p.tabOf.path}?tab=${p.tabOf.tab}` : `/admin/${p.path}`;
 }
 
-/** Is this entry the one the operator is on? Tabs and details included. */
+/**
+ * Is this sidebar entry the one the operator is on?
+ *
+ * A primary entry now also lights for every page in its workspace, because
+ * that is what the operator sees: they are inside Wallets when they are on
+ * Compare, and a sidebar that went dark there would be telling them they had
+ * left the section they can see the tabs of.
+ */
 export function isActive(p: PageDef, pathname: string, search: string): boolean {
   const place = describe(pathname, search);
   if (!place.page) return false;
@@ -209,11 +384,19 @@ export function isActive(p: PageDef, pathname: string, search: string): boolean 
     return place.page.path === p.tabOf.path &&
       (tab === p.tabOf.tab || place.viaTab === p.tabOf.tab);
   }
-  if (place.page.path !== p.path) return false;
-  // The owning page stands down while one of its tab entries is lit.
-  const claimed = PAGES.some((o) => o.tabOf?.path === p.path &&
-    (o.tabOf.tab === tab || o.tabOf.tab === place.viaTab));
-  return !claimed;
+  if (place.page.path === p.path) {
+    // The owning page stands down while one of its tab entries is lit.
+    const claimed = PAGES.some((o) => o.tabOf?.path === p.path &&
+      (o.tabOf.tab === tab || o.tabOf.tab === place.viaTab));
+    return !claimed;
+  }
+  if (!p.primary) return false;
+  const ws = workspaceOf(place.page.path);
+  if (!ws) return false;
+  // A nested workspace lights its parent's entry too: Patterns is inside the
+  // Engine, and the sidebar has no entry of its own for it.
+  const parent = ws.parent ? workspaceByKey(ws.parent) : null;
+  return ws.home === p.path || parent?.home === p.path;
 }
 
 // ------------------------------------------------------------- details ----
@@ -249,6 +432,18 @@ const DETAILS: DetailDef[] = [
     title: (m) => m[1] },
   { pattern: /^scans\/detail$/, parent: "scans", kind: "Scan",
     title: (_m, s) => (s.get("token") ? shortAddr(s.get("token")!) : "detail") },
+  { pattern: /^autonomous\/investigations\/(\d+)$/,
+    parent: "autonomous/investigations", kind: "Investigation",
+    title: (m) => `#${m[1]}` },
+  { pattern: /^agent\/investigation$/, parent: "agent/investigations",
+    kind: "Investigation",
+    title: (_m, s) => (s.get("id") ? `#${s.get("id")}` : "detail") },
+  { pattern: /^learning\/scan$/, parent: "learning/scans", kind: "Scan",
+    title: (_m, s) => (s.get("id") ? `#${s.get("id")}` : "detail") },
+  { pattern: /^learning\/lab\/model$/, parent: "learning/lab", kind: "Model",
+    title: (_m, s) => s.get("key") ?? "detail" },
+  { pattern: /^patterns\/detail$/, parent: "patterns/all", kind: "Pattern",
+    title: (_m, s) => s.get("key") ?? "detail" },
 ];
 
 export interface Place {

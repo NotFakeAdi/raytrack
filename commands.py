@@ -934,7 +934,11 @@ ADMIN_ONLY = {"lockdown", "newcode", "chats", "lock", "terminatebot", "selftest"
               "dmusers", "users", "leavein", "diagnose", "checkup",
               # The system registry. Shown to everybody it read as "the
               # wallets you track" -- the inheritance per-person lists end.
-              "list", "top"}
+              "list", "top",
+              # Operations. Routing decides what every room hears, so a
+              # non-admin changing it would change other people's rooms.
+              "notifications", "notify", "routing", "ops", "opsstatus",
+              "qa", "dashboardqa"}
 
 NOT_ADMIN_DAILY = (
     "🔒 <b>Not that part.</b>" + '\n\n'
@@ -2170,6 +2174,51 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         # and never its own "← yours".
         await reply(client, chat_id, _settings_card(chat_id), mid,
                     markup=_settings_keyboard(False))
+
+    # ---- operations (admin only) -----------------------------------------
+    #
+    # NOT `/alerts`: that has meant the tracked-wallets panel since .176 and
+    # a room typing it expects that panel. Pointing it somewhere new would
+    # be a silent behaviour change, which is the one kind nothing catches.
+    elif cmd in ("notifications", "notify", "routing"):
+        if not access.is_admin(uid):
+            await reply(client, chat_id,
+                        "⚠️ <i>Admins only.</i> Alert routing decides what "
+                        "every room hears.", mid)
+            return
+        try:
+            from ops import telegram as _ops_tg
+            await reply(client, chat_id,
+                        _ops_tg.handle(args, str(uid or "telegram")), mid)
+        except Exception as e:                               # noqa: BLE001
+            await reply(client, chat_id,
+                        f"⚠️ <i>The operations layer is not available: "
+                        f"{type(e).__name__}</i>", mid)
+
+    elif cmd in ("qa", "dashboardqa"):
+        if not access.is_admin(uid):
+            await reply(client, chat_id, "⚠️ <i>Admins only.</i>", mid)
+            return
+        try:
+            from ops import telegram as _ops_tg
+            await reply(client, chat_id,
+                        await _ops_tg.qa_card(str(uid or "telegram")), mid)
+        except Exception as e:                               # noqa: BLE001
+            await reply(client, chat_id,
+                        f"⚠️ <i>QA is not available: "
+                        f"{type(e).__name__}</i>", mid)
+
+    elif cmd in ("ops", "opsstatus"):
+        if not access.is_admin(uid):
+            await reply(client, chat_id, "⚠️ <i>Admins only.</i>", mid)
+            return
+        try:
+            from ops import telegram as _ops_tg
+            await reply(client, chat_id, _ops_tg.status_card(), mid)
+        except Exception as e:                               # noqa: BLE001
+            await reply(client, chat_id,
+                        f"⚠️ <i>The operations layer is not available: "
+                        f"{type(e).__name__}</i>", mid)
 
     # ---- mutating ---------------------------------------------------------
     elif cmd in ("flag", "unflag", "flags", "flagged", "flaglist"):

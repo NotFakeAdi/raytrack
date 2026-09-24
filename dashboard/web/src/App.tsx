@@ -24,6 +24,7 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import EventCentre from "./components/EventCentre";
 import SearchBox from "./components/SearchBox";
 import StatusBar from "./components/StatusBar";
+import WorkspaceTabs from "./components/WorkspaceTabs";
 
 type Density = "compact" | "normal" | "dense";
 const DENSITY_KEY = "raytrack.density";
@@ -194,6 +195,10 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
         </header>
         <main>
           <PageNav />
+          {/* Part 3: the tab strip for whichever workspace this page is in,
+              rendered HERE so that no page component has to know it is in
+              one. Nothing when the page stands alone. */}
+          <WorkspaceTabs />
           <ErrorBoundary resetKey={loc.pathname}>
             <Outlet />
           </ErrorBoundary>

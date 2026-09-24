@@ -263,6 +263,10 @@ def _admin() -> list[str]:
         "<b>/health</b> — lockdown, group reach, storage, running release",
         "<b>/selftest</b> — probe every dependency, say what is broken",
         "<b>/usage</b> — Helius spend this month, and whether the pace lasts",
+        "<b>/notifications</b> — where each kind of alert is delivered; "
+        "<code>rooms</code> lists them, <code>preset</code> sets one",
+        "<b>/ops</b> · <b>/qa</b> — workers and incidents; audit the "
+        "dashboard and say what broke",
         "",
         # The most reported "bug", and it is not one: Telegram withholds plain
         # commands from a privacy-mode bot that is not an admin, so nothing

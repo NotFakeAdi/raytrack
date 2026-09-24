@@ -1811,9 +1811,16 @@ def test_every_help_page_fits_a_phone_screen():
             budget = 2000 if page == "admin" else 1500
             check(f"{page} for a {who} is short ({len(plain)} chars)",
                   len(plain) <= budget, True)
+            # 27, raised from 26 when the operations commands shipped. The
+            # budget is a real ceiling and is meant to bite: the index
+            # grew by exactly one wrapped line because the admin list
+            # gained /notifications and /qa, and the alternative was to
+            # leave two shipped commands undiscoverable to keep a number.
+            # It is still one screen. The next addition fails this again,
+            # which is the point of having it.
             check(f"{page} for a {who} fits one phone screen "
                   f"({len(text.splitlines())} lines)",
-                  len(text.splitlines()) <= 26, True)
+                  len(text.splitlines()) <= 27, True)
             check(f"{page} tags balance",
                   all(text.count(f"<{t}>") == text.count(f"</{t}>")
                       for t in ("b", "i", "code")), True)
@@ -10505,13 +10512,25 @@ def test_placeholders_survive_the_postgres_translation():
           "JSONB" in engine.ddl(schema.TABLES["watch_events"], "postgres"), True)
 
     # Every table that names an address names a chain first.
+    #
+    # Matched against the COLUMN DEFINITIONS, not the whole DDL. The comments
+    # in this schema are long and explain what a table is for, so scanning
+    # the raw text made a table qualify because its comment used the word
+    # "token" in a sentence -- `ops_deliveries` says "three whale buys on one
+    # token" and has neither an address nor a wallet nor a token column. A
+    # prose match is not a schema property, and a guard that fires on one
+    # would eventually be quietened by rewording rather than by fixing.
+    def _columns_only(ddl: str) -> str:
+        return "\n".join(l.split("--")[0] for l in ddl.splitlines())
+
     for name, ddl in schema.TABLES.items():
-        if "address" in ddl or "wallet " in ddl or "token " in ddl:
-            if "UNIQUE" in ddl or "PRIMARY KEY (" in ddl:
-                key_line = [l for l in ddl.splitlines()
+        body = _columns_only(ddl)
+        if "address" in body or "wallet " in body or "token " in body:
+            if "UNIQUE" in body or "PRIMARY KEY (" in body:
+                key_line = [l for l in body.splitlines()
                             if "UNIQUE (" in l or "PRIMARY KEY (" in l]
                 for line in key_line:
-                    if "chain" in ddl:
+                    if "chain" in body:
                         check(f"{name}'s key starts with chain",
                               "chain" in line, True)
 
@@ -27695,29 +27714,59 @@ def test_all_five_chains_appear_wherever_chains_are_listed():
 
 
 def test_the_navigation_lost_no_page():
-    """§2 regrouped the sidebar. A reorganisation that drops a page is a
-    regression wearing a tidy hat, so this compares the nav against the
-    router rather than against a list somebody maintains."""
+    """A reorganisation that drops a page is a regression wearing a tidy hat.
+
+    Rewritten for the consolidation phase, and made STRICTER rather than
+    looser. The sidebar used to be "every page except a hidden set", which
+    is why it had grown to fifty entries; it is now the `primary` pages,
+    and every other page is a tab of a workspace. So the property worth
+    pinning changed shape: not "is it in the sidebar" but "can the
+    interface reach it at all".
+
+    It compares the registry against the ROUTER rather than against a list
+    somebody maintains, which is the one thing about the old test worth
+    keeping.
+    """
     import io as _io
     import re
+    from ops import routes as R
+    R.reset_for_tests()
     app = _io.open("dashboard/web/src/App.tsx", encoding="utf-8").read()
-    main = _io.open("dashboard/web/src/main.tsx", encoding="utf-8").read()
-    # The sidebar is the page registry in lib/nav.ts, minus the pages it
-    # hides; App.tsx renders it through `sidebarGroups()`.
     reg = _io.open("dashboard/web/src/lib/nav.ts", encoding="utf-8").read()
     check("the shell renders the registry", "sidebarGroups()" in app, True)
-    hidden = set(re.findall(r'"([a-z]*)"', re.search(
-        r"SIDEBAR_HIDDEN = new Set\(\[([^\]]*)\]\)", reg).group(1)))
-    nav = set(re.findall(r'\{ path: "([a-z]*)"', reg)) - hidden
-    routes = set(re.findall(r'path: "([a-z]+)"', main))
-    # `watches` is reached from the watchboard rather than the sidebar, and
-    # was already unlisted before the regrouping. Nothing else may be hidden.
-    check("only watches is hidden from the sidebar", hidden, {"watches"})
-    check("every navigable route is in the sidebar",
-          sorted(routes - nav - {"watches"}), [])
-    check("and the sidebar points at nothing that does not exist",
-          sorted(nav - routes - {""}), [])
+    check("and the workspace strip, so no page carries its own tabs",
+          "<WorkspaceTabs />" in app, True)
+
+    pages = R.pages()
+    nav = {p["path"] for p in pages}
+    routed = {r["path"] for r in R.routed()}
+    redirects = {p["path"] for p in pages if p.get("tab_of")}
+
+    # Nothing in the navigation may lead to the not-found page.
+    check("the sidebar points at nothing that does not exist",
+          sorted(nav - routed - redirects - {""}), [])
+
+    # And nothing the router renders may be unreachable. A detail view
+    # (`scans/detail`, reached from its parent) is not a missing page;
+    # `nav.ts`'s own DETAILS table says which those are, so this cannot be
+    # quietened by adding a name to a list here.
+    cons = R.consistency()
+    check("and the router renders nothing the interface cannot reach",
+          cons["routed_not_in_nav"], [])
+
+    # The whole point of the phase: a small sidebar, and every other page
+    # one click inside a workspace.
+    primary = [p for p in pages if p.get("primary")]
+    workspaced = {q for w in re.findall(r"pages:\s*\[(.*?)\]", reg, re.S)
+                  for q in re.findall(r'"([^"]+)"', w)}
+    orphans = sorted(p["path"] for p in pages
+                     if not p.get("primary") and not p.get("tab_of")
+                     and p["path"] not in workspaced)
+    check("every page is primary, a tab, or a redirect", orphans, [])
+    check("the sidebar is small", len(primary) <= 16, True)
     check("deployment intel is reachable", "deployments" in nav, True)
+    check("and so is the notification centre",
+          "settings/notifications" in nav, True)
 
 
 def test_a_token_spammer_pausing_for_ten_minutes_is_not_a_dormant_deployer():
@@ -29927,13 +29976,16 @@ def test_the_dashboard_shell_goes_home_from_the_mark_and_backs_out_of_a_detail()
     check("launchpads is a route", 'path: "launchpads"' in main, True)
     check("and a tab of deployment intel in the registry",
           'tabOf: { path: "deployments", tab: "launchpads" }' in nav, True)
-    # Part 84 (the .156 brief) regrouped them: Monitoring and Intelligence
-    # replace Market and Analytics, and System stays last.
-    check("the six groups are the brief's",
-          all(g in nav for g in ('"Home"', '"Monitoring"', '"Intelligence"',
-                                 '"Wallets"', '"Deployments"', '"System"')), True)
-    check("and the old two are gone",
-          ('"Market"' in nav, '"Analytics"' in nav), (False, False))
+    # The consolidation phase cut seven groups to five and folded Wallets
+    # and Deployments into Monitor and Intelligence. The previous version
+    # of this check pinned the SIX of the .156 brief; pinning the current
+    # five is the same guard one reorganisation later.
+    check("the five groups are the brief's",
+          all(g in nav for g in ('"Home"', '"Monitor"', '"Intelligence"',
+                                 '"Autonomous"', '"System"')), True)
+    check("and the replaced ones are gone",
+          ('"Market"' in nav, '"Analytics"' in nav, '"Monitoring"' in nav),
+          (False, False, False))
     check("back is a button with a destination", 'className="back-btn"' in crumbs, True)
     check("the stack compares paths, not full urls", "pathOf(top) === pathOf(here)" in crumbs, True)
     check("the trail starts at home", "crumb-home" in crumbs, True)
@@ -42705,6 +42757,1599 @@ def test_the_investigate_form_offers_only_what_the_route_accepts():
     # seconds later is a different moment and makes a SECOND investigation.
     check("the field is cleared so a double click cannot duplicate",
           'setSubject("")' in page, True)
+
+
+# ---------------------------------------------------------------------------
+# The consolidation phase: operations, notification routing and dashboard QA.
+#
+# Every test below is named after something that WOULD have gone wrong, and
+# several of them are named after things that did while this was being
+# written: the provider status read as a mapping when it is a list, the
+# worker registry calling a health function that reads the worker registry,
+# and a QA parser that matched nothing and therefore reported every page as
+# reading no endpoints -- which looks exactly like a clean result.
+# ---------------------------------------------------------------------------
+
+_OPS_VARS = ("OPS_ENABLED", "OPS_SUPERVISOR_ENABLED", "OPS_REPAIR_ENABLED",
+             "OPS_ROUTING_ENABLED", "OPS_QA_ENABLED",
+             "OPS_QA_BROWSER_ENABLED", "TELEGRAM_CHAT_IDS",
+             "TELEGRAM_ADMIN_IDS")
+
+
+def _restores_ops_env(fn):
+    """Put every operations switch back. A switch left on turns the next
+    test's `OFF` assertions into failures several names away from here."""
+    import functools
+    import os
+
+    @functools.wraps(fn)
+    def run(*a, **k):
+        before = {v: os.environ.get(v) for v in _OPS_VARS}
+        try:
+            return fn(*a, **k)
+        finally:
+            for v, was in before.items():
+                if was is None:
+                    os.environ.pop(v, None)
+                else:
+                    os.environ[v] = was
+            # And RELOAD config, because `_ops_store` reloaded it to pick
+            # the test chat ids up. Restoring the environment without
+            # reloading left `config.CHAT_IDS` and `config.ADMIN_IDS`
+            # holding this test's values for every test that ran
+            # afterwards -- nine of them failed, all in files this phase
+            # never touched, which is exactly how long it takes to find.
+            import importlib
+            import config
+            importlib.reload(config)
+            _ops_reset()
+    return run
+
+
+def _ops_reset():
+    from ops import registry, supervisor, worker
+    registry.reset_for_tests()
+    supervisor.reset_for_tests()
+    worker.reset_for_tests()
+
+
+def _ops_store(name="ops.db", **switches):
+    """A fresh store, the switches on, and two discovered destinations."""
+    import os
+    import tempfile
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), name))
+    _ds.setup()
+    os.environ["TELEGRAM_CHAT_IDS"] = "-100111"
+    os.environ["TELEGRAM_ADMIN_IDS"] = "5550001"
+    defaults = {"OPS_ENABLED": "1", "OPS_SUPERVISOR_ENABLED": "1",
+                "OPS_REPAIR_ENABLED": "1", "OPS_ROUTING_ENABLED": "1",
+                "OPS_QA_ENABLED": "1", "OPS_QA_BROWSER_ENABLED": "0"}
+    defaults.update(switches)
+    for k, v in defaults.items():
+        os.environ[k] = v
+    _ops_reset()
+    import importlib
+    import config
+    importlib.reload(config)
+    from ops import destinations as D
+    D.sync()
+    return {d["kind"] + ":" + d["address"]: int(d["id"])
+            for d in D.all_rows()}
+
+
+def _sink():
+    """A sender that records instead of sending, and can be told to fail."""
+    sent = []
+
+    async def send(kind, address, text, meta):
+        if getattr(send, "fail", None):
+            raise RuntimeError(send.fail)
+        if getattr(send, "silent", False):
+            return None
+        sent.append({"kind": kind, "address": address, "text": text,
+                     "meta": meta})
+        return f"mid-{len(sent)}"
+    send.sent = sent
+    return send
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_category_reaches_only_the_rooms_that_asked_for_it():
+    """§6, §9, §31. Routing is a layer, and an unconfigured room is not a
+    default room. The failure this prevents is the one the bot had: a
+    single env var decided every destination, so "turn deployment alerts
+    off in the trading group" was not expressible."""
+    import asyncio
+    from ops import contract as c, delivery as DEL, destinations as D
+    from ops import routing as R
+    ids = _ops_store("ops-routing.db")
+    group = ids["TELEGRAM_GROUP:-100111"]
+    dm = ids["TELEGRAM_DM:5550001"]
+
+    check("nothing is routed before anybody says so",
+          R.configured()["configured"], False)
+    check("and that is NOT_CONFIGURED rather than off",
+          R.decide(c.WHALE_BUY, c.P1, D.by_id(group), [])["state"],
+          c.NOT_CONFIGURED)
+
+    R.set_route(group, c.WALLET, c.IMMEDIATE, "tester")
+    R.set_route(dm, c.SYSTEM, c.IMMEDIATE, "tester")
+    check("routing is configured once a rule exists",
+          R.configured()["configured"], True)
+
+    DEL.SENDER = _sink()
+    got = asyncio.run(DEL.dispatch(c.WHALE_BUY, chain="solana",
+                                   subject="TOK1", event="e1", text="x"))
+    check("a whale buy reaches the room that asked", got["sent"], 1)
+    check("and the room that did not is recorded, not silently skipped",
+          got["suppressed"], 1)
+    where = {r["destination_id"]: r["state"] for r in got["rows"]}
+    check("the DM took nothing", where[dm], DEL.SUPPRESSED)
+
+    # A category the family covers arrives; one it does not, does not.
+    got = asyncio.run(DEL.dispatch(c.NEW_DEPLOYMENT, chain="solana",
+                                   subject="TOK1", event="e2", text="x"))
+    check("a deployment does not ride the wallet rule", got["sent"], 0)
+
+    # OFF is a decision, and it reads differently from unconfigured.
+    R.set_route(group, c.WALLET, c.OFF, "tester")
+    v = R.decide(c.WHALE_BUY, c.P1, D.by_id(group), R.routes_for(group))
+    check("switching a family off says so", v["state"], c.OFF)
+    check("and its sentence names the family",
+          "Wallet" in v["why"], True)
+
+    # A category override beats the family rule.
+    R.set_route(group, c.WALLET, c.IMMEDIATE, "tester",
+                category=c.FRESHIE_BUY)
+    v = R.decide(c.FRESHIE_BUY, c.P1, D.by_id(group), R.routes_for(group))
+    check("a category override wins over its family", v["deliver"], True)
+    check("and says which rule answered", v["via"], "category")
+    v = R.decide(c.WHALE_BUY, c.P1, D.by_id(group), R.routes_for(group))
+    check("while the rest of the family stays off", v["deliver"], False)
+
+    # A room the bot is no longer in cannot be routed to, whatever the
+    # table says.
+    from data import engine
+    engine.execute("UPDATE notification_destinations SET authorized=0 "
+                   "WHERE id=?", (group,), write=True)
+    v = R.decide(c.FRESHIE_BUY, c.P1, D.by_id(group), R.routes_for(group))
+    check("an unauthorised room is refused at decision time",
+          (v["deliver"], v["state"]), (False, c.BLOCKED))
+    check("and a new rule for it is refused too",
+          R.set_route(group, c.CLUSTER, c.IMMEDIATE, "tester"), False)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_one_fact_reaches_a_room_once_however_many_times_it_is_reported():
+    """§12. Two providers, a redelivered webhook and a retry after a
+    restart are one fact. The unique key IS the dedup, for the same reason
+    `db.notifications` works that way: a SELECT-then-INSERT races with the
+    other worker doing exactly the same thing."""
+    import asyncio
+    from ops import contract as c, delivery as DEL, routing as R
+    ids = _ops_store("ops-dedup.db")
+    group = ids["TELEGRAM_GROUP:-100111"]
+    R.set_route(group, c.WALLET, c.IMMEDIATE, "tester")
+    send = _sink()
+    DEL.SENDER = send
+
+    for _ in range(4):
+        asyncio.run(DEL.dispatch(c.WHALE_BUY, chain="solana", subject="TOK",
+                                 event="sig-abc", text="one buy"))
+    check("four reports of one fact are one message", len(send.sent), 1)
+    h = DEL.health()
+    check("and the ledger counted one fact", h["facts"], 1)
+    check("with the repeats recorded rather than dropped",
+          h["by_state"].get(DEL.SUPPRESSED, 0) >= 1, True)
+
+    # A DIFFERENT moment is a different fact, and must still arrive. A
+    # dedup key without the event would have swallowed the second buy.
+    asyncio.run(DEL.dispatch(c.WHALE_BUY, chain="solana", subject="TOK",
+                             event="sig-def", text="another buy"))
+    check("a second, different buy is not deduplicated away",
+          DEL.health()["facts"], 2)
+    check("the dedup key separates two moments",
+          DEL.dedup_key(c.WHALE_BUY, "solana", "TOK", "a") ==
+          DEL.dedup_key(c.WHALE_BUY, "solana", "TOK", "b"), False)
+    check("and separates two chains",
+          DEL.dedup_key(c.WHALE_BUY, "solana", "TOK", "a") ==
+          DEL.dedup_key(c.WHALE_BUY, "base", "TOK", "a"), False)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_three_buys_on_one_token_in_one_window_are_one_card():
+    """§12, the operator's actual complaint: three walls of text a minute
+    apart. The second and third are COALESCED rows pointing at the one
+    that carried them, so the count in the card is checkable afterwards."""
+    import asyncio
+    from ops import contract as c, delivery as DEL, routing as R
+    ids = _ops_store("ops-coalesce.db")
+    group = ids["TELEGRAM_GROUP:-100111"]
+    R.set_route(group, c.WALLET, c.IMMEDIATE, "tester")
+    send = _sink()
+    DEL.SENDER = send
+
+    for i in range(3):
+        asyncio.run(DEL.dispatch(c.WHALE_BUY, chain="solana", subject="TOK",
+                                 event=f"sig{i}", text=f"buy {i}"))
+    check("three facts, one message", len(send.sent), 1)
+    h = DEL.health()
+    check("two were folded in", h["coalesced"], 2)
+    check("and the ledger still has three facts", h["facts"], 3)
+
+    rows = DEL.recent(20)
+    carried = [r for r in rows if r["state"] == DEL.COALESCED]
+    check("each folded row names the card that carried it",
+          all(r["coalesced_into"] for r in carried), True)
+
+    # A DIFFERENT token in the same window is a different card. §12's last
+    # line: never suppress something materially different.
+    asyncio.run(DEL.dispatch(c.WHALE_BUY, chain="solana", subject="OTHER",
+                             event="sigX", text="different token"))
+    check("a different token is its own card", len(send.sent), 2)
+    # And a different CATEGORY about the same token is too.
+    R.set_route(group, c.CLUSTER, c.IMMEDIATE, "tester")
+    asyncio.run(DEL.dispatch(c.CLUSTER_FORMING, chain="solana",
+                             subject="TOK", event="sigY", text="cluster"))
+    check("and so is a different kind of finding", len(send.sent), 3)
+    check("the coalescing bucket is a floor, not a rolling window",
+          DEL.coalesce_group(c.WHALE_BUY, "solana", "T", 1000) ==
+          DEL.coalesce_group(c.WHALE_BUY, "solana", "T", 1010), True)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_room_is_not_told_about_one_token_twice_inside_its_cooldown():
+    """Distinct from dedup: dedup is about identity, cooldown is about
+    rate. A room may legitimately want one message an hour about a token
+    however many separate things happen to it."""
+    import asyncio
+    import time
+    from ops import contract as c, delivery as DEL, routing as R
+    ids = _ops_store("ops-cooldown.db")
+    group = ids["TELEGRAM_GROUP:-100111"]
+    R.set_route(group, c.WALLET, c.IMMEDIATE, "tester", cooldown_s=3600)
+    send = _sink()
+    DEL.SENDER = send
+    now = int(time.time())
+
+    asyncio.run(DEL.dispatch(c.WHALE_BUY, chain="solana", subject="TOK",
+                             event="a", text="first", now=now))
+    # Far outside the coalescing window, so this is the cooldown and not
+    # the fold being tested.
+    got = asyncio.run(DEL.dispatch(c.WHALE_BUY, chain="solana",
+                                   subject="TOK", event="b", text="second",
+                                   now=now + 1000))
+    check("the second is held by the cooldown", len(send.sent), 1)
+    # The DM is also a destination and is unconfigured, so it suppresses
+    # too. The row for THIS room is the one being measured.
+    mine = [r for r in got["rows"] if r["destination_id"] == group]
+    check("the room's own row says suppressed", mine[0]["state"],
+          DEL.SUPPRESSED)
+    check("naming the cooldown", mine[0]["why"], "cooldown")
+
+    got = asyncio.run(DEL.dispatch(c.WHALE_BUY, chain="solana",
+                                   subject="TOK", event="c", text="third",
+                                   now=now + 4000))
+    check("and it lifts", len(send.sent), 2)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_digest_holds_a_signal_and_the_digest_delivers_it_once():
+    """§8's third choice. A held signal is DEFERRED, not dropped, and the
+    digest that carries it goes to the room that deferred it rather than
+    being routed again -- routing it twice would have run it through a
+    policy that has nothing to do with its category."""
+    import asyncio
+    from ops import contract as c, delivery as DEL, digest, routing as R
+    ids = _ops_store("ops-digest.db")
+    group = ids["TELEGRAM_GROUP:-100111"]
+    R.set_route(group, c.WALLET, c.DIGEST, "tester")
+    send = _sink()
+    DEL.SENDER = send
+
+    for i in range(3):
+        asyncio.run(DEL.dispatch(c.WHALE_BUY, chain="solana",
+                                 subject=f"TOK{i}", event=f"e{i}",
+                                 text=f"buy {i}"))
+    check("nothing was sent immediately", len(send.sent), 0)
+    check("three are waiting", len(DEL.deferred_for(group)), 3)
+
+    async def notify(cat, text, meta):
+        return "digest-mid"
+    out = asyncio.run(digest.send(notify=notify))
+    check("the digest carried them", out["items"], 3)
+    check("in one message to that room", out["destinations"], 1)
+    check("and they are no longer waiting", len(DEL.deferred_for(group)), 0)
+    body = send.sent[0]["text"]
+    check("the card says how many it carries", "×3" in body, True)
+    check("and names the room it is for", "-100111" in body or
+          "Home room" in body, True)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_refused_delivery_is_recorded_and_the_room_is_eventually_blocked():
+    """§37 and the provider rule one layer out: a refusal is not a verdict
+    until it repeats. Three in a row is DEGRADED, ten is BLOCKED, and both
+    are derived from deliveries rather than declared anywhere."""
+    import asyncio
+    from ops import contract as c, delivery as DEL, destinations as D
+    from ops import routing as R
+    ids = _ops_store("ops-refused.db")
+    group = ids["TELEGRAM_GROUP:-100111"]
+    R.set_route(group, c.WALLET, c.IMMEDIATE, "tester")
+    send = _sink()
+    send.fail = "Forbidden: bot was kicked from the group chat"
+    DEL.SENDER = send
+
+    for i in range(3):
+        asyncio.run(DEL.dispatch(c.WHALE_BUY, chain="solana",
+                                 subject=f"T{i}", event=f"e{i}", text="x"))
+    row = D.by_id(group)
+    check("three refusals in a row is DEGRADED", row["health"], c.DEST_DEGRADED)
+    check("and the reason is kept", "kicked" in (row["last_error"] or ""),
+          True)
+    check("the ledger says FAILED rather than SENT",
+          DEL.health()["failed"], 3)
+
+    for i in range(7):
+        asyncio.run(DEL.dispatch(c.WHALE_BUY, chain="solana",
+                                 subject=f"U{i}", event=f"f{i}", text="x"))
+    check("ten is BLOCKED", D.by_id(group)["health"], c.DEST_BLOCKED)
+
+    # A sender that returns nothing did not deliver anything. The
+    # deployment worker counted exactly that as a success once.
+    send.fail = None
+    send.silent = True
+    asyncio.run(DEL.dispatch(c.WHALE_BUY, chain="solana", subject="Z",
+                             event="z", text="x"))
+    last = DEL.recent(1)[0]
+    check("a send with no message id is not a delivery", last["state"],
+          DEL.FAILED)
+
+    send.silent = False
+    asyncio.run(DEL.dispatch(c.WHALE_BUY, chain="solana", subject="Y",
+                             event="y", text="x"))
+    check("and one success resets the run",
+          D.by_id(group)["consecutive_failures"], 0)
+    check("to HEALTHY", D.by_id(group)["health"], c.DEST_HEALTHY)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_observe_mode_routes_everything_and_delivers_nothing():
+    """§66. Before any of this runs in production it must be possible to
+    see what WOULD have been sent where. Off, the ledger fills and the
+    network is never touched."""
+    import asyncio
+    from ops import contract as c, delivery as DEL, routing as R
+    ids = _ops_store("ops-observe.db", OPS_ROUTING_ENABLED="0")
+    group = ids["TELEGRAM_GROUP:-100111"]
+    R.set_route(group, c.WALLET, c.IMMEDIATE, "tester")
+    send = _sink()
+    DEL.SENDER = send
+
+    got = asyncio.run(DEL.dispatch(c.WHALE_BUY, chain="solana",
+                                   subject="TOK", event="e", text="x"))
+    check("nothing left the process", len(send.sent), 0)
+    check("but it was routed", got["deferred"], 1)
+    check("and the row says why", "observe mode" in
+          [r.get("why") for r in got["rows"]], True)
+    h = DEL.health()
+    check("health says it is recording, not delivering",
+          (h["delivering"], h["state"]), (False, c.NOT_CONFIGURED))
+    check("and the sentence names the switch",
+          "OPS_ROUTING_ENABLED" in (h["why"] or ""), True)
+
+    # And the digest must NOT flush observe-mode rows: they are not digest
+    # items, and flushing them would turn the safety switch into a route.
+    import asyncio as _a
+    from ops import digest
+
+    async def notify(cat, text, meta):
+        return "m"
+    out = _a.run(digest.send(notify=notify))
+    check("the digest does not deliver what observe mode held",
+          out["items"], 0)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_dead_worker_is_restarted_and_an_unproven_restart_is_not_a_repair():
+    """§15 and §68's first bullet. The action ran; the check decides
+    whether it was a repair. Found while writing this: a restart callable
+    that did nothing produced a perfectly plausible SELF-HEALED card."""
+    import asyncio
+    from ops import contract as c, incidents as I, registry as REG
+    from ops import supervisor as SUP
+    _ops_store("ops-restart.db")
+
+    class Dead:
+        def done(self): return True
+        def cancelled(self): return False
+        def exception(self): return RuntimeError("the loop raised")
+
+    state = {"task": Dead(), "restarts": 0}
+
+    def restart():
+        state["restarts"] += 1
+        # Deliberately does NOT replace the task: this is the failure
+        # mode, not the happy path.
+    REG.register("agent_worker", task=lambda: state["task"],
+                 restart=restart, health=lambda: {"enabled": True,
+                                                  "passes": 3, "errors": 0},
+                 critical=True)
+    check("a crashed task reads BLOCKED", REG.observe("agent_worker")["state"],
+          c.BLOCKED)
+    check("and names the exception",
+          "RuntimeError" in REG.observe("agent_worker")["why"], True)
+
+    m = asyncio.run(SUP.pass_once())
+    check("the supervisor tried", state["restarts"], 1)
+    check("and recorded a repair", m["repaired"], 1)
+    check("but did NOT claim a verified one", m["verified"], 0)
+    rep = I.recent_repairs()[0]
+    check("the ledger says DEGRADED", rep["status"], c.DEGRADED)
+    check("with the check's own sentence",
+          "still CRASHED" in (rep["verification_result"] or ""), True)
+    check("before and after are both recorded",
+          (rep["previous_state"], rep["new_state"]),
+          ("BLOCKED/CRASHED", "BLOCKED/CRASHED"))
+
+    # Now make the restart work.
+    class Alive:
+        def done(self): return False
+    state["task"] = Alive()
+    I.resolve(int(I.open_incidents()[0]["id"]), "test")
+    from data import engine
+    engine.execute("DELETE FROM ops_repairs", write=True)
+    engine.execute("DELETE FROM ops_incidents", write=True)
+    m = asyncio.run(SUP.pass_once())
+    check("a running worker is no longer a finding",
+          [k for k in m["by_kind"] if k.startswith("WORKER")], [])
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_repair_that_changed_nothing_is_not_a_repair():
+    """§51 asks for this one by name: "a repair that succeeds without
+    changing state". The action can return ok and the check can pass
+    simply because nothing was wrong with what the check looks at."""
+    import asyncio
+    from ops import contract as c, playbooks as PB
+    _ops_store("ops-nochange.db")
+
+    PB.PLAYBOOKS["_test_noop"] = {
+        "kind": c.REPAIR, "automatic": "cache invalidation",
+        "issue": "a made-up problem", "action": "do nothing at all",
+        "run": lambda ctx: {"ok": True, "why": "did nothing"},
+        "verify": lambda ctx: {"ok": True, "why": "nothing was wrong"},
+        "severity": c.SEV_LOW, "subsystem": "providers",
+    }
+    try:
+        got = asyncio.run(PB.run("_test_noop"))
+        check("the action ran and the check passed", got["status"],
+              c.DEGRADED)
+        check("but it is not verified", got["verified"], False)
+        check("and the reason says the state did not move",
+              "changed no state" in (got["why"] or ""), True)
+    finally:
+        PB.PLAYBOOKS.pop("_test_noop", None)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_stale_lease_is_returned_to_the_queue_and_the_fix_is_proven():
+    """The one repair in this package with a real state change to show:
+    a delivery row claimed by a pass that died. Left PENDING, its dedup
+    key is permanently unusable and that fact could never be sent again."""
+    import asyncio
+    import time
+    from ops import contract as c, delivery as DEL, incidents as I
+    from ops import supervisor as SUP
+    from data import engine
+    _ops_store("ops-lease.db")
+    now = int(time.time())
+    engine.execute(
+        "INSERT INTO ops_deliveries(dedup_key,category,family,priority,"
+        "destination_id,state,coalesce_group,attempts,created_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?)",
+        ("stranded", c.WHALE_BUY, c.WALLET, c.P1, 1, DEL.PENDING, "g", 0,
+         now - 7200), write=True)
+
+    m = asyncio.run(SUP.pass_once())
+    check("the supervisor saw it",
+          m["by_kind"].get("STRANDED_DELIVERY"), 1)
+    check("repaired it", m["repaired"] >= 1, True)
+    check("and VERIFIED it", m["verified"] >= 1, True)
+    rep = [r for r in I.recent_repairs()
+           if r["playbook"] == "settle_stranded_deliveries"][0]
+    check("the ledger proves the state moved",
+          (rep["previous_state"], rep["new_state"]),
+          ("stranded=1", "stranded=0"))
+    check("and calls it VERIFIED", rep["status"], c.VERIFIED)
+
+    # A second pass no longer sees it, so the incident resolves -- and it
+    # is the SUPERVISOR that closes it, never the repair.
+    m2 = asyncio.run(SUP.pass_once())
+    check("the incident resolves when it stops being observed",
+          m2["resolved"] >= 1, True)
+    states = {i["kind"]: i["state"]
+              for i in I.recent_incidents()}
+    check("as RESOLVED", states.get("STRANDED_DELIVERY"), c.RESOLVED)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_repair_is_bounded_by_attempts_and_by_a_cooldown():
+    """§48: the supervisor must not become a failure source. A worker
+    whose loop raises immediately must not be restarted in a tight circle
+    by a supervisor doing its job."""
+    import asyncio
+    import os
+    from ops import contract as c, incidents as I, playbooks as PB
+    _ops_store("ops-bounded.db")
+    os.environ["OPS_REPAIR_COOLDOWN_S"] = "0"
+
+    inc = I.raise_incident("providers", "TEST", "a made-up problem")
+    PB.PLAYBOOKS["_test_bounded"] = {
+        "kind": c.REPAIR, "automatic": "cache invalidation",
+        "issue": "x", "action": "y",
+        "run": lambda ctx: {"ok": True, "freed": 1},
+        "verify": lambda ctx: {"ok": True, "why": "fine"},
+        "severity": c.SEV_LOW, "subsystem": "providers",
+    }
+    try:
+        seen = []
+        for _ in range(5):
+            seen.append(asyncio.run(
+                PB.run("_test_bounded", incident=inc))["status"])
+        check("it stops at the ceiling",
+              seen.count(c.QUARANTINED) >= 1, True)
+        check("and the attempts are counted from the LEDGER, so a restart "
+              "cannot reset the breaker",
+              I.attempts_for(int(inc["id"])) <= c.repair_max_attempts(),
+              True)
+    finally:
+        PB.PLAYBOOKS.pop("_test_bounded", None)
+        os.environ.pop("OPS_REPAIR_COOLDOWN_S", None)
+
+    # The registry's own restart counter is bounded the same way.
+    from ops import registry as REG
+    REG.register("agent_worker", task=lambda: None, restart=lambda: None)
+    outs = [REG.restart("agent_worker") for _ in range(5)]
+    check("a worker is not restarted for ever",
+          sum(1 for o in outs if o["ok"]) <= c.repair_max_attempts(), True)
+    check("and the refusal says why",
+          any("ceiling" in (o.get("why") or "") or
+              "cooldown" in (o.get("why") or "") for o in outs), True)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_provider_cooldown_is_observed_and_never_worked_around():
+    """§68's first bullet, structurally. The provider layer already backs
+    off; retrying here would be the opposite of the fix, so the playbook
+    is OBSERVE_ONLY and cannot report a repair whatever it returns."""
+    import asyncio
+    from ops import contract as c, playbooks as PB
+    _ops_store("ops-provider.db")
+    pb = PB.PLAYBOOKS["observe_provider_cooldown"]
+    check("it is observation only", pb["kind"], c.OBSERVE_ONLY)
+    check("and declares no verification", pb["verify"], None)
+
+    got = asyncio.run(PB.run("observe_provider_cooldown"))
+    check("running it never claims a repair", got["status"], c.DEGRADED)
+    check("it says so in the ledger",
+          "claims no repair" in
+          (got["repair"] or {}).get("verification_result", ""), True)
+    check("and it is not verified", (got["repair"] or {})["verified"], 0)
+
+    # The same for the Nansen budget: the gate is the control.
+    check("the nansen playbook observes too",
+          PB.PLAYBOOKS["observe_nansen_budget"]["kind"], c.OBSERVE_ONLY)
+    import io as _io
+    src = _io.open("ops/playbooks.py", encoding="utf-8").read()
+    for word in ("NANSEN_ENABLED", "credits", "budget ="):
+        check(f"and nothing in playbooks writes {word!r}",
+              f'os.environ["{word}"]' in src, False)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_critical_problem_is_preserved_and_reported_never_repaired():
+    """§49's first rule. A possible data-integrity problem is met by
+    stopping and telling somebody, not by an automatic action whose own
+    failure mode nobody has thought about at three in the morning."""
+    from ops import contract as c
+    from ops import supervisor as SUP
+    _ops_store("ops-critical.db")
+    f = SUP._find("SOME_P0", "database", c.SEV_CRITICAL, "integrity",
+                  playbook="sweep_cache")
+    v = SUP.classify(f)
+    check("a P0 is escalated, not repaired", v["action"], "ESCALATE")
+    check("and says why", "never repaired automatically" in v["why"], True)
+
+    # The one exception is named, and it is not an action on data.
+    f2 = SUP._find("DATABASE_UNREADABLE", "database", c.SEV_CRITICAL,
+                   "no answer", playbook="reconnect_database")
+    check("reconnecting is allowed", SUP.classify(f2)["action"], "REPAIR")
+    check("and reconnecting is not a database OPERATION",
+          c.needs_human("database reconnect"), False)
+    check("while a destructive one needs a person",
+          c.needs_human("destructive database operation"), True)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_an_unknown_defect_becomes_an_incident_with_a_packet_and_no_patch():
+    """§17, and the boundary the whole package is built around. For a
+    problem with no safe playbook the system writes down evidence and
+    stops. There is no field in a packet for a patch, a command or a diff,
+    because the moment one exists something downstream will run it."""
+    import asyncio
+    from ops import contract as c, incidents as I
+    from ops import supervisor as SUP
+    _ops_store("ops-packet.db")
+    m = asyncio.run(SUP.pass_once())
+    check("the unrouted destinations are escalated", m["escalated"] >= 1,
+          True)
+    inc = I.open_incidents(needs_human=True)
+    check("and land in NEEDS YOU", len(inc) >= 1, True)
+    p = inc[0]["repair_packet"]
+    check("a packet was written", bool(p), True)
+    for field in ("symptom", "subsystem", "detected_at", "facts",
+                  "likely_module", "last_healthy_release", "note"):
+        check(f"the packet carries {field}", field in p, True)
+    for forbidden in ("patch", "diff", "command", "script", "fix", "code"):
+        check(f"and carries no {forbidden}", forbidden in p, False)
+    check("the note says what it is",
+          "Nothing here is executable" in p["note"], True)
+
+    # The trace is redacted through the same function every other error
+    # string in this repository passes through.
+    q = I.packet("boom", subsystem="database",
+                 trace="postgres://user:hunter2@host/db failed")
+    check("a connection string never reaches a chat room",
+          "hunter2" in (q["trace"] or ""), False)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_an_incident_is_one_row_however_often_it_happens():
+    """§26 and §18. The same stalled watcher on forty passes is one
+    incident with a count. Fingerprinting on the TEXT would have made a
+    counter inside the message into forty incidents and forty pings."""
+    import time
+    from ops import contract as c, incidents as I
+    _ops_store("ops-fingerprint.db")
+    now = int(time.time())
+    first = I.raise_incident("agent_worker", "QUEUE_BACKLOG",
+                             "queue depth 41", now=now)
+    again = I.raise_incident("agent_worker", "QUEUE_BACKLOG",
+                             "queue depth 42", now=now + 60)
+    check("the same problem is the same row", first["id"], again["id"])
+    check("counted", again["occurrences"], 2)
+    check("the first occurrence is notifiable", first["should_notify"], True)
+    I.mark_reported(int(first["id"]), now)
+    third = I.raise_incident("agent_worker", "QUEUE_BACKLOG",
+                             "queue depth 43", now=now + 120)
+    check("and the repeat inside the cooldown is not",
+          third["should_notify"], False)
+    later = I.raise_incident("agent_worker", "QUEUE_BACKLOG", "still bad",
+                             now=now + c.incident_cooldown_s() + 10)
+    check("but silence is not permanent", later["should_notify"], True)
+
+    other = I.raise_incident("deploy_worker", "QUEUE_BACKLOG", "depth 41",
+                             now=now)
+    check("a different subsystem is a different incident",
+          other["id"] == first["id"], False)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_running_and_enabled_are_two_columns_not_one():
+    """Every optional layer here creates its task unconditionally and
+    returns immediately while its switch is off. A registry that
+    collapsed the two would report Nansen as broken on every deploy that
+    has not paid for Nansen."""
+    from ops import contract as c, registry as REG
+    _ops_store("ops-registry.db")
+
+    class Alive:
+        def done(self): return False
+    REG.register("nansen_worker", task=lambda: Alive(),
+                 health=lambda: {"enabled": False})
+    row = REG.observe("nansen_worker")
+    check("a switched-off worker is running", row["running"], True)
+    check("and not enabled", row["enabled"], False)
+    check("so its state is OFF, not BLOCKED", row["state"], c.OFF)
+
+    REG.register("learning_worker", task=lambda: Alive(),
+                 health=lambda: {"enabled": True})
+    check("an enabled worker with no completed pass is UNKNOWN",
+          REG.observe("learning_worker")["state"], c.UNKNOWN)
+    check("never HEALTHY by default",
+          REG.observe("learning_worker")["state"] == c.HEALTHY, False)
+
+    import time
+    REG.register("agent_worker", task=lambda: Alive(),
+                 health=lambda: {"enabled": True,
+                                 "last_pass_ts": int(time.time())})
+    check("a worker that just passed is healthy",
+          REG.observe("agent_worker")["state"], c.HEALTHY)
+    REG.register("agent_worker", task=lambda: Alive(),
+                 health=lambda: {"enabled": True,
+                                 "last_pass_ts": int(time.time()) - 99999})
+    check("one that stopped advancing is DEGRADED, not healthy",
+          REG.observe("agent_worker")["state"], c.DEGRADED)
+    check("a worker nobody registered is NOT_CONFIGURED",
+          REG.observe("ops_worker")["state"], c.NOT_CONFIGURED)
+    check("and every watched name is declared in the contract",
+          all(n in c.SUBSYSTEMS for n in REG.registered()), True)
+
+    # Registering a name the contract does not know is refused, which is
+    # what keeps SUBSYSTEMS honest.
+    try:
+        REG.register("not_a_real_worker", task=lambda: None)
+        check("an undeclared worker is refused", False, True)
+    except ValueError:
+        check("an undeclared worker is refused", True, True)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_the_registry_does_not_call_a_health_function_that_reads_it():
+    """Found while writing this. `_ops_health()` includes the worker
+    registry; the registry asks each worker for its health; registering
+    the deep one made `snapshot()` call itself until the stack ran out --
+    and `@safe` swallowed the RecursionError, so every health block came
+    back empty while the process kept running."""
+    import io as _io
+    from ops import registry as REG, worker as W
+    _ops_store("ops-recursion.db")
+    check("the worker has a shallow block for the registry",
+          hasattr(W, "own_health"), True)
+    shallow = W.own_health()
+    check("which does not include the registry", "workers" in shallow, False)
+    deep = W.health()
+    check("while the deep one reaches it through the supervisor",
+          "workers" in (deep.get("supervisor") or {}), True)
+
+    app_src = _io.open("app.py", encoding="utf-8").read()
+    check("and app.py registers the shallow one",
+          "_ops_own_health, False)" in app_src, True)
+
+    # The registry asks the health block first and the predicate only
+    # when it has no answer, so one observation is one health call.
+    calls = []
+
+    class Alive:
+        def done(self): return False
+
+    def health():
+        calls.append(1)
+        return {"enabled": True}
+    REG.register("ops_worker", task=lambda: Alive(), health=health,
+                 enabled=lambda: True)
+    REG.observe("ops_worker")
+    check("one observation is one health call", len(calls), 1)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_coverage_means_recent_activity_and_never_that_a_table_has_rows():
+    """§28 says so explicitly, and it is the failure nothing else catches:
+    a subsystem switched on, running cleanly, erroring on nothing, and
+    observing an empty set."""
+    import time
+    from ops import contract as c, coverage as COV
+    _ops_store("ops-coverage.db")
+    now = int(time.time())
+
+    check("something that has never happened is NOT_CONFIGURED",
+          COV._state("events", None, now=now)["state"], c.NOT_CONFIGURED)
+    check("something recent is ACTIVE",
+          COV._state("events", now - 60, now=now)["state"], COV.ACTIVE)
+    check("something old is STALE",
+          COV._state("events", now - 999999, now=now)["state"], COV.STALE)
+    check("a chain that cannot answer is UNSUPPORTED, not stale",
+          COV._state("deployments", None, supported=False,
+                     now=now)["state"], COV.UNSUPPORTED)
+    check("and a switched-off subsystem is OFF",
+          COV._state("events", now - 60, enabled=False, now=now)["state"],
+          c.OFF)
+
+    r = COV.report(now)
+    check("the report runs against a real schema", "error" in r, False)
+    check("it covers the five chains and no others",
+          sorted(r["chains"]), sorted(COV.CHAINS))
+    check("BNB cannot answer about deployments",
+          r["chains"]["bnb"]["deployments"]["state"], COV.UNSUPPORTED)
+    check("an empty store is not healthy", r["state"] == c.HEALTHY, False)
+    check("and the note says what ACTIVE means",
+          "never merely that a table has rows" in r["note"], True)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_the_qa_route_list_is_the_dashboards_own_registry():
+    """§20. A QA system with its own idea of what pages exist tests the
+    pages it remembers and passes a release that broke the one added last
+    week."""
+    import io as _io
+    from ops import contract as c, qa as QA, routes as R
+    _ops_store("ops-qa-routes.db")
+    QA.reset_for_tests()
+
+    nav = _io.open("dashboard/web/src/lib/nav.ts", encoding="utf-8").read()
+    pages = R.pages()
+    check("every page in the registry was parsed",
+          len(pages) >= nav.count('{ path: "') - 2, True)
+    check("and the router was parsed too", len(R.routed()) > len(pages),
+          True)
+    check("the targets include tabs, not only paths",
+          any(t["tab"] for t in R.qa_targets()), True)
+
+    import io as _io2
+    qa_src = _io2.open("ops/qa.py", encoding="utf-8").read()
+    check("the QA module holds no hand-written route list",
+          'ROUTES = [' in qa_src, False)
+    check("it reads the registry instead", "RT.pages()" in qa_src, True)
+
+    cons = R.consistency()
+    check("the navigation and the router agree today", cons["ok"], True)
+    got = QA.semantic()
+    check("and the semantic audit passes", got["state"], c.QA_PASS)
+    check("having actually checked every page", got["checked"], len(pages))
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_browser_that_never_ran_is_never_a_pass():
+    """§54, and the single most important rule in the QA half. Converting
+    unavailable into PASS is how a broken layout sits there for a month
+    behind a green number."""
+    import asyncio
+    from ops import browserqa as BQ, contract as c, qa as QA
+    _ops_store("ops-qa-browser.db")
+    QA.reset_for_tests()
+
+    br = QA.browser_state()
+    check("no browser here", br["available"], False)
+    check("and that is its own state", br["state"], c.QA_UNAVAILABLE)
+    check("never PASS", br["state"] == c.QA_PASS, False)
+    check("with a sentence saying why", bool(br["why"]), True)
+
+    got = asyncio.run(QA.run_semantic(trigger="TEST"))
+    check("the semantic half still reports on its own",
+          got["state"] in (c.QA_PASS, c.QA_WARN, c.QA_FAIL), True)
+    h = QA.health()
+    check("and the QA block does not borrow the browser's verdict",
+          h["state"] == c.QA_UNAVAILABLE, False)
+
+    # A runner that reaches no browser says so, and that is recorded.
+    rid = BQ.queue("TEST")
+    BQ.claim("runner-1")
+    out = BQ.accept(int(rid), {"unavailable": True,
+                               "why": "playwright is not installed"})
+    check("a runner with no browser reports UNAVAILABLE", out["state"],
+          c.QA_UNAVAILABLE)
+    run = QA.recent_runs(1)[0]
+    check("stored as UNAVAILABLE", run["state"], c.QA_UNAVAILABLE)
+    check("with zero routes checked", run["routes_checked"], 0)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_repeated_qa_finding_is_one_finding_and_a_fixed_one_is_resolved():
+    """§26's 4th, 5th and 6th points. The same overflow every six hours is
+    one row that is still open; one that stops reproducing is closed."""
+    import time
+    from ops import browserqa as BQ, contract as c, qa as QA
+    _ops_store("ops-qa-findings.db")
+    QA.reset_for_tests()
+    now = int(time.time())
+
+    f = {"route": "learning/lab", "viewport": 375, "kind": c.QA_LAYOUT,
+         "severity": c.SEV_MEDIUM,
+         "problem": "the page scrolls horizontally by 42px",
+         "evidence": {"elements": [".row-actions +42px"]}}
+    QA.record_findings(1, [f], now=now)
+    QA.record_findings(2, [dict(f)], now=now + 3600)
+    rows = QA.open_findings()
+    check("the same problem twice is one finding", len(rows), 1)
+    check("with an occurrence count", rows[0]["occurrences"], 2)
+
+    other = dict(f, viewport=1280)
+    QA.record_findings(3, [other], now=now + 7200)
+    check("the same problem at another width is a different finding",
+          len(QA.open_findings()), 2)
+
+    # A BROWSER pass that no longer reproduces it closes it -- and a
+    # SEMANTIC pass does not, because it never looked.
+    QA.resolve_missing(4, [], c.SEMANTIC, now=now + 7300)
+    check("a semantic pass cannot close a layout finding",
+          len(QA.open_findings()), 2)
+    QA.resolve_missing(5, [other], c.BROWSER, now=now + 7400)
+    check("a browser pass that reproduced one of them closes the other",
+          len(QA.open_findings()), 1)
+    check("and the survivor is the one it still saw",
+          QA.open_findings()[0]["viewport"], 1280)
+
+    # It coming back reopens it rather than making a second row.
+    QA.record_findings(6, [f], now=now + 9000)
+    check("a finding that returns is reopened, not duplicated",
+          len(QA.open_findings()), 2)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_qa_runner_that_dies_returns_its_job_to_the_queue():
+    """The same lease shape the agent's queue has, for the same reason:
+    a worker that died mid-pass must not hold a row for ever."""
+    import asyncio
+    import time
+    from data import engine
+    from ops import browserqa as BQ, contract as c, playbooks as PB
+    _ops_store("ops-qa-lease.db")
+
+    rid = BQ.queue("TEST")
+    job = BQ.claim("runner-1")
+    check("the job is claimed", job["state"], BQ.LEASED)
+    check("and a second runner gets nothing", BQ.claim("runner-2"), None)
+
+    engine.execute("UPDATE ops_qa_runs SET lease_until=? WHERE id=?",
+                   (int(time.time()) - 10, int(rid)), write=True)
+    check("an expired lease is visible", PB._stale_qa(), 1)
+    got = asyncio.run(PB.run("requeue_abandoned_qa"))
+    check("and the job is requeued", got["status"], c.VERIFIED)
+    check("so another runner can take it",
+          bool(BQ.claim("runner-2")), True)
+
+    # Queueing is idempotent while one is already waiting: a scheduler
+    # that queued one every six hours regardless would build a backlog on
+    # a deploy whose runner is never on.
+    engine.execute("UPDATE ops_qa_runs SET state=? WHERE id=?",
+                   (c.QA_PENDING, int(rid)), write=True)
+    check("a second request finds the first", BQ.queue("TEST"), int(rid))
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_runner_may_not_invent_a_finding_class_or_upload_an_image():
+    """A result is DATA. The server writes rows from it, evaluates
+    nothing, imports nothing it names, and stores no bytes."""
+    from ops import browserqa as BQ, contract as c, qa as QA
+    _ops_store("ops-qa-input.db")
+    QA.reset_for_tests()
+
+    rid = BQ.queue("TEST")
+    BQ.claim("runner-1")
+    BQ.accept(int(rid), {"routes_checked": 3, "findings": [
+        {"route": "alerts", "viewport": 375, "kind": "ARBITRARY_CLASS",
+         "severity": "CATASTROPHIC", "problem": "x" * 900,
+         "screenshot": "y" * 900},
+        {"route": "", "problem": "no route"},
+    ]})
+    rows = QA.open_findings()
+    check("a class the contract has no word for becomes UI",
+          rows[0]["kind"] in c.QA_CLASSES, True)
+    check("an invented severity becomes the default",
+          rows[0]["severity"] in
+          (c.SEV_CRITICAL, c.SEV_HIGH, c.SEV_MEDIUM, c.SEV_LOW), True)
+    check("the problem is bounded", len(rows[0]["problem"]) <= 300, True)
+    check("the screenshot reference is bounded",
+          len(rows[0]["screenshot"] or "") <= BQ.MAX_SCREENSHOT_REF, True)
+    check("a finding with no route is dropped", len(rows), 1)
+
+    check("a result cannot be reported twice",
+          BQ.accept(int(rid), {"findings": []})["ok"], False)
+
+    import io as _io
+    src = _io.open("ops/browserqa.py", encoding="utf-8").read()
+    for bad in ("eval(", "exec(", "__import__", "subprocess", "pickle"):
+        check(f"the acceptor does not use {bad}", bad in src, False)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_the_operations_layer_cannot_run_code_write_source_or_reach_git():
+    """§17 and §42, as a grep rather than as a promise. This is the
+    surface where "just let it run one command" looks reasonable and is
+    not: the admin token is one bearer string, and the blast radius of a
+    shell behind it is the machine."""
+    import ast as _ast
+    import io as _io
+    import os as _os
+    files = sorted(f for f in _os.listdir("ops") if f.endswith(".py"))
+    check("the package is the files it should be",
+          "supervisor.py" in files and "playbooks.py" in files, True)
+    src = {f: _io.open(f"ops/{f}", encoding="utf-8").read() for f in files}
+    src["ops_api.py"] = _io.open("dashboard/ops_api.py",
+                                 encoding="utf-8").read()
+
+    # Parsed, not grepped. Every one of these files DISCUSSES what it may
+    # not do -- `contract.FORBIDDEN` lists "arbitrary shell" and
+    # "subprocess" by name, and the API's docstring says "no shell
+    # endpoint" -- so a substring search over the text failed on the very
+    # comments that exist to state the rule. A guard that a comment can
+    # trip is a guard that gets quietened by rewording.
+    def _names(tree):
+        """Every dotted name that is CALLED, and every module imported."""
+        called, imported = set(), set()
+        for node in _ast.walk(tree):
+            if isinstance(node, _ast.Call):
+                f = node.func
+                parts = []
+                while isinstance(f, _ast.Attribute):
+                    parts.append(f.attr)
+                    f = f.value
+                if isinstance(f, _ast.Name):
+                    parts.append(f.id)
+                if parts:
+                    called.add(".".join(reversed(parts)))
+            elif isinstance(node, _ast.Import):
+                imported |= {a.name.split(".")[0] for a in node.names}
+            elif isinstance(node, _ast.ImportFrom):
+                imported.add((node.module or "").split(".")[0])
+        return called, imported
+
+    # `qa_agent.py` is a standalone script the OPERATOR runs on their own
+    # machine; it may open a browser. Nothing else here may do anything
+    # on this list at all.
+    banned_calls = {"eval", "exec", "compile", "__import__", "os.system",
+                    "os.popen", "importlib.import_module"}
+    banned_imports = {"subprocess", "pty", "pickle", "shutil", "ctypes"}
+    for name, text in src.items():
+        if name == "qa_agent.py":
+            continue
+        called, imported = _names(_ast.parse(text))
+        check(f"{name} calls nothing on the banned list",
+              sorted(called & banned_calls), [])
+        # `getattr(x, "literal")` is an attribute read. `getattr(x, name)`
+        # is dynamic dispatch on a value, which is how a package that
+        # bans exec acquires one anyway.
+        computed = [n for n in _ast.walk(_ast.parse(text))
+                    if isinstance(n, _ast.Call)
+                    and isinstance(n.func, _ast.Name)
+                    and n.func.id == "getattr"
+                    and len(n.args) > 1
+                    and not isinstance(n.args[1], _ast.Constant)]
+        check(f"{name} looks up no attribute by a computed name",
+              len(computed), 0)
+        check(f"{name} imports nothing on the banned list",
+              sorted(imported & banned_imports), [])
+
+    # No writing of source, and no mutating a secret. `os.environ[...] = `
+    # is the assignment; reading one is what every switch here does.
+    for name, text in src.items():
+        check(f"{name} writes no .py or .tsx",
+              (".py\", \"w\"" in text or ".tsx\", \"w\"" in text), False)
+        check(f"{name} assigns no environment variable",
+              any(l.strip().startswith(("os.environ[", "environ["))
+                  and "=" in l.split("]", 1)[-1]
+                  for l in text.splitlines()), False)
+
+    # And no promotion or trade path. Checked as CALLS for the same reason.
+    for name, text in src.items():
+        called, imported = _names(_ast.parse(text))
+        check(f"{name} calls no promotion",
+              sorted(n for n in called
+                     if "promot" in n or "approve" in n), [])
+        check(f"{name} calls no trade path",
+              sorted(n for n in called
+                     if n.endswith(("place_order", "submit_order",
+                                    "execute_trade"))), [])
+        check(f"{name} does not import the promotion module",
+              "from learning import promotion" in text, False)
+
+    from ops import contract as c
+    for k in ("generated code execution", "arbitrary shell",
+              "source mutation", "dependency install", "git",
+              "secret mutation", "model promotion", "trade execution"):
+        check(f"and the contract names {k!r} as never",
+              k in c.FORBIDDEN, True)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_chat_id_from_a_request_can_never_become_a_destination():
+    """§7. Destinations are DISCOVERED. There is no code path from a
+    number in a request body to a message on Telegram, which is not a
+    validation but a whitelist -- the failure it prevents is not a typo."""
+    import io as _io
+    from ops import destinations as D
+    from ops import contract as c
+    ids = _ops_store("ops-dest.db")
+
+    found = D.discovered()
+    check("what was discovered came from the environment and the access "
+          "file only",
+          sorted({d["provenance"] for d in found}) ==
+          sorted(set(c.PROVENANCE) & {d["provenance"] for d in found}), True)
+    check("an address nobody is in is not authorised",
+          D.authorized_address(c.TELEGRAM_GROUP, "-100999"), False)
+    check("while a configured one is",
+          D.authorized_address(c.TELEGRAM_GROUP, "-100111"), True)
+
+    api = _io.open("dashboard/ops_api.py", encoding="utf-8").read()
+    check("no route reads an address from a body",
+          'body.get("address")' in api or 'body.get("chat_id")' in api,
+          False)
+    check("the only write is a re-read of the rooms the bot is in",
+          "D.sync()" in api, True)
+
+    # A row inserted by hand, bypassing discovery, stops being authorised
+    # the next time the list is re-read.
+    from data import engine
+    import time
+    now = int(time.time())
+    engine.execute(
+        "INSERT INTO notification_destinations(kind,address,name,"
+        "provenance,authorized,paused,created_at,updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?)",
+        (c.TELEGRAM_GROUP, "-100666", "smuggled", "ENV", 1, 0, now, now),
+        write=True)
+    D.sync(now)
+    row = D.by_address(c.TELEGRAM_GROUP, "-100666")
+    check("a smuggled row is de-authorised on the next sync",
+          bool(row["authorized"]), False)
+    check("and a rule cannot be written for it",
+          __import__("ops.routing", fromlist=["routing"]).set_route(
+              int(row["id"]), c.WALLET, c.IMMEDIATE, "attacker"), False)
+    check("its history is kept rather than deleted",
+          D.by_address(c.TELEGRAM_GROUP, "-100666") is not None, True)
+    _ = ids
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_every_operations_mutation_names_who_did_it_and_refuses_anonymity():
+    """The same rule `learning/promotion.py` has: an action nobody can be
+    named for is an action nobody can undo with confidence."""
+    from ops import contract as c, destinations as D, incidents as I
+    from ops import routing as R
+    ids = _ops_store("ops-operator.db")
+    group = ids["TELEGRAM_GROUP:-100111"]
+
+    check("a route needs an operator",
+          R.set_route(group, c.WALLET, c.IMMEDIATE, ""), False)
+    check("a preset needs one", R.apply_preset(group, "TRADING", "")["ok"],
+          False)
+    check("pausing a room needs one", D.pause(group, True, ""), False)
+    inc = I.raise_incident("providers", "X", "y")
+    check("acknowledging needs one",
+          I.acknowledge(int(inc["id"]), ""), False)
+
+    check("and with one, it works",
+          R.set_route(group, c.WALLET, c.IMMEDIATE, "aditya"), True)
+    check("the name is stored",
+          R.routes_for(group)[0]["updated_by"], "aditya")
+
+    # The vocabulary a screen renders comes from the contract, so a family
+    # added to one and not the other cannot drift.
+    v = R.vocabulary()
+    check("every family is offered", len(v["families"]), len(c.FAMILIES))
+    check("every category belongs to exactly one family",
+          sorted(k["key"] for f in v["families"] for k in f["categories"]),
+          sorted(c.CATEGORIES))
+    check("learning is marked as off unless asked",
+          [f["default_off"] for f in v["families"]
+           if f["key"] == c.LEARNING], [True])
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_preset_never_switches_learning_notifications_on():
+    """§9's last line, enforced where the bulk write happens rather than
+    left to whoever writes the next preset."""
+    from ops import contract as c, routing as R
+    ids = _ops_store("ops-preset.db")
+    group = ids["TELEGRAM_GROUP:-100111"]
+
+    got = R.apply_preset(group, "ALL_HIGH_VALUE", "tester")
+    check("the widest preset applied", got["ok"], True)
+    check("and held learning back", c.LEARNING in got["held_off"], True)
+    fams = {r["family"] for r in R.routes_for(group)}
+    check("no learning rule was written", c.LEARNING in fams, False)
+    check("the sentence says a preset may never turn it on",
+          "may never turn on" in got["why"], True)
+
+    # It can still be enabled deliberately, one rule at a time.
+    check("but an operator may",
+          R.set_route(group, c.LEARNING, c.DIGEST, "tester"), True)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_ten_events_at_once_become_a_small_number_of_messages():
+    """§52's noise test. The goal is not zero notifications; it is fewer,
+    higher-value, self-contained ones. The number this pins is the RATIO,
+    because a raw count depends on how busy the market was."""
+    import asyncio
+    from ops import contract as c, delivery as DEL, routing as R
+    ids = _ops_store("ops-noise.db")
+    group = ids["TELEGRAM_GROUP:-100111"]
+    for fam in (c.WALLET, c.CLUSTER, c.DEPLOYMENT):
+        R.set_route(group, fam, c.IMMEDIATE, "tester")
+    send = _sink()
+    DEL.SENDER = send
+
+    # A realistic burst: four whale buys on one token, three on another,
+    # two cluster findings about the first, and one deployment.
+    plan = ([(c.WHALE_BUY, "TOKA", f"a{i}") for i in range(4)]
+            + [(c.WHALE_BUY, "TOKB", f"b{i}") for i in range(3)]
+            + [(c.CLUSTER_FORMING, "TOKA", f"c{i}") for i in range(2)]
+            + [(c.NEW_DEPLOYMENT, "TOKC", "d0")])
+    for cat, subj, ev in plan:
+        asyncio.run(DEL.dispatch(cat, chain="solana", subject=subj,
+                                 event=ev, text=f"{cat} {subj}"))
+
+    h = DEL.health()
+    check("ten facts arrived", h["facts"], 10)
+    check("and became four messages", len(send.sent), 4)
+    check("the rest were folded, not dropped", h["coalesced"], 6)
+    check("so the ratio is well under one",
+          h["messages_per_fact"] < 0.5, True)
+    check("nothing was lost from the ledger",
+          h["sent"] + h["coalesced"] + h["suppressed"] + h["deferred"]
+          + h["failed"], h["routed"])
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_an_operations_card_never_promises_and_never_pads():
+    """§10 and the oldest rule in this repository. A section with nothing
+    in it is omitted rather than filled with a dash, and the words this
+    system may use about a token it likes are ALPHA CANDIDATE and
+    FAVORABLE EVIDENCE -- not SAFE, and never BUY."""
+    import io as _io
+    from ops import cards, contract as c
+    _ops_store("ops-cards.db")
+
+    text = cards.card(c.ALPHA_CANDIDATE, subject="$TOKEN",
+                      address="So111", chain="solana",
+                      metrics={"MC": "$1.8M", "Liquidity": None},
+                      assessment="High-interest signal",
+                      why=["four early buyers returned", ""],
+                      counter=[], unknown=["who is selling"])
+    check("the title is the allowed phrase", "[ALPHA CANDIDATE]" in text,
+          True)
+    check("a metric nobody read is absent, not zero",
+          "Liquidity" in text, False)
+    check("an empty section is omitted",
+          "COUNTER-EVIDENCE" in text, False)
+    check("and the one with content is present", "UNKNOWN" in text, True)
+    check("a blank bullet is dropped", "• \n" in text, False)
+    check("tags balance",
+          all(text.count(f"<{t}>") == text.count(f"</{t}>")
+              for t in ("b", "i", "code")), True)
+
+    src = _io.open("ops/cards.py", encoding="utf-8").read()
+    body = src.split("FORBIDDEN_WORDS", 1)[1].split("\n\n", 1)[1]
+    for word in ("GOOD COIN", "GUARANTEED", "BUY NOW"):
+        check(f"the renderer never writes {word!r}", word in body, False)
+    check("the card ends through render.fit", "render.fit(" in src, True)
+
+    # A long name and a long address must not break it. §51.
+    long_text = cards.card(c.WHALE_BUY, subject="X" * 400,
+                           address="Z" * 200, chain="solana",
+                           why=[f"fact {i}" for i in range(200)])
+    check("a very long card is still valid HTML",
+          all(long_text.count(f"<{t}>") == long_text.count(f"</{t}>")
+              for t in ("b", "i", "code")), True)
+    check("and is within Telegram's limit", len(long_text) <= 4096, True)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_with_every_switch_off_the_operations_layer_does_nothing_at_all():
+    """§38 and §58. Off is the default and the deploy state. The pass must
+    read nothing, write nothing and answer honestly about it."""
+    import asyncio
+    from ops import contract as c, delivery as DEL, qa as QA
+    from ops import supervisor as SUP, worker as W
+    _ops_store("ops-off.db", OPS_ENABLED="0", OPS_SUPERVISOR_ENABLED="0",
+               OPS_REPAIR_ENABLED="0", OPS_ROUTING_ENABLED="0",
+               OPS_QA_ENABLED="0")
+    check("every switch reads off",
+          [v for k, v in c.switches().items() if isinstance(v, bool)],
+          [False] * 6)
+
+    got = asyncio.run(W.pass_once())
+    check("the worker pass returns immediately", got["state"], c.OFF)
+    check("naming the switch", "OPS_ENABLED" in got["why"], True)
+    check("the supervisor does nothing",
+          asyncio.run(SUP.pass_once())["state"], c.OFF)
+
+    send = _sink()
+    DEL.SENDER = send
+    out = asyncio.run(DEL.dispatch(c.WHALE_BUY, chain="solana",
+                                   subject="T", event="e", text="x"))
+    check("nothing is routed", out["state"], c.OFF)
+    check("and nothing is sent", len(send.sent), 0)
+    check("the ledger stayed empty", DEL.health()["routed"], 0)
+    check("QA does not run",
+          asyncio.run(QA.run_semantic())["state"], c.OFF)
+    check("and health says OFF rather than HEALTHY",
+          W.health()["state"], c.OFF)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_the_store_not_answering_is_a_critical_incident_and_never_healthy():
+    """§37's rule with the sharpest edge: healthy when the store did not
+    answer. Every health block in this package treats an unreadable
+    dependency as UNKNOWN or BLOCKED, never as a pass."""
+    import asyncio
+    from ops import contract as c
+    from ops import supervisor as SUP
+    _ops_store("ops-store.db")
+
+    from data import engine
+    real = engine.health
+    try:
+        engine.health = lambda: (_ for _ in ()).throw(
+            RuntimeError("connection refused"))
+        found = SUP._observe_store()
+        check("an unreadable store is a finding", len(found), 1)
+        check("at P0", found[0]["severity"], c.SEV_CRITICAL)
+        check("and its playbook is a reconnect, not an operation on data",
+              found[0]["playbook"], "reconnect_database")
+    finally:
+        engine.health = real
+
+    check("a store that answers is no finding", SUP._observe_store(), [])
+
+    # And an empty ledger reads UNKNOWN rather than HEALTHY.
+    from ops import incidents as I
+    from data import engine as e2
+    e2.execute("DELETE FROM ops_incidents", write=True)
+    e2.execute("DELETE FROM ops_repairs", write=True)
+    check("nothing recorded is UNKNOWN", I.health()["state"], c.UNKNOWN)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_the_alert_path_still_cannot_reach_the_operations_layer():
+    """The architecture guarantee, one package later. `audit/` imports
+    none of the additive packages, so the watcher runs with any of them
+    deleted -- and an operations layer inside the alert path would be a
+    delivery policy that can cost an alert."""
+    import io as _io
+    import os as _os
+    for name in sorted(_os.listdir("audit")):
+        if not name.endswith(".py"):
+            continue
+        src = _io.open(f"audit/{name}", encoding="utf-8").read()
+        check(f"audit/{name} does not import ops",
+              ("import ops" in src or "from ops" in src), False)
+
+    # And ops/ reaches the rest through hooks rather than by importing
+    # the alert path's decision code. Checked as IMPORTS: the
+    # supervisor's own docstring says "Nothing here calls Helius,
+    # DexScreener, GeckoTerminal", and a substring search read that
+    # sentence as the thing it forbids.
+    import ast as _ast
+    sup = _io.open("ops/supervisor.py", encoding="utf-8").read()
+    imported = set()
+    for node in _ast.walk(_ast.parse(sup)):
+        if isinstance(node, _ast.Import):
+            imported |= {a.name for a in node.names}
+        elif isinstance(node, _ast.ImportFrom):
+            for a in node.names:
+                imported.add(f"{node.module or ''}.{a.name}")
+    check("the supervisor imports no provider",
+          sorted(n for n in imported
+                 if any(p in n.lower() for p in
+                        ("helius", "gmgn", "dexscreener", "gecko",
+                         "solscan", "zerion", "alchemy", "nansen"))), [])
+    check("nor the watcher", sorted(n for n in imported
+                                    if n.startswith("audit")), [])
+    check("and it says so", "no provider call" in sup, True)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_the_operations_api_is_admin_only_and_offers_no_dangerous_route():
+    """§41 and §67. Every route behind the bearer token, and the things
+    deliberately absent from the surface are the point."""
+    import io as _io
+    import os
+    import tempfile
+    from data import store as _ds
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "ops-api.db"))
+    _ds.setup()
+    os.environ["ADMIN_API_TOKEN"] = "ops-test-token"
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from dashboard import ops_api
+    app = FastAPI()
+    app.include_router(ops_api.router)
+    client = TestClient(app)
+
+    paths = [r.path for r in ops_api.router.routes]
+    check("there are routes", len(paths) > 6, True)
+    for p in paths:
+        r = client.get(p) if "result" not in p else None
+        if r is not None and r.status_code != 405:
+            check(f"{p} refuses an unauthenticated read", r.status_code, 401)
+
+    head = {"Authorization": "Bearer ops-test-token"}
+    r = client.get("/admin/api/ops/overview", headers=head)
+    check("and answers an authenticated one", r.status_code, 200)
+    doc = r.json()
+    for k in ("supervisor", "coverage", "routing", "needs_you", "playbooks",
+              "human_boundary"):
+        check(f"the overview carries {k}", k in doc, True)
+    check("the boundary is on the wire, not only in the source",
+          "never" in doc["human_boundary"], True)
+
+    # Parsed rather than grepped: this module's own docstring lists the
+    # things deliberately absent from the surface ("no shell endpoint",
+    # "no route that promotes a model"), so a text search found every one
+    # of them in the sentence saying they do not exist.
+    import ast as _ast2
+    src = _io.open("dashboard/ops_api.py", encoding="utf-8").read()
+    called, imported = set(), set()
+    for node in _ast2.walk(_ast2.parse(src)):
+        if isinstance(node, _ast2.Call):
+            f, parts = node.func, []
+            while isinstance(f, _ast2.Attribute):
+                parts.append(f.attr)
+                f = f.value
+            if isinstance(f, _ast2.Name):
+                parts.append(f.id)
+            if parts:
+                called.add(".".join(reversed(parts)))
+        elif isinstance(node, _ast2.Import):
+            imported |= {a.name.split(".")[0] for a in node.names}
+        elif isinstance(node, _ast2.ImportFrom):
+            imported.add((node.module or "").split(".")[0])
+    check("no route runs anything",
+          sorted(called & {"eval", "exec", "compile", "open", "__import__",
+                           "os.system", "os.popen", "getattr"}), [])
+    check("and imports no way to",
+          sorted(imported & {"subprocess", "pty", "shutil", "pickle"}), [])
+    check("no route promotes a model",
+          sorted(n for n in called if "promot" in n or "approve" in n), [])
+    check("and the promotion module is not imported",
+          "promotion" in imported, False)
+
+    os.environ.pop("ADMIN_API_TOKEN", None)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_the_telegram_surface_did_not_take_a_command_that_meant_something():
+    """§56. `/alerts` has been an alias for /trackedwallets since .176. A
+    command quietly meaning something new is the worst kind of regression
+    because nothing fails."""
+    import io as _io
+    import setup_telegram as st
+    import commands as cmds
+    _ops_store("ops-tg.db")
+
+    src = _io.open("commands.py", encoding="utf-8").read()
+    check("/alerts still reaches the tracked-wallets panel",
+          '"walletalerts", "alerts")' in src, True)
+    block = src.split('cmd in ("notifications"', 1)[1][:400]
+    check("and the notifications command does not claim it",
+          '"alerts"' in block, False)
+
+    published = {n for n, _ in st.ADMIN_COMMANDS}
+    check("notifications is published to admins", "notifications" in
+          published, True)
+    check("and so is qa", "qa" in published, True)
+    for c_ in ("notifications", "notify", "routing", "ops", "opsstatus",
+               "qa", "dashboardqa"):
+        check(f"/{c_} is admin only", c_ in cmds.ADMIN_ONLY, True)
+
+    from ops import telegram as T
+    card = T.notifications_card()
+    check("the card says when nothing is routed",
+          "not configured" in card.lower(), True)
+    check("and never claims a default",
+          "an unconfigured route is not a default route" in card, True)
+    check("it names the presets",
+          all(p in card for p in ("TRADING", "OPS")), True)
+    check("tags balance",
+          all(card.count(f"<{t}>") == card.count(f"</{t}>")
+              for t in ("b", "i", "code")), True)
+    check("and it is within Telegram's limit", len(card) <= 4096, True)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_page_that_reads_a_deleted_endpoint_is_a_finding():
+    """§20's real payoff. A page pointing at a renamed route is a 404
+    somebody notices in a month; here it is a P1 before the release."""
+    import os
+    from ops import contract as c, qa as QA
+    os.environ["ADMIN_API_TOKEN"] = "qa-parse-token"
+    _ops_store("ops-qa-api.db")
+    QA.reset_for_tests()
+
+    got = QA.apis_for("alerts")
+    check("the parser found the endpoints Alerts reads",
+          sorted(got["apis"]),
+          ["/alerts", "/alerts/series", "/alerts/types", "/signals"])
+    check("and did not pick up a link on the next line",
+          any(a.startswith("/admin") for a in got["apis"]), False)
+    check("a path built from a variable is COUNTED, not ignored",
+          got["dynamic"] >= 1, True)
+
+    mounted = QA.mounted_paths()
+    check("the mounted table was read", len(mounted) > 50, True)
+    check("a real endpoint resolves", QA._endpoint_exists("/alerts"), True)
+    check("a parameterised one resolves",
+          QA._endpoint_exists("/intel/wallets/solana/7xKX"), True)
+    check("and one that does not exist is a finding",
+          QA._endpoint_exists("/there/is/no/such/route"), False)
+
+    semantic = QA.semantic()
+    api_findings = [f for f in semantic["findings"]
+                    if f["kind"] == c.QA_API]
+    check("no page reads a missing endpoint today", api_findings, [])
+    os.environ.pop("ADMIN_API_TOKEN", None)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_the_sidebar_is_small_and_nothing_became_unreachable():
+    """§4's budget, as a number. A sidebar that grows back to fifty
+    entries is the regression this whole phase was about, and a number in
+    a test is the only thing that stops it."""
+    from ops import contract as c, qa as QA, routes as R
+    _ops_store("ops-nav.db")
+    QA.reset_for_tests()
+    pages = R.pages()
+    primary = [p for p in pages if p["primary"]]
+    groups = {}
+    for p in primary:
+        groups.setdefault(p["group"], []).append(p["title"])
+
+    check("five groups", len(groups), 5)
+    check("and no group has more than four primary entries",
+          sorted((g, len(t)) for g, t in groups.items() if len(t) > 4), [])
+    check("the sidebar is a fraction of the registry",
+          len(primary) <= len(pages) // 3, True)
+
+    titles = [p["title"] for p in pages]
+    dupes = sorted({t for t in titles if titles.count(t) > 1})
+    check("no two pages share a name", dupes, [])
+    check("the duplicate Watchers is gone",
+          titles.count("Watchers"), 0)
+    check("so is the duplicate Candidates", titles.count("Candidates"), 0)
+    check("and the duplicate Investigations",
+          titles.count("Investigations"), 0)
+
+    # Every non-primary page is a tab of something, and the palette can
+    # still find it: `keywords` is what the palette matches on.
+    import io as _io
+    nav = _io.open("dashboard/web/src/lib/nav.ts", encoding="utf-8").read()
+    for p in pages:
+        if p["primary"] or p["tab_of"]:
+            continue
+        check(f"{p['path']} is in a workspace", bool(p["workspace"]), True)
+    check("the palette reads the same registry",
+          "from \"../lib/nav\"" in _io.open(
+              "dashboard/web/src/components/CommandPalette.tsx",
+              encoding="utf-8").read(), True)
+    check("and hidden pages still carry search words",
+          all(("keywords" in nav.split(f'path: "{p["path"]}"', 1)[1][:400])
+              for p in pages if not p["primary"] and not p["tab_of"]), True)
+
+    got = QA.semantic()
+    ui = [f for f in got["findings"] if f["kind"] == c.QA_UI]
+    check("and the audit agrees", ui, [])
 
 
 if __name__ == "__main__":

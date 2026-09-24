@@ -1,0 +1,200 @@
+"""The operations loop: supervise, audit, digest. Bounded and restart-safe.
+
+One worker rather than three. The supervisor pass is two seconds of
+indexed reads, the QA pass runs every six hours, and the digest once a
+day -- three tasks with those shapes would be two mostly-sleeping tasks
+and a third that is the only one doing anything.
+
+Each has its own clock, kept in this process. A restart therefore runs
+each one once at boot, which is deliberate: after a deploy is exactly
+when an operator wants to know whether the workers came up, whether the
+dashboard still renders, and whether the release is what they think it is
+(§46). A schedule persisted across restarts would skip the check the
+restart is the reason for.
+
+OFF is the default and the deploy state. With `OPS_ENABLED` unset the
+pass returns immediately, reads nothing and writes nothing -- so "is it
+running" and "is it switched on" stay two separate questions, the same
+way they do for the agent, Nansen and the autonomous engine.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+
+from data.repo import safe
+
+from . import browserqa as BQ
+from . import contract as c
+from . import destinations as D
+from . import qa as QA
+from . import supervisor as SUP
+
+POLL_S = float(c.supervisor_poll_s())
+OFF_POLL_S = 300.0
+
+_STATE = {"passes": 0, "started_at": 0, "errors": 0, "last_error": None,
+          "last_pass": {}, "last_pass_ts": None, "last_pass_ms": None,
+          "last_qa_ts": 0, "last_digest_ts": 0, "last_sync_ts": 0,
+          "release_seen": None}
+
+# How often the destination list is re-read from the rooms the bot is in.
+# Cheap (a JSON file and a config list) but not free, and a room joining
+# is not a per-minute event.
+SYNC_EVERY_S = 900
+
+
+def _now() -> int:
+    return int(time.time())
+
+
+def _release() -> str | None:
+    try:
+        import changelog
+        return (changelog.RELEASES[0]["version"]
+                if changelog.RELEASES else None)
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
+async def pass_once(now: int | None = None, *, notify=None) -> dict:
+    """One operations pass. Never raises."""
+    now = int(now or _now())
+    if not c.enabled():
+        return {"state": c.OFF, "why": "OPS_ENABLED is not 1"}
+    started = time.monotonic()
+    if not _STATE["started_at"]:
+        _STATE["started_at"] = now
+
+    m: dict = {"state": "RAN"}
+
+    # Destinations first: the supervisor's routing check and every
+    # delivery below read this table, and a room that joined an hour ago
+    # should not have to wait for the next boot to be routable.
+    if now - int(_STATE["last_sync_ts"] or 0) >= SYNC_EVERY_S:
+        m["destinations"] = D.sync(now)
+        _STATE["last_sync_ts"] = now
+
+    m["supervisor"] = await SUP.pass_once(now, notify=notify)
+
+    # §46: a new release gets its own audit, immediately, rather than
+    # waiting up to six hours for the schedule. The release string is the
+    # trigger because it is the only thing that changes on a deploy and
+    # is visible from inside the process.
+    rel = _release()
+    new_release = bool(rel and _STATE["release_seen"] and
+                       rel != _STATE["release_seen"])
+    first = _STATE["release_seen"] is None
+    _STATE["release_seen"] = rel
+
+    due = (now - int(_STATE["last_qa_ts"] or 0)) >= c.qa_interval_s()
+    if c.qa_enabled() and (due or new_release or first):
+        trigger = ("RELEASE" if new_release else
+                   "BOOT" if first else "SCHEDULE")
+        m["qa"] = await QA.run_semantic(trigger=trigger, now=now)
+        _STATE["last_qa_ts"] = now
+        # The browser half is QUEUED whatever is available here. A job
+        # nobody claims sits PENDING and reads as PENDING; §54 forbids
+        # turning "nobody looked" into a pass, and queueing regardless is
+        # what makes the distinction visible instead of silent.
+        if c.qa_browser_enabled():
+            m["browser_job"] = BQ.queue(trigger, now=now)
+        if notify is not None and (m["qa"] or {}).get("failed"):
+            from . import cards
+            runs = QA.recent_runs(1)
+            await SUP._tell(notify, c.QA_FAILED,
+                            cards.qa_card(runs[0] if runs else {},
+                                          QA.open_findings(5)),
+                            {"qa": True}, m.setdefault("notify", {"notified": 0}))
+
+    if (now - int(_STATE["last_digest_ts"] or 0)) >= c.digest_interval_s():
+        from . import digest
+        m["digest"] = await digest.send(now=now, notify=notify)
+        _STATE["last_digest_ts"] = now
+
+    _STATE["passes"] += 1
+    _STATE["last_pass"] = m
+    _STATE["last_pass_ts"] = now
+    _STATE["last_pass_ms"] = round((time.monotonic() - started) * 1000, 1)
+    m["ms"] = _STATE["last_pass_ms"]
+    return m
+
+
+async def worker(stop: asyncio.Event | None = None,
+                 poll: float = POLL_S, *, notify=None) -> None:
+    """The loop. Cancelled on shutdown like every other worker here."""
+    while True:
+        if stop is not None and stop.is_set():
+            return
+        try:
+            got = await pass_once(notify=notify)
+            wait = OFF_POLL_S if got.get("state") == c.OFF else poll
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:                               # noqa: BLE001
+            _STATE["errors"] += 1
+            _STATE["last_error"] = f"{type(e).__name__}: {str(e)[:120]}"
+            wait = OFF_POLL_S
+        if stop is not None:
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=wait)
+                return
+            except asyncio.TimeoutError:
+                continue
+        await asyncio.sleep(wait)
+
+
+@safe({})
+def own_health() -> dict:
+    """THIS worker's counters, and nothing about any other worker.
+
+    Separate from `health()` below, and the separation is load-bearing.
+    `health()` includes the worker registry, the registry asks each
+    worker for its health, and registering the deep one made
+    `registry.snapshot()` call `supervisor.health()` call
+    `registry.snapshot()` -- a RecursionError that `@safe` swallowed, so
+    every health block on the dashboard came back empty while the process
+    kept running. The registry gets this one.
+    """
+    return {
+        "enabled": c.enabled(),
+        "passes": _STATE["passes"],
+        "last_pass_ts": _STATE["last_pass_ts"],
+        "last_pass_ms": _STATE["last_pass_ms"],
+        "errors": _STATE["errors"],
+        "last_error": _STATE["last_error"],
+        "last_qa_ts": _STATE["last_qa_ts"] or None,
+        "last_digest_ts": _STATE["last_digest_ts"] or None,
+        "release_seen": _STATE["release_seen"],
+    }
+
+
+@safe({})
+def health() -> dict:
+    """The block /health carries. Reads counters, calls nothing."""
+    return {
+        "enabled": c.enabled(),
+        "passes": _STATE["passes"],
+        "last_pass_ts": _STATE["last_pass_ts"],
+        "last_pass_ms": _STATE["last_pass_ms"],
+        "errors": _STATE["errors"],
+        "last_error": _STATE["last_error"],
+        "last_qa_ts": _STATE["last_qa_ts"] or None,
+        "last_digest_ts": _STATE["last_digest_ts"] or None,
+        "release_seen": _STATE["release_seen"],
+        "supervisor": SUP.health(),
+        "qa": QA.health(),
+        "switches": c.switches(),
+        "state": (c.OFF if not c.enabled() else
+                  c.UNKNOWN if not _STATE["last_pass_ts"] else
+                  (SUP.health() or {}).get("state") or c.UNKNOWN),
+    }
+
+
+def reset_for_tests() -> None:
+    _STATE.update({"passes": 0, "started_at": 0, "errors": 0,
+                   "last_error": None, "last_pass": {}, "last_pass_ts": None,
+                   "last_pass_ms": None, "last_qa_ts": 0,
+                   "last_digest_ts": 0, "last_sync_ts": 0,
+                   "release_seen": None})
+    SUP.reset_for_tests()

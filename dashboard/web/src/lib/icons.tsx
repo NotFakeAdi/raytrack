@@ -60,6 +60,20 @@ const PATHS: Record<string, string[]> = {
   external: ["M14 4h6v6", "M20 4 11 13", "M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"],
   filter: ["M4 5h16l-6 7v6l-4 2v-8z"],
   shield: ["M12 3 5 6v5c0 4.5 3 8.5 7 10 4-1.5 7-5.5 7-10V6z"],
+  // Four that `nav.ts` has named since the learning layer shipped and this
+  // map never had. `Icon` falls back to `target` for an unknown name, so
+  // Learning, Model Lab, Case Lab, All Patterns and Anomalies were all
+  // drawing a bullseye -- five pages with the wrong glyph and nothing that
+  // failed, because `PATHS` is a `Record<string, string[]>` and therefore
+  // `IconName` is `string`: the type could not catch it and the fallback
+  // made it look deliberate.
+  flask: ["M10 3h4", "M11 3v6l-5.5 9A1.5 1.5 0 0 0 6.8 20h10.4a1.5 1.5 0 0 0 1.3-2L13 9V3",
+          "M8.5 14h7"],
+  list: ["M8 6h13", "M8 12h13", "M8 18h13", "M3.5 6h.01", "M3.5 12h.01",
+         "M3.5 18h.01"],
+  alert: ["M12 3 2.5 20h19z", "M12 9v5", "M12 17.5h.01"],
+  sliders: ["M4 7h10", "M18 7h2", "M4 17h4", "M12 17h8", "M16 4.5v5",
+            "M10 14.5v5"],
 };
 
 export type IconName = keyof typeof PATHS;

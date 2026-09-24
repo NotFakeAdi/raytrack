@@ -33,9 +33,9 @@ Context is the scarce resource. For every task, however it is phrased:
 - **Details load on demand.** `.claude/rules/*.md` load automatically when you
   touch matching files: cards, evm-chains, solana-buys, market-data, data-store,
   wallet-ledger, intel, services, deploy-intel, dashboard, tests, providers,
-  autonomous, learning, nansen, agent. Skills: `ship-release`, `verify-dashboard`,
-  `postgres-check`. A code comment saying "CLAUDE.md records…" means these
-  notes as a whole: this file plus the rules.
+  autonomous, learning, nansen, agent, ops. Skills: `ship-release`,
+  `verify-dashboard`, `postgres-check`. "CLAUDE.md records…" in a comment
+  means this file plus the rules.
 - **Keep this file at 200 lines or fewer** (a test enforces it). A new trap
   goes in its rule file, with one line here only if it applies everywhere.
 
@@ -86,6 +86,7 @@ Full map: `docs/CLAUDE_PROJECT_MAP.md`. The files everything touches:
 | `learning/` | Point-in-time examples, outcomes, shadow models, and the promotion lifecycle. ACTIVE means ACTIVE_SHADOW; no alert reads one |
 | `nansen/` | Optional paid enrichment. OFF unless `NANSEN_ENABLED=1`; never the source of truth |
 | `agent/` | Bounded point-in-time investigations + outcomes. OFF unless `AGENT_ENABLED=1` |
+| `ops/` | Notification routing, worker supervision, bounded self-repair, dashboard QA. OFF unless `OPS_ENABLED=1`. `docs/OPERATOR_GUIDE.md` |
 | `tests.py` / `changelog.py` | One test per shipped bug / release notes and the version string |
 
 ## Architecture guarantees
@@ -102,19 +103,17 @@ CA` and a dashboard button both end in `watch_service.start`;
 ## Conventions that matter
 
 **Comments say why, not what**, usually naming the bug the block prevents. A
-comment that restates the code is noise. One that says "this was `who or title`
-and listed people where room names should have been" stops the next revert.
+comment that restates the code is noise; one naming what broke stops a revert.
 
 **Tests are a list of things that were wrong once**, not coverage. A fix ships
-with a test named after the report, and its docstring says what was seen.
-Assert the *call*, not just the helper: a guard nothing invoked passed its own
-test for four releases. When a test seeds a value, check the writer produces it.
+with a test named after the report. Assert the *call*, not just the helper: a
+guard nothing invoked passed its own test for four releases. When a test seeds
+a value, check the writer produces it.
 
 **Never print a claim the data does not support.** This is the most repeated
 lesson here:
-- A failed lookup is not a finding. "No trading record found" and "could not
-  read its record" are different sentences.
-- A floor is not a total. Say "at least $X".
+- A failed lookup is not a finding: "no trading record found" and "could not
+  read its record" are different sentences. A floor is not a total: "at least $X".
 - Unknown is not zero. Unknown history is not zero history, so do not announce
   a first buy you cannot verify. Missing history is not negative performance.
 - If a badge claims money, the card must be able to show the money.
@@ -141,9 +140,8 @@ sends. **Destructive buttons ask first** and name what will go.
 - **Sizing** (`solana-buys.md`): size a payment from where the wallet ENDED UP
   (net `tokenBalanceChanges`), never from its native balance change or gross
   transfers. Counting wSOL beside lamports charged 2.00x. Store an unpriceable
-  payment as UNPRICED, never 0. Token payment counts only for the fee payer.
-  A failed read gets its own key (`posFailedAt`) and never stamps the success
-  field.
+  payment as UNPRICED, never 0. Token payment counts only for the fee payer,
+  and a failed read gets its own key (`posFailedAt`), never the success field.
 - **Market** (`market-data.md`): anything user-visible uses `market_for` (the
   full chain), never `get_market`. DexScreener's multi-address call is NOT a
   batch: it returns 30 pairs in total. GeckoTerminal `tokens/multi` is a batch.
@@ -153,7 +151,9 @@ sends. **Destructive buttons ask first** and name what will go.
   machinery gate is EVM-only.
 - **Store** (`data-store.md`): chain is part of identity. EVM addresses are
   lower-cased; Solana's NEVER are. `BOOL_` is an integer on both backends: write
-  `ok=0` and `GREATEST`/`LEAST`. `COALESCE(excluded.x, table.x)` on upserts.
+  `ok=0` and `GREATEST`/`LEAST`. `COALESCE(excluded.x, table.x)` on upserts. A
+  NULLABLE column in a unique key turns a dedup off: two NULLs are distinct, so
+  `ON CONFLICT` never fires and every write inserts (`ops.md`).
 - **Wallet money** (`wallet-ledger.md`):
   - Measured means `repo.measured_sql()` (`'ok'`), never `status='done'`.
   - An unpriced sell still removes its cost from the bag.

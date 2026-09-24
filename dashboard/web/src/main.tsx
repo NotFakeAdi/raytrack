@@ -63,6 +63,12 @@ import AxisCoverage from "./pages/AxisCoverage";
 import Nansen from "./pages/Nansen";
 import AgentInvestigations from "./pages/AgentInvestigations";
 import AgentWorkspace from "./pages/AgentWorkspace";
+import Ops from "./pages/Ops";
+import OpsIncidents from "./pages/OpsIncidents";
+import OpsQA from "./pages/OpsQA";
+import Providers from "./pages/Providers";
+import Settings from "./pages/Settings";
+import Notifications from "./pages/Notifications";
 import { RouteError } from "./components/ErrorBoundary";
 import "./styles.css";
 
@@ -177,6 +183,14 @@ const router = createBrowserRouter([
       // concludes about it, which is the same subsystem seen one layer up.
       { path: "agent/investigations", element: <AgentInvestigations /> },
       { path: "agent/investigation", element: <AgentWorkspace /> },
+      // Operations. Its own branch, like every optional layer: nothing
+      // above depends on it, and these pages reach only /admin/api/ops.
+      { path: "ops", element: <Ops /> },
+      { path: "ops/incidents", element: <OpsIncidents /> },
+      { path: "ops/qa", element: <OpsQA /> },
+      { path: "providers", element: <Providers /> },
+      { path: "settings", element: <Settings /> },
+      { path: "settings/notifications", element: <Notifications /> },
       { path: "*", element: <NotFound /> },
     ],
   },

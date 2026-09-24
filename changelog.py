@@ -16,6 +16,66 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.222",
+        "headline": "One dashboard, one place to say where alerts go, and a "
+                    "bot that watches itself",
+        "added": [
+            "<b>Settings → Notifications.</b> One screen for where every "
+            "kind of alert is delivered: pick a room, pick a preset, done. "
+            "The rooms are the ones the bot is already in — there is "
+            "nowhere to type a chat id and the server refuses one. "
+            "<i>Where would this go?</i> answers, for any kind of signal, "
+            "which rooms would get it and why the others would not, "
+            "without sending anything.",
+            "<b>Fewer, fuller messages.</b> Three whale buys on one token "
+            "inside a few minutes now arrive as ONE card that says ×3, "
+            "with the rest recorded so the count can be checked. A "
+            "different token, a different kind of finding or a later "
+            "window is still its own card.",
+            "<b>It repairs a short list of things and proves it.</b> A "
+            "worker that died, a queue held by one that died, a scan left "
+            "open by a crash, a command menu that drifted, a webhook that "
+            "lost its addresses. Every repair is checked afterwards, and "
+            "an action nobody could verify is reported as <i>degraded</i> "
+            "rather than as fixed.",
+            "<b>A NEEDS YOU list that is meant to be empty.</b> Anything "
+            "it cannot safely repair becomes an incident with the evidence "
+            "attached — symptom, timings, the likely module, a suggested "
+            "test — and nothing else fills that list.",
+            "<b>It audits its own dashboard.</b> Every page, every tab, "
+            "at phone, tablet and desktop width: overflow, blank panels, "
+            "console errors, failed requests. <code>/qa</code> runs it and "
+            "reports in one card.",
+            "<b>/notifications, /ops and /qa</b> for admins.",
+        ],
+        "changed": [
+            "<b>The sidebar went from fifty entries to fourteen.</b> Five "
+            "groups, and everything else is a tab of one of them — same "
+            "addresses, same search, one click instead of a scroll. "
+            "Wallet Watchers, Wallet Candidates and Engine Investigations "
+            "were each named the same as another page and now say which "
+            "one they are.",
+            "<b>The Command Centre answers four more questions:</b> does "
+            "anything need me, is the bot still watching, where are alerts "
+            "going, and did it fix anything.",
+        ],
+        "fixed": [
+            "<b>Five pages were drawing the wrong icon</b> — Learning, "
+            "Model Lab, Case Lab, All Patterns and Anomalies all showed a "
+            "bullseye, because the icon they asked for had never been "
+            "drawn and the fallback made it look deliberate.",
+        ],
+        "known": [
+            "All of it ships <b>switched off</b>. Nothing is routed, "
+            "repaired or audited until the switches are turned on, and "
+            "existing wallet and deployment alerts are untouched either "
+            "way — they use the gate they have always used.",
+            "The dashboard audit needs a real browser for the visual half. "
+            "Without one it says so rather than passing: "
+            "<code>python -m ops.qa_agent</code> runs it from a PC.",
+        ],
+    },
+    {
         "version": "2026.09.25.221",
         "headline": "You can ask the bot to investigate something from the "
                     "dashboard",

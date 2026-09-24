@@ -61,13 +61,14 @@ _patterns_worker: asyncio.Task | None = None
 _learning_worker: asyncio.Task | None = None
 _nansen_worker: asyncio.Task | None = None
 _agent_worker: asyncio.Task | None = None
+_ops_worker: asyncio.Task | None = None
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     global client, _worker, _deploy_worker, _autonomous_worker
     global _patterns_worker, _learning_worker, _nansen_worker
-    global _agent_worker
+    global _agent_worker, _ops_worker
     db.init()
     store.load_settings()
     # The durable store, opened and migrated on every boot. Idempotent, and it
@@ -163,7 +164,20 @@ async def lifespan(_: FastAPI):
     # task exists and its loop returns immediately, so "is it running"
     # and "is it switched on" stay two separate questions.
     _agent_worker = asyncio.create_task(agent_worker())
+    # The operations layer. Started last because it WATCHES the others:
+    # registering a worker before its task exists would record a handle
+    # that is always None and report every worker as unregistered.
+    #
+    # Registration is what makes a restart possible at all. The restart
+    # callables below are source code, written here, closing over the
+    # module globals -- there is no path from a database row or a model to
+    # starting a task, which is the §17 boundary and the reason `ops/`
+    # cannot start anything it was not told about at boot.
+    _ops_worker = asyncio.create_task(ops_worker())
+    _register_workers()
     yield
+    if _ops_worker:
+        _ops_worker.cancel()
     if _patterns_worker:
         _patterns_worker.cancel()
     if _learning_worker:
@@ -2167,6 +2181,18 @@ try:
         print("[admin] agent routes unavailable:",
               type(_e).__name__, str(_e)[:120])
 
+    # Its own try again, and it matters more here than anywhere above: the
+    # operations routes are what an operator opens WHEN SOMETHING IS
+    # WRONG. A failure to import them must cost the rest of the dashboard
+    # nothing, because the rest of the dashboard is how they would find
+    # out why.
+    try:
+        from dashboard.ops_api import router as _ops_router
+        app.include_router(_ops_router)
+    except Exception as _e:                                  # noqa: BLE001
+        print("[admin] ops routes unavailable:",
+              type(_e).__name__, str(_e)[:120])
+
     @app.middleware("http")
     async def _admin_latency(request: Request, call_next):
         """Part 58: dashboard API latency per route template."""
@@ -2302,6 +2328,204 @@ def _agent_health() -> dict:
     except Exception as e:                                   # noqa: BLE001
         return {"error": type(e).__name__, "enabled": False,
                 "mode": "DISABLED"}
+
+
+# ------------------------------------------------------------ operations --
+#
+# The supervision, routing and QA layer. Additive like every other package
+# beside it: delete `ops/` and this file still boots, because each hook
+# below is inside its own try and nothing above depends on any of them.
+
+
+async def _ops_send(kind: str, address: str, text: str, meta: dict):
+    """The ONE place a routed message leaves this process.
+
+    Returns Telegram's message id, or None. None is a real answer and is
+    treated as a failure by the caller: `_send_one` in the deployment
+    worker learned that the expensive way, counting a callback that
+    returned nothing as a delivered card.
+    """
+    if kind == "DISCORD_CHANNEL":
+        return None                  # the Discord mirror is not a sink yet
+    got = await commands.tg("sendMessage", chat_id=int(address), text=text,
+                            parse_mode="HTML",
+                            disable_web_page_preview=True)
+    if isinstance(got, dict) and got.get("ok") is False:
+        # tg() RETURNS {"ok": false, "description": ...} on a refusal
+        # rather than raising. Read, never assumed -- a refused card that
+        # counted as sent is the bug this whole ledger exists to expose.
+        raise RuntimeError(str(got.get("description"))[:160])
+    if isinstance(got, dict):
+        return (got.get("result") or {}).get("message_id")
+    return got
+
+
+async def _ops_notify(category: str, text: str, meta: dict | None = None):
+    """Route one operations card. Delivery decides who hears it."""
+    from ops import delivery as _del
+    meta = dict(meta or {})
+    event = str(meta.get("incident_id") or meta.get("repair_id") or
+                meta.get("digest") or "")
+    return await _del.dispatch(category, subject=meta.get("subsystem"),
+                               event=event, text=text, meta=meta)
+
+
+async def _ops_read_commands():
+    """What Telegram says is published. Used to VERIFY a republish."""
+    got = await commands.tg("getMyCommands")
+    if isinstance(got, dict):
+        return got.get("result") or []
+    return got or []
+
+
+def _ops_webhook_state():
+    """How many addresses the webhook SHOULD carry, for verification.
+
+    The same expression `commands.sync_webhook` pushes -- tracked wallets
+    plus watched pools -- rather than a second idea of what belongs on the
+    webhook. Two places deciding one fact will drift, and the drift here
+    would be a resync that verified against the wrong list and reported a
+    repair.
+    """
+    try:
+        return {"addresses": len(personal.tracked_addresses("solana")
+                                 | set(watch.pools()))}
+    except Exception as e:                                   # noqa: BLE001
+        return {"addresses": 0, "why": type(e).__name__}
+
+
+def _register_workers() -> None:
+    """Tell `ops/registry.py` what exists, and how to make a new one.
+
+    Every restart callable is written HERE, in source, closing over this
+    module's globals. `ops/` can restart what it was handed and nothing
+    else -- there is no path from a stored row to starting a task.
+    """
+    try:
+        from ops import registry as _reg
+        from ops import supervisor as _sup
+        from ops import delivery as _del
+    except Exception as e:                                   # noqa: BLE001
+        print("[ops] registry unavailable:", type(e).__name__, str(e)[:120])
+        return
+
+    def _restart_of(var, factory):
+        def restart():
+            globals()[var] = asyncio.create_task(factory())
+        return restart
+
+    def _enabled_of(health):
+        """Ask the SUBSYSTEM whether it is on, never a second env read.
+
+        Each of these already publishes `enabled` in its own health
+        block, computed by its own contract -- and those contracts do not
+        agree on a spelling: `AUTONOMOUS_ENGINE` defaults to ON and is
+        disabled by "0", while `AGENT_ENABLED` defaults to OFF and is
+        enabled by "1". A switch table here would have got both backwards
+        and reported the engine as off on every deploy that never set it.
+        """
+        if health is None:
+            return lambda: True
+
+        def ask():
+            try:
+                got = health() or {}
+                return bool(got.get("enabled", True))
+            except Exception:                                # noqa: BLE001
+                return True
+        return ask
+
+    def _deploy_health():
+        try:
+            from services import deploy_worker as _dw
+            return _dw.health()
+        except Exception as e:                               # noqa: BLE001
+            return {"error": type(e).__name__}
+
+    specs = [
+        ("followup_worker", "_worker", followup_worker, None, True),
+        ("deploy_worker", "_deploy_worker", deployintel_worker,
+         _deploy_health, True),
+        ("backfill_worker", "_backfill_worker", backfill_worker, None, False),
+        ("autonomous_worker", "_autonomous_worker", autonomous_worker,
+         _autonomous_health, False),
+        ("patterns_worker", "_patterns_worker", patterns_worker,
+         _patterns_health, False),
+        ("learning_worker", "_learning_worker", learning_worker,
+         _learning_health, False),
+        ("nansen_worker", "_nansen_worker", nansen_worker,
+         _nansen_health, False),
+        ("agent_worker", "_agent_worker", agent_worker, _agent_health,
+         False),
+        # `own_health`, NOT `_ops_health`. The deep block includes the
+        # worker registry, and the registry asks every worker for its
+        # health -- registering the deep one made the snapshot call
+        # itself until the stack ran out.
+        ("ops_worker", "_ops_worker", ops_worker, _ops_own_health, False),
+    ]
+    for name, var, factory, health, critical in specs:
+        try:
+            _reg.register(name, task=(lambda v=var: globals().get(v)),
+                          restart=_restart_of(var, factory),
+                          health=health, enabled=_enabled_of(health),
+                          critical=critical)
+        except Exception as e:                               # noqa: BLE001
+            print("[ops] could not register", name, type(e).__name__, e)
+
+    # What the playbooks need in order to act. Each is a function in THIS
+    # module; a playbook with no entry here says so rather than pretending
+    # it ran.
+    _sup.CTX.update({
+        "republish": _publish_commands,
+        "read_commands": _ops_read_commands,
+        "sync_webhook": lambda: commands.sync_webhook(client),
+        "webhook_state": _ops_webhook_state,
+        "recover_scans": _ops_recover_scans,
+    })
+    _del.SENDER = _ops_send
+    print(f"[ops] {len(_reg.registered())} worker(s) registered, "
+          f"{len(_sup.CTX)} repair hook(s) installed")
+
+
+async def _ops_recover_scans() -> int:
+    from audit.command import recover_interrupted
+    from commands import tg
+    return int(await recover_interrupted(client, tg) or 0)
+
+
+async def ops_worker() -> None:
+    """Supervision, self-repair, dashboard QA and the digest.
+
+    OFF by default and by deploy. With `OPS_ENABLED` unset the loop polls
+    slowly and reads nothing, so "is it running" and "is it switched on"
+    stay two separate questions -- the same shape as the agent and Nansen.
+    """
+    try:
+        from ops import worker as _ops
+        await _ops.worker(notify=_ops_notify)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:                                   # noqa: BLE001
+        print("[ops worker]", type(e).__name__, redact(e)[:160])
+
+
+def _ops_health() -> dict:
+    """Never let the newest layer break the one window into the bot."""
+    try:
+        from ops import worker as _ops
+        return _ops.health()
+    except Exception as e:                                   # noqa: BLE001
+        return {"error": type(e).__name__, "enabled": False,
+                "state": "UNKNOWN"}
+
+
+def _ops_own_health() -> dict:
+    """The SHALLOW block, for the worker registry. See the note there."""
+    try:
+        from ops import worker as _ops
+        return _ops.own_health()
+    except Exception as e:                                   # noqa: BLE001
+        return {"error": type(e).__name__, "enabled": False}
 
 
 async def nansen_worker() -> None:
@@ -2599,6 +2823,11 @@ async def health():
         # here is: "off" and "on and finding nothing" are different
         # problems that look identical from outside.
         "agent":       _agent_health(),
+        # The operations layer: supervision, routing, repairs and QA.
+        # Reported even when switched off, for the reason every other
+        # block here is: "off" and "on and finding nothing" are different
+        # problems that look identical from outside.
+        "ops":         _ops_health(),
     }
     if state["lockdown"]:
         missing.append("LOCKDOWN IS ON (only the home rooms answer)")

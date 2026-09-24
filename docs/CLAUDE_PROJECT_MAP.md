@@ -100,6 +100,29 @@ backticks exists.
 | `services/deploy_settings.py`, `services/deploy_status.py`, `services/deploy_explain.py`, `services/deploy_diag.py`, `services/deploy_export.py` | Per-chat settings, health, "why no alert", dry run, export |
 | `data/deploy_store.py` | Deployment rows, alerts, queue |
 
+## Operations (routing, supervision, self-repair, dashboard QA)
+
+| File | Owns |
+|---|---|
+| `ops/contract.py` | The vocabulary and the ceilings: categories, families, priorities, modes, what may be repaired automatically (`AUTOMATIC`), what needs a person (`NEEDS_HUMAN`), what never happens (`FORBIDDEN`) |
+| `ops/destinations.py` | Where messages may go. DISCOVERED from env chat ids, admin ids and `access.chats()`; never typed |
+| `ops/routing.py` | The policy: category → family → destination → mode. `decide()` is pure and returns a sentence |
+| `ops/delivery.py` | Dedup, coalescing, cooldown, the ledger, and the ONE function that sends (`SENDER`, installed by app.py) |
+| `ops/cards.py` | The operations card format (§13). Ends with `render.fit()` |
+| `ops/registry.py` | What is supposed to be running. `running` and `enabled` are separate columns |
+| `ops/supervisor.py` | OBSERVE → CLASSIFY → REPAIR → VERIFY → RECORD → NOTIFY. Reads counters; calls no provider |
+| `ops/playbooks.py` | The bounded repairs and the check that proves each one. `OBSERVE_ONLY` never claims a fix |
+| `ops/incidents.py` | The incident and repair ledger, and the §17 repair packet (evidence, never a patch) |
+| `ops/coverage.py` | Is the bot watching what it should? ACTIVE means recent activity, never that a table has rows |
+| `ops/routes.py` | The canonical route list, PARSED from `nav.ts` and `main.tsx`. Never a second list |
+| `ops/qa.py` | The semantic audit, the page contracts, the findings ledger |
+| `ops/browserqa.py` | The browser-QA job queue and what a runner may report |
+| `ops/qa_agent.py` | The local runner: `python -m ops.qa_agent`. Outbound only |
+| `ops/worker.py` | The loop: supervise, audit, digest. `own_health()` is the shallow block the registry gets |
+| `ops/digest.py` | The periodic ops digest, and the delivery of what was held for it |
+| `ops/telegram.py` | `/notifications`, `/ops`, `/qa` |
+| `dashboard/ops_api.py` | `/admin/api/ops/*`. No shell, no code execution, no promotion |
+
 ## Database
 
 | File | Owns |

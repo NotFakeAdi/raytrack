@@ -27,6 +27,7 @@ import { Actionable, RiskCell, Tradeable } from "../lib/verdicts";
 import { lpStatus, strong, type Launchpads } from "../lib/launchpads";
 import { REFRESH, useLive } from "../lib/refresh";
 import { PinnedAndRecent } from "../components/Workspace";
+import CommandOps from "../components/CommandOps";
 import { eventHref, type Event as FeedEvent } from "../components/ActivityFeed";
 import {
   Badge,
@@ -626,6 +627,14 @@ export default function Overview() {
                  : `up ${uptime(d.uptime_seconds)}`) : undefined} />
         </section>
       )}
+
+      {/* Part 5. Above the widget grid and above Customize, because these
+          are the four questions the Command Centre exists to answer and
+          none of them may be hidden: is anything wrong, is it covered, are
+          alerts reaching anybody, and did it repair itself. */}
+      <div className="widget-grid ops-first">
+        <div className="widget w-needs"><CommandOps /></div>
+      </div>
 
       <nav className="quick" aria-label="Quick actions">
         {QUICK.map((q) => {

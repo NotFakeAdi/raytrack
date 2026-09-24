@@ -461,3 +461,149 @@ def detail(case_id: int) -> dict:
         "ORDER BY reference_ts DESC LIMIT 20",
         (case["chain"], case["token"])) or [])]
     return out
+
+
+# ------------------------------------------------------------- benchmark --
+
+def benchmark(case_id: int, *, metric: str = "forward_return_pct",
+              horizon: str = "24h") -> dict:
+    """What the intelligence said about this token, beside what happened.
+
+    Two columns and no score. For each assessment this bot made of the
+    token, the reading it gave and the outcome that followed -- and the
+    operator's claim sitting beside both, clearly marked as a claim.
+
+    **There is no benchmark "result" in the sense of a pass or a fail.** The
+    operator says the token failed; the bot said CAUTION on three scans and
+    INSUFFICIENT_EVIDENCE on a fourth; the 24h returns were what they were.
+    Whether that counts as the intelligence having been right depends on a
+    decision rule nobody has written down, and inventing one here to produce
+    a tick or a cross would be the whole exercise answering its own question.
+    """
+    from . import scan as ls
+
+    case = engine.one("SELECT * FROM learning_cases WHERE id=?",
+                      (int(case_id),))
+    if not case:
+        return {}
+    chain, token = case["chain"], case["token"]
+    labelled_at = int(case.get("annotated_at") or _now())
+
+    rows = engine.query(
+        "SELECT a.run_id, a.version, a.assessment, a.coverage, a.headline, "
+        "a.reference_ts, a.axes, r.source, r.holders_read "
+        "FROM scan_assessments a "
+        "LEFT JOIN discovery_runs r ON r.id = a.run_id "
+        "WHERE a.chain=? AND a.token=? ORDER BY a.reference_ts ASC LIMIT ?",
+        (chain, token, MAX_LINKS)) or []
+
+    readings = []
+    for r in rows:
+        row = dict(r)
+        axes = engine.decode(row.pop("axes", None)) or []
+        row["axes"] = {a.get("axis"): a.get("state") for a in axes
+                       if isinstance(a, dict)}
+        row["before_label"] = int(row["reference_ts"] or 0) < labelled_at
+        # The outcome that actually followed THAT reading.
+        got = engine.one(
+            "SELECT value, maturity, data_state, due_ts, source "
+            "FROM assessment_evaluations WHERE chain=? AND run_id=? "
+            "AND version=? AND metric=? AND horizon=?",
+            (chain, row["run_id"], row["version"], metric, horizon)) or {}
+        row["outcome"] = dict(got) if got else None
+        readings.append(row)
+
+    measured = [r for r in readings
+                if (r.get("outcome") or {}).get("maturity") == c.MATURE
+                and (r["outcome"] or {}).get("value") is not None]
+    before = [r for r in readings if r["before_label"]]
+
+    return {
+        "case_id": int(case_id), "chain": chain, "token": token,
+        "annotation": {
+            "case_type": case["case_type"], "note": case.get("annotation"),
+            "by": case.get("annotated_by"), "at": case.get("annotated_at"),
+            "confidence": case.get("annotation_confidence"),
+            "is_a_claim": (
+                "what an operator believes, recorded with their name and the "
+                "moment they said it. Not ground truth, never a feature, and "
+                "not treated as the answer this benchmark is scored against"),
+        },
+        "reconstructable": case.get("reconstructable"),
+        "why": case.get("why"),
+        "metric": metric, "horizon": horizon,
+        "metric_definition": c.METRICS.get(metric, {}),
+        "readings": readings,
+        "readings_total": len(readings),
+        "readings_before_label": len(before),
+        "readings_with_a_measured_outcome": len(measured),
+        "assessment_distribution": _distribution(readings),
+        "assessment_distribution_before_label": _distribution(before),
+        "verdict_meaning": ls.ASSESSMENT_MEANING,
+        "no_score": (
+            "there is no pass or fail here. Whether these readings count as "
+            "the intelligence having been right needs a decision rule -- what "
+            "a CAUTION should have meant to somebody -- and nobody has "
+            "written one down. Inventing one to produce a tick would be the "
+            "exercise answering its own question"),
+        "state": (c.AVAILABLE if measured else
+                  c.INSUFFICIENT_DATA if readings else c.UNAVAILABLE),
+    }
+
+
+def _distribution(rows: list) -> dict:
+    out: dict = {}
+    for r in rows:
+        k = r.get("assessment") or "?"
+        out[k] = out.get(k, 0) + 1
+    return out
+
+
+@safe({})
+def benchmark_batch(limit: int = MAX_BATCH, *,
+                    metric: str = "forward_return_pct",
+                    horizon: str = "24h") -> dict:
+    """The library as a benchmark, bounded. Reads only what is stored.
+
+    Reports the three reconstructability groups and, for the cases that have
+    readings with measured outcomes, the distribution of what was said. It
+    does NOT report a rate: ten to fifty operator-supplied cases is a
+    sample that cannot carry one, and the count is printed so that is
+    visible rather than argued about.
+    """
+    rows = engine.query(
+        "SELECT id FROM learning_cases ORDER BY updated_at DESC LIMIT ?",
+        (min(int(limit), MAX_BATCH),)) or []
+    out = {
+        "cases": len(rows), "bounded_at": MAX_BATCH,
+        "metric": metric, "horizon": horizon,
+        "by_state": {}, "assessment_distribution": {},
+        "readings": 0, "readings_before_label": 0, "measured": 0,
+        "cases_with_a_reading": 0, "cases_with_a_measured_outcome": 0,
+    }
+    for r in rows:
+        got = benchmark(r["id"], metric=metric, horizon=horizon)
+        if not got:
+            continue
+        state = got.get("reconstructable") or UNEXAMINED
+        out["by_state"][state] = out["by_state"].get(state, 0) + 1
+        out["readings"] += got["readings_total"]
+        out["readings_before_label"] += got["readings_before_label"]
+        out["measured"] += got["readings_with_a_measured_outcome"]
+        if got["readings_total"]:
+            out["cases_with_a_reading"] += 1
+        if got["readings_with_a_measured_outcome"]:
+            out["cases_with_a_measured_outcome"] += 1
+        for k, n in (got["assessment_distribution"] or {}).items():
+            out["assessment_distribution"][k] = (
+                out["assessment_distribution"].get(k, 0) + n)
+
+    out["no_rate"] = (
+        f"{out['cases']} operator-supplied cases produced "
+        f"{out['measured']} readings with a measured outcome. That is a "
+        f"sample for reading case by case, not for computing a rate, and no "
+        f"rate is computed")
+    out["no_provider_call"] = (
+        "every figure came from rows this bot already wrote")
+    out["state"] = (c.AVAILABLE if out["measured"] else c.INSUFFICIENT_DATA)
+    return out

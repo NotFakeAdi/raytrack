@@ -327,3 +327,87 @@ def exclusion_for(chain: str, entity_type: str, entity_id: str) -> str:
                                                                entity_id):
         return c.EXCLUDED_SERVICE
     return ""
+
+
+# ------------------------------------------- what the scan's holders show --
+
+# Bounded: the scan's own top holders, not every address it saw. Sixty is
+# past the point where one more wallet changes what the axis says, and it
+# keeps the IN-clause a size the store answers instantly.
+MAX_HOLDERS_CHECKED = 60
+
+
+def holder_evidence(cut: Cutoff, chain: str, wallets: list) -> dict:
+    """Funding and relationship evidence for the wallets a scan FOUND.
+
+    This exists because the funding and coordination axes were computed for
+    the token's DEPLOYER while describing themselves as being about the
+    holders. Most deployers have no funding edge, so both axes read UNKNOWN
+    on every scan while the holders' own edges sat unread -- a hundred per
+    cent missing coverage caused entirely by asking about the wrong address.
+
+    Two queries, both bounded at T0 and both over rows this bot already
+    wrote. No provider, and no per-wallet loop.
+    """
+    from audit.known_services import is_service
+
+    picked = [norm_address(chain, w) for w in (wallets or [])
+              if w][:MAX_HOLDERS_CHECKED]
+    out = {"funding": {"checked": len(picked)},
+           "cluster": {"checked": len(picked)}}
+    if not picked:
+        return out
+
+    marks = ",".join("?" * len(picked))
+
+    # --- who paid them -----------------------------------------------------
+    got = cut.rows(
+        "funding_edges", "src, dst, ts, usd",
+        where=f"chain=? AND dst IN ({marks}) AND ts IS NOT NULL",
+        params=(chain, *picked), order="ts DESC", limit=800)
+    edges = [dict(r) for r in got.rows]
+    funders: dict = {}
+    funded, direct, just_before = set(), 0, 0
+    for e in edges:
+        funded.add(e["dst"])
+        src = e.get("src")
+        if src and not is_service(chain, src):
+            direct += 1
+            funders.setdefault(src, set()).add(e["dst"])
+        if e.get("ts") and (int(cut.as_of) - int(e["ts"])) <= 3600:
+            just_before += 1
+    shared = sum(1 for dsts in funders.values() if len(dsts) > 1)
+
+    missing = []
+    if got.dropped_unplaceable:
+        missing.append(
+            f"{got.dropped_unplaceable} funding edge(s) carry no observation "
+            f"time and are excluded from this world rather than dated from "
+            f"chain time")
+    out["funding"] = {
+        "checked": len(picked), "funded": len(funded),
+        "edges": len(edges), "from_a_wallet": direct,
+        "shared_funders": shared, "funded_just_before": just_before,
+        "state": got.state, "missing": missing,
+    }
+
+    # --- who was already linked to whom ------------------------------------
+    rel = cut.rows(
+        "wallet_relationships", "wallet_a, wallet_b, kind",
+        where=f"chain=? AND wallet_a IN ({marks}) AND wallet_b IN ({marks})",
+        params=(chain, *picked, *picked), order="first_observed DESC",
+        limit=400)
+    kinds: dict = {}
+    for r in rel.rows:
+        kinds[r["kind"]] = kinds.get(r["kind"], 0) + 1
+    rel_missing = []
+    if rel.dropped_unplaceable:
+        rel_missing.append(
+            f"{rel.dropped_unplaceable} relationship(s) were drawn before "
+            f".212 and carry no first-observed stamp, so they cannot be "
+            f"placed before this moment")
+    out["cluster"] = {
+        "checked": len(picked), "links": len(rel.rows),
+        "link_kinds": kinds, "state": rel.state, "missing": rel_missing,
+    }
+    return out

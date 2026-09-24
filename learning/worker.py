@@ -44,6 +44,11 @@ CADENCE = {
     # cheap; the assessment reads rows the scan already wrote.
     "build:scan": 120,
     "assess": 180,
+    # Evaluation trails the outcomes it reads, so it runs less often than
+    # they do: nothing downstream waits on it, and a pass that found no
+    # newly-matured outcome did nothing but read.
+    "evaluate": 600,
+    "calibrate": 21600,
     "cases": 3600,
     "outcomes": 180,
     "split": 1800,
@@ -93,12 +98,14 @@ async def pass_once(now: int | None = None) -> dict:
             ("build:alert", _build_alerts),
             ("build:scan", _build_scans),
             ("assess", _assess),
+            ("evaluate", _evaluate),
             ("outcomes", _outcomes),
             ("split", _split),
             ("settle", _settle),
             ("train", _train),
             ("predict", _predict),
             ("cases", _cases),
+            ("calibrate", _calibrate),
     ):
         if left() <= 0:
             m["out_of_time"] = m.get("out_of_time", 0) + 1
@@ -145,6 +152,30 @@ def _build_scans(now: int) -> dict:
 
 def _assess(now: int) -> dict:
     return dataset.assess_pass(limit=40, now=now)
+
+
+def _evaluate(now: int) -> dict:
+    from . import validate as lv
+    return lv.evaluate_pass(limit=lv.EVAL_PER_PASS, now=now)
+
+
+@safe({})
+def _calibrate(now: int) -> dict:
+    """Re-run the shadow calibration experiments. Six-hourly, and inert.
+
+    Nothing reads the result to decide anything: the rows say what a
+    different threshold would have SEEN, and moving the threshold is a
+    person editing the constant.
+    """
+    from . import validate as lv
+
+    out = {}
+    for setting in lv.SETTINGS:
+        got = lv.calibrate(setting, now=now)
+        out[setting] = {"written": got.get("written"),
+                        "observations": got.get("observations"),
+                        "why": got.get("why")}
+    return out
 
 
 def _cases(now: int) -> dict:

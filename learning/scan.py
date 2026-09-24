@@ -39,7 +39,19 @@ from data.models import norm_address
 from data.repo import safe
 from . import contract as c
 
-ASSESSMENT_VERSION = 1
+# Bumped in .212. Version 1 read `early_entry`, which is a wallet-level
+# score needing three priced entries across tokens and is therefore NULL for
+# almost every holder -- so EARLY_ENTRY was UNKNOWN on every scan while the
+# per-holder entry timestamps sat unread in the row beside it. It also
+# computed FUNDING and COORDINATION for the token's DEPLOYER while describing
+# them as being about the holders.
+#
+# Version 2 reads the evidence those axes always claimed to read. Existing
+# v1 rows are NOT rewritten: they are what was said at the time under the
+# rules of the time, and an evaluation joined to them stays joined. A v2
+# assessment is written alongside, and the two are never pooled -- every
+# report groups by version.
+ASSESSMENT_VERSION = 2
 
 # ------------------------------------------------------------ the verdicts --
 #
@@ -158,12 +170,25 @@ def scan_facts(run_id: int) -> dict:
     out = dict(run)
     out["token_context"] = engine.decode(out.get("token_context")) or {}
     out["stages"] = engine.decode(out.get("stages")) or {}
-    out["wallets"] = [dict(r) for r in (engine.query(
-        "SELECT wallet, rank, discovery_score, alpha_quality, trust_score, "
-        "early_entry, wallet_quality, bot_score, mm_score, excluded, "
-        "exclusion_code, classification, label, sample_size, data_quality, "
-        "observed_at FROM discovery_wallets WHERE run_id=? "
-        "ORDER BY rank ASC LIMIT 200", (int(run_id),)) or [])]
+    out["wallets"] = []
+    for r in (engine.query(
+            "SELECT wallet, rank, discovery_score, alpha_quality, "
+            "trust_score, early_entry, wallet_quality, bot_score, mm_score, "
+            "excluded, exclusion_code, classification, label, sample_size, "
+            "data_quality, observed_at, token_metrics "
+            "FROM discovery_wallets WHERE run_id=? "
+            "ORDER BY rank ASC LIMIT 200", (int(run_id),)) or []):
+        row = dict(r)
+        # The entry the scan itself read for THIS token, which is the only
+        # contemporaneous entry evidence there is. `early_entry` is a
+        # wallet-level score needing three priced entries across tokens, so
+        # it is NULL for almost every holder -- and reading only that made
+        # the EARLY_ENTRY axis UNKNOWN on 100% of scans while the entry
+        # timestamps sat unread in the row beside it.
+        metrics = engine.decode(row.pop("token_metrics", None)) or {}
+        row["entry"] = (metrics.get("scan") or {}) if isinstance(
+            metrics, dict) else {}
+        out["wallets"].append(row)
     return out
 
 
@@ -274,30 +299,100 @@ def _wallet_axis(run: dict) -> Axis:
                      sample=usable, provenance="discovery_wallets")
 
 
-def _entry_axis(run: dict) -> Axis:
+def _entry_axis(run: dict, token_fam: dict | None = None) -> Axis:
+    """How early the holders were, relative to what was knowable at T0.
+
+    THREE DIFFERENT CLOCKS, and conflating any two of them is the whole
+    difficulty:
+
+      * when the token launched on chain (`deployments.deployed_at`)
+      * when THIS BOT first recorded a trade in it
+      * when the holder entered, as the scan read it
+
+    A holder that entered before this bot had ever seen the token is early
+    against the chain and unmeasurable against the record, so the basis is
+    named on the axis rather than left for a reader to assume. When no
+    launch reference exists at all the answer is UNKNOWN -- an entry with
+    nothing to be early RELATIVE TO is not a percentile waiting to be
+    computed.
+    """
     rows = [w for w in (run.get("wallets") or []) if not w.get("excluded")]
-    scored = [float(w["early_entry"]) for w in rows
-              if w.get("early_entry") is not None]
-    if not scored:
+    entries = [w for w in rows if (w.get("entry") or {}).get("entry_ts")]
+    payload_ts = [int(w["entry"]["entry_ts"]) for w in entries]
+
+    # The reference: the token's launch if it is known, else the first trade
+    # this bot recorded. Named either way.
+    fam = (token_fam or {}).get("payload") or {}
+    launch = fam.get("launch_ts")
+    basis = fam.get("age_basis") or "unknown"
+
+    if not entries:
+        # Fall back to the wallet-level score where the scan managed one.
+        scored = [float(w["early_entry"]) for w in rows
+                  if w.get("early_entry") is not None]
+        if not scored:
+            return Axis.make(
+                A_ENTRY, AX_UNKNOWN, sample=0,
+                missing=["no holder carried a readable entry, and no "
+                         "wallet-level entry score was computed -- how early "
+                         "they were is not a question this scan answered"],
+                provenance="discovery_wallets.token_metrics / early_entry")
+        early = sum(1 for v in scored if v >= 60)
+        state = AX_NEUTRAL
+        if len(scored) >= MIN_WALLETS_FOR_A_VERDICT:
+            share = early / len(scored)
+            state = (AX_FAVOURABLE if share >= 0.5 else
+                     AX_ADVERSE if share <= 0.1 else AX_NEUTRAL)
         return Axis.make(
-            A_ENTRY, AX_UNKNOWN, sample=0,
-            missing=["no holder had a readable entry, so how early they were "
-                     "is not a question this scan answered"],
+            A_ENTRY, state, sample=len(scored),
+            evidence=[f"{early} of {len(scored)} holders scored early by the "
+                      f"scan's own wallet-level methodology"],
             provenance="discovery_wallets.early_entry")
-    early = sum(1 for v in scored if v >= 60)
+
+    if not launch:
+        return Axis.make(
+            A_ENTRY, AX_UNKNOWN, sample=len(entries),
+            evidence=[f"{len(entries)} holders had a readable entry time"],
+            missing=["no launch or first-trade reference for the token, so "
+                     "there is nothing for those entries to be early "
+                     "RELATIVE TO"],
+            provenance="discovery_wallets.token_metrics")
+
+    launch = int(launch)
+    ages = [max(0, ts - launch) for ts in payload_ts]
+    within_hour = sum(1 for a in ages if a <= 3600)
+    within_day = sum(1 for a in ages if a <= 86400)
+    median_age = sorted(ages)[len(ages) // 2]
+    caps = [float(w["entry"]["entry_mcap"]) for w in entries
+            if w["entry"].get("entry_mcap")]
+
     state = AX_NEUTRAL
-    if len(scored) >= MIN_WALLETS_FOR_A_VERDICT:
-        share = early / len(scored)
-        state = AX_FAVOURABLE if share >= 0.5 else (
-            AX_ADVERSE if share <= 0.1 else AX_NEUTRAL)
+    if len(entries) >= MIN_WALLETS_FOR_A_VERDICT:
+        share = within_day / len(entries)
+        state = (AX_FAVOURABLE if share >= 0.5 else
+                 AX_ADVERSE if share <= 0.1 else AX_NEUTRAL)
+
+    evidence = [
+        f"{len(entries)} holders with a readable entry",
+        f"{within_hour} entered within an hour of the reference, "
+        f"{within_day} within a day",
+        f"median entry {median_age // 3600}h after it",
+    ]
+    if caps:
+        evidence.append(f"median entry market cap "
+                        f"${sorted(caps)[len(caps) // 2]:,.0f} over "
+                        f"{len(caps)} priced entries")
     return Axis.make(
-        A_ENTRY, state, sample=len(scored),
-        evidence=[f"{early} of {len(scored)} priced entries were early by "
-                  f"the scan's own methodology"],
-        missing=([] if len(scored) >= MIN_WALLETS_FOR_A_VERDICT else
-                 [f"{len(scored)} priced entries is too few to read a "
-                  f"pattern from"]),
-        provenance="discovery_wallets.early_entry")
+        A_ENTRY, state, sample=len(entries), evidence=evidence,
+        figure=median_age,
+        missing=([] if len(entries) >= MIN_WALLETS_FOR_A_VERDICT else
+                 [f"{len(entries)} readable entries is under the "
+                  f"{MIN_WALLETS_FOR_A_VERDICT} this layer will read a "
+                  f"pattern from"])
+        + ([] if len(caps) == len(entries) else
+           [f"{len(entries) - len(caps)} entries could not be priced"]),
+        provenance=f"discovery_wallets.token_metrics, measured against "
+                   f"{basis}")
 
 
 def _deployer_axis(fam: dict) -> Axis:
@@ -321,53 +416,74 @@ def _deployer_axis(fam: dict) -> Axis:
         figure=n, provenance="learning/features.deployer")
 
 
-def _funding_axis(fam: dict) -> Axis:
-    p = (fam or {}).get("payload") or {}
-    if not p.get("funded"):
-        return Axis.make(A_FUNDING, AX_UNKNOWN,
-                         missing=["no funding edge was recorded for the "
-                                  "subject by scan time"],
-                         provenance="learning/features.funding")
-    ev = [f"{p.get('edges')} funding edge(s) by then",
-          f"{p.get('from_a_wallet')} from a wallet rather than a venue"]
-    state = AX_NEUTRAL
-    since = p.get("seconds_since_wallet_funding")
-    if since is not None and since <= 3600:
-        ev.append("funded by a wallet within the hour before")
-        state = AX_ADVERSE
-    return Axis.make(A_FUNDING, state, evidence=ev,
-                     sample=p.get("edges"),
-                     missing=["funding carries no observation time, so this "
-                              "is bounded on chain time and may include an "
-                              "edge the bot learned later"],
-                     provenance="learning/features.funding")
+def _funding_axis(holders: dict | None) -> Axis:
+    """Who had paid the HOLDERS by T0, and how directly.
 
-
-def _cluster_axis(fam: dict, run: dict) -> Axis:
-    """Connection between holders, as EVIDENCE. Never an accusation.
-
-    "Coordinated" here means edges this bot had already drawn between
-    addresses. It is not a claim about who operates them, it is not a claim
-    that anything unlawful happened, and the wording stays on the evidence
-    for that reason.
+    Holders, not the deployer. The axis has always been described this way
+    and was computed for the token's deployer instead -- which has no
+    funding edge in most stores, so the axis read UNKNOWN on every scan
+    while the holders' own edges sat there unread.
     """
-    p = (fam or {}).get("payload") or {}
-    links = p.get("relationships")
+    h = holders or {}
+    if not h.get("checked"):
+        return Axis.make(A_FUNDING, AX_UNKNOWN,
+                         missing=["no holder could be checked for funding"],
+                         provenance="funding_edges, bounded at T0")
+    if not h.get("funded"):
+        return Axis.make(
+            A_FUNDING, AX_UNKNOWN, sample=h.get("checked"),
+            missing=[f"none of the {h['checked']} holders checked had a "
+                     f"funding edge recorded by scan time"],
+            provenance="funding_edges, bounded at T0")
+    ev = [f"{h['funded']} of {h['checked']} holders had a funding edge by "
+          f"then",
+          f"{h.get('from_a_wallet', 0)} funded by a wallet rather than a "
+          f"venue"]
+    state = AX_NEUTRAL
+    if h.get("shared_funders"):
+        ev.append(f"{h['shared_funders']} funder(s) paid more than one of "
+                  f"them")
+        state = AX_ADVERSE
+    if h.get("funded_just_before"):
+        ev.append(f"{h['funded_just_before']} funded within an hour before "
+                  f"the scan")
+        state = AX_ADVERSE
+    return Axis.make(A_FUNDING, state, evidence=ev, sample=h.get("checked"),
+                     missing=h.get("missing") or [],
+                     provenance="funding_edges, bounded at T0")
+
+
+def _cluster_axis(holders: dict | None, run: dict) -> Axis:
+    """Connection between the HOLDERS, as EVIDENCE. Never an accusation.
+
+    "Coordinated" here means edges this bot had already drawn between the
+    addresses this scan found. It is not a claim about who operates them, it
+    is not a claim that anything unlawful happened, and the wording stays on
+    the evidence for that reason.
+    """
+    h = holders or {}
+    if not h.get("checked"):
+        return Axis.make(A_CLUSTER, AX_UNKNOWN,
+                         missing=["no holder could be checked for links"],
+                         provenance="wallet_relationships, bounded at T0")
+    links = h.get("links") or 0
     if not links:
         return Axis.make(
-            A_CLUSTER, AX_UNKNOWN,
-            missing=[p.get("relationship_basis")
-                     or "no relationship had been drawn by scan time",
-                     p.get("in_a_cluster_why") or ""],
-            provenance="learning/features.cluster")
-    ev = [f"{links} relationship(s) already drawn by scan time"]
-    if p.get("shared_funder_links"):
-        ev.append(f"{p['shared_funder_links']} from a shared funder")
+            A_CLUSTER, AX_UNKNOWN, sample=h.get("checked"),
+            missing=[f"no relationship had been drawn between any of the "
+                     f"{h['checked']} holders by scan time"]
+                    + (h.get("missing") or []),
+            provenance="wallet_relationships, bounded at T0")
+    ev = [f"{links} relationship(s) already drawn between these holders by "
+          f"scan time"]
+    if h.get("link_kinds"):
+        ev.append(", ".join(f"{n} {k}" for k, n
+                            in sorted(h["link_kinds"].items())))
     return Axis.make(
-        A_CLUSTER, AX_NEUTRAL, evidence=ev, sample=links,
-        missing=["membership of a cluster AS OF a past moment is not "
-                 "answerable for rows written before .210"],
-        provenance="learning/features.cluster")
+        A_CLUSTER, AX_ADVERSE if links >= 3 else AX_NEUTRAL,
+        evidence=ev, sample=h.get("checked"),
+        missing=h.get("missing") or [],
+        provenance="wallet_relationships, bounded at T0")
 
 
 def _risk_axis(run: dict, ctx: dict) -> Axis:
@@ -393,7 +509,8 @@ def _risk_axis(run: dict, ctx: dict) -> Axis:
 
 # ----------------------------------------------------------- the assembly --
 
-def assess(run: dict, families: dict | None = None) -> dict:
+def assess(run: dict, families: dict | None = None,
+           holder_evidence: dict | None = None) -> dict:
     """One shadow assessment. Deterministic over the same stored rows.
 
     Deterministic matters more than it sounds: an assessment that moves
@@ -403,14 +520,16 @@ def assess(run: dict, families: dict | None = None) -> dict:
     """
     ctx = run.get("token_context") or {}
     fams = families or {}
+    holders = (holder_evidence if holder_evidence is not None
+               else {"checked": 0})
     axes = [
         _market_axis(ctx),
         _liquidity_axis(ctx),
         _wallet_axis(run),
-        _entry_axis(run),
+        _entry_axis(run, fams.get(c.F_TOKEN)),
         _deployer_axis(fams.get(c.F_DEPLOYER)),
-        _funding_axis(fams.get(c.F_FUNDING)),
-        _cluster_axis(fams.get(c.F_CLUSTER), run),
+        _funding_axis(holders.get("funding")),
+        _cluster_axis(holders.get("cluster"), run),
         _risk_axis(run, ctx),
     ]
     answered = [a for a in axes if a["state"] != AX_UNKNOWN]

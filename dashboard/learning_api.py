@@ -561,3 +561,121 @@ def case_run(payload: dict | None = None,
                                                 .get("only_unexamined")))
     return _doc("what the lab found, from rows this bot already wrote",
                 **got, data_state=c.AVAILABLE)
+
+# ------------------------------------------------ assessment evaluation --
+
+@router.get("/outcomes")
+def assessment_outcomes(metric: str = Query("forward_return_pct"),
+                        horizon: str = Query("24h"),
+                        chain: str | None = Query(default=None),
+                        days: int = Query(90, ge=1, le=365),
+                        version: int | None = Query(default=None),
+                        authorization: str | None = Header(default=None)):
+    """What each verdict was followed by. NOT an accuracy table.
+
+    One assessment version at a time, one metric, one horizon, and every
+    group carrying its own denominator -- because the interesting failure
+    here is a reader taking a median over eleven observations as a finding.
+    """
+    _auth(authorization)
+    import time as _t
+    from learning import scan as ls, validate as lv
+
+    since = int(_t.time()) - int(days) * 86400
+    report = lv.verdict_report(metric=metric, horizon=horizon, chain=chain,
+                               since=since, version=version)
+    return _doc(
+        "what followed each verdict, with the denominator attached",
+        **report,
+        window_days=days,
+        horizons=[h for h, _s in c.HORIZONS],
+        metrics=sorted(c.METRICS),
+        assessments=list(ls.ASSESSMENTS),
+        health=lv.health(),
+    )
+
+
+@router.get("/axes")
+def axis_validation(metric: str = Query("forward_return_pct"),
+                    horizon: str = Query("24h"),
+                    days: int = Query(90, ge=1, le=365),
+                    version: int | None = Query(default=None),
+                    authorization: str | None = Header(default=None)):
+    """Each of the nine axes on its own: coverage, and what followed."""
+    _auth(authorization)
+    import time as _t
+    from learning import validate as lv
+
+    since = int(_t.time()) - int(days) * 86400
+    return _doc(
+        "each axis on its own terms, and what followed when it could see",
+        **lv.axis_report(metric=metric, horizon=horizon, since=since,
+                         version=version),
+        window_days=days,
+        horizons=[h for h, _s in c.HORIZONS],
+        metrics=sorted(c.METRICS),
+    )
+
+
+@router.get("/coverage")
+def coverage(days: int = Query(90, ge=1, le=365),
+             version: int | None = Query(default=None),
+             authorization: str | None = Header(default=None)):
+    """Where the evidence is missing, per axis and per chain."""
+    _auth(authorization)
+    import time as _t
+    from learning import scan as ls, validate as lv
+
+    since = int(_t.time()) - int(days) * 86400
+    return _doc(
+        "how much of the picture the scans could answer, and which parts "
+        "they could not",
+        **lv.coverage_report(since=since, version=version),
+        window_days=days,
+        axis_asks=ls.AXIS_ASKS,
+        current_version=ls.ASSESSMENT_VERSION,
+        calibrations=[dict(r) for r in _rows(
+            "SELECT setting, current_value, candidate_value, affected, "
+            "sample_candidate, verdict, why, applied FROM "
+            "calibration_candidates ORDER BY setting, candidate_value "
+            "LIMIT 60")],
+        calibration_note=(
+            "a candidate says what a different threshold would have SEEN. "
+            "Nothing applies one: moving the line is a person editing the "
+            "constant in learning/scan.py, and no route does it"),
+    )
+
+
+@router.get("/benchmark")
+def case_benchmark(metric: str = Query("forward_return_pct"),
+                   horizon: str = Query("24h"),
+                   limit: int = Query(50, ge=1, le=50),
+                   authorization: str | None = Header(default=None)):
+    """The case library as a benchmark: what was said, and what followed."""
+    _auth(authorization)
+    from learning import cases as lcases
+
+    got = lcases.benchmark_batch(limit=limit, metric=metric, horizon=horizon)
+    return _doc(
+        "what this bot said about each supplied case, beside what happened",
+        **got,
+        states=lcases.RECONSTRUCTABLE_MEANING,
+        case_types=lcases.CASE_TYPE_MEANING,
+        horizons=[h for h, _s in c.HORIZONS],
+        metrics=sorted(c.METRICS),
+    )
+
+
+@router.get("/case/benchmark")
+def one_case_benchmark(case_id: int = Query(...),
+                       metric: str = Query("forward_return_pct"),
+                       horizon: str = Query("24h"),
+                       authorization: str | None = Header(default=None)):
+    """One case, reading by reading, with the outcome beside each."""
+    _auth(authorization)
+    from learning import cases as lcases
+
+    got = lcases.benchmark(int(case_id), metric=metric, horizon=horizon)
+    if not got:
+        raise HTTPException(status_code=404, detail="no such case")
+    return _doc("one case, reading by reading", **got)

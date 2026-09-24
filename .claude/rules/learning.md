@@ -155,3 +155,67 @@ anybody suspected the fixtures.
 **`ScanDetail.tsx` was already taken** by the room's scan-diff page; the
 learning one is `LearningScanDetail.tsx`. Writing over it cost a restore
 from git.
+
+## Assessment outcomes and coverage (phase 4.75)
+
+**The assessment is never touched.** Maturing outcomes write rows in
+`assessment_evaluations`; the reading itself is immutable, because one that
+changed after the outcome arrived is not a record of what was said
+beforehand. The verdict and the nine axis states are COPIED onto the
+evaluation so a report cannot silently change when the assessment rules do.
+
+**It is not accuracy and it is not causal.** `verdict_report` and
+`axis_report` publish outcome DISTRIBUTIONS conditioned on a reading, each
+with its denominator, and a test asserts the words "accuracy", "causes" and
+"predicts" appear nowhere outside the disclaimers. `MIN_GROUP` (20) is the
+floor below which groups are reported and never compared -- two groups of
+nine always differ.
+
+**Not mature and unavailable stay in the denominator.** Dropping them would
+condition every figure on the token still being quotable, which correlates
+with the outcome. The `denominator` sentence on each group says how many
+were excluded and why they are not.
+
+**The coverage denominator is the AXIS COUNT and never moves.** Nine, always.
+A figure whose denominator moved with the data would not be comparable
+between two scans, which is the only thing it is for.
+
+**Versions are never pooled.** Every report filters to one
+`ASSESSMENT_VERSION`; two versions are two sets of rules.
+
+### The three axes that read UNKNOWN on every scan for a release
+
+None of them errored, and coverage sat at 63% looking merely imperfect:
+
+- **EARLY_ENTRY** read `discovery_wallets.early_entry`, a WALLET-level score
+  needing three priced entries across tokens, so it is NULL for almost every
+  holder. The per-holder `entry_ts`/`entry_mcap` for the scanned token were
+  already in `token_metrics.scan` on the same row, unread. v2 reads those and
+  names which clock it measured against -- chain launch, first recorded
+  trade, or nothing.
+- **FUNDING** and **COORDINATION** were computed for the token's DEPLOYER
+  while describing themselves as being about the holders. Most deployers have
+  no funding edge. `sources.holder_evidence` asks about the wallets the scan
+  actually found, in two bounded queries.
+
+**The .211 observation columns had no writer.** `funding_edges.first_observed`
+and `wallet_relationships.first_observed` were added and never wired, so they
+filled in never rather than going forward -- a claim the .211 report made and
+that was wrong. `first_observed` is written once and never moved (only
+`last_observed` advances); `derivation_version` records which rule drew a
+link. Rows written earlier keep NULL and stay out of the KNOWLEDGE world.
+
+**A calibration candidate applies nothing.** `calibrate()` records what a
+different threshold would have SEEN -- which observations move across the
+line and what their outcomes were. It cannot say which line is better,
+because that needs a loss function nobody has written down, and moving one
+is a person editing the constant in `learning/scan.py`.
+
+**The case benchmark has no score.** Readings and outcomes side by side, with
+the operator's claim marked as a claim. A tick or a cross would need a
+decision rule nobody has stated, and inventing one would be the exercise
+answering its own question.
+
+**`.row-actions` is `flex-wrap: nowrap`** -- it is for controls inside a table
+cell. Ten metric names in one pushed the page 350px past the viewport at
+every width. Page-level filters use `Segmented`.

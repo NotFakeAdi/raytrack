@@ -166,6 +166,22 @@ def exercise(now: int) -> dict:
     got_case = dbe.scalar("SELECT MIN(id) AS n FROM learning_cases",
                           default=1) or 1
     lcases.detail(got_case)
+
+    # Phase 4.75: evaluation, the reports and the shadow calibrations.
+    from learning import validate as lvalidate
+
+    for _ in range(4):
+        if not lvalidate.evaluate_pass(limit=100).get("read"):
+            break
+    lvalidate.verdict_report()
+    lvalidate.axis_report()
+    lvalidate.coverage_report()
+    lvalidate.health()
+    for setting in lvalidate.SETTINGS:
+        lvalidate.calibrate(setting)
+    lvalidate.candidates()
+    lcases.benchmark(got_case)
+    lcases.benchmark_batch(limit=10)
     asyncio.run(lworker.pass_once())
     lworker.health()
 
@@ -206,6 +222,8 @@ def exercise(now: int) -> dict:
             url += f"?example_id={example_id}"
         elif url.endswith("/learning/scan"):
             url += f"?run_id={dbe.scalar('SELECT MIN(id) AS n FROM discovery_runs', default=1) or 1}"
+        elif url.endswith("/learning/case/benchmark"):
+            url += f"?case_id={dbe.scalar('SELECT MIN(id) AS n FROM learning_cases', default=1) or 1}"
         elif url.endswith("/learning/case"):
             url += f"?case_id={dbe.scalar('SELECT MIN(id) AS n FROM learning_cases', default=1) or 1}"
         got = client.get(url, headers=head)

@@ -16,6 +16,46 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.24.212",
+        "headline": "The bot now checks what its own readings were followed by",
+        "added": [
+            "<b>What each scan reading was followed by, side by side.</b> "
+            "For every scan it has read, the bot now records what happened "
+            "afterwards next to what it said at the time — as a separate "
+            "record, so the original reading can never be quietly improved "
+            "once the answer is known.",
+            "<b>Every figure comes with how many it is based on.</b> A "
+            "median over eleven scans and one over eleven hundred are "
+            "different claims, and groups too small to compare are shown "
+            "and left uncompared rather than being turned into a "
+            "percentage.",
+            "<b>Three kinds of evidence it was silently never finding.</b> "
+            "How early the holders got in, who had funded them, and whether "
+            "they were connected to each other came back blank on every "
+            "single scan — two of them because the bot was checking the "
+            "wrong address. It now reads what it had already recorded.",
+        ],
+        "fixed": [
+            "<b>It was not recording when it learned about a transfer.</b> "
+            "The column existed and nothing ever wrote to it, so a transfer "
+            "the bot read months later was indistinguishable from one it "
+            "watched happen. New transfers and new links now record both "
+            "when they happened and when the bot first saw them.",
+        ],
+        "known": [
+            "Nothing here changes an alert, and there is no setting that "
+            "would let it. Threshold experiments are recorded and never "
+            "applied.",
+            "Older transfers and links have no record of when the bot "
+            "learned them, and none is invented for them — they stay "
+            "unusable for describing a past moment. That fills in going "
+            "forward only.",
+            "There is no accuracy number anywhere, because 'right' is not "
+            "defined for a price move without first picking a threshold, "
+            "and picking one would make the answer up.",
+        ],
+    },
+    {
         "version": "2026.09.24.211",
         "headline": "Every scan is now something the bot can learn from",
         "added": [

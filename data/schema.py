@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 31
+SCHEMA_VERSION = 32
 
 
 # --------------------------------------------------------------- reference --
@@ -1897,6 +1897,77 @@ CREATE TABLE IF NOT EXISTS learning_case_links (
 )"""
 
 
+# ---------------------------------- assessment evaluation (v32) ----------
+#
+# What was said at T0, beside what happened afterwards -- as a SEPARATE ROW.
+#
+# The assessment itself is never touched once written. An evaluation that
+# mutated the thing it evaluates would destroy the only property that makes
+# any of this evidence: that the reading existed before the outcome did. So
+# maturing outcomes produce rows here and nothing else.
+#
+# One row per (scan, assessment version, metric, horizon). The verdict and
+# the nine axis states are copied onto it, frozen as they were, because an
+# evaluation has to survive the assessment being superseded by a later
+# version -- and because a report that re-read the axes from the assessment
+# would silently change when the assessment rules did.
+TABLES["assessment_evaluations"] = """
+CREATE TABLE IF NOT EXISTS assessment_evaluations (
+  chain         TEXT_ NOT NULL,
+  run_id        INT_ NOT NULL,
+  version       INT_ NOT NULL,
+  metric        TEXT_ NOT NULL,
+  horizon       TEXT_ NOT NULL,
+  token         TEXT_,
+  example_id    INT_,
+  verdict       TEXT_ NOT NULL,
+  axes          JSON_,
+  coverage      REAL_,
+  usable_wallets INT_,
+  value         REAL_,
+  reference     REAL_,
+  observed      REAL_,
+  samples       INT_,
+  maturity      TEXT_ NOT NULL,
+  data_state    TEXT_ NOT NULL,
+  source        TEXT_,
+  reference_ts  INT_ NOT NULL,
+  due_ts        INT_,
+  outcome_ts    INT_,
+  evaluated_at  INT_ NOT NULL,
+  evaluator     INT_ NOT NULL DEFAULT 1,
+  PRIMARY KEY (chain, run_id, version, metric, horizon)
+)"""
+
+# A threshold somebody might change, measured against the population it
+# would have changed -- and NEVER applied.
+#
+# There is no promote route and no ACTIVE state. A calibration row says what
+# the rule would have done differently and what the outcomes were on both
+# sides of the line; turning that into a production change is a decision a
+# person makes by editing the constant, not something this table can do.
+TABLES["calibration_candidates"] = """
+CREATE TABLE IF NOT EXISTS calibration_candidates (
+  id             PK_,
+  candidate_key  TEXT_ NOT NULL UNIQUE,
+  setting        TEXT_ NOT NULL,
+  current_value  REAL_,
+  candidate_value REAL_,
+  metric         TEXT_ NOT NULL,
+  horizon        TEXT_ NOT NULL,
+  population     TEXT_ NOT NULL,
+  affected       INT_ NOT NULL,
+  sample_current INT_ NOT NULL,
+  sample_candidate INT_ NOT NULL,
+  current_summary JSON_,
+  candidate_summary JSON_,
+  verdict        TEXT_ NOT NULL,
+  why            TEXT_,
+  applied        BOOL_ NOT NULL DEFAULT 0,
+  computed_at    INT_ NOT NULL
+)"""
+
+
 INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_wallets_chain ON wallets(chain)",
     "CREATE INDEX IF NOT EXISTS ix_tokens_chain ON tokens(chain)",
@@ -1959,6 +2030,11 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_lcase_token ON learning_cases(chain, token)",
     "CREATE INDEX IF NOT EXISTS ix_lcase_status ON learning_cases(status, case_type)",
     "CREATE INDEX IF NOT EXISTS ix_lcaselink_case ON learning_case_links(case_id, kind)",
+    # Evaluation. Every one of these serves a report the dashboard makes.
+    "CREATE INDEX IF NOT EXISTS ix_aeval_verdict ON assessment_evaluations(metric, horizon, verdict)",
+    "CREATE INDEX IF NOT EXISTS ix_aeval_run ON assessment_evaluations(run_id, version)",
+    "CREATE INDEX IF NOT EXISTS ix_aeval_mature ON assessment_evaluations(maturity, reference_ts)",
+    "CREATE INDEX IF NOT EXISTS ix_calib_setting ON calibration_candidates(setting, computed_at)",
     "CREATE INDEX IF NOT EXISTS ix_auto_events_ts ON autonomous_events(chain, ts)",
     "CREATE INDEX IF NOT EXISTS ix_auto_events_state ON autonomous_events(state, priority)",
     "CREATE INDEX IF NOT EXISTS ix_auto_events_token ON autonomous_events(chain, token)",

@@ -130,12 +130,18 @@ def build(now=None, *, wallets=40, tokens=24, per_wallet=14):
         wallet = addr("LW", w)
         funder = addr("LF", w % 7)
         at = now - (58 - (w % 50)) * DAY
+        # Through the REAL writer, so the row gets the observation stamp a
+        # live edge gets. Inserted directly it has none, which is correct
+        # for a pre-.212 row and makes the whole funding axis UNKNOWN --
+        # honest, and useless for exercising the path.
+        repo.record_funding(CHAIN, {"src": funder, "dst": wallet,
+                                    "sig": f"lfund{w}", "ts": at,
+                                    "usd": 1500.0, "asset": "SOL",
+                                    "amount": 10.0})
         dbe.execute(
-            "INSERT INTO funding_edges(chain,src,dst,asset,amount,usd,"
-            "tx_hash,ts,confidence,is_exchange) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (CHAIN, funder, wallet, "SOL", 10.0, 1500.0, f"lfund{w}", at,
-             "high", 0), write=True)
+            "UPDATE funding_edges SET first_observed=?, last_observed=? "
+            "WHERE chain=? AND tx_hash=?",
+            (at + 60, at + 60, CHAIN, f"lfund{w}"), write=True)
         made["funding"] += 1
         for k in range(per_wallet):
             token = addr("LT", (w + k) % tokens)
@@ -146,6 +152,21 @@ def build(now=None, *, wallets=40, tokens=24, per_wallet=14):
                    side="buy" if k % 4 else "sell",
                    price=0.05 + 0.001 * ((w + k) % tokens), tag=f"{w}")
             made["trades"] += 1
+
+    # A handful of relationships between wallets that share a funder, drawn
+    # the real way and stamped as observed back then -- otherwise the
+    # coordination axis has nothing it may look at.
+    from intel import relations as _rel
+
+    for f in range(7):
+        kids = [addr("LW", w) for w in range(wallets) if w % 7 == f][:4]
+        for i in range(len(kids)):
+            for j in range(i + 1, len(kids)):
+                _rel.record(CHAIN, kids[i], kids[j], kind="shared_funder",
+                            score=0.7, confidence="medium",
+                            evidence={"funder": addr("LF", f)})
+    dbe.execute("UPDATE wallet_relationships SET first_observed=?",
+                (now - 57 * DAY,), write=True)
 
     # Observations: one per wallet trade moment, which is what the engine
     # would have produced watching the same feed.

@@ -88,14 +88,35 @@ def record(chain: str, a: str, b: str, kind: str, score: float,
         score *= 100.0
     score = round(max(0.0, min(100.0, score)), 1)
     wa, wb = _pair(chain, a, b)
+    now = int(time.time())
+    # `updated_at` moves every time the link is re-derived, so it says when
+    # the row was last touched and NOT when the link was first drawn -- which
+    # is why the point-in-time layer can only ever read this table as
+    # PARTIAL. `first_observed` is the stamp that does answer it, written
+    # once and never moved: the DO UPDATE clause deliberately leaves it
+    # alone. .211 added the column and no writer, so it stayed NULL on every
+    # row including new ones.
+    #
+    # `derivation_version` records WHICH RULE drew it. A relationship drawn
+    # by one version of the curve and one drawn by the next are not the same
+    # claim, and a reader comparing them without knowing that is comparing
+    # two things.
     engine.execute(
         "INSERT INTO wallet_relationships(chain,wallet_a,wallet_b,kind,score,"
-        "confidence,evidence,updated_at) VALUES(?,?,?,?,?,?,?,?) "
+        "confidence,evidence,updated_at,first_observed,derivation_version) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT (chain,wallet_a,wallet_b,kind) DO UPDATE SET "
         "score=excluded.score, confidence=excluded.confidence, "
-        "evidence=excluded.evidence, updated_at=excluded.updated_at",
+        "evidence=excluded.evidence, updated_at=excluded.updated_at, "
+        "derivation_version=excluded.derivation_version",
         (chain, wa, wb, kind, score, confidence,
-         engine.encode(evidence), int(time.time())), write=True)
+         engine.encode(evidence), now, now, DERIVATION_VERSION), write=True)
+
+
+# Bumped when a rule that DRAWS a relationship changes. Two links written
+# under different versions are different claims, and the column is how a
+# later reader can tell without guessing from a date.
+DERIVATION_VERSION = 1
 
 
 def funder_strength(chain: str, src: str, fan_out: int) -> dict | None:

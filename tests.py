@@ -35180,7 +35180,7 @@ def test_a_feature_cannot_see_a_trade_that_had_not_happened_yet():
 
 def test_a_future_funding_edge_and_a_future_deployment_stay_invisible():
     from data import engine as dbe
-    from learning import features as lf
+    from learning import contract as lc, features as lf
     from learning.cutoff import Cutoff
 
     now = _learning_store("l_future_edges")
@@ -35199,7 +35199,22 @@ def test_a_future_funding_edge_and_a_future_deployment_stay_invisible():
              "pool_created"), write=True)
 
     cut = Cutoff(as_of=now - 5 * 86400)
-    check("only the earlier funding edge is visible",
+    # These two edges were inserted directly, with no observation stamp --
+    # which is every funding row written before .212. In the KNOWLEDGE world
+    # neither can be placed in time, so BOTH are excluded rather than dated
+    # from chain time. That is a stricter answer than this test originally
+    # asserted, and a better one.
+    check("an edge with no observation stamp cannot be placed in time",
+          lf.funding(cut, "solana", w).payload["edges"], None)
+    check("and the market world can still place them on chain",
+          lf.funding(Cutoff(as_of=now - 5 * 86400, world=lc.AS_OF_MARKET),
+                     "solana", w).payload["edges"], 1)
+
+    # Stamped the way the live writer stamps them, only the earlier one is
+    # visible at a cutoff between the two.
+    dbe.execute("UPDATE funding_edges SET first_observed=ts+60", (),
+                write=True)
+    check("a stamped edge is visible up to its own stamp",
           lf.funding(cut, "solana", w).payload["edges"], 1)
     check("and only the earlier deployment",
           lf.deployer(cut, "solana", dep).payload["prior_deployments"], 1)
@@ -36671,6 +36686,736 @@ def test_scan_examples_are_a_third_population_and_are_never_pooled_silently():
     check("and the origins are distinct columns",
           dbe.scalar("SELECT COUNT(DISTINCT origin) FROM learning_examples",
                      default=0) >= 1, True)
+
+
+# ============================================================================
+# Phase 4.75: what was said at T0, beside what happened.
+#
+# The assessment is never touched; maturing outcomes produce evaluation rows
+# and nothing else. Most of what follows is about DESCRIPTION rather than
+# arithmetic -- the ways this layer could quietly start claiming accuracy,
+# causality, or a finding from eleven observations.
+# ============================================================================
+
+
+def _eval_store(name: str):
+    import os
+    import tempfile
+    import time
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), f"{name}.db"))
+    return int(time.time())
+
+
+def _eval_scan(token: str, now: int, *, holders=20, at=None, liq=64_000.0):
+    """A recorded scan, back-dated so its horizons can actually close."""
+    from data import engine as dbe
+    from services import wallet_discovery as wd
+
+    rid = wd.record_scan({
+        "token": {"chain": "solana", "mint": token, "symbol": "EV"},
+        "market": {"marketCap": 800_000.0, "liquidityUsd": liq,
+                   "priceUsd": 0.08},
+        "stats": {"uniqueOwners": holders, "apiCalls": 3},
+        "holders": [{"owner": "eW%s" % str(i).zfill(41), "rank": i + 1,
+                     "positionUsd": 900.0, "usdTotal": 60_000.0,
+                     "usdKnown": True, "txCount": 30, "buys": 12, "sells": 4,
+                     "entryMcap": 200_000.0, "entryTs": now - 20 * 86400,
+                     "entryHow": "buy", "notable": i < 6}
+                    for i in range(holders)]},
+        source="TELEGRAM", identity={"telegram_id": 1, "chat_id": -1})
+    if rid and at:
+        dbe.execute("UPDATE discovery_runs SET started_at=?, finished_at=? "
+                    "WHERE id=?", (at - 30, at, rid), write=True)
+        dbe.execute("UPDATE discovery_wallets SET observed_at=? WHERE run_id=?",
+                    (at, rid), write=True)
+    return rid
+
+
+def test_an_assessment_is_never_touched_by_the_outcome_that_follows_it():
+    """The one property that makes any of this evidence.
+
+    A reading that could change after the outcome arrived is not a record of
+    what was said beforehand. So maturing outcomes write rows in
+    `assessment_evaluations` and the assessment is left exactly as it was --
+    byte for byte, including its coverage and its axis states.
+    """
+    from data import engine as dbe
+    from learning import dataset as ld, scan as ls, validate as lv
+    import tests_learning_fixtures as fx
+
+    now = _eval_store("ev_immutable")
+    fx.build(now, wallets=12, tokens=8, per_wallet=10)
+    rid = _eval_scan(fx.addr("LT", 2), now, at=now - 20 * 86400)
+    ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
+    ld.assess_pass(limit=20)
+    ld.outcome_pass(limit=50)
+
+    before = dict(dbe.one("SELECT * FROM scan_assessments WHERE run_id=?",
+                          (rid,)) or {})
+    got = lv.evaluate_pass(limit=50)
+    check("the evaluation wrote rows", got.get("written") > 0, True)
+
+    after = dict(dbe.one("SELECT * FROM scan_assessments WHERE run_id=?",
+                         (rid,)) or {})
+    check("the assessment is unchanged, field for field", before, after)
+    check("and there is still exactly one of it",
+          dbe.scalar("SELECT COUNT(*) FROM scan_assessments WHERE run_id=?",
+                     (rid,), default=0), 1)
+    check("the evaluation lives in its own table",
+          dbe.scalar("SELECT COUNT(*) FROM assessment_evaluations "
+                     "WHERE run_id=?", (rid,), default=0) > 0, True)
+    check("and it names the version it evaluated",
+          dbe.scalar("SELECT DISTINCT version FROM assessment_evaluations "
+                     "WHERE run_id=?", (rid,), default=None),
+          ls.ASSESSMENT_VERSION)
+
+
+def test_a_matured_evaluation_is_never_recomputed():
+    """A settled row that moved would let a report drift under its reader."""
+    from data import engine as dbe
+    from learning import contract as lc, dataset as ld, validate as lv
+    import tests_learning_fixtures as fx
+
+    now = _eval_store("ev_idempotent")
+    fx.build(now, wallets=12, tokens=8, per_wallet=10)
+    _eval_scan(fx.addr("LT", 3), now, at=now - 20 * 86400)
+    ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
+    ld.assess_pass(limit=20)
+    ld.outcome_pass(limit=50)
+    lv.evaluate_pass(limit=50)
+
+    mature = [dict(r) for r in (dbe.query(
+        "SELECT run_id, metric, horizon, value, maturity FROM "
+        "assessment_evaluations WHERE maturity=? ORDER BY metric, horizon",
+        (lc.MATURE,)) or [])]
+    check("something matured", len(mature) > 0, True)
+
+    # Move the underlying outcome. A settled evaluation must not follow it.
+    dbe.execute("UPDATE learning_outcomes SET value=999.0", (), write=True)
+    lv.evaluate_pass(limit=50)
+    after = [dict(r) for r in (dbe.query(
+        "SELECT run_id, metric, horizon, value, maturity FROM "
+        "assessment_evaluations WHERE maturity=? ORDER BY metric, horizon",
+        (lc.MATURE,)) or [])]
+    check("the matured evaluations did not move", mature, after)
+    check("and none of them took the new value",
+          any(r["value"] == 999.0 for r in after), False)
+
+
+def test_an_immature_horizon_is_never_scored_as_a_failure():
+    """NOT_MATURE is a wait. It is not a zero and it is not a bad result.
+
+    It also stays in the denominator: a report that quietly dropped the
+    unfinished horizons would compute a rate over the tokens that happened
+    to be quotable, which is close to the outcome being measured.
+    """
+    from data import engine as dbe
+    from learning import contract as lc, dataset as ld, validate as lv
+    import tests_learning_fixtures as fx
+
+    now = _eval_store("ev_immature")
+    fx.build(now, wallets=12, tokens=8, per_wallet=10)
+    _eval_scan(fx.addr("LT", 1), now, at=now - 60)      # a minute ago
+    ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
+    ld.assess_pass(limit=20)
+    ld.outcome_pass(limit=50)
+    lv.evaluate_pass(limit=50)
+
+    rows = dbe.query("SELECT maturity, value FROM assessment_evaluations "
+                     "WHERE horizon='24h'") or []
+    check("the 24h horizon is recorded", len(rows) > 0, True)
+    check("as not mature",
+          all(r["maturity"] == lc.M_NOT_MATURE for r in rows), True)
+    check("with no value invented for it",
+          all(r["value"] is None for r in rows), True)
+
+    report = lv.verdict_report(horizon="24h")
+    for verdict, g in (report.get("by_verdict") or {}).items():
+        check(f"{verdict} counts the unfinished ones in its denominator",
+              g["observations"] >= g["not_mature"], True)
+        check(f"{verdict} measured nothing yet", g.get("sample", 0), 0)
+        check(f"{verdict} says why the two numbers differ",
+              "not yet mature" in (g.get("denominator") or ""), True)
+
+
+def test_an_unavailable_outcome_stays_in_the_report():
+    """A token nothing would quote is a fact about coverage.
+
+    Dropping those rows would condition every figure on the token still
+    being quotable -- which correlates with the outcome, so the surviving
+    numbers would look better than the truth.
+    """
+    from data import engine as dbe
+    from learning import contract as lc, validate as lv
+
+    now = _eval_store("ev_unavailable")
+    dbe.execute(
+        "INSERT INTO assessment_evaluations(chain,run_id,version,metric,"
+        "horizon,verdict,maturity,data_state,reference_ts,evaluated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?)",
+        ("solana", 1, 1, "forward_return_pct", "24h", "CAUTION",
+         lc.M_UNAVAILABLE, lc.UNAVAILABLE, now - 86400 * 3, now), write=True)
+    dbe.execute(
+        "INSERT INTO assessment_evaluations(chain,run_id,version,metric,"
+        "horizon,verdict,value,maturity,data_state,reference_ts,evaluated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        ("solana", 2, 1, "forward_return_pct", "24h", "CAUTION", 12.0,
+         lc.MATURE, lc.AVAILABLE, now - 86400 * 3, now), write=True)
+
+    got = lv.verdict_report(version=1)
+    g = (got.get("by_verdict") or {}).get("CAUTION") or {}
+    check("both observations are counted", g.get("observations"), 2)
+    check("the unquotable one is visible", g.get("unavailable"), 1)
+    check("only the measured one is in the distribution", g.get("sample"), 1)
+    check("and the denominator explains the gap",
+          "unquotable are NOT excluded" in (g.get("denominator") or ""), True)
+
+
+def test_a_group_too_small_to_compare_is_reported_and_not_compared():
+    """Two groups of nine always differ. That is not a finding."""
+    from data import engine as dbe
+    from learning import contract as lc, validate as lv
+
+    now = _eval_store("ev_thin")
+    for i in range(9):
+        dbe.execute(
+            "INSERT INTO assessment_evaluations(chain,run_id,version,metric,"
+            "horizon,verdict,value,maturity,data_state,reference_ts,"
+            "evaluated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            ("solana", i, 1, "forward_return_pct", "24h",
+             "FAVORABLE_EVIDENCE" if i % 2 else "CAUTION", float(i),
+             lc.MATURE, lc.AVAILABLE, now - 86400 * 3, now), write=True)
+
+    got = lv.verdict_report(version=1)
+    check("nothing reaches the comparison floor", got["comparable_groups"], [])
+    check("so no comparison is offered", got["comparison_possible"], False)
+    check("and it says why", "always differ" in got["why_not_comparable"],
+          True)
+    check("the groups are still reported",
+          sorted(got["by_verdict"]), ["CAUTION", "FAVORABLE_EVIDENCE"])
+    for verdict, g in got["by_verdict"].items():
+        check(f"{verdict} carries its own sample", "sample" in g, True)
+        check(f"{verdict} is marked insufficient", g.get("state"),
+              lc.INSUFFICIENT)
+
+
+def test_no_report_claims_accuracy_or_causation():
+    """The two words this layer must never accidentally start using."""
+    from data import engine as dbe
+    from learning import contract as lc, validate as lv
+
+    now = _eval_store("ev_language")
+    for i in range(25):
+        dbe.execute(
+            "INSERT INTO assessment_evaluations(chain,run_id,version,metric,"
+            "horizon,verdict,value,maturity,data_state,reference_ts,"
+            "evaluated_at,axes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("solana", i, 1, "forward_return_pct", "24h", "CAUTION",
+             float(i - 12), lc.MATURE, lc.AVAILABLE, now - 86400 * 3, now,
+             engine_encode_states()), write=True)
+
+    for report in (lv.verdict_report(version=1), lv.axis_report(version=1)):
+        # The disclaimers are excluded from the scan: `not_accuracy` says the
+        # word in order to deny it, and a check that tripped on its own
+        # denial would push the next person to delete the denial.
+        scanned = {k: v for k, v in report.items()
+                   if k not in ("not_accuracy", "observational")}
+        blob = str(scanned).lower()
+        for word in ("accuracy", "accurate", "causes", "caused by",
+                     "predicts", "predictive", "proves"):
+            check(f"the report never claims {word!r}", word in blob, False)
+        check("it says it is observational",
+              "not a causal" in (report.get("observational") or ""), True)
+        check("and that it is not an accuracy rate",
+              "not an accuracy rate" in (report.get("not_accuracy") or ""),
+              True)
+
+    # And every reported group carries a sample.
+    got = lv.verdict_report(version=1)
+    for verdict, g in got["by_verdict"].items():
+        check(f"{verdict} has a sample count", isinstance(g.get("sample"),
+                                                          int), True)
+        check(f"{verdict} has a denominator sentence",
+              len(g.get("denominator") or "") > 20, True)
+
+
+def engine_encode_states():
+    from data import engine
+    from learning import scan as ls
+    return engine.encode({a: ls.AX_NEUTRAL for a in ls.AXES})
+
+
+def test_an_unknown_axis_is_counted_as_coverage_not_as_a_state_to_compare():
+    from data import engine as dbe
+    from learning import contract as lc, scan as ls, validate as lv
+
+    now = _eval_store("ev_axis_unknown")
+    from data import engine
+    for i in range(30):
+        states = {a: ls.AX_NEUTRAL for a in ls.AXES}
+        states[ls.A_FUNDING] = ls.AX_UNKNOWN
+        dbe.execute(
+            "INSERT INTO assessment_evaluations(chain,run_id,version,metric,"
+            "horizon,verdict,value,maturity,data_state,reference_ts,"
+            "evaluated_at,axes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("solana", i, 1, "forward_return_pct", "24h", "CAUTION",
+             float(i), lc.MATURE, lc.AVAILABLE, now - 86400 * 3, now,
+             engine.encode(states)), write=True)
+
+    got = lv.axis_report(version=1)
+    funding = got["by_axis"][ls.A_FUNDING]
+    check("the unknown axis is counted as unknown", funding["unknown"], 30)
+    check("and none of it as usable", funding["usable"], 0)
+    check("its usable share is zero, not absent", funding["usable_share"],
+          0.0)
+    check("the report says unknown is not adverse",
+          "never folded into an adverse group" in
+          got["unknown_is_not_adverse"], True)
+
+    other = got["by_axis"][ls.A_LIQUIDITY]
+    check("a known axis is counted as usable", other["usable"], 30)
+
+
+def test_the_coverage_denominator_is_fixed_at_nine():
+    """A figure whose denominator moves with the data is not comparable.
+
+    One scan answering four axes out of nine and another answering four out
+    of five are different facts, and a percentage that hid which was which
+    would be worse than no percentage.
+    """
+    from data import engine as dbe
+    from learning import scan as ls, validate as lv
+
+    now = _eval_store("ev_denominator")
+    from data import engine
+    # A scan where most axes could not be answered at all.
+    thin = [{"axis": a, "state": ls.AX_UNKNOWN} for a in ls.AXES[:6]]
+    thin += [{"axis": a, "state": ls.AX_NEUTRAL} for a in ls.AXES[6:]]
+    dbe.execute(
+        "INSERT INTO scan_assessments(run_id,chain,token,version,"
+        "reference_ts,assessment,axes,coverage,data_state,computed_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (1, "solana", "T" + "t" * 43, 1, now - 86400, "INSUFFICIENT_EVIDENCE",
+         engine.encode(thin), 3 / 9, "PARTIAL", now), write=True)
+
+    got = lv.coverage_report(version=1)
+    check("the denominator is the axis count", got["axes_total"], len(ls.AXES))
+    check("which is nine", len(ls.AXES), 9)
+    check("and it is described as fixed",
+          "never moves with the data" in got["denominator"], True)
+    check("every axis appears, answered or not",
+          sorted(got["by_axis"]), sorted(ls.AXES))
+    check("the unanswered ones are counted",
+          got["by_axis"][ls.AXES[0]]["unknown"], 1)
+
+
+def test_funding_first_observed_is_written_once_and_never_backdated():
+    """.211 added the column and no writer, so it filled in never.
+
+    `first_observed` says when THIS BOT saw the hop, which `ts` cannot: on a
+    backfilled edge the two are months apart. Seeing the same hop again
+    advances `last_observed` and must leave `first_observed` exactly where
+    it was -- otherwise the record of when the bot learned something moves
+    every time it is reminded.
+    """
+    import time as _time
+
+    from data import engine as dbe, repo
+
+    now = _eval_store("ev_funding_stamp")
+    chain_ts = now - 90 * 86400
+    repo.record_funding("solana", {"src": "F" + "f" * 43, "dst": "D" + "d" * 43,
+                                   "sig": "s1", "ts": chain_ts, "usd": 10})
+    first = dict(dbe.one("SELECT ts, first_observed, last_observed "
+                         "FROM funding_edges") or {})
+    check("the chain time is the chain time", first["ts"], chain_ts)
+    check("and the observation time is now, not then",
+          first["first_observed"] > chain_ts, True)
+    check("both stamps start together",
+          first["first_observed"], first["last_observed"])
+
+    _time.sleep(1.1)
+    repo.record_funding("solana", {"src": "F" + "f" * 43, "dst": "D" + "d" * 43,
+                                   "sig": "s1", "ts": chain_ts, "usd": 10})
+    again = dict(dbe.one("SELECT first_observed, last_observed "
+                         "FROM funding_edges") or {})
+    check("first_observed did not move",
+          again["first_observed"], first["first_observed"])
+    check("last_observed advanced",
+          again["last_observed"] > first["last_observed"], True)
+    check("and there is still one edge",
+          dbe.scalar("SELECT COUNT(*) FROM funding_edges", default=0), 1)
+
+    # A row written before .212 keeps NULL, and stays out of the knowledge
+    # world rather than being dated from chain time.
+    dbe.execute("INSERT INTO funding_edges(chain,src,dst,tx_hash,ts,"
+                "confidence) VALUES(?,?,?,?,?,?)",
+                ("solana", "G" + "g" * 43, "D" + "d" * 43, "old", chain_ts,
+                 "high"), write=True)
+    from learning import contract as lc
+    from learning.cutoff import Cutoff
+    got = Cutoff(as_of=now, world=lc.AS_OF_KNOWLEDGE).rows(
+        "funding_edges", "src, first_observed")
+    check("the old row is excluded from the knowledge world", len(got.rows), 1)
+    check("and counted as unplaceable", got.dropped_unplaceable, 1)
+    check("while the market world sees both",
+          len(Cutoff(as_of=now, world=lc.AS_OF_MARKET)
+              .rows("funding_edges", "src").rows), 2)
+
+
+def test_a_relationship_records_when_it_was_first_drawn_and_by_which_rule():
+    """`updated_at` says when the row was last touched, which is not the same.
+
+    A link drawn in March and refreshed today read as a link from today, so
+    the point-in-time layer could never place one. `first_observed` is
+    written once; `derivation_version` says which rule drew it, because two
+    links from two versions of the curve are not the same claim.
+    """
+    import time as _time
+
+    from data import engine as dbe
+    from intel import relations
+
+    now = _eval_store("ev_rel_stamp")
+    relations.record("solana", "A" + "a" * 43, "B" + "b" * 43,
+                     kind="shared_funder", score=0.8, confidence="high",
+                     evidence={})
+    first = dict(dbe.one("SELECT first_observed, updated_at, "
+                         "derivation_version FROM wallet_relationships") or {})
+    check("it records when it was drawn", first["first_observed"] > 0, True)
+    check("and which rule drew it",
+          first["derivation_version"], relations.DERIVATION_VERSION)
+
+    _time.sleep(1.1)
+    relations.record("solana", "A" + "a" * 43, "B" + "b" * 43,
+                     kind="shared_funder", score=0.95, confidence="high",
+                     evidence={})
+    again = dict(dbe.one("SELECT first_observed, updated_at, score "
+                         "FROM wallet_relationships") or {})
+    check("re-deriving does not move when it was first drawn",
+          again["first_observed"], first["first_observed"])
+    check("though the row itself is refreshed",
+          again["updated_at"] > first["updated_at"], True)
+    check("and the score moved with it", again["score"], 95.0)
+
+    dbe.execute("UPDATE wallet_relationships SET first_observed=NULL", (),
+                write=True)
+    from learning import contract as lc
+    from learning.cutoff import Cutoff
+    blind = Cutoff(as_of=now + 60, world=lc.AS_OF_KNOWLEDGE).rows(
+        "wallet_relationships", "wallet_a")
+    check("a link with no stamp cannot be placed in time", len(blind.rows), 0)
+    check("and is reported as unplaceable rather than dropped quietly",
+          blind.dropped_unplaceable, 1)
+
+
+def test_early_entry_reads_the_entry_the_scan_recorded_not_the_future():
+    """It was UNKNOWN on every scan while the evidence sat in the row.
+
+    `early_entry` is a wallet-level score needing three priced entries
+    across tokens, so it is NULL for almost every holder. The per-holder
+    entry timestamp for THIS token was already stored beside it and was
+    never read. Nothing about this reaches forward: the entries are what the
+    scan read, and the reference is bounded at T0.
+    """
+    from learning import dataset as ld, scan as ls
+    import tests_learning_fixtures as fx
+
+    now = _eval_store("ev_entry")
+    fx.build(now, wallets=14, tokens=10, per_wallet=10)
+    at = now - 20 * 86400
+    rid = _eval_scan(fx.addr("LT", 4), now, at=at)
+    ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
+    ld.assess_pass(limit=20)
+
+    stored = ls.stored(rid) or {}
+    entry = [a for a in (stored.get("axes") or [])
+             if a["axis"] == ls.A_ENTRY]
+    check("the entry axis exists", len(entry), 1)
+    axis = entry[0]
+    check("and it is no longer unknown", axis["state"] != ls.AX_UNKNOWN, True)
+    check("it read the holders' own entries", axis["sample"] > 0, True)
+    check("and names what it measured them against",
+          "measured against" in (axis["provenance"] or ""), True)
+
+    run = ls.scan_facts(rid)
+    entries = [w for w in run["wallets"] if (w.get("entry") or {}).get("entry_ts")]
+    check("every entry it used predates the scan",
+          all(int(w["entry"]["entry_ts"]) <= at for w in entries), True)
+
+
+def test_funding_and_coordination_ask_about_the_holders_not_the_deployer():
+    """The axes always said holders and were computed from the deployer.
+
+    Most deployers have no funding edge, so both read UNKNOWN on every scan
+    while the holders' own edges sat unread -- a hundred per cent missing
+    coverage caused entirely by asking about the wrong address.
+    """
+    from learning import scan as ls, sources as lsrc
+    from learning.cutoff import Cutoff
+    from data import engine as dbe, repo
+    import tests_learning_fixtures as fx
+
+    now = _eval_store("ev_holder_evidence")
+    fx.build(now, wallets=14, tokens=10, per_wallet=10)
+    at = now - 20 * 86400
+    holders = ["eW%s" % str(i).zfill(41) for i in range(6)]
+    for i, w in enumerate(holders):
+        repo.record_funding("solana", {"src": "eF" + "f" * 42, "dst": w,
+                                       "sig": f"ef{i}", "ts": at - 86400,
+                                       "usd": 500})
+    dbe.execute("UPDATE funding_edges SET first_observed=?, last_observed=? "
+                "WHERE src=?", (at - 86000, at - 86000, "eF" + "f" * 42),
+                write=True)
+
+    got = lsrc.holder_evidence(Cutoff(as_of=at), "solana", holders)
+    check("every holder was checked", got["funding"]["checked"], 6)
+    check("and their funding was found", got["funding"]["funded"], 6)
+    check("a funder paying several of them is reported",
+          got["funding"]["shared_funders"], 1)
+
+    axis = ls._funding_axis(got["funding"])
+    check("so the axis is no longer unknown", axis["state"] != ls.AX_UNKNOWN,
+          True)
+    check("and it says how many holders it checked", axis["sample"], 6)
+
+    # An edge the bot learned AFTER the scan is invisible to it.
+    repo.record_funding("solana", {"src": "eG" + "g" * 42,
+                                   "dst": holders[0], "sig": "later",
+                                   "ts": at - 100, "usd": 900})
+    later = lsrc.holder_evidence(Cutoff(as_of=at), "solana", holders)
+    check("a later-learned edge does not reach an earlier moment",
+          later["funding"]["edges"], got["funding"]["edges"])
+
+
+def test_a_calibration_candidate_cannot_change_a_production_threshold():
+    """It says what a different line would have SEEN. It moves nothing."""
+    from data import engine as dbe
+    from learning import contract as lc, scan as ls, validate as lv
+
+    now = _eval_store("ev_calibration")
+    before_coverage = ls.MIN_COVERAGE_FOR_A_VERDICT
+    before_wallets = ls.MIN_WALLETS_FOR_A_VERDICT
+    for i in range(40):
+        dbe.execute(
+            "INSERT INTO assessment_evaluations(chain,run_id,version,metric,"
+            "horizon,verdict,value,maturity,data_state,reference_ts,"
+            "evaluated_at,coverage,usable_wallets) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("solana", i, 1, "forward_return_pct", "24h", "CAUTION",
+             float(i - 20), lc.MATURE, lc.AVAILABLE, now - 86400 * 3, now,
+             0.3 + (i % 7) * 0.1, 2 + (i % 9)), write=True)
+
+    got = lv.calibrate("MIN_COVERAGE_FOR_A_VERDICT")
+    check("candidates were recorded", got.get("written") > 0, True)
+    check("and none is applied", got.get("applied"), False)
+    check("it says so in the document",
+          "no route that does it" in (got.get("never_applied") or ""), True)
+    check("and admits it cannot rank them",
+          "cannot rank" in (got.get("cannot_say_better") or ""), True)
+
+    check("the production coverage floor is untouched",
+          ls.MIN_COVERAGE_FOR_A_VERDICT, before_coverage)
+    check("and so is the wallet floor",
+          ls.MIN_WALLETS_FOR_A_VERDICT, before_wallets)
+    check("every stored candidate is marked unapplied",
+          dbe.scalar("SELECT COUNT(*) FROM calibration_candidates "
+                     "WHERE applied<>0", default=0), 0)
+
+    refused = lv.calibrate("SOMETHING_ELSE")
+    check("a setting this layer will not experiment on is refused",
+          refused.get("written"), 0)
+
+
+def test_two_assessment_versions_are_never_pooled():
+    """Different rules. A rate across both describes a reading nothing made."""
+    from data import engine as dbe
+    from learning import contract as lc, scan as ls, validate as lv
+
+    now = _eval_store("ev_versions")
+    for version, verdict, value in ((1, "CAUTION", -5.0),
+                                    (2, "FAVORABLE_EVIDENCE", 25.0)):
+        for i in range(25):
+            dbe.execute(
+                "INSERT INTO assessment_evaluations(chain,run_id,version,"
+                "metric,horizon,verdict,value,maturity,data_state,"
+                "reference_ts,evaluated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                ("solana", i, version, "forward_return_pct", "24h", verdict,
+                 value, lc.MATURE, lc.AVAILABLE, now - 86400 * 3, now),
+                write=True)
+
+    v1 = lv.verdict_report(version=1)
+    v2 = lv.verdict_report(version=2)
+    check("version 1 sees only its own", sorted(v1["by_verdict"]),
+          ["CAUTION"])
+    check("version 2 sees only its own", sorted(v2["by_verdict"]),
+          ["FAVORABLE_EVIDENCE"])
+    check("each says which version it is", v1["assessment_version"], 1)
+    check("and the document says they are not pooled",
+          "another set of rules" in v1["versions_are_not_pooled"], True)
+    check("the default is the current version",
+          lv.verdict_report()["assessment_version"], ls.ASSESSMENT_VERSION)
+
+
+def test_a_case_benchmark_reports_readings_and_refuses_to_score_them():
+    """What was said, and what followed. No tick, no cross, no rate."""
+    from data import engine as dbe
+    from learning import cases as lcases, dataset as ld, validate as lv
+    import tests_learning_fixtures as fx
+
+    now = _eval_store("ev_benchmark")
+    fx.build(now, wallets=14, tokens=10, per_wallet=10)
+    tok = fx.addr("LT", 5)
+    _eval_scan(tok, now, at=now - 20 * 86400)
+    ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
+    ld.assess_pass(limit=20)
+    ld.outcome_pass(limit=50)
+    lv.evaluate_pass(limit=50)
+
+    lcases.import_cases(f"solana,{tok},FAILED_CASE,pool drained",
+                        author="aditya", annotated_at=now)
+    lcases.run_batch()
+    cid = dbe.scalar("SELECT id FROM learning_cases WHERE token=?", (tok,),
+                     default=0)
+
+    got = lcases.benchmark(cid)
+    check("the readings are listed", got["readings_total"] > 0, True)
+    check("the ones before the label are counted apart",
+          got["readings_before_label"] > 0, True)
+    check("the annotation is marked as a claim",
+          "Not ground truth" in got["annotation"]["is_a_claim"], True)
+    check("and never as the answer being scored against",
+          "not treated as the answer" in got["annotation"]["is_a_claim"],
+          True)
+    check("there is no pass or fail", "pass or fail" in got["no_score"], True)
+    check("and no score key at all",
+          any(k in got for k in ("score", "correct", "accuracy")), False)
+
+    batch = lcases.benchmark_batch()
+    check("the batch is bounded", batch["bounded_at"], lcases.MAX_BATCH)
+    check("and refuses to state a rate",
+          "no rate is computed" in batch["no_rate"], True)
+
+
+def test_a_case_annotation_still_cannot_reach_a_benchmark_feature():
+    from learning import cases as lcases
+    from learning.cutoff import Cutoff, Leakage
+
+    now = _eval_store("ev_case_leak")
+    lcases.import_cases("solana,%s,FAILED_CASE,note" % ("eC" + "c" * 42),
+                        author="op")
+    for table in ("learning_cases", "learning_case_links"):
+        refused = False
+        try:
+            Cutoff(as_of=now).rows(table, "*")
+        except Leakage:
+            refused = True
+        check(f"the cutoff still refuses {table}", refused, True)
+
+    from learning import models as M
+    names = " ".join(M.feature_names()).lower()
+    for word in ("case", "annotation", "benchmark"):
+        check(f"no feature is named after {word!r}", word in names, False)
+
+
+def test_the_evaluation_layer_opens_no_socket():
+    import socket
+
+    from learning import cases as lcases, dataset as ld, validate as lv
+    import tests_learning_fixtures as fx
+
+    now = _eval_store("ev_nosocket")
+    fx.build(now, wallets=10, tokens=6, per_wallet=8)
+    _eval_scan(fx.addr("LT", 1), now, at=now - 20 * 86400)
+    ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
+    ld.assess_pass(limit=20)
+    ld.outcome_pass(limit=50)
+    lcases.import_cases("solana,%s,FAILED_CASE,x" % fx.addr("LT", 1),
+                        author="op")
+
+    real = socket.socket
+
+    class _NoNetwork:
+        def __init__(self, *a, **kw):
+            raise AssertionError("the evaluation layer opened a socket")
+
+    socket.socket = _NoNetwork
+    try:
+        got = lv.evaluate_pass(limit=50)
+        lv.verdict_report()
+        lv.axis_report()
+        lv.coverage_report()
+        lv.calibrate("MIN_COVERAGE_FOR_A_VERDICT")
+        lcases.run_batch()
+        lcases.benchmark_batch()
+        check("evaluation ran with the network removed",
+              got.get("written") >= 0, True)
+    except AssertionError as e:
+        check("no socket during evaluation", str(e), "")
+    finally:
+        socket.socket = real
+
+
+def test_the_evaluation_pass_stays_bounded_and_resumable():
+    from learning import dataset as ld, validate as lv
+    import tests_learning_fixtures as fx
+
+    now = _eval_store("ev_bounded")
+    fx.build(now, wallets=12, tokens=8, per_wallet=8)
+    for i in range(8):
+        _eval_scan(fx.addr("LT", i), now, at=now - (20 - i) * 86400)
+    ld.build_pass(limit=50, origin=ld.ORIGIN_SCAN)
+    ld.assess_pass(limit=50)
+    ld.outcome_pass(limit=200)
+
+    check("the pass has a bound", lv.EVAL_PER_PASS <= 200, True)
+    first = lv.evaluate_pass(limit=3)
+    check("and honours a smaller one", first.get("read") <= 3, True)
+    check("it did some work", first.get("runs") > 0, True)
+
+    for _ in range(20):
+        if not lv.evaluate_pass(limit=50).get("read"):
+            break
+    check("every scan was eventually evaluated",
+          lv.health().get("runs"), 8)
+    check("and a further pass finds nothing",
+          lv.evaluate_pass(limit=50).get("written"), 0)
+
+
+def test_the_evaluation_layer_cannot_reach_a_production_alert():
+    """The regression that matters. Nothing in the alert path reads any of it."""
+    import os
+    import re
+
+    roots = ("audit", "flows.py", "commands.py", "services/wallet_discovery.py")
+    offenders = []
+    for root in roots:
+        if os.path.isdir(root):
+            paths = [os.path.join(root, f) for f in os.listdir(root)
+                     if f.endswith(".py")]
+        elif os.path.exists(root):
+            paths = [root]
+        else:
+            continue
+        for path in paths:
+            with open(path, encoding="utf-8", errors="ignore") as fh:
+                body = fh.read()
+            for n, line in enumerate(body.split("\n"), 1):
+                if re.match(r"^(from|import)\s+learning\b", line):
+                    offenders.append(f"{path}:{n}")
+            for table in ("assessment_evaluations", "calibration_candidates",
+                          "scan_assessments"):
+                if table in body:
+                    offenders.append(f"{path}: reads {table}")
+    check("no alert-path module reads an evaluation or a calibration",
+          offenders, [])
+
+    from learning import scan as ls
+    check("the coverage floor is what the code says it is",
+          isinstance(ls.MIN_COVERAGE_FOR_A_VERDICT, float), True)
+    check("and nothing exposes a setter for it",
+          hasattr(ls, "set_min_coverage"), False)
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

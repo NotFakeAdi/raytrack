@@ -68,11 +68,13 @@ SOURCES: dict[str, Source] = {
              "KNOWLEDGE world they are UNKNOWN and excluded, and the count "
              "of excluded rows travels with the answer"),
     "funding_edges": Source(
-        chain_col="ts", knowledge_col=None,
-        note="no observation time was ever stored, so KNOWLEDGE falls back "
-             "to chain time and the read is PARTIAL. A funding edge "
-             "backfilled today will look like something the bot knew when "
-             "the transfer happened"),
+        chain_col="ts", knowledge_col="first_observed",
+        knowledge_nullable=True,
+        note="`first_observed` arrived in .212 and is written once per hop, "
+             "never moved. Edges written before it have NULL there and are "
+             "excluded from the KNOWLEDGE world rather than dated from "
+             "chain time -- a backfilled edge would otherwise look like "
+             "something the bot knew when the transfer happened"),
     "autonomous_events": Source(chain_col="ts", knowledge_col="observed_at"),
     # A scan IS an observation this bot made: the two clocks are the same
     # stamp, because there is no sense in which the scan happened on chain
@@ -117,10 +119,14 @@ SOURCES: dict[str, Source] = {
                                         knowledge_col="created_at"),
     "autonomous_checkpoints": Source(chain_col="ts", knowledge_col="ts"),
     "wallet_relationships": Source(
-        chain_col="updated_at", knowledge_col="updated_at", mutable=True,
-        note="upserted in place. A relationship first drawn before T0 and "
-             "updated after it disappears from the bound -- conservative, so "
-             "it cannot leak, but incomplete, so it is never AVAILABLE"),
+        chain_col="first_observed", knowledge_col="first_observed",
+        knowledge_nullable=True, mutable=True,
+        note="bounded on `first_observed` since .212, which is written once "
+             "and never moved -- `updated_at` says when the row was last "
+             "touched, so a link drawn in March and refreshed today read as "
+             "a link from today. Rows written before .212 have NULL and are "
+             "excluded. Still PARTIAL: the row itself is upserted, so its "
+             "SCORE is today's answer even where its date is not"),
     "wallet_clusters": Source(
         chain_col="created_at", knowledge_col="created_at", mutable=True,
         note="the row is a snapshot and `updated_at` moves; created_at is "

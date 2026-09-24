@@ -250,15 +250,30 @@ def record_funding(chain: str, row: dict) -> int:
     if not src or not dst or src == dst or not row.get("sig"):
         return 0
     cex, to_service = service_flags(chain, src, dst)
+    now = _now()
+    # WHEN THIS BOT SAW IT, which `ts` does not say: `ts` is chain time, and
+    # on a backfilled edge the two are months apart. .211 added these columns
+    # and forgot the writer, so they filled in never rather than going
+    # forward -- the exact "a guard nothing invoked" failure this repo has
+    # paid for before.
+    #
+    # `first_observed` is written once and never moved: DO UPDATE touches
+    # only `last_observed`, so a repeat sighting of the same hop records that
+    # it was seen again without rewriting when it was first known. A row from
+    # before .212 keeps NULL in both, because inventing a stamp is worse than
+    # admitting the gap -- an invented one reads as knowledge.
     return engine.affected(
         "INSERT INTO funding_edges(chain,src,dst,asset,amount,usd,tx_hash,ts,"
         "confidence,is_exchange,dst_is_service,flags_at,kind,tx_type,source,"
-        "signer) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
-        "ON CONFLICT (chain,src,dst,tx_hash) DO NOTHING",
+        "signer,first_observed,last_observed) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT (chain,src,dst,tx_hash) DO UPDATE SET "
+        "last_observed=GREATEST(COALESCE(funding_edges.last_observed, 0), "
+        "excluded.last_observed)",
         (chain, src, dst, row.get("asset"), row.get("amount"), row.get("usd"),
-         row["sig"], row.get("ts"), "high", cex, to_service, _now(),
+         row["sig"], row.get("ts"), "high", cex, to_service, now,
          row.get("kind"), row.get("tx_type"), row.get("source"),
-         norm_address(chain, row.get("signer") or "") or None))
+         norm_address(chain, row.get("signer") or "") or None, now, now))
 
 
 @safe({"examined": 0, "state": "UNAVAILABLE"})

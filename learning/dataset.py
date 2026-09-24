@@ -665,17 +665,26 @@ def assess_pass(limit: int = 40, now: int | None = None) -> dict:
                 m["failed"] += 1
                 continue
             t0 = ls.reference_ts(run)
-            fams = {}
+            fams, holders = {}, None
             if t0:
                 cut = Cutoff(as_of=t0)
                 chain = run["chain"]
                 dep = _token_deployer(cut, chain, run.get("token"))
                 fams = {
                     c.F_DEPLOYER: feat.deployer(cut, chain, dep).as_row(),
-                    c.F_FUNDING: feat.funding(cut, chain, dep).as_row(),
-                    c.F_CLUSTER: feat.cluster(cut, chain, dep).as_row(),
+                    c.F_TOKEN: feat.token(
+                        cut, chain, run.get("token"),
+                        event_row=_frozen_market(run, ORIGIN_SCAN)).as_row(),
                 }
-            got = ls.assess(run, fams)
+                # Funding and coordination are about the wallets the scan
+                # FOUND, which is what those axes have always claimed and
+                # not what they were computed from.
+                from . import sources as lsrc
+                holders = lsrc.holder_evidence(
+                    cut, chain,
+                    [w.get("wallet") for w in (run.get("wallets") or [])
+                     if not w.get("excluded")])
+            got = ls.assess(run, fams, holder_evidence=holders)
             if not ls.store(run, got):
                 # The write did not land. Stop rather than stepping over it.
                 m["failed"] += 1

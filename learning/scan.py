@@ -51,7 +51,13 @@ from . import contract as c
 # rules of the time, and an evaluation joined to them stays joined. A v2
 # assessment is written alongside, and the two are never pooled -- every
 # report groups by version.
-ASSESSMENT_VERSION = 2
+# Version 3 adds OPTIONAL Nansen evidence (Phase 5). The verdict machinery
+# is untouched: outside evidence is appended to an axis and never sets an
+# axis state, so with `NANSEN_ENABLED` off a v3 reading of a run is the same
+# verdict v2 gave it -- asserted by a test rather than assumed. The version
+# still moves, because two readings with different evidence attached are two
+# readings and a report that pooled them would describe neither.
+ASSESSMENT_VERSION = 3
 
 # ------------------------------------------------------------ the verdicts --
 #
@@ -184,12 +190,36 @@ class Axis(dict):
 
     @classmethod
     def make(cls, name: str, state: str, *, evidence=None, missing=None,
-             sample=None, provenance: str = "", figure=None):
+             sample=None, provenance: str = "", figure=None, sources=None):
         return cls({
             "axis": name, "asks": AXIS_ASKS.get(name, ""), "state": state,
             "evidence": list(evidence or []), "missing": list(missing or []),
             "sample": sample, "provenance": provenance, "figure": figure,
+            # Which sources contributed to this line of reasoning. Defaults
+            # to RayTrack's own record, which is where every axis started
+            # and where every axis STATE still comes from.
+            "sources": list(sources or ["RAYTRACK"]),
         })
+
+
+def with_nansen(axis: "Axis", lines) -> "Axis":
+    """Add outside evidence to an axis WITHOUT moving it.
+
+    §15's rule, in one function so there is one place to check it. The
+    state is untouched, the sample is untouched, and an axis that could see
+    nothing of its own stays UNKNOWN however much Nansen has to say -- a
+    verdict resting on one outside provider is that provider's verdict.
+
+    What changes is what a reader can see: the evidence lines, each naming
+    its source, and `sources` so a UI can offer them separately.
+    """
+    if not lines:
+        return axis
+    out = Axis(dict(axis))
+    out["evidence"] = list(axis.get("evidence") or []) + list(lines)
+    out["sources"] = sorted(set(axis.get("sources") or ["RAYTRACK"])
+                            | {"NANSEN"})
+    return out
 
 
 # ------------------------------------------------------- the scan's record --
@@ -562,7 +592,8 @@ def _risk_axis(run: dict, ctx: dict) -> Axis:
 # ----------------------------------------------------------- the assembly --
 
 def assess(run: dict, families: dict | None = None,
-           holder_evidence: dict | None = None) -> dict:
+           holder_evidence: dict | None = None,
+           nansen: dict | None = None) -> dict:
     """One shadow assessment. Deterministic over the same stored rows.
 
     Deterministic matters more than it sounds: an assessment that moves
@@ -584,6 +615,12 @@ def assess(run: dict, families: dict | None = None,
         _cluster_axis(holders.get("cluster"), run),
         _risk_axis(run, ctx),
     ]
+    # Outside evidence, added to the axes it is about and to no others.
+    # `nansen` is already-stored, already-knowledge-bounded evidence handed
+    # in by the caller -- this module opens no socket and never has.
+    if nansen:
+        lines = nansen.get("by_axis") or {}
+        axes = [with_nansen(a, lines.get(a["axis"])) for a in axes]
     answered = [a for a in axes if a["state"] != AX_UNKNOWN]
     coverage = len(answered) / float(len(axes)) if axes else 0.0
     axes.append(Axis.make(
@@ -637,6 +674,20 @@ def assess(run: dict, families: dict | None = None,
         "data_state": (c.AVAILABLE if coverage >= MIN_COVERAGE_FOR_A_VERDICT
                        else c.PARTIAL if answered else c.UNAVAILABLE),
         "version": ASSESSMENT_VERSION,
+        # Whether outside evidence reached this reading, and how much. A
+        # reader comparing two v3 assessments has to be able to tell which
+        # of them had it, because "no Nansen evidence" and "Nansen evidence
+        # that said nothing" are different readings.
+        "enrichment": {
+            "source": "NANSEN",
+            "used": bool((nansen or {}).get("by_axis")),
+            "lines": sum(len(v) for v in
+                         ((nansen or {}).get("by_axis") or {}).values()),
+            "state": (nansen or {}).get("state", "UNAVAILABLE"),
+            "never_overrides": (
+                "outside evidence is appended to an axis and never sets an "
+                "axis state, so it cannot move a verdict by itself"),
+        },
     }
 
 

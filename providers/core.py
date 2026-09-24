@@ -350,6 +350,10 @@ class Provider:
                     return Result(FAILED, provider=self.name, why=why)
                 ms = int((time.time() - t0) * 1000)
                 self._note_quota(r)
+                try:
+                    hmeta = self.read_headers(r) or {}
+                except Exception:                            # noqa: BLE001
+                    hmeta = {}
                 if r.status_code == 429:
                     wait = _retry_after(r)
                     if attempt + 1 < self.tries and wait <= 4:
@@ -363,8 +367,9 @@ class Provider:
                                  latency_ms=ms, ok=False, status="429",
                                  retries=attempt, rate_limited=True)
                     return Result(RATE_LIMITED, provider=self.name,
-                                  status=429, why="the provider rate-limited "
-                                                  "this key")
+                                  status=429, meta=dict(hmeta),
+                                  why="the provider rate-limited "
+                                      "this key")
                 if r.status_code >= 500 and attempt + 1 < self.tries:
                     attempt += 1
                     await asyncio.sleep(min(8.0, 2 ** attempt)
@@ -384,6 +389,7 @@ class Provider:
             state = UNSUPPORTED if (r.status_code in (402, 403)
                                     or plan_refusal) else FAILED
             return Result(state, provider=self.name, status=r.status_code,
+                          meta=dict(hmeta),
                           why=f"{r.status_code}: {text}")
         try:
             body = r.json()
@@ -391,6 +397,7 @@ class Provider:
             self._record(feature, chain=chain, entity=entity, latency_ms=ms,
                          ok=False, status="not_json", retries=attempt)
             return Result(FAILED, provider=self.name, status=r.status_code,
+                          meta=dict(hmeta),
                           why="the provider answered with something that is "
                               "not JSON")
         try:
@@ -399,11 +406,13 @@ class Provider:
             self._record(feature, chain=chain, entity=entity, latency_ms=ms,
                          ok=False, status="unsupported", retries=attempt)
             return Result(UNSUPPORTED, provider=self.name,
-                          status=r.status_code, why=self.scrub(str(e))[:200])
+                          status=r.status_code, meta=dict(hmeta),
+                          why=self.scrub(str(e))[:200])
         except Refused as e:
             self._record(feature, chain=chain, entity=entity, latency_ms=ms,
                          ok=False, status="refused", retries=attempt)
             return Result(FAILED, provider=self.name, status=r.status_code,
+                          meta=dict(hmeta),
                           why=self.scrub(str(e))[:200])
         self.last_error = None
         self._record(feature, chain=chain, entity=entity, latency_ms=ms,
@@ -417,7 +426,19 @@ class Provider:
             except Exception:                                # noqa: BLE001
                 pass
         return Result(OK, data, provider=self.name, status=r.status_code,
-                      meta={"headers_remaining": self.reported_remaining})
+                      meta={"headers_remaining": self.reported_remaining,
+                            **hmeta})
+
+    def read_headers(self, r: httpx.Response) -> dict:
+        """Provider-specific response headers worth keeping, as meta.
+
+        Overridden rather than special-cased here: Nansen returns a per-call
+        credit cost and a request id, and the alternative to a hook was a
+        `self.last_headers` dict, which two concurrent calls would have
+        raced over and one of them would have read the other's cost.
+        Whatever this returns is merged into `Result.meta` for THAT call.
+        """
+        return {}
 
     def _note_quota(self, r: httpx.Response) -> None:
         for h in ("ratelimit-org-day-remaining", "x-ratelimit-remaining-day"):

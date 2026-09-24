@@ -56,6 +56,7 @@ import LearningScanDetail from "./pages/LearningScanDetail";
 import CaseLab from "./pages/CaseLab";
 import AssessmentOutcomes from "./pages/AssessmentOutcomes";
 import AxisCoverage from "./pages/AxisCoverage";
+import Nansen from "./pages/Nansen";
 import { RouteError } from "./components/ErrorBoundary";
 import "./styles.css";
 
@@ -154,6 +155,10 @@ const router = createBrowserRouter([
       { path: "learning/cases", element: <CaseLab /> },
       { path: "learning/outcomes", element: <AssessmentOutcomes /> },
       { path: "learning/axes", element: <AxisCoverage /> },
+      // Its own top-level page rather than a learning child: Nansen is a
+      // provider, and grouping it under learning would suggest it feeds
+      // only the model layer when it feeds scans and wallets too.
+      { path: "nansen", element: <Nansen /> },
       { path: "*", element: <NotFound /> },
     ],
   },

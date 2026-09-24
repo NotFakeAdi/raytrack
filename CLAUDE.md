@@ -27,15 +27,14 @@ Context is the scarce resource. For every task, however it is phrased:
 - **No subagents** unless the user asks for one. Search inline with
   Grep/Glob; a cold agent re-derives context you already have.
 - **Match effort to the task.** A small fix means: grep, read the window,
-  edit, run the one relevant test. Batch independent tool calls. Don't
-  survey options you won't take.
+  edit, run the one relevant test. Batch calls; don't survey unused options.
 - **Iterate on one test**
   (`python -c "import tests,sys; tests.test_NAME(); sys.exit(bool(tests.FAILED))"`),
   then run the full suite once before committing.
 - **Details load on demand.** `.claude/rules/*.md` load automatically when you
   touch matching files: cards, evm-chains, solana-buys, market-data, data-store,
   wallet-ledger, intel, services, deploy-intel, dashboard, tests, providers,
-  autonomous, learning. Skills: `ship-release`, `verify-dashboard`,
+  autonomous, learning, nansen. Skills: `ship-release`, `verify-dashboard`,
   `postgres-check`. A code comment saying "CLAUDE.md records…" means these
   notes as a whole: this file plus the rules.
 - **Keep this file at 200 lines or fewer** (a test enforces it). A new trap
@@ -59,8 +58,9 @@ release matches. Do not assume. Full procedure: the `ship-release` skill.
 
 ## Standing constraints
 
-- Free tiers only, no Anthropic/LLM key; `ai/` is never load-bearing; prod runs
-  SQLite. Provider keys: env vars only, never in code, git, logs, docs or /health.
+- Free tiers only except Nansen (paid, OFF by default, `NANSEN_ENABLED=1`); no
+  Anthropic/LLM key; `ai/` is never load-bearing; prod runs SQLite. Provider
+  keys: env vars only, never in code, git, logs, docs or /health.
 - Never ask for, paste or echo `ADMIN_API_TOKEN`. It is weak and unrotated.
 - Report honestly with IMPLEMENTED / VERIFIED (tests, local) / LIVE VERIFIED
   (seen on production) / LIMITATION / BLOCKED. Seeded data is not production.
@@ -85,16 +85,16 @@ Full map: `docs/CLAUDE_PROJECT_MAP.md`. The files everything touches:
 | `data/` | The durable store. `data/repo.py` is the only writer |
 | `dashboard/web` | The admin SPA. **`dist/` is committed**: rebuild it or it is not deployed |
 | `learning/` | Point-in-time training examples, outcomes, shadow models. No ACTIVE state |
+| `nansen/` | Optional paid enrichment. OFF unless `NANSEN_ENABLED=1`; never the source of truth |
 | `tests.py` / `changelog.py` | One test per shipped bug / release notes and the version string |
 
 ## Architecture guarantees
 
 `data/` (durable store), `intel/` (trades → positions → features → scores),
 `services/` (ONE implementation per operation, shared by Telegram and web),
-`ai/`, `dashboard/` (fails closed without `ADMIN_API_TOKEN`), `autonomous/`
-and `learning/` are additive. **`audit/` imports none of them**, so the
-watcher runs with any deleted, reaching services through a hook
-(`audit.command.stored_record`), never an import. Nothing in `data/` is
+`ai/`, `dashboard/` (fails closed without `ADMIN_API_TOKEN`), `autonomous/`,
+`learning/` and `nansen/` are additive. **`audit/` imports none of them**, so
+the watcher runs with any deleted, reaching services through a hook. Nothing in `data/` is
 awaited by anything deciding an alert, and every writer is wrapped. `/watch
 CA` and a dashboard button both end in `watch_service.start`;
 `audit/render.py` imports nothing from `intel/`, `ai/` or `data/`.

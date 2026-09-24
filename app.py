@@ -59,12 +59,13 @@ _deploy_worker: asyncio.Task | None = None
 _autonomous_worker: asyncio.Task | None = None
 _patterns_worker: asyncio.Task | None = None
 _learning_worker: asyncio.Task | None = None
+_nansen_worker: asyncio.Task | None = None
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     global client, _worker, _deploy_worker, _autonomous_worker
-    global _patterns_worker, _learning_worker
+    global _patterns_worker, _learning_worker, _nansen_worker
     db.init()
     store.load_settings()
     # The durable store, opened and migrated on every boot. Idempotent, and it
@@ -152,11 +153,17 @@ async def lifespan(_: FastAPI):
     # stopping the other.
     _patterns_worker = asyncio.create_task(patterns_worker())
     _learning_worker = asyncio.create_task(learning_worker())
+    # Optional and OFF by default. The task is always created and the
+    # loop inside it returns immediately while the switch is off, so
+    # "is it running" and "is it enabled" stay two separate questions.
+    _nansen_worker = asyncio.create_task(nansen_worker())
     yield
     if _patterns_worker:
         _patterns_worker.cancel()
     if _learning_worker:
         _learning_worker.cancel()
+    if _nansen_worker:
+        _nansen_worker.cancel()
     if _autonomous_worker:
         _autonomous_worker.cancel()
     _backfill_worker.cancel()
@@ -2132,6 +2139,17 @@ try:
         print("[admin] pattern routes unavailable:",
               type(_e).__name__, str(_e)[:120])
 
+    # Its OWN try, not folded in above. The Nansen layer is optional and
+    # deletable, so a missing package must cost the dashboard nothing --
+    # including the learning routes it would otherwise have been grouped
+    # with.
+    try:
+        from dashboard.nansen_api import router as _nansen_router
+        app.include_router(_nansen_router)
+    except Exception as _e:                                  # noqa: BLE001
+        print("[admin] nansen routes unavailable:",
+              type(_e).__name__, str(_e)[:120])
+
     @app.middleware("http")
     async def _admin_latency(request: Request, call_next):
         """Part 58: dashboard API latency per route template."""
@@ -2240,6 +2258,33 @@ def _patterns_health() -> dict:
         return _patterns.health()
     except Exception as e:                                   # noqa: BLE001
         return {"error": type(e).__name__}
+
+
+async def nansen_worker() -> None:
+    """The optional Nansen enrichment loop.
+
+    Wrapped like every other worker here, and additive twice over: the
+    package can be deleted, and with `NANSEN_ENABLED` unset the loop polls
+    slowly and opens no socket. It is the only thing in this process that
+    can spend a Nansen credit, which is why it is the only thing that has
+    to be switched on deliberately.
+    """
+    try:
+        from nansen import worker as _nansen
+        await _nansen.worker()
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:                                   # noqa: BLE001
+        print("[nansen worker]", type(e).__name__, redact(e)[:160])
+
+
+def _nansen_health() -> dict:
+    """Never let the newest and most optional layer break /health."""
+    try:
+        from nansen import worker as _nansen
+        return _nansen.health()
+    except Exception as e:                                   # noqa: BLE001
+        return {"error": type(e).__name__, "enabled": False}
 
 
 async def learning_worker() -> None:
@@ -2502,6 +2547,10 @@ async def health():
         # combined block could not say it.
         "patterns":    _patterns_health(),
         "learning":    _learning_health(),
+        # Reported even when switched off, for the same reason the
+        # autonomous block is: "off" and "on but finding nothing" look
+        # identical from outside and are completely different problems.
+        "nansen":      _nansen_health(),
     }
     if state["lockdown"]:
         missing.append("LOCKDOWN IS ON (only the home rooms answer)")

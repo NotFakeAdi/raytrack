@@ -321,6 +321,11 @@ def build_example(row: dict, origin: str, *, world: str = c.DEFAULT_WORLD,
                 "coverage": None, "sample": 0, "dropped": 0,
                 "provenance": {"error": f"{type(e).__name__}: {str(e)[:100]}"},
             }
+    # The optional outside family. Always present so its absence is never
+    # ambiguous, and always routed through `nansen.pit`, which refuses any
+    # fact RayTrack did not hold at T0 -- with the reason kept, so a
+    # missing Nansen feature can be told apart from a refused one.
+    families[c.F_NANSEN] = _nansen_family(chain, ex, world, int(t0))
     ex["families"] = families
 
     states = [f["data_state"] for f in families.values()]
@@ -702,6 +707,98 @@ def assessment_catch_up(cap: int = CATCH_UP_CAP) -> dict:
     }
 
 
+def _nansen_family(chain: str, ex: dict, world: str, t0: int) -> dict:
+    """The NANSEN feature family for one example, or an honest blank.
+
+    Never raises into the builder and never invents a value. With the layer
+    off, deleted, or holding nothing for this subject, the family is
+    UNAVAILABLE with a reason in its provenance -- which is a different
+    fact from a family of zeroes and reads differently on every page.
+    """
+    blank = {"family": c.F_NANSEN, "payload": {}, "data_state": c.UNAVAILABLE,
+             "coverage": None, "sample": 0, "dropped": 0,
+             "provenance": {"source": "NANSEN",
+                            "why": "the Nansen layer is not available"}}
+    subject = ex.get("token") or ex.get("wallet")
+    if not subject:
+        return blank
+    try:
+        from nansen import evidence as nev
+    except Exception:                                        # noqa: BLE001
+        return blank
+    try:
+        got = nev.features(chain, subject, t0, world) or {}
+    except Exception as e:                                   # noqa: BLE001
+        return {**blank, "provenance": {"source": "NANSEN",
+                                        "error": f"{type(e).__name__}"}}
+    kept = got.get("features") or {}
+    refused = got.get("refused") or {}
+    return {
+        "family": c.F_NANSEN,
+        "payload": {k: v.get("value") for k, v in kept.items()},
+        "data_state": (c.AVAILABLE if kept else
+                       c.UNKNOWN if refused else c.UNAVAILABLE),
+        "coverage": None,
+        "sample": len(kept),
+        # A refused fact is DROPPED, not missing. The count is the honest
+        # measure of how much outside evidence the point-in-time rules
+        # kept out of this example.
+        "dropped": len(refused),
+        "provenance": {
+            "source": "NANSEN", "world": world,
+            "schema_version": got.get("schema_version"),
+            "detail": {k: {"endpoint": v.get("endpoint"),
+                           "retrieved_at": v.get("retrieved_at"),
+                           "knowledge_ts": v.get("knowledge_ts"),
+                           "point_in_time": v.get("point_in_time"),
+                           "staleness_s": v.get("staleness_s")}
+                       for k, v in kept.items()},
+            "refused": refused,
+            "why": got.get("note"),
+        },
+    }
+
+
+def _nansen_evidence(run: dict, t0: int) -> dict | None:
+    """Stored Nansen facts for this scan, bounded on KNOWLEDGE time.
+
+    Imported at call time and wrapped, because `nansen/` is additive: the
+    package can be deleted and this pass must carry on assessing exactly as
+    it did before Phase 5. An enrichment layer that can break the
+    assessment is not additive, whatever the directory listing says.
+
+    The bound is T0. A fact retrieved after the scan finished was not
+    available to the scan, and letting it in would make the assessment
+    depend on when it was re-read rather than on what was knowable.
+    """
+    if not t0:
+        return None
+    try:
+        from nansen import evidence as nev
+    except Exception:                                        # noqa: BLE001
+        return None
+    try:
+        token = run.get("token")
+        chain = run.get("chain")
+        tok_facts = nev.for_token(chain, token, before=t0) or {}
+        wallets = [w.get("wallet") for w in (run.get("wallets") or [])
+                   if not w.get("excluded")]
+        wal_facts = nev.for_wallets(chain, wallets[:60], before=t0) or {}
+        by_axis = {}
+        for axis in (ls.A_WALLETS, ls.A_CLUSTER):
+            lines = nev.axis_evidence(axis, tok_facts, wal_facts)
+            if lines:
+                by_axis[axis] = lines
+        if not by_axis:
+            return {"state": tok_facts.get("state") or "UNKNOWN",
+                    "by_axis": {}}
+        return {"state": "AVAILABLE", "by_axis": by_axis,
+                "checked": wal_facts.get("checked"),
+                "labelled": wal_facts.get("labelled")}
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
 @safe({"assessed": 0})
 def assess_pass(limit: int = 40, now: int | None = None) -> dict:
     """A shadow reading of each finished scan. Bounded, resumable, idempotent.
@@ -761,7 +858,8 @@ def assess_pass(limit: int = 40, now: int | None = None) -> dict:
                     cut, chain,
                     [w.get("wallet") for w in (run.get("wallets") or [])
                      if not w.get("excluded")])
-            got = ls.assess(run, fams, holder_evidence=holders)
+            got = ls.assess(run, fams, holder_evidence=holders,
+                            nansen=_nansen_evidence(run, t0))
             if not ls.store(run, got):
                 # The write did not land. Stop rather than stepping over it.
                 m["failed"] += 1

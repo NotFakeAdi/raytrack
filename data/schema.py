@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 33
+SCHEMA_VERSION = 34
 
 
 # --------------------------------------------------------------- reference --
@@ -1968,7 +1968,141 @@ CREATE TABLE IF NOT EXISTS calibration_candidates (
 )"""
 
 
+# --------------------------------------------------------------- nansen ----
+#
+# Four tables, and the shape of them is the whole of §3: a Nansen answer
+# becomes a RayTrack fact with its source, its endpoint and its clocks
+# attached, and NEVER a value merged into a RayTrack column. There is no
+# `wallets.nansen_pnl`; there is a fact that says Nansen reported a figure,
+# at a time, from an endpoint, and a reconciliation row beside RayTrack's
+# own if both have one.
+
+# One normalized enrichment fact. `fact_key` is the dedupe identity from
+# §5 -- endpoint, chain, subject, timeframe and point-in-time anchor -- so
+# the scan, the dashboard, the wallet page and the learning worker asking
+# the same question share one row instead of buying four answers.
+#
+# `timeframe` is part of that identity on purpose (§11): 1h and 24h net
+# flow are two facts. Storing them under one name with the window in the
+# payload is how they end up averaged.
+TABLES["nansen_facts"] = """
+CREATE TABLE IF NOT EXISTS nansen_facts (
+  id            PK_,
+  fact_key      TEXT_ NOT NULL UNIQUE,
+  chain         TEXT_ NOT NULL,
+  subject_type  TEXT_ NOT NULL,
+  subject       TEXT_ NOT NULL,
+  name          TEXT_ NOT NULL,
+  timeframe     TEXT_,
+  source        TEXT_ NOT NULL,
+  endpoint      TEXT_ NOT NULL,
+  value         REAL_,
+  value_text    TEXT_,
+  payload       JSON_,
+  sample        INT_,
+  data_state    TEXT_ NOT NULL,
+  point_in_time BOOL_ NOT NULL DEFAULT 0,
+  as_of_date    TEXT_,
+  requested_as_of_ts INT_,
+  provider_reference_ts INT_,
+  retrieved_at  INT_ NOT NULL,
+  knowledge_ts  INT_ NOT NULL,
+  staleness_s   INT_,
+  request_id    TEXT_,
+  credits       REAL_,
+  schema_version INT_ NOT NULL DEFAULT 1,
+  updated_at    INT_ NOT NULL
+)"""
+
+# A label is evidence with a source, never a verdict (§18). The RAW label
+# is kept alongside the normalized flags, so a change in Nansen's taxonomy
+# shows up as a label this code does not recognise rather than as a wallet
+# quietly ceasing to be Smart Money.
+TABLES["nansen_labels"] = """
+CREATE TABLE IF NOT EXISTS nansen_labels (
+  chain         TEXT_ NOT NULL,
+  address       TEXT_ NOT NULL,
+  label         TEXT_ NOT NULL,
+  category      TEXT_,
+  kind          JSON_,
+  is_smart_money BOOL_ NOT NULL DEFAULT 0,
+  is_service    BOOL_ NOT NULL DEFAULT 0,
+  source        TEXT_ NOT NULL,
+  endpoint      TEXT_ NOT NULL,
+  data_state    TEXT_ NOT NULL,
+  provider_reference_ts INT_,
+  retrieved_at  INT_ NOT NULL,
+  knowledge_ts  INT_ NOT NULL,
+  first_observed INT_,
+  updated_at    INT_ NOT NULL,
+  PRIMARY KEY (chain, address, label)
+)"""
+
+# Every call, with what it cost. §2 asks for provider, endpoint, chain,
+# subject, request identity, status, latency, credits and timestamp, and
+# this is the only place a credit figure is stored -- in CREDITS, because
+# the credit-to-dollar rate belongs to a plan this process cannot see and a
+# fabricated dollar total on a cost page is worse than an honest blank.
+TABLES["nansen_calls"] = """
+CREATE TABLE IF NOT EXISTS nansen_calls (
+  id            PK_,
+  endpoint      TEXT_ NOT NULL,
+  chain         TEXT_,
+  subject       TEXT_,
+  request_hash  TEXT_,
+  state         TEXT_ NOT NULL,
+  http_status   INT_,
+  latency_ms    INT_,
+  credits       REAL_,
+  request_id    TEXT_,
+  ok            BOOL_ NOT NULL DEFAULT 0,
+  cached        BOOL_ NOT NULL DEFAULT 0,
+  error_class   TEXT_,
+  why           TEXT_,
+  created_at    INT_ NOT NULL
+)"""
+
+# Where the two sources disagree (§12). A row here is a RECORD of a
+# disagreement, not a resolution of one: there is no winner column and no
+# blended value, because the useful thing about two sources is knowing
+# which one moved.
+TABLES["nansen_reconciliations"] = """
+CREATE TABLE IF NOT EXISTS nansen_reconciliations (
+  id            PK_,
+  recon_key     TEXT_ NOT NULL UNIQUE,
+  chain         TEXT_ NOT NULL,
+  subject_type  TEXT_ NOT NULL,
+  subject       TEXT_ NOT NULL,
+  field         TEXT_ NOT NULL,
+  raytrack_value REAL_,
+  raytrack_text TEXT_,
+  raytrack_state TEXT_ NOT NULL,
+  nansen_value  REAL_,
+  nansen_text   TEXT_,
+  nansen_state  TEXT_ NOT NULL,
+  difference    REAL_,
+  difference_pct REAL_,
+  tolerance     REAL_,
+  state         TEXT_ NOT NULL,
+  why           TEXT_,
+  nansen_endpoint TEXT_,
+  nansen_retrieved_at INT_,
+  computed_at   INT_ NOT NULL
+)"""
+
+
 INDEXES = [
+    # Nansen. Every one of these serves a lookup the enrichment ladder
+    # makes before it decides whether to spend a request.
+    "CREATE INDEX IF NOT EXISTS ix_nfact_subject ON nansen_facts(chain, subject, name)",
+    "CREATE INDEX IF NOT EXISTS ix_nfact_endpoint ON nansen_facts(endpoint, retrieved_at)",
+    "CREATE INDEX IF NOT EXISTS ix_nfact_fresh ON nansen_facts(name, retrieved_at)",
+    "CREATE INDEX IF NOT EXISTS ix_nlabel_addr ON nansen_labels(chain, address)",
+    "CREATE INDEX IF NOT EXISTS ix_nlabel_smart ON nansen_labels(chain, is_smart_money)",
+    "CREATE INDEX IF NOT EXISTS ix_ncall_endpoint ON nansen_calls(endpoint, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_ncall_at ON nansen_calls(created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_nrecon_subject ON nansen_reconciliations(chain, subject, field)",
+    "CREATE INDEX IF NOT EXISTS ix_nrecon_state ON nansen_reconciliations(state, computed_at)",
     "CREATE INDEX IF NOT EXISTS ix_wallets_chain ON wallets(chain)",
     "CREATE INDEX IF NOT EXISTS ix_tokens_chain ON tokens(chain)",
     "CREATE INDEX IF NOT EXISTS ix_tx_chain_ts ON transactions(chain, ts)",

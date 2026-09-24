@@ -28,7 +28,11 @@ from __future__ import annotations
 #
 # Both are integers on the row, so a reader can always ask "was this built by
 # the code that is running now?" without guessing from a timestamp.
-FEATURE_SCHEMA_VERSION = 1
+# Bumped to 2 in Phase 5: the optional NANSEN family can now appear on an
+# example. §26 -- a dataset built with outside features and one built
+# without are not the same dataset, and a version that did not move would
+# let the two be compared as though they were.
+FEATURE_SCHEMA_VERSION = 2
 DATASET_VERSION = 1
 
 # ------------------------------------------------------------ data states --
@@ -335,9 +339,16 @@ F_DEPLOYER = "DEPLOYER"
 F_FUNDING = "FUNDING"
 F_CLUSTER = "CLUSTER"
 F_SIGNAL = "SIGNAL"
+# OPTIONAL and from OUTSIDE (Phase 5). Kept as its own family rather than
+# folded into TOKEN or WALLET so a reader can always answer "was this
+# example built with outside data" by looking at one key -- and so a model
+# fitted with it and one fitted without it are visibly different datasets.
+# With the layer off, the family is present and UNAVAILABLE, never absent:
+# an absent family looks like a family nobody asked for.
+F_NANSEN = "NANSEN"
 
 FEATURE_FAMILIES = (F_WALLET, F_TOKEN, F_DEPLOYER, F_FUNDING, F_CLUSTER,
-                    F_SIGNAL)
+                    F_SIGNAL, F_NANSEN)
 
 # ---------------------------------------------------------- entity types ---
 E_WALLET = "wallet"

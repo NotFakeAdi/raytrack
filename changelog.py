@@ -16,6 +16,34 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.215",
+        "headline": "An optional second opinion on wallets and tokens",
+        "added": [
+            "<b>The bot can now ask an outside intelligence service about "
+            "the wallets and tokens it is looking at.</b> It is switched "
+            "OFF, and nothing happens until it is switched on deliberately "
+            "— it is the first paid data source here, so a key sitting "
+            "in the settings is not enough to start it spending.",
+            "<b>Outside information is kept beside this bot's own, never "
+            "mixed into it.</b> Where the two disagree you see both answers, "
+            "the gap and when each was taken. Nothing is averaged, and the "
+            "outside answer never wins for being newer.",
+            "<b>It adds evidence to a scan reading and cannot change the "
+            "verdict.</b> A reading still rests on what this bot saw for "
+            "itself; the outside service can only add to what is shown "
+            "beneath it.",
+            "<b>A cost page that never guesses.</b> Requests, what was "
+            "answered from memory instead, and the exact credit each call "
+            "was quoted — with no dollar figure anywhere, because the "
+            "rate depends on a plan the bot cannot read.",
+        ],
+        "fixed": [
+            "<b>Alerts, scans and everything already working are "
+            "untouched.</b> The new layer runs on its own and can be "
+            "deleted entirely without the bot noticing.",
+        ],
+    },
+    {
         "version": "2026.09.24.214",
         "headline": "A scan that never finished no longer gets a time it happened",
         "fixed": [

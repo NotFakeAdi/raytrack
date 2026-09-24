@@ -37770,6 +37770,949 @@ def test_the_gate_writers_stamp_observation_time_on_a_new_row_only():
                      (now - 86400,), default=0), 0)
 
 
+
+# ============================================================== phase 5 =====
+#
+# Nansen: optional, off by default, and never the source of truth. Every
+# test below is a way this could have quietly become one.
+
+class _NoNansenNetwork:
+    """A socket constructor that refuses. The layer must never need one."""
+
+    def __init__(self, *a, **kw):
+        raise AssertionError("the nansen layer opened a socket")
+
+
+_no_socket = _NoNansenNetwork
+
+
+def _nansen_store(name: str):
+    """A throwaway store plus a clean provider and gate."""
+    from nansen import gate as ngate, worker as nworker
+    from providers import nansen as napi
+
+    now = _eval_store(name)
+    napi.reset_for_tests()
+    ngate.reset_for_tests()
+    nworker.reset_for_tests()
+    return now
+
+
+def _nansen_on(**extra):
+    """`NANSEN_ENABLED=1` and a key, for the length of a with-block."""
+    return _with_env(NANSEN_ENABLED="1",
+                     NANSEN_API_KEY="nk_test_not_a_real_key", **extra)
+
+
+def _nansen_reply(handler):
+    import httpx
+    from providers import nansen as napi
+    napi.PROVIDER.transport = httpx.MockTransport(handler)
+
+
+def test_the_nansen_layer_is_off_by_default_and_opens_no_socket():
+    """The first provider here that costs money per call.
+
+    Every other provider answers the moment a key is present, which is the
+    right default for a free tier and the wrong one for a paid API: a key
+    left in the environment must not start spending on its own. So there
+    are two switches, and this asserts the second one actually stops
+    everything rather than merely being read somewhere.
+    """
+    import asyncio
+    import socket
+    from nansen import gate as ngate, worker as nworker
+    from providers import nansen as napi
+
+    _nansen_store("n_off")
+    with _with_env(NANSEN_ENABLED=None, NANSEN_API_KEY="nk_present"):
+        check("a key alone does not turn it on", napi.enabled(), False)
+        check("the gate agrees", ngate.enabled(), False)
+        check("and it reports configured but off",
+              (ngate.configured(), ngate.enabled()), (True, False))
+
+        # The loop is built FIRST. `asyncio.run` opens a socketpair for
+        # its own self-pipe on Windows, so swapping the constructor before
+        # creating the loop tests asyncio rather than this layer.
+        loop = asyncio.new_event_loop()
+        real = socket.socket
+        socket.socket = _no_socket
+        try:
+            got = loop.run_until_complete(nworker.pass_once())
+            check("a full pass runs with the network removed",
+                  got.get("state"), "OFF")
+            check("and names the switch", "NANSEN_ENABLED" in got["why"],
+                  True)
+            res = loop.run_until_complete(
+                napi.labels_wallet("solana", "So" + "1" * 30))
+            check("a direct call is refused without a socket",
+                  res.state, "unavailable")
+        finally:
+            socket.socket = real
+            loop.close()
+
+    st = napi.status()
+    check("health says off rather than broken", st["state"], "unavailable")
+    check("and distinguishes it from a missing key",
+          "NANSEN_ENABLED" in (st.get("why") or ""), True)
+
+
+def test_every_nansen_endpoint_path_is_verified_and_lives_in_one_place():
+    """The netflow path is SINGULAR and the docs page is titled plural.
+
+    Nothing in a response would tell you the plural is wrong; the call
+    simply 404s. So the registry is the only place a path exists, and this
+    pins the two spellings that a plausible guess gets wrong -- the path
+    itself, and the fact that the live and historical families are
+    different prefixes rather than versions of each other.
+    """
+    from nansen import contract as nc
+
+    check("the net flow path is singular",
+          nc.ENDPOINTS["smart_money_netflow"]["path"],
+          "/api/v1/smart-money/netflow")
+    check("the live family is v1",
+          nc.ENDPOINTS["token_holders"]["path"].startswith("/api/v1/"), True)
+    check("the historical family is a DIFFERENT prefix",
+          nc.ENDPOINTS["historical_top_holders"]["path"].startswith(
+              "/api/v1beta1/"), True)
+    check("which is not just a version of the other",
+          nc.ENDPOINTS["historical_top_holders"]["path"].startswith(
+              "/api/v1/"), False)
+
+    # Smart Money takes `chains` (an array) and Token God Mode takes
+    # `chain`. Assuming either is a 400 that reads as an outage.
+    check("smart money takes a chain ARRAY",
+          nc.ENDPOINTS["smart_money_netflow"]["chain_param"], "chains")
+    check("token god mode takes one chain",
+          nc.ENDPOINTS["token_holders"]["chain_param"], "chain")
+    check("and so does the profiler",
+          nc.ENDPOINTS["labels_wallet"]["chain_param"], "chain")
+
+    for key, ep in nc.ENDPOINTS.items():
+        check(f"{key} carries its own full URL",
+              ep["url"].startswith("https://api.nansen.ai/api/"), True)
+        check(f"{key} says whether it is historical",
+              ep["point_in_time"] in (nc.POINT_IN_TIME, nc.CURRENT_ONLY),
+              True)
+
+
+def test_nansen_chain_slugs_cover_raytracks_five_and_guess_at_nothing():
+    """`bnb` happens to match and `bsc` would not.
+
+    Lower-casing a chain name to produce a slug works for four of the five
+    and silently produces an unsupported request for the fifth, so the map
+    is written down. A chain outside it is UNSUPPORTED, which is a state,
+    not an error and not an empty result.
+    """
+    import asyncio
+    from nansen import contract as nc
+    from providers import nansen as napi
+    from audit import chains as _chains
+
+    _nansen_store("n_chains")
+    check("every RayTrack chain has a verified slug",
+          sorted(nc.CHAINS), sorted(ch.key for ch in _chains.ALL))
+    check("and each maps to itself", [nc.slug(c) for c in sorted(nc.CHAINS)],
+          sorted(nc.CHAINS))
+    check("an unknown chain has no slug", nc.slug("polygon"), None)
+    check("and is not guessed at by lower-casing",
+          nc.slug("BSC"), None)
+
+    with _nansen_on():
+        res = asyncio.run(napi.token_holders("polygon", "0x" + "a" * 40))
+    check("an unsupported chain is refused as UNSUPPORTED",
+          res.state, "unsupported")
+    check("which is not an error and not an empty list",
+          (res.state == "failed", res.data), (False, None))
+
+    # Robinhood's coverage begins in 2026. A historical request before that
+    # comes back empty, and an empty holder list reads as "nobody held it".
+    from nansen import pit
+    check("a day before a chain's coverage is refused",
+          pit.covered("robinhood", "2025-01-01"), False)
+    check("and a day after it is not", pit.covered("robinhood", "2026-06-01"),
+          True)
+
+
+def test_a_nansen_answer_of_nothing_is_unknown_not_a_finding():
+    """The most dangerous shape a missing answer can take.
+
+    An unlabelled wallet is a wallet Nansen has not labelled. Read as
+    "clean", it becomes a reason to trust an address, which is a claim
+    neither source ever made.
+    """
+    import asyncio
+    import httpx
+    from nansen import contract as nc, enrich, facts
+    from providers import nansen as napi
+
+    _nansen_store("n_nothing")
+    addr = "eN" + "o" * 42
+    _nansen_reply(lambda req: httpx.Response(
+        200, json={"data": [], "pagination": {"is_last_page": True}}))
+    with _nansen_on():
+        got = asyncio.run(enrich.wallet_labels("solana", addr))
+
+    check("an empty answer is UNKNOWN", got["state"], nc.UNKNOWN)
+    check("and says why that is not a negative finding",
+          "never a negative finding" in got["why"], True)
+    check("no label was invented", got["labels"], [])
+
+    row = facts.get("solana", addr, "nansen_wallet_label_count",
+                    endpoint="labels_wallet")
+    check("the stored fact is UNKNOWN too", row["data_state"], nc.UNKNOWN)
+    check("and the count is not dressed up as zero evidence",
+          nc.STATE_MEANING[nc.UNKNOWN].startswith("the provider answered and "
+                                                  "had nothing"), True)
+
+
+def test_a_nansen_failure_is_never_stored_as_a_fact_about_the_subject():
+    """A provider outage is a fact about the provider."""
+    import asyncio
+    import httpx
+    from nansen import contract as nc, enrich, facts
+    from providers import nansen as napi
+
+    _nansen_store("n_fail")
+    addr = "eF" + "a" * 42
+    _nansen_reply(lambda req: httpx.Response(500, text="upstream is down"))
+    with _nansen_on():
+        got = asyncio.run(enrich.wallet_labels("solana", addr))
+
+    check("a 5xx is ERROR, not UNKNOWN", got["state"], nc.ERROR)
+    check("which is explicitly about the provider",
+          "never a fact about the subject" in nc.STATE_MEANING[nc.ERROR],
+          True)
+    row = facts.get("solana", addr, "nansen_wallet_label_count",
+                    endpoint="labels_wallet")
+    check("the stored fact carries no value", row["value"], None)
+    check("and is not a count of zero labels", row["data_state"], nc.ERROR)
+
+
+def test_a_nansen_key_never_reaches_a_log_an_error_or_health():
+    """The key rides in a header. An echoed error would publish it."""
+    import asyncio
+    import httpx
+    from providers import nansen as napi
+
+    _nansen_store("n_key")
+    secret = "nk_SECRET_must_never_appear"
+    _nansen_reply(lambda req: httpx.Response(
+        500, text=f"bad request with apikey={req.headers.get('apikey')}"))
+    with _with_env(NANSEN_ENABLED="1", NANSEN_API_KEY=secret):
+        res = asyncio.run(napi.labels_wallet("solana", "So" + "k" * 30))
+        check("the call failed", res.ok, False)
+        check("and the reason does not carry the key",
+              secret in (res.why or ""), False)
+        check("nor does the provider's stored last error",
+              secret in (napi.PROVIDER.last_error or ""), False)
+        st = napi.status()
+        check("health prints the env var NAME", st["env"], ["NANSEN_API_KEY"])
+        check("and no value anywhere in the block",
+              secret in repr(st), False)
+
+
+def test_a_nansen_fact_retrieved_today_is_not_knowledge_from_last_march():
+    """The rule that keeps Phase 4 intact.
+
+    A label fetched today about a wallet that has existed for six months is
+    something this bot learned today. Filed as a feature of a six-month-old
+    example, it hands the model the answer -- and it would be invisible,
+    because the column would simply look unusually informative.
+    """
+    from learning import contract as lc
+    from nansen import contract as nc, pit
+
+    t0 = 1_760_000_000
+    later = t0 + 30 * 86400
+
+    current = {"endpoint": "labels_wallet", "knowledge_ts": later,
+               "retrieved_at": later}
+    got = pit.usable_for_training(current, lc.AS_OF_KNOWLEDGE, t0)
+    check("a fact retrieved after T0 is not knowledge held at T0",
+          got["usable"], False)
+    check("and says so rather than being absent",
+          "after T0" in got["why"], True)
+
+    held = {"endpoint": "labels_wallet", "knowledge_ts": t0 - 3600,
+            "retrieved_at": t0 - 3600}
+    check("a fact retrieved BEFORE T0 was held then",
+          pit.usable_for_training(held, lc.AS_OF_KNOWLEDGE, t0)["usable"],
+          True)
+
+    # The market world asks what was TRUE. A current-only endpoint has no
+    # historical answer to give, however recently it was read.
+    got = pit.usable_for_training(current, lc.AS_OF_MARKET, t0)
+    check("a CURRENT_ONLY endpoint cannot answer the market world",
+          (got["usable"], got["state"]), (False, nc.UNAVAILABLE))
+
+    hist = {"endpoint": "historical_top_holders",
+            "provider_reference_ts": t0 - 40000, "staleness_s": 40000,
+            "knowledge_ts": later, "retrieved_at": later}
+    check("a reconstructed past day CAN answer the market world",
+          pit.usable_for_training(hist, lc.AS_OF_MARKET, t0)["usable"], True)
+    check("but still not the knowledge world",
+          pit.usable_for_training(hist, lc.AS_OF_KNOWLEDGE, t0)["usable"],
+          False)
+
+    stale = {**hist, "staleness_s": pit.MAX_ANCHOR_STALENESS_S + 1,
+             "provider_reference_ts": t0 - pit.MAX_ANCHOR_STALENESS_S - 1}
+    check("an anchor too far before T0 is STALE, not used",
+          pit.usable_for_training(stale, lc.AS_OF_MARKET, t0)["state"],
+          nc.STALE)
+
+
+def test_the_historical_anchor_is_never_t0s_own_calendar_day():
+    """The leak that would have been invisible.
+
+    Nansen's as-of is a calendar day and RayTrack's T0 is a second. Asking
+    for T0's OWN day returns a state computed at the END of it, so for a
+    T0 at 09:00 UTC the answer contains fifteen hours of future. The
+    numbers would not look wrong. They would look good.
+    """
+    from datetime import datetime, timezone
+    from nansen import pit
+
+    # 2025-10-09 09:00:00 UTC -- early in its own day, which is the case
+    # where anchoring to that day leaks the most.
+    t0 = int(datetime(2025, 10, 9, 9, 0, 0,
+                      tzinfo=timezone.utc).timestamp())
+    got = pit.as_of_for(t0)
+    check("the anchor is the day BEFORE", got["as_of_date"], "2025-10-08")
+    check("never T0's own day", got["as_of_date"] == "2025-10-09", False)
+    check("the anchor's last moment is before T0",
+          got["anchor_end_ts"] < t0, True)
+    check("and the staleness it buys is reported, not rounded away",
+          got["staleness_s"] > 0, True)
+    check("with the reason attached",
+          "look-ahead" in got["why"] or "as-of" in got["why"], True)
+
+    # Midnight exactly: still the previous day, not the same one.
+    midnight = int(datetime(2025, 10, 9, 0, 0, 0,
+                            tzinfo=timezone.utc).timestamp())
+    check("a T0 at midnight still anchors to the day before",
+          pit.as_of_for(midnight)["as_of_date"], "2025-10-08")
+    check("a run with no T0 has no anchor at all",
+          pit.as_of_for(0)["as_of_date"], None)
+
+
+def test_nansen_is_not_asked_twice_for_the_same_thing():
+    """§6, from the direction that actually costs money.
+
+    The scan, the dashboard, the wallet page and the learning worker all
+    ask about the same wallet. The natural shape of an enrichment function
+    spends a credit on every one of them.
+    """
+    import asyncio
+    import httpx
+    from nansen import enrich
+    from providers import nansen as napi
+
+    _nansen_store("n_dedupe")
+    addr = "eD" + "d" * 42
+    hits = []
+
+    def handler(req):
+        hits.append(str(req.url))
+        return httpx.Response(200, json={
+            "data": [{"label": "Smart Trader", "category": "trading"}],
+            "pagination": {"is_last_page": True}})
+
+    _nansen_reply(handler)
+    with _nansen_on():
+        first = asyncio.run(enrich.wallet_labels("solana", addr))
+        second = asyncio.run(enrich.wallet_labels("solana", addr))
+        third = asyncio.run(enrich.wallet_labels("solana", addr))
+
+    check("the first call asks the provider", first["requested"], True)
+    check("the second does not", second["requested"], False)
+    check("nor the third", third["requested"], False)
+    check("ONE request for three askers", len(hits), 1)
+    check("and the later ones say where the answer came from",
+          second["answered_by"], "stored")
+    check("the answer is the same one", second["labels"][0]["label"],
+          "Smart Trader")
+
+
+def test_a_nansen_flow_figure_is_never_separated_from_its_window():
+    """1h and 24h net flow are two facts. Averaged, they are neither.
+
+    The endpoint returns all four windows on one record, which makes
+    collapsing them into "the" net flow both easy and wrong.
+    """
+    import asyncio
+    import httpx
+    from data import engine as dbe
+    from nansen import contract as nc, enrich
+    from providers import nansen as napi
+
+    _nansen_store("n_flow")
+    tok = "0x" + "f" * 40
+    _nansen_reply(lambda req: httpx.Response(200, json={
+        "data": [{"token_address": tok, "token_symbol": "FL",
+                  "net_flow_1h_usd": 1200.0, "net_flow_24h_usd": -8000.0,
+                  "net_flow_7d_usd": 40000.0, "net_flow_30d_usd": -2500.0,
+                  "trader_count": 14, "chain": "ethereum"}],
+        "pagination": {"is_last_page": True}}))
+    with _nansen_on():
+        got = asyncio.run(enrich.smart_money_netflow("ethereum", tok))
+
+    check("all four windows came back", sorted(got["by_timeframe"]),
+          ["1h", "24h", "30d", "7d"])
+    check("each keeps its own sign", got["by_timeframe"]["1h"] > 0
+          and got["by_timeframe"]["24h"] < 0, True)
+
+    rows = dbe.query(
+        "SELECT timeframe, value FROM nansen_facts WHERE name=? "
+        "ORDER BY timeframe", ("nansen_smart_money_netflow_usd",)) or []
+    check("FOUR separate facts were stored, not one", len(rows), 4)
+    check("every one names its window",
+          all(r["timeframe"] for r in rows), True)
+    check("and the timeframe is part of the fact's identity",
+          "never added, averaged or shown as one"
+          in nc.TIMEFRAME_IS_IDENTITY, True)
+
+
+def test_nansen_never_overrides_a_scan_axis_or_moves_a_verdict():
+    """§15. Evidence expanded, not "Nansen says good -> verdict good".
+
+    A verdict resting on one outside provider is that provider's verdict.
+    So outside evidence is appended to an axis and the axis STATE -- which
+    is what coverage and the verdict are computed from -- is untouched.
+    """
+    from learning import scan as ls
+
+    axis = ls.Axis.make(ls.A_WALLETS, ls.AX_UNKNOWN,
+                        missing=["nothing known about these wallets"],
+                        sample=0, provenance="discovery_wallets")
+    with_ev = ls.with_nansen(axis, ["Nansen: 4 of 20 holders checked carry "
+                                    "a Smart Money label"])
+    check("the evidence was added", len(with_ev["evidence"]), 1)
+    check("the state did NOT move", with_ev["state"], ls.AX_UNKNOWN)
+    check("nor the sample", with_ev["sample"], axis["sample"])
+    check("and the sources say where it came from",
+          with_ev["sources"], ["NANSEN", "RAYTRACK"])
+    check("an axis with no outside evidence is untouched",
+          ls.with_nansen(axis, []) is axis, True)
+
+    run = {"id": 1, "chain": "solana", "token": "So" + "v" * 30,
+           "status": "done", "started_at": 100, "finished_at": 200,
+           "token_context": {"mcap": 500_000.0, "price": 0.01,
+                             "liquidity": 40_000.0},
+           "holders_read": 30, "notable": 6, "analysed": 30, "wallets": []}
+    plain = ls.assess(run)
+    loud = ls.assess(run, nansen={"state": "AVAILABLE", "by_axis": {
+        ls.A_WALLETS: ["Nansen: 9 of 30 holders carry a Smart Money label"],
+        ls.A_CLUSTER: ["Nansen: 5 distinct holder label categories"]}})
+
+    check("the verdict is the same either way",
+          loud["assessment"], plain["assessment"])
+    check("and so is coverage", loud["coverage"], plain["coverage"])
+    check("the evidence is richer", len(repr(loud["axes"]))
+          > len(repr(plain["axes"])), True)
+    check("and the reading says outside evidence reached it",
+          loud["enrichment"]["used"], True)
+    check("while the plain one says it did not",
+          plain["enrichment"]["used"], False)
+    check("with the rule stated on the reading itself",
+          "never sets an axis state" in loud["enrichment"]["never_overrides"],
+          True)
+
+
+def test_the_assessment_with_nansen_off_reads_the_same_as_it_did_before():
+    """A version bump that changed verdicts would be a different product.
+
+    v3 is v2 plus optional outside evidence. With the layer off there is no
+    outside evidence, so the verdict machinery must produce exactly what it
+    produced before -- asserted rather than assumed, because "it should not
+    change anything" is what everybody says before it does.
+    """
+    from learning import scan as ls
+
+    run = {"id": 2, "chain": "solana", "token": "So" + "w" * 30,
+           "status": "done", "started_at": 100, "finished_at": 200,
+           "token_context": {"mcap": 900_000.0, "price": 0.02,
+                             "liquidity": 3_000.0},
+           "holders_read": 25, "notable": 4, "analysed": 25, "wallets": []}
+    with _with_env(NANSEN_ENABLED=None):
+        got = ls.assess(run)
+    check("no outside evidence reached it", got["enrichment"]["used"], False)
+    check("every axis is still sourced to RayTrack alone",
+          sorted({s for a in got["axes"] for s in a.get("sources", [])}),
+          ["RAYTRACK"])
+    check("and the version says which rules produced it",
+          got["version"], ls.ASSESSMENT_VERSION)
+    check("which is 3", ls.ASSESSMENT_VERSION, 3)
+
+
+def test_the_two_sources_are_reconciled_and_never_blended():
+    """No winner column, and no averaged number.
+
+    Nansen is new and paid, so the natural move is to prefer it -- which
+    would make every RayTrack figure it touches unfalsifiable, because the
+    two would never be seen to differ again.
+    """
+    from data import engine as dbe
+    from nansen import contract as nc, facts, reconcile as rec
+
+    now = _nansen_store("n_recon")
+    addr = "0x" + "c" * 40
+    # A label in this repo is a ROW WITH A SOURCE on it, not a column on
+    # `wallets`: "gmgn said so" and "a person said so" are different kinds
+    # of evidence and one column could not hold the difference.
+    dbe.execute("INSERT INTO wallet_classifications(chain,wallet,label,"
+                "source,confidence,first_seen,last_seen) "
+                "VALUES(?,?,?,?,?,?,?)",
+                ("ethereum", addr.lower(), "Whale #12", "judge", 0.9,
+                 now, now), write=True)
+    facts.put_labels("ethereum", addr, [{"label": "Smart Trader",
+                                         "category": "trading"}])
+
+    got = rec.wallet("ethereum", addr)
+    ident = got["fields"]["wallet_identity"]
+    check("both answers are kept", (ident["raytrack"], ident["nansen"]),
+          ("Whale #12", "Smart Trader"))
+    check("the disagreement is recorded", ident["state"], nc.DISAGREE)
+    check("and nothing was blended",
+          "never merged into one number" in got["never_blended"], True)
+
+    row = dbe.one("SELECT raytrack_text, nansen_text, state FROM "
+                  "nansen_reconciliations WHERE field=?",
+                  ("wallet_identity",))
+    check("the row keeps both sides", (row["raytrack_text"],
+                                       row["nansen_text"]),
+          ("Whale #12", "Smart Trader"))
+    check("there is no winner column",
+          "winner" in [c for c in row.keys()], False)
+
+    check("agreement within tolerance is AGREE",
+          rec.compare_numbers(100.0, 105.0)["state"], nc.AGREE)
+    check("and outside it is DISAGREE, not a correction",
+          rec.compare_numbers(100.0, 400.0)["state"], nc.DISAGREE)
+    check("only Nansen having a figure is its own state",
+          rec.compare_numbers(None, 7.0)["state"], nc.NANSEN_ONLY)
+    check("which says it is not therefore right",
+          "not the right one" in rec.compare_numbers(None, 7.0)["why"], True)
+
+
+def test_a_nansen_service_label_never_writes_raytracks_directional_flag():
+    """§19. RayTrack's `is_exchange` means the money came FROM a service.
+
+    Nansen's label describes the address itself. They are different
+    questions, so a label cannot set the flag -- and the difference is
+    recorded rather than treated as either source being wrong.
+    """
+    from data import engine as dbe
+    from nansen import contract as nc, facts, reconcile as rec
+
+    now = _nansen_store("n_service")
+    addr = "0x" + "d" * 40
+    # Nothing is inserted for RayTrack: its canonical answer to "is this
+    # address a service" is the funding allowlist, and this address is not
+    # on it. `funding_edges.is_exchange` is a DIFFERENT, directional
+    # question and is never read or written by this layer.
+    facts.put_labels("ethereum", addr,
+                     [{"label": "Binance: Hot Wallet", "category": "exchange"}])
+
+    # A real funding edge whose SOURCE flag says the money did not come
+    # from a service. This is the flag a Nansen label must never move.
+    dbe.execute("INSERT INTO funding_edges(chain,src,dst,tx_hash,ts,"
+                "is_exchange,confidence) VALUES(?,?,?,?,?,?,?)",
+                ("ethereum", addr.lower(), "0x" + "e" * 40, "0xsvc1",
+                 now - 86400, 0, "high"), write=True)
+    before = dbe.scalar("SELECT is_exchange AS n FROM funding_edges "
+                        "WHERE tx_hash=?", ("0xsvc1",), default=None)
+
+    got = rec.wallet("ethereum", addr)
+
+    after = dbe.scalar("SELECT is_exchange AS n FROM funding_edges "
+                       "WHERE tx_hash=?", ("0xsvc1",), default=None)
+    check("the label was recognised as a service",
+          got["fields"]["wallet_is_service"]["nansen"], True)
+    check("the DIRECTIONAL edge flag was not touched", after, before)
+    check("and is still the measured 0, not a label's opinion", after, 0)
+    check("and the reconciliation says the flag is directional",
+          got["fields"]["wallet_is_service"][
+              "raytrack_flag_is_directional"], True)
+    why = got["fields"]["wallet_is_service"]["why"].lower()
+    check("the difference is recorded rather than resolved",
+          "neither is changed" in why, True)
+    check("and says the directional flag was left alone entirely",
+          "not touched at all" in why, True)
+
+    check("an incompatible pair is CONFLICT, not an average",
+          rec.compare_claims("service", "ordinary",
+                             incompatible=True)["state"], nc.CONFLICT)
+    check("which says it needs a person",
+          "needs a person" in rec.compare_claims(
+              "service", "ordinary", incompatible=True)["why"], True)
+
+
+def test_the_nansen_cost_gate_refuses_by_name_and_never_invents_dollars():
+    """A ceiling reached and an answer not found look identical otherwise."""
+    import asyncio
+    import httpx
+    from nansen import contract as nc, enrich, facts, gate as ngate
+    from providers import nansen as napi
+
+    _nansen_store("n_budget")
+    hits = []
+
+    def handler(req):
+        hits.append(1)
+        return httpx.Response(200, json={
+            "data": [{"address": "0x" + "b" * 40,
+                      "address_label": "Smart Trader"}],
+            "pagination": {"is_last_page": True}},
+            headers={"X-Nansen-Credits-Cost": "2.5",
+                     "X-Request-Id": "req-abc-123"})
+
+    _nansen_reply(handler)
+    budget = ngate.Budget(limit=2)
+    with _nansen_on():
+        for i in range(4):
+            asyncio.run(enrich.token_holders(
+                "ethereum", "0x%s" % str(i).rjust(40, "c"), budget=budget))
+
+    check("the ceiling was obeyed", len(hits), 2)
+    rep = budget.report()
+    check("the report counts what was spent", rep["requests"], 2)
+    check("and names the ceiling that stopped the rest",
+          rep["refused"].get("PASS_CEILING"), 2)
+    check("with the refusal explained",
+          "ceiling" in rep["refusal_meaning"]["PASS_CEILING"], True)
+
+    check("the provider's own credit quote was recorded",
+          rep["credits"], 5.0)
+    summary = facts.call_summary(hours=24)
+    check("the cost page has the credits", summary["credits"], 5.0)
+    check("and NO dollar figure", summary["dollars"], None)
+    check("saying why", "would be invented" in summary["why_no_dollars"],
+          True)
+    check("the counters agree there is no dollar rate",
+          ngate.counters()["dollars"], None)
+    check("the provider request id was kept",
+          any(r["request_id"] == "req-abc-123" for r in
+              (__import__("data").engine.query(
+                  "SELECT request_id FROM nansen_calls") or [])), True)
+
+
+def test_a_credit_cost_that_was_never_quoted_is_null_and_not_zero():
+    """A credit total of zero over a hundred calls is a claim."""
+    import asyncio
+    import httpx
+    from nansen import enrich, facts
+    from providers import nansen as napi
+
+    _nansen_store("n_nocredit")
+    _nansen_reply(lambda req: httpx.Response(200, json={
+        "data": [], "pagination": {"is_last_page": True}}))
+    with _nansen_on():
+        asyncio.run(enrich.wallet_labels("solana", "eQ" + "q" * 42))
+
+    got = facts.call_summary(hours=24)
+    check("a call happened", got["totals"]["requests"], 1)
+    check("but nothing was quoted, so the total is absent",
+          got["credits"], None)
+    check("not a zero that would read as free", got["credits"] == 0.0, False)
+    check("and today's spend says the same",
+          __import__("nansen.gate", fromlist=["x"]).spend_today()["credits"],
+          None)
+
+
+def test_nansen_enrichment_is_selective_rather_than_on_every_scan():
+    """Forty contracts pasted into Telegram must not be forty requests."""
+    from nansen import enrich
+
+    thin = enrich.should_enrich_token(
+        {"holders_read": 3, "notable": 0}, [])
+    check("a thin scan is not enriched", thin["enrich"], False)
+    check("and says how thin", "3 holders" in thin["why"], True)
+
+    unremarkable = enrich.should_enrich_token(
+        {"holders_read": 40, "notable": 0}, [])
+    check("a scan with nothing notable is not enriched",
+          unremarkable["enrich"], False)
+
+    worth_it = enrich.should_enrich_token(
+        {"holders_read": 40, "notable": 6}, [])
+    check("a scan worth looking at is", worth_it["enrich"], True)
+    check("with the reason kept", "worth one request" in worth_it["why"],
+          True)
+
+
+def test_the_nansen_layer_cannot_reach_a_production_alert():
+    """The newest and most optional layer, held to the same wall."""
+    import os
+    import re
+
+    roots = ["audit", "flows.py", "commands.py", "app.py",
+             "services/wallet_discovery.py", "services/watch_service.py"]
+    offenders = []
+    for root in roots:
+        paths = ([os.path.join(root, f) for f in os.listdir(root)
+                  if f.endswith(".py")] if os.path.isdir(root)
+                 else [root] if os.path.exists(root) else [])
+        for path in paths:
+            with open(path, encoding="utf-8", errors="ignore") as fh:
+                body = fh.read()
+            for n, line in enumerate(body.split("\n"), 1):
+                # app.py is allowed to START the worker and read /health.
+                if path == "app.py" and ("worker" in line or "health" in line
+                                         or "router" in line):
+                    continue
+                if re.match(r"^(from|import)\s+nansen\b", line.strip()):
+                    offenders.append(f"{path}:{n}")
+            for table in ("nansen_facts", "nansen_labels", "nansen_calls",
+                          "nansen_reconciliations"):
+                if table in body:
+                    offenders.append(f"{path}: reads {table}")
+    check("no alert-path module imports nansen or reads its tables",
+          offenders, [])
+
+    # And the scan path specifically: a Telegram card has never waited on
+    # an outside provider and must not start to.
+    with open("services/wallet_discovery.py", encoding="utf-8") as fh:
+        body = fh.read()
+    check("the scan recorder does not mention nansen",
+          "nansen" in body.lower(), False)
+
+
+def test_the_scan_assessor_reads_stored_nansen_facts_and_opens_no_socket():
+    """Enrichment is bought by its own worker, never on the assessing path."""
+    import socket
+    from learning import dataset as ld, scan as ls
+    import tests_learning_fixtures as fx
+
+    now = _nansen_store("n_assess_sock")
+    fx.build(now, wallets=10, tokens=6, per_wallet=8)
+    _eval_scan(fx.addr("LT", 1), now, at=now - 20 * 86400)
+    ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
+
+    real = socket.socket
+    socket.socket = _no_socket
+    try:
+        with _nansen_on():
+            got = ld.assess_pass(limit=20)
+        check("the scan was assessed with the network removed",
+              got.get("assessed"), 1)
+    finally:
+        socket.socket = real
+
+
+def test_a_nansen_feature_never_reaches_an_example_it_predates():
+    """The learning family, held to the point-in-time rules.
+
+    A refused feature keeps its reason and is counted as DROPPED. A column
+    of nulls cannot tell "the layer was off" from "this would have been
+    look-ahead", and those need different answers.
+    """
+    from learning import contract as lc
+    from nansen import contract as nc, evidence as nev, facts
+
+    now = _nansen_store("n_feature")
+    tok = "0x" + "e" * 40
+    # Retrieved NOW, describing now. An example from a month ago must not
+    # get it.
+    facts.put("ethereum", "token", tok, "nansen_smart_money_holders",
+              endpoint="token_holders", state=nc.AVAILABLE, value=4.0,
+              sample=50, now=now)
+
+    old = now - 30 * 86400
+    got = nev.features("ethereum", tok, old, lc.AS_OF_KNOWLEDGE)
+    check("the feature is refused for an older example",
+          got["features"], {})
+    check("and the refusal keeps its reason",
+          "after T0" in list(got["refused"].values())[0]["why"], True)
+
+    fresh = nev.features("ethereum", tok, now + 60, lc.AS_OF_KNOWLEDGE)
+    check("an example after the retrieval gets it",
+          fresh["features"]["nansen_smart_money_holders"]["value"], 4.0)
+    check("with its source named",
+          fresh["features"]["nansen_smart_money_holders"]["source"],
+          "NANSEN")
+    check("and its schema version",
+          fresh["schema_version"], nc.ENRICHMENT_SCHEMA_VERSION)
+    check("the feature schema version moved for phase 5",
+          lc.FEATURE_SCHEMA_VERSION, 2)
+    check("and NANSEN is a family of its own",
+          lc.F_NANSEN in lc.FEATURE_FAMILIES, True)
+
+
+def test_an_example_always_carries_a_nansen_family_even_when_it_is_off():
+    """An absent family looks like a family nobody asked for."""
+    from data import engine as dbe
+    from learning import contract as lc, dataset as ld
+    import tests_learning_fixtures as fx
+
+    now = _nansen_store("n_family")
+    fx.build(now, wallets=10, tokens=6, per_wallet=8)
+    _eval_scan(fx.addr("LT", 2), now, at=now - 20 * 86400)
+    with _with_env(NANSEN_ENABLED=None):
+        ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
+
+    ex = dbe.one("SELECT id FROM learning_examples WHERE origin=? "
+                 "ORDER BY id DESC LIMIT 1", ("scan",))
+    row = dbe.one("SELECT data_state, payload, provenance FROM "
+                  "learning_features WHERE example_id=? AND family=?",
+                  (ex["id"], lc.F_NANSEN))
+    check("the family is present", bool(row), True)
+    check("and UNAVAILABLE rather than absent",
+          row["data_state"], lc.UNAVAILABLE)
+    check("with no invented values", dbe.decode(row["payload"]), {})
+    check("and a reason",
+          bool((dbe.decode(row["provenance"]) or {}).get("why")), True)
+
+
+def test_a_case_batch_plans_before_it_spends_and_shares_repeats():
+    """§16. Fifty cases must not be fifty requests for one token."""
+    import asyncio
+    import httpx
+    from nansen import caselab, gate as ngate
+    from learning import cases as lcases
+    from providers import nansen as napi
+
+    now = _nansen_store("n_caselab")
+    tok = "So" + "L" * 30
+    # Three cases, ONE token between two of them.
+    lcases.import_cases(
+        f"solana,{tok},FAILED_CASE,first\n"
+        f"solana,{tok},SUCCESS_CASE,same token again\n"
+        f"solana,So{'M' * 30},FAILED_CASE,another",
+        author="aditya", annotated_at=now - 10 * 86400)
+
+    # The Case Lab keys a case by (chain, token), so the repeated token
+    # collapses there and the plan sees two subjects. The plan counts
+    # DISTINCT subjects again anyway, which is what keeps a fifty-case
+    # batch cheaper than fifty requests when cases DO share a token.
+    plan = caselab.plan(limit=50)
+    check("two tokens, however many lines were imported",
+          plan["distinct_subjects"], 2)
+    check("the plan counts subjects, never case rows",
+          plan["distinct_subjects"] <= plan["cases"], True)
+    check("and says what it would cost", plan["requests"], 2)
+    check("the batch cap matches the Case Lab's own",
+          caselab.MAX_CASES, 50)
+    check("a label does not change what is fetched",
+          "would describe the label" in plan["annotation_note"], True)
+
+    hits = []
+
+    def handler(req):
+        hits.append(1)
+        return httpx.Response(200, json={
+            "data": [{"address": "0x" + "a" * 40,
+                      "address_label": "Smart Trader"}],
+            "pagination": {"is_last_page": True}})
+
+    _nansen_reply(handler)
+    with _nansen_on():
+        got = asyncio.run(caselab.enrich_batch(limit=50))
+
+    check("one request per distinct token, not per case", len(hits), 2)
+    check("and repeats inside the batch are counted, not hidden",
+          "repeats_shared" in got, True)
+    check("with the endpoint distribution",
+          sorted(got["by_endpoint"]), ["token_holders"])
+    check("and nothing is promoted",
+          "promotes no model" in got["promotes_nothing"], True)
+
+
+def test_nansen_activates_no_model_and_no_pattern_and_sends_no_alert():
+    """The four things this phase is forbidden to do, in one place."""
+    import os
+
+    from autonomous.patterns import contract as pc
+    from learning import contract as lc
+
+    _nansen_store("n_safety")
+    check("there is still no ACTIVE model status",
+          "ACTIVE" in lc.MODEL_STATUSES, False)
+
+    # No route, anywhere, applies a Nansen finding.
+    for path in ("dashboard/nansen_api.py", "nansen/enrich.py",
+                 "nansen/facts.py", "nansen/worker.py",
+                 "nansen/caselab.py", "nansen/reconcile.py"):
+        with open(path, encoding="utf-8") as fh:
+            body = fh.read()
+        for banned in ("send_message", "broadcast", "ALERT_SINK",
+                       "activate", "promote("):
+            check(f"{path} does not {banned.strip('(')}",
+                  banned in body, False)
+
+    # And nothing in the layer writes to a production table.
+    for path in ("nansen/enrich.py", "nansen/facts.py", "nansen/worker.py",
+                 "nansen/reconcile.py", "nansen/caselab.py"):
+        with open(path, encoding="utf-8") as fh:
+            body = fh.read()
+        for table in ("UPDATE wallets", "UPDATE tokens", "INSERT INTO alerts",
+                      "UPDATE wallet_scores", "UPDATE alert_performance"):
+            check(f"{path} does not write {table.split()[-1]}",
+                  table in body, False)
+
+
+def test_every_nansen_route_answers_with_the_layer_switched_off():
+    """A 500 that neither the typecheck nor the build could see.
+
+    `worker.health()` returns a `note` key and `_doc` takes `note`
+    positionally, so the health route raised TypeError and the page showed
+    "Internal Server Error". It was found by opening the page in a browser,
+    which is the only thing that would have found it -- so every route is
+    now called here, with the layer OFF, which is the state they will
+    actually spend most of their life in.
+    """
+    from fastapi.testclient import TestClient
+    import app as _app
+
+    _nansen_store("n_routes")
+    old = os.environ.get("ADMIN_API_TOKEN")
+    os.environ["ADMIN_API_TOKEN"] = "routes-local-only"
+    head = {"Authorization": "Bearer routes-local-only"}
+    try:
+        with TestClient(_app.app) as client:
+            for path in ("/admin/api/nansen/health",
+                         "/admin/api/nansen/usage",
+                         "/admin/api/nansen/reconciliations",
+                         "/admin/api/nansen/caselab/plan",
+                         "/admin/api/nansen/subject?chain=solana&address=So111"):
+                r = client.get(path, headers=head)
+                check(f"GET {path.split('?')[0]} answers", r.status_code, 200)
+                body = r.json()
+                check(f"  and says the layer is off", body["enabled"], False)
+                check(f"  with no key in it", "nk_" in r.text, False)
+            # The one route that could spend, with the layer off: it must
+            # refuse rather than run.
+            r = client.post("/admin/api/nansen/caselab/run", headers=head)
+            check("the spending route answers too", r.status_code, 200)
+            check("and refuses to run while off", r.json()["ran"], False)
+            # And unauthenticated, every one of them is closed.
+            r = client.get("/admin/api/nansen/health")
+            check("no token, no answer", r.status_code, 401)
+    finally:
+        if old is None:
+            os.environ.pop("ADMIN_API_TOKEN", None)
+        else:
+            os.environ["ADMIN_API_TOKEN"] = old
+
+
+def test_nansen_health_answers_when_the_layer_is_missing_entirely():
+    """Additive twice over: deletable, and off.
+
+    `/health` is the one window into the running bot, and the newest and
+    most optional layer must not be able to close it.
+    """
+    import app as _app
+
+    _nansen_store("n_health")
+    got = _app._nansen_health()
+    check("health answers", isinstance(got, dict), True)
+    check("and says the layer is off", got.get("enabled"), False)
+    check("with no key anywhere in it",
+          "NANSEN_API_KEY" in repr(got.get("env") or []), True)
+    check("but no value", "nk_" in repr(got), False)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

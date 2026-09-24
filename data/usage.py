@@ -33,7 +33,8 @@ from . import engine
 # groups by, so they are fixed here rather than passed as free text.
 SOURCES = ("helius", "gmgn", "blockscout", "blockscout_pro", "rpc",
            "dexscreener", "geckoterminal", "jupiter", "telegram", "claude",
-           "zerion", "alchemy", "coingecko", "etherscan", "solscan")
+           "zerion", "alchemy", "coingecko", "etherscan", "solscan",
+           "nansen")
 
 # Per-call cost in USD where a provider actually bills per call. None means
 # free, or billed in a way a single call does not map onto -- and NULL is then
@@ -56,6 +57,12 @@ UNIT_COST: dict[str, float | None] = {
     "coingecko": None,
     "etherscan": None,
     "solscan": None,
+    # Nansen bills in CREDITS, and the credit-to-dollar rate is a property
+    # of a plan this process cannot see. The provider quotes the credit cost
+    # of each call on the response and that number is stored in
+    # `nansen_calls`; converting it to a dollar figure here would be an
+    # invention on the one page whose whole job is to be trusted about cost.
+    "nansen": None,
 }
 
 # Raw rows older than this are rolled up and dropped. The rollup is permanent.

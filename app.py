@@ -62,13 +62,21 @@ _learning_worker: asyncio.Task | None = None
 _nansen_worker: asyncio.Task | None = None
 _agent_worker: asyncio.Task | None = None
 _ops_worker: asyncio.Task | None = None
+# The one worker whose handle never reached module scope. It was assigned
+# inside `lifespan` without being declared global, so it was a LOCAL of
+# that generator: nothing outside could see it, and the worker registry
+# reported it as "not registered" on the first live read. The generator
+# stays suspended at its yield, so the task was held and the worker ran --
+# which is why it went unnoticed, and why a restart would have created a
+# second task while the first kept going.
+_backfill_worker: asyncio.Task | None = None
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     global client, _worker, _deploy_worker, _autonomous_worker
     global _patterns_worker, _learning_worker, _nansen_worker
-    global _agent_worker, _ops_worker
+    global _agent_worker, _ops_worker, _backfill_worker
     db.init()
     store.load_settings()
     # The durable store, opened and migrated on every boot. Idempotent, and it
@@ -188,7 +196,8 @@ async def lifespan(_: FastAPI):
         _agent_worker.cancel()
     if _autonomous_worker:
         _autonomous_worker.cancel()
-    _backfill_worker.cancel()
+    if _backfill_worker:
+        _backfill_worker.cancel()
     # Shutdown. Anything the per-buy coalescing was holding is written first --
     # a graceful stop should lose nothing, and a redeploy is the common case.
     try:

@@ -16,7 +16,7 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
-        "version": "2026.09.25.222",
+        "version": "2026.09.25.223",
         "headline": "One dashboard, one place to say where alerts go, and a "
                     "bot that watches itself",
         "added": [
@@ -64,6 +64,10 @@ RELEASES = [
             "Model Lab, Case Lab, All Patterns and Anomalies all showed a "
             "bullseye, because the icon they asked for had never been "
             "drawn and the fallback made it look deliberate.",
+            "<b>One background worker was invisible from outside.</b> The "
+            "wallet-history worker's handle was only ever a local, so "
+            "nothing could see whether it was alive — found by the new "
+            "worker list on its first read of production.",
         ],
         "known": [
             "All of it ships <b>switched off</b>. Nothing is routed, "

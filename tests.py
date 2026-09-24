@@ -43526,6 +43526,26 @@ def test_the_registry_does_not_call_a_health_function_that_reads_it():
     check("and app.py registers the shallow one",
           "_ops_own_health, False)" in app_src, True)
 
+    # Every worker the registry is told about must have a handle it can
+    # actually SEE. `_backfill_worker` was assigned inside `lifespan`
+    # without being declared global, so it was a local of that generator:
+    # the worker ran, nothing outside could see the task, and the first
+    # live read of the registry reported it "not registered". A restart
+    # would have made a second task beside the first.
+    import re as _re
+    declared = set(_re.findall(r"^(_\w*worker\w*): asyncio\.Task",
+                               app_src, _re.M))
+    hoisted = set()
+    for line in app_src.splitlines():
+        t = line.strip()
+        if t.startswith("global "):
+            hoisted |= {n.strip() for n in t[7:].split(",")}
+    registered = set(_re.findall(r'\("\w+", "(_\w+)", ', app_src))
+    check("every registered worker has a module-level handle",
+          sorted(registered - declared), [])
+    check("and lifespan assigns it globally rather than to a local",
+          sorted(registered - hoisted - {"_worker"}), [])
+
     # The registry asks the health block first and the predicate only
     # when it has no answer, so one observation is one health call.
     calls = []

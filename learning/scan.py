@@ -111,6 +111,49 @@ AXIS_ASKS = {
     A_COVERAGE: "how much of the above was actually answerable",
 }
 
+# WHERE AN AXIS GETS ITS EVIDENCE, which decides whether fixing it can
+# improve a scan that has already been stored.
+#
+# This distinction cost a release to learn. Three axes read UNKNOWN on every
+# scan and all three were fixed in the same pass, so it was natural to say
+# "coverage is fixed" -- but only one of the fixes reaches the past. The
+# entry evidence was written into the scan's own row and merely read from
+# the wrong field, so re-assessing a stored scan recovers it. Funding and
+# coordination read tables that are stamped only from `.212` onward, so no
+# amount of re-assessment invents a stamp for a row written before then.
+# A coverage figure that does not separate these two is a promise about
+# next week presented as a measurement of today.
+RECOVERY_RETROACTIVE = "RETROACTIVELY_RECOVERABLE"
+RECOVERY_FUTURE_ONLY = "FUTURE_ONLY"
+
+AXIS_RECOVERY = {
+    # Recorded by the scan itself, into `discovery_runs` / `discovery_wallets`.
+    # Contemporaneous by construction, so re-reading it is not invention.
+    A_MARKET: RECOVERY_RETROACTIVE,
+    A_LIQUIDITY: RECOVERY_RETROACTIVE,
+    A_WALLETS: RECOVERY_RETROACTIVE,
+    A_ENTRY: RECOVERY_RETROACTIVE,
+    A_RISK: RECOVERY_RETROACTIVE,
+    A_COVERAGE: RECOVERY_RETROACTIVE,
+    # Read from tables outside the scan, which carry an observation stamp
+    # only for rows written from `.212`. An older row is excluded rather
+    # than dated from chain time, so these improve with new data and with
+    # nothing else.
+    A_DEPLOYER: RECOVERY_FUTURE_ONLY,
+    A_FUNDING: RECOVERY_FUTURE_ONLY,
+    A_CLUSTER: RECOVERY_FUTURE_ONLY,
+}
+
+RECOVERY_MEANING = {
+    RECOVERY_RETROACTIVE: (
+        "the evidence was written by the scan itself, so re-assessing a "
+        "stored scan under improved rules recovers it"),
+    RECOVERY_FUTURE_ONLY: (
+        "the evidence lives in a table stamped only from .212 onward. "
+        "Coverage here improves as new rows are observed and cannot be "
+        "improved by re-reading old ones"),
+}
+
 # States an axis can be in. UNKNOWN and NOT_APPLICABLE are separate on
 # purpose: "we could not see" and "there is nothing here to see" are
 # different facts, and averaging them together is how a coverage figure
@@ -193,13 +236,22 @@ def scan_facts(run_id: int) -> dict:
 
 
 def reference_ts(run: dict) -> int:
-    """T0 for a scan: when it FINISHED.
+    """T0 for a scan: when it FINISHED. 0 when it has not.
 
     Not when it started. Everything the scan learned, it learned by the time
     it finished, and a feature bounded on the start time would exclude the
     scan's own findings from its own assessment.
+
+    And an unfinished scan has NO T0 at all. This used to fall back to
+    `started_at`, which is the more dangerous of the two errors: a scan that
+    crashed at minute nine would be dated from minute zero and then read as
+    though everything it never managed to learn had been known all along.
+    A run still in flight is not a moment that can be reconstructed, so the
+    honest answer is no answer. Callers treat 0 as "cannot be placed in
+    time" -- `store` below refuses to write one, so a caller cannot get
+    round this by not checking.
     """
-    return int(run.get("finished_at") or run.get("started_at") or 0)
+    return int(run.get("finished_at") or 0)
 
 
 # ------------------------------------------------------------- the axes -----
@@ -616,7 +668,14 @@ def store(run: dict, got: dict) -> bool:
     Never rewritten for the same version: an assessment that moved after the
     outcome arrived could not be evidence about what was said beforehand.
     A changed rule gets a new `ASSESSMENT_VERSION`, and both remain.
+
+    A run with no T0 is refused here rather than written with a zero. The
+    column is NOT NULL, so a substituted stamp would look like a real one
+    to every reader downstream -- and it is this function, not the caller's
+    diligence, that has to be the place the rule holds.
     """
+    if not reference_ts(run):
+        return False
     return bool(engine.execute(
         "INSERT INTO scan_assessments(run_id,chain,token,version,"
         "reference_ts,assessment,headline,axes,favourable,adverse,unknown,"

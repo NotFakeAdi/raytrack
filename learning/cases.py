@@ -259,7 +259,12 @@ def examine(case_id: int, now: int | None = None) -> dict:
         "WHERE chain=? AND token=? ORDER BY reference_ts ASC LIMIT ?",
         (chain, token, MAX_LINKS)) or []
 
-    stamps = ([int(s["finished_at"] or s["started_at"] or 0) for s in scans]
+    # `ls.reference_ts`, not `finished_at or started_at`. An unfinished scan
+    # dated from its start time would sit on the wrong side of the label in
+    # the test below, which is the one test here that decides whether an
+    # observation may ever be trained on.
+    from . import scan as _ls
+    stamps = ([_ls.reference_ts(s) for s in scans]
               + [int(e["observed_at"] or 0) for e in events]
               + [int(a["triggered_at"] or 0) for a in alerts])
     stamps = [t for t in stamps if t]

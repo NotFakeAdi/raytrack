@@ -423,8 +423,31 @@ def coverage_report(since: int = 0, version: int | None = None) -> dict:
             a: {**v,
                 "observations": v["known"] + v["unknown"],
                 "known_share": (v["known"] / (v["known"] + v["unknown"])
-                                if (v["known"] + v["unknown"]) else None)}
+                                if (v["known"] + v["unknown"]) else None),
+                # Whether a gap here can be closed by re-reading the scans
+                # already stored, or only by observing new data. Without
+                # this a reader takes one fixed axis as evidence that the
+                # other two are also about to fill in.
+                "recovery": ls.AXIS_RECOVERY.get(a)}
             for a, v in per_axis.items()},
+        "recovery_meaning": ls.RECOVERY_MEANING,
+        "recovery_note": (
+            "a RETROACTIVELY_RECOVERABLE gap closes when the stored scans "
+            "are re-assessed under the current version. A FUTURE_ONLY gap "
+            "closes only as new rows are observed, because the evidence it "
+            "reads carries no observation stamp before .212 and inventing "
+            "one would be worse than the gap"),
+        "unknown_by_recovery": {
+            kind: {
+                "unknown": sum(per_axis[a]["unknown"] for a in per_axis
+                               if ls.AXIS_RECOVERY.get(a) == kind),
+                "observations": sum(
+                    per_axis[a]["known"] + per_axis[a]["unknown"]
+                    for a in per_axis if ls.AXIS_RECOVERY.get(a) == kind),
+                "axes": sorted(a for a in per_axis
+                               if ls.AXIS_RECOVERY.get(a) == kind),
+            }
+            for kind in (ls.RECOVERY_RETROACTIVE, ls.RECOVERY_FUTURE_ONLY)},
         "by_chain": {k: {"scans": v["scans"],
                          "median_coverage": _median(v["coverage"])}
                      for k, v in per_chain.items()},

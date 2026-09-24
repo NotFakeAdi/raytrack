@@ -37461,6 +37461,315 @@ def test_the_evaluation_layer_cannot_reach_a_production_alert():
     check("and nothing exposes a setter for it",
           hasattr(ls, "set_min_coverage"), False)
 
+
+def test_an_unfinished_scan_has_no_reference_timestamp():
+    """A scan that never finished is not a moment that can be reconstructed.
+
+    The helper used to answer `finished_at or started_at`, which is the more
+    dangerous of the two possible errors: a scan that crashed at minute nine
+    would be dated from minute zero, and everything it never managed to
+    learn would then read as though it had been known all along. The rule is
+    one line -- a completed scan gets T0 = finished_at, an unfinished one
+    gets no T0 -- and this asserts the helper itself, not the query that
+    happens to filter unfinished runs out before it.
+    """
+    from learning import scan as ls
+
+    done = {"id": 1, "started_at": 1_700_000_000, "finished_at": 1_700_000_090}
+    check("a finished scan is dated from when it FINISHED",
+          ls.reference_ts(done), 1_700_000_090)
+
+    flying = {"id": 2, "started_at": 1_700_000_000, "finished_at": None}
+    check("an unfinished scan has no usable reference timestamp",
+          ls.reference_ts(flying), 0)
+    check("and specifically is NOT dated from when it started",
+          ls.reference_ts(flying) == flying["started_at"], False)
+
+    check("a run with neither stamp is no different",
+          ls.reference_ts({"id": 3}), 0)
+    check("a zero finish is not a moment either",
+          ls.reference_ts({"id": 4, "started_at": 5, "finished_at": 0}), 0)
+
+
+def test_an_assessment_is_refused_for_a_scan_that_has_no_t0():
+    """The rule holds in the writer, not in the caller's diligence.
+
+    `scan_assessments.reference_ts` is NOT NULL, so a substituted stamp
+    would look like a real one to every reader downstream. The production
+    query already filters unfinished runs out; this asserts that a caller
+    who bypasses that query still cannot write one.
+    """
+    from data import engine as dbe
+    from learning import scan as ls
+
+    now = _eval_store("ev_no_t0")
+    run = {"id": 9001, "chain": "solana", "token": "T" + "o" * 42,
+           "symbol": "NF", "source": "TELEGRAM", "status": "running",
+           "started_at": now - 60, "finished_at": None,
+           "token_context": {}, "stages": {}, "wallets": [],
+           "holders_read": 12, "analysed": 12, "notable": 3}
+    got = ls.assess(run)
+    check("it will still read the scan", bool(got.get("assessment")), True)
+    check("but the write is refused", ls.store(run, got), False)
+    check("and nothing was written",
+          dbe.scalar("SELECT COUNT(*) AS n FROM scan_assessments WHERE "
+                     "run_id=?", (9001,), default=0), 0)
+
+    run["finished_at"] = now - 20 * 86400
+    check("finishing it makes the same assessment storable",
+          ls.store(run, ls.assess(run)), True)
+    check("dated from the finish and not the start",
+          dbe.scalar("SELECT reference_ts AS n FROM scan_assessments WHERE "
+                     "run_id=?", (9001,), default=0), now - 20 * 86400)
+
+
+def test_a_case_never_dates_an_unfinished_scan_from_its_start():
+    """The label test is the one test here that decides what may be trained.
+
+    An unfinished scan dated from `started_at` would sit on the earlier side
+    of the operator's label and be counted as an observation that predated
+    it -- which is exactly the claim the Case Lab exists to refuse.
+    """
+    from data import engine as dbe
+    from services import wallet_discovery as wd
+    from learning import cases as lcases
+
+    now = _scan_store("s_gate_unfinished")
+    tok = "SUnf" + "u" * 40
+
+    rid = wd.record_scan(_scan_payload(tok, now), source="TELEGRAM",
+                         identity={"telegram_id": 1})
+    # Started well before the label and never finished.
+    dbe.execute("UPDATE discovery_runs SET started_at=?, finished_at=NULL "
+                "WHERE id=?", (now - 40 * 86400, rid), write=True)
+
+    lcases.import_cases(f"solana,{tok},FAILED_CASE,only ever half-scanned",
+                        author="aditya", annotated_at=now - 10 * 86400)
+    lcases.run_batch()
+
+    row = dbe.one("SELECT reconstructable, first_observed FROM "
+                  "learning_cases WHERE token=?", (tok,))
+    check("an unfinished scan is not an observation that predates the label",
+          row["reconstructable"], lcases.NOT_RECONSTRUCTABLE)
+    check("and it contributes no first-observed stamp",
+          row["first_observed"], None)
+
+    dbe.execute("UPDATE discovery_runs SET finished_at=? WHERE id=?",
+                (now - 35 * 86400, rid), write=True)
+    lcases.examine(dbe.scalar("SELECT id AS n FROM learning_cases WHERE "
+                              "token=?", (tok,), default=0))
+    row = dbe.one("SELECT reconstructable, first_observed FROM "
+                  "learning_cases WHERE token=?", (tok,))
+    check("finishing the same scan is what makes it an observation",
+          row["reconstructable"] in (lcases.TRAINABLE,
+                                     lcases.EVALUATION_ONLY), True)
+    check("dated from the finish", row["first_observed"], now - 35 * 86400)
+
+
+def test_health_can_prove_the_current_assessment_version_reached_every_scan():
+    """Two states that differ only in what you assume are not an answer.
+
+    `.213` made the assessment cursor version-aware and there was then no
+    way to tell from outside whether the backfill had actually run: the pass
+    reported `read=0`, which is what a finished catch-up and a query
+    matching nothing both look like. An operator has to be able to prove it
+    without an admin token and without counting the whole table.
+    """
+    from learning import dataset as ld, scan as ls
+    import tests_learning_fixtures as fx
+
+    now = _eval_store("ev_catch_up")
+    fx.build(now, wallets=10, tokens=6, per_wallet=8)
+    for i in (1, 2, 3):
+        _eval_scan(fx.addr("LT", i), now, at=now - (20 + i) * 86400)
+    ld.build_pass(limit=20, origin=ld.ORIGIN_SCAN)
+
+    real = ls.ASSESSMENT_VERSION
+    try:
+        ls.ASSESSMENT_VERSION = 1
+        before = ld.assessment_catch_up()
+        check("three stored scans are waiting", before["remaining"], 3)
+        check("and it does not claim to be caught up",
+              before["caught_up"], False)
+        check("the count is not capped at this size",
+              before["remaining_is_capped"], False)
+
+        ld.assess_pass(limit=20)
+        after = ld.assessment_catch_up()
+        check("after the pass nothing is left", after["remaining"], 0)
+        check("and it can now say so", after["caught_up"], True)
+        check("with the assessments it actually wrote",
+              after["processed"], 3)
+        check("the cursor moved", after["cursor_run_id"] > 0, True)
+        check("and it reached the newest scan on record",
+              after["cursor_run_id"], after["latest_run_id"])
+
+        # THE CASE THE FIELD REPORT NEEDED. A bump means every stored scan
+        # is behind again, and that has to be visible rather than inferred
+        # from a quiet pass.
+        ls.ASSESSMENT_VERSION = 2
+        bumped = ld.assessment_catch_up()
+        check("a version bump puts every stored scan behind again",
+              bumped["remaining"], 3)
+        check("which is not caught up", bumped["caught_up"], False)
+        check("and the cursor for the new version starts at zero",
+              bumped["cursor_run_id"], 0)
+        check("it reports the version it is talking about",
+              bumped["current_version"], 2)
+
+        ld.assess_pass(limit=20)
+        check("and the catch-up closes it",
+              ld.assessment_catch_up()["caught_up"], True)
+    finally:
+        ls.ASSESSMENT_VERSION = real
+
+
+def test_the_catch_up_count_is_bounded_rather_than_counting_the_backlog():
+    """A diagnostic that scans the whole table on every poll IS the outage."""
+    from learning import dataset as ld, scan as ls
+    import tests_learning_fixtures as fx
+
+    now = _eval_store("ev_catch_up_cap")
+    fx.build(now, wallets=8, tokens=5, per_wallet=6)
+    for i in (1, 2, 3, 4):
+        _eval_scan(fx.addr("LT", i), now, at=now - (20 + i) * 86400)
+
+    got = ld.assessment_catch_up(cap=2)
+    check("the count stops at the cap", got["remaining"], 2)
+    check("and says that it stopped", got["remaining_is_capped"], True)
+    check("a capped count never claims to be caught up",
+          got["caught_up"], False)
+    check("and 'caught up' can be read against the newest scan on record",
+          got["latest_run_id"] > 0, True)
+    check("it says how far it counted", got["counted_up_to"], 2)
+
+
+def test_coverage_separates_a_recoverable_gap_from_a_future_only_one():
+    """One fix reached the past. Two did not, and that is not a detail.
+
+    EARLY_ENTRY was fixed by reading a field the scan had already written,
+    so re-assessing a stored scan recovers it. FUNDING and COORDINATION read
+    tables stamped only from .212, so no re-assessment invents a stamp for
+    an older row. Reporting both as "fixed" turns a wait into a promise.
+    """
+    from learning import scan as ls, validate as lv
+
+    check("every axis is classified", sorted(ls.AXIS_RECOVERY),
+          sorted(ls.AXES))
+    check("the entry fix reaches the stored scans",
+          ls.AXIS_RECOVERY[ls.A_ENTRY], ls.RECOVERY_RETROACTIVE)
+    for axis in (ls.A_FUNDING, ls.A_CLUSTER, ls.A_DEPLOYER):
+        check(f"{axis} improves only with new observations",
+              ls.AXIS_RECOVERY[axis], ls.RECOVERY_FUTURE_ONLY)
+    check("both kinds are explained", sorted(ls.RECOVERY_MEANING),
+          sorted({ls.RECOVERY_RETROACTIVE, ls.RECOVERY_FUTURE_ONLY}))
+
+    _eval_store("ev_recovery")
+    rep = lv.coverage_report()
+    check("the report carries the classification per axis",
+          rep["by_axis"][ls.A_FUNDING]["recovery"], ls.RECOVERY_FUTURE_ONLY)
+    check("and splits the missing evidence by which kind it is",
+          sorted(rep["unknown_by_recovery"]),
+          sorted({ls.RECOVERY_RETROACTIVE, ls.RECOVERY_FUTURE_ONLY}))
+    check("with the axes named on each side",
+          ls.A_FUNDING in
+          rep["unknown_by_recovery"][ls.RECOVERY_FUTURE_ONLY]["axes"], True)
+    check("and says what the distinction means",
+          "new rows are observed" in rep["recovery_note"], True)
+
+
+def test_the_gate_writers_stamp_observation_time_on_a_new_row_only():
+    """All three stamps, through the real writers, in one place.
+
+    `.211` shipped these columns with no writer at all and the report said
+    they were filling in. They were filling in never. This asserts the
+    write PATH for each -- first observation stamps, repeat sighting does
+    not move the first stamp, and no historical row is rewritten.
+    """
+    from data import engine as dbe, repo
+    from intel import relations as rel
+
+    now = _eval_store("ev_gate_writers")
+    a = "Gs" + "a" * 42
+    b = "Gd" + "b" * 42
+
+    # FUNDING. Chain time months before the bot ever saw it.
+    old_chain_ts = now - 90 * 86400
+    repo.record_funding("solana", {"src": a, "dst": b, "sig": "gateSig1",
+                                   "ts": old_chain_ts, "amount": 2.0,
+                                   "usd": 300.0, "asset": "SOL",
+                                   "kind": "transfer"})
+    row = dbe.one("SELECT ts, first_observed, last_observed FROM "
+                  "funding_edges WHERE tx_hash=?", ("gateSig1",))
+    check("chain time is what the chain said", row["ts"], old_chain_ts)
+    check("observation time is when THIS BOT saw it",
+          row["first_observed"] >= now - 5, True)
+    check("and the two are not the same clock",
+          row["first_observed"] != row["ts"], True)
+
+    first_seen = row["first_observed"]
+    dbe.execute("UPDATE funding_edges SET last_observed=? WHERE tx_hash=?",
+                (first_seen, "gateSig1"), write=True)
+    repo.record_funding("solana", {"src": a, "dst": b, "sig": "gateSig1",
+                                   "ts": old_chain_ts, "amount": 2.0,
+                                   "usd": 300.0, "asset": "SOL",
+                                   "kind": "transfer"})
+    row = dbe.one("SELECT first_observed, last_observed FROM funding_edges "
+                  "WHERE tx_hash=?", ("gateSig1",))
+    check("a repeat sighting never moves the first stamp",
+          row["first_observed"], first_seen)
+    check("and never moves it backward either",
+          row["last_observed"] >= first_seen, True)
+
+    # RELATIONSHIP.
+    rel.record("solana", a, b, "funded", 60.0, confidence="likely",
+               evidence={"why": "gate"})
+    row = dbe.one("SELECT first_observed, updated_at, derivation_version "
+                  "FROM wallet_relationships WHERE wallet_a=? OR wallet_b=?",
+                  (min(a, b), min(a, b)))
+    check("a new link is stamped when it was drawn",
+          row["first_observed"] >= now - 5, True)
+    check("and records which rule drew it",
+          row["derivation_version"], rel.DERIVATION_VERSION)
+    drawn = row["first_observed"]
+
+    dbe.execute("UPDATE wallet_relationships SET updated_at=? WHERE "
+                "first_observed=?", (drawn - 1, drawn), write=True)
+    rel.record("solana", a, b, "funded", 90.0, confidence="likely",
+               evidence={"why": "re-derived"})
+    row = dbe.one("SELECT first_observed, updated_at, score FROM "
+                  "wallet_relationships WHERE wallet_a=? OR wallet_b=?",
+                  (min(a, b), min(a, b)))
+    check("re-deriving moves the score", row["score"], 90.0)
+    check("and the updated stamp", row["updated_at"] >= drawn, True)
+    check("but NOT when the link was first drawn",
+          row["first_observed"], drawn)
+
+    # CLUSTER MEMBERSHIP.
+    cid = rel.save_cluster("solana", {"kind": "funded_by_one", "score": 70.0,
+                                      "size": 2, "members": [a, b],
+                                      "evidence": {"why": "gate"}})
+    stamps = [r["observed_at"] for r in (dbe.query(
+        "SELECT observed_at FROM cluster_members WHERE cluster_id=?",
+        (cid,)) or [])]
+    check("every member is stamped when the bot saw it there",
+          len(stamps) == 2 and all(s and s >= now - 5 for s in stamps), True)
+
+    keep = min(stamps)
+    rel.save_cluster("solana", {"kind": "funded_by_one", "score": 70.0,
+                                "size": 2, "members": [a, b],
+                                "evidence": {"why": "again"}})
+    again = dbe.scalar("SELECT MIN(observed_at) AS n FROM cluster_members "
+                       "WHERE cluster_id=?", (cid,), default=0)
+    check("re-deriving the cluster does not move membership forward",
+          again, keep)
+
+    check("and no historical row was invented a stamp",
+          dbe.scalar("SELECT COUNT(*) AS n FROM funding_edges WHERE "
+                     "first_observed IS NOT NULL AND first_observed < ?",
+                     (now - 86400,), default=0), 0)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

@@ -16,6 +16,30 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.24.214",
+        "headline": "A scan that never finished no longer gets a time it happened",
+        "fixed": [
+            "<b>A scan that never finished was being dated from when it "
+            "started.</b> Everything it had not managed to find out yet "
+            "would then read as though it had been known from the "
+            "beginning. An unfinished scan now has no timestamp at all, "
+            "which is the honest answer, and the bot refuses to file a "
+            "reading against one.",
+        ],
+        "added": [
+            "<b>You can now check that the bot has caught up.</b> The "
+            "health page says how many of the scans on record still need "
+            "re-reading under the current rules, so \"it has finished\" and "
+            "\"it never started\" no longer look the same from outside.",
+            "<b>The coverage page now separates what can be recovered from "
+            "what only improves from here.</b> Some missing evidence was "
+            "written down at the time and merely unread, so re-reading "
+            "recovers it. The rest can only fill in as the bot observes "
+            "new activity, and the page no longer lets the second be read "
+            "as the first.",
+        ],
+    },
+    {
         "version": "2026.09.24.213",
         "headline": "The reading improvements now reach the scans already on record",
         "fixed": [

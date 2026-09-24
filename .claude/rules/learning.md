@@ -219,3 +219,33 @@ answering its own question.
 **`.row-actions` is `flex-wrap: nowrap`** -- it is for controls inside a table
 cell. Ten metric names in one pushed the page 350px past the viewport at
 every width. Page-level filters use `Segmented`.
+
+## The pre-phase-5 gate
+
+**An unfinished scan has NO T0.** `scan.reference_ts` answered
+`finished_at or started_at`, which is the more dangerous of the two possible
+errors: a scan that crashed at minute nine was dated from minute zero, so
+everything it never managed to learn read as though it had been known all
+along. It returns 0 now, and `scan.store` REFUSES a run with no T0 rather
+than writing a zero into a NOT NULL column -- the rule lives in the writer,
+because the production queries that filter `finished_at IS NOT NULL` are not
+the only callers. `cases.examine` used the same fallback in the stamp list
+that decides TRAINABLE, and now calls the helper.
+
+**"It finished" and "it never ran" look identical from outside.** After the
+`.213` version-cursor fix, production reported `assessed=0 read=0` and there
+was no way to tell a completed backfill from a query matching nothing.
+`dataset.assessment_catch_up()` answers it on `/health` under
+`learning.scan_assessment`: an anti-join from the cursor forward, abandoned
+at `CATCH_UP_CAP`, plus `latest_run_id` so "caught up" can be read against
+something (on an empty ledger "every stored scan has the current version" is
+true and useless). A capped count never claims `caught_up`.
+
+**Two kinds of coverage gap, and only one closes by re-reading.**
+`scan.AXIS_RECOVERY` classifies every axis. The entry evidence was written
+by the scan itself, so re-assessing a stored scan recovers it
+(RETROACTIVELY_RECOVERABLE); funding, coordination and deployer read tables
+stamped only from `.212`, so they improve with new observations and with
+nothing else (FUTURE_ONLY). Reporting both as "fixed" turns a wait into a
+promise. A recoverable gap is only actually recovered once the catch-up has
+run, which is why the coverage page shows both together.

@@ -256,6 +256,16 @@ def health() -> dict:
             .get("cursor_ts") or 0)))
             for job in CADENCE},
         "budget_s": PASS_BUDGET_S,
+        # Operational, not analytical: whether the current assessment
+        # version has reached every stored scan. `.213` made the cursor
+        # version-aware and there was then no way to tell from outside
+        # whether the backfill had run, because a finished catch-up and a
+        # query matching nothing both report zero.
+        "scan_assessment": {
+            **(dataset.assessment_catch_up() or {}),
+            "last_pass": (_STATE["last_pass"].get("jobs") or {}).get("assess"),
+            "errors": _STATE["errors"],
+        },
         "note": c.NOTE,
     }
 

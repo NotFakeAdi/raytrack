@@ -624,7 +624,7 @@ def coverage(days: int = Query(90, ge=1, le=365),
     """Where the evidence is missing, per axis and per chain."""
     _auth(authorization)
     import time as _t
-    from learning import scan as ls, validate as lv
+    from learning import dataset as ld, scan as ls, validate as lv
 
     since = int(_t.time()) - int(days) * 86400
     return _doc(
@@ -634,6 +634,10 @@ def coverage(days: int = Query(90, ge=1, le=365),
         window_days=days,
         axis_asks=ls.AXIS_ASKS,
         current_version=ls.ASSESSMENT_VERSION,
+        # A retroactively recoverable gap is only actually recovered once
+        # the current version has reached every stored scan, so the page
+        # that promises the recovery has to show whether it has happened.
+        catch_up=ld.assessment_catch_up(),
         calibrations=[dict(r) for r in _rows(
             "SELECT setting, current_value, candidate_value, affected, "
             "sample_candidate, verdict, why, applied FROM "

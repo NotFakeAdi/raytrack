@@ -635,6 +635,73 @@ def _settle(ex: dict, rows: list, maturity: str, longest, now: int) -> None:
         (elig, why, now, longest, now, int(ex["id"])), write=True)
 
 
+def _assess_job(version: int) -> str:
+    """The ledger key for the assessment cursor, per version.
+
+    One function so the pass and the health read cannot disagree about
+    where the cursor is. They did not disagree; they would have the first
+    time somebody changed the format in one place.
+    """
+    return f"learning:assess:v{int(version)}"
+
+
+# The catch-up count stops here. A number past this is not more useful to an
+# operator than "more than a thousand", and counting the whole backlog on
+# every /health poll is how a diagnostic becomes the outage.
+CATCH_UP_CAP = 1000
+
+
+@safe({})
+def assessment_catch_up(cap: int = CATCH_UP_CAP) -> dict:
+    """Can an operator prove every stored scan has the current version?
+
+    This exists because `.213` fixed a version-aware cursor and then there
+    was no way to tell from outside whether the resulting backfill had
+    actually run. The pass reported `read=0`, which is what both "finished"
+    and "matches nothing" look like. Two states that differ only in what
+    you assume are not an operational answer.
+
+    Bounded on both sides: the remaining count is an anti-join walked from
+    the cursor forward and abandoned at `cap`, and the processed count is
+    served by `ix_scanassess_version`.
+    """
+    from autonomous.patterns import ledger
+    from . import scan as ls
+
+    version = int(ls.ASSESSMENT_VERSION)
+    cursor = int((ledger.cursor(_assess_job(version)) or {})
+                 .get("cursor_id") or 0)
+    rows = engine.query(
+        "SELECT r.id FROM discovery_runs r LEFT JOIN scan_assessments a "
+        "ON a.run_id = r.id AND a.version = ? "
+        "WHERE r.id > ? AND r.finished_at IS NOT NULL AND a.run_id IS NULL "
+        "ORDER BY r.id ASC LIMIT ?",
+        (version, cursor, int(cap) + 1)) or []
+    remaining = len(rows)
+    capped = remaining > int(cap)
+    return {
+        "current_version": version,
+        "cursor_run_id": cursor,
+        # So "caught up" can be read against something. On an empty ledger
+        # the anti-join is also empty, and "every stored scan has the
+        # current version" is then true and useless -- this is the number
+        # that tells the two apart. MAX on the primary key, so it costs an
+        # index lookup rather than a count.
+        "latest_run_id": engine.scalar(
+            "SELECT MAX(id) AS n FROM discovery_runs", default=None),
+        "processed": engine.scalar(
+            "SELECT COUNT(*) AS n FROM scan_assessments WHERE version=?",
+            (version,), default=None),
+        "remaining": int(cap) if capped else remaining,
+        "remaining_is_capped": capped,
+        # The only claim worth making, and it is only safe to make when the
+        # anti-join came back empty. "Caught up" inferred from a quiet pass
+        # is the thing this function replaces.
+        "caught_up": (not capped) and remaining == 0,
+        "counted_up_to": int(cap),
+    }
+
+
 @safe({"assessed": 0})
 def assess_pass(limit: int = 40, now: int | None = None) -> dict:
     """A shadow reading of each finished scan. Bounded, resumable, idempotent.
@@ -658,7 +725,7 @@ def assess_pass(limit: int = 40, now: int | None = None) -> dict:
     # Starting v2 from zero re-walks the ledger once. The LEFT JOIN below
     # already skips runs that have a v2 assessment, so it is a single
     # bounded catch-up and not a repeating scan.
-    job = f"learning:assess:v{ls.ASSESSMENT_VERSION}"
+    job = _assess_job(ls.ASSESSMENT_VERSION)
     after = int((ledger.cursor(job) or {}).get("cursor_id") or 0)
     rows = engine.query(
         "SELECT r.id FROM discovery_runs r LEFT JOIN scan_assessments a "

@@ -84,12 +84,24 @@ interface CoverageDoc {
   axes_total: number;
   by_axis: Record<string, { known: number; unknown: number;
                             observations: number;
-                            known_share: number | null }> | null;
+                            known_share: number | null;
+                            recovery?: string | null }> | null;
   by_chain: Record<string, { scans: number;
                              median_coverage: number | null }> | null;
   worst_axes: string[];
   axis_asks: Record<string, string> | null;
   current_version: number;
+  recovery_meaning: Record<string, string> | null;
+  recovery_note: string;
+  unknown_by_recovery: Record<string, { unknown: number;
+                                        observations: number;
+                                        axes: string[] }> | null;
+  catch_up: {
+    current_version?: number; cursor_run_id?: number;
+    processed?: number | null; remaining?: number;
+    remaining_is_capped?: boolean; caught_up?: boolean;
+    latest_run_id?: number | null;
+  } | null;
   calibrations: Array<{
     setting: string; current_value: number; candidate_value: number;
     affected: number; sample_candidate: number; verdict: string;
@@ -98,6 +110,11 @@ interface CoverageDoc {
   calibration_note: string;
   state: string;
 }
+
+// Mirrors `learning.scan.RECOVERY_RETROACTIVE`. Anything else is treated as
+// future-only, which is the safe way round: a new recovery class arriving
+// unlabelled would otherwise be shown as already recovered.
+const RETRO = "RETROACTIVELY_RECOVERABLE";
 
 const pct = (v: number | null | undefined) =>
   v == null ? "—" : `${Math.round(v * 100)}%`;
@@ -145,7 +162,7 @@ export default function AxisCoverage() {
               <Table
                 dense
                 head={["Axis", "Could see", "Could not", "Coverage",
-                       "What it asks"]}
+                       "A gap here", "What it asks"]}
                 rows={Object.entries(cv.by_axis ?? {})
                   .sort((a, b) => (a[1].known_share ?? 0)
                                   - (b[1].known_share ?? 0))
@@ -161,6 +178,16 @@ export default function AxisCoverage() {
                              : (v.known_share ?? 0) >= 0.5 ? "warn" : "bad"}>
                       {pct(v.known_share)}
                     </Badge>,
+                    // Which of the two kinds of gap this is. One closes by
+                    // re-reading what is already stored; the other closes
+                    // only as new rows are observed, and reading them as
+                    // the same thing turns a wait into a promise.
+                    <Badge key="r"
+                           tone={v.recovery === RETRO ? "info" : "muted"}
+                           title={(cv.recovery_meaning ?? {})[
+                             v.recovery ?? ""] ?? ""}>
+                      {v.recovery === RETRO ? "recoverable" : "future only"}
+                    </Badge>,
                     <span key="w" className="col-note">
                       {(cv.axis_asks ?? {})[axis] ?? ""}
                     </span>,
@@ -168,6 +195,41 @@ export default function AxisCoverage() {
                 empty="No assessment has been made yet."
               />
               <p className="col-note">{cv.denominator}</p>
+              <p className="col-note">{cv.recovery_note}</p>
+
+              <div className="stats">
+                {Object.entries(cv.unknown_by_recovery ?? {}).map(([k, v]) => (
+                  <Stat key={k} label={`${words(k)} — could not see`}
+                        value={<span>{num(v.unknown)}</span>}
+                        hint={`of ${num(v.observations)} axis readings `
+                              + `across ${v.axes.length} axes`} />
+                ))}
+                {/* An empty ledger makes "every stored scan has the
+                    current version" true and useless, so the cursor is
+                    always shown against the newest scan on record. */}
+                <Stat
+                  label="Current version reached"
+                  tone={cv.catch_up?.caught_up ? undefined : "warn"}
+                  value={<span>{cv.catch_up?.caught_up
+                    ? "every stored scan" : "not yet"}</span>}
+                  hint={cv.catch_up?.caught_up
+                    ? `${num(cv.catch_up?.processed ?? 0)} assessments at `
+                      + `v${cv.catch_up?.current_version}, cursor at `
+                      + `${num(cv.catch_up?.cursor_run_id ?? 0)} of `
+                      + `${num(cv.catch_up?.latest_run_id ?? 0)} scans`
+                    : `${num(cv.catch_up?.remaining ?? 0)}`
+                      + `${cv.catch_up?.remaining_is_capped ? "+" : ""} `
+                      + `of ${num(cv.catch_up?.latest_run_id ?? 0)} scans `
+                      + `still to re-assess`} />
+              </div>
+              {!cv.catch_up?.caught_up && (
+                <p className="col-note">
+                  A recoverable gap is only actually recovered once the
+                  current assessment version has reached every stored scan.
+                  Until then the recoverable column says what will be
+                  recovered, not what has been.
+                </p>
+              )}
               {cv.by_chain && Object.keys(cv.by_chain).length > 1 && (
                 <Table
                   dense

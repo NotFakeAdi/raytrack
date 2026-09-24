@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 32
+SCHEMA_VERSION = 33
 
 
 # --------------------------------------------------------------- reference --
@@ -2027,6 +2027,10 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_scanassess_token ON scan_assessments(chain, token, reference_ts)",
     "CREATE INDEX IF NOT EXISTS ix_scanassess_run ON scan_assessments(run_id, version)",
     "CREATE INDEX IF NOT EXISTS ix_scanassess_state ON scan_assessments(assessment, reference_ts)",
+    # Every report in learning/validate.py filters version THEN a time
+    # bound, and /health counts the current version on every poll. Without
+    # this the cheap operational answer is a full scan of the table.
+    "CREATE INDEX IF NOT EXISTS ix_scanassess_version ON scan_assessments(version, reference_ts)",
     "CREATE INDEX IF NOT EXISTS ix_lcase_token ON learning_cases(chain, token)",
     "CREATE INDEX IF NOT EXISTS ix_lcase_status ON learning_cases(status, case_type)",
     "CREATE INDEX IF NOT EXISTS ix_lcaselink_case ON learning_case_links(case_id, kind)",

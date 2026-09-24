@@ -116,6 +116,13 @@ def investigate(subject_type: str, subject_id: str, chain: str, *,
             triage_facts += run.call("get_scan", chain=chain,
                                      token=subject_id, reference_ts=t0,
                                      run_id=run_id)
+            # The buyers a scan FOUND, stamped when it found them. The
+            # engine's buyer block reads current state; this one can answer
+            # about a past moment.
+            triage_facts += run.call("get_token_buyers", chain=chain,
+                                     token=subject_id, reference_ts=t0)
+            triage_facts += run.call("get_deployer", chain=chain,
+                                     token=subject_id, reference_ts=t0)
         add("triage", triage_facts)
 
     triage = _triage_state(inv["facts"])
@@ -129,8 +136,13 @@ def investigate(subject_type: str, subject_id: str, chain: str, *,
     if gaps and run.step("targeted"):
         got: list = []
         for gap in gaps[:4]:
+            # The deployer, if the cheap pass found one -- the history gap
+            # needs an address and the subject is the token.
+            who = next((f.get("value") for f in inv["facts"]
+                        if f.get("fact") == "deployer"
+                        and f.get("data_state") == c.AVAILABLE), None)
             for name, kwargs in _tools_for(gap, subject_type, subject_id,
-                                           chain, t0, run_id):
+                                           chain, t0, run_id, deployer=who):
                 got += run.call(name, **kwargs)
         add("targeted", got, why="; ".join(g["gap"] for g in gaps[:4]))
 
@@ -157,7 +169,7 @@ def investigate(subject_type: str, subject_id: str, chain: str, *,
     # --- STEP 6: assess ---------------------------------------------------
     inv["facts"] = inv["facts"][:run.limits["max_context_items"]]
     _sort_evidence(inv)
-    verdict = _assess(subject_type, subject_id, chain, now)
+    verdict = _assess(inv)
     inv["engine_verdict"] = verdict
     decision = c.FROM_ENGINE.get(verdict.get("decision") or "",
                                  c.INSUFFICIENT_EVIDENCE)
@@ -246,15 +258,21 @@ def _gaps(subject_type: str, facts: list, triage: dict) -> list:
 
 
 def _tools_for(gap: dict, subject_type: str, subject_id: str, chain: str,
-               t0: int, run_id) -> list:
+               t0: int, run_id, deployer: str | None = None) -> list:
     """The minimum tools that could fill one gap. Never a sweep."""
     g = gap["gap"]
     if g == "deployer_unresolved":
         return [("get_deployer", {"chain": chain, "token": subject_id,
                                   "reference_ts": t0})]
     if g == "deployer_history_missing":
-        return [("get_deployer", {"chain": chain, "token": subject_id,
-                                  "reference_ts": t0})]
+        # This was a verbatim copy of the branch above, so the gap named
+        # "we know who shipped it and not what they shipped before" fetched
+        # the deployer again -- coalesced to nothing by the budget -- and
+        # the history was never read at all.
+        return [("get_deployer_history", {"chain": chain,
+                                          "deployer": deployer,
+                                          "reference_ts": t0,
+                                          "exclude_token": subject_id})]
     if g == "features_missing":
         return [("get_learning_features", {"chain": chain,
                                            "token": subject_id,
@@ -286,29 +304,153 @@ def _sort_evidence(inv: dict) -> None:
             inv["supporting"].append(f)
 
 
-def _assess(subject_type: str, subject_id: str, chain: str, now: int) -> dict:
-    """The ENGINE's assessor, on the engine's own evidence shape.
+def _evidence_from_facts(inv: dict) -> dict:
+    """The gathered facts, in the shape `autonomous.decisions` reads.
 
-    Called through the engine rather than reimplemented. If it raises or
-    the package is absent, the investigation still concludes -- with
-    INSUFFICIENT_EVIDENCE, which is what "we could not weigh it" means.
+    THE FIX THAT MAKES A HISTORICAL INVESTIGATION HISTORICAL. This used to
+    call `autonomous.engine._evidence`, which reads the database with no
+    reference time at all -- so an investigation could gather point-in-time
+    facts for T0 with great care and then hand the assessor today's market,
+    today's deployer count and today's buyers. The decision was current;
+    only the evidence page was historical, and nothing in the output would
+    have shown it.
+
+    So the assessor now sees ONLY what this investigation gathered. It reads
+    no table, which also makes the decision a pure function of the facts on
+    the record: the same facts always produce the same verdict, and a reader
+    can reconstruct it.
+
+    Two exclusions are deliberate:
+
+      * `outcome_only` facts are dropped. They are measured after the moment
+        and are future information by construction.
+      * `current_only` facts are dropped from a HISTORICAL investigation.
+        They describe now, and now is not what was asked about. They stay on
+        the record, marked, so the gap is visible rather than silent.
     """
+    facts = {}
+    dropped = {"outcome_only": [], "current_only": []}
+    historical = bool(inv.get("is_historical"))
+    for f in (inv.get("facts") or []):
+        if not isinstance(f, dict):
+            continue
+        if f.get("outcome_only"):
+            dropped["outcome_only"].append(f.get("fact"))
+            continue
+        if historical and f.get("current_only"):
+            dropped["current_only"].append(f.get("fact"))
+            continue
+        # Last writer wins, and facts arrive in plan order, so a targeted
+        # read overrides the cheap one it was fetched to improve.
+        facts[f.get("fact")] = f
+    # What actually reached the assessor. The self-check reads this rather
+    # than the presence of a fact on the record: a `current_only` fact that
+    # was dropped here never touched the decision, and blocking a reading
+    # because it was GATHERED would fire on every historical investigation
+    # that so much as asked.
+    inv["reasoning_used"] = sorted(facts)
+
+    def val(name):
+        f = facts.get(name)
+        if not f or f.get("data_state") not in (c.AVAILABLE, c.PARTIAL):
+            return None
+        return f.get("value")
+
+    def seen(name):
+        return (facts.get(name) or {}).get("observed_at")
+
+    ev = {
+        "subject": {"type": inv.get("subject_type"),
+                    "id": inv.get("subject_id"), "chain": inv.get("chain")},
+        "gathered_at": int(inv.get("reference_ts") or 0),
+        "depth": "agent",
+        "dropped_from_reasoning": dropped,
+    }
+
+    # --- market. Absent entirely on a historical run, because every field
+    # of it is a current reading. An absent block reads as NOT_MEASURED,
+    # which is honest; a present block full of Nones would be a claim.
+    mcap, liq = val("market_cap_usd"), val("liquidity_usd")
+    if mcap is not None or liq is not None:
+        ev["market"] = {
+            "mcap_usd": mcap, "liquidity_usd": liq,
+            "volume_usd": val("volume_usd"),
+            "as_of": seen("liquidity_usd") or seen("market_cap_usd"),
+            "data_state": "CURRENT",
+        }
+
+    # --- deployer. `prior_deploys` is the knowledge-bounded count.
+    who, prior = val("deployer"), val("deployer_prior_launches")
+    if who is not None or prior is not None:
+        ev["deployer"] = {
+            "prior_deploys": prior,
+            "worth_usd": val("deployer_worth_usd"),
+            "quality": val("deployer_quality"),
+            "as_of": seen("deployer_prior_launches"),
+            "data_state": ("CURRENT" if prior is not None
+                           else "INSUFFICIENT_DATA"),
+        }
+
+    # --- buyers. The rows ride on the fact; `decisions._buyers` counts
+    # DISTINCT wallets by category, and a count computed here would be a
+    # second implementation of that.
+    rows = (facts.get("token_buyers") or {}).get("rows")
+    if isinstance(rows, list) and rows:
+        ev["buyers"] = rows
+
+    # --- funding and cluster, for a wallet subject.
+    private = val("funding_private_sources")
+    if private is not None:
+        ev["funding"] = {
+            "shared_funder": bool(private),
+            "fan_out": private,
+            "hops": (facts.get("funding_private_sources") or {}).get("hops"),
+            "as_of": seen("funding_sources"),
+            "data_state": "CURRENT",
+        }
+    members = val("cluster_membership")
+    if members is not None:
+        cf = facts.get("cluster_membership") or {}
+        ev["cluster"] = {
+            "level": cf.get("confidence"), "size": cf.get("size"),
+            "as_of": seen("cluster_membership"), "data_state": "CURRENT",
+        }
+    return ev
+
+
+def _assess(inv: dict) -> dict:
+    """The ENGINE's assessor, on the evidence THIS investigation gathered.
+
+    The same function the engine has used since Phase 3 -- not a second
+    implementation -- but handed a pure dict, reading nothing. If it raises,
+    the investigation still concludes with INSUFFICIENT_EVIDENCE, which is
+    what "we could not weigh it" means.
+
+    `now` is the REFERENCE time, not the wall clock. `decisions._state_of`
+    marks a reading STALE when it is more than fifteen minutes older than
+    `now`, and the question worth asking of a historical investigation is
+    whether its readings were fresh AT THE MOMENT -- not whether they are
+    fresh today, which they never are.
+    """
+    ev = _evidence_from_facts(inv)
     try:
         from autonomous import decisions as ad
-        from autonomous import engine as eng
-        ev = eng._evidence({"entity_type": subject_type,
-                            "entity_id": subject_id, "chain": chain}) or {}
-        got = ad.assess(ev, now=now) or {}
+        got = ad.assess(ev, now=int(inv.get("reference_ts") or _now())) or {}
         if got.get("decision"):
+            got["evidence_used"] = {k: v for k, v in ev.items()
+                                    if k != "dropped_from_reasoning"}
+            got["dropped_from_reasoning"] = ev["dropped_from_reasoning"]
             return got
     except Exception as e:                                   # noqa: BLE001
         return {"decision": "INSUFFICIENT_EVIDENCE",
                 "why": f"the assessor could not run ({type(e).__name__}), "
                        f"so nothing was concluded",
-                "axes": {}, "missing": [], "kinds_read": []}
+                "axes": {}, "missing": [], "kinds_read": [],
+                "dropped_from_reasoning": ev["dropped_from_reasoning"]}
     return {"decision": "INSUFFICIENT_EVIDENCE",
             "why": "the assessor returned nothing to read",
-            "axes": {}, "missing": [], "kinds_read": []}
+            "axes": {}, "missing": [], "kinds_read": [],
+            "dropped_from_reasoning": ev["dropped_from_reasoning"]}
 
 
 def _conflicts(facts: list) -> list:

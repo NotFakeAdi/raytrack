@@ -16,6 +16,35 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.218",
+        "headline": "Looking back at a past moment now really means that moment",
+        "fixed": [
+            "<b>An investigation of a past moment could still be decided "
+            "using today's figures.</b> It gathered the right evidence "
+            "carefully and then weighed it against the present — so the "
+            "page said one thing and the conclusion rested on another, with "
+            "nothing to show it. The conclusion now uses only what the "
+            "investigation itself found.",
+            "<b>Three more places were reading the present.</b> How many "
+            "tokens a deployer had launched, notes written by hand about a "
+            "token, and the token's own details all ignored the moment being "
+            "asked about. Each now answers about that moment, or says it "
+            "cannot.",
+            "<b>What happened afterwards can no longer reach the "
+            "conclusion.</b> It is still recorded and still shown — "
+            "beneath the decision, where it belongs.",
+        ],
+        "added": [
+            "<b>Investigations now show what followed them.</b> Eight time "
+            "windows, each with how it was measured and how much it rests "
+            "on. There is no tick and no cross: that would need a rule "
+            "about what counts as being right, and nobody has written one.",
+            "<b>A finished measurement is never re-done.</b> Once a window "
+            "has closed the answer cannot improve, and the original "
+            "conclusion is never edited afterwards.",
+        ],
+    },
+    {
         "version": "2026.09.25.217",
         "headline": "The bot can now investigate something and show its working",
         "added": [

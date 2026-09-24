@@ -67,6 +67,13 @@ interface Doc {
     completed_at: number | null;
   } | null;
   evidence: Record<string, Fact[]> | null;
+  outcomes: Array<{ metric: string; horizon: string; value: number | null;
+                    reference: number | null; observed: number | null;
+                    sample: number | null; denominator: string;
+                    source: string; maturity: string; data_state: string;
+                    due_ts: number | null;
+                    outcome_ts: number | null }> | null;
+  outcome_note: string;
   tool_calls: Array<{ seq: number; tool: string; state: string;
                       facts: number | null; ms: number | null;
                       why: string | null;
@@ -232,6 +239,50 @@ export default function AgentWorkspace() {
                   />
                 </Panel>
               )}
+
+              {/* What FOLLOWED. Kept in its own panel, below the
+                  evidence, because an outcome is measured after the
+                  decision and is never evidence for it. There is no
+                  tick and no cross: that would need a decision rule
+                  nobody has stated. */}
+              <Panel
+                title="What followed"
+                note="Measured after the decision. Not a score — there is no right or wrong here."
+              >
+                <Table
+                  dense
+                  head={["Horizon", "Metric", "Value", "At T0", "After",
+                         "Sample", "Maturity", "Source", "Denominator"]}
+                  rows={(d.outcomes ?? []).map((o, i) => [
+                    <b key={`h${i}`}>{o.horizon}</b>,
+                    <span key={`m${i}`}>{words(o.metric)}</span>,
+                    <span key={`v${i}`}>
+                      {o.value == null ? "—" : o.value.toFixed(2)}
+                    </span>,
+                    <span key={`r${i}`} className="muted">
+                      {o.reference == null ? "—" : o.reference.toFixed(2)}
+                    </span>,
+                    <span key={`o${i}`} className="muted">
+                      {o.observed == null ? "—" : o.observed.toFixed(2)}
+                    </span>,
+                    <span key={`s${i}`} className="muted">
+                      {o.sample == null ? "—" : num(o.sample)}
+                    </span>,
+                    // NOT_MATURE is not a bad outcome and UNAVAILABLE is
+                    // not a failure. Neither is toned as one.
+                    <Badge key={`y${i}`}
+                           tone={o.maturity === "MATURE" ? "ok" : "muted"}>
+                      {words(o.maturity)}
+                    </Badge>,
+                    <span key={`c${i}`} className="muted">{o.source || "—"}</span>,
+                    <span key={`d${i}`} className="col-note">
+                      {o.denominator}
+                    </span>,
+                  ])}
+                  empty="Nothing has been measured yet. An outcome that has not matured is not a bad outcome."
+                />
+                <p className="col-note">{d.outcome_note}</p>
+              </Panel>
 
               <Panel
                 title="What it checked itself against"

@@ -173,9 +173,15 @@ export default function AgentInvestigations() {
                            : "a self-check failed and the decision was degraded"}>
                     {r.self_check_ok ? "held" : "degraded"}
                   </Badge>,
-                  <span key="o" className="muted">
+                  // Free: the column is already on the row. MATURE is
+                  // not "good" and NOT_MATURE is not "bad" — neither is
+                  // toned, because the outcome is a measurement and not
+                  // a verdict on the decision.
+                  <Badge key="o"
+                         tone={r.outcome_status === "MATURE" ? "ok" : "muted"}
+                         title="what followed, measured after the decision">
                     {r.outcome_status ? words(r.outcome_status) : "not yet"}
-                  </span>,
+                  </Badge>,
                 ])}
                 empty="Nothing has been investigated yet."
               />

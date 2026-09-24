@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 35
+SCHEMA_VERSION = 36
 
 
 # --------------------------------------------------------------- reference --
@@ -2186,6 +2186,46 @@ CREATE TABLE IF NOT EXISTS agent_evidence (
 )"""
 
 
+# One evaluation of one investigation at one horizon. ADDITIVE, rather than
+# rewriting the investigation row over and over: the decision is immutable
+# and an evaluation is a separate fact about what followed it, so the two
+# cannot be confused and a re-read cannot quietly change what was said.
+#
+# A MATURE row is never recomputed. Once the window has closed the answer
+# cannot improve, and a measurement that moved afterwards would not be a
+# measurement of that window.
+TABLES["agent_evaluations"] = """
+CREATE TABLE IF NOT EXISTS agent_evaluations (
+  -- No surrogate id. The composite key IS the identity (one measurement of
+  -- one investigation at one horizon), and a `PK_` beside it is a second
+  -- primary key, which SQLite refuses outright.
+  investigation_id INT_ NOT NULL,
+  chain          TEXT_ NOT NULL,
+  subject_type   TEXT_ NOT NULL,
+  subject_id     TEXT_ NOT NULL,
+  -- Copied onto the row on purpose. A report must not change meaning
+  -- because the investigation's decision vocabulary changed later, and a
+  -- join would let it.
+  decision       TEXT_ NOT NULL,
+  metric         TEXT_ NOT NULL,
+  horizon        TEXT_ NOT NULL,
+  value          REAL_,
+  reference      REAL_,
+  observed       REAL_,
+  sample         INT_,
+  denominator    TEXT_ NOT NULL,
+  source         TEXT_ NOT NULL,
+  maturity       TEXT_ NOT NULL,
+  data_state     TEXT_ NOT NULL,
+  reference_ts   INT_ NOT NULL,
+  due_ts         INT_,
+  outcome_ts     INT_,
+  evaluated_at   INT_ NOT NULL,
+  evaluator_version INT_ NOT NULL DEFAULT 1,
+  PRIMARY KEY (investigation_id, metric, horizon)
+)"""
+
+
 INDEXES = [
     # Nansen. Every one of these serves a lookup the enrichment ladder
     # makes before it decides whether to spend a request.
@@ -2208,6 +2248,9 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_agcall_inv ON agent_tool_calls(investigation_id, seq)",
     "CREATE INDEX IF NOT EXISTS ix_agev_inv ON agent_evidence(investigation_id, role)",
     "CREATE INDEX IF NOT EXISTS ix_agev_fact ON agent_evidence(fact, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_ageval_inv ON agent_evaluations(investigation_id, maturity)",
+    "CREATE INDEX IF NOT EXISTS ix_ageval_decision ON agent_evaluations(decision, metric, horizon)",
+    "CREATE INDEX IF NOT EXISTS ix_ageval_mature ON agent_evaluations(maturity, reference_ts)",
     "CREATE INDEX IF NOT EXISTS ix_wallets_chain ON wallets(chain)",
     "CREATE INDEX IF NOT EXISTS ix_tokens_chain ON tokens(chain)",
     "CREATE INDEX IF NOT EXISTS ix_tx_chain_ts ON transactions(chain, ts)",

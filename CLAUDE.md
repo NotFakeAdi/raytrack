@@ -85,7 +85,7 @@ Full map: `docs/CLAUDE_PROJECT_MAP.md`. The files everything touches:
 | `dashboard/web` | The admin SPA. **`dist/` is committed**: rebuild it or it is not deployed |
 | `learning/` | Point-in-time training examples, outcomes, shadow models. No ACTIVE state |
 | `nansen/` | Optional paid enrichment. OFF unless `NANSEN_ENABLED=1`; never the source of truth |
-| `agent/` | Bounded investigations over the above. OFF unless `AGENT_ENABLED=1`; no alert seam |
+| `agent/` | Bounded point-in-time investigations + outcomes. OFF unless `AGENT_ENABLED=1` |
 | `tests.py` / `changelog.py` | One test per shipped bug / release notes and the version string |
 
 ## Architecture guarantees

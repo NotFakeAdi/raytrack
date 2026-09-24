@@ -217,6 +217,15 @@ def exercise(now: int) -> dict:
     asyncio.run(agworker.pass_once())
     agworker.health()
 
+    # The outcome loop's own writes and reads, which the pass alone may not
+    # reach: it only picks investigations whose outcomes are unsettled.
+    from agent import outcomes as agout
+    agout.evaluate_one(ag_id)
+    agout.evaluate_pass(limit=3)
+    agout.for_investigation(ag_id)
+    agout.report()
+    agout.health()
+
     # Every admin route on all five routers.
     from fastapi import FastAPI
     from fastapi.testclient import TestClient

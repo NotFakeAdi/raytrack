@@ -15,7 +15,7 @@ import os
 from fastapi import APIRouter, Header, HTTPException, Query
 
 from agent import contract as c
-from agent import memory, reason, tools as T, worker
+from agent import memory, outcomes, reason, tools as T, worker
 
 router = APIRouter(prefix="/admin/api/agent", tags=["agent"])
 
@@ -103,6 +103,10 @@ def investigation(id: int = Query(...),
         "one investigation: what it read, what it could not, and why",
         investigation=got,
         evidence=ev,
+        # What FOLLOWED, kept separate from what was read. An outcome is
+        # measured after the decision and is never evidence for it.
+        outcomes=outcomes.for_investigation(int(id)),
+        outcome_note=outcomes.NOT_ACCURACY,
         tool_calls=memory.tool_calls(int(id)),
         counts={k: len(v) for k, v in ev.items()},
         decisions=c.DECISION_MEANING,
@@ -131,6 +135,28 @@ def tools(authorization: str | None = Header(default=None)):
     )
 
 
+@router.get("/outcomes")
+def outcome_report(metric: str = Query("forward_return_pct"),
+                   horizon: str = Query("24h"),
+                   chain: str | None = Query(default=None),
+                   days: int = Query(90, ge=1, le=365),
+                   authorization: str | None = Header(default=None)):
+    """What followed each decision. NOT an accuracy table.
+
+    Distributions with their samples and denominators, broken by decision,
+    metric and horizon. There is deliberately no single number: "INVESTIGATE
+    was right 64% of the time" would be read, repeated and acted on, and it
+    means nothing without a decision rule nobody has stated.
+    """
+    _auth(authorization)
+    return _doc(
+        "what followed each decision, with the denominator attached",
+        **outcomes.report(metric=metric, horizon=horizon, chain=chain,
+                          days=days),
+        health=outcomes.health(),
+    )
+
+
 @router.post("/investigate")
 def investigate(subject_type: str = Query(...), subject_id: str = Query(...),
                 chain: str = Query(...),
@@ -142,10 +168,17 @@ def investigate(subject_type: str = Query(...), subject_id: str = Query(...),
     subject at this reference time, with whether it is still usable.
     """
     _auth(authorization)
-    if subject_type not in ("token", "wallet", "pool", "deployer"):
+    # Only what the planner actually plans for. It offered `deployer` and
+    # `pool`, which fall through to the token path and produce an
+    # investigation of the wrong thing -- an accepted request answered
+    # incorrectly is worse than a refused one.
+    if subject_type not in ("token", "wallet"):
         raise HTTPException(status_code=400,
-                            detail="subject_type must be token, wallet, "
-                                   "pool or deployer")
+                            detail="subject_type must be token or wallet. "
+                                   "The planner has no plan for anything "
+                                   "else, and answering with the token "
+                                   "path would investigate the wrong "
+                                   "subject")
     got = worker.enqueue(subject_type, subject_id, chain,
                          reference_ts=reference_ts, trigger="OPERATOR")
     if not got:

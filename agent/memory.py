@@ -157,6 +157,12 @@ def store(inv: dict, *, now: int | None = None) -> int | None:
         "attempts,created_at,started_at,completed_at,updated_at) "
         "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT (run_key) DO UPDATE SET "
+        # `is_historical` and `mode` were NOT in this list, so a row
+        # enqueued while the agent was in one mode and run in another kept
+        # the enqueue-time value -- and a row enqueued moments after its
+        # reference time, then run a day later, was stored as current
+        # while having been investigated as historical.
+        "is_historical=excluded.is_historical, mode=excluded.mode, "
         "status=excluded.status, decision=excluded.decision, "
         "why=excluded.why, coverage=excluded.coverage, "
         "facts_total=excluded.facts_total, "
@@ -293,8 +299,12 @@ def health() -> dict:
     by_status = {r["status"]: r["n"] for r in (engine.query(
         "SELECT status, COUNT(*) AS n FROM agent_investigations "
         "GROUP BY status") or [])}
+    # Bounded to the finished rows, which `ix_aginv_status` serves. An
+    # unfiltered MAX over a growing table on every health poll is the
+    # shape that turns a diagnostic into the outage.
     last = engine.one(
-        "SELECT MAX(completed_at) AS at FROM agent_investigations") or {}
+        "SELECT MAX(completed_at) AS at FROM agent_investigations "
+        "WHERE status=?", (c.COMPLETED,)) or {}
     return {
         "by_status": by_status,
         "queued": by_status.get(c.PENDING, 0),

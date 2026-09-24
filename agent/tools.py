@@ -34,16 +34,28 @@ from . import contract as c
 # rather than an arbitrary function call.
 REGISTRY: dict = {}
 
+# A funder of this many addresses is infrastructure. The same number
+# `autonomous.decisions` and `agent.selfcheck` use -- named once so the
+# three cannot drift into disagreeing about what a relationship is.
+SERVICE_FAN_OUT = 500
+
 
 def tool(name: str, *, subject: str, gives: str, provider: bool = False,
          nansen: bool = False, point_in_time: bool = True,
-         admin_only: bool = False):
-    """Declare a tool. The decorator IS the registration."""
+         admin_only: bool = False, outcome_only: bool = False):
+    """Declare a tool. The decorator IS the registration.
+
+    `outcome_only` marks a tool whose answers are measured AFTER the moment
+    being investigated. Its facts are readable, storable and shown on the
+    record -- and they are dropped before the assessor, so they cannot
+    reach a decision about a moment that preceded them.
+    """
     def wrap(fn):
         REGISTRY[name] = {
             "name": name, "fn": fn, "subject": subject, "gives": gives,
             "provider": provider, "nansen": nansen,
             "point_in_time": point_in_time, "admin_only": admin_only,
+            "outcome_only": outcome_only,
         }
         return fn
     return wrap
@@ -85,31 +97,55 @@ def describe() -> list:
 
 # =============================================================== token =====
 
-@tool("get_token", subject="token", gives="the token row and its market "
-      "context as the bot recorded it")
+@tool("get_token", subject="token", gives="the token row the bot recorded. "
+      "The row is mutated in place, so most of it is a CURRENT reading",
+      point_in_time=False)
 @safe([])
 def get_token(chain: str, token: str, *, reference_ts=None, **_) -> list:
-    from data import repo
+    """The `tokens` row, honestly labelled.
 
-    row = repo.get_token(chain, token) if hasattr(repo, "get_token") else None
-    if not row:
-        from data import engine
-        row = engine.one("SELECT * FROM tokens WHERE chain=? AND address=?",
-                         ((chain or "").lower(), token))
+    This was declared point-in-time and is not: `tokens` is upserted, so
+    `symbol` and `supply` say what is true NOW whatever timestamp a caller
+    passes. They are marked `current_only` and the self-check refuses them
+    for a historical moment.
+
+    `first_seen` is different in kind. It is when THIS BOT first recorded
+    the token, it is written once, and it is therefore a genuine knowledge
+    stamp -- so it carries `knowledge_ts` and a token the bot had not seen
+    by T0 comes back UNKNOWN rather than described.
+    """
+    from data import engine
+
+    row = engine.one("SELECT * FROM tokens WHERE chain=? AND address=?",
+                     ((chain or "").lower(), token))
     if not row:
         return [unknown("token_row", "no token row has been recorded",
                         record="tokens", state=c.UNAVAILABLE)]
     row = dict(row)
-    out = [fact("token_symbol", row.get("symbol"), record="tokens",
-                state=c.AVAILABLE if row.get("symbol") else c.UNKNOWN,
-                reference_ts=reference_ts)]
-    for key, name in (("first_seen", "token_first_seen"),
-                      ("supply", "token_supply")):
+    first = row.get("first_seen")
+
+    # The bot had not seen this token at the reference time, so nothing on
+    # the row was knowledge it held then.
+    if reference_ts and first and int(first) > int(reference_ts):
+        return [unknown("token_row",
+                        "this bot first recorded the token after the "
+                        "reference time, so nothing on its row was known "
+                        "then", record="tokens")]
+
+    out = [fact("token_first_seen", first, record="tokens",
+                state=c.AVAILABLE if first is not None else c.UNKNOWN,
+                reference_ts=reference_ts, observed_at=first,
+                knowledge_ts=first,
+                why="when this bot first recorded the token. Written once")]
+    for key, name in (("symbol", "token_symbol"), ("supply", "token_supply")):
         v = row.get(key)
         out.append(fact(name, v, record="tokens",
                         state=c.AVAILABLE if v is not None else c.UNKNOWN,
-                        reference_ts=reference_ts, observed_at=v
-                        if key == "first_seen" else None))
+                        reference_ts=reference_ts,
+                        current_only=True,
+                        why="read from a row that is updated in place, so "
+                            "it describes now rather than the reference "
+                            "time"))
     return out
 
 
@@ -127,14 +163,19 @@ def get_market(chain: str, token: str, *, reference_ts=None, **_) -> list:
         return [unknown("market", "no market reading is stored for this "
                         "token", record="autonomous.engine._market_block",
                         state=c.UNAVAILABLE)]
+    # `mcap_usd`, not `mcap`. This read four keys that the producer has
+    # never returned -- so every market fact was UNKNOWN from the day the
+    # tool shipped, and `@safe` had nothing to catch because nothing
+    # raised. The symptom was a page of dashes on a store full of readings,
+    # which is exactly what an empty store looks like.
     out = []
-    for key, name in (("mcap", "market_cap_usd"),
-                      ("liquidity", "liquidity_usd"),
-                      ("price", "price_usd"),
-                      ("holders", "holder_count")):
+    for key, name in (("mcap_usd", "market_cap_usd"),
+                      ("liquidity_usd", "liquidity_usd"),
+                      ("price_usd", "price_usd"),
+                      ("volume_usd", "volume_usd")):
         v = block.get(key)
         out.append(fact(name, v, record="market", reference_ts=reference_ts,
-                        observed_at=block.get("at"),
+                        observed_at=block.get("as_of"),
                         state=c.AVAILABLE if v is not None else c.UNKNOWN,
                         # A market reading is mutable and is a CURRENT
                         # answer however it is asked for. The self-check
@@ -278,8 +319,20 @@ def get_funding_graph(chain: str, wallet: str, *, reference_ts=None,
     hops = max(1, min(int(hops or 1), c.budget()["max_funding_hops"]))
     where = "chain=? AND dst=?"
     args: list = [(chain or "").lower(), wallet]
+    unstamped = 0
     if reference_ts:
-        where += " AND ts <= ?"
+        # `first_observed`, NOT `ts`. `ts` is CHAIN time: an edge that
+        # happened in March and that this bot only ingested in June has a
+        # chain time before T0 and was not knowledge it held. Bounding on
+        # it let months of backfill into a historical reading, and the tool
+        # was already SELECTing the right column without ever using it.
+        #
+        # Pre-.212 rows carry NULL and are EXCLUDED, counted, never dated
+        # from chain time.
+        unstamped = engine.scalar(
+            f"SELECT COUNT(*) AS n FROM funding_edges WHERE {where} "
+            f"AND first_observed IS NULL", tuple(args), default=0) or 0
+        where += " AND first_observed IS NOT NULL AND first_observed <= ?"
         args.append(int(reference_ts))
     rows = engine.query(
         f"SELECT src, usd, ts, is_exchange, first_observed FROM funding_edges "
@@ -287,8 +340,12 @@ def get_funding_graph(chain: str, wallet: str, *, reference_ts=None,
         (*args, int(limit))) or []
     if not rows:
         return [unknown("funding_sources",
-                        "no funding edge was recorded at or before the "
-                        "reference time", record="funding_edges")]
+                        "no funding edge had been observed by the reference "
+                        "time" + (f". {unstamped} edge(s) carry no "
+                                  f"observation stamp and were excluded "
+                                  f"rather than dated from chain time"
+                                  if unstamped else ""),
+                        record="funding_edges")]
 
     # THE DISTINCTION §15 AND §19 BOTH TURN ON. `is_exchange` means the money
     # came FROM a named service. A wallet cashing OUT to one is a different
@@ -297,7 +354,15 @@ def get_funding_graph(chain: str, wallet: str, *, reference_ts=None,
     private = [r for r in rows if not r.get("is_exchange")]
     out = [fact("funding_sources", len(rows), record="funding_edges",
                 reference_ts=reference_ts, sample=len(rows), hops=hops,
-                observed_at=rows[0].get("ts"),
+                observed_at=rows[0].get("first_observed") or rows[0].get("ts"),
+                knowledge_ts=rows[0].get("first_observed"),
+                excluded_unstamped=unstamped,
+                # Read by the self-check. The tool queries `dst=?` and
+                # nothing else, so an edge can only be one this wallet
+                # RECEIVED -- a cash-out to an exchange is a row with this
+                # wallet as `src` and cannot appear here at all.
+                direction="inbound",
+                state=c.PARTIAL if unstamped else c.AVAILABLE,
                 why="edges where this wallet was the DESTINATION")]
     out.append(fact("funding_from_service", len(services),
                     record="funding_edges", reference_ts=reference_ts,
@@ -305,19 +370,49 @@ def get_funding_graph(chain: str, wallet: str, *, reference_ts=None,
                     why="funded BY a named service. This says nothing about "
                         "the wallet: services fund millions of addresses"))
     # A high fan-out source is shared infrastructure, not a relationship.
+    #
+    # THE FAN-OUT MUST BE BOUNDED TOO. `facts.fan_out` counts every edge in
+    # the table and is memoised, so a historical reading used TODAY's
+    # number: an address that had funded four wallets by March and nine
+    # hundred by September was dropped from March as infrastructure. The
+    # count itself is append-only, so the bias is one-directional -- a past
+    # reading can only ever over-exclude -- and over-excluding here is not
+    # conservative, because `infrastructure_as_coordination` is a FATAL
+    # check and a dropped genuine funder can fail it and withdraw the whole
+    # reading.
     meaningful = []
     for r in private:
-        n = afacts.fan_out(chain, r["src"]) or 0
-        if n and n >= 500:
+        if reference_ts:
+            # NULL is INCLUDED here, and only here. Everywhere else in this
+            # layer an unstamped row is excluded, because including it
+            # would let unknown history masquerade as known. This count is
+            # the exception because it runs the other way: it decides
+            # whether to DISCARD a funder as infrastructure, so
+            # over-counting means declining to claim a relationship and
+            # under-counting means inventing one. An unstamped edge also
+            # predates .212 and therefore predates any recent reference
+            # time, so counting it is very nearly just correct.
+            n = engine.scalar(
+                "SELECT COUNT(DISTINCT dst) AS n FROM funding_edges "
+                "WHERE chain=? AND src=? AND (first_observed IS NULL "
+                "OR first_observed <= ?)",
+                ((chain or "").lower(), r["src"], int(reference_ts)),
+                default=0) or 0
+        else:
+            n = afacts.fan_out(chain, r["src"]) or 0
+        if n and n >= SERVICE_FAN_OUT:
             continue
         meaningful.append(r)
     out.append(fact("funding_private_sources", len(meaningful),
                     record="funding_edges", reference_ts=reference_ts,
                     sample=len(private),
                     dropped_high_fanout=len(private) - len(meaningful),
+                    fanout_bounded=bool(reference_ts),
+                    fanout_threshold=SERVICE_FAN_OUT,
                     why="sources that are not a named service and not a "
-                        "high fan-out address. A funder of hundreds is "
-                        "infrastructure and its edges mean nothing"))
+                        "high fan-out address AS OF the reference time. A "
+                        "funder of hundreds is infrastructure and its edges "
+                        "mean nothing"))
     return out
 
 
@@ -351,48 +446,200 @@ def get_cluster(chain: str, wallet: str, *, reference_ts=None, **_) -> list:
                      "Coordination on a chain, not a claim about people")]
 
 
+@tool("get_token_buyers", subject="token",
+      gives="the wallets a scan FOUND, stamped when it found them")
+@safe([])
+def get_token_buyers(chain: str, token: str, *, reference_ts=None,
+                     limit: int = 60, **_) -> list:
+    """Buyers from `discovery_wallets`, which is genuinely point-in-time.
+
+    Every row was written while a scan was running and carries its own
+    `observed_at`, so bounding on it asks a question the table can answer
+    honestly -- unlike the engine's current-state buyer block, which reads
+    whatever is true today.
+
+    The rows themselves ride on the fact so the assessor can read them.
+    They are the one place this layer passes structure rather than a
+    number, because `decisions._buyers` counts DISTINCT wallets by
+    category and a count computed here would be a second implementation
+    of that.
+    """
+    from data import engine
+    from data.models import norm_address
+
+    tok = norm_address(chain, token or "")
+    where = "r.chain=? AND r.token=? AND r.finished_at IS NOT NULL"
+    args: list = [(chain or "").lower(), tok]
+    if reference_ts:
+        where += " AND r.finished_at <= ?"
+        args.append(int(reference_ts))
+    run = engine.one(
+        f"SELECT r.id, r.finished_at FROM discovery_runs r WHERE {where} "
+        f"ORDER BY r.finished_at DESC LIMIT 1", tuple(args))
+    if not run:
+        return [unknown("token_buyers",
+                        "no finished scan of this token at or before the "
+                        "reference time, so nobody was found to report",
+                        record="discovery_runs")]
+
+    wargs: list = [int(run["id"])]
+    wwhere = "run_id=?"
+    if reference_ts:
+        wwhere += " AND observed_at IS NOT NULL AND observed_at <= ?"
+        wargs.append(int(reference_ts))
+    rows = engine.query(
+        f"SELECT wallet, classification, label, excluded, token_metrics "
+        f"FROM discovery_wallets WHERE {wwhere} ORDER BY rank ASC LIMIT ?",
+        (*wargs, int(limit))) or []
+    buyers = []
+    for r in rows:
+        if r.get("excluded"):
+            continue
+        metrics = engine.decode(r.get("token_metrics")) or {}
+        entry = (metrics.get("scan") or {}) if isinstance(metrics, dict) else {}
+        buyers.append({
+            "wallet": r.get("wallet"),
+            # `decisions._buyers` reads `category`; the scan writes
+            # `classification`. One rename, here, rather than a second
+            # categoriser.
+            "category": (r.get("classification") or "").lower() or None,
+            "usd": entry.get("positionUsd"),
+            "entry_mcap": entry.get("entryMcap"),
+        })
+    if not buyers:
+        return [unknown("token_buyers",
+                        "the scan recorded no usable wallet at or before "
+                        "the reference time",
+                        record="discovery_wallets")]
+    return [fact("token_buyers", len(buyers), record="discovery_wallets",
+                 reference_ts=reference_ts, sample=len(buyers),
+                 observed_at=run["finished_at"],
+                 knowledge_ts=run["finished_at"],
+                 rows=buyers,
+                 why="wallets a scan found, each stamped when it was found")]
+
+
 # ============================================================ deployer =====
 
-@tool("get_deployer", subject="token", gives="who shipped it, if resolved")
+@tool("get_deployer", subject="token", gives="who shipped it, if this bot "
+      "had resolved one by the reference time")
 @safe([])
 def get_deployer(chain: str, token: str, *, reference_ts=None, **_) -> list:
-    from autonomous import engine as eng
+    """Read from `deployments` directly, bounded on `detected_at`.
 
-    block = eng._deployer_block(chain, token) or {}
-    who = block.get("deployer")
-    if not who:
-        return [unknown("deployer", "the deployer was not resolved. A "
-                        "failed lookup, not an absent deployer",
+    It used to call `autonomous.engine._deployer_block`, which has no time
+    bound at all and returns the key `address` -- not `deployer`, which is
+    what this read. So it was both unbounded AND always empty: a failed
+    lookup that looked exactly like an unresolved deployer.
+
+    Reading the table gives the knowledge stamp as well as the address,
+    which is what makes the answer placeable in time.
+    """
+    from data import engine
+    from data.models import norm_address
+
+    where = "chain=? AND token=? AND deployer IS NOT NULL"
+    args: list = [(chain or "").lower(), norm_address(chain, token or "")]
+    if reference_ts:
+        where += " AND detected_at <= ?"
+        args.append(int(reference_ts))
+    row = engine.one(
+        f"SELECT deployer, detected_at, deployed_at FROM deployments "
+        f"WHERE {where} ORDER BY detected_at ASC LIMIT 1", tuple(args))
+    if not row:
+        return [unknown("deployer",
+                        ("no deployer had been resolved by the reference "
+                         "time" if reference_ts else
+                         "the deployer was not resolved")
+                        + ". A failed lookup, not an absent deployer",
                         record="deployments", state=c.UNAVAILABLE)]
-    return [fact("deployer", who, record="deployments",
-                 reference_ts=reference_ts, why="the address that shipped it")]
+    return [fact("deployer", row["deployer"], record="deployments",
+                 reference_ts=reference_ts,
+                 observed_at=row.get("detected_at"),
+                 knowledge_ts=row.get("detected_at"),
+                 why="the address that shipped it, as this bot had "
+                     "recorded it by the reference time")]
 
 
 @tool("get_deployer_history", subject="deployer",
-      gives="what this deployer shipped BEFORE the reference time")
+      gives="what this deployer shipped that the bot had DETECTED by the "
+            "reference time")
 @safe([])
 def get_deployer_history(chain: str, deployer: str, *, reference_ts=None,
-                         **_) -> list:
-    from autonomous import facts as afacts
+                         exclude_token: str | None = None, **_) -> list:
+    """Counted against `detected_at`, which is when THIS BOT saw it.
 
-    got = afacts.deployer_history(chain, deployer) or {}
-    n = got.get("launches")
-    if n is None:
+    It used to call `facts.deployer_history`, which counts every deployment
+    in the table with no time bound at all -- so a historical investigation
+    was told about launches that had not happened yet. `deployments` carries
+    both `deployed_at` (chain time) and `detected_at` (knowledge time), and
+    the knowledge bound is the honest one here: a token shipped before T0
+    that this bot did not detect until afterwards was not something it knew.
+
+    `detected_at` is NOT NULL today, so every row can be placed in
+    knowledge time and the unstamped count below is a guard against a
+    schema change rather than a live condition. It is kept because the
+    alternative -- discovering later that some rows cannot be placed and
+    silently counting them anyway -- is the failure this whole layer is
+    about.
+    """
+    from data import engine
+    from data.models import norm_address
+
+    addr = norm_address(chain, deployer or "")
+    if not addr:
         return [unknown("deployer_prior_launches",
-                        "no deployment history could be read",
-                        record="deployments", state=c.UNAVAILABLE)]
-    out = [fact("deployer_prior_launches", n, record="deployments",
-                reference_ts=reference_ts, sample=n,
-                why="tokens this address shipped that the bot recorded")]
-    graded = got.get("graded")
-    if graded is not None:
-        out.append(fact("deployer_graded_outcomes", graded,
-                        record="token_performance", reference_ts=reference_ts,
-                        sample=graded,
-                        state=c.AVAILABLE if graded else c.UNKNOWN,
-                        why="prior launches with a measured outcome. "
-                            "Repetition alone is not a finding"))
-    return out
+                        "no deployer address was supplied",
+                        record="deployments")]
+    where = "chain=? AND deployer=?"
+    args: list = [(chain or "").lower(), addr]
+    if exclude_token:
+        where += " AND token<>?"
+        args.append(norm_address(chain, exclude_token))
+    row = engine.one(
+        f"SELECT COUNT(*) AS total, "
+        f"SUM(CASE WHEN detected_at IS NULL THEN 1 ELSE 0 END) AS unstamped "
+        f"FROM deployments WHERE {where}", tuple(args)) or {}
+    total = int(row.get("total") or 0)
+    unstamped = int(row.get("unstamped") or 0)
+
+    if not reference_ts:
+        return [fact("deployer_prior_launches", total, record="deployments",
+                     reference_ts=None, sample=total,
+                     state=c.AVAILABLE if total else c.UNKNOWN,
+                     why="deployments by this address that the bot has "
+                         "recorded. A floor on what they have shipped")]
+
+    known = engine.scalar(
+        f"SELECT COUNT(*) AS n FROM deployments WHERE {where} "
+        f"AND detected_at IS NOT NULL AND detected_at <= ?",
+        (*args, int(reference_ts)), default=0) or 0
+    # PARTIAL, not AVAILABLE, when rows had to be dropped for having no
+    # knowledge stamp: the count is a floor and the reader has to be told
+    # it is one.
+    #
+    # THE STATE MUST NOT DEPEND ON `total`. It used to read
+    # `AVAILABLE if total else UNKNOWN`, and `total` is TODAY's count --
+    # so a deployer shipping six more tokens next month flipped a past
+    # fact from UNKNOWN to AVAILABLE, handed the assessor a deployer block
+    # it had not had, and moved the coverage of a historical reading. The
+    # count itself was correctly bounded the whole time; the STATE around
+    # it was not, which is the harder half to see.
+    #
+    # A measured zero is a real answer here: "this bot had recorded none
+    # of theirs by then" is what the assessor grades as no track record
+    # either way.
+    state = c.PARTIAL if unstamped else c.AVAILABLE
+    return [fact("deployer_prior_launches", int(known), record="deployments",
+                 reference_ts=reference_ts, sample=int(known), state=state,
+                 knowledge_ts=int(reference_ts),
+                 excluded_unstamped=unstamped,
+                 why=("deployments this bot had DETECTED by the reference "
+                      "time" + (f". {unstamped} row(s) carry no detection "
+                                f"stamp and were excluded rather than dated "
+                                f"from chain time" if unstamped else
+                                ", which is a floor on what they had "
+                                "shipped")))]
 
 
 # ================================================================ scan =====
@@ -404,9 +651,18 @@ def get_scan(chain: str, token: str, *, reference_ts=None, run_id=None,
     from data import engine
 
     if run_id:
+        # Bounded even when the caller names the run. A run id is a
+        # convenience, not permission to read a scan that had not finished
+        # by the moment being investigated.
+        rwhere = "id=? AND finished_at IS NOT NULL"
+        rargs: list = [int(run_id)]
+        if reference_ts:
+            rwhere += " AND finished_at <= ?"
+            rargs.append(int(reference_ts))
         row = engine.one(
-            "SELECT id, chain, token, finished_at, holders_read, notable, "
-            "analysed, source FROM discovery_runs WHERE id=?", (int(run_id),))
+            f"SELECT id, chain, token, finished_at, holders_read, notable, "
+            f"analysed, source FROM discovery_runs WHERE {rwhere}",
+            tuple(rargs))
     else:
         where = "chain=? AND token=? AND finished_at IS NOT NULL"
         args: list = [(chain or "").lower(), token]
@@ -477,7 +733,8 @@ def get_scan_assessment(chain: str, token: str, *, reference_ts=None,
 # ============================================================ learning =====
 
 @tool("get_model_predictions", subject="token",
-      gives="what a SHADOW model said, attributed and never as a chance")
+      gives="what a SHADOW model said, attributed and never as a chance",
+      outcome_only=True)
 @safe([])
 def get_model_predictions(chain: str, token: str, *, reference_ts=None,
                           wallet=None, **_) -> list:
@@ -486,11 +743,18 @@ def get_model_predictions(chain: str, token: str, *, reference_ts=None,
     where = "e.chain=? AND (e.token=? OR e.entity_id=?)"
     args: list = [(chain or "").lower(), token, wallet or token]
     if reference_ts:
-        where += " AND p.reference_ts <= ?"
+        # BOTH clocks. `p.reference_ts` is the moment the prediction is
+        # ABOUT; `p.predicted_at` is when the model produced it. Bounding
+        # only on the first let a prediction made today about a past
+        # example into a historical reading -- the model had already seen
+        # the outcome, so it is the purest lookahead there is.
+        where += " AND p.reference_ts <= ? AND p.predicted_at <= ?"
+        args.append(int(reference_ts))
         args.append(int(reference_ts))
     rows = engine.query(
         f"SELECT p.model_key, p.target, p.horizon, p.probability, "
-        f"p.prediction, p.band, p.evaluation, p.reference_ts "
+        f"p.prediction, p.band, p.evaluation, p.reference_ts, "
+        f"p.predicted_at "
         f"FROM learning_predictions p JOIN learning_examples e "
         f"ON e.id=p.example_id WHERE {where} "
         f"ORDER BY p.reference_ts DESC LIMIT 10", tuple(args)) or []
@@ -504,7 +768,8 @@ def get_model_predictions(chain: str, token: str, *, reference_ts=None,
         out.append(fact(
             "model_prediction", r.get("probability"),
             source="MODEL", record="learning_predictions",
-            reference_ts=reference_ts, observed_at=r.get("reference_ts"),
+            reference_ts=reference_ts, observed_at=r.get("predicted_at"),
+            knowledge_ts=r.get("predicted_at"),
             model=r.get("model_key"), target=r.get("target"),
             horizon=r.get("horizon"), band=r.get("band"),
             status="SHADOW", maturity=r.get("evaluation"),
@@ -556,9 +821,18 @@ def get_learning_features(chain: str, token: str, *, reference_ts=None,
 
 
 @tool("get_outcomes", subject="token",
-      gives="what followed, and whether it has matured")
+      gives="what followed. POST-HOC ONLY -- never evidence for a decision",
+      point_in_time=False, outcome_only=True)
 @safe([])
 def get_outcomes(chain: str, token: str, *, reference_ts=None, **_) -> list:
+    """What happened AFTER. Marked so the assessor cannot consume it.
+
+    An outcome is measured after the moment being investigated, so it is
+    future information by definition. It is not deleted and it is not
+    hidden -- it is what the evaluation layer reads -- but every fact it
+    returns carries `outcome_only`, and `plan._evidence_from_facts` drops
+    those before the assessor sees anything.
+    """
     from data import engine
 
     where = "e.chain=? AND e.token=?"
@@ -571,14 +845,18 @@ def get_outcomes(chain: str, token: str, *, reference_ts=None, **_) -> list:
         f"FROM learning_outcomes o JOIN learning_examples e "
         f"ON e.id=o.example_id WHERE {where} LIMIT 20", tuple(args)) or []
     if not rows:
-        return [unknown("outcome", "no outcome has been measured for this "
-                        "subject", record="learning_outcomes")]
+        return [fact("outcome", None, record="learning_outcomes",
+                     state=c.UNKNOWN, reference_ts=reference_ts,
+                     outcome_only=True,
+                     why="no outcome has been measured for this subject")]
     mature = [r for r in rows if r.get("maturity") == "MATURE"]
     return [fact("outcomes_measured", len(mature), record="learning_outcomes",
                  reference_ts=reference_ts, sample=len(rows),
-                 not_mature=len(rows) - len(mature),
+                 not_mature=len(rows) - len(mature), outcome_only=True,
                  state=c.AVAILABLE if mature else c.PARTIAL,
-                 why="an outcome that has not matured is not a bad outcome")]
+                 why="measured AFTER the reference time. Post-hoc evaluation "
+                     "data, never evidence for the decision. An outcome that "
+                     "has not matured is not a bad outcome")]
 
 
 @tool("get_historical_cases", subject="token",
@@ -589,15 +867,26 @@ def get_historical_cases(chain: str, token: str, *, reference_ts=None,
                          **_) -> list:
     from data import engine
 
+    # ANNOTATED BEFORE THE MOMENT, or it is not evidence about it. An
+    # operator who labelled a token in June knew things in June; letting
+    # that label into a March investigation is the plainest leakage there
+    # is, and it would read as the bot having spotted something.
+    where = "chain=? AND token=?"
+    args: list = [(chain or "").lower(), token]
+    if reference_ts:
+        where += " AND annotated_at IS NOT NULL AND annotated_at <= ?"
+        args.append(int(reference_ts))
     rows = engine.query(
-        "SELECT id, case_type, reconstructable, annotated_at, annotation "
-        "FROM learning_cases WHERE chain=? AND token=? LIMIT 5",
-        ((chain or "").lower(), token)) or []
+        f"SELECT id, case_type, reconstructable, annotated_at, annotation "
+        f"FROM learning_cases WHERE {where} LIMIT 5", tuple(args)) or []
     if not rows:
         return [unknown("historical_case",
-                        "no operator case names this token. There is no "
-                        "similarity basis here, and an invented one would "
-                        "be worse than none", record="learning_cases")]
+                        ("no operator case names this token and predates "
+                         "the reference time" if reference_ts else
+                         "no operator case names this token")
+                        + ". There is no similarity basis here, and an "
+                          "invented one would be worse than none",
+                        record="learning_cases")]
     out = []
     for r in rows:
         # The annotation is a CLAIM and is marked as one. §11 and the Case
@@ -605,6 +894,7 @@ def get_historical_cases(chain: str, token: str, *, reference_ts=None,
         out.append(fact("historical_case", r["case_type"], source="OPERATOR",
                         record="learning_cases", reference_ts=reference_ts,
                         observed_at=r.get("annotated_at"),
+                        knowledge_ts=r.get("annotated_at"),
                         case_id=r["id"], basis="same token",
                         reconstructable=r.get("reconstructable"),
                         why="an operator's own label on this exact token. A "

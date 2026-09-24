@@ -24,7 +24,7 @@ from data.models import norm_address
 from data.repo import safe
 
 from . import contract as c
-from . import memory, plan, reason
+from . import memory, outcomes, plan, reason
 
 MAX_PER_PASS = c._int_env("AGENT_MAX_PER_PASS", 3)
 POLL_S = 60.0
@@ -53,11 +53,34 @@ def enqueue(subject_type: str, subject_id: str, chain: str, *,
     chain = (chain or "").strip().lower()
     subject_id = norm_address(chain, subject_id or "")
     t0 = int(reference_ts or now)
+    # A reference time in the FUTURE is not a moment anything can be known
+    # about. Left alone it produced an investigation with `is_historical`
+    # false, every tool bounded on a time that has not happened, and a
+    # confident-looking record of nothing.
+    if t0 > now:
+        return {"id": None, "status": None, "existing": False,
+                "refused": "FUTURE_REFERENCE",
+                "why": f"the reference time is {t0 - now}s in the future, "
+                       f"and nothing can be known about a moment that has "
+                       f"not happened"}
     key = memory.run_key(chain, subject_type, subject_id, t0)
 
     prior = memory.by_key(key)
     if prior:
         can = memory.reusable(prior, now=now)
+        # A FAILED or EXPIRED row is not an answer. Returning it as one
+        # meant a transient failure could never be retried from the
+        # dashboard: the button found the corpse and reported it as the
+        # investigation.
+        if prior.get("status") in (c.FAILED, c.EXPIRED):
+            engine.execute(
+                "UPDATE agent_investigations SET status=?, attempts=0, "
+                "lease_until=NULL, why=NULL, updated_at=? WHERE id=?",
+                (c.PENDING, now, int(prior["id"])), write=True)
+            return {"id": prior["id"], "status": c.PENDING, "existing": True,
+                    "requeued": True,
+                    "why": f"the previous attempt was {prior['status']}, so "
+                           f"it has been queued again"}
         return {"id": prior["id"], "status": prior["status"],
                 "existing": True, "reusable": can["reuse"], "why": can["why"]}
 
@@ -149,6 +172,11 @@ async def pass_once(now: int | None = None) -> dict:
                "by_decision": {}, "failed": 0}
     m["expired"] = memory.expire(now)
 
+    # What followed the investigations already finished. Bounded, and it
+    # runs whatever the mode is: measuring an outcome is a read of stored
+    # market rows and cannot reach anything.
+    m["outcomes"] = outcomes.evaluate_pass(now=now)
+
     for inv_id in _claim(MAX_PER_PASS, now):
         got = run_one(inv_id, now=now)
         m["investigations"] += 1
@@ -220,6 +248,7 @@ def health() -> dict:
         "budget_means": c.BUDGET_MEANING,
         "per_pass": MAX_PER_PASS,
         **memory.health(),
+        "outcomes": outcomes.health(),
         "note": c.NOTE,
     }
 

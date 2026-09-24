@@ -71,9 +71,17 @@ def run(inv: dict) -> dict:
     # as asked the market block a question -- a check that fires on
     # everything tells you nothing, and the honest failure it exists to
     # catch would be lost in it.
+    # What REACHED the assessor, not what was gathered. `plan` records the
+    # fact names it actually built the evidence from; a `current_only` fact
+    # it dropped never touched the decision, and failing on its presence
+    # would fire on every historical investigation that merely asked the
+    # market block a question. If the planner recorded nothing, fall back
+    # to presence -- an unknown is not a pass.
+    used = inv.get("reasoning_used")
     current_used = [f["fact"] for f in facts
                     if f.get("current_only")
-                    and f.get("data_state") == c.AVAILABLE]
+                    and f.get("data_state") == c.AVAILABLE
+                    and (f["fact"] in used if used is not None else True)]
     bad = current_used if historical else []
     note("current_for_historical", not bad,
          "no mutable current reading was used for a past moment"
@@ -93,13 +101,26 @@ def run(inv: dict) -> dict:
     # `funding_edges.is_exchange` means the money came FROM a service. This
     # repo has already paid once for the version that stamped it when
     # either end matched.
+    # This read `inv["read_destination_as_source"]`, a key NOTHING has ever
+    # written -- so the check passed vacuously and was worse than absent,
+    # because it read as assurance. It now asks the fact itself: the
+    # funding tool queries `dst=?` only and stamps `direction="inbound"`,
+    # so a funding fact WITHOUT that stamp came from somewhere that has not
+    # promised the direction, and that is what the check is for.
     src = _value(facts, "funding_from_service")
     total = _value(facts, "funding_sources")
-    confused = bool(inv.get("read_destination_as_source"))
-    note("cex_destination_as_source", not confused,
-         "funding was read from the source side only" if not confused
-         else "a destination service was read as a funding source",
-         funded_by_service=src, edges=total)
+    funding_facts = [f for f in facts
+                     if str(f.get("fact") or "").startswith("funding_")
+                     and f.get("data_state") == c.AVAILABLE]
+    undirected = [f["fact"] for f in funding_facts
+                  if f.get("direction") != "inbound"
+                  and f["fact"] == "funding_sources"]
+    note("cex_destination_as_source", not undirected,
+         "every funding edge read was one this wallet RECEIVED"
+         if not undirected else
+         "a funding fact does not say which direction it was read from, "
+         "and a cash-out to a service is not funding by one",
+         funded_by_service=src, edges=total, offenders=undirected[:6])
 
     # --- 6. infrastructure read as coordination ---------------------------
     dropped = _attr(facts, "funding_private_sources", "dropped_high_fanout")

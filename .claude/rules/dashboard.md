@@ -104,15 +104,40 @@ error, no console line, just a page that looks wrong to whoever opens it.
 When a panel is inexplicably tall or a grid is not gridding, grep the
 stylesheet for the class before reading the component.
 
-**The Command Centre's layout is the owner's, and it is the ORIGINAL one.**
+**The Command Centre's cards are PACKED (`lib/masonry.ts` + `lib/place.ts`),
+and that is the one change to this page that was asked for.** A grid row is
+as tall as its tallest card and every shorter card in it leaves the
+difference as page background: measured at 2000px, 314px under NEW
+DEPLOYMENTS, 305px under ALPHA FEED, 294px under SYSTEM WARNINGS, and the
+grid only 65% covered. The packer measures each card and places it, so a
+short card sits under the one above it. Nothing moves, resizes or changes
+what it shows.
+- **A hidden tab has no frames.** rAF never fires in one and a
+  ResizeObserver delivers at the end of one, so with only those the first
+  pass measured the skeleton and the cards OVERLAPPED. The MutationObserver
+  is what makes a background tab correct; `attributes` is never observed,
+  because `layout` writes `style` on those same children.
+- **The packer WRITES `grid-column`**, so the wide-table intent lives in
+  `--span-cols`; reading it back from `grid-column` found its own answer on
+  pass two and narrowed both tables to one column.
+- **Shortest-column placement is not good enough.** It is what every
+  masonry library does, it is optimal at each step, and it still finished
+  with the tallest column at 1,180px against a perfect split of 935.
+  `place.ts` searches the assignments instead (greedy-seeded, step-capped,
+  so never worse and never slow) and gets 929 -- columns ending within 39px
+  of each other rather than 430px. It chooses a COLUMN, never an order:
+  `dense` would reorder, and the page has a Customize control.
+
+**Everything else about the layout is the owner's, and it is the ORIGINAL
+one.**
 Four rounds of redesign were reverted on request in one session: four
-operations panels above the fold, then a one-line status strip, then a
-JS card packer (`lib/masonry.ts`), then a `quiet` one-line form on `Panel`
-and raised row counts. Each was a reasonable answer to the previous
-complaint and each was wrong, because the complaint was never "make it
-smaller" or "make it cleverer". The page is `551c8be`'s again: the plain
-`.widget-grid`, ten full panels, no packer, no strip, nothing summarised.
-Do not improve it. Fill a slot it already has with better data if asked;
+operations panels above the fold, a one-line status strip, a `quiet`
+one-line form on `Panel`, raised row counts and re-spanned tables. Each was
+a reasonable answer to the previous complaint and each was wrong, because
+the complaint was never "make it smaller" or "make it cleverer" -- it was
+always the HOLES, and three of those four attempts answered it by removing
+content. The page is `551c8be`'s otherwise: ten full panels, every one
+showing what it always showed. Do not improve it. Fill a slot it already has with better data if asked;
 never move, merge, hide, restyle or compress one -- the same rule that
 already governs the wallet page.
 

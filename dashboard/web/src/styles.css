@@ -1358,9 +1358,22 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr)); }
 .widget-grid > .widget { min-width: 0; }
 .widget-grid > .widget > .panel, .widget-grid > .widget .feed-panel { margin-bottom: 0; height: 100%; }
+/* PACKED: a short card no longer reserves the height of the tall one beside
+   it. `lib/masonry.ts` measures each card and places it in the column with
+   the most room, so nothing moves, resizes or changes content -- the gap
+   under QUEUE HEALTH, SYSTEM WARNINGS and ALPHA FEED simply closes up.
+   All of it is behind the attribute, which only the packer sets: if the
+   script never runs, this is exactly the grid it was. */
+.widget-grid[data-masonry="on"] { grid-auto-rows: 4px; row-gap: 0;
+  column-gap: 16px; grid-auto-flow: row; }
+/* The card is its own height now, not the row's; `height: 100%` against a
+   track-sized item would stretch it straight back out. */
+.widget-grid[data-masonry="on"] > .widget > .panel,
+.widget-grid[data-masonry="on"] > .widget .feed-panel { height: auto; }
 /* The two tables that carry the most columns take a full row when there is room. */
 @media (min-width: 1400px) {
-  .widget-grid > .w-deployments, .widget-grid > .w-launchpads { grid-column: span 2; }
+  .widget-grid > .w-deployments, .widget-grid > .w-launchpads {
+    grid-column: span 2; --span-cols: 2; }
 }
 .widget-ctl-row { display: flex; justify-content: flex-end; margin-bottom: 4px; }
 .sub-head { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.8px;

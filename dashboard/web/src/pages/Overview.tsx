@@ -19,13 +19,14 @@
 // clock, launchpad activity included; the only other read is the alert list,
 // and hiding that section stops its request.
 
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import Kpi, { type Trend } from "../components/Kpi";
 import { Icon, type IconName } from "../lib/icons";
 import { Actionable, RiskCell, Tradeable } from "../lib/verdicts";
 import { lpStatus, strong, type Launchpads } from "../lib/launchpads";
 import { REFRESH, useLive } from "../lib/refresh";
+import { packGrid } from "../lib/masonry";
 import { PinnedAndRecent } from "../components/Workspace";
 import { eventHref, type Event as FeedEvent } from "../components/ActivityFeed";
 import {
@@ -202,6 +203,14 @@ export default function Overview() {
   const { layout, move, hide, show, reset } = useLayout();
   const [editing, setEditing] = useState(false);
   const hidden = (id: WidgetId) => layout.hidden.includes(id);
+
+  // A callback ref, not an effect: the grid element is replaced whenever
+  // the widget list changes identity, and an effect keyed on [] would keep
+  // observing the detached one.
+  const packed = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    return packGrid(el);
+  }, []);
 
   const live = useLive<Cmd>("/command?hours=24", { interval: REFRESH.active });
   const alerts = useLive<{ alerts: AlertRow[] }>("/alerts?limit=8", {
@@ -647,7 +656,7 @@ export default function Overview() {
       {/* Part 10: an adaptive grid. One widget per full-width row left most
           of a desktop screen empty; these fill two or three columns as the
           width allows and stack on a phone. */}
-      <div className="widget-grid">
+      <div className="widget-grid" ref={packed}>
         {visible.map((id) => (
           <div key={id} className={`${editing ? "widget editing" : "widget"} w-${id}`}>
             {widgets[id]()}

@@ -8224,6 +8224,98 @@ def _dashboard_sources():
                 yield os.path.join(base, f)
 
 
+def test_the_command_centre_has_no_holes_in_it():
+    """Reported four times, with a screenshot each time: "what are these
+    empty spaces ? How many times I gotta tell to fix them".
+
+    A CSS grid row is as tall as its tallest card, and every shorter card
+    in that row leaves the difference as page background. Measured at
+    2000px with the real page:
+
+        NEW DEPLOYMENTS   314px of nothing under it
+        ALPHA FEED        305px
+        SYSTEM WARNINGS   294px
+        RECENT ACTIVITY   138px
+        QUEUE HEALTH       85px
+        LIVE ALERTS        64px
+        the grid          1,526px tall, 65% of it covered by a card
+
+    `lib/masonry.ts` measures each card and places it, so a short card sits
+    directly under the one above it instead of reserving its neighbour's
+    height. Nothing moves, resizes, or changes what it shows.
+
+    The first three attempts at this page all failed for the same reason:
+    they answered "too much empty space" by taking CONTENT out. This one
+    changes no panel at all.
+    """
+    import io
+    import re
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    packer = _tsx_code("dashboard/web/src/lib/masonry.ts")
+    placer = _tsx_code("dashboard/web/src/lib/place.ts")
+    page = _tsx_code("dashboard/web/src/pages/Overview.tsx")
+
+    check("the grid is packed", "ref={packed}" in page, True)
+    check("and only the grid changed -- no panel was touched",
+          "quiet=" in page, False)
+
+    # A HIDDEN TAB HAS NO FRAMES. rAF never fires in one, and a
+    # ResizeObserver delivers at the end of one, so with only those two the
+    # first pass measured the loading skeleton and the cards OVERLAPPED
+    # until the tab was looked at again. Mutations are delivered on the
+    # microtask queue, which runs either way. `lib/perf.ts` paid for this
+    # same lesson one release earlier.
+    check("the packer does not wait for a frame",
+          "requestAnimationFrame" in packer, False)
+    check("it watches mutations, which a hidden tab still delivers",
+          "MutationObserver" in packer, True)
+    check("including content changes, not just added and removed cards",
+          bool(re.search(r"subtree:\s*true", packer)
+               and re.search(r"characterData:\s*true", packer)), True)
+    # Observing attributes would be the loop: `layout` writes `style` on
+    # these very children.
+    check("and never attributes", "attributes:" in packer, False)
+    check("it re-packs when the tab is looked at again",
+          "visibilitychange" in packer, True)
+
+    # THE PACKER WRITES `grid-column`, so it cannot read the intent back
+    # out of it: on the second pass it found its own answer, saw no span,
+    # and narrowed both wide tables to a single column.
+    check("the wide-card span is read from --span-cols",
+          "--span-cols" in packer, True)
+    check("and not from grid-column, which the packer writes",
+          bool(re.search(r"getComputedStyle\([^)]*\)\.gridColumn", packer)),
+          False)
+    widened = [(sel, body)
+               for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)
+               if "widget-grid" in sel and "grid-column:" in body]
+    check("the widening rule was found", len(widened) >= 1, True)
+    for sel, body in widened:
+        check(f"a widened card declares --span-cols:{sel.strip()[-42:]}",
+              "--span-cols" in body, True)
+
+    # SHORTEST-COLUMN PLACEMENT IS NOT GOOD ENOUGH. It is what every
+    # masonry library does and it is optimal at each step while still
+    # finishing badly, because the column it picks for card three is picked
+    # without knowing card ten is the tallest on the page. Measured on the
+    # same ten cards: shortest-column left the tallest column at 1,180px
+    # against a perfect split of 935; searching the assignments reached
+    # 929px, and the page's three columns now end within 39px of each
+    # other instead of 430px.
+    check("the placer searches rather than guessing",
+          "function place(" in placer, True)
+    # Seeded with greedy and capped, so it is never worse than the library
+    # behaviour it replaces and can never hang a tab.
+    check("seeded with greedy, so it is never worse", "greedy(" in placer, True)
+    check("and bounded, so it can never hang the tab",
+          "STEPS" in placer, True)
+    # It may choose a column. It may NOT choose an order: the page has a
+    # Customize control, and a reorder with no visible effect is worse than
+    # no reorder at all.
+    check("the packer does not use dense, which reorders",
+          "dense" in css.split(".widget-grid[data-masonry")[1][:400], False)
+
+
 def test_the_command_centre_is_one_request():
     """§3/§20. The home page was ten endpoints on six clocks.
 

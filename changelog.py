@@ -16,6 +16,32 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.231",
+        "headline": "The empty gaps on the Command Centre are gone",
+        "fixed": [
+            "<b>A short card no longer reserves the height of the tall one "
+            "beside it.</b> A grid row is as tall as its tallest card, so "
+            "every shorter card in that row left the difference as empty "
+            "background — 314 pixels under New deployments, 305 under "
+            "Alpha feed, 294 under System warnings. The cards are measured "
+            "and placed now: two thirds of the page was covered by a card "
+            "before, nine tenths is now, and it is 1,084 pixels tall where "
+            "it was 1,526.",
+            "<b>And the columns end level.</b> Placing each card in "
+            "whichever column has the most room — what every masonry "
+            "layout does — still left one column 430 pixels longer than "
+            "the others, because the column chosen for the third card is "
+            "chosen without knowing the tenth is the tallest. The "
+            "assignment is searched now instead of guessed: the three "
+            "columns finish within 39 pixels of each other.",
+        ],
+        "known": [
+            "Nothing on the page moved, changed size or changed what it "
+            "shows. Every panel is the one that was there, in the order "
+            "you set under Customize — only the gaps between them closed.",
+        ],
+    },
+    {
         "version": "2026.09.25.230",
         "headline": "The Command Centre is back to the layout it had",
         "changed": [

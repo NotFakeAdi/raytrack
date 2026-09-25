@@ -42807,10 +42807,11 @@ def _restores_ops_env(fn):
 
 
 def _ops_reset():
-    from ops import registry, supervisor, worker
+    from ops import producers, registry, supervisor, worker
     registry.reset_for_tests()
     supervisor.reset_for_tests()
     worker.reset_for_tests()
+    producers.reset_for_tests()
 
 
 def _ops_store(name="ops.db", **switches):
@@ -44370,6 +44371,788 @@ def test_the_sidebar_is_small_and_nothing_became_unreachable():
     got = QA.semantic()
     ui = [f for f in got["findings"] if f["kind"] == c.QA_UI]
     check("and the audit agrees", ui, [])
+
+
+# ---------------------------------------------------------------------------
+# Producer wiring: the categories that can actually fire, and the ones that
+# cannot. The consolidation phase shipped a hand-written table claiming
+# nineteen categories were LIVE; nothing outside `ops/` called `dispatch`,
+# so every one of them was routeable and silent. These tests exist so that
+# cannot be true again without something failing.
+# ---------------------------------------------------------------------------
+
+
+def _producer_fixture(now=None):
+    """A judged whale buy, in the shape `audit/watch.py :: judge` returns."""
+    import time
+    now = int(now or time.time())
+    return {"chain": "solana", "mint": "TOK" + "a" * 40, "owner": "W" + "b" * 40,
+            "labels": ["whale"], "buyUsd": 18400.0, "usdKnown": True,
+            "sig": "sig-one", "ts": now, "symbol": "QATOK",
+            "token": {"mcap": 1_800_000, "liquidity": 210_000},
+            "reasons": ["41 prior trades", "early on 3 of them"]}
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_category_is_live_only_when_a_function_can_actually_emit_it():
+    """The finding that opened this pass. `CATEGORY_PRODUCER` used to be a
+    hand-written table asserting nineteen LIVE categories, and nothing
+    outside `ops/` called `delivery.dispatch` -- so the wallet, deployment
+    and autonomous categories were all routeable and none of them could
+    fire. The distinction is derived now, in both directions."""
+    import ast as _ast
+    import io as _io
+    from ops import contract as c, producers as P
+    _ops_store("prod-registry.db")
+
+    reg = P.registry()
+    check("every category is classified", sorted(reg), sorted(c.CATEGORIES))
+    check("and nothing is left without a sentence",
+          [k for k, v in reg.items() if not (v.get("why") or "").strip()], [])
+
+    live = {k for k, v in reg.items() if v["state"] == c.LIVE}
+    declared = {k for k, v in reg.items() if v["state"] == c.DECLARED}
+    check("LIVE and DECLARED partition the categories",
+          live & declared, set())
+    check("both halves are real", (bool(live), bool(declared)), (True, True))
+
+    # A LIVE category must be emittable by a function in this module. The
+    # categories the builders below cannot reach are the supervisor's, and
+    # those are named explicitly rather than assumed.
+    src = _io.open("ops/producers.py", encoding="utf-8").read()
+    mentioned = set()
+    for node in _ast.walk(_ast.parse(src)):
+        if isinstance(node, _ast.Attribute) and isinstance(node.value,
+                                                           _ast.Name):
+            if node.value.id == "c":
+                mentioned.add(node.attr)
+    named = {getattr(c, a) for a in mentioned if isinstance(getattr(c, a, None),
+                                                            str)}
+    check("every LIVE category is named in the producer module",
+          sorted(k for k in live if k not in named), [])
+
+    # And the derived contract agrees with the registry, which is what
+    # stops the old hand-written table coming back.
+    derived = c.category_producer()
+    check("the contract's view is the registry's view",
+          {k: v[1] for k, v in derived.items()},
+          {k: v["state"] for k, v in reg.items()})
+    check("a LIVE category names its producer",
+          [k for k, v in derived.items()
+           if v[1] == c.LIVE and not v[0]], [])
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_category_with_no_producer_says_so_rather_than_being_inflated():
+    """§3.D and §16. Eleven categories have machinery that is NEARLY
+    enough, and "nearly" is what this table exists to record rather than
+    round up. Each reason names the module and what is missing."""
+    from ops import contract as c, producers as P
+    _ops_store("prod-declared.db")
+
+    must_stay = {
+        c.VERIFIED_BUNDLE: "verified",
+        c.BUNDLE_LIKE: "scan",
+        c.SMART_MONEY_LIKE: "no producer",
+        c.FUNDING_LINEAGE: "query layer",
+        c.TRADEABILITY_CHANGE: "stored",
+        c.RISK_CHANGE: "read",
+        c.ALPHA_CANDIDATE: "READ",
+        c.DEPLOYMENT_RISK: "deliberately",
+    }
+    reg = P.registry()
+    for cat, word in must_stay.items():
+        check(f"{cat} is DECLARED", reg[cat]["state"], c.DECLARED)
+        check(f"and its reason names why ({word})",
+              word.lower() in reg[cat]["why"].lower(), True)
+        check(f"and it has no producer", reg[cat]["producer"], None)
+
+    # VERIFIED_BUNDLE is the sharpest one: the code REFUSES to claim it.
+    import io as _io
+    coord = _io.open("audit/coordination.py", encoding="utf-8").read()
+    check("audit/coordination.py still never claims a verified bundle",
+          "verified_why" in coord, True)
+    check("and the declared reason says the refusal is deliberate",
+          "deliberate" in reg[c.VERIFIED_BUNDLE]["why"], True)
+
+    # Learning stays off by default AND has no producer, which are two
+    # separate facts and both have to hold.
+    for cat in (c.MODEL_READY, c.MODEL_SHADOW, c.DRIFT, c.DATASET_READY):
+        check(f"{cat} has no producer", reg[cat]["state"], c.DECLARED)
+    check("and the learning family is off unless asked",
+          c.LEARNING in c.DEFAULT_OFF_FAMILIES, True)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_producer_builds_a_signal_and_cannot_send_one():
+    """§13. A producer turns something that happened into a signal. Where
+    it goes is the routing layer's decision, and a producer that could
+    reach Telegram would be the second delivery path this layer replaced."""
+    import ast as _ast
+    import io as _io
+    from ops import contract as c, producers as P
+    _ops_store("prod-pure.db")
+
+    src = _io.open("ops/producers.py", encoding="utf-8").read()
+    imported = set()
+    for node in _ast.walk(_ast.parse(src)):
+        if isinstance(node, _ast.Import):
+            imported |= {a.name.split(".")[0] for a in node.names}
+        elif isinstance(node, _ast.ImportFrom):
+            imported.add((node.module or "").split(".")[0])
+    check("no producer imports an HTTP client",
+          sorted(imported & {"httpx", "requests", "urllib", "socket"}), [])
+    for bad in ("sendMessage", "api.telegram.org", "commands.tg",
+                "TELEGRAM", "DISCORD_CHANNEL_ID"):
+        check(f"and never mentions {bad!r}", bad in src, False)
+    check("the ONE exit is delivery.dispatch",
+          src.count("DEL.dispatch("), 1)
+    # And it chooses no destination: `dispatch` takes a category, never an
+    # address, and nothing here reads the destination table.
+    check("a producer never reads a destination",
+          "destinations" in src or "D.all_rows" in src, False)
+
+    # The builders are PURE: no loop, no store, no sender needed.
+    sig = P.wallet_alert(_producer_fixture())
+    check("a builder returns a signal without an event loop",
+          sig["category"], c.WHALE_BUY)
+    for field in ("category", "subject", "chain", "event", "source",
+                  "reference_ts", "metrics", "why", "unknown", "coverage"):
+        check(f"the signal carries {field}", field in sig, True)
+    check("and nothing else -- no internal object came through",
+          any(isinstance(v, dict) and len(v) > 12
+              for v in sig.values()), False)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_the_wallet_producer_does_not_re_decide_what_an_alert_is():
+    """Two places deciding one fact will drift. `data.record.alert_type`
+    already named this alert -- it knows the dormant labels are spelled
+    `dormant_7d`, and that dormant-and-whale is its own kind. A second
+    precedence here would disagree with the card the room already has."""
+    import io as _io
+    from data.record import alert_type
+    from ops import contract as c, producers as P
+    _ops_store("prod-wallet.db")
+
+    src = _io.open("ops/producers.py", encoding="utf-8").read()
+    check("the producer calls the canonical namer",
+          "from data.record import alert_type" in src, True)
+    # Code lines only: the comment above the map says what `alert_type`
+    # knows, and naming the labels there is the explanation, not a copy.
+    code = chr(10).join(l.split("#")[0] for l in src.splitlines())
+    check("and does not restate the precedence",
+          "dormant_7d" in code or "_PRECEDENCE" in code, False)
+
+    base = _producer_fixture()
+    cases = [
+        (["whale"], "", c.WHALE_BUY),
+        (["fresh"], "", c.FRESHIE_BUY),
+        (["dormant_7d"], "", c.DORMANT_REENTRY),
+        (["dormant_10d"], "", c.DORMANT_REENTRY),
+        # The composite the bot exists to find. Filing it as plain whale
+        # would lose the distinction the performance table measures.
+        (["dormant_10d", "whale"], "", c.DORMANT_REENTRY),
+        (["dormant_7d", "fresh"], "", c.DORMANT_REENTRY),
+        (["whale"], "dca", c.CONVICTION),
+        (["whale"], "sell", c.LARGE_SELL),
+    ]
+    for labels, kind, want in cases:
+        got = P.wallet_alert({**base, "labels": labels, "kind": kind})
+        check(f"{labels}{' ' + kind if kind else ''} -> {want}",
+              got["category"], want)
+        check("and the alert row agrees it is that kind of alert",
+              bool(alert_type(labels)), True)
+
+    # A label the bot does not alert on routes nothing rather than being
+    # forced into a category.
+    for labels in (["kol"], ["bot", "mm"], ["arb"], []):
+        check(f"{labels} routes nothing",
+              P.wallet_alert({**base, "labels": labels}), None)
+
+    # A wallet that would not price is a FLOOR, and the card says so.
+    poor = P.wallet_alert({**base, "usdKnown": False})
+    check("an unpriced wallet is declared unknown, not zero",
+          any("floor" in u for u in poor["unknown"]), True)
+    check("and the coverage says partial", poor["coverage"],
+          "partially priced")
+    rich = P.wallet_alert(base)
+    check("a priced one claims nothing extra", rich["unknown"], [])
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_cluster_signal_is_evidence_and_never_an_accusation():
+    """§7. BUNDLE_LIKE is not VERIFIED_BUNDLE, coordination is not
+    criminality, and shared infrastructure is not a wallet relationship.
+    The engine's own "not proof" sentence is carried, not dropped."""
+    from ops import contract as c, producers as P
+    _ops_store("prod-cluster.db")
+
+    base = {"chain": "solana", "token": "CLU", "headline": {"symbol": "CLU"},
+            "reason": "CLUSTER_FORMATION", "why": "one funder, four minutes",
+            "investigation_id": 7, "investigation_key": "k7",
+            "not_proof": "shared infrastructure is not proof of coordination",
+            "missing": ["no trade history for two of them"],
+            "axes": {"funding": "shared funder"}, "data_state": "OBSERVED"}
+
+    weak = P.autonomous({**base, "evidence": {"event_type": "CLUSTER_ACTIVITY"}})
+    strong = P.autonomous({**base,
+                           "evidence": {"event_type": "COORDINATED_ACTIVITY"}})
+    check("ordinary cluster evidence is CLUSTER_FORMING",
+          weak["category"], c.CLUSTER_FORMING)
+    check("the engine's 'strong' level is STRONG_COORDINATION",
+          strong["category"], c.STRONG_COORDINATION)
+    check("and neither is ever a verified bundle",
+          {weak["category"], strong["category"]} & {c.VERIFIED_BUNDLE,
+                                                    c.BUNDLE_LIKE}, set())
+
+    check("the not-proof sentence is carried as counter-evidence",
+          any("not proof" in x for x in strong["counter"]), True)
+    check("and what could not be read stays UNKNOWN, not adverse",
+          strong["unknown"], ["no trade history for two of them"])
+    check("UNKNOWN never leaks into the counter list",
+          any("no trade history" in x for x in strong["counter"]), False)
+
+    from ops import cards
+    text = cards.card(strong["category"], subject=strong["subject"],
+                      why=strong["why"], counter=strong["counter"],
+                      unknown=strong["unknown"])
+    for word in ("criminal", "scam", "fraud", "rug", "guilty"):
+        check(f"the card never says {word!r}", word in text.lower(), False)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_deployment_signal_uses_the_triggers_the_deployment_layer_already_has():
+    """§8. No new score. `rich_deploy` already means the deployer cleared
+    the chat's min_wealth, and `dormant_deploy` already means
+    intel/deploy_history.py classified it. And it fires only AFTER
+    delivery, so a launch the risk gate blocked cannot be routed."""
+    import io as _io
+    from ops import contract as c, producers as P
+    _ops_store("prod-deploy.db")
+
+    alert = {"chain": "solana", "token": "DEP" + "d" * 40, "symbol": "NEWT",
+             "deployer": "D" + "e" * 40, "deployer_worth": 3_100_000,
+             "score": 78, "launchpad": "pump_fun", "detected_at": 1,
+             "tradeability_state": "TRADEABLE", "risk_level": "LOW"}
+    for trigger, want in (("rich_deploy", c.HIGH_VALUE_DEPLOYER),
+                          ("dormant_deploy", c.DEPLOYER_REPETITION),
+                          ("first_deploy", c.NEW_DEPLOYMENT),
+                          ("funded_deploy", c.NEW_DEPLOYMENT),
+                          (None, c.NEW_DEPLOYMENT)):
+        got = P.deployment(alert, trigger, 1)
+        check(f"{trigger} -> {want}", got["category"], want)
+
+    # The trigger vocabulary is the deployment layer's, not a new one.
+    intel = _io.open("services/deploy_intel.py", encoding="utf-8").read()
+    for trigger in ("rich_deploy", "dormant_deploy", "first_deploy",
+                    "funded_deploy"):
+        check(f"{trigger} is the deployment layer's own word",
+              f'"{trigger}"' in intel, True)
+
+    got = P.deployment(alert, "rich_deploy", 1)
+    check("the evidence is carried", any("rich_deploy" in w
+                                         for w in got["why"]), True)
+    check("with the deployer", got["deployer"], alert["deployer"])
+    check("and the chain and CA", (got["chain"], got["token"]),
+          ("solana", alert["token"]))
+    unresolved = P.deployment({**alert, "deployer": None}, "first_deploy", 1)
+    check("an unresolved deployer is said, not implied",
+          any("could not be resolved" in u for u in unresolved["unknown"]),
+          True)
+
+    # It is wired AFTER funnel.SENT, which is what keeps a blocked launch
+    # out of the notification layer entirely.
+    worker = _io.open("services/deploy_worker.py", encoding="utf-8").read()
+    after = worker.split("funnel.SENT", 1)[1][:500]
+    check("the hook fires after delivery", "ON_SENT" in after, True)
+    before = worker.split("funnel.SENT", 1)[0]
+    check("and nowhere before it", "ON_SENT(" in before, False)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_favorable_evidence_uses_the_existing_gate_and_never_says_safe():
+    """§4. The scan assessor already refuses to speak below its coverage
+    and wallet-count floors, and the word it uses is FAVORABLE_EVIDENCE.
+    Nothing here re-weighs an axis or invents a rule like 'MC rising'."""
+    import io as _io
+    from learning import scan as ls
+    from ops import cards, contract as c, producers as P
+    _ops_store("prod-alpha.db")
+
+    run = {"id": 9, "chain": "solana", "token": "T" + "f" * 40,
+           "symbol": "ALPH"}
+    got = {"assessment": ls.FAVOURABLE, "coverage": 0.71, "wallets": 14,
+           "reference_ts": 1, "why": "14 of 20 holders readable",
+           "axes": {"wallet": {"verdict": "several early buyers"}},
+           "adverse": ["one holder is a known service"],
+           "unknown": ["four holders have no history"]}
+    sig = P.assessment(run, got)
+    check("a favorable verdict routes", sig["category"], c.FAVORABLE_EVIDENCE)
+    check("carrying the sample", sig["sample"], 14)
+    check("the adverse evidence", sig["counter"],
+          ["one holder is a known service"])
+    check("and the unknowns", sig["unknown"], ["four holders have no history"])
+
+    # Every other verdict routes NOTHING. A room that asked about
+    # promising tokens did not ask about every scan that finished.
+    for verdict in (ls.CAUTION, ls.ADVERSE, ls.INSUFFICIENT, ls.BLOCKED,
+                    ls.UNAVAILABLE):
+        check(f"{verdict} routes nothing",
+              P.assessment(run, {**got, "assessment": verdict}), None)
+
+    # The gate is the assessor's, not a new one here.
+    # ASSIGNMENTS, not text. The module's docstring names
+    # `MIN_COVERAGE_FOR_A_VERDICT` in the sentence explaining that the
+    # ASSESSOR owns it -- stripping comments was not enough, because the
+    # explanation is in a docstring. What a threshold check actually
+    # means is "is a number defined here", and that is a parse.
+    import ast as _a
+    src = _io.open("ops/producers.py", encoding="utf-8").read()
+    numbers = []
+    for node in _a.walk(_a.parse(src)):
+        if isinstance(node, (_a.Assign, _a.AnnAssign)):
+            val = node.value
+            if isinstance(val, _a.Constant) and isinstance(
+                    val.value, (int, float)) and not isinstance(
+                        val.value, bool):
+                targets = ([node.target] if isinstance(node, _a.AnnAssign)
+                           else node.targets)
+                numbers += [t.id for t in targets if isinstance(t, _a.Name)]
+    check("the producer defines no numeric threshold of its own",
+          numbers, [])
+    # And it compares against nothing of its own either: the only
+    # verdict test is against the assessor's own constant.
+    comparisons = [n for n in _a.walk(_a.parse(src))
+                   if isinstance(n, _a.Compare)
+                   and any(isinstance(cmp_, _a.Constant)
+                           and isinstance(cmp_.value, (int, float))
+                           and not isinstance(cmp_.value, bool)
+                           for cmp_ in n.comparators)]
+    check("and weighs nothing against a number", comparisons, [])
+    check("it reads the assessor's verdict",
+          "ls.FAVOURABLE" in src, True)
+    check("and the assessor still has its floors",
+          (ls.MIN_COVERAGE_FOR_A_VERDICT, ls.MIN_WALLETS_FOR_A_VERDICT),
+          (0.55, 8))
+
+    text = cards.card(sig["category"], subject=sig["subject"],
+                      assessment=sig["assessment"], why=sig["why"],
+                      counter=sig["counter"], unknown=sig["unknown"])
+    for word in ("safe", "legit", "guaranteed", "buy now", "sure thing"):
+        check(f"the card never says {word!r}", word in text.lower(), False)
+    check("and it says what it IS", "evidence" in text.lower(), True)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_an_investigation_routes_its_decision_and_does_not_make_one():
+    """§10. EVENT -> INVESTIGATION -> DECISION -> POLICY -> DESTINATION.
+    The producer reads the decision the agent reached; a quiet conclusion
+    is not routed at all, because IGNORE is a reading, not a finding."""
+    import io as _io
+    from ops import contract as c, producers as P
+    _ops_store("prod-inv.db")
+
+    inv = {"id": 11, "chain": "solana", "subject_type": "wallet",
+           "subject_id": "W" + "g" * 40, "reference_ts": 1,
+           "coverage": 0.72, "facts_total": 18, "facts_unknown": 3,
+           "why": "repeat early buyer", "mode": "CONTROLLED",
+           "trigger": "QUEUE", "gaps": [{"gap": "no funding rows"}],
+           "summary": {"lines": ["early on 4 of 5"], "conflicts": []}}
+    for decision, want in (("ALERT_CANDIDATE", c.ALERT_CANDIDATE),
+                           ("INVESTIGATE", c.INVESTIGATION_RESULT),
+                           ("WATCH", c.INVESTIGATION_RESULT)):
+        got = P.investigation({**inv, "decision": decision})
+        check(f"{decision} -> {want}", got["category"], want)
+    for decision in ("IGNORE", "INSUFFICIENT_EVIDENCE", "BLOCKED", ""):
+        check(f"{decision or 'no decision'} routes nothing",
+              P.investigation({**inv, "decision": decision}), None)
+
+    got = P.investigation({**inv, "decision": "ALERT_CANDIDATE"})
+    check("the gaps travel as UNKNOWN", got["unknown"], ["no funding rows"])
+    check("the coverage is a sentence, not a bare number",
+          "unreadable" in (got["coverage"] or ""), True)
+    check("and the sample rides along", got["sample"], 18)
+
+    # The agent's decision is untouched: the hook fires AFTER the row is
+    # written and the producer only reads it.
+    worker = _io.open("agent/worker.py", encoding="utf-8").read()
+    check("the hook runs after the investigation is stored",
+          worker.index("memory.store(inv") < worker.index("ON_COMPLETE("),
+          True)
+    check("and nothing in the producer writes a decision",
+          "decision=" in _io.open("ops/producers.py", encoding="utf-8").read(),
+          False)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_nansen_being_off_creates_no_smart_money_signal():
+    """§9. A label is not a verdict. The event type is in the engine's
+    PROMOTES table and NO runner emits it, so there is no producer even
+    before the credit gate is considered -- and this layer will not
+    manufacture one to raise the LIVE count."""
+    import io as _io
+    from ops import contract as c, producers as P
+    _ops_store("prod-nansen.db")
+
+    reg = P.registry()
+    check("SMART_MONEY_LIKE_ACTIVITY has no producer",
+          reg[c.SMART_MONEY_LIKE]["state"], c.DECLARED)
+    check("and the reason says no runner emits it",
+          "no runner emits it" in reg[c.SMART_MONEY_LIKE]["why"], True)
+
+    runners = _io.open("autonomous/runners.py", encoding="utf-8").read()
+    pool = _io.open("autonomous/pool_watcher.py", encoding="utf-8").read()
+    check("which is still true of the runners",
+          "SMART_MONEY_LIKE_ACTIVITY" in runners or
+          "SMART_MONEY_LIKE_ACTIVITY" in pool, False)
+
+    # An engine payload claiming that reason falls back to the general
+    # high-interest signal rather than inventing a smart-money one.
+    got = P.autonomous({"chain": "solana", "token": "T",
+                        "reason": "SMART_MONEY_LIKE_ACTIVITY",
+                        "evidence": {}, "headline": {}})
+    check("a payload naming it does not create the category",
+          got["category"], c.HIGH_INTEREST_SIGNAL)
+
+    # Imports, not prose: the DECLARED reason for this category has to
+    # name Nansen in order to explain itself.
+    import ast as _ast
+    src = _io.open("ops/producers.py", encoding="utf-8").read()
+    imported = set()
+    for node in _ast.walk(_ast.parse(src)):
+        if isinstance(node, _ast.Import):
+            imported |= {a.name.split(".")[0] for a in node.names}
+        elif isinstance(node, _ast.ImportFrom):
+            imported.add((node.module or "").split(".")[0])
+    check("and no producer imports Nansen", "nansen" in imported, False)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_funding_keeps_its_semantics_and_lineage_stays_declared():
+    """§6. The funder is the source; a destination service is not. A
+    high-fanout service does not create a wallet relationship. And
+    FUNDING_LINEAGE has no producer, because intel/funding.py is a query
+    layer with no threshold and no event."""
+    import io as _io
+    from ops import contract as c, producers as P
+    _ops_store("prod-funding.db")
+
+    reg = P.registry()
+    check("UNUSUAL_FUNDING has a producer",
+          reg[c.UNUSUAL_FUNDING]["state"], c.LIVE)
+    check("and it is the engine's funding runner",
+          "runners.funding" in reg[c.UNUSUAL_FUNDING]["why"], True)
+    check("FUNDING_LINEAGE does not", reg[c.FUNDING_LINEAGE]["state"],
+          c.DECLARED)
+    check("because the module is a query layer",
+          "query layer" in reg[c.FUNDING_LINEAGE]["why"], True)
+
+    # The semantics the producer must not disturb still hold upstream.
+    funding = _io.open("intel/funding.py", encoding="utf-8").read()
+    check("the fan-out cut is still there", "def fan_out" in funding, True)
+    check("and the exchange test is still evidence",
+          "def is_exchange" in funding, True)
+    src = _io.open("ops/producers.py", encoding="utf-8").read()
+    check("the producer redefines neither", "fan_out" in src, False)
+
+    got = P.autonomous({"chain": "solana", "wallet": "W",
+                        "reason": "UNUSUAL_FUNDING",
+                        "evidence": {"event_type": "FUNDING", "ts": 1},
+                        "headline": {}, "missing": [], "axes": {}})
+    check("a funding finding routes as UNUSUAL_FUNDING",
+          got["category"], c.UNUSUAL_FUNDING)
+    check("about the wallet, not a service", got["wallet"], "W")
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_behaviour_change_carries_a_before_and_an_after():
+    """§5. The producer is the engine's behaviour runner, which compares a
+    trade with the wallet's OWN baseline and refuses below
+    MIN_HISTORY_SAMPLE -- not services/wallet_dna.py, which is an
+    on-demand dashboard read with no trigger."""
+    import io as _io
+    from ops import contract as c, producers as P
+    _ops_store("prod-behaviour.db")
+
+    reg = P.registry()
+    check("BEHAVIOUR_CHANGE has a producer",
+          reg[c.BEHAVIOUR_CHANGE]["state"], c.LIVE)
+    check("and it is the runner, not the dashboard read",
+          "runners.behaviour" in reg[c.BEHAVIOUR_CHANGE]["why"], True)
+
+    runners = _io.open("autonomous/runners.py", encoding="utf-8").read()
+    check("the runner refuses without a baseline",
+          "MIN_HISTORY_SAMPLE" in runners, True)
+    check("and says a thin sample is not a rate",
+          "not a rate" in runners, True)
+
+    got = P.autonomous({
+        "chain": "solana", "wallet": "W", "reason": "BEHAVIOR_CHANGE",
+        "why": "a buy 4.2x its own median",
+        "axes": {"baseline": "median buy $4,300", "current": "$18,400"},
+        "evidence": {"event_type": "BEHAVIOR_CHANGE", "ts": 1},
+        "headline": {}, "missing": [], "data_state": "OBSERVED"})
+    check("it routes as BEHAVIOUR_CHANGE", got["category"],
+          c.BEHAVIOUR_CHANGE)
+    joined = " ".join(got["why"])
+    check("with the prior state", "baseline" in joined, True)
+    check("and the new one", "current" in joined, True)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_burst_of_real_events_stays_bounded():
+    """§14 and §18's adversarial bursts. Twenty wallet events, twenty
+    funding, twenty cluster, ten deployments and ten behaviour changes --
+    and the room gets a small number of cards, not eighty."""
+    import asyncio
+    from ops import contract as c, delivery as DEL, producers as P
+    from ops import routing as R
+    ids = _ops_store("prod-burst.db")
+    group = ids["TELEGRAM_GROUP:-100111"]
+    for fam in (c.WALLET, c.CLUSTER, c.DEPLOYMENT, c.FUNDING,
+                c.INTELLIGENCE, c.AUTONOMOUS):
+        R.set_route(group, fam, c.IMMEDIATE, "burst")
+    send = _sink()
+    DEL.SENDER = send
+
+    async def burst():
+        base = _producer_fixture(now=1_000_000)
+        # Twenty buys on ONE token, which is the case the operator
+        # complained about.
+        for i in range(20):
+            await P.on_wallet_alert({**base, "sig": f"w{i}"}, i)
+        for i in range(20):
+            await P.on_autonomous({
+                "chain": "solana", "wallet": f"F{i}", "reason":
+                "UNUSUAL_FUNDING", "headline": {}, "axes": {}, "missing": [],
+                "evidence": {"event_type": "FUNDING", "ts": 1_000_000,
+                             "tx_hash": f"f{i}"}})
+        for i in range(20):
+            await P.on_autonomous({
+                "chain": "solana", "token": "CLU", "reason":
+                "CLUSTER_FORMATION", "headline": {}, "axes": {}, "missing": [],
+                "evidence": {"event_type": "CLUSTER_ACTIVITY",
+                             "ts": 1_000_000, "tx_hash": f"c{i}"}})
+        for i in range(10):
+            await P.on_deployment(
+                {"chain": "solana", "token": f"D{i}", "detected_at": 1_000_000},
+                "first_deploy", i)
+        for i in range(10):
+            await P.on_autonomous({
+                "chain": "solana", "wallet": "BW", "reason":
+                "BEHAVIOR_CHANGE", "headline": {}, "axes": {}, "missing": [],
+                "evidence": {"event_type": "BEHAVIOR_CHANGE",
+                             "ts": 1_000_000, "tx_hash": f"b{i}"}})
+    asyncio.run(burst())
+
+    h = DEL.health()
+    check("eighty facts arrived", h["facts"], 80)
+    # Twenty buys on one token in one window: ONE card. Twenty cluster
+    # findings about one subject: ONE. Ten behaviour changes on one
+    # wallet: ONE. Funding is twenty DIFFERENT wallets and ten
+    # deployments are ten different tokens, so those are not folded --
+    # and must not be.
+    check("and the room got far fewer cards", len(send.sent) <= 35, True)
+    check("the repeats were folded, not dropped", h["coalesced"] >= 45, True)
+    check("nothing was lost from the ledger",
+          h["sent"] + h["coalesced"] + h["suppressed"] + h["deferred"]
+          + h["failed"], h["routed"])
+    check("the noise ratio is well under one",
+          h["messages_per_fact"] < 0.5, True)
+
+    subjects = {s["text"].splitlines()[1] for s in send.sent
+                if len(s["text"].splitlines()) > 1}
+    check("twenty different funders are twenty different subjects",
+          len(subjects) >= 20, True)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_a_producer_cannot_bypass_the_policy_or_an_unauthorised_room():
+    """§10's last line and §18's 3rd, 4th and 5th. Every producer goes
+    through dispatch, so every one of them inherits the policy, the
+    dedup, the cooldown and the destination whitelist."""
+    import asyncio
+    from data import engine
+    from ops import contract as c, delivery as DEL, destinations as D
+    from ops import producers as P, routing as R
+    ids = _ops_store("prod-policy.db")
+    group = ids["TELEGRAM_GROUP:-100111"]
+    send = _sink()
+    DEL.SENDER = send
+
+    # Unrouted: recorded, never sent.
+    asyncio.run(P.on_wallet_alert(_producer_fixture(), 1))
+    check("an unrouted category sends nothing", len(send.sent), 0)
+    check("but it IS in the ledger", DEL.health()["facts"], 1)
+    check("with the reason", any("nothing routes" in (r.get("why") or "")
+                                 for r in DEL.recent(5)), True)
+
+    # Routed: sent once, and the repeat is deduplicated.
+    R.set_route(group, c.WALLET, c.IMMEDIATE, "t")
+    asyncio.run(P.on_wallet_alert({**_producer_fixture(), "sig": "s2"}, 2))
+    check("a routed one sends", len(send.sent), 1)
+    asyncio.run(P.on_wallet_alert({**_producer_fixture(), "sig": "s2"}, 2))
+    check("and the same fact again does not", len(send.sent), 1)
+
+    # A room the bot is no longer in gets nothing, whatever the rule says.
+    engine.execute("UPDATE notification_destinations SET authorized=0 "
+                   "WHERE id=?", (group,), write=True)
+    asyncio.run(P.on_wallet_alert({**_producer_fixture(), "sig": "s3"}, 3))
+    check("an unauthorised room receives nothing", len(send.sent), 1)
+    check("and the ledger says why",
+          any("no longer one the bot is authorised" in (r.get("why") or "")
+              for r in DEL.recent(10)), True)
+
+    # A failed delivery is recorded rather than swallowed.
+    # A DIFFERENT token, because the first already has a card in this
+    # window and a second about it would correctly be folded in rather
+    # than sent -- which would test the coalescer, not the failure path.
+    engine.execute("UPDATE notification_destinations SET authorized=1 "
+                   "WHERE id=?", (group,), write=True)
+    send.fail = "Forbidden"
+    asyncio.run(P.on_wallet_alert(
+        {**_producer_fixture(), "sig": "s4", "mint": "OTHER" + "z" * 38,
+         "symbol": "OTHR"}, 4))
+    check("a refused send is FAILED in the ledger",
+          DEL.health()["failed"], 1)
+    check("and the destination's run of failures grew",
+          D.by_id(group)["consecutive_failures"], 1)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_every_producer_is_wired_at_the_one_place_its_subsystem_records():
+    """A hook at a caller is a hook that is missing from one caller within
+    a month. Each of these sits where the subsystem writes its own row,
+    and app.py installs all of them in one place."""
+    import io as _io
+    from ops import producers as P
+    _ops_store("prod-hooks.db")
+
+    hooks = {
+        "data/record.py": "ON_ALERT",
+        "services/deploy_worker.py": "ON_SENT",
+        "agent/worker.py": "ON_COMPLETE",
+        "learning/dataset.py": "ON_ASSESSED",
+    }
+    for path, name in hooks.items():
+        src = _io.open(path, encoding="utf-8").read()
+        check(f"{path} declares {name}", f"{name} = None" in src, True)
+        check(f"and calls it once", src.count(f"{name}("), 1)
+        # The hook must not be able to take its caller down.
+        after = src.split(f"if {name} is not None", 1)[1][:400]
+        check(f"{path} wraps the call", "except Exception" in after, True)
+        # And it must not import ops: these packages are additive and
+        # `ops/` already depends on two of them.
+        check(f"{path} does not import ops",
+              ("import ops" in src or "from ops" in src), False)
+
+    app = _io.open("app.py", encoding="utf-8").read()
+    check("app.py installs them in one place",
+          "_install_producers" in app, True)
+    for name in hooks.values():
+        check(f"and wires {name}", f".{name} = " in app, True)
+    check("the autonomous sink routes too",
+          "_prod.on_autonomous" in app, True)
+    # Each in its own try: one deleted layer must cost the others nothing.
+    block = app.split("def _install_producers", 1)[1].split("\nasync def", 1)[0]
+    check("each is installed through the guard",
+          all(f'("{w}", _' in block for w in
+              ("wallet", "deployment", "agent", "assessment")), True)
+    check("and the guard catches", "except Exception" in block, True)
+
+    # The producer count the health block reports is the registry's.
+    h = P.health()
+    check("health reports live and declared",
+          (h["live"] + h["declared"]), h["total"])
+    check("and counts what was emitted", h["emitted"], 0)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_the_supervisor_routes_the_category_that_matches_the_problem():
+    """Five of the six SYSTEM categories were routeable and unreachable:
+    every escalation went out as the general INCIDENT, so a room that
+    wanted only database problems could not ask for them."""
+    from ops import contract as c
+    from ops import supervisor as SUP
+    _ops_store("prod-system.db")
+
+    for kind, want in (("WORKER_STALLED", c.WATCHER_STALLED),
+                       ("QUEUE_BACKLOG", c.QUEUE_BACKLOG),
+                       ("DATABASE_UNREADABLE", c.DATABASE_DEGRADED),
+                       ("DELIVERY_FAILURE", c.DELIVERY_FAILURE),
+                       ("PROVIDER_COOLDOWN", c.PROVIDER_FAILURE)):
+        check(f"{kind} -> {want}", SUP.category_of(kind), want)
+    for kind in ("WORKER_DEAD", "STALE_LEASE", "STUCK_SCAN",
+                 "ROUTING_UNCONFIGURED", "SOMETHING_NEW"):
+        check(f"{kind} stays the general incident",
+              SUP.category_of(kind), c.INCIDENT)
+
+    # A degraded repair is its own category. A room told "self-healed"
+    # about something that was not proved healed is the exact claim the
+    # repair ledger exists to prevent.
+    import io as _io
+    src = _io.open("ops/supervisor.py", encoding="utf-8").read()
+    check("an unverified repair is not reported as REPAIRED",
+          "c.REPAIR_DEGRADED" in src, True)
+
+
+@_restores_ops_env
+@_restores_admin_env
+def test_no_live_category_disappeared_and_the_screen_matches_the_backend():
+    """§17 and §34. The categories that could fire before must still fire,
+    and the dashboard's LIVE/DECLARED must be the backend's -- it reads
+    the registry rather than keeping a list."""
+    import io as _io
+    from ops import contract as c, producers as P, routing as R
+    _ops_store("prod-regress.db")
+
+    reg = P.registry()
+    # Everything the supervisor and the QA pass could already emit.
+    for cat in (c.INCIDENT, c.REPAIRED, c.REPAIR_FAILED, c.REPAIR_DEGRADED,
+                c.QA_FAILED):
+        check(f"{cat} is still live", reg[cat]["state"], c.LIVE)
+    # And the ones this pass wired.
+    for cat in (c.WHALE_BUY, c.FRESHIE_BUY, c.DORMANT_REENTRY,
+                c.LARGE_SELL, c.CONVICTION, c.CLUSTER_FORMING,
+                c.STRONG_COORDINATION, c.NEW_DEPLOYMENT,
+                c.HIGH_VALUE_DEPLOYER, c.INVESTIGATION_RESULT):
+        check(f"{cat} is live now", reg[cat]["state"], c.LIVE)
+
+    # The screen reads the same registry.
+    vocab = R.vocabulary()
+    flat = {k["key"]: k for f in vocab["families"] for k in f["categories"]}
+    check("the vocabulary covers every category",
+          sorted(flat), sorted(c.CATEGORIES))
+    check("and its state is the registry's",
+          {k: v["state"] for k, v in flat.items()},
+          {k: v["state"] for k, v in reg.items()})
+    check("a declared category carries its reason to the screen",
+          bool(flat[c.VERIFIED_BUNDLE]["why"]), True)
+
+    page = _io.open("dashboard/web/src/pages/Notifications.tsx",
+                    encoding="utf-8").read()
+    check("the page says 'no producer yet' rather than showing a dead switch",
+          "no producer yet" in page, True)
+    check("and renders the producer from the payload",
+          "cat.producer" in page, True)
+    check("it keeps no list of its own",
+          "WHALE_BUY" in page or "FAVORABLE_EVIDENCE" in page, False)
 
 
 if __name__ == "__main__":

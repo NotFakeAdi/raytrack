@@ -17,7 +17,17 @@ from __future__ import annotations
 
 from . import engine, repo
 from .models import Trade, norm_address
-from .repo import safe
+from .repo import redact, safe
+
+# Installed by app.py, called with (hit, alert_id) once a wallet alert has
+# been recorded. A HOOK rather than an import, for the reason this whole
+# package is additive: `data/` must not depend on `ops/`, which already
+# depends on `data/`.
+#
+# It lives HERE, at the one place every wallet alert is written, rather
+# than at the three call sites in app.py -- a caller-side hook is a hook
+# that is missing from one of them within a month.
+ON_ALERT = None
 
 # The label vocabulary the judges produce, mapped to what an alert is CALLED.
 # One name per card, chosen by precedence rather than by joining them, because
@@ -251,6 +261,17 @@ def watch_alert(hit: dict, *, chat_id=None, message_id=None,
             market_ts=hit.get("ts") or repo._now(),
             market_basis="read_at_detection",
             usd_basis="alert_card")
+    # The notification layer, last and best-effort. It must not be able to
+    # cost the row that was just written, and it never decides anything:
+    # `ops/producers.py` translates this exact hit into one signal and the
+    # routing layer decides who, if anybody, hears about it.
+    if ON_ALERT is not None and alert_id:
+        try:
+            ON_ALERT(hit, alert_id)
+        except Exception as e:                               # noqa: BLE001
+            # Redacted like every other error string this package
+            # prints: a key in an exception message must not reach a log.
+            print("[record.on_alert]", type(e).__name__, redact(e)[:120])
     return alert_id
 
 

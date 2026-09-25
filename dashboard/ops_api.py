@@ -33,6 +33,7 @@ from ops import delivery as DEL
 from ops import destinations as D
 from ops import incidents as I
 from ops import playbooks as PB
+from ops import producers as PROD
 from ops import qa as QA
 from ops import registry as REG
 from ops import routing as R
@@ -103,6 +104,7 @@ def overview(authorization: str | None = Header(default=None)):
         "repaired, and whether anything needs a person",
         supervisor=sup,
         coverage=cov,
+        producers=PROD.health(),
         routing=conf,
         delivery=DEL.health(),
         destinations=D.health(),
@@ -214,7 +216,12 @@ def notifications(authorization: str | None = Header(default=None)):
                               for row in D.all_rows()],
                 discovered=D.discovered(),
                 health=DEL.health(),
-                vocabulary=R.vocabulary())
+                vocabulary=R.vocabulary(),
+                # LIVE means a function in ops/producers.py can emit it
+                # and something calls that function. The page shows "no
+                # producer yet" for the rest rather than a dead switch.
+                producers=PROD.registry(),
+                producer_health=PROD.health())
 
 
 @router.get("/notifications/deliveries")

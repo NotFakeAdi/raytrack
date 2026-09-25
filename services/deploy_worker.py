@@ -229,6 +229,12 @@ async def collect(client, *, now=None) -> dict:
 RESOLVE_ATTEMPTS = 3
 
 
+# Installed by app.py, called with (alert, trigger, deployment_id) once a
+# deployment card has actually been delivered. A hook rather than an
+# import: `services/` does not depend on `ops/`.
+ON_SENT = None
+
+
 async def pass_once(client, *, send=None, now: int | None = None,
                     helius=None) -> dict:
     """One full cycle: collect, then enrich the best of what is waiting.
@@ -665,6 +671,20 @@ async def pass_once(client, *, send=None, now: int | None = None,
                 out["alerted"] += 1
                 sent_any = True
                 deploy_store.record_funnel(dep_id, funnel.SENT, "delivered")
+                # The notification layer, AFTER delivery and only on
+                # delivery. A launch the risk gate blocked or the
+                # actionability gate held back never reaches here, so
+                # routing cannot alert on something this worker decided
+                # not to send.
+                if ON_SENT is not None:
+                    try:
+                        ON_SENT(a, trigger, dep_id)
+                    except Exception as e:                   # noqa: BLE001
+                        # `redact`, not `str`. A provider key can be in
+                        # an exception message, and this module is on the
+                        # list a test checks for exactly that.
+                        print("[deploy.on_sent]", type(e).__name__,
+                              redact(e)[:120])
             elif result == SEND_FAILED:
                 # NOT counted as an alert. This is the whole point of §5: a
                 # Telegram failure used to increment `alerted` exactly as a

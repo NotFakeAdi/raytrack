@@ -1667,3 +1667,24 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
   .route-grid { grid-template-columns: 1fr; }
   .ops-row > b { min-width: 0; flex-basis: 100%; }
 }
+
+/* The repair packet, and any other block meant to be COPIED.
+ *
+ * `<pre>` does not wrap, so an open packet pushed the Incidents page 57px
+ * past the viewport at 768 -- found by the browser audit with the
+ * disclosures forced open, which is the only way to see it: closed, the
+ * page is clean, and nobody opens a packet at tablet width until the
+ * night something is broken.
+ *
+ * `pre-wrap` rather than a horizontal scroll: the whole point of this
+ * block is that somebody selects all of it and pastes it into a session,
+ * and text hidden behind a sideways scroll is text that does not get
+ * copied. */
+.packet > pre { white-space: pre-wrap; overflow-wrap: anywhere;
+  max-width: 100%; margin: 0; padding: 10px 12px; border-radius: 8px;
+  background: rgba(5, 9, 18, 0.75); border: 1px solid var(--line);
+  font-size: 12px; line-height: 1.5; color: var(--text); }
+.packet > summary { cursor: pointer; font-size: 12.5px; color: var(--muted);
+  padding: 4px 0; }
+.packet > summary:hover { color: var(--text); }
+.packet .table-wrap { max-width: 100%; overflow-x: auto; }

@@ -220,10 +220,20 @@ async def dispatch(category: str, *, chain: str | None = None,
     group = coalesce_group(category, chain, subject, now)
     meta = dict(meta or {})
 
-    for dest in D.all_rows(include_unauthorized=False):
-        out["considered"] += 1
+    # Unauthorised destinations are included when a rule STILL POINTS AT
+    # THEM, and only then. Filtering them out entirely made `decide`'s
+    # BLOCKED branch unreachable, so the most useful question a room can
+    # ask -- "why did the trading group stop getting alerts?" -- had no
+    # answer in the ledger at all. A room nobody routed to still gets
+    # nothing, so this cannot fill the table with rooms the bot left
+    # years ago.
+    for dest in D.all_rows():
         dest_id = int(dest["id"])
-        verdict = R.decide(category, pr, dest, R.routes_for(dest_id))
+        routes = R.routes_for(dest_id)
+        if not dest.get("authorized") and not routes:
+            continue
+        out["considered"] += 1
+        verdict = R.decide(category, pr, dest, routes)
         row_id = _claim(dest_id, key, category, fam, pr, chain, subject,
                         verdict.get("mode"), group, now)
         if row_id is None:

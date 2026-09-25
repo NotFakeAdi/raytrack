@@ -799,6 +799,12 @@ def _nansen_evidence(run: dict, t0: int) -> dict | None:
         return None
 
 
+# Installed by app.py, called with (run, assessment) once a scan
+# assessment has been STORED. A hook rather than an import: `learning/`
+# does not depend on `ops/`.
+ON_ASSESSED = None
+
+
 @safe({"assessed": 0})
 def assess_pass(limit: int = 40, now: int | None = None) -> dict:
     """A shadow reading of each finished scan. Bounded, resumable, idempotent.
@@ -868,6 +874,18 @@ def assess_pass(limit: int = 40, now: int | None = None) -> dict:
             k = got["assessment"]
             m["by_assessment"][k] = m["by_assessment"].get(k, 0) + 1
             reached = max(reached, int(row["id"]))
+            # The notification layer, once per STORED assessment. The pass
+            # is cursor-backed and never recomputes one, so this fires
+            # exactly once per scan per assessment version -- which is
+            # what makes a favorable verdict a single event rather than a
+            # row re-read on every pass.
+            if ON_ASSESSED is not None:
+                try:
+                    ON_ASSESSED({**run, "id": int(row["id"])}, got)
+                except Exception as e:                       # noqa: BLE001
+                    from audit.redact import redact
+                    print("[learning.on_assessed]", type(e).__name__,
+                          redact(e)[:120])
         except Exception as e:                               # noqa: BLE001
             m["failed"] += 1
             m["last_error"] = f"{type(e).__name__}: {str(e)[:90]}"

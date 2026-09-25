@@ -16,6 +16,48 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.224",
+        "headline": "The alerts you already get can now be routed, and the "
+                    "screen says which kinds can actually fire",
+        "added": [
+            "<b>Twenty-eight of the forty alert kinds now have a real "
+            "source behind them.</b> Whale, fresh and dormant buys, large "
+            "sells, repeat buying, clusters and coordination, new "
+            "launches and high-value deployers, unusual funding, "
+            "liquidity moves, behaviour changes, investigations and "
+            "favorable scan evidence — each wired to the part of the bot "
+            "that already produces it.",
+            "<b>Settings → Notifications says which is which.</b> A kind "
+            "with nothing behind it reads <i>no producer yet</i> instead "
+            "of offering a switch that cannot fire, and Advanced names "
+            "the module each live one comes from.",
+        ],
+        "fixed": [
+            "<b>The dashboard was claiming nineteen kinds were live when "
+            "none of them were.</b> The routing layer shipped last "
+            "release with nothing connected to it — the intelligence "
+            "existed and nothing carried it across — so every wallet, "
+            "launch and investigation category was configurable and "
+            "silent. The live/declared split is now derived from what is "
+            "actually wired rather than written down by hand.",
+            "<b>Five kinds of system problem could not be asked for "
+            "separately.</b> Database trouble, a stalled worker, a queue "
+            "backlog, a provider cooling down and a delivery failure all "
+            "went out as one generic incident.",
+        ],
+        "known": [
+            "<b>Twelve kinds still have no source, and say so.</b> Three "
+            "of those are deliberate: a verified bundle is never claimed "
+            "without same-block proof, a blocked launch is intelligence "
+            "rather than an alert, and smart-money activity needs Nansen. "
+            "The rest are honest gaps.",
+            "<b>Routing is still off.</b> Turning it on for wallet or "
+            "launch alerts while the existing gate is also sending means "
+            "a room gets both cards — the operator guide says how to "
+            "avoid that.",
+        ],
+    },
+    {
         "version": "2026.09.25.223",
         "headline": "One dashboard, one place to say where alerts go, and a "
                     "bot that watches itself",

@@ -73,6 +73,55 @@ do, so a substring search found the rule and called it the violation.
   reloads it back. Without that, `config.CHAT_IDS` kept a test's chat ids and
   nine unrelated tests failed several names away.
 
+## Producers: what can actually fire
+
+`ops/producers.py` is the ONE carrier between the intelligence that already
+exists and the notification layer. Before it, `contract.CATEGORY_PRODUCER`
+was a hand-written table asserting nineteen LIVE categories and **nothing
+outside `ops/` called `delivery.dispatch`** -- every wallet, deployment and
+autonomous category was routeable and silent. LIVE/DECLARED is derived from
+`producers.WIRED` now, and a test compares the two in both directions.
+
+Five hooks, each at the ONE place its subsystem records the thing that
+already happened, installed by `app._install_producers`:
+
+| Hook | Where | Categories |
+|---|---|---|
+| `data.record.ON_ALERT` | after `watch_alert` writes the row | WHALE_BUY, FRESHIE_BUY, DORMANT_REENTRY, LARGE_SELL, CONVICTION |
+| `services.deploy_worker.ON_SENT` | after `funnel.SENT` | NEW_DEPLOYMENT, HIGH_VALUE_DEPLOYER, DEPLOYER_REPETITION |
+| `agent.worker.ON_COMPLETE` | after `memory.store` | INVESTIGATION_RESULT, ALERT_CANDIDATE |
+| `learning.dataset.ON_ASSESSED` | after `scan.store` | FAVORABLE_EVIDENCE |
+| `app._autonomous_alert_sink` | after the ledger and the admin card | the engine's reasons: clusters, funding, liquidity, behaviour, outcomes, deployments, the three wallet kinds |
+
+Rules that hold for all of them:
+
+- **A hook, never an import.** `data/`, `services/`, `agent/` and
+  `learning/` must not depend on `ops/`, which already depends on two of
+  them. A test asserts none of the four imports it.
+- **At the WRITER, not the caller.** `watch_alert` has three call sites in
+  `app.py`; a caller-side hook would be missing from one within a month.
+- **After delivery, never before.** The deployment hook fires past
+  `funnel.SENT`, so a launch the risk gate blocked cannot be routed --
+  wiring it earlier would change what the product alerts on.
+- **The producer translates, it does not decide.** No threshold, no score
+  and no numeric comparison is defined in `producers.py`; a test parses the
+  module and fails on any numeric assignment or comparison.
+- **It re-decides nothing either.** The wallet producer calls
+  `data.record.alert_type` rather than restating the label precedence --
+  that function knows the dormant labels are `dormant_7d`/`dormant_10d` and
+  that dormant-and-whale is its own kind.
+- **One fact, one dedup key.** A whale buy reaches the layer twice (the
+  alert gate now, the engine after investigating). Both pass the tx
+  signature as the signal's `event`, so the routing layer folds them.
+
+`producers.NOT_WIRED` is the other half and is the more important one: 12
+categories with the reason each has no producer. `VERIFIED_BUNDLE` is
+DECLARED because `audit/coordination.py` **deliberately** sets `verified=0`
+with a `verified_why`; `DEPLOYMENT_RISK` because the deployment layer
+deliberately does not send blocked launches; `ALPHA_CANDIDATE` because
+`wallet_intel.alpha` is a filtered READ of events other producers already
+emit. Do not raise the LIVE count by inventing one.
+
 ## Notification routing
 
 Destinations are **discovered, never typed**: `TELEGRAM_CHAT_IDS`,

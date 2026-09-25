@@ -294,13 +294,19 @@ def vocabulary() -> dict:
     the kind of drift that produced three different ideas of what the
     dashboard contained before `nav.ts` became the one list.
     """
+    # ONE read of the derived producer map, not one per category: it walks
+    # every category to build itself, so asking it forty times made this
+    # function forty times more work than the screen it serves.
+    from . import producers
+    reg = producers.registry()
     return {
         "families": [{"key": f, "label": c.FAMILY_LABEL[f],
                       "default_off": f in c.DEFAULT_OFF_FAMILIES,
                       "categories": [
                           {"key": k, "priority": c.DEFAULT_PRIORITY.get(k),
-                           "producer": c.CATEGORY_PRODUCER.get(k, ("", ""))[0],
-                           "state": c.CATEGORY_PRODUCER.get(k, ("", ""))[1]}
+                           "producer": (reg.get(k) or {}).get("producer"),
+                           "why": (reg.get(k) or {}).get("why"),
+                           "state": (reg.get(k) or {}).get("state")}
                           for k in c.CATEGORIES if c.FAMILY_OF[k] == f]}
                      for f in c.FAMILIES],
         "modes": [{"key": m, "means": c.MODE_MEANING[m]} for m in c.MODES],

@@ -162,11 +162,12 @@ def switches() -> dict:
 
 # ------------------------------------------------------------- categories --
 
-# §9. Every category here must be something the system can actually
-# produce. A checkbox that cannot fire must not exist (services.md), so a
-# category with no producer is not listed -- it is listed in
-# CATEGORY_PRODUCER below with the module that emits it, and a test checks
-# that module exists.
+# §9 asks for every intended signal to have a routeable category, and
+# services.md says a checkbox that cannot fire must not exist. Both are
+# true at once here: the category exists, and `category_producer()` below
+# says whether anything can actually emit it. A DECLARED category is
+# configurable and visibly says "no producer yet" on the screen, which is
+# the honest version of a switch that would otherwise do nothing.
 
 WHALE_BUY = "WHALE_BUY"
 FRESHIE_BUY = "FRESHIE_BUY"
@@ -270,56 +271,31 @@ FAMILY_LABEL = {
     QA: "Dashboard QA",
 }
 
-# Which module actually emits each family today, and the honest state of
-# that producer. §9 asks for every intended signal to have a routeable
-# category; this records which of them exist and which are DECLARED --
-# routeable, with no producer wired yet, so a room that enables it gets
-# nothing and the dashboard says why rather than showing a dead switch.
+# LIVE means a PRODUCER EXISTS -- a function in `ops/producers.py` that
+# something in this repository actually calls. DECLARED means routeable
+# with nothing behind it yet, and the dashboard says so per category
+# rather than offering a switch that cannot fire.
+#
+# This used to be a hand-written table here, and it was WRONG. Nineteen
+# categories were asserted LIVE because the underlying intelligence
+# existed -- but nothing outside `ops/` called `delivery.dispatch`, so
+# every one of them was routeable and silent. The distinction is now
+# derived from `producers.WIRED`, which cannot claim LIVE for a category
+# no function can emit, and a test compares the two in both directions.
 LIVE = "LIVE"
 DECLARED = "DECLARED"
 
-CATEGORY_PRODUCER = {
-    WHALE_BUY: ("audit/watch.py", LIVE),
-    FRESHIE_BUY: ("audit/watch.py", LIVE),
-    DORMANT_REENTRY: ("audit/watch.py", LIVE),
-    LARGE_SELL: ("audit/watch.py", LIVE),
-    CONVICTION: ("intel/conviction.py", DECLARED),
-    CLUSTER_FORMING: ("audit/watch.py", LIVE),
-    STRONG_COORDINATION: ("audit/coordination.py", LIVE),
-    BUNDLE_LIKE: ("audit/coordination.py", LIVE),
-    VERIFIED_BUNDLE: ("audit/coordination.py", DECLARED),
-    NEW_DEPLOYMENT: ("services/deploy_worker.py", LIVE),
-    HIGH_VALUE_DEPLOYER: ("services/deploy_worker.py", LIVE),
-    DEPLOYER_REPETITION: ("intel/deploy_history.py", DECLARED),
-    DEPLOYMENT_RISK: ("intel/deploy_risk.py", LIVE),
-    UNUSUAL_FUNDING: ("intel/funding.py", DECLARED),
-    FUNDING_LINEAGE: ("intel/funding.py", DECLARED),
-    LIQUIDITY_ANOMALY: ("audit/market.py", DECLARED),
-    TRADEABILITY_CHANGE: ("intel/deploy_risk.py", DECLARED),
-    RISK_CHANGE: ("intel/deploy_risk.py", DECLARED),
-    ALPHA_CANDIDATE: ("services/wallet_intel.py", DECLARED),
-    FAVORABLE_EVIDENCE: ("autonomous/decisions.py", DECLARED),
-    HIGH_INTEREST_SIGNAL: ("autonomous/engine.py", LIVE),
-    BEHAVIOUR_CHANGE: ("services/wallet_dna.py", DECLARED),
-    SMART_MONEY_LIKE: ("nansen/evidence.py", DECLARED),
-    INVESTIGATION_RESULT: ("agent/worker.py", LIVE),
-    ALERT_CANDIDATE: ("agent/plan.py", LIVE),
-    OUTCOME_UPDATE: ("agent/outcomes.py", LIVE),
-    INCIDENT: ("ops/supervisor.py", LIVE),
-    PROVIDER_FAILURE: ("ops/supervisor.py", LIVE),
-    DATABASE_DEGRADED: ("ops/supervisor.py", LIVE),
-    QUEUE_BACKLOG: ("ops/supervisor.py", LIVE),
-    WATCHER_STALLED: ("ops/supervisor.py", LIVE),
-    DELIVERY_FAILURE: ("ops/supervisor.py", LIVE),
-    REPAIRED: ("ops/playbooks.py", LIVE),
-    REPAIR_FAILED: ("ops/playbooks.py", LIVE),
-    REPAIR_DEGRADED: ("ops/playbooks.py", LIVE),
-    MODEL_READY: ("learning/promotion.py", LIVE),
-    MODEL_SHADOW: ("learning/lifecycle.py", LIVE),
-    DRIFT: ("learning/drift.py", LIVE),
-    DATASET_READY: ("learning/datasets.py", LIVE),
-    QA_FAILED: ("ops/qa.py", LIVE),
-}
+
+def category_producer() -> dict:
+    """category -> (producer, LIVE|DECLARED). Derived, never asserted.
+
+    A function rather than a constant because it reads `producers`, and a
+    module-level read would make `contract` import `producers` import
+    `contract`.
+    """
+    from . import producers
+    return {cat: (v["producer"] or "", v["state"])
+            for cat, v in producers.registry().items()}
 
 
 # -------------------------------------------------------------- priority ---

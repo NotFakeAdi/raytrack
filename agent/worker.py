@@ -26,6 +26,10 @@ from data.repo import safe
 from . import contract as c
 from . import memory, outcomes, plan, reason
 
+# Installed by app.py, called with the stored investigation once one has
+# COMPLETED. A hook rather than an import, so `agent/` stays deletable.
+ON_COMPLETE = None
+
 MAX_PER_PASS = c._int_env("AGENT_MAX_PER_PASS", 3)
 POLL_S = 60.0
 OFF_POLL_S = 300.0
@@ -153,6 +157,16 @@ def run_one(inv_id: int, *, now: int | None = None) -> dict:
     engine.execute(
         "UPDATE agent_investigations SET lease_until=NULL, updated_at=? "
         "WHERE id=?", (now, int(inv_id)), write=True)
+    # The notification layer reads the DECISION this investigation
+    # reached; it does not get a vote on it. `ops/producers.py` routes
+    # only WATCH, INVESTIGATE and ALERT_CANDIDATE, because IGNORE and
+    # INSUFFICIENT_EVIDENCE are readings rather than findings.
+    if ON_COMPLETE is not None:
+        try:
+            ON_COMPLETE({**inv, "id": int(inv_id)})
+        except Exception as e:                               # noqa: BLE001
+            from audit.redact import redact
+            print("[agent.on_complete]", type(e).__name__, redact(e)[:120])
     return {"state": inv.get("status"), "decision": inv.get("decision"),
             "ms": ms, "facts": len(inv.get("facts") or []),
             "tool_calls": (inv.get("budget") or {}).get("tool_calls")}

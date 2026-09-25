@@ -41,7 +41,8 @@ interface Destination {
 }
 
 interface Category {
-  key: string; priority: string; producer: string; state: string;
+  key: string; priority: string; producer: string | null;
+  why: string | null; state: string;
 }
 interface Family {
   key: string; label: string; default_off: boolean; categories: Category[];
@@ -64,6 +65,11 @@ interface Doc {
             failed: number; coalesced: number; deferred: number;
             suppressed: number; messages_per_fact: number | null;
             delivering: boolean; why: string | null };
+  producers: Record<string, { state: string; producer: string | null;
+                              why: string }>;
+  producer_health: { live: number; declared: number; total: number;
+                     emitted: number; errors: number;
+                     by_category: Record<string, number> };
   vocabulary: {
     families: Family[];
     modes: { key: string; means: string }[];
@@ -112,6 +118,7 @@ function FamilyRow({ dest, family, route, modes, onDone }: {
   };
 
   const live = family.categories.filter((c) => c.state === "LIVE").length;
+  const dead = live === 0;
   return (
     <div className="ops-row">
       <b>
@@ -119,6 +126,12 @@ function FamilyRow({ dest, family, route, modes, onDone }: {
         {family.default_off && (
           <Badge tone="muted" title="a preset never switches this on">
             off unless asked
+          </Badge>
+        )}
+        {dead && (
+          <Badge tone="warn"
+                 title="nothing in the system can emit any category in this family yet, so a rule here cannot fire">
+            no producer yet
           </Badge>
         )}
       </b>
@@ -202,6 +215,24 @@ function DestinationCard({ d, vocab, onDone }: {
       <details className="packet" open={advanced}
                onToggle={(e) => setAdvanced((e.target as HTMLDetailsElement).open)}>
         <summary>Advanced — per-category overrides, floors and cooldowns</summary>
+        <Table
+          head={["Category", "Producer", "Priority"]}
+          rows={vocab.families.flatMap((f) => f.categories).map((cat) => [
+            <>
+              {words(cat.key)}{" "}
+              <Badge tone={cat.state === "LIVE" ? "ok" : "muted"}>
+                {cat.state === "LIVE" ? "live" : "no producer yet"}
+              </Badge>
+            </>,
+            cat.state === "LIVE"
+              ? <code>{cat.producer}</code>
+              : <span className="muted" title={cat.why ?? undefined}>
+                  {(cat.why ?? "").slice(0, 110)}
+                  {(cat.why ?? "").length > 110 ? "…" : ""}
+                </span>,
+            <Badge tone="muted">{cat.priority}</Badge>,
+          ])}
+        />
         {d.routes.length === 0 ? (
           <p className="empty">No rules here yet.</p>
         ) : (
@@ -231,12 +262,19 @@ export default function Notifications() {
                             { interval: REFRESH.steady });
   const ledger = useLive<{ deliveries: Delivery[] }>(
     `${API}/notifications/deliveries?limit=80`, { interval: REFRESH.steady });
-  const [probe, setProbe] = useState("WHALE_BUY");
+  // No default category NAME here. The page keeps no list of its own --
+  // the first category in the vocabulary is whatever the backend says is
+  // first, so a category renamed in the contract cannot leave this
+  // select pointing at a name the server no longer knows.
+  const [probe, setProbe] = useState("");
+  const first = live.data?.vocabulary.families
+    .flatMap((f) => f.categories)[0]?.key ?? "";
+  const chosen = probe || first;
   const preview = useLive<{ targets: {
     destination_id: number; name: string | null; address: string;
     state: string; why: string; mode: string; deliver: boolean;
-  }[] }>(`${API}/notifications/preview?category=${probe}`,
-         { interval: REFRESH.fixed });
+  }[] }>(`${API}/notifications/preview?category=${chosen}`,
+         { interval: REFRESH.fixed, skip: !chosen });
 
   return (
     <div className="page">
@@ -269,6 +307,10 @@ export default function Notifications() {
                         : undefined} />
                 <Stat label="Folded together" value={d.health.coalesced}
                       hint="several facts carried by one card" />
+                <Stat label="Categories with a producer"
+                      value={`${d.producer_health.live} / ${d.producer_health.total}`}
+                      hint={`${d.producer_health.declared} declared, with ` +
+                            `nothing able to emit them yet`} />
               </div>
               {!d.configured.configured && (
                 <p className="empty">
@@ -328,7 +370,7 @@ export default function Notifications() {
             <>
               <div className="filters">
                 <label htmlFor="cat">Category</label>
-                <select id="cat" value={probe}
+                <select id="cat" value={chosen}
                         onChange={(e) => setProbe(e.target.value)}>
                   {d.vocabulary.families.map((f) => (
                     <optgroup key={f.key} label={f.label}>

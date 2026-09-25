@@ -2492,8 +2492,81 @@ def _register_workers() -> None:
         "recover_scans": _ops_recover_scans,
     })
     _del.SENDER = _ops_send
+    _install_producers()
     print(f"[ops] {len(_reg.registered())} worker(s) registered, "
           f"{len(_sup.CTX)} repair hook(s) installed")
+
+
+# Producer tasks, kept. `create_task` returns a task the event loop holds
+# only weakly once it is not scheduled, so a fire-and-forget notification
+# can be collected mid-flight -- the same reason every worker handle in
+# this module is kept. Bounded by construction: each task is discarded the
+# moment it finishes.
+_PRODUCER_TASKS: set = set()
+
+
+def _spawn(coro) -> None:
+    """Run a producer's async half from a synchronous hook.
+
+    The hooks fire from inside `data.record.watch_alert`, the deployment
+    worker and the agent's pass, none of which may be slowed down or taken
+    down by the notification layer. With no running loop -- a test, a
+    script -- the coroutine is closed rather than left pending, which
+    keeps "nothing was routed" and "a coroutine was never awaited" from
+    looking the same.
+    """
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        coro.close()
+        return
+    task = loop.create_task(coro)
+    _PRODUCER_TASKS.add(task)
+    task.add_done_callback(_PRODUCER_TASKS.discard)
+
+
+def _install_producers() -> None:
+    """Wire the existing intelligence into the notification categories.
+
+    Five hooks, each at the ONE place its subsystem records the thing that
+    already happened. None of them decides anything: `ops/producers.py`
+    translates a decision another layer made into a signal, and the
+    routing layer decides who hears it.
+
+    Each is installed in its own try. A layer that cannot be imported --
+    `agent/` deleted, `learning/` unavailable -- must cost the others
+    nothing, which is the same rule the routers upstairs are mounted by.
+    """
+    from ops import producers as _prod
+
+    def _try(what, fn):
+        try:
+            fn()
+        except Exception as e:                               # noqa: BLE001
+            print(f"[ops] {what} producer unavailable:",
+                  type(e).__name__, str(e)[:120])
+
+    def _wallet():
+        datarecord.ON_ALERT = lambda hit, alert_id=None: _spawn(
+            _prod.on_wallet_alert(hit, alert_id))
+
+    def _deploy():
+        from services import deploy_worker as _dw
+        _dw.ON_SENT = lambda alert, trigger, dep_id=None: _spawn(
+            _prod.on_deployment(alert, trigger, dep_id))
+
+    def _agent():
+        from agent import worker as _aw
+        _aw.ON_COMPLETE = lambda inv: _spawn(_prod.on_investigation(inv))
+
+    def _assess():
+        from learning import dataset as _ds
+        _ds.ON_ASSESSED = lambda run, got: _spawn(
+            _prod.on_assessment(run, got))
+
+    for what, fn in (("wallet", _wallet), ("deployment", _deploy),
+                     ("agent", _agent), ("assessment", _assess)):
+        _try(what, fn)
 
 
 async def _ops_recover_scans() -> int:
@@ -2713,6 +2786,17 @@ async def _autonomous_alert_sink(payload: dict):
                      parse_mode="HTML", disable_web_page_preview=True)
     except Exception as e:                                   # noqa: BLE001
         print("[autonomous card]", type(e).__name__, redact(e)[:120])
+
+    # The notification layer, after the ledger and after the admin card.
+    # LAST on purpose: this sink's contract is to return the alert id, and
+    # a routing failure must not turn a recorded finding into an
+    # unrecorded one. The engine's own cooldown above has already run, so
+    # this cannot be reached twice for one subject inside it.
+    try:
+        from ops import producers as _prod
+        await _prod.on_autonomous(payload)
+    except Exception as e:                                   # noqa: BLE001
+        print("[autonomous route]", type(e).__name__, redact(e)[:120])
     return alert_id
 
 

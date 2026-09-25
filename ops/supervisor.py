@@ -311,6 +311,25 @@ _SUGGESTED = {
 }
 
 
+# The finding's KIND, as a notification category. The SYSTEM family has
+# six categories and every escalation used to be routed as the general
+# INCIDENT -- so a room that wanted only database problems could not ask
+# for them, and five of the six were routeable and unreachable. The kinds
+# with no category of their own stay INCIDENT, which is what that
+# category is for.
+_KIND_CATEGORY = {
+    "WORKER_STALLED": c.WATCHER_STALLED,
+    "QUEUE_BACKLOG": c.QUEUE_BACKLOG,
+    "DATABASE_UNREADABLE": c.DATABASE_DEGRADED,
+    "DELIVERY_FAILURE": c.DELIVERY_FAILURE,
+    "PROVIDER_COOLDOWN": c.PROVIDER_FAILURE,
+}
+
+
+def category_of(kind: str) -> str:
+    return _KIND_CATEGORY.get((kind or "").upper(), c.INCIDENT)
+
+
 # ------------------------------------------------------------------ pass --
 
 async def pass_once(now: int | None = None, *, notify=None) -> dict:
@@ -358,8 +377,10 @@ async def pass_once(now: int | None = None, *, notify=None) -> dict:
             m["escalated"] += 1
             if inc.get("should_notify") and notify is not None:
                 from . import cards
-                await _tell(notify, c.INCIDENT, cards.incident_card(inc),
-                            {"incident_id": inc.get("id")}, m)
+                await _tell(notify, category_of(f["kind"]),
+                            cards.incident_card(inc),
+                            {"incident_id": inc.get("id"),
+                             "subsystem": f["subsystem"]}, m)
                 I.mark_reported(int(inc["id"]), now)
             continue
 
@@ -378,14 +399,21 @@ async def pass_once(now: int | None = None, *, notify=None) -> dict:
         # any other incident.
         if notify is not None and got.get("repair"):
             from . import cards
+            meta = {"repair_id": got["repair"].get("id"),
+                    "subsystem": f["subsystem"]}
             if got.get("verified"):
                 await _tell(notify, c.REPAIRED,
-                            cards.repaired(got["repair"]),
-                            {"repair_id": got["repair"].get("id")}, m)
+                            cards.repaired(got["repair"]), meta, m)
+            elif got.get("status") == c.DEGRADED:
+                # The action ran and the check did not confirm it. Its own
+                # category, not REPAIRED: a room told "self-healed" about
+                # something that was not proved healed is the exact claim
+                # this ledger exists to prevent.
+                await _tell(notify, c.REPAIR_DEGRADED,
+                            cards.repaired(got["repair"]), meta, m)
             elif got.get("status") == c.FAILED and inc.get("should_notify"):
                 await _tell(notify, c.REPAIR_FAILED,
-                            cards.repair_failed(got["repair"], inc),
-                            {"repair_id": got["repair"].get("id")}, m)
+                            cards.repair_failed(got["repair"], inc), meta, m)
                 I.mark_reported(int(inc["id"]), now)
 
     # Anything open that was NOT observed this pass is no longer

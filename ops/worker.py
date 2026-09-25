@@ -184,11 +184,20 @@ def health() -> dict:
         "release_seen": _STATE["release_seen"],
         "supervisor": SUP.health(),
         "qa": QA.health(),
+        # §20. Counts, from a table that is built by walking 40 constants
+        # -- never a scan, and never a provider call.
+        "notification_producers": _producers(),
         "switches": c.switches(),
         "state": (c.OFF if not c.enabled() else
                   c.UNKNOWN if not _STATE["last_pass_ts"] else
                   (SUP.health() or {}).get("state") or c.UNKNOWN),
     }
+
+
+@safe({})
+def _producers() -> dict:
+    from . import producers
+    return producers.health()
 
 
 def reset_for_tests() -> None:

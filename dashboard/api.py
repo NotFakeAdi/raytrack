@@ -213,18 +213,22 @@ def _command_centre(hours: int):
     from audit import evm, market
     from services import deploy_worker
 
+    # ROW COUNTS. Deliberately generous: this is an operator's working
+    # screen and the owner asked for it denser than it has ever been --
+    # "everything in detail". The response is cached for 15s per argument
+    # set, so five open tabs still cost one read of these.
     since = int(time.time()) - hours * 3600
     out = query_service.overview(hours=hours)
     out["counts"] = wallet_intel.counts()
     out["watches"] = watch_service.counts()
-    out["alpha"] = wallet_intel.alpha(limit=8)
-    out["candidates"] = wallet_intel.candidates(limit=5,
+    out["alpha"] = wallet_intel.alpha(limit=15)
+    out["candidates"] = wallet_intel.candidates(limit=10,
                                                 include_recommended_only=True)
 
     # §3's deployment row, which the Command Centre did not have at all --
     # the most active pipeline in the system was invisible from the page an
     # operator opens first.
-    recent = dstore.recent_alerts_grouped(since=since, limit=6) or []
+    recent = dstore.recent_alerts_grouped(since=since, limit=12) or []
     try:
         query_service.fill_symbols(recent)
         _with_verdicts(recent)
@@ -274,7 +278,7 @@ def _command_centre(hours: int):
     # Recent activity rides here too: a widget with its own poll is a new
     # clock on the page most likely to be left open all day.
     try:
-        out["activity"] = (query_service.live_activity(limit=12) or {}).get("events") or []
+        out["activity"] = (query_service.live_activity(limit=25) or {}).get("events") or []
     except Exception:                                        # noqa: BLE001
         out["activity"] = None
     try:

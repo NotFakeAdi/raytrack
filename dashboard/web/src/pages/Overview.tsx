@@ -219,7 +219,7 @@ export default function Overview() {
   }, []);
 
   const live = useLive<Cmd>("/command?hours=24", { interval: REFRESH.active });
-  const alerts = useLive<{ alerts: AlertRow[] }>("/alerts?limit=8", {
+  const alerts = useLive<{ alerts: AlertRow[] }>("/alerts?limit=15", {
     interval: REFRESH.active,
     skip: hidden("alerts"),
   });
@@ -246,10 +246,7 @@ export default function Overview() {
   const widgets: Record<WidgetId, () => React.ReactNode> = {
     alerts: () => (
       <Panel title={TITLES.alerts} live={alerts}
-             actions={controls("alerts", <Link to="/admin/alerts">all alerts →</Link>)}
-             quiet={!editing && alerts.data && !(alerts.data.alerts ?? []).length
-               ? "No alert fired in this window. That is a quiet market or a quiet watchlist, not a failure."
-               : undefined}>
+             actions={controls("alerts", <Link to="/admin/alerts">all alerts →</Link>)}>
         <Body live={alerts}
               empty="No alert fired in this window. That is a quiet market or a quiet watchlist, not a failure.">
           {(a) => (
@@ -278,10 +275,7 @@ export default function Overview() {
       <Panel title={TITLES.deployments} live={live}
              note={editing ? undefined : "Signal is about the deployer; tradeability and risk are about the token."}
              actions={controls("deployments",
-               <Link to="/admin/deployments">deployment intel →</Link>)}
-             quiet={!editing && d && !(dep?.recent ?? []).length
-               ? `No deployment alert in this window — ${num(dep?.funnel?.detected)} detected, ${num(dep?.deployers?.with_deployer)} with a deployer identified.`
-               : undefined}>
+               <Link to="/admin/deployments">deployment intel →</Link>)}>
         <Body live={live} empty="No deployment alert in this window.">
           {() =>
             dep?.recent?.length ? (
@@ -364,10 +358,7 @@ export default function Overview() {
     wallets: () => (
       <Panel title={TITLES.wallets} live={live}
              note={editing ? undefined : "Suggestions. Nothing here promotes itself — you approve."}
-             actions={controls("wallets", <Link to="/admin/candidates">queue →</Link>)}
-             quiet={!editing && d && !(d.candidates ?? []).length
-               ? "Nothing is being suggested. Discovery value needs three sightings and three graded outcomes, so the queue fills over days rather than minutes."
-               : undefined}>
+             actions={controls("wallets", <Link to="/admin/candidates">queue →</Link>)}>
         <Body live={live} empty="Nothing is being suggested yet.">
           {(o) =>
             o.candidates?.length ? (
@@ -409,10 +400,7 @@ export default function Overview() {
 
     warnings: () => (
       <Panel title={TITLES.warnings} live={live}
-             actions={controls("warnings", <Link to="/admin/health">health →</Link>)}
-             quiet={!editing && d && !(d.warnings ?? []).length
-               ? <span className="ok">Nothing is degraded or blocked.</span>
-               : undefined}>
+             actions={controls("warnings", <Link to="/admin/health">health →</Link>)}>
         <Body live={live} empty="">
           {(o) =>
             o.warnings?.length ? (
@@ -470,11 +458,7 @@ export default function Overview() {
     providers: () => (
       <Panel title={TITLES.providers} live={live}
              note={editing ? undefined : "Last hour, from calls already made — nothing here probes a provider."}
-             actions={controls("providers", <Link to="/admin/api">usage →</Link>)}
-             quiet={!editing && d && d.providers != null
-                    && !Object.keys(d.providers).length
-               ? "No provider was called in the last hour."
-               : undefined}>
+             actions={controls("providers", <Link to="/admin/api">usage →</Link>)}>
         <Body live={live}>
           {(o) => !o.providers ? (
             <p className="muted">Usage could not be read — <DataState state="unavailable" />.</p>
@@ -483,7 +467,7 @@ export default function Overview() {
           ) : (
             <Table
               dense
-              head={["Provider", "Calls", "Failed", "429", "State"]}
+              head={["Provider", "Calls", "Failed", "429", "Avg ms", "State"]}
               onRow={() => nav("/admin/api")}
               rows={Object.entries(o.providers)
                 .sort((x, y) => (y[1].calls ?? 0) - (x[1].calls ?? 0))
@@ -494,6 +478,8 @@ export default function Overview() {
                     : bad > 0.5 ? "FAILING" : bad > 0.1 ? "DEGRADED" : "OK";
                   return [
                     <b key="n">{name}</b>, num(p.calls), num(p.failures), num(p.rate_limited),
+                    p.avg_ms == null ? <DataState key="a" state="unknown" />
+                      : `${num(p.avg_ms)} ms`,
                     <Badge key="s" tone={word === "OK" ? "ok" : word === "FAILING" ? "bad" : "warn"}>{word}</Badge>,
                   ];
                 })}
@@ -505,10 +491,7 @@ export default function Overview() {
 
     activity: () => (
       <Panel title={TITLES.activity} live={live}
-             actions={controls("activity", <Link to="/admin/activity">all →</Link>)}
-             quiet={!editing && d && d.activity != null && !d.activity.length
-               ? "Nothing has happened in the last 24 hours."
-               : undefined}>
+             actions={controls("activity", <Link to="/admin/activity">all →</Link>)}>
         <Body live={live}>
           {(o) => o.activity == null ? (
             <p className="muted">The event feed could not be read — <DataState state="unavailable" />.</p>
@@ -550,15 +533,12 @@ export default function Overview() {
     alpha: () => (
       <Panel title={TITLES.alpha} live={live}
              note={editing ? undefined : "Only what cleared the bar. Everything else is on Activity."}
-             actions={controls("alpha", <Link to="/admin/alpha">feed →</Link>)}
-             quiet={!editing && d && !(d.alpha ?? []).length
-               ? "Nothing has cleared the bar this week."
-               : undefined}>
+             actions={controls("alpha", <Link to="/admin/alpha">feed →</Link>)}>
         <Body live={live} empty="Nothing has cleared the bar this week.">
           {(o) =>
             o.alpha?.length ? (
               <ul className="feed compact">
-                {o.alpha.slice(0, 8).map((e, i) => (
+                {o.alpha.slice(0, 15).map((e, i) => (
                   <li key={i}
                       className={e.wallet ? "feed-row clickable" : "feed-row"}
                       onClick={e.wallet && e.chain

@@ -16,6 +16,35 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.229",
+        "headline": "The Command Centre shows more, not less",
+        "changed": [
+            "<b>Nothing is summarised away any more.</b> Two releases ago "
+            "a panel with nothing to report shrank to a single grey line. "
+            "That was the wrong answer to “too much empty space” — a page "
+            "with less on it is emptier, not fuller — and it is gone. "
+            "Every panel shows its own content again.",
+            "<b>More rows everywhere.</b> Live alerts 8 → 15. Deployment "
+            "alerts 6 → 12. Wallet opportunities 5 → 10. Alpha feed 8 → "
+            "15. Recent activity 12 → 25. Nothing on the page hides rows "
+            "behind its own scrollbar: they are fetched so they can be "
+            "read.",
+            "<b>Tables get the width their columns need.</b> Deployment "
+            "intel carries ten columns and takes the whole row; alerts, "
+            "launchpads, providers, wallet opportunities and warnings take "
+            "two. “7,210 / 23” and “8 of 10 funding traces could n…” were "
+            "columns being cut off inside a 440-pixel card.",
+            "<b>Provider health shows response time.</b> The average was "
+            "already being sent to the page and thrown away.",
+        ],
+        "fixed": [
+            "<b>The page scrolled sideways at 1280px.</b> A card asking "
+            "for three columns in a two-column grid does not get clamped — "
+            "it invents a third, 53 pixels wide, and overflows the window. "
+            "Full-width now means the row, whatever it is made of.",
+        ],
+    },
+    {
         "version": "2026.09.25.228",
         "headline": "The bottom of the Command Centre stops trailing off",
         "fixed": [

@@ -8265,68 +8265,75 @@ def test_the_operations_answers_are_one_line_not_four_panels():
               "flex-wrap: wrap" in bar.group(1), True)
 
 
-def test_a_quiet_panel_says_nothing_happened_never_nothing_was_read():
-    """The layout must not be able to make a broken system look calm.
+def test_the_command_centre_summarises_nothing_away():
+    """"Command centre looks vague, this one should be detailed."
 
-    A panel whose whole content is one grey sentence costs 122px of header
-    band, padding, gradient and border. On a quiet day the Command Centre
-    had six of them. `Panel`'s `quiet` prop renders that sentence on one
-    line instead, at 38px -- and the saving is real: the page went from
-    2,497px to 1,768px at 2000px wide.
+    The owner said the page had too much empty space. I answered by taking
+    CONTENT out of it -- a one-line form on `Panel` that replaced a panel
+    with its own empty sentence, and four operations panels with a strip.
+    That is the opposite of the fix: a page with less on it is emptier, not
+    fuller, and an operator's working screen that summarises is a screen
+    they have to leave to find out anything.
 
-    The danger is obvious the moment it is written down. "No provider was
-    called in the last hour" is a finding and deserves its line. "Usage
-    could not be read -- UNAVAILABLE" is a FAILED READ, and shrinking it to
-    a quiet grey line is the layout telling the operator everything is fine
-    because the page could not find out. That is this repo's most repeated
-    rule -- never print a claim the data does not support -- arriving in a
-    disguise, as a CSS decision rather than a sentence.
-
-    Two guards, because there are two ways to get it wrong: passing `quiet`
-    from a read that has not landed (the page would announce that nothing
-    happened before asking), and passing it for a read that failed.
+    So `Panel.quiet` is gone rather than merely unused, and the row counts
+    went UP. This test is the record of what "detailed" was agreed to mean,
+    so the next round of tidying has to argue with a number.
     """
     import io
     import re
-    ui = _tsx_code("dashboard/web/src/lib/ui.tsx")
     page = _tsx_code("dashboard/web/src/pages/Overview.tsx")
+    ui = _tsx_code("dashboard/web/src/lib/ui.tsx")
+    api = io.open("dashboard/api.py", encoding="utf-8").read()
+    cmd = api[api.index("def _command_centre("):]
+    cmd = cmd[:cmd.index("\ndef ", 1)]
 
-    check("Panel has a one-line form", "quiet?: React.ReactNode" in ui, True)
-    check("and it is a distinct class the CSS can size",
-          'className="panel quiet"' in ui, True)
-    # It keeps the freshness chip and the link: a line that cannot say how
-    # old it is, or where to go, is a line that has hidden the panel rather
-    # than compressed it.
-    quiet_branch = ui[ui.index('className="panel quiet"'):][:420]
-    check("the quiet line still carries its freshness",
-          "Freshly" in quiet_branch, True)
-    check("and still carries its link", "panel-actions" in quiet_branch, True)
+    check("no panel is replaced by a sentence", "quiet=" in page, False)
+    check("and the form that did it is gone, not just unused",
+          "quiet" in ui, False)
 
-    # Every `quiet={...}` on the home page, up to the closing `}>`.
-    uses = re.findall(r"quiet=\{(.*?)\n\s*: undefined\}>", page, re.S)
-    check("the home page uses it", len(uses) >= 5, True)
-    for u in uses:
-        one = " ".join(u.split())
-        name = one[:54]
-        # LANDED. `d`/`alerts.data` is null until the read answers, so the
-        # guard is what stops a page that has not asked yet from saying
-        # nothing happened.
-        check(f"guarded by a landed read: {name}",
-              bool(re.search(r"\b(d|\w+\.data) &&", one)), True)
-        # And never for a read that failed. These are the exact words the
-        # dashboard uses for one.
-        for forbidden in ("UNAVAILABLE", "NOT MEASURED", "could not",
-                          "failed"):
-            check(f"and not for a failed read ({forbidden}): {name}",
-                  forbidden.lower() in one.lower(), False)
+    # The rows behind the word "detailed". Floors, not equalities: a later
+    # release may show MORE, and should not have to edit this test to do it.
+    for what, pat, floor in (
+        ("live alerts", r'"/alerts\?limit=(\d+)"', 15),
+        ("alpha entries rendered", r"o\.alpha\.slice\(0, (\d+)\)", 15),
+    ):
+        m = re.search(pat, page)
+        check(f"{what} >= {floor}",
+              bool(m) and int(m.group(1)) >= floor, True)
+    for what, pat, floor in (
+        ("alpha", r"wallet_intel\.alpha\(limit=(\d+)\)", 15),
+        ("candidates", r"wallet_intel\.candidates\(limit=(\d+)", 10),
+        ("deployment alerts",
+         r"recent_alerts_grouped\(since=since, limit=(\d+)\)", 12),
+        ("activity events", r"live_activity\(limit=(\d+)\)", 25),
+    ):
+        m = re.search(pat, cmd)
+        check(f"/command carries {what} >= {floor}",
+              bool(m) and int(m.group(1)) >= floor, True)
 
-    # The two panels whose empty state is a failed or absent MEASUREMENT --
-    # the enrichment queue that has not reported, and the launchpad read --
-    # must not have been given one at all.
-    for never in ("TITLES.queue", "TITLES.launchpads"):
-        block = page[page.index(f"<Panel title={{{never}}}"):][:520]
-        check(f"{never} is never quiet: a missing measurement is not a "
-              f"quiet one", "quiet=" in block, False)
+    # A column the server sends and the page drops is detail thrown away.
+    # `avg_ms` rode on /command for releases without being rendered.
+    check("provider health shows the response time it is sent",
+          '"Avg ms"' in page, True)
+
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    # Nothing on this page may hide rows behind its own scrollbar: the
+    # server is asked for 15 and 25 precisely so they can be read.
+    check("the feeds are uncapped here",
+          bool(re.search(r"[.]widget-grid [.]feed[^{]*[{][^}]*max-height:\s*none",
+                         css)), True)
+
+    # A SPAN WIDER THAN THE GRID DOES NOT CLAMP -- it invents implicit
+    # columns. `span 3` in a two-track grid grew a third 53px track, made
+    # the card 965px wide inside a 980px page, and scrolled the whole
+    # document sideways at 1280. Full width is `1 / -1`, which is exactly
+    # the explicit tracks however many there are.
+    for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        if "widget-grid" not in sel or "grid-column:" not in body:
+            continue
+        m = re.search(r"grid-column:\s*span\s+(\d+)", body)
+        check(f"no span wider than the grid can have:{sel.strip()[-42:]}",
+              not m or int(m.group(1)) <= 2, True)
 
 
 def test_the_command_centre_packs_its_cards_without_waiting_for_a_frame():

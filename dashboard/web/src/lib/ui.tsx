@@ -237,48 +237,17 @@ export function Panel({
   note,
   actions,
   live,
-  quiet,
 }: {
   title: string;
   children: React.ReactNode;
   note?: string;
   actions?: React.ReactNode;
   live?: { state: Freshness; updatedAt: number | null; error?: string | null };
-  /**
-   * The sentence to show INSTEAD of the panel, on one line, when the read
-   * has landed and there was genuinely nothing to report.
-   *
-   * Measured on the Command Centre: a panel whose whole content is one grey
-   * sentence is 122px of header band, padding, gradient and border. Six of
-   * them on a quiet day is most of a screen spent saying nothing happened.
-   * The same sentence on one line is 38px.
-   *
-   * The rule, and it is the only rule: **quiet is for "nothing happened",
-   * never for "we could not look".** "No provider was called in the last
-   * hour" is a finding and may go quiet. "Usage could not be read" is a
-   * failed read and keeps its panel, its freshness chip and its retry --
-   * shrinking that one would be using the layout to make a broken system
-   * look calm, which is this file's first rule in a new disguise.
-   *
-   * Pass it only from LANDED data, never from a null, or a page that has
-   * not answered yet will announce that nothing happened.
-   */
-  quiet?: React.ReactNode;
 }) {
   // Part 2: data first, methodology one hover away. A short note is context
   // and stays in the header; a long one is an explanation and becomes an info
   // tip, so a panel header is a title and its state rather than a paragraph.
   const long = !!note && note.length > NOTE_INLINE_MAX;
-  if (quiet) {
-    return (
-      <section className="panel quiet">
-        <h2>{title}</h2>
-        <span className="quiet-why">{quiet}</span>
-        {live && <Freshly {...live} />}
-        {actions && <span className="panel-actions">{actions}</span>}
-      </section>
-    );
-  }
   return (
     <section className="panel">
       <header>

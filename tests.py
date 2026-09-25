@@ -8399,6 +8399,16 @@ def test_the_command_centre_packs_its_cards_without_waiting_for_a_frame():
     check("the docstring's own file is the one measured",
           "1,174px" in src, True)
 
+    # A card that can grow without limit is a ragged page bottom waiting to
+    # happen: the packer balances what it is given, and "Pinned and recent"
+    # gave it 483px -- twelve recent entries and up to forty pins, nearly
+    # three times its neighbours -- as the LAST card, so the column it
+    # landed in ran on alone past the other two. 402px of the page bottom
+    # was that one card.
+    check("the workspace lists are bounded",
+          bool(re.search(r"[.]ws-panels > section[^{]*[{][^}]*max-height:",
+                         css)), True)
+
 
 def test_the_operations_blocks_ride_on_command_not_a_third_clock():
     """The home page was two requests, and quietly became three.

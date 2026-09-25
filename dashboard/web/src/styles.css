@@ -1244,7 +1244,14 @@ details.pipeline-detail[open] > summary { margin-bottom: 14px; }
   padding: 0 8px; height: 28px; background: var(--bg); border: 1px solid var(--line);
   border-radius: 6px; color: var(--fg); }
 .ws-save button { font-size: 11.5px; height: 28px; padding: 0 10px; }
-.ws-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+.ws-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 14px; }
+/* Bounded, like `.feed.compact` is. Twelve recent entries and up to forty
+   pins made this the tallest card on the Command Centre at 483px -- nearly
+   three times its neighbours -- and because it is the LAST card, the column
+   it landed in ran on alone past the other two. A card that can grow without
+   limit is a ragged page bottom waiting to happen. */
+.widget-grid .ws-panels > section { max-height: 232px; overflow-y: auto;
+  overscroll-behavior: contain; }
 .ws-panels h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 8px;
   font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase;
   color: var(--dim); font-weight: 700; }
@@ -1391,8 +1398,14 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
    something the placement overwrites, and it disappears on its own when this
    query stops matching. */
 @media (min-width: 1400px) {
-  .widget-grid > .w-deployments, .widget-grid > .w-launchpads {
-    grid-column: span 2; --span-cols: 2; }
+  /* Deployment intel carries TEN columns -- when, token, chain, trigger,
+     signal, tradeability, risk, deployer, wealth, action -- and scrolls
+     sideways in one. Launchpad activity carries five and used to be here
+     too; it does not need the room, and taking two columns for a
+     five-column table inflated two of the three columns at once and left
+     the third holding a single card, which is where 402px of ragged bottom
+     came from. */
+  .widget-grid > .w-deployments { grid-column: span 2; --span-cols: 2; }
 }
 /* §5's operations answers are ONE STRIP, not four panels.
    Four panels of "off", "not configured" and three zeros took 671px at

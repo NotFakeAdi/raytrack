@@ -16,6 +16,30 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.228",
+        "headline": "The bottom of the Command Centre stops trailing off",
+        "fixed": [
+            "<b>Pinned and recent could grow taller than everything else "
+            "put together.</b> Twelve recent entries and up to forty pins "
+            "made it 483 pixels — nearly three times its neighbours — and "
+            "because it is the last card, the column it landed in ran on "
+            "alone past the other two. Both lists scroll inside the card "
+            "now, so it is 312 pixels whatever you have been looking at.",
+            "<b>Launchpad activity was taking two columns for a "
+            "five-column table.</b> Deployment intel needs the room — it "
+            "carries ten columns. Launchpads does not, and taking it "
+            "inflated two of the three columns at once while the third was "
+            "left holding a single card.",
+        ],
+        "known": [
+            "Measured at 2000px wide: the empty gap at the foot of the "
+            "page went from 402 pixels to 304, and the card area above it "
+            "from 1,192 pixels to 952. Some unevenness at the bottom is "
+            "what packed cards of different heights look like — the "
+            "columns no longer end a third of a page apart.",
+        ],
+    },
+    {
         "version": "2026.09.25.227",
         "headline": "The Command Centre is a page of answers again, not a "
                     "page of empty boxes",

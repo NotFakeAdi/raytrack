@@ -315,10 +315,9 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
 /* KPI cards: a grid of separate cards, not cells divided by hairlines.
    `.kpis` is in this family because it was NOT, and nothing matched it: nine
    `<div className="kpis">` across six pages -- Ops, Operations Incidents,
-   Dashboard QA, Notifications, Providers, Settings and the Command Centre's
-   own blocks -- rendered as plain blocks, so their Stat cards stacked one per
-   row. ALERT DELIVERY was 499px tall to show four numbers, three of them 0,
-   and that is most of what made the Command Centre look empty. A class name
+   Dashboard QA, Notifications, Providers and Settings -- rendered as plain
+   blocks, so their Stat cards stacked one per row instead of sitting side by
+   side, and ALERT DELIVERY was 499px tall to show four numbers. A class name
    nobody defined fails exactly like a field name nobody returns: no error, no
    console line, just a page that looks wrong to whoever opens it. */
 .stats, .stat-row, .kpis { display: grid; gap: 12px;
@@ -527,12 +526,6 @@ button.danger:hover { background: rgba(248, 113, 113, 0.14); border-color: var(-
 
 .feed { list-style: none; margin: 0; padding: 0; max-height: 520px; overflow-y: auto; }
 .feed.compact { max-height: 340px; }
-/* On the Command Centre, nothing is hidden behind a scroll. The server is
-   asked for 15 alpha entries and 25 activity events precisely so they can
-   be READ; capping the list here would fetch them and then put them out of
-   sight, which is the "looks vague" complaint with extra steps. The cards
-   are packed, so a long one costs its own column and not the page. */
-.widget-grid .feed, .widget-grid .feed.compact { max-height: none; }
 .feed-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
   padding: 8px 6px; border-bottom: 1px solid var(--line-soft); font-size: 13px;
   border-radius: 6px; }
@@ -1241,17 +1234,7 @@ details.pipeline-detail[open] > summary { margin-bottom: 14px; }
   padding: 0 8px; height: 28px; background: var(--bg); border: 1px solid var(--line);
   border-radius: 6px; color: var(--fg); }
 .ws-save button { font-size: 11.5px; height: 28px; padding: 0 10px; }
-.ws-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 14px; }
-/* Bounded, like `.feed.compact` is. Twelve recent entries and up to forty
-   pins made this the tallest card on the Command Centre at 483px -- nearly
-   three times its neighbours -- and because it is the LAST card, the column
-   it landed in ran on alone past the other two. A card that can grow without
-   limit is a ragged page bottom waiting to happen. */
-/* Tall enough for all twelve recent entries the store keeps, so the normal
-   case scrolls nothing; the cap is here for the forty PINS a heavy user can
-   accumulate, which is the runaway this was written for. */
-.widget-grid .ws-panels > section { max-height: 432px; overflow-y: auto;
-  overscroll-behavior: contain; }
+.ws-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
 .ws-panels h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 8px;
   font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase;
   color: var(--dim); font-weight: 700; }
@@ -1375,88 +1358,10 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr)); }
 .widget-grid > .widget { min-width: 0; }
 .widget-grid > .widget > .panel, .widget-grid > .widget .feed-panel { margin-bottom: 0; height: 100%; }
-/* Packed: `lib/masonry.ts` sets the attribute and gives each card a row span
-   measured from its own content, so a short card does not reserve the height
-   of the tall one beside it. 1,174px of empty box at 2000px before this.
-   Everything here is behind the attribute, which is only ever set by a
-   browser that has a ResizeObserver -- one that does not gets the ragged
-   grid, which looks worse and works the same. */
-.widget-grid[data-masonry="on"] { grid-auto-rows: 4px; row-gap: 0;
-  column-gap: 16px;
-  /* Every card is placed explicitly, so `dense` has nothing to do -- and
-     left on it would fight the placement it was asked to respect. */
-  grid-auto-flow: row; }
-/* The card is its own height now, not the row's; `height: 100%` against a
-   track-sized item would stretch it back out again. */
-.widget-grid[data-masonry="on"] > .widget > .panel,
-.widget-grid[data-masonry="on"] > .widget .feed-panel { height: auto; }
-/* The two tables that carry the most columns take a full row when there is room.
-   `--span-cols` says the same thing in a form `lib/masonry.ts` can read back.
-   It cannot read `grid-column`: the moment it places a card it WRITES that
-   property, so the next pass would read its own answer, find no "span 2" in
-   it, and quietly narrow both tables to one column. A custom property is not
-   something the placement overwrites, and it disappears on its own when this
-   query stops matching. */
-/* WIDTH IS SIZED BY COLUMN COUNT, not by taste.
-   A 440px card holds about four table columns before it starts truncating
-   and scrolling sideways: "7,210 / 23" and "8 of 10 funding traces could n"
-   were what the owner was looking at when they said the formatting was
-   terrible. Each table says how many columns of the grid it needs, and a
-   feed or a stat block stays at one so the page keeps packing instead of
-   becoming a single tall stack of very wide cards.
-   Both forms, always: `grid-column` for a browser that never runs the
-   packer, `--span-cols` for the packer, which writes `grid-column` itself
-   and so cannot be asked to read its own answer back. */
-/* Deployment intel is TEN columns -- when, token, chain, trigger, signal,
-   tradeability, risk, deployer, wealth, action -- and takes the whole row
-   at every width that has more than one.
-
-   `1 / -1`, never `span 3`. A span wider than the grid has tracks does not
-   clamp: it INVENTS implicit columns. At 1280px the grid has two 440px
-   tracks, `span 3` grew a third 53px one, the card came out 965px wide in a
-   980px page and the whole document scrolled sideways. `1 / -1` is exactly
-   the explicit tracks, whatever there are. 99 is the packer's reading of
-   the same thing; it clamps to the column count. */
-.widget-grid > .w-deployments { grid-column: 1 / -1; --span-cols: 99; }
-/* Two columns for the five-to-seven-column tables, and only from the width
-   at which the grid HAS two: 2 x 440 + 16 = 896 of `main`, which is 1196 of
-   viewport once the 248px sidebar and 26px gutters are taken off. Asking
-   for two tracks when there is one is the same implicit-column bug. */
-@media (min-width: 1200px) {
-  .widget-grid > .w-alerts,
-  .widget-grid > .w-launchpads,
-  .widget-grid > .w-providers,
-  .widget-grid > .w-wallets,
-  .widget-grid > .w-warnings { grid-column: span 2; --span-cols: 2; }
+/* The two tables that carry the most columns take a full row when there is room. */
+@media (min-width: 1400px) {
+  .widget-grid > .w-deployments, .widget-grid > .w-launchpads { grid-column: span 2; }
 }
-/* §5's operations answers are ONE STRIP, not four panels.
-   Four panels of "off", "not configured" and three zeros took 671px at
-   2000px, above the alerts and deployments the page is for. Chips wrap, so
-   the strip is one line on a desktop and three or four on a phone, and it
-   is never a grid cell -- it sits between the hero and the quick actions as
-   an ordinary block. */
-.sysbar { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 16px;
-  padding: 9px 14px; margin-bottom: 16px; font-size: 12.5px;
-  border: 1px solid var(--line); border-radius: var(--radius);
-  background: rgba(13, 21, 38, 0.55); }
-.sysbar > .spacer { flex: 1; }
-.sysbar.off { color: var(--muted); }
-.sysbar.bad { border-color: rgba(248, 113, 113, 0.4); }
-.sysbar .sb { display: inline-flex; align-items: center; gap: 7px;
-  color: var(--text); text-decoration: none; border-radius: 6px;
-  padding: 2px 6px; margin: -2px -6px; }
-a.sb:hover { background: var(--raise); text-decoration: none; }
-.sb-label { color: var(--muted); font-size: 10px; font-weight: 700;
-  letter-spacing: 0.7px; text-transform: uppercase; white-space: nowrap; }
-.sb-value { display: inline-flex; align-items: center; gap: 6px;
-  font-weight: 650; white-space: nowrap; }
-/* Holds the strip's height while the page's one read is in flight, so the
-   content below does not jump when it lands. */
-.sb-wait { display: block; width: 46%; height: 13px; }
-/* The one block here that may still take a panel, and only when it has rows
-   in it. An incident is the single thing on this page that can say "stop
-   reading and go and do something". */
-.needs-you { border-color: rgba(248, 113, 113, 0.45); }
 .widget-ctl-row { display: flex; justify-content: flex-end; margin-bottom: 4px; }
 .sub-head { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.8px;
   color: var(--muted); margin: 14px 0 8px; font-weight: 700; }
@@ -1489,10 +1394,6 @@ a.sb:hover { background: var(--raise); text-decoration: none; }
 .kpi:hover .kpi-go { color: var(--brand-2); }
 .kpi-value { font-size: 32px; font-weight: 750; letter-spacing: -0.8px; line-height: 1.05;
   font-variant-numeric: tabular-nums; }
-/* Holds the line height the number will take, so the card does not jump
-   when the read lands. Sized in `em` off `.kpi-value`, not in pixels, so
-   the phone override at 26px keeps it proportionate. */
-.kpi-wait { display: block; width: 62%; height: 0.62em; margin: 0.2em 0; }
 .kpi-value.ok { color: var(--ok); }
 .kpi-value.warn { color: var(--warn); }
 .kpi-value.bad { color: var(--bad); }

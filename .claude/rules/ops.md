@@ -157,24 +157,13 @@ picked up the next `to="/admin/..."` it found.
 runner is `python -m ops.qa_agent`, outbound only, and it sends findings as
 text — the server evaluates nothing it receives and stores no image bytes.
 
-## The Command Centre's operations line
+## The Command Centre shows none of this
 
-Four panels -- NEEDS YOU, coverage, delivery, self-heal -- took 671px at
-2000px to say "off", "not configured" and three zeros, above the content the
-home page exists for. They are ONE strip of chips (`.sysbar`) now, 41px, and
-NEEDS YOU becomes a real panel only when it has rows. Nothing was dropped:
-every number is a click away on `/admin/ops`, which owns it.
-
-`ops/summary.py` is the trimmed section `/command` carries, selected out of
-the same functions the Operations page reads so the two cannot disagree. It
-is cached on its own longer clock inside `_command_centre`, because building
-it asks every registered worker for its health and the shape of the
-machinery does not move in the fifteen seconds the counters do.
-
-**`read_failed` is not `enabled: false`.** A failed read and a switched-off
-layer both arrive as zeros, and the strip said "operations off -- nothing is
-being supervised" for both. One is a decision somebody made; the other is
-this module failing.
+The consolidation put four operations blocks on the home page -- NEEDS YOU,
+coverage, delivery, self-heal -- and they were removed on request, along
+with the one-line strip that replaced them and the `ops` section that
+`/command` carried for them. `/admin/ops` owns all of it and is where it
+lives. Do not put it back on the home page.
 
 ## Sidebar budget
 

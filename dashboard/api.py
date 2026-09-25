@@ -213,22 +213,18 @@ def _command_centre(hours: int):
     from audit import evm, market
     from services import deploy_worker
 
-    # ROW COUNTS. Deliberately generous: this is an operator's working
-    # screen and the owner asked for it denser than it has ever been --
-    # "everything in detail". The response is cached for 15s per argument
-    # set, so five open tabs still cost one read of these.
     since = int(time.time()) - hours * 3600
     out = query_service.overview(hours=hours)
     out["counts"] = wallet_intel.counts()
     out["watches"] = watch_service.counts()
-    out["alpha"] = wallet_intel.alpha(limit=15)
-    out["candidates"] = wallet_intel.candidates(limit=10,
+    out["alpha"] = wallet_intel.alpha(limit=8)
+    out["candidates"] = wallet_intel.candidates(limit=5,
                                                 include_recommended_only=True)
 
     # §3's deployment row, which the Command Centre did not have at all --
     # the most active pipeline in the system was invisible from the page an
     # operator opens first.
-    recent = dstore.recent_alerts_grouped(since=since, limit=12) or []
+    recent = dstore.recent_alerts_grouped(since=since, limit=6) or []
     try:
         query_service.fill_symbols(recent)
         _with_verdicts(recent)
@@ -278,7 +274,7 @@ def _command_centre(hours: int):
     # Recent activity rides here too: a widget with its own poll is a new
     # clock on the page most likely to be left open all day.
     try:
-        out["activity"] = (query_service.live_activity(limit=25) or {}).get("events") or []
+        out["activity"] = (query_service.live_activity(limit=12) or {}).get("events") or []
     except Exception:                                        # noqa: BLE001
         out["activity"] = None
     try:
@@ -291,21 +287,6 @@ def _command_centre(hours: int):
                             for name, v in srcs.items() if isinstance(v, dict)}
     except Exception:                                        # noqa: BLE001
         out["providers"] = None
-    # §5's four operations blocks. Carried here rather than fetched by
-    # `CommandOps` on a clock of its own, which is what it was doing: the
-    # page this docstring describes as "one request now" was quietly making
-    # three again, and the third was the most expensive of them.
-    #
-    # Its own, longer cache. Building it asks every registered worker for
-    # its health, and the shape of the machinery does not move in fifteen
-    # seconds the way the counts above do.
-    try:
-        from ops import summary as ops_summary
-        out["ops"] = _cached(("ops-summary",), 120, ops_summary.for_command)
-    except Exception:                                        # noqa: BLE001
-        # `ops/` is additive. Deleted, the home page still renders and the
-        # four panels say why they are empty rather than showing zeros.
-        out["ops"] = None
     try:
         pipelines = coverage.pipelines({
             "store": datastore.health(), "market": market.health(),

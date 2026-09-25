@@ -16,6 +16,29 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.230",
+        "headline": "The Command Centre is back to the layout it had",
+        "changed": [
+            "<b>Everything done to this page over the last four releases "
+            "has been undone.</b> The four operations panels, the one-line "
+            "status strip that replaced them, the card packer, the "
+            "one-line form for a panel with nothing to report and the "
+            "raised row counts are all gone. It is the page it was before "
+            "any of it, panel for panel.",
+            "<b>Operations lives on its own page.</b> Everything those "
+            "blocks showed — what needs you, coverage, alert delivery, "
+            "self-heal — is on Operations, which is where it was always "
+            "rendered in full.",
+        ],
+        "known": [
+            "One fix from those releases is kept, and it is not about this "
+            "page: a stat grid used by Operations, Incidents, Dashboard "
+            "QA, Notifications, Providers and Settings was asking for a "
+            "style that had never been written, so its cards stacked one "
+            "per row instead of sitting side by side.",
+        ],
+    },
+    {
         "version": "2026.09.25.229",
         "headline": "The Command Centre shows more, not less",
         "changed": [

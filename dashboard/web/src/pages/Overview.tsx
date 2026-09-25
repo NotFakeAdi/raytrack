@@ -19,16 +19,14 @@
 // clock, launchpad activity included; the only other read is the alert list,
 // and hiding that section stops its request.
 
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import Kpi, { type Trend } from "../components/Kpi";
 import { Icon, type IconName } from "../lib/icons";
 import { Actionable, RiskCell, Tradeable } from "../lib/verdicts";
 import { lpStatus, strong, type Launchpads } from "../lib/launchpads";
 import { REFRESH, useLive } from "../lib/refresh";
-import { packGrid } from "../lib/masonry";
 import { PinnedAndRecent } from "../components/Workspace";
-import CommandOps, { type OpsDoc } from "../components/CommandOps";
 import { eventHref, type Event as FeedEvent } from "../components/ActivityFeed";
 import {
   Badge,
@@ -68,8 +66,6 @@ interface Cand {
 interface Warning { name: string; status: string; why: string }
 interface Cmd {
   ok: boolean; reason?: string;
-  /** §5's four operations blocks. Null when `ops/` is absent or unreadable. */
-  ops?: OpsDoc | null;
   alerts_window: number; alerts_total: number; uptime_seconds: number;
   watches: { active: number; by_chain: Record<string, number> };
   counts: { wallets: number; scored: number; watchers: number;
@@ -207,19 +203,8 @@ export default function Overview() {
   const [editing, setEditing] = useState(false);
   const hidden = (id: WidgetId) => layout.hidden.includes(id);
 
-  // A callback ref, not an effect on a ref object: the grid element is
-  // replaced whenever the widget list changes identity, and an effect keyed
-  // on [] would keep observing the detached one.
-  const packed = useCallback((el: HTMLDivElement | null) => {
-    if (!el) return;
-    const stop = packGrid(el);
-    // React 19 calls the returned function on unmount; on 18 it is ignored
-    // and `packGrid`'s own MutationObserver keeps the live element correct.
-    return stop;
-  }, []);
-
   const live = useLive<Cmd>("/command?hours=24", { interval: REFRESH.active });
-  const alerts = useLive<{ alerts: AlertRow[] }>("/alerts?limit=15", {
+  const alerts = useLive<{ alerts: AlertRow[] }>("/alerts?limit=8", {
     interval: REFRESH.active,
     skip: hidden("alerts"),
   });
@@ -467,7 +452,7 @@ export default function Overview() {
           ) : (
             <Table
               dense
-              head={["Provider", "Calls", "Failed", "429", "Avg ms", "State"]}
+              head={["Provider", "Calls", "Failed", "429", "State"]}
               onRow={() => nav("/admin/api")}
               rows={Object.entries(o.providers)
                 .sort((x, y) => (y[1].calls ?? 0) - (x[1].calls ?? 0))
@@ -478,8 +463,6 @@ export default function Overview() {
                     : bad > 0.5 ? "FAILING" : bad > 0.1 ? "DEGRADED" : "OK";
                   return [
                     <b key="n">{name}</b>, num(p.calls), num(p.failures), num(p.rate_limited),
-                    p.avg_ms == null ? <DataState key="a" state="unknown" />
-                      : `${num(p.avg_ms)} ms`,
                     <Badge key="s" tone={word === "OK" ? "ok" : word === "FAILING" ? "bad" : "warn"}>{word}</Badge>,
                   ];
                 })}
@@ -538,7 +521,7 @@ export default function Overview() {
           {(o) =>
             o.alpha?.length ? (
               <ul className="feed compact">
-                {o.alpha.slice(0, 15).map((e, i) => (
+                {o.alpha.slice(0, 8).map((e, i) => (
                   <li key={i}
                       className={e.wallet ? "feed-row clickable" : "feed-row"}
                       onClick={e.wallet && e.chain
@@ -644,15 +627,6 @@ export default function Overview() {
         </section>
       )}
 
-      {/* Part 5, in ONE line. These four questions -- is anything wrong, is
-          it covered, are alerts reaching anybody, did it repair itself --
-          each had a panel, and four panels of "off" and "0" took 671px
-          above the content the page exists for. A strip says the same
-          things; NEEDS YOU still becomes a panel, but only when it has
-          something to say. None of it may be hidden, so it sits above
-          Customize. */}
-      <CommandOps doc={d?.ops} live={live} />
-
       <nav className="quick" aria-label="Quick actions">
         {QUICK.map((q) => {
           const body = (
@@ -673,7 +647,7 @@ export default function Overview() {
       {/* Part 10: an adaptive grid. One widget per full-width row left most
           of a desktop screen empty; these fill two or three columns as the
           width allows and stack on a phone. */}
-      <div className="widget-grid" ref={packed}>
+      <div className="widget-grid">
         {visible.map((id) => (
           <div key={id} className={`${editing ? "widget editing" : "widget"} w-${id}`}>
             {widgets[id]()}

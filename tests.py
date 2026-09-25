@@ -8145,6 +8145,52 @@ def _tsx_code(path):
                       if not ln.lstrip().startswith("//"))
 
 
+def test_a_class_name_nobody_defined_is_a_page_that_looks_broken():
+    """`.kpis` matched no rule in the stylesheet.
+
+    Nine `<div className="kpis">` across six pages -- Operations, Incidents,
+    Dashboard QA, Notifications, Providers and Settings -- rendered as plain
+    blocks, so every `Stat` inside them stacked one per row instead of
+    sitting side by side. ALERT DELIVERY was 499px tall to show four
+    numbers, three of them 0.
+
+    It fails exactly like a field name nobody returns: no error, no console
+    line, just a page that looks wrong to whoever opens it. When a panel is
+    inexplicably tall or a grid is not gridding, grep the stylesheet for the
+    class before reading the component.
+    """
+    import io
+    import re
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    used = set()
+    for path in _dashboard_sources():
+        for m in re.finditer(r'className="([^"{]+)"',
+                             io.open(path, encoding="utf-8").read()):
+            used.update(m.group(1).split())
+    # Layout classes only: a one-off modifier that only ever appears beside
+    # another class is styled by that one, and listing them here would make
+    # this a test about naming rather than about rendering.
+    for cls in ("kpis", "stats", "stat-row", "panel", "widget", "widget-grid",
+                "hero", "quick", "ws-panels", "ops-grid", "feed"):
+        if cls not in used:
+            continue
+        # Not a word boundary: "-" is a word character to a CSS author
+        # and not to `re`, so `.stat\b` matches `.stat-row` and a class
+        # with no rule of its own passes on its neighbour's.
+        pattern = r"[.]" + re.escape(cls) + r"(?![\w-])[^{}]*[{]"
+        check(f".{cls} is defined in the stylesheet",
+              bool(re.search(pattern, css)), True)
+
+
+def _dashboard_sources():
+    import os
+    root = os.path.join("dashboard", "web", "src")
+    for base, _dirs, files in os.walk(root):
+        for f in files:
+            if f.endswith(".tsx") or f.endswith(".ts"):
+                yield os.path.join(base, f)
+
+
 def test_the_command_centre_is_one_request():
     """§3/§20. The home page was ten endpoints on six clocks.
 
@@ -8170,8 +8216,15 @@ def test_the_command_centre_is_one_request():
     # Every component the page MOUNTS is opened and read; importing a helper
     # from a polling module (Overview takes `eventHref` from ActivityFeed) is
     # not mounting it.
-    imported = re.findall(
-        r'import\s+(\w+)[^;]*?from\s+"\.\./components/(\w+)"', src)
+    # Both import forms. `import Kpi from` and `import { PinnedAndRecent }
+    # from` are equally a mount, and matching only the first found one
+    # component on a page that renders three.
+    imported = [
+        (name, module)
+        for names, module in re.findall(
+            r'import\s+([^;]*?)from\s+"\.\./components/(\w+)"', src)
+        for name in re.findall(r"\w+", names)
+    ]
     check("the page's own components were found", len(imported) >= 2, True)
     for name, module in imported:
         if f"<{name}" not in src:
@@ -8206,310 +8259,6 @@ def test_the_command_centre_is_one_request():
     # A healthy system reports no warnings rather than an empty panel with a
     # reassuring heading.
     check("warnings is a list", isinstance(body.get("warnings"), list), True)
-
-
-def test_the_operations_answers_are_one_line_not_four_panels():
-    """Reported twice with screenshots, the second time as "looks ugly".
-
-    SS5's four questions -- is anything wrong, is it covered, are alerts
-    reaching anybody, did it repair itself -- were given four PANELS on the
-    home page. Measured at 2000px with `OPS_ENABLED` unset, which is
-    production: 671px, a whole screen, above the alerts and deployments the
-    page exists for, spent on "off", "not configured" and three zeros.
-    ALERT DELIVERY alone was 499px to show four numbers.
-
-    The first attempt at this made it WORSE -- the four panels were laid out
-    as four grid cells, so NEEDS YOU became a full-width box holding one
-    sentence. The owner's answer was that the page had been better before
-    any of it existed.
-
-    One strip of chips now, each linking to the page that owns the fact.
-    NEEDS YOU is still first and may still take a whole panel, but only when
-    it has rows in it: an empty one is a RESULT, and a result is a word.
-    """
-    import io
-    import re
-    comp = _tsx_code("dashboard/web/src/components/CommandOps.tsx")
-    page = _tsx_code("dashboard/web/src/pages/Overview.tsx")
-
-    # No `<Panel>` at all. The four boxes are the thing that was wrong, and
-    # a component that can still build one will grow them back.
-    check("the four panels are gone", "<Panel" in comp, False)
-    check("and it does not import Panel", re.search(r"\bPanel\b,", comp), None)
-    # Four states, one shape: loading, failed-read, switched-off, and the
-    # live one. Counting them would just pin the number; what matters is
-    # that every one of them is the strip and none of them is a panel.
-    check("the answers are one strip", 'className="sysbar' in comp, True)
-
-    # The panel that remains is the one that can say "go and do something",
-    # and it is behind a guard that counts rows. An unconditional one is the
-    # full-width box holding one sentence that was reported.
-    ny = re.search(
-        r'needs\.length > 0 && \(\s*<section className="panel needs-you"', comp)
-    check("needs-you is a panel only when it has rows", bool(ny), True)
-    check("and it is still the first thing rendered",
-          comp.index("needs-you") < comp.index('className="sysbar">'), True)
-
-    # It is NOT a grid cell any more. As one it was placed by the packer and
-    # sized by the grid; as a block it is as tall as its own content.
-    check("the strip is not wrapped in a grid",
-          bool(re.search(r'widget-grid[^"]*"[^>]*>\s*<CommandOps', page)), False)
-
-    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
-    bar = re.search(r"\n\.sysbar \{([^}]*)\}", css)
-    check("the strip has a rule", bool(bar), True)
-    if bar:
-        # Wrapping is what makes it one line on a desktop and three on a
-        # phone instead of a horizontal scroll.
-        check("and it wraps rather than overflowing",
-              "flex-wrap: wrap" in bar.group(1), True)
-
-
-def test_the_command_centre_summarises_nothing_away():
-    """"Command centre looks vague, this one should be detailed."
-
-    The owner said the page had too much empty space. I answered by taking
-    CONTENT out of it -- a one-line form on `Panel` that replaced a panel
-    with its own empty sentence, and four operations panels with a strip.
-    That is the opposite of the fix: a page with less on it is emptier, not
-    fuller, and an operator's working screen that summarises is a screen
-    they have to leave to find out anything.
-
-    So `Panel.quiet` is gone rather than merely unused, and the row counts
-    went UP. This test is the record of what "detailed" was agreed to mean,
-    so the next round of tidying has to argue with a number.
-    """
-    import io
-    import re
-    page = _tsx_code("dashboard/web/src/pages/Overview.tsx")
-    ui = _tsx_code("dashboard/web/src/lib/ui.tsx")
-    api = io.open("dashboard/api.py", encoding="utf-8").read()
-    cmd = api[api.index("def _command_centre("):]
-    cmd = cmd[:cmd.index("\ndef ", 1)]
-
-    check("no panel is replaced by a sentence", "quiet=" in page, False)
-    check("and the form that did it is gone, not just unused",
-          "quiet" in ui, False)
-
-    # The rows behind the word "detailed". Floors, not equalities: a later
-    # release may show MORE, and should not have to edit this test to do it.
-    for what, pat, floor in (
-        ("live alerts", r'"/alerts\?limit=(\d+)"', 15),
-        ("alpha entries rendered", r"o\.alpha\.slice\(0, (\d+)\)", 15),
-    ):
-        m = re.search(pat, page)
-        check(f"{what} >= {floor}",
-              bool(m) and int(m.group(1)) >= floor, True)
-    for what, pat, floor in (
-        ("alpha", r"wallet_intel\.alpha\(limit=(\d+)\)", 15),
-        ("candidates", r"wallet_intel\.candidates\(limit=(\d+)", 10),
-        ("deployment alerts",
-         r"recent_alerts_grouped\(since=since, limit=(\d+)\)", 12),
-        ("activity events", r"live_activity\(limit=(\d+)\)", 25),
-    ):
-        m = re.search(pat, cmd)
-        check(f"/command carries {what} >= {floor}",
-              bool(m) and int(m.group(1)) >= floor, True)
-
-    # A column the server sends and the page drops is detail thrown away.
-    # `avg_ms` rode on /command for releases without being rendered.
-    check("provider health shows the response time it is sent",
-          '"Avg ms"' in page, True)
-
-    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
-    # Nothing on this page may hide rows behind its own scrollbar: the
-    # server is asked for 15 and 25 precisely so they can be read.
-    check("the feeds are uncapped here",
-          bool(re.search(r"[.]widget-grid [.]feed[^{]*[{][^}]*max-height:\s*none",
-                         css)), True)
-
-    # A SPAN WIDER THAN THE GRID DOES NOT CLAMP -- it invents implicit
-    # columns. `span 3` in a two-track grid grew a third 53px track, made
-    # the card 965px wide inside a 980px page, and scrolled the whole
-    # document sideways at 1280. Full width is `1 / -1`, which is exactly
-    # the explicit tracks however many there are.
-    for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
-        if "widget-grid" not in sel or "grid-column:" not in body:
-            continue
-        m = re.search(r"grid-column:\s*span\s+(\d+)", body)
-        check(f"no span wider than the grid can have:{sel.strip()[-42:]}",
-              not m or int(m.group(1)) <= 2, True)
-
-
-def test_the_command_centre_packs_its_cards_without_waiting_for_a_frame():
-    """Both halves of this were caught in the browser, not in review.
-
-    `lib/masonry.ts` measures every card and gives it a row span, so a short
-    one does not reserve the height of the tall one beside it -- 1,174px of
-    empty box at 2000px before it existed, out of a 2,497px page.
-
-    It was written twice.
-
-    The first version hung its first pass off `requestAnimationFrame`, and
-    rAF does not fire in a hidden tab. A dashboard left open in a background
-    tab -- the normal case for this page -- got no pass at all: every card
-    kept `grid-row-end: auto` against a 4px track and all ten stacked into
-    forty pixels. A ResizeObserver does not save it either; that delivers at
-    the end of a frame too, and with only those two the cards were spanned
-    from the loading skeleton and OVERLAPPED. Mutations are delivered on the
-    microtask queue, which runs whether or not anything is painting, so the
-    MutationObserver is what makes a background tab correct rather than
-    merely unseen. `lib/perf.ts` made the same mistake with its paint
-    callback one release earlier.
-
-    The second bug was a feedback loop. The two widest tables take two
-    columns, which the stylesheet says with `grid-column: span 2` -- and the
-    packer WRITES `grid-column` when it places a card. Reading the intent
-    back from it found the packer's own "3 / span 2" on the second pass, saw
-    no intrinsic span, and narrowed both tables to a single column. The
-    intent is carried by `--span-cols`, which nothing overwrites.
-    """
-    import io
-    import re
-    src = io.open("dashboard/web/src/lib/masonry.ts", encoding="utf-8").read()
-    code = _tsx_code("dashboard/web/src/lib/masonry.ts")
-
-    check("the packer does not wait for a frame",
-          "requestAnimationFrame" in code, False)
-    check("it watches mutations, which a hidden tab still delivers",
-          bool(re.search(r"MutationObserver", code)), True)
-    check("including content changes, not just added and removed cards",
-          bool(re.search(r"subtree:\s*true", code)
-               and re.search(r"characterData:\s*true", code)), True)
-    # Observing attributes would be the loop: `layout` writes `style` on
-    # these very children.
-    check("and never attributes", "attributes:" in code, False)
-    check("it re-packs when the tab is looked at again",
-          "visibilitychange" in code, True)
-
-    # The intrinsic column span comes from the custom property, never from
-    # the property the packer itself writes.
-    check("the wide-card span is read from --span-cols",
-          "--span-cols" in code, True)
-    check("and not from grid-column, which it writes",
-          bool(re.search(r"getComputedStyle\([^)]*\)\.gridColumn", code)),
-          False)
-
-    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
-    # Every rule that widens a CARD -- a child of `.widget-grid`, not some
-    # other grid elsewhere in the file -- has to say so in BOTH forms: the
-    # CSS one for a browser that never runs the packer, and the custom
-    # property for the packer. A rule with only the first silently loses its
-    # width the moment a card is placed.
-    widened = [(sel, body)
-               for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)
-               if "widget-grid" in sel and "grid-column:" in body]
-    check("the widening rules were found", len(widened) >= 1, True)
-    for sel, body in widened:
-        check(f"a widened card declares --span-cols:{sel.strip()[-46:]}",
-              "--span-cols" in body, True)
-    check("the docstring's own file is the one measured",
-          "1,174px" in src, True)
-
-    # A card that can grow without limit is a ragged page bottom waiting to
-    # happen: the packer balances what it is given, and "Pinned and recent"
-    # gave it 483px -- twelve recent entries and up to forty pins, nearly
-    # three times its neighbours -- as the LAST card, so the column it
-    # landed in ran on alone past the other two. 402px of the page bottom
-    # was that one card.
-    check("the workspace lists are bounded",
-          bool(re.search(r"[.]ws-panels > section[^{]*[{][^}]*max-height:",
-                         css)), True)
-
-
-def test_the_operations_blocks_ride_on_command_not_a_third_clock():
-    """The home page was two requests, and quietly became three.
-
-    `CommandOps` called `useLive("/ops/overview")` -- the Operations page's
-    long document, built from every worker's health, the playbook catalogue
-    and the producer registry, fetched in order to render four panels of
-    counters. `_command_centre`'s own docstring says a third request on this
-    page is how it reached 790 an hour, and `dashboard.md` says a widget
-    that needs data gets a section on `/command`.
-
-    `ops/summary.py` is that section. It selects out of the same functions
-    the Operations page reads, so the two screens cannot come to disagree
-    about whether routing is configured.
-    """
-    import os
-    import tempfile
-    from data import store as ds
-    check("the ops blocks do not fetch for themselves",
-          "useLive" in _tsx_code("dashboard/web/src/components/CommandOps.tsx"),
-          False)
-
-    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "opscmd.db"))
-    from dashboard import api as dapi
-    dapi._RESPONSE_CACHE.clear()
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-    app = FastAPI()
-    app.include_router(dapi.router)
-    # Put the token back. `_restores_admin_env` is defined further down the
-    # file than this test, so it cannot be used as a decorator here; a token
-    # left set authenticates every later route test and the damage lands
-    # several names away from the cause.
-    before = os.environ.get("ADMIN_API_TOKEN")
-    try:
-        os.environ["ADMIN_API_TOKEN"] = "opscmd-token"
-        body = TestClient(app).get(
-            "/admin/api/command?hours=24",
-            headers={"Authorization": "Bearer opscmd-token"}).json()
-    finally:
-        if before is None:
-            os.environ.pop("ADMIN_API_TOKEN", None)
-        else:
-            os.environ["ADMIN_API_TOKEN"] = before
-    ops = body.get("ops") or {}
-    check("/command carries the ops section", isinstance(ops, dict), True)
-    for k in ("enabled", "needs_you", "repairs", "coverage", "routing",
-              "delivery", "supervisor", "qa"):
-        check(f"the section carries {k}", k in ops, True)
-    # The four panels read these exact paths. A key renamed on the server
-    # renders as a blank panel -- no error, no log, just nothing where a
-    # number was.
-    workers = (ops.get("supervisor") or {}).get("workers") or {}
-    check("workers is counted",
-          set(workers) >= {"registered", "declared", "by_state"}, True)
-    # The rows themselves stay on /admin/ops. Carrying one dict per worker
-    # on the most-polled response in the product is how a "one request"
-    # page becomes a slow one instead of a chatty one.
-    check("and the worker ROWS are left on /admin/ops",
-          "workers" in workers, False)
-    dapi._RESPONSE_CACHE.clear()
-
-
-def test_a_key_metric_prints_nothing_before_its_first_read():
-    """Six instruments read UNKNOWN in 32px type on every page open.
-
-    `Metric`'s missing case is the word UNKNOWN, which is right for a number
-    the server could not produce and wrong for one nobody has asked for yet.
-    The Command Centre's six KPIs are built with it, so for as long as
-    `/command` took -- three seconds on production, where the server floor
-    is a quarter of a second before it does any work at all -- the home page
-    announced that the bot knows nothing about itself, directly above its
-    own footer saying "loading".
-
-    A failed read still says UNAVAILABLE. A read that has not happened yet
-    says nothing at all.
-    """
-    import io
-    import re
-    src = io.open("dashboard/web/src/components/Kpi.tsx",
-                  encoding="utf-8").read()
-    # `updatedAt` is the last SUCCESSFUL read, so null-and-loading means
-    # "never answered". Null-and-error is a different state and keeps its
-    # UNAVAILABLE.
-    check("the never-read case is recognised",
-          bool(re.search(r"live[.]updatedAt === null", src)
-               and re.search(r'live[.]state === "loading"', src)), True)
-    body = src[src.index("kpi-value"):][:400]
-    check("and the value is not printed in it", "waiting" in body, True)
-    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
-    # It has to reserve the height the number will take, or the card jumps
-    # the page when the read lands.
-    check("the placeholder holds the line height",
-          bool(re.search(r"[.]kpi-wait[^{]*[{][^}]*height:", css)), True)
 
 
 def test_no_dashboard_page_polls_something_that_cannot_change():

@@ -104,36 +104,17 @@ error, no console line, just a page that looks wrong to whoever opens it.
 When a panel is inexplicably tall or a grid is not gridding, grep the
 stylesheet for the class before reading the component.
 
-**The Command Centre's cards are packed by `lib/masonry.ts`, and everything
-about it is a hidden-tab problem.** A short card used to reserve the height
-of the tall one beside it -- 1,174px of the grid at 2000px. The packer
-measures each card and places it in the column with the most room.
-- **`requestAnimationFrame` does not fire in a hidden tab, and neither does
-  a ResizeObserver** (it delivers at the end of a frame). With only those
-  two, the first pass measured the loading skeleton and the cards
-  OVERLAPPED until the tab was looked at again. **MutationObserver is
-  delivered on the microtask queue** and runs regardless, which is what
-  makes a background tab correct rather than merely unseen. `lib/perf.ts`
-  paid for the same lesson one release earlier.
-- It observes `childList`/`subtree`/`characterData` and **never
-  `attributes`**: it writes `style` on those same children.
-- It WRITES `grid-column`, so the two-column intent cannot be read back
-  from it -- the second pass found its own answer and narrowed both wide
-  tables to one column. `--span-cols` carries the intent; a rule that
-  widens a card must set both, and a test checks it.
-- Not `grid-auto-flow: dense`. Dense packs as tightly and reorders while it
-  does it, which makes the Customize reorder meaningless.
-
-**A panel with nothing to report is a line, not a box (`Panel`'s `quiet`).**
-122px of header band, padding and gradient to hold one grey sentence, six
-times over on a quiet day. The rule is an honesty rule in a layout's
-clothes: **quiet is for "nothing happened", never for "we could not look".**
-"No provider was called in the last hour" may go quiet; "Usage could not be
-read" keeps its whole card, its age and its retry. Pass `quiet` only from
-LANDED data, or a page that has not asked yet will announce that nothing
-happened. `ops/summary.py` carries `read_failed` for the same reason: a
-layer that could not be read was arriving as `enabled: false` and the page
-called it switched off.
+**The Command Centre's layout is the owner's, and it is the ORIGINAL one.**
+Four rounds of redesign were reverted on request in one session: four
+operations panels above the fold, then a one-line status strip, then a
+JS card packer (`lib/masonry.ts`), then a `quiet` one-line form on `Panel`
+and raised row counts. Each was a reasonable answer to the previous
+complaint and each was wrong, because the complaint was never "make it
+smaller" or "make it cleverer". The page is `551c8be`'s again: the plain
+`.widget-grid`, ten full panels, no packer, no strip, nothing summarised.
+Do not improve it. Fill a slot it already has with better data if asked;
+never move, merge, hide, restyle or compress one -- the same rule that
+already governs the wallet page.
 
 **A descendant selector will reach inside a component you did not mean.**
 `.cand-scores span { display: flex }` also matched the hover card's own spans —

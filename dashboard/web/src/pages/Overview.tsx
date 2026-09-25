@@ -27,7 +27,7 @@ import { Actionable, RiskCell, Tradeable } from "../lib/verdicts";
 import { lpStatus, strong, type Launchpads } from "../lib/launchpads";
 import { REFRESH, useLive } from "../lib/refresh";
 import { PinnedAndRecent } from "../components/Workspace";
-import CommandOps from "../components/CommandOps";
+import CommandOps, { type OpsDoc } from "../components/CommandOps";
 import { eventHref, type Event as FeedEvent } from "../components/ActivityFeed";
 import {
   Badge,
@@ -67,6 +67,8 @@ interface Cand {
 interface Warning { name: string; status: string; why: string }
 interface Cmd {
   ok: boolean; reason?: string;
+  /** §5's four operations blocks. Null when `ops/` is absent or unreadable. */
+  ops?: OpsDoc | null;
   alerts_window: number; alerts_total: number; uptime_seconds: number;
   watches: { active: number; by_chain: Record<string, number> };
   counts: { wallets: number; scored: number; watchers: number;
@@ -633,7 +635,7 @@ export default function Overview() {
           none of them may be hidden: is anything wrong, is it covered, are
           alerts reaching anybody, and did it repair itself. */}
       <div className="widget-grid ops-first">
-        <div className="widget w-needs"><CommandOps /></div>
+        <CommandOps doc={d?.ops} live={live} />
       </div>
 
       <nav className="quick" aria-label="Quick actions">

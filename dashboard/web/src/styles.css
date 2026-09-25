@@ -1355,6 +1355,14 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 @media (min-width: 1400px) {
   .widget-grid > .w-deployments, .widget-grid > .w-launchpads { grid-column: span 2; }
 }
+/* §5's four operations blocks are four CELLS. All four inside one `.widget`
+   stacked them down a single 440px column of a four-column grid and left
+   three quarters of the row empty -- which is how the Command Centre looked
+   in production, and the reason `CommandOps` emits its own wrappers now.
+   NEEDS YOU takes the whole row: it is the only panel here that can say "go
+   and do something", and a quarter-width box between two counters is where
+   that gets missed. */
+.widget-grid > .w-ops-needs { grid-column: 1 / -1; }
 .widget-ctl-row { display: flex; justify-content: flex-end; margin-bottom: 4px; }
 .sub-head { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.8px;
   color: var(--muted); margin: 14px 0 8px; font-weight: 700; }
@@ -1387,6 +1395,10 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 .kpi:hover .kpi-go { color: var(--brand-2); }
 .kpi-value { font-size: 32px; font-weight: 750; letter-spacing: -0.8px; line-height: 1.05;
   font-variant-numeric: tabular-nums; }
+/* Holds the line height the number will take, so the card does not jump
+   when the read lands. Sized in `em` off `.kpi-value`, not in pixels, so
+   the phone override at 26px keeps it proportionate. */
+.kpi-wait { display: block; width: 62%; height: 0.62em; margin: 0.2em 0; }
 .kpi-value.ok { color: var(--ok); }
 .kpi-value.warn { color: var(--warn); }
 .kpi-value.bad { color: var(--bad); }

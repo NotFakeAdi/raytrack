@@ -8128,6 +8128,23 @@ def test_a_provider_with_no_cache_accounting_does_not_report_zero_hits():
           (s.get("helius") or {}).get("cache_hits"), 1)
 
 
+def _tsx_code(path):
+    """A .tsx file with its comments removed.
+
+    These files DISCUSS what they must not do. `CommandOps.tsx` opens with a
+    paragraph about the `useLive("/ops/overview")` it no longer makes, and a
+    substring search finds the explanation and calls it the violation --
+    the same trap `.claude/rules/ops.md` records for the security greps,
+    which now parse instead of grepping.
+    """
+    import io
+    import re
+    src = io.open(path, encoding="utf-8").read()
+    src = re.sub(r"/[*].*?[*]/", "", src, flags=re.S)
+    return "\n".join(ln for ln in src.split("\n")
+                      if not ln.lstrip().startswith("//"))
+
+
 def test_the_command_centre_is_one_request():
     """§3/§20. The home page was ten endpoints on six clocks.
 
@@ -8146,6 +8163,22 @@ def test_the_command_centre_is_one_request():
     for polling in ("<ActivityFeed", "<TokenWallets", "<TrackingPanel"):
         check(f"no self-polling {polling[1:]} on the command centre",
               polling in src, False)
+    # And the general rule that a list of three names could not enforce.
+    # `CommandOps` was written after that list, polled `/ops/overview` for
+    # itself, and made the home page three requests again -- the exact
+    # regression this test is named after, with the test passing throughout.
+    # Every component the page MOUNTS is opened and read; importing a helper
+    # from a polling module (Overview takes `eventHref` from ActivityFeed) is
+    # not mounting it.
+    imported = re.findall(
+        r'import\s+(\w+)[^;]*?from\s+"\.\./components/(\w+)"', src)
+    check("the page's own components were found", len(imported) >= 2, True)
+    for name, module in imported:
+        if f"<{name}" not in src:
+            continue
+        child = _tsx_code(f"dashboard/web/src/components/{module}.tsx")
+        check(f"{name} is handed its data, it does not fetch its own",
+              "useLive" in child, False)
     check("and one of them is the aggregate",
           any(c.startswith("/command") for c in calls), True)
 
@@ -8173,6 +8206,139 @@ def test_the_command_centre_is_one_request():
     # A healthy system reports no warnings rather than an empty panel with a
     # reassuring heading.
     check("warnings is a list", isinstance(body.get("warnings"), list), True)
+
+
+def test_the_command_centre_ops_blocks_are_four_cells_not_one():
+    """Reported with a screenshot: three quarters of the home page empty.
+
+    SS5's four operations panels were mounted inside ONE `.widget`:
+
+        <div className="widget w-needs"><CommandOps /></div>
+
+    `.widget-grid` is `repeat(auto-fill, minmax(min(100%, 440px), 1fr))`, so
+    on the reporter's 1990px screen that is a three-column grid -- and all
+    four panels stacked down the first 440px column with the other two
+    columns blank from the top of the page down to the quick actions.
+    Nothing errored, nothing logged, and the only way to see it was to look.
+
+    Two facts, because two things were wrong: the component emits one cell
+    per panel, and the page no longer wraps the lot in a cell of its own.
+    """
+    import io
+    import re
+    page = io.open("dashboard/web/src/pages/Overview.tsx",
+                   encoding="utf-8").read()
+    comp = io.open("dashboard/web/src/components/CommandOps.tsx",
+                   encoding="utf-8").read()
+    check("the page does not put all four blocks in one cell",
+          bool(re.search(r'<div className="widget[^"]*"><CommandOps', page)),
+          False)
+    cells = re.findall(r'className="widget (w-ops-[a-z]+)"', comp)
+    check("each block is its own grid cell", len(cells), 4)
+    check("and each cell has its own name", len(set(cells)), 4)
+    panels = re.findall(r'<Panel title="([^"]+)"', comp)
+    check("one cell per panel", len(panels), len(cells))
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    # NEEDS YOU is the only block here that can say "go and do something",
+    # and a quarter-width box between two counters is where that gets missed.
+    check("needs-you takes the whole row",
+          bool(re.search(r"[.]w-ops-needs[^{]*[{][^}]*grid-column:[ ]*1[ ]*/[ ]*-1",
+                         css)), True)
+
+
+def test_the_operations_blocks_ride_on_command_not_a_third_clock():
+    """The home page was two requests, and quietly became three.
+
+    `CommandOps` called `useLive("/ops/overview")` -- the Operations page's
+    long document, built from every worker's health, the playbook catalogue
+    and the producer registry, fetched in order to render four panels of
+    counters. `_command_centre`'s own docstring says a third request on this
+    page is how it reached 790 an hour, and `dashboard.md` says a widget
+    that needs data gets a section on `/command`.
+
+    `ops/summary.py` is that section. It selects out of the same functions
+    the Operations page reads, so the two screens cannot come to disagree
+    about whether routing is configured.
+    """
+    import os
+    import tempfile
+    from data import store as ds
+    check("the ops blocks do not fetch for themselves",
+          "useLive" in _tsx_code("dashboard/web/src/components/CommandOps.tsx"),
+          False)
+
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "opscmd.db"))
+    from dashboard import api as dapi
+    dapi._RESPONSE_CACHE.clear()
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    app = FastAPI()
+    app.include_router(dapi.router)
+    # Put the token back. `_restores_admin_env` is defined further down the
+    # file than this test, so it cannot be used as a decorator here; a token
+    # left set authenticates every later route test and the damage lands
+    # several names away from the cause.
+    before = os.environ.get("ADMIN_API_TOKEN")
+    try:
+        os.environ["ADMIN_API_TOKEN"] = "opscmd-token"
+        body = TestClient(app).get(
+            "/admin/api/command?hours=24",
+            headers={"Authorization": "Bearer opscmd-token"}).json()
+    finally:
+        if before is None:
+            os.environ.pop("ADMIN_API_TOKEN", None)
+        else:
+            os.environ["ADMIN_API_TOKEN"] = before
+    ops = body.get("ops") or {}
+    check("/command carries the ops section", isinstance(ops, dict), True)
+    for k in ("enabled", "needs_you", "repairs", "coverage", "routing",
+              "delivery", "supervisor", "qa"):
+        check(f"the section carries {k}", k in ops, True)
+    # The four panels read these exact paths. A key renamed on the server
+    # renders as a blank panel -- no error, no log, just nothing where a
+    # number was.
+    workers = (ops.get("supervisor") or {}).get("workers") or {}
+    check("workers is counted",
+          set(workers) >= {"registered", "declared", "by_state"}, True)
+    # The rows themselves stay on /admin/ops. Carrying one dict per worker
+    # on the most-polled response in the product is how a "one request"
+    # page becomes a slow one instead of a chatty one.
+    check("and the worker ROWS are left on /admin/ops",
+          "workers" in workers, False)
+    dapi._RESPONSE_CACHE.clear()
+
+
+def test_a_key_metric_prints_nothing_before_its_first_read():
+    """Six instruments read UNKNOWN in 32px type on every page open.
+
+    `Metric`'s missing case is the word UNKNOWN, which is right for a number
+    the server could not produce and wrong for one nobody has asked for yet.
+    The Command Centre's six KPIs are built with it, so for as long as
+    `/command` took -- three seconds on production, where the server floor
+    is a quarter of a second before it does any work at all -- the home page
+    announced that the bot knows nothing about itself, directly above its
+    own footer saying "loading".
+
+    A failed read still says UNAVAILABLE. A read that has not happened yet
+    says nothing at all.
+    """
+    import io
+    import re
+    src = io.open("dashboard/web/src/components/Kpi.tsx",
+                  encoding="utf-8").read()
+    # `updatedAt` is the last SUCCESSFUL read, so null-and-loading means
+    # "never answered". Null-and-error is a different state and keeps its
+    # UNAVAILABLE.
+    check("the never-read case is recognised",
+          bool(re.search(r"live[.]updatedAt === null", src)
+               and re.search(r'live[.]state === "loading"', src)), True)
+    body = src[src.index("kpi-value"):][:400]
+    check("and the value is not printed in it", "waiting" in body, True)
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    # It has to reserve the height the number will take, or the card jumps
+    # the page when the read lands.
+    check("the placeholder holds the line height",
+          bool(re.search(r"[.]kpi-wait[^{]*[{][^}]*height:", css)), True)
 
 
 def test_no_dashboard_page_polls_something_that_cannot_change():

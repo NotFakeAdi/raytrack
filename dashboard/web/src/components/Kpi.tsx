@@ -87,6 +87,19 @@ export default function Kpi({
   live: { state: Freshness; updatedAt: number | null };
   invert?: boolean;
 }) {
+  // Nothing has been read yet, so there is no value to print.
+  //
+  // The callers build their value with `<Metric>`, whose missing case is
+  // the word UNKNOWN -- correct for a number the server could not produce,
+  // wrong for one nobody has asked for yet. On every open of the home page
+  // all six instruments read UNKNOWN in 32px type for as long as the
+  // request took, directly above their own footer saying "loading…". The
+  // page was announcing that the bot knows nothing about itself, and that
+  // is the single most repeated rule in CLAUDE.md: never print a claim the
+  // data does not support. A failed read says UNAVAILABLE in the footer; a
+  // read that has not happened says nothing at all.
+  const waiting = live.updatedAt === null && live.state === "loading";
+
   return (
     <Link to={to} className={`kpi ${tone ? `tone-${tone}` : ""}`}>
       <div className="kpi-top">
@@ -94,7 +107,11 @@ export default function Kpi({
         <span className="kpi-label">{label}</span>
         <span className="kpi-go" aria-hidden="true">→</span>
       </div>
-      <div className={`kpi-value ${tone ?? ""}`}>{value}</div>
+      <div className={`kpi-value ${tone ?? ""}`}>
+        {waiting
+          ? <span className="kpi-wait skel-row" aria-label="loading" />
+          : value}
+      </div>
       <div className="kpi-row">
         <TrendChip trend={trend} label={trendLabel} invert={invert} />
         {hint && <span className="kpi-hint">{hint}</span>}

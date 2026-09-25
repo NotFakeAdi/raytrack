@@ -16,6 +16,34 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.226",
+        "headline": "The Command Centre lays out again, and stopped "
+                    "claiming it knows nothing while it loads",
+        "fixed": [
+            "<b>Three quarters of the home page was empty.</b> The four "
+            "operations panels — what needs you, coverage, alert delivery "
+            "and self-heal — were all inside a single grid cell, so they "
+            "stacked down one narrow column and left the rest of the row "
+            "blank. They are four cells now; <i>Needs you</i> takes the "
+            "full width, because it is the only one that can ask you to "
+            "go and do something.",
+            "<b>Every top number read UNKNOWN for the first few seconds "
+            "of every visit.</b> Watches, alerts, deployments, wallets, "
+            "tracking and health all printed the word for a missing "
+            "reading while the request was still in flight — directly "
+            "above their own footer saying <i>loading</i>. A number "
+            "nobody has asked for yet is not an unknown one, and the card "
+            "now says nothing until it has an answer.",
+            "<b>The home page had quietly become three requests again.</b> "
+            "The operations panels were fetching the Operations page's "
+            "full document — every worker, the playbook catalogue, the "
+            "whole producer registry — to show four rows of counters. "
+            "They ride on the page's own response now, on a slower clock "
+            "of their own, so opening the Command Centre costs one round "
+            "trip fewer.",
+        ],
+    },
+    {
         "version": "2026.09.25.225",
         "headline": "The dashboard now says where a slow click actually went",
         "added": [

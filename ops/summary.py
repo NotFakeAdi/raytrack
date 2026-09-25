@@ -1,10 +1,10 @@
-"""The Command Centre's four operations blocks, trimmed to what they show.
+"""The Command Centre's operations line, trimmed to what it shows.
 
 `/ops/overview` is the Operations page's document: every worker row, the
 playbook catalogue, the human boundary, the producer registry. The home
-page renders none of that -- it renders four panels of counters -- and
-fetching the long document to show the short one made the Command Centre
-poll a THIRD endpoint.
+page renders none of that -- it renders ONE STRIP of chips, plus a panel
+when something needs a person -- and fetching the long document to show
+the short line made the Command Centre poll a THIRD endpoint.
 
 That is the exact regression `_command_centre`'s docstring is about. The
 home page is the default route and the one most likely to be left open all
@@ -31,13 +31,20 @@ from . import contract as c
 
 
 def _fallback(why: str) -> dict:
-    """What the four panels render when this could not be built.
+    """What the strip renders when this could not be built.
 
     Not an empty document: empty reads as "nothing wrong, nothing to
     repair, no destinations", which is the reassuring version of a failed
     read. `state` UNKNOWN and a reason, like every other surface here.
     """
     return {
+        # NOT merely `enabled: False`. A switched-off layer and a layer
+        # that could not be read arrive at the same zeros, and the strip
+        # would say "operations off -- nothing is being supervised" for
+        # both. One of those is a decision somebody made; the other is this
+        # module failing, and announcing the first when the second happened
+        # is the exact thing CLAUDE.md's longest section forbids.
+        "read_failed": True,
         "enabled": False,
         "why_off": why,
         "needs_you": [],
@@ -82,6 +89,7 @@ def _build() -> dict:
     br = qa.get("browser") or {}
 
     return {
+        "read_failed": False,
         "enabled": c.enabled(),
         "why_off": None if c.enabled() else (
             "OPS_ENABLED is not 1. Nothing is supervised, repaired or "

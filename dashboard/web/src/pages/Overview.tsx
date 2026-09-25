@@ -19,13 +19,14 @@
 // clock, launchpad activity included; the only other read is the alert list,
 // and hiding that section stops its request.
 
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import Kpi, { type Trend } from "../components/Kpi";
 import { Icon, type IconName } from "../lib/icons";
 import { Actionable, RiskCell, Tradeable } from "../lib/verdicts";
 import { lpStatus, strong, type Launchpads } from "../lib/launchpads";
 import { REFRESH, useLive } from "../lib/refresh";
+import { packGrid } from "../lib/masonry";
 import { PinnedAndRecent } from "../components/Workspace";
 import CommandOps, { type OpsDoc } from "../components/CommandOps";
 import { eventHref, type Event as FeedEvent } from "../components/ActivityFeed";
@@ -206,6 +207,17 @@ export default function Overview() {
   const [editing, setEditing] = useState(false);
   const hidden = (id: WidgetId) => layout.hidden.includes(id);
 
+  // A callback ref, not an effect on a ref object: the grid element is
+  // replaced whenever the widget list changes identity, and an effect keyed
+  // on [] would keep observing the detached one.
+  const packed = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    const stop = packGrid(el);
+    // React 19 calls the returned function on unmount; on 18 it is ignored
+    // and `packGrid`'s own MutationObserver keeps the live element correct.
+    return stop;
+  }, []);
+
   const live = useLive<Cmd>("/command?hours=24", { interval: REFRESH.active });
   const alerts = useLive<{ alerts: AlertRow[] }>("/alerts?limit=8", {
     interval: REFRESH.active,
@@ -234,7 +246,10 @@ export default function Overview() {
   const widgets: Record<WidgetId, () => React.ReactNode> = {
     alerts: () => (
       <Panel title={TITLES.alerts} live={alerts}
-             actions={controls("alerts", <Link to="/admin/alerts">all alerts →</Link>)}>
+             actions={controls("alerts", <Link to="/admin/alerts">all alerts →</Link>)}
+             quiet={!editing && alerts.data && !(alerts.data.alerts ?? []).length
+               ? "No alert fired in this window. That is a quiet market or a quiet watchlist, not a failure."
+               : undefined}>
         <Body live={alerts}
               empty="No alert fired in this window. That is a quiet market or a quiet watchlist, not a failure.">
           {(a) => (
@@ -263,7 +278,10 @@ export default function Overview() {
       <Panel title={TITLES.deployments} live={live}
              note={editing ? undefined : "Signal is about the deployer; tradeability and risk are about the token."}
              actions={controls("deployments",
-               <Link to="/admin/deployments">deployment intel →</Link>)}>
+               <Link to="/admin/deployments">deployment intel →</Link>)}
+             quiet={!editing && d && !(dep?.recent ?? []).length
+               ? `No deployment alert in this window — ${num(dep?.funnel?.detected)} detected, ${num(dep?.deployers?.with_deployer)} with a deployer identified.`
+               : undefined}>
         <Body live={live} empty="No deployment alert in this window.">
           {() =>
             dep?.recent?.length ? (
@@ -346,7 +364,10 @@ export default function Overview() {
     wallets: () => (
       <Panel title={TITLES.wallets} live={live}
              note={editing ? undefined : "Suggestions. Nothing here promotes itself — you approve."}
-             actions={controls("wallets", <Link to="/admin/candidates">queue →</Link>)}>
+             actions={controls("wallets", <Link to="/admin/candidates">queue →</Link>)}
+             quiet={!editing && d && !(d.candidates ?? []).length
+               ? "Nothing is being suggested. Discovery value needs three sightings and three graded outcomes, so the queue fills over days rather than minutes."
+               : undefined}>
         <Body live={live} empty="Nothing is being suggested yet.">
           {(o) =>
             o.candidates?.length ? (
@@ -388,7 +409,10 @@ export default function Overview() {
 
     warnings: () => (
       <Panel title={TITLES.warnings} live={live}
-             actions={controls("warnings", <Link to="/admin/health">health →</Link>)}>
+             actions={controls("warnings", <Link to="/admin/health">health →</Link>)}
+             quiet={!editing && d && !(d.warnings ?? []).length
+               ? <span className="ok">Nothing is degraded or blocked.</span>
+               : undefined}>
         <Body live={live} empty="">
           {(o) =>
             o.warnings?.length ? (
@@ -446,7 +470,11 @@ export default function Overview() {
     providers: () => (
       <Panel title={TITLES.providers} live={live}
              note={editing ? undefined : "Last hour, from calls already made — nothing here probes a provider."}
-             actions={controls("providers", <Link to="/admin/api">usage →</Link>)}>
+             actions={controls("providers", <Link to="/admin/api">usage →</Link>)}
+             quiet={!editing && d && d.providers != null
+                    && !Object.keys(d.providers).length
+               ? "No provider was called in the last hour."
+               : undefined}>
         <Body live={live}>
           {(o) => !o.providers ? (
             <p className="muted">Usage could not be read — <DataState state="unavailable" />.</p>
@@ -477,7 +505,10 @@ export default function Overview() {
 
     activity: () => (
       <Panel title={TITLES.activity} live={live}
-             actions={controls("activity", <Link to="/admin/activity">all →</Link>)}>
+             actions={controls("activity", <Link to="/admin/activity">all →</Link>)}
+             quiet={!editing && d && d.activity != null && !d.activity.length
+               ? "Nothing has happened in the last 24 hours."
+               : undefined}>
         <Body live={live}>
           {(o) => o.activity == null ? (
             <p className="muted">The event feed could not be read — <DataState state="unavailable" />.</p>
@@ -519,7 +550,10 @@ export default function Overview() {
     alpha: () => (
       <Panel title={TITLES.alpha} live={live}
              note={editing ? undefined : "Only what cleared the bar. Everything else is on Activity."}
-             actions={controls("alpha", <Link to="/admin/alpha">feed →</Link>)}>
+             actions={controls("alpha", <Link to="/admin/alpha">feed →</Link>)}
+             quiet={!editing && d && !(d.alpha ?? []).length
+               ? "Nothing has cleared the bar this week."
+               : undefined}>
         <Body live={live} empty="Nothing has cleared the bar this week.">
           {(o) =>
             o.alpha?.length ? (
@@ -630,13 +664,14 @@ export default function Overview() {
         </section>
       )}
 
-      {/* Part 5. Above the widget grid and above Customize, because these
-          are the four questions the Command Centre exists to answer and
-          none of them may be hidden: is anything wrong, is it covered, are
-          alerts reaching anybody, and did it repair itself. */}
-      <div className="widget-grid ops-first">
-        <CommandOps doc={d?.ops} live={live} />
-      </div>
+      {/* Part 5, in ONE line. These four questions -- is anything wrong, is
+          it covered, are alerts reaching anybody, did it repair itself --
+          each had a panel, and four panels of "off" and "0" took 671px
+          above the content the page exists for. A strip says the same
+          things; NEEDS YOU still becomes a panel, but only when it has
+          something to say. None of it may be hidden, so it sits above
+          Customize. */}
+      <CommandOps doc={d?.ops} live={live} />
 
       <nav className="quick" aria-label="Quick actions">
         {QUICK.map((q) => {
@@ -658,7 +693,7 @@ export default function Overview() {
       {/* Part 10: an adaptive grid. One widget per full-width row left most
           of a desktop screen empty; these fill two or three columns as the
           width allows and stack on a phone. */}
-      <div className="widget-grid">
+      <div className="widget-grid" ref={packed}>
         {visible.map((id) => (
           <div key={id} className={`${editing ? "widget editing" : "widget"} w-${id}`}>
             {widgets[id]()}

@@ -16,6 +16,48 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.227",
+        "headline": "The Command Centre is a page of answers again, not a "
+                    "page of empty boxes",
+        "changed": [
+            "<b>The four operations panels are one line.</b> What needs "
+            "you, coverage, alert delivery and self-heal took 671 pixels — "
+            "a whole screen, above the alerts and deployments the page is "
+            "for — to say “off”, “not configured” and three zeros. They are "
+            "a single strip of linked facts now, 41 pixels. Nothing is "
+            "lost: every number is one click away on Operations. If "
+            "something genuinely needs you, it still becomes a full panel "
+            "and it is still the first thing on the page.",
+            "<b>A panel with nothing to report is a line, not a box.</b> "
+            "“Nothing is degraded or blocked”, “no alert fired in this "
+            "window”, “no provider was called in the last hour” — each was "
+            "a 122-pixel card holding one grey sentence. The sentence is "
+            "the same; the box is gone. A panel that could not READ its "
+            "data still keeps the whole card, its age and its retry: a "
+            "failed look is not a quiet system.",
+            "<b>The cards pack.</b> A short card no longer reserves the "
+            "height of the tall one beside it — 1,174 pixels of the grid "
+            "was that gap. Measured at 2000px wide, the whole page is now "
+            "1,768 pixels tall where it was 2,497. The order you set under "
+            "Customize is preserved: each card goes in the column with the "
+            "most room, never wherever there happens to be a hole.",
+        ],
+        "fixed": [
+            "<b>A class the stylesheet had never heard of.</b> Nine places "
+            "across six pages — Operations, Incidents, Dashboard QA, "
+            "Notifications, Providers and Settings — asked for a grid "
+            "called <code>kpis</code> that was never written, so their "
+            "cards stacked one per row instead of sitting side by side. "
+            "Alert delivery was 499 pixels tall to show four numbers.",
+        ],
+        "known": [
+            "The operations layer failing to answer and the operations "
+            "layer being switched off used to look identical on this page: "
+            "both arrived as zeros. They are now different sentences, "
+            "because a system nobody could read is not a quiet one.",
+        ],
+    },
+    {
         "version": "2026.09.25.226",
         "headline": "The Command Centre lays out again, and stopped "
                     "claiming it knows nothing while it loads",

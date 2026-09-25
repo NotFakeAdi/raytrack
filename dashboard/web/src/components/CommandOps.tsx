@@ -1,31 +1,33 @@
-// The four operations blocks on the Command Centre.
+// What the machinery is doing, in one line.
 //
-// §5. The page already answered "what happened". These answer the other
-// four questions an operator opens it with:
+// §5 asks the Command Centre four questions beyond "what happened": is
+// anything wrong, is it covered, are alerts reaching anybody, and did it
+// repair itself. It got four PANELS, and that was the mistake. Measured on
+// the owner's screen at 2000px: 671px -- a whole screen, sitting above the
+// alerts and deployments the page exists for -- spent on "off", "not
+// configured" and three zeros. ALERT DELIVERY alone was 499px to show four
+// numbers.
 //
-//   NEEDS YOU     ideally empty, and an empty one is a RESULT, not a gap
-//   COVERAGE      is the bot watching what it is supposed to watch
-//   DELIVERY      where alerts are going, and whether they arrive
-//   SELF-HEAL     what it fixed, and whether the fix was verified
+// The owner's verdict was "before was better" and "looks ugly", and they
+// were right. Four answers that are nearly always the same answer do not
+// each need a card. They need a line, and the line needs to be able to
+// shout when the answer changes.
 //
-// NEEDS YOU is first and stays first. It is the only block on the page
-// that can say "stop reading and do something", and a screen that put it
-// under four panels of counters would be a screen where it is missed.
+// So: one strip of chips, each linking to the page that owns the fact, and
+// NEEDS YOU promoted to a real panel above it ONLY when there is something
+// in it. "NEEDS YOU is first and stays first" still holds -- it is first,
+// it is the only thing here that may take a whole panel, and an empty one
+// is still a RESULT, said in one word instead of a box.
 //
-// NO read of its own. This component used to call
-// `useLive("/ops/overview")`, which made the Command Centre poll a THIRD
-// endpoint -- the page whose whole point is that it is one request, and
-// whose own docstring in `dashboard/api.py` says a third request is how it
-// reached 790 an hour before. The four blocks are a section of `/command`
-// now (`ops/summary.py`), and this component renders what it is handed.
+// Nothing is lost. Every number here is one click away on /admin/ops, which
+// is the page that owns it and already renders the full document.
 //
-// Each block is its own grid cell. Wrapped in a single `.widget`, the four
-// panels stacked in one 440px column of a four-column grid and left three
-// quarters of the row empty -- which is how it looked in production.
+// No read of its own. This used to call `useLive("/ops/overview")`, which
+// made the home page poll a THIRD endpoint -- see `ops/summary.py`.
 
 import { Link } from "react-router-dom";
 import type { Freshness } from "../lib/refresh";
-import { Badge, Body, Panel, Stat, ago } from "../lib/ui";
+import { Badge, Freshly, ago } from "../lib/ui";
 
 interface Incident {
   id: number; subsystem: string; severity: string; title: string;
@@ -37,6 +39,8 @@ interface Repair {
   verification_result: string | null;
 }
 export interface OpsDoc {
+  /** The section was built from a failed read, not from a quiet system. */
+  read_failed?: boolean;
   enabled: boolean;
   why_off: string | null;
   needs_you: Incident[];
@@ -57,7 +61,14 @@ export interface OpsDoc {
         browser: { available: boolean; state: string; why: string } };
 }
 
-const TONE: Record<string, "ok" | "warn" | "bad" | "info" | "muted"> = {
+export interface OpsHandle {
+  error: string | null;
+  state: Freshness;
+  updatedAt: number | null;
+  reload?: () => void;
+}
+
+const TONE: Record<string, "ok" | "warn" | "bad" | "muted"> = {
   HEALTHY: "ok", ACTIVE: "ok", PASS: "ok", VERIFIED: "ok",
   DEGRADED: "warn", STALE: "warn", WARN: "warn", PENDING: "warn",
   BLOCKED: "bad", FAIL: "bad", FAILED: "bad",
@@ -68,11 +79,24 @@ const TONE: Record<string, "ok" | "warn" | "bad" | "info" | "muted"> = {
 const word = (s: string | null | undefined) =>
   (s ?? "unknown").replace(/_/g, " ").toLowerCase();
 
-export interface OpsHandle {
-  error: string | null;
-  state: Freshness;
-  updatedAt: number | null;
-  reload?: () => void;
+/** One fact and the page that owns it. A chip links only where there is
+ *  somewhere to go; §29's rule about controls that do nothing, applied to
+ *  something small enough to be tempting. */
+function Chip({ label, to, title, children }: {
+  label: string;
+  to?: string;
+  title?: string;
+  children: React.ReactNode;
+}) {
+  const body = (
+    <>
+      <span className="sb-label">{label}</span>
+      <span className="sb-value">{children}</span>
+    </>
+  );
+  return to
+    ? <Link className="sb" to={to} title={title}>{body}</Link>
+    : <span className="sb" title={title}>{body}</span>;
 }
 
 export default function CommandOps({ doc, live: page }: {
@@ -81,180 +105,171 @@ export default function CommandOps({ doc, live: page }: {
   /** The page's own read, for the loading, error and retry states. */
   live: OpsHandle;
 }) {
-  // `empty` is the page's verdict on the page's payload, not on this
-  // section; passing it through would replace four explained panels with
-  // one generic "Nothing recorded yet."
-  const live = {
-    data: doc ?? null,
-    error: page.error,
-    updatedAt: page.updatedAt,
-    state: page.state === "empty" ? ("live" as Freshness) : page.state,
-    reload: page.reload,
-  };
+  // A failed read is not a clean bill of health -- and it is not four empty
+  // panels either. One line, saying which of the two this is.
+  if (!doc) {
+    if (page.error) {
+      return (
+        <div className="sysbar bad">
+          <b>The operations layer could not be read.</b>
+          <span className="muted">
+            Nothing here is being asserted: this is a failed read, not a
+            quiet system.
+          </span>
+          <span className="spacer" />
+          {page.reload && (
+            <button className="ghost tiny" onClick={page.reload}>Retry</button>
+          )}
+        </div>
+      );
+    }
+    return (
+      <div className="sysbar" aria-busy="true" aria-label="Loading">
+        <span className="skel-row sb-wait" />
+      </div>
+    );
+  }
+
+  const d = doc;
+
+  // A failed read of the operations layer arrives as `enabled: false` with
+  // everything zeroed, which is indistinguishable from a switched-off one
+  // unless the server says which. Saying "operations off -- nothing is
+  // being supervised" about a layer that might be supervising perfectly
+  // well is a claim built out of our own failure to look.
+  if (d.read_failed) {
+    return (
+      <div className="sysbar bad">
+        <b>The operations layer could not be read.</b>
+        <span className="muted">{d.why_off}</span>
+        <span className="spacer" />
+        <Link to="/admin/ops">Operations →</Link>
+      </div>
+    );
+  }
+
+  const needs = d.needs_you ?? [];
+  const repairs = d.repairs ?? [];
+  const verified = repairs.filter((r) => r.verified).length;
+
+  // Switched off is one sentence. It used to be a 110px panel saying that,
+  // and three more panels of zeros underneath explaining what the zeros of
+  // a switched-off system mean.
+  if (!d.enabled) {
+    return (
+      <div className="sysbar off">
+        <Badge tone="muted">operations off</Badge>
+        <span>
+          Nothing is being supervised, repaired or routed. {d.why_off}
+        </span>
+        <span className="spacer" />
+        <Link to="/admin/ops">What this would do →</Link>
+      </div>
+    );
+  }
 
   return (
     <>
-      <div className="widget w-ops-needs">
-        <Panel title="Needs you" live={live}
-               note="Only what the system cannot safely resolve itself">
-          <Body live={live} rows={2}>
-            {(d) => {
-              if (!d.enabled)
-                return (
-                  <p className="empty">
-                    The operations layer is off, so nothing is being watched,
-                    repaired or routed. {d.why_off}
-                  </p>
-                );
-              if (!d.needs_you.length)
-                return (
-                  <p className="empty">
-                    Nothing requires you right now.
-                    {!d.routing.configured &&
-                      " (Alert routing is unconfigured — that is listed below" +
-                      " rather than here, because nothing is broken by it.)"}
-                  </p>
-                );
-              return (
-                <div>
-                  {d.needs_you.map((i) => (
-                    <div className="ops-row" key={i.id}>
-                      <Badge tone="bad">{i.severity}</Badge>
-                      <b>{i.title}</b>
-                      <span className="muted">
-                        {i.subsystem} · seen {i.occurrences}× · first{" "}
-                        {ago(i.detected_at)}
-                      </span>
-                      <span className="spacer" />
-                      <Link to="/admin/ops/incidents">Open</Link>
-                    </div>
-                  ))}
-                </div>
-              );
-            }}
-          </Body>
-        </Panel>
-      </div>
+      {needs.length > 0 && (
+        <section className="panel needs-you">
+          <header>
+            <h2>Needs you</h2>
+            <span className="note">
+              Only what the system cannot safely resolve itself
+            </span>
+            {/* An incident list with no age is a list you cannot tell is
+                stuck. It rides on the page's read, so this is that read. */}
+            <Freshly state={page.state} updatedAt={page.updatedAt}
+                     error={page.error} />
+            <span className="panel-actions">
+              <Link to="/admin/ops/incidents">All incidents →</Link>
+            </span>
+          </header>
+          {needs.map((i) => (
+            <div className="ops-row" key={i.id}>
+              <Badge tone="bad">{i.severity}</Badge>
+              <b>{i.title}</b>
+              <span className="muted">
+                {i.subsystem} · seen {i.occurrences}× · first{" "}
+                {ago(i.detected_at)}
+              </span>
+              <span className="spacer" />
+              <Link to="/admin/ops/incidents">Open</Link>
+            </div>
+          ))}
+        </section>
+      )}
 
-      <div className="widget w-ops-coverage">
-        <Panel title="Autonomous coverage" live={live}
-               note="ACTIVE means recent activity, never that a table has rows">
-          <Body live={live} rows={2}>
-            {(d) => (
-              <>
-                <div className="kpis">
-                  <Stat label="Coverage" big
-                        value={<Badge tone={TONE[d.coverage.state] ?? "muted"}>
-                          {word(d.coverage.state)}</Badge>}
-                        hint={d.coverage.why} to="/admin/ops" />
-                  <Stat label="Workers"
-                        value={`${d.supervisor.workers.registered} / ${d.supervisor.workers.declared}`}
-                        tone={d.supervisor.workers.state === "HEALTHY"
-                          ? "ok" : "warn"}
-                        hint={Object.entries(d.supervisor.workers.by_state)
-                          .map(([k, v]) => `${v} ${word(k)}`).join(" · ")}
-                        to="/admin/ops" />
-                  <Stat label="Dashboard QA"
-                        value={<Badge tone={TONE[d.qa.state] ?? "muted"}>
-                          {word(d.qa.state)}</Badge>}
-                        hint={d.qa.browser.available
-                          ? `${d.qa.open_findings} open finding(s)`
-                          : word(d.qa.browser.state)}
-                        to="/admin/ops/qa" />
-                </div>
-                {d.coverage.stale > 0 && (
-                  <p className="note">
-                    {d.coverage.stale} area(s) have gone quiet for longer than
-                    their ceiling. That is not an error — it is the difference
-                    between "watching" and "seeing something".
-                  </p>
-                )}
-              </>
-            )}
-          </Body>
-        </Panel>
-      </div>
-
-      <div className="widget w-ops-delivery">
-        <Panel title="Alert delivery" live={live}
-               note="Where signals go, and what was folded together on the way">
-          <Body live={live} rows={2}>
-            {(d) => (
-              <>
-                <div className="kpis">
-                  <Stat label="Routing" big
-                        value={<Badge tone={d.routing.configured ? "ok" : "muted"}>
-                          {d.routing.configured ? "configured" : "not configured"}
-                        </Badge>}
-                        hint={d.routing.why}
-                        to="/admin/settings/notifications" />
-                  <Stat label="Destinations" value={d.routing.destinations}
-                        hint={`${d.routing.live_rules} live rule(s)`}
-                        to="/admin/settings/notifications" />
-                  <Stat label="Sent · 24h" value={d.delivery.sent}
-                        hint={d.delivery.messages_per_fact !== null
-                          ? `${d.delivery.messages_per_fact} per fact · ${d.delivery.coalesced} folded`
-                          : `${d.delivery.facts} fact(s) routed`} />
-                  <Stat label="Failed" value={d.delivery.failed}
-                        tone={d.delivery.failed ? "bad" : "ok"} />
-                </div>
-                {!d.routing.configured && (
-                  <p className="empty">
-                    <b>Alert destinations are not configured.</b> Nothing is
-                    being broadcast in the meantime — an unconfigured route is
-                    not a default route.{" "}
-                    <Link to="/admin/settings/notifications">Set one up</Link>.
-                  </p>
-                )}
-                {d.routing.configured && !d.delivery.delivering && (
-                  <p className="note">Observe mode: {d.delivery.why}</p>
-                )}
-              </>
-            )}
-          </Body>
-        </Panel>
-      </div>
-
-      <div className="widget w-ops-heal">
-        <Panel title="Self-heal" live={live}
-               note="Repaired means it ran. Verified means a check proved it">
-          <Body live={live} rows={2}>
-            {(d) => {
-              if (!d.supervisor.repairing)
-                return (
-                  <p className="empty">
-                    Watching only — <code>OPS_REPAIR_ENABLED</code> is not 1, so
-                    problems are recorded and nothing is attempted.
-                  </p>
-                );
-              if (!d.repairs.length)
-                return (
-                  <p className="empty">
-                    Nothing has needed repairing. That is the desired state.
-                  </p>
-                );
-              return (
-                <div>
-                  {d.repairs.slice(0, 6).map((r) => (
-                    <div className="ops-row" key={r.id}>
-                      <Badge tone={r.verified ? "ok" : "warn"}>
-                        {r.verified ? "verified" : word(r.status)}
-                      </Badge>
-                      <b>{r.subsystem}</b>
-                      <span className="muted">{r.action}</span>
-                      <span className="spacer" />
-                      <span className="muted">{ago(r.created_at)}</span>
-                    </div>
-                  ))}
-                  <p className="note">
-                    <Link to="/admin/ops">Every repair, with its before and
-                    after</Link>
-                  </p>
-                </div>
-              );
-            }}
-          </Body>
-        </Panel>
+      <div className="sysbar">
+        {needs.length === 0 && (
+          <Chip label="Needs you" to="/admin/ops/incidents">
+            <span className="ok">nothing</span>
+          </Chip>
+        )}
+        <Chip label="Coverage" to="/admin/ops" title={d.coverage.why}>
+          <Badge tone={TONE[d.coverage.state] ?? "muted"}>
+            {word(d.coverage.state)}
+          </Badge>
+          <span className="muted">
+            {d.coverage.active} active
+            {d.coverage.stale > 0 ? ` · ${d.coverage.stale} stale` : ""}
+          </span>
+        </Chip>
+        <Chip label="Workers" to="/admin/ops"
+              title={Object.entries(d.supervisor.workers.by_state)
+                .map(([k, v]) => `${v} ${word(k)}`).join(" · ")}>
+          <span className={d.supervisor.workers.state === "HEALTHY"
+            ? "ok" : "warn"}>
+            {d.supervisor.workers.registered} / {d.supervisor.workers.declared}
+          </span>
+        </Chip>
+        <Chip label="Routing" to="/admin/settings/notifications"
+              title={d.routing.why}>
+          <Badge tone={d.routing.configured ? "ok" : "muted"}>
+            {d.routing.configured ? "configured" : "not configured"}
+          </Badge>
+          {d.routing.configured && (
+            <span className="muted">
+              {d.routing.destinations} destination
+              {d.routing.destinations === 1 ? "" : "s"}
+            </span>
+          )}
+        </Chip>
+        <Chip label="Sent · 24h" to="/admin/settings/notifications"
+              title={d.delivery.why
+                ?? (d.delivery.messages_per_fact !== null
+                  ? `${d.delivery.messages_per_fact} message(s) per fact · `
+                    + `${d.delivery.coalesced} folded`
+                  : `${d.delivery.facts} fact(s) routed`)}>
+          <span>{d.delivery.sent}</span>
+          {d.delivery.failed > 0 && (
+            <span className="bad">{d.delivery.failed} failed</span>
+          )}
+          {!d.delivery.delivering && (
+            <span className="muted">observe only</span>
+          )}
+        </Chip>
+        <Chip label="Self-heal" to="/admin/ops"
+              title="Repaired means it ran. Verified means a separate check proved the new state.">
+          {!d.supervisor.repairing
+            ? <span className="muted">watching only</span>
+            : repairs.length === 0
+              ? <span className="ok">nothing needed</span>
+              : (
+                <span>
+                  {verified} verified{" "}
+                  <span className="muted">of {repairs.length}</span>
+                </span>
+              )}
+        </Chip>
+        <Chip label="Dashboard QA" to="/admin/ops/qa"
+              title={d.qa.browser.available
+                ? `${d.qa.open_findings} open finding(s)`
+                : d.qa.browser.why}>
+          <Badge tone={TONE[d.qa.state] ?? "muted"}>{word(d.qa.state)}</Badge>
+        </Chip>
+        <span className="spacer" />
+        <Link to="/admin/ops">Operations →</Link>
       </div>
     </>
   );

@@ -8208,42 +8208,196 @@ def test_the_command_centre_is_one_request():
     check("warnings is a list", isinstance(body.get("warnings"), list), True)
 
 
-def test_the_command_centre_ops_blocks_are_four_cells_not_one():
-    """Reported with a screenshot: three quarters of the home page empty.
+def test_the_operations_answers_are_one_line_not_four_panels():
+    """Reported twice with screenshots, the second time as "looks ugly".
 
-    SS5's four operations panels were mounted inside ONE `.widget`:
+    SS5's four questions -- is anything wrong, is it covered, are alerts
+    reaching anybody, did it repair itself -- were given four PANELS on the
+    home page. Measured at 2000px with `OPS_ENABLED` unset, which is
+    production: 671px, a whole screen, above the alerts and deployments the
+    page exists for, spent on "off", "not configured" and three zeros.
+    ALERT DELIVERY alone was 499px to show four numbers.
 
-        <div className="widget w-needs"><CommandOps /></div>
+    The first attempt at this made it WORSE -- the four panels were laid out
+    as four grid cells, so NEEDS YOU became a full-width box holding one
+    sentence. The owner's answer was that the page had been better before
+    any of it existed.
 
-    `.widget-grid` is `repeat(auto-fill, minmax(min(100%, 440px), 1fr))`, so
-    on the reporter's 1990px screen that is a three-column grid -- and all
-    four panels stacked down the first 440px column with the other two
-    columns blank from the top of the page down to the quick actions.
-    Nothing errored, nothing logged, and the only way to see it was to look.
-
-    Two facts, because two things were wrong: the component emits one cell
-    per panel, and the page no longer wraps the lot in a cell of its own.
+    One strip of chips now, each linking to the page that owns the fact.
+    NEEDS YOU is still first and may still take a whole panel, but only when
+    it has rows in it: an empty one is a RESULT, and a result is a word.
     """
     import io
     import re
-    page = io.open("dashboard/web/src/pages/Overview.tsx",
-                   encoding="utf-8").read()
-    comp = io.open("dashboard/web/src/components/CommandOps.tsx",
-                   encoding="utf-8").read()
-    check("the page does not put all four blocks in one cell",
-          bool(re.search(r'<div className="widget[^"]*"><CommandOps', page)),
-          False)
-    cells = re.findall(r'className="widget (w-ops-[a-z]+)"', comp)
-    check("each block is its own grid cell", len(cells), 4)
-    check("and each cell has its own name", len(set(cells)), 4)
-    panels = re.findall(r'<Panel title="([^"]+)"', comp)
-    check("one cell per panel", len(panels), len(cells))
+    comp = _tsx_code("dashboard/web/src/components/CommandOps.tsx")
+    page = _tsx_code("dashboard/web/src/pages/Overview.tsx")
+
+    # No `<Panel>` at all. The four boxes are the thing that was wrong, and
+    # a component that can still build one will grow them back.
+    check("the four panels are gone", "<Panel" in comp, False)
+    check("and it does not import Panel", re.search(r"\bPanel\b,", comp), None)
+    # Four states, one shape: loading, failed-read, switched-off, and the
+    # live one. Counting them would just pin the number; what matters is
+    # that every one of them is the strip and none of them is a panel.
+    check("the answers are one strip", 'className="sysbar' in comp, True)
+
+    # The panel that remains is the one that can say "go and do something",
+    # and it is behind a guard that counts rows. An unconditional one is the
+    # full-width box holding one sentence that was reported.
+    ny = re.search(
+        r'needs\.length > 0 && \(\s*<section className="panel needs-you"', comp)
+    check("needs-you is a panel only when it has rows", bool(ny), True)
+    check("and it is still the first thing rendered",
+          comp.index("needs-you") < comp.index('className="sysbar">'), True)
+
+    # It is NOT a grid cell any more. As one it was placed by the packer and
+    # sized by the grid; as a block it is as tall as its own content.
+    check("the strip is not wrapped in a grid",
+          bool(re.search(r'widget-grid[^"]*"[^>]*>\s*<CommandOps', page)), False)
+
     css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
-    # NEEDS YOU is the only block here that can say "go and do something",
-    # and a quarter-width box between two counters is where that gets missed.
-    check("needs-you takes the whole row",
-          bool(re.search(r"[.]w-ops-needs[^{]*[{][^}]*grid-column:[ ]*1[ ]*/[ ]*-1",
-                         css)), True)
+    bar = re.search(r"\n\.sysbar \{([^}]*)\}", css)
+    check("the strip has a rule", bool(bar), True)
+    if bar:
+        # Wrapping is what makes it one line on a desktop and three on a
+        # phone instead of a horizontal scroll.
+        check("and it wraps rather than overflowing",
+              "flex-wrap: wrap" in bar.group(1), True)
+
+
+def test_a_quiet_panel_says_nothing_happened_never_nothing_was_read():
+    """The layout must not be able to make a broken system look calm.
+
+    A panel whose whole content is one grey sentence costs 122px of header
+    band, padding, gradient and border. On a quiet day the Command Centre
+    had six of them. `Panel`'s `quiet` prop renders that sentence on one
+    line instead, at 38px -- and the saving is real: the page went from
+    2,497px to 1,768px at 2000px wide.
+
+    The danger is obvious the moment it is written down. "No provider was
+    called in the last hour" is a finding and deserves its line. "Usage
+    could not be read -- UNAVAILABLE" is a FAILED READ, and shrinking it to
+    a quiet grey line is the layout telling the operator everything is fine
+    because the page could not find out. That is this repo's most repeated
+    rule -- never print a claim the data does not support -- arriving in a
+    disguise, as a CSS decision rather than a sentence.
+
+    Two guards, because there are two ways to get it wrong: passing `quiet`
+    from a read that has not landed (the page would announce that nothing
+    happened before asking), and passing it for a read that failed.
+    """
+    import io
+    import re
+    ui = _tsx_code("dashboard/web/src/lib/ui.tsx")
+    page = _tsx_code("dashboard/web/src/pages/Overview.tsx")
+
+    check("Panel has a one-line form", "quiet?: React.ReactNode" in ui, True)
+    check("and it is a distinct class the CSS can size",
+          'className="panel quiet"' in ui, True)
+    # It keeps the freshness chip and the link: a line that cannot say how
+    # old it is, or where to go, is a line that has hidden the panel rather
+    # than compressed it.
+    quiet_branch = ui[ui.index('className="panel quiet"'):][:420]
+    check("the quiet line still carries its freshness",
+          "Freshly" in quiet_branch, True)
+    check("and still carries its link", "panel-actions" in quiet_branch, True)
+
+    # Every `quiet={...}` on the home page, up to the closing `}>`.
+    uses = re.findall(r"quiet=\{(.*?)\n\s*: undefined\}>", page, re.S)
+    check("the home page uses it", len(uses) >= 5, True)
+    for u in uses:
+        one = " ".join(u.split())
+        name = one[:54]
+        # LANDED. `d`/`alerts.data` is null until the read answers, so the
+        # guard is what stops a page that has not asked yet from saying
+        # nothing happened.
+        check(f"guarded by a landed read: {name}",
+              bool(re.search(r"\b(d|\w+\.data) &&", one)), True)
+        # And never for a read that failed. These are the exact words the
+        # dashboard uses for one.
+        for forbidden in ("UNAVAILABLE", "NOT MEASURED", "could not",
+                          "failed"):
+            check(f"and not for a failed read ({forbidden}): {name}",
+                  forbidden.lower() in one.lower(), False)
+
+    # The two panels whose empty state is a failed or absent MEASUREMENT --
+    # the enrichment queue that has not reported, and the launchpad read --
+    # must not have been given one at all.
+    for never in ("TITLES.queue", "TITLES.launchpads"):
+        block = page[page.index(f"<Panel title={{{never}}}"):][:520]
+        check(f"{never} is never quiet: a missing measurement is not a "
+              f"quiet one", "quiet=" in block, False)
+
+
+def test_the_command_centre_packs_its_cards_without_waiting_for_a_frame():
+    """Both halves of this were caught in the browser, not in review.
+
+    `lib/masonry.ts` measures every card and gives it a row span, so a short
+    one does not reserve the height of the tall one beside it -- 1,174px of
+    empty box at 2000px before it existed, out of a 2,497px page.
+
+    It was written twice.
+
+    The first version hung its first pass off `requestAnimationFrame`, and
+    rAF does not fire in a hidden tab. A dashboard left open in a background
+    tab -- the normal case for this page -- got no pass at all: every card
+    kept `grid-row-end: auto` against a 4px track and all ten stacked into
+    forty pixels. A ResizeObserver does not save it either; that delivers at
+    the end of a frame too, and with only those two the cards were spanned
+    from the loading skeleton and OVERLAPPED. Mutations are delivered on the
+    microtask queue, which runs whether or not anything is painting, so the
+    MutationObserver is what makes a background tab correct rather than
+    merely unseen. `lib/perf.ts` made the same mistake with its paint
+    callback one release earlier.
+
+    The second bug was a feedback loop. The two widest tables take two
+    columns, which the stylesheet says with `grid-column: span 2` -- and the
+    packer WRITES `grid-column` when it places a card. Reading the intent
+    back from it found the packer's own "3 / span 2" on the second pass, saw
+    no intrinsic span, and narrowed both tables to a single column. The
+    intent is carried by `--span-cols`, which nothing overwrites.
+    """
+    import io
+    import re
+    src = io.open("dashboard/web/src/lib/masonry.ts", encoding="utf-8").read()
+    code = _tsx_code("dashboard/web/src/lib/masonry.ts")
+
+    check("the packer does not wait for a frame",
+          "requestAnimationFrame" in code, False)
+    check("it watches mutations, which a hidden tab still delivers",
+          bool(re.search(r"MutationObserver", code)), True)
+    check("including content changes, not just added and removed cards",
+          bool(re.search(r"subtree:\s*true", code)
+               and re.search(r"characterData:\s*true", code)), True)
+    # Observing attributes would be the loop: `layout` writes `style` on
+    # these very children.
+    check("and never attributes", "attributes:" in code, False)
+    check("it re-packs when the tab is looked at again",
+          "visibilitychange" in code, True)
+
+    # The intrinsic column span comes from the custom property, never from
+    # the property the packer itself writes.
+    check("the wide-card span is read from --span-cols",
+          "--span-cols" in code, True)
+    check("and not from grid-column, which it writes",
+          bool(re.search(r"getComputedStyle\([^)]*\)\.gridColumn", code)),
+          False)
+
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    # Every rule that widens a CARD -- a child of `.widget-grid`, not some
+    # other grid elsewhere in the file -- has to say so in BOTH forms: the
+    # CSS one for a browser that never runs the packer, and the custom
+    # property for the packer. A rule with only the first silently loses its
+    # width the moment a card is placed.
+    widened = [(sel, body)
+               for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)
+               if "widget-grid" in sel and "grid-column:" in body]
+    check("the widening rules were found", len(widened) >= 1, True)
+    for sel, body in widened:
+        check(f"a widened card declares --span-cols:{sel.strip()[-46:]}",
+              "--span-cols" in body, True)
+    check("the docstring's own file is the one measured",
+          "1,174px" in src, True)
 
 
 def test_the_operations_blocks_ride_on_command_not_a_third_clock():

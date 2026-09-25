@@ -45155,6 +45155,120 @@ def test_no_live_category_disappeared_and_the_screen_matches_the_backend():
           "WHALE_BUY" in page or "FAVORABLE_EVIDENCE" in page, False)
 
 
+def test_a_live_read_never_asks_about_a_subject_it_does_not_have():
+    """Three pages polled with an empty id, found by auditing the dashboard
+    before a migration nobody has approved yet.
+
+    `/users/undefined?days=90` every three minutes, `/learning/scan?run_id=`
+    every minute, `/agent/investigation?id=` every three. Each could only
+    ever 404, each was made on the operator's behalf, and none of them
+    failed loudly enough for anybody to look. `ScanDetail.tsx` had the
+    pattern right the whole time: `skip: !token`.
+    """
+    import io as _io
+    import re
+
+    want = {
+        "UserDetail.tsx": "!id",
+        "LearningScanDetail.tsx": "!runId",
+        "AgentWorkspace.tsx": "!id",
+        # The one that was always correct, kept here so the rule reads as
+        # a rule rather than as three special cases.
+        "ScanDetail.tsx": "!token",
+    }
+    for name, guard in want.items():
+        src = _io.open(f"dashboard/web/src/pages/{name}", encoding="utf-8").read()
+        check(f"{name} skips its read without a subject",
+              f"skip: {guard}" in src, True)
+
+
+def test_the_alpha_feed_does_not_mint_a_new_request_every_render():
+    """`const since = Math.floor(Date.now() / 1000) - span` was computed in
+    the RENDER body and interpolated into the useLive path.
+
+    The live store keys its cache on the path string, so a `since_ts` that
+    moves every second gave every render a new key, a new subscription and
+    a new request, leaving the old entry in the map until eviction. A feed
+    left open leaked requests at render rate while looking like polling.
+
+    The general rule, which is what this actually pins: a clock reading may
+    not reach a useLive path unquantised.
+    """
+    import io as _io
+    import os as _os
+    import re
+
+    src = _io.open("dashboard/web/src/pages/Alpha.tsx", encoding="utf-8").read()
+    check("the window is quantised", "BUCKET" in src, True)
+    check("and no longer read raw into the key",
+          "Math.floor(Date.now() / 1000) - span" in src, False)
+
+    # Nothing else may do it either. A `Date.now()` on the same line as a
+    # template-literal path, or on the line that builds the params it
+    # interpolates, is the shape that caused this.
+    offenders = []
+    for name in sorted(_os.listdir("dashboard/web/src/pages")):
+        if not name.endswith(".tsx"):
+            continue
+        text = _io.open(f"dashboard/web/src/pages/{name}",
+                        encoding="utf-8").read()
+        for call in re.finditer(r"useLive<[^>]*>\(\s*`([^`]*)`", text, re.S):
+            path = call.group(1)
+            for var in re.findall(r"\$\{(\w+)\}", path):
+                # The variable's declaration, if it is in this file.
+                decl = re.search(rf"\b(?:const|let)\s+{var}\s*=\s*([^;]*);",
+                                 text)
+                if decl and "Date.now()" in decl.group(1) \
+                        and "BUCKET" not in decl.group(1):
+                    offenders.append(f"{name}:{var}")
+    check("no page reads an unquantised clock into a live path",
+          sorted(set(offenders)), [])
+
+
+def test_the_dashboard_says_where_a_slow_click_actually_went():
+    """§46 and §47. "It feels slow" is three different problems and they
+    need different work, so the dashboard measures which.
+
+    Written because the measurement contradicted the assumption: route
+    rendering is tens of milliseconds and the server floor is hundreds, so
+    a front-end rewrite would not have moved the number anybody complained
+    about. The panel exists so the next such claim starts from evidence.
+    """
+    import io as _io
+
+    perf = _io.open("dashboard/web/src/lib/perf.ts", encoding="utf-8").read()
+    app = _io.open("dashboard/web/src/App.tsx", encoding="utf-8").read()
+    health = _io.open("dashboard/web/src/pages/Health.tsx",
+                      encoding="utf-8").read()
+
+    check("the shell opens the measurement", "beginNav(" in app, True)
+    # During RENDER, not in an effect: React runs a child's effects before
+    # its parent's, so an effect here reads the counters after the page has
+    # already fetched and attributes zero requests to every navigation.
+    before_effect = app.split("beginNav(", 1)[0]
+    check("during render, not in an effect",
+          before_effect.rstrip().endswith("painted:"), True)
+
+    check("the panel is on Health", "Click latency" in health, True)
+    check("it separates render from the server",
+          all(w in health for w in ("Render", "Slowest API", "Render share")),
+          True)
+
+    # The honesty rules this module has to keep.
+    check("an unpainted navigation is null, never zero",
+          "render_ms: null" in perf, True)
+    check("and is excluded from the median rather than counted as instant",
+          "filter((n): n is number => n !== null)" in perf, True)
+    check("a page that asked for nothing reports no duration",
+          "api.lastEnd === null" in perf, True)
+    check("the settle has a floor, because effects subscribe late",
+          "SETTLE_FLOOR_MS" in perf, True)
+    check("the ring is bounded", "const RING" in perf, True)
+    # §45: nothing leaves the browser.
+    for bad in ("fetch(", "navigator.sendBeacon", "XMLHttpRequest"):
+        check(f"and nothing is sent anywhere ({bad})", bad in perf, False)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

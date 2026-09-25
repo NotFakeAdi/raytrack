@@ -23,7 +23,11 @@ interface D {
 
 export default function UserDetail() {
   const { id } = useParams();
-  const live = useLive<D>(`/users/${id}?days=90`, { interval: REFRESH.slow });
+  // `skip` because :id can be absent. Without it this asked for
+  // `/users/undefined?days=90` on every such render -- a request that
+  // could only ever 404, made on the operator's behalf, every poll.
+  const live = useLive<D>(`/users/${id}?days=90`,
+                          { interval: REFRESH.slow, skip: !id });
 
   return (
     <Body live={live}>

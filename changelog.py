@@ -16,6 +16,38 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.225",
+        "headline": "The dashboard now says where a slow click actually went",
+        "added": [
+            "<b>Click latency, on the Health page.</b> For the last "
+            "twenty-five pages you opened: how long this browser took to "
+            "draw it, how long the server took to answer, how many "
+            "requests it made and how many came from memory. It says in "
+            "words which half the time went to, because "
+            "“the dashboard feels slow” has three different "
+            "causes and they need completely different fixes.",
+        ],
+        "fixed": [
+            "<b>The Alpha feed leaked a request on every redraw.</b> Its "
+            "time window was recalculated from the clock each time the "
+            "page re-rendered, and the live cache is keyed on the exact "
+            "address — so every redraw asked the server again "
+            "instead of reusing the answer it already had.",
+            "<b>Three pages polled for a thing with no name:</b> a user "
+            "page with no user, a scan page with no scan and an "
+            "investigation page with no investigation each asked the "
+            "server anyway, every minute or two, and could only ever get "
+            "a not-found back.",
+        ],
+        "known": [
+            "Measured on the way in: opening a page renders in about 20ms, "
+            "while every request to the server costs roughly a quarter of "
+            "a second before it does any work. Most of what a slow click "
+            "costs is the server answering, not the dashboard drawing — "
+            "the new panel shows the split on your own connection.",
+        ],
+    },
+    {
         "version": "2026.09.25.224",
         "headline": "The alerts you already get can now be routed, and the "
                     "screen says which kinds can actually fire",

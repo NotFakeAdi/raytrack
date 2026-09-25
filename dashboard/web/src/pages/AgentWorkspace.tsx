@@ -128,8 +128,9 @@ function FactTable({ rows }: { rows: Fact[] }) {
 
 export default function AgentWorkspace() {
   const [id] = useUrlState<string>("id", "");
+  // As UserDetail: no id, no request. `ScanDetail.tsx` is the pattern.
   const live = useLive<Doc>(`${API}/investigation?id=${id}`,
-                            { interval: REFRESH.slow });
+                            { interval: REFRESH.slow, skip: !id });
 
   return (
     <>

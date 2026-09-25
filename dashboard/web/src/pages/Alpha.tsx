@@ -90,7 +90,21 @@ export default function Alpha() {
   const { paused, setPaused } = useRefresh();
   const reviewed = useReviewed("alpha");
 
-  const since = Math.floor(Date.now() / 1000) - span;
+  // Quantised to five minutes, and that is the whole point.
+  //
+  // `Date.now()` here is read during RENDER, so `since_ts` moved every
+  // second -- and the live store keys its cache on the PATH STRING. Every
+  // render therefore minted a new key, a new subscription and a new
+  // request, and left the old entry sitting in the map until the five
+  // minute eviction. A feed page left open was a slow request leak that
+  // looked exactly like polling.
+  //
+  // Five minutes because that matches the eviction window: the key now
+  // changes at most as often as a dead entry is collected, and "the last
+  // N hours" is still accurate to within five minutes, which for an alpha
+  // feed it comfortably is.
+  const BUCKET = 300;
+  const since = Math.floor(Date.now() / 1000 / BUCKET) * BUCKET - span;
   const p = new URLSearchParams({ limit: "80", since_ts: String(since) });
   if (chain) p.set("chain", chain);
   if (kind) p.set("kind", kind);

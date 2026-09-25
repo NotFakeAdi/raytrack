@@ -102,8 +102,10 @@ const asPct = (v: number | null | undefined) =>
 export default function LearningScanDetail() {
   const [params] = useSearchParams();
   const runId = params.get("run_id") ?? "";
+  // Polled `?run_id=` with no value every 60s before this. A read with
+  // no subject is not a read of anything.
   const live = useLive<Doc>(`${API}/scan?run_id=${runId}`,
-                            { interval: REFRESH.steady });
+                            { interval: REFRESH.steady, skip: !runId });
 
   return (
     <>

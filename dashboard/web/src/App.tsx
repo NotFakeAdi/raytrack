@@ -25,6 +25,7 @@ import EventCentre from "./components/EventCentre";
 import SearchBox from "./components/SearchBox";
 import StatusBar from "./components/StatusBar";
 import WorkspaceTabs from "./components/WorkspaceTabs";
+import { beginNav } from "./lib/perf";
 
 type Density = "compact" | "normal" | "dense";
 const DENSITY_KEY = "raytrack.density";
@@ -129,6 +130,26 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
   }, [drawer]);
 
   const narrow = collapsed === "1";
+
+  // §46: what the click actually cost.
+  //
+  // Opened during RENDER, not in an effect. React runs a child's effects
+  // BEFORE its parent's, so a `useEffect` here fired after the page's own
+  // `useLive` calls had already subscribed and dispatched -- the request
+  // counters were read too late and every navigation was attributed zero
+  // requests while the tab was plainly making them. The shell renders
+  // before any of its children, so this is the last moment that is still
+  // "before the click did anything".
+  const navRef = useRef<{ path: string; painted: () => void } | null>(null);
+  if (navRef.current?.path !== loc.pathname) {
+    navRef.current = { path: loc.pathname, painted: beginNav(loc.pathname) };
+  }
+  useEffect(() => {
+    const done = navRef.current?.painted;
+    if (!done) return;
+    const raf = requestAnimationFrame(() => requestAnimationFrame(done));
+    return () => cancelAnimationFrame(raf);
+  }, [loc.pathname]);
 
   return (
     <div className={`shell density-${density} ${narrow ? "nav-collapsed" : ""} ${drawer ? "drawer-open" : ""}`}>

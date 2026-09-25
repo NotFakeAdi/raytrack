@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { REFRESH, liveResources, liveStats, useLive } from "../lib/refresh";
+import { navSamples, navSummary } from "../lib/perf";
 import {
   Badge, Body, Chain, Dot, Freshly, Missing, Panel, Stat, Table, num,
 } from "../lib/ui";
@@ -263,6 +264,73 @@ export default function Health() {
                 />
               </Panel>
             </div>
+
+            {/* Part 46: what a click cost, split so the answer is actionable.
+                A page that feels slow is one of three different problems and
+                they need different work; this says which. */}
+            <Panel title="Click latency"
+                   note="Measured in this tab. Render is this browser building the page; the rest is waiting for the server.">
+              {(() => {
+                const sum = navSummary();
+                const rows = navSamples();
+                if (!rows.length)
+                  return (
+                    <p className="empty">
+                      Nothing measured yet. Click through a few pages and come
+                      back — this records the last {25} navigations in memory
+                      and keeps none of it.
+                    </p>
+                  );
+                return (
+                  <>
+                    <div className="stats" style={{ marginBottom: 10 }}>
+                      <Stat label="Render" big
+                            value={sum.render_p50 != null ? `${sum.render_p50}ms` : "—"}
+                            hint="median, click to painted" />
+                      <Stat label="To data" big
+                            value={sum.data_p50 != null ? `${sum.data_p50}ms` : "—"}
+                            hint={sum.data_p95 != null ? `p95 ${sum.data_p95}ms` : "not settled yet"}
+                            tone={sum.data_p50 != null && sum.data_p50 > 1500 ? "warn" : undefined} />
+                      <Stat label="Slowest API"
+                            value={sum.api_p50 != null ? `${sum.api_p50}ms` : "—"}
+                            hint="median of the slowest call per navigation"
+                            tone={sum.api_p50 != null && sum.api_p50 > 500 ? "warn" : undefined} />
+                      <Stat label="Render share"
+                            value={sum.render_share != null ? `${Math.round(sum.render_share * 100)}%` : "—"}
+                            hint="of the wait spent in this browser" />
+                      <Stat label="Requests a click"
+                            value={sum.requests_avg != null ? sum.requests_avg : "—"}
+                            hint={sum.cache_rate != null
+                              ? `${Math.round(sum.cache_rate * 100)}% answered from memory`
+                              : undefined} />
+                    </div>
+                    <p className="note">{sum.verdict}</p>
+                    <Table
+                      dense
+                      head={["Route", "Render", "To data", "Requests",
+                             "From memory", "Slowest call"]}
+                      rows={rows.map((r) => [
+                        <code key="r">{r.route.replace("/admin/", "") || "home"}</code>,
+                        r.render_ms != null ? `${r.render_ms}ms` : "—",
+                        r.data_ms != null
+                          ? <span key="d" className={r.data_ms > 1500 ? "warn" : ""}>{r.data_ms}ms</span>
+                          : <span key="d" className="muted">still waiting</span>,
+                        num(r.requests),
+                        r.cached + r.coalesced
+                          ? num(r.cached + r.coalesced)
+                          : <span key="c" className="muted">0</span>,
+                        r.slowest_api_ms != null
+                          ? <span key="s" title={r.slowest_api ?? ""}>
+                              {r.slowest_api_ms}ms <i className="muted">{r.slowest_api}</i>
+                            </span>
+                          : <span key="s" className="muted">no request</span>,
+                      ])}
+                      empty="Nothing measured yet."
+                    />
+                  </>
+                );
+              })()}
+            </Panel>
 
             <Panel title="This dashboard"
                    note="Requests this browser tab made to RayTrack's own API. The dashboard never calls a provider directly.">

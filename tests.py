@@ -9,10 +9,43 @@ file is not coverage, it is a list of things that were wrong once and are not
 allowed to be wrong again quietly. When something new goes wrong, the fix comes
 with a line here.
 """
+import atexit
 import os
+import shutil
 import sys
 import tempfile
 import time
+
+
+def _tracked_mkdtemp(_real=tempfile.mkdtemp, _made=[]):
+    """`mkdtemp`, but the directory is removed when the run ends.
+
+    There are 140 `tempfile.mkdtemp()` calls in this file -- a fresh store
+    per test that needs one, which is right -- and not one of them cleaned
+    up. Measured on the machine this was found on: **136,439 directories
+    and 64 GB of abandoned SQLite files**, one per store per run since the
+    4th of September, and the disk filled up mid-suite. The failure is
+    brutal and completely misleading: 310 tests "fail" at once, none of
+    them for their own reason, because `sqlite3` cannot write.
+
+    Patched here rather than at the 140 call sites, for the same reason
+    anything else in this repo gets one implementation: 140 edits is 140
+    chances to miss one, and the next `mkdtemp` somebody writes is covered
+    without them having to know about this.
+
+    `ignore_errors` because a store whose connection is still open cannot
+    be removed on Windows, and a test suite that has already reported its
+    result must not then fail at the door over housekeeping.
+    """
+    path = _real()
+    _made.append(path)
+    if len(_made) == 1:
+        atexit.register(
+            lambda: [shutil.rmtree(p, ignore_errors=True) for p in _made])
+    return path
+
+
+tempfile.mkdtemp = _tracked_mkdtemp
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
 os.environ.setdefault("TELEGRAM_BOT_TOKEN", "test")

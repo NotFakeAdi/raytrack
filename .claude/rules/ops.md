@@ -157,6 +157,25 @@ picked up the next `to="/admin/..."` it found.
 runner is `python -m ops.qa_agent`, outbound only, and it sends findings as
 text — the server evaluates nothing it receives and stores no image bytes.
 
+## The Command Centre's operations line
+
+Four panels -- NEEDS YOU, coverage, delivery, self-heal -- took 671px at
+2000px to say "off", "not configured" and three zeros, above the content the
+home page exists for. They are ONE strip of chips (`.sysbar`) now, 41px, and
+NEEDS YOU becomes a real panel only when it has rows. Nothing was dropped:
+every number is a click away on `/admin/ops`, which owns it.
+
+`ops/summary.py` is the trimmed section `/command` carries, selected out of
+the same functions the Operations page reads so the two cannot disagree. It
+is cached on its own longer clock inside `_command_centre`, because building
+it asks every registered worker for its health and the shape of the
+machinery does not move in the fifteen seconds the counters do.
+
+**`read_failed` is not `enabled: false`.** A failed read and a switched-off
+layer both arrive as zeros, and the strip said "operations off -- nothing is
+being supervised" for both. One is a decision somebody made; the other is
+this module failing.
+
 ## Sidebar budget
 
 Five groups, at most four primary entries each, no two pages sharing a title.

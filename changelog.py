@@ -16,6 +16,43 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.238",
+        "headline": "RayTrack 2.0: the wallet-first engine",
+        "added": [
+            "<b>Tracked wallets are now the primary thing RayTrack "
+            "watches.</b> When one of them buys a contract, that token is "
+            "watched automatically — no <code>/watch</code> needed, "
+            "nothing to set up. More tracked wallets buying the same token "
+            "join that one watch rather than starting new ones, so five "
+            "wallets in a token is one prominent card with the total "
+            "capital behind it, not five identical messages.",
+            "<b>Watches look after themselves.</b> Each is reconsidered on "
+            "a schedule and either extended with a stated reason, marked "
+            "at 2x/5x/10x/20x, or archived with an outcome. A token with "
+            "no tracked wallet and nothing happening is archived without "
+            "costing a single market lookup.",
+            "<b>Wallets are measured, then judged — never the other way "
+            "round.</b> New wallets get seven days of observation, and a "
+            "thin sample is held rather than decided: one loss is never "
+            "enough to retire, one big win never enough to promote.",
+            "<b>Winners are excavated.</b> When a watched token runs, the "
+            "earliest buyers in our own records become candidates — but "
+            "only wallets that turn up early in several winners, and a "
+            "candidate is a proposal with its evidence attached, never an "
+            "automatic follow.",
+            "<b>Importing wallets tells you exactly what it refused</b> "
+            "and why, line by line, because a wallet silently dropped is "
+            "one you believe is tracked and is not.",
+        ],
+        "known": [
+            "The new alert categories are configurable but deliberately "
+            "send nothing yet. Your existing whale, fresh-wallet and "
+            "dormant alerts describe the same trades, and two cards for "
+            "one buy is how a channel gets muted — so who sends what is "
+            "settled first, in writing, before anything is switched on.",
+        ],
+    },
+    {
         "version": "2026.09.25.237",
         "headline": "RayTrack 2.0: the product objective is now written down",
         "added": [

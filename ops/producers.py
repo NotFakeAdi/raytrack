@@ -573,6 +573,46 @@ WIRED: dict = {
 }
 
 NOT_WIRED: dict = {
+    # RayTrack 2.0. The engine computes all of these -- `wallet_alpha`
+    # returns the decision, `watch_evaluator` raises the milestone,
+    # `wallet_import` makes the candidate -- and NOTHING DISPATCHES THEM
+    # YET. Marked DECLARED rather than LIVE precisely because of what
+    # happened last time: nineteen categories were asserted LIVE because
+    # the intelligence existed while nothing called `delivery.dispatch`,
+    # so every one was routeable and silent.
+    #
+    # Wiring a producer is the remaining step, and section 31 makes it a
+    # careful one: the legacy wallet-alert path already delivers
+    # WHALE_BUY, FRESHIE_BUY and DORMANT_REENTRY for the same trades, so
+    # a producer here must send what those do NOT -- the tracked-wallet
+    # view -- and the parity test comes before the switch, never after.
+    c.TRACKED_WALLET_BUY:
+        "services/wallet_alpha.observe_trade returns the decision "
+        "(tracked, watch, wallets on token, capital) but sends nothing; "
+        "no producer dispatches it yet",
+    c.MULTIPLE_WALLET_BUY:
+        "the aggregate exists on the watch (tracked_wallets, "
+        "tracked_capital_usd) and is deliberately ONE card rather than "
+        "one per wallet; no producer dispatches it yet",
+    c.TOKEN_MILESTONE:
+        "watch_evaluator raises it and token_watches records it once per "
+        "milestone; no producer dispatches it yet",
+    c.WINNER_DISCOVERED:
+        "a watch reaching 10x becomes status WINNER; no producer yet",
+    c.EARLY_BUYER_DISCOVERED:
+        "wallet_import.excavate stores the buyers; no producer yet",
+    c.NEW_WALLET_CANDIDATE:
+        "wallet_import.propose_from_winners writes the candidate with its "
+        "evidence; no producer dispatches it yet",
+    c.WALLET_PROMOTED:
+        "wallet_lifecycle_events records every promotion with its "
+        "evidence; no producer dispatches it yet",
+    c.WALLET_RETIRED:
+        "as WALLET_PROMOTED",
+    c.MID_TERM_SIGNAL:
+        "section 28 defines it; nothing computes a mid-term state yet",
+    c.LONG_TERM_SIGNAL:
+        "as MID_TERM_SIGNAL",
     c.BUNDLE_LIKE:
         "audit/coordination.py finds bundle-like groups, but only inside a "
         "/scan a person asked for. It is a read of one snapshot with no "

@@ -8523,6 +8523,67 @@ def test_a_wallet_is_measured_over_what_can_be_measured():
           U.metrics("solana", W, "all")["sample"] >= 3, True)
 
 
+def test_no_alert_category_has_two_delivery_owners():
+    """Section 31, which the specification marks CRITICAL.
+
+    The legacy wallet-alert path already sends a Telegram card when a judge
+    sees a whale, a fresh wallet or a dormant re-entry. The wallet-first
+    engine observes THE SAME TRADES. Switch on a second route without
+    deciding who owns what and the operator gets two cards for one buy,
+    from two systems that each believe they are the only one -- which
+    trains them to mute the channel, and a muted channel loses the alerts
+    that mattered.
+
+    So: the ten new categories are DECLARED, not LIVE. They are routeable
+    and configurable and the screen says "no producer yet", which is the
+    honest version of a switch that would otherwise do nothing.
+
+    This is not caution for its own sake. Nineteen categories were once
+    asserted LIVE because the underlying intelligence existed, while
+    nothing outside `ops/` called `delivery.dispatch` -- so all nineteen
+    were routeable and permanently silent. `registry()` derives the state
+    now, and this test holds the new ones to it.
+    """
+    import io
+    from ops import contract as c, producers
+    reg = producers.registry()
+
+    NEW = (c.TRACKED_WALLET_BUY, c.MULTIPLE_WALLET_BUY, c.TOKEN_MILESTONE,
+           c.WINNER_DISCOVERED, c.EARLY_BUYER_DISCOVERED,
+           c.NEW_WALLET_CANDIDATE, c.WALLET_PROMOTED, c.WALLET_RETIRED,
+           c.MID_TERM_SIGNAL, c.LONG_TERM_SIGNAL)
+    for cat in NEW:
+        check(f"{cat} is routeable", cat in reg, True)
+        check(f"{cat} is in a family", cat in c.FAMILY_OF, True)
+        check(f"{cat} does not claim to fire", reg[cat]["state"], c.DECLARED)
+        check(f"{cat} says why not", bool(reg[cat]["why"]), True)
+
+    # The legacy owners keep their categories, untouched.
+    for cat in (c.WHALE_BUY, c.FRESHIE_BUY, c.DORMANT_REENTRY):
+        check(f"{cat} is still owned by the legacy path",
+              reg[cat]["state"], c.LIVE)
+        check(f"and {cat} gained no second producer",
+              "wallet_alpha" in (reg[cat]["producer"] or ""), False)
+
+    # Nothing in the wallet-first engine sends anything. The decision is
+    # returned; delivery belongs to whoever is given the category.
+    for mod in ("services/wallet_alpha.py", "services/watch_evaluator.py",
+                "services/wallet_import.py", "services/wallet_evaluator.py"):
+        src = io.open(mod, encoding="utf-8").read()
+        check(f"{mod} dispatches nothing",
+              "delivery.dispatch" in src or "DEL.dispatch" in src, False)
+        check(f"{mod} sends no Telegram message",
+              "sendMessage" in src, False)
+
+    # The overlap is documented rather than left to be discovered.
+    doc = io.open("docs/ALERT_OWNERSHIP.md", encoding="utf-8").read()
+    check("the ownership table exists", len(doc) > 500, True)
+    check("and names the one real overlap",
+          "TRACKED_WALLET_BUY" in doc and "WHALE_BUY" in doc, True)
+    check("and says parity comes before the switch",
+          "parity" in doc.lower(), True)
+
+
 def test_import_says_exactly_what_it_refused():
     """Section 5. An import of four hundred wallets is fed from a paste
     box, so malformed lines are the NORMAL case, not the exception.

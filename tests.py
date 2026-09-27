@@ -8224,6 +8224,144 @@ def _dashboard_sources():
                 yield os.path.join(base, f)
 
 
+def _universe_sandbox():
+    """A migrated store of its own, so these never touch a real one."""
+    import importlib
+    import os
+    import tempfile
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate, universe
+    importlib.reload(migrate)
+    importlib.reload(universe)
+    migrate.migrate()
+    return e, universe
+
+
+def test_the_wallet_universe_keeps_its_promises():
+    """RayTrack 2.0, sections 4-6. The wallet universe is the new primary
+    tracked domain, and four things about it are load-bearing.
+
+    IMPORT IS IDEMPOTENT (section 5). An import run twice is one wallet,
+    by database constraint rather than by the caller remembering.
+
+    MEMBERSHIP IS NOT LIVENESS. A RETIRED wallet is still in the universe
+    and must not be streamed or alerted on. Conflating the two is how a
+    wallet somebody deliberately retired keeps sending cards.
+
+    A RE-IMPORT MUST NOT DEMOTE. Somebody re-uploading their CSV cannot be
+    allowed to drag a PROMOTED wallet back to SEED -- the status is the
+    product's opinion, and the CSV has no opinion.
+
+    EVERY MOVE RECORDS WHY. Section 23 requires the evidence, and six
+    months later "why is this wallet tracked" is the only question anyone
+    asks. A status column answers "what" and never "why".
+    """
+    e, U = _universe_sandbox()
+    A = "GgaB6wR2wnQ1pLcVe8kXsT4hMzD7yNfB3JqWxA5Ub"
+
+    U.upsert_wallet("solana", A, name="alpha1", source="manual")
+    U.upsert_wallet("solana", A)
+    check("importing twice is one wallet", len(U.wallets()), 1)
+    check("and the name survives the second import",
+          U.get_wallet("solana", A)["name"], "alpha1")
+
+    check("a SEED wallet is streamed", U.is_tracked("solana", A), True)
+    U.set_wallet_status("solana", A, U.PROMOTED, why="three winners")
+    check("so is a PROMOTED one", U.is_tracked("solana", A), True)
+
+    U.upsert_wallet("solana", A, name="alpha1")
+    check("a re-import does NOT demote a promoted wallet",
+          U.get_wallet("solana", A)["status"], U.PROMOTED)
+
+    U.set_wallet_status("solana", A, U.RETIRED, why="weak sample",
+                        evidence={"trades": 4})
+    check("a RETIRED wallet is NOT streamed", U.is_tracked("solana", A), False)
+    check("but it is still in the universe", len(U.wallets()), 1)
+    check("and still findable", bool(U.get_wallet("solana", A)), True)
+    ev = U.lifecycle("solana", A)
+    check("every move is recorded", len(ev), 2)
+    check("with the state it came from", ev[0]["from_status"], U.PROMOTED)
+    check("and why", "weak sample" in (ev[0]["why"] or ""), True)
+
+    check("the webhook sync sees no retired wallet",
+          U.tracked_addresses("solana"), [])
+
+
+def test_a_token_watch_accumulates_instead_of_duplicating():
+    """Sections 7-10. The worked example from the specification itself.
+
+    ONE WATCH PER TOKEN. A token bought by a tracked wallet and then
+    manually watched is one watch carrying two reasons -- not two that both
+    evaluate it and both alert. The UNIQUE constraint guarantees it, because
+    there are several callers and only one can be checked by reading a file.
+
+    THE BASELINE IS WRITTEN ONCE. `first_mc` is what every multiple is
+    measured against; a later market read overwriting it would silently
+    reset every milestone the token had reached.
+
+    FIVE WALLETS ARE ONE CARD. Section 10's example, verbatim: five tracked
+    wallets, $6,100 of tracked capital, one prominent token -- not five
+    identical Telegram alerts.
+    """
+    e, U = _universe_sandbox()
+    TOK = "DvdmEnztCmXwBnAbedD48XVGZJSxq31zNvNyi1tXdpump"
+
+    wid = U.open_watch("solana", TOK, reason=U.TRACKED_WALLET_BUY,
+                       symbol="pill", mc=140_000)
+    wid2 = U.open_watch("solana", TOK, reason=U.MANUAL_WATCH, mc=999_999)
+    check("the same token is one watch", wid, wid2)
+    check("and one row", len(U.watches()), 1)
+    check("the first market cap is the baseline, kept",
+          U.get_watch("solana", TOK)["first_mc"], 140_000.0)
+
+    for i, (w, usd, mc) in enumerate(
+            [("A", 800, 140_000), ("B", 1200, 155_000), ("C", 450, 175_000),
+             ("D", 3000, 210_000), ("E", 650, 260_000)]):
+        U.join_watch(wid, "solana", TOK, w * 8, usd=usd, mc=mc, ts=1000 + i)
+    w = U.get_watch("solana", TOK)
+    check("five tracked wallets", w["tracked_wallets"], 5)
+    check("and the total capital the card shows",
+          w["tracked_capital_usd"], 6100.0)
+    check("the first buyer is remembered",
+          w["first_tracked_wallet"], "A" * 8)
+
+    # A redelivered webhook must not double the capital. Helius redelivers.
+    U.join_watch(wid, "solana", TOK, "A" * 8, usd=800, mc=140_000, ts=1000)
+    w = U.get_watch("solana", TOK)
+    check("a repeat buy does not add a sixth wallet", w["tracked_wallets"], 5)
+    check("and the first buy is not overwritten",
+          U.watch_wallets("solana", TOK)[0]["first_buy_usd"], 800.0)
+
+    r = U.update_market(wid, mc=1_400_000)
+    check("10x is detected", r.get("new_milestone"), "10x")
+    check("and the watch becomes a WINNER",
+          U.get_watch("solana", TOK)["status"], U.WINNER)
+    r2 = U.update_market(wid, mc=1_400_000)
+    check("the same milestone does not fire twice",
+          r2.get("new_milestone"), None)
+
+    # Unknown is not zero: no baseline means no multiple, never 1.0.
+    wid3 = U.open_watch("solana", "So11111111111111111111111111111111111111112",
+                        reason=U.RADAR_DISCOVERY)
+    r3 = U.update_market(wid3, mc=None)
+    check("no baseline means no multiple", r3.get("multiple"), None)
+    check("and no milestone is announced", r3.get("milestone"), None)
+
+    U.archive_watch(wid, "WINNER", "48h elapsed")
+    # The row survives; only its state changed. Counting every watch would
+    # also count the radar one opened above, which is a different question.
+    check("archiving does not delete", bool(U.get_watch("solana", TOK)), True)
+    check("it is archived, not gone",
+          U.get_watch("solana", TOK)["status"], U.ARCHIVED)
+    check("the outcome is kept", U.get_watch("solana", TOK)["outcome"],
+          "WINNER")
+    kinds = [x["kind"] for x in U.watch_history(wid)]
+    check("and the history holds the whole story",
+          {"opened", "milestone", "archived"} <= set(kinds), True)
+
+
 def test_the_product_objective_has_one_canonical_home():
     """RayTrack 2.0 is a wallet-first alpha engine, and that statement has
     to live in exactly one place.
@@ -15388,13 +15526,46 @@ def test_nothing_logs_or_stores_a_secret():
     from ai import claude
     from data import schema
 
-    # No table has a column that could hold one.
+    # No table has a COLUMN that could hold one.
+    #
+    # Checked against the column NAMES, not the whole DDL. The substring
+    # form failed on `status TEXT_ NOT NULL DEFAULT 'SEED'` -- a lifecycle
+    # value in the wallet universe, not a key column -- and the fix is to
+    # test what the sentence above actually says rather than to shorten the
+    # banned list. A column called `wallet_seed` is still caught; the word
+    # appearing in a comment or a default value is not a column.
+    import re
+
+    def _columns(ddl: str) -> list[str]:
+        body = ddl[ddl.index("(") + 1:ddl.rindex(")")]
+        out = []
+        for line in body.splitlines():
+            line = line.strip()
+            if not line or line.startswith("--"):
+                continue
+            first = line.split()[0].lower()
+            if first in ("unique", "primary", "foreign", "check", "constraint"):
+                continue
+            out.append(first)
+        return out
+
     for name, ddl in schema.TABLES.items():
+        cols = _columns(ddl)
         for banned in ("private_key", "secret", "seed", "mnemonic", "password",
-                       "api_key", "token TEXT"):
-            if banned == "token TEXT":
-                continue          # `token` here is a contract address column
-            check(f"{name} has no {banned} column", banned in ddl.lower(), False)
+                       "api_key"):
+            hit = [c for c in cols if banned in c]
+            check(f"{name} has no {banned} column", hit, [])
+        # `token` is a contract address here, so the name alone is fine --
+        # but a column that pairs it with a secret word is not.
+        check(f"{name} has no auth token column",
+              [c for c in cols if c in ("auth_token", "bot_token",
+                                        "access_token", "admin_token")], [])
+
+    # The check above must still catch a real one.
+    _probe = chr(10).join(["CREATE TABLE x (", "  id PK_,",
+                           "  wallet_seed TEXT_", ")"])
+    check("and it would catch wallet_seed",
+          [c for c in _columns(_probe) if "seed" in c], ["wallet_seed"])
 
     # Health reports booleans, not values.
     h = claude.health()

@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 39
+SCHEMA_VERSION = 40
 
 
 # --------------------------------------------------------------- reference --
@@ -2624,7 +2624,330 @@ CREATE TABLE IF NOT EXISTS ops_qa_findings (
 )"""
 
 
+# ---------------------------------------------------------------------------
+# RayTrack 2.0 -- the wallet-first alpha engine.  docs/RAYTRACK_OBJECTIVE.md
+# ---------------------------------------------------------------------------
+#
+# ADDITIVE, and deliberately so. None of this replaces a table: `trades` stays
+# the canonical trade record, `wallets` stays the identity registry, and
+# `wallet_status` keeps its own vocabulary for the old wallet screens. The
+# specification is explicit -- prefer existing canonical data, do not create a
+# duplicate copy of a trade -- so nothing here stores a trade. What these
+# tables hold is the PRODUCT's view: who is tracked and why, which tokens that
+# made interesting, and what happened next.
+#
+# Two rules run through all of it:
+#
+#   * PROVENANCE OVER SCORES. Every promotion, retirement, watch and candidate
+#     records WHY, on what evidence, from which state. "Do not reduce this to
+#     one opaque wallet score" is a requirement, not a preference: an operator
+#     who cannot see why a wallet is tracked cannot correct it.
+#   * ARCHIVED IS NOT DELETED. Every lifecycle here ends in a state, never in
+#     a DELETE. History is the product.
+
+# The wallet universe: who is tracked, how they got here, and what state they
+# are in. Identity still lives in `wallets`; this is the PRODUCT's opinion of
+# that wallet.
+#
+# Separate from `wallet_status` on purpose. That table has its own vocabulary
+# and its own screens, and overloading it would mean one column meaning two
+# things depending on who wrote it -- the exact drift `audit/worth.py` exists
+# to prevent, one table further down.
+TABLES["wallet_universe"] = """
+CREATE TABLE IF NOT EXISTS wallet_universe (
+  chain             TEXT_ NOT NULL,
+  address           TEXT_ NOT NULL,
+  name              TEXT_,
+  -- SEED | TRACKING | PROBATION | PROMOTED | PAUSED | RETIRED
+  status            TEXT_ NOT NULL DEFAULT 'SEED',
+  -- manual | import | discovery | archaeology | legacy
+  source            TEXT_ NOT NULL DEFAULT 'manual',
+  first_observed    INT_,
+  last_observed     INT_,
+  tracking_started_at INT_,
+  probation_until   INT_,
+  promoted_at       INT_,
+  retired_at        INT_,
+  paused_at         INT_,
+  -- Where this wallet came from, when it was found rather than given.
+  found_via_token   TEXT_,
+  found_reason      TEXT_,
+  added_by          INT_,
+  notes             TEXT_,
+  created_at        INT_ NOT NULL,
+  updated_at        INT_ NOT NULL,
+  UNIQUE (chain, address)
+)"""
+
+# Measured wallet performance, one row per window.
+#
+# NOT on the universe row. A metric is a measurement with a window and a
+# sample, and folding it into the identity row would make "win rate" a fact
+# about the wallet rather than a fact about a window of its history -- which
+# is how a wallet with three trades ends up next to one with three hundred.
+# `sample` and `coverage` are stored beside every figure for the same reason.
+TABLES["wallet_metrics"] = """
+CREATE TABLE IF NOT EXISTS wallet_metrics (
+  chain             TEXT_ NOT NULL,
+  address           TEXT_ NOT NULL,
+  -- recent | 7d | 30d | all
+  -- NOT `window`: that is a reserved word in Postgres, and this store is
+  -- written once in SQLite's spelling and translated. See data-store.md.
+  span              TEXT_ NOT NULL,
+  trades            INT_ NOT NULL DEFAULT 0,
+  buys              INT_ NOT NULL DEFAULT 0,
+  sells             INT_ NOT NULL DEFAULT 0,
+  unique_tokens     INT_ NOT NULL DEFAULT 0,
+  winning_tokens    INT_ NOT NULL DEFAULT 0,
+  hits_2x           INT_ NOT NULL DEFAULT 0,
+  hits_5x           INT_ NOT NULL DEFAULT 0,
+  hits_10x          INT_ NOT NULL DEFAULT 0,
+  hits_20x          INT_ NOT NULL DEFAULT 0,
+  win_rate          REAL_,
+  usual_win_multiple  REAL_,
+  median_win_multiple REAL_,
+  best_multiple     REAL_,
+  average_entry_mc  REAL_,
+  early_entry_rate  REAL_,
+  average_hold_sec  INT_,
+  realized_pnl_usd  REAL_,
+  -- measured | partial | unknown.  Never a number pretending to be measured.
+  pnl_state         TEXT_,
+  sample            INT_ NOT NULL DEFAULT 0,
+  coverage          REAL_,
+  trader_type       TEXT_,
+  specialization    JSON_,
+  computed_at       INT_ NOT NULL,
+  PRIMARY KEY (chain, address, span)
+)"""
+
+# Every state change a wallet makes, with the evidence that caused it.
+#
+# Append-only. "Why is this wallet promoted" must be answerable months later,
+# and a status column alone answers "what" and never "why".
+TABLES["wallet_lifecycle_events"] = """
+CREATE TABLE IF NOT EXISTS wallet_lifecycle_events (
+  id           PK_,
+  chain        TEXT_ NOT NULL,
+  address      TEXT_ NOT NULL,
+  ts           INT_ NOT NULL,
+  from_status  TEXT_,
+  to_status    TEXT_ NOT NULL,
+  why          TEXT_,
+  evidence     JSON_,
+  actor        TEXT_
+)"""
+
+# A wallet the system found and has not yet decided about.
+#
+# Deliberately not the same thing as a tracked wallet: the specification says
+# "do not instantly track every buyer". A candidate is a proposal with its
+# evidence attached, and promotion is a separate, recorded act.
+TABLES["wallet_candidates"] = """
+CREATE TABLE IF NOT EXISTS wallet_candidates (
+  id                PK_,
+  chain             TEXT_ NOT NULL,
+  address           TEXT_ NOT NULL,
+  -- PENDING | PROMOTED | REJECTED | INSUFFICIENT
+  state             TEXT_ NOT NULL DEFAULT 'PENDING',
+  found_via_token   TEXT_,
+  found_reason      TEXT_,
+  winner_appearances JSON_,
+  early_entries     INT_,
+  win_rate          REAL_,
+  usual_multiple    REAL_,
+  trader_type       TEXT_,
+  token_types       JSON_,
+  sample            INT_ NOT NULL DEFAULT 0,
+  coverage          REAL_,
+  decided_at        INT_,
+  decided_why       TEXT_,
+  created_at        INT_ NOT NULL,
+  updated_at        INT_ NOT NULL,
+  UNIQUE (chain, address)
+)"""
+
+# A token the product is watching, whatever put it there.
+#
+# ONE row per (chain, token) by constraint. A token bought by a tracked wallet
+# and then manually `/watch`ed is ONE watch with two reasons, not two watches
+# that both fire -- the same accumulation rule the investigation queue learned.
+TABLES["token_watches"] = """
+CREATE TABLE IF NOT EXISTS token_watches (
+  id                PK_,
+  chain             TEXT_ NOT NULL,
+  token             TEXT_ NOT NULL,
+  symbol            TEXT_,
+  -- TRACKED_WALLET_BUY | RADAR_DISCOVERY | MANUAL_WATCH | SCAN
+  reason            TEXT_ NOT NULL,
+  -- DISCOVERED | WATCHING | ACTIVE | MILESTONE | WINNER | PAUSED | ARCHIVED
+  status            TEXT_ NOT NULL DEFAULT 'DISCOVERED',
+  started_at        INT_ NOT NULL,
+  expires_at        INT_,
+  archived_at       INT_,
+  first_tracked_wallet TEXT_,
+  first_tracked_buy_ts INT_,
+  last_activity_ts  INT_,
+  tracked_wallets   INT_ NOT NULL DEFAULT 0,
+  tracked_capital_usd REAL_,
+  first_mc          REAL_,
+  latest_mc         REAL_,
+  peak_mc           REAL_,
+  current_liquidity REAL_,
+  holders           INT_,
+  volume_24h        REAL_,
+  token_age_sec     INT_,
+  dex               TEXT_,
+  pool              TEXT_,
+  token_type        TEXT_,
+  -- The highest milestone reached: 2x | 5x | 10x | 20x
+  milestone         TEXT_,
+  milestone_at      INT_,
+  priority          INT_ NOT NULL DEFAULT 0,
+  extended_count    INT_ NOT NULL DEFAULT 0,
+  -- Set once the watch closes: WINNER | FADED | ARCHIVED_QUIET | UNKNOWN
+  outcome           TEXT_,
+  chat_id           INT_,
+  created_at        INT_ NOT NULL,
+  updated_at        INT_ NOT NULL,
+  UNIQUE (chain, token)
+)"""
+
+# Which tracked wallets are in a watched token, and on what terms.
+#
+# This is what makes section 10 possible: five wallets in one token is ONE
+# prominent card with a total, not five identical alerts.
+TABLES["token_watch_wallets"] = """
+CREATE TABLE IF NOT EXISTS token_watch_wallets (
+  watch_id      INT_ NOT NULL,
+  chain         TEXT_ NOT NULL,
+  token         TEXT_ NOT NULL,
+  wallet        TEXT_ NOT NULL,
+  first_buy_ts  INT_,
+  first_buy_usd REAL_,
+  first_buy_mc  REAL_,
+  last_action_ts INT_,
+  last_action   TEXT_,
+  total_buy_usd REAL_,
+  total_sell_usd REAL_,
+  trade_count   INT_ NOT NULL DEFAULT 0,
+  -- whale / dormant / fresh / smart_money, as the judges saw it AT THE TIME
+  tags          JSON_,
+  PRIMARY KEY (chain, token, wallet)
+)"""
+
+# What happened to a watch, in order.
+#
+# The archive/extension history the token detail page shows, and the evidence
+# behind a milestone. A watch that was extended four times should be able to
+# say what justified each one -- "do not repeatedly extend forever without a
+# reason" is only checkable if the reasons were written down.
+TABLES["token_watch_events"] = """
+CREATE TABLE IF NOT EXISTS token_watch_events (
+  id         PK_,
+  watch_id   INT_ NOT NULL,
+  ts         INT_ NOT NULL,
+  -- opened | extended | milestone | wallet_joined | archived | paused
+  -- | resumed | evaluated | outcome
+  kind       TEXT_ NOT NULL,
+  detail     TEXT_,
+  mc         REAL_,
+  liquidity  REAL_,
+  holders    INT_,
+  data       JSON_
+)"""
+
+# Winner archaeology: who actually got in first.
+TABLES["winner_buyers"] = """
+CREATE TABLE IF NOT EXISTS winner_buyers (
+  id         PK_,
+  chain      TEXT_ NOT NULL,
+  token      TEXT_ NOT NULL,
+  buy_rank   INT_ NOT NULL,
+  wallet     TEXT_ NOT NULL,
+  buy_ts     INT_,
+  mc         REAL_,
+  liquidity  REAL_,
+  amount_usd REAL_,
+  -- Which read produced this, so a thin result is not mistaken for a thorough
+  -- one: trades | helius | provider | unknown
+  source     TEXT_,
+  outcome    TEXT_,
+  found_at   INT_ NOT NULL,
+  UNIQUE (chain, token, wallet)
+)"""
+
+# A saved DEX Radar filter.
+TABLES["radar_presets"] = """
+CREATE TABLE IF NOT EXISTS radar_presets (
+  id            PK_,
+  name          TEXT_ NOT NULL,
+  chain         TEXT_,
+  enabled       BOOL_ NOT NULL DEFAULT 1,
+  min_age_sec   INT_,
+  max_age_sec   INT_,
+  min_mc        REAL_,
+  max_mc        REAL_,
+  min_liquidity REAL_,
+  max_liquidity REAL_,
+  min_holders   INT_,
+  min_volume    REAL_,
+  dex           TEXT_,
+  token_type    TEXT_,
+  last_run_ts   INT_,
+  last_run_seen INT_,
+  created_at    INT_ NOT NULL,
+  updated_at    INT_ NOT NULL,
+  UNIQUE (name)
+)"""
+
+# What radar saw, and whether it was ever worth more than a look.
+#
+# The cheap half of the funnel. A row here costs nothing but a row; it becomes
+# a `token_watch` only on evidence, which is what keeps radar from being a
+# provider bill.
+TABLES["radar_candidates"] = """
+CREATE TABLE IF NOT EXISTS radar_candidates (
+  id           PK_,
+  preset_id    INT_,
+  chain        TEXT_ NOT NULL,
+  token        TEXT_ NOT NULL,
+  symbol       TEXT_,
+  seen_at      INT_ NOT NULL,
+  mc           REAL_,
+  liquidity    REAL_,
+  holders      INT_,
+  volume_24h   REAL_,
+  age_sec      INT_,
+  dex          TEXT_,
+  -- SEEN | OBSERVING | ESCALATED | DROPPED
+  state        TEXT_ NOT NULL DEFAULT 'SEEN',
+  escalated_at INT_,
+  escalate_why TEXT_,
+  dropped_why  TEXT_,
+  updated_at   INT_ NOT NULL,
+  UNIQUE (chain, token, preset_id)
+)"""
+
+
 INDEXES = [
+    # RayTrack 2.0. Each serves a query the engine makes on every pass: the
+    # activity worker asks "is this wallet tracked", the watch worker asks
+    # "which watches are due", and the dashboard asks for both by status.
+    "CREATE INDEX IF NOT EXISTS ix_wuniverse_status ON wallet_universe(status, chain)",
+    "CREATE INDEX IF NOT EXISTS ix_wuniverse_probation ON wallet_universe(status, probation_until)",
+    "CREATE INDEX IF NOT EXISTS ix_wmetrics_span ON wallet_metrics(span, computed_at)",
+    "CREATE INDEX IF NOT EXISTS ix_wlifecycle_wallet ON wallet_lifecycle_events(chain, address, ts)",
+    "CREATE INDEX IF NOT EXISTS ix_wcand_state ON wallet_candidates(state, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_twatch_status ON token_watches(status, expires_at)",
+    "CREATE INDEX IF NOT EXISTS ix_twatch_activity ON token_watches(last_activity_ts)",
+    "CREATE INDEX IF NOT EXISTS ix_twatch_reason ON token_watches(reason, status)",
+    "CREATE INDEX IF NOT EXISTS ix_tww_wallet ON token_watch_wallets(chain, wallet)",
+    "CREATE INDEX IF NOT EXISTS ix_twe_watch ON token_watch_events(watch_id, ts)",
+    "CREATE INDEX IF NOT EXISTS ix_winbuy_token ON winner_buyers(chain, token, buy_rank)",
+    "CREATE INDEX IF NOT EXISTS ix_winbuy_wallet ON winner_buyers(chain, wallet)",
+    "CREATE INDEX IF NOT EXISTS ix_radarcand_state ON radar_candidates(state, seen_at)",
+
     # Operations. Each one serves a query the supervisor, the delivery
     # gate or the dashboard actually makes -- the routing resolver reads
     # routes by destination on every signal, and the Command Centre reads

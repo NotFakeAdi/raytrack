@@ -1,0 +1,188 @@
+"""What the store is allowed to keep.
+
+Railway's 4.4GB volume reached 100%, and the owner saw "Tracking could not
+be saved." SQLite cannot write to a full disk, so every write raised,
+`repo.safe` turned each into its caller's default, and the failure surfaced
+as a sentence about the one thing that was not broken.
+
+Two tables had filled it, and NEITHER HAD ANY BOUND AT ALL:
+
+    autonomous_checkpoints   1,951,558 rows, each with `snapshot` and
+                             `changed` JSON blobs -- the bulk of 4.28GB
+    learning_outcomes        2,692,808 rows
+
+`api_usage` was the obvious suspect and was wrong: 642,237 rows, and its
+retention policy already existed. (It had never been CALLED, which is its
+own bug and fixed in the same release -- see `app.py._reclaim_store_space`.)
+
+So this module exists because "the table nobody bounded" is a category, not
+an incident. Anything here is a table that grows once per event, forever,
+with nothing deleting it.
+
+THE RULE THIS MODULE IS BUILT AROUND: a retention pass must never delete
+the rows a reader depends on. `autonomous/investigations.py` compares the
+latest TWO snapshots of an investigation to decide what changed, and fewer
+than two is INSUFFICIENT_DATA rather than "nothing changed" -- so pruning
+purely by age would silently convert a quiet investigation into an
+unanswerable one. The age cutoff is therefore applied EXCEPT to the newest
+few rows of each investigation, which is the difference between a retention
+policy and data loss.
+"""
+from __future__ import annotations
+
+import time
+
+from . import engine
+from .repo import safe
+
+# How long each table keeps a row it is not otherwise obliged to keep.
+#
+# Not one shared number: these are different costs. A checkpoint carries two
+# JSON blobs and is the reason the disk filled; an outcome is a handful of
+# numbers and is the learning corpus, which is worth more per row and costs
+# far less to hold.
+CHECKPOINT_DAYS = 21
+OUTCOME_DAYS = 180
+
+# The newest N checkpoints of every investigation survive any age cutoff,
+# because `investigations.changed_since` reads the latest two and treats one
+# as INSUFFICIENT_DATA. Two would be the minimum that works; three leaves a
+# margin so a single extra read does not fall off the end.
+KEEP_PER_INVESTIGATION = 3
+
+
+@safe(0)
+def prune_checkpoints(days: int = CHECKPOINT_DAYS,
+                      keep: int = KEEP_PER_INVESTIGATION) -> int:
+    """Drop old investigation checkpoints, keeping the newest few of each.
+
+    The window function is the whole point. `DELETE ... WHERE ts < cutoff`
+    is one line shorter and would remove the last snapshot of every
+    investigation that has been quiet for three weeks -- which is exactly
+    the set of investigations whose next check needs it.
+
+    `ROW_NUMBER() OVER (PARTITION BY ...)` is supported by both backends, so
+    there is one implementation rather than one per engine.
+    """
+    cutoff = int(time.time()) - days * 86400
+    keeper = (
+        "SELECT id FROM (SELECT id, ROW_NUMBER() OVER ("
+        "PARTITION BY investigation_id ORDER BY ts DESC, id DESC) AS rn "
+        "FROM autonomous_checkpoints) ranked WHERE rn <= ?")
+    n = engine.scalar(
+        "SELECT COUNT(*) AS n FROM autonomous_checkpoints "
+        f"WHERE ts < ? AND id NOT IN ({keeper})",
+        (cutoff, keep), default=0) or 0
+    if n:
+        engine.execute(
+            "DELETE FROM autonomous_checkpoints "
+            f"WHERE ts < ? AND id NOT IN ({keeper})",
+            (cutoff, keep), write=True)
+    return int(n)
+
+
+@safe(0)
+def prune_learning_outcomes(days: int = OUTCOME_DAYS) -> int:
+    """Drop outcomes that have been measured and have aged out.
+
+    ONLY MEASURED ROWS. A row with `measured_at` NULL is still waiting for
+    its horizon to come due -- it is the future of the corpus, not its past,
+    and an age test on `due_ts` alone would delete exactly the rows the
+    measurement pass is about to fill in.
+    """
+    cutoff = int(time.time()) - days * 86400
+    n = engine.scalar(
+        "SELECT COUNT(*) AS n FROM learning_outcomes "
+        "WHERE measured_at IS NOT NULL AND measured_at < ?",
+        (cutoff,), default=0) or 0
+    if n:
+        engine.execute(
+            "DELETE FROM learning_outcomes "
+            "WHERE measured_at IS NOT NULL AND measured_at < ?",
+            (cutoff,), write=True)
+    return int(n)
+
+
+def run_all() -> dict:
+    """Every retention policy, once. What the worker calls.
+
+    Returns what it removed rather than nothing, so /health and the logs can
+    show the pass ran and found nothing -- "off" and "on and finding
+    nothing" look identical from outside and are different problems.
+    """
+    from . import usage
+    return {"checkpoints": prune_checkpoints(),
+            "learning_outcomes": prune_learning_outcomes(),
+            "api_usage": usage.prune()}
+
+
+# --------------------------------------------------------------- rescue ---
+
+# The one-shot that got the bot writing again, and the marker that stops it
+# ever running twice.
+_DONE_KEY = "emergency_drop_checkpoints"
+
+
+def _marked() -> bool:
+    return bool(engine.scalar(
+        "SELECT value FROM schema_meta WHERE key=?", (_DONE_KEY,), default=None))
+
+
+def emergency_drop_checkpoints(force: bool = False) -> dict:
+    """Give a wedged store its pages back by dropping the biggest table.
+
+    THE DEADLOCK THIS EXISTS FOR. At 0 bytes free, SQLite cannot free space,
+    because freeing space is a transaction and a transaction needs journal
+    room. The boot reclaim proved it on production: the checkpoint and the
+    DELETE both came back OperationalError. Retention cannot run, a VACUUM
+    needs roughly twice the file, and every write the bot makes fails.
+
+    DROP TABLE is the way out. It unlinks a page tree rather than journalling
+    a row at a time, so it needs almost nothing to do a great deal -- and
+    `autonomous_checkpoints` was 1.95M rows of JSON, the bulk of the file.
+    The pages return to SQLite's free list, so the FILE DOES NOT SHRINK and
+    the volume still reads as full; what changes is that SQLite now has pages
+    to reuse, and writes start working again immediately.
+
+    RUNS ONCE, EVER. That is not a nicety. The file stays full afterwards, so
+    a condition like "disk is FULL" would be true on the next boot too, and
+    every restart would destroy the checkpoints written since the last one.
+    The marker goes in `schema_meta` -- written AFTER the drop, when there is
+    finally room to write it.
+
+    Destructive and deliberate: the owner asked for this table specifically,
+    having been shown the row count and what reads it. No alert path reads
+    it; `investigations.changed_since` does, and rebuilds from the next pass.
+    """
+    from . import schema
+    if not force and _marked():
+        return {"skipped": "already done"}
+    before = engine.scalar("SELECT COUNT(*) AS n FROM autonomous_checkpoints",
+                           default=None)
+    try:
+        engine.execute("DROP TABLE IF EXISTS autonomous_checkpoints", write=True)
+    except Exception as e:
+        return {"error": type(e).__name__, "detail": str(e)[:120]}
+    # Recreate immediately. A missing table is a different outage, and the
+    # writer does not create it.
+    try:
+        engine.execute(engine.ddl(schema.TABLES["autonomous_checkpoints"]),
+                       write=True)
+    except Exception as e:
+        return {"dropped": before, "recreate_failed": type(e).__name__}
+    for sql in schema.INDEXES:
+        if "autonomous_checkpoints" in sql:
+            try:
+                engine.execute(sql, write=True)
+            except Exception:
+                pass
+    # Only now is there room to record that this happened.
+    try:
+        engine.execute(
+            "INSERT INTO schema_meta(key, value, updated_at) VALUES(?,?,?) "
+            "ON CONFLICT (key) DO UPDATE SET value=excluded.value, "
+            "updated_at=excluded.updated_at",
+            (_DONE_KEY, str(int(time.time())), int(time.time())), write=True)
+    except Exception:
+        pass
+    return {"dropped_rows": before, "recreated": True}

@@ -59,9 +59,38 @@ Three rules the schema enforces, each of which was a bug once:
 - **Unknown is not zero.** Nullable columns stay NULL. A missing market cap is
   not a market cap of nothing, and `COALESCE(excluded.x, table.x)` on every
   upsert means a failed read cannot blank a good one.
-- **Nothing is pruned but raw `api_usage`.** `db.py :: prune` deletes alerts
-  after seven days, which is exactly why "what happened after our dormant
-  alerts last month" could not be answered.
+- **Keep by default; bound what grows per event.** `db.py :: prune` deletes
+  alerts after seven days, which is exactly why "what happened after our
+  dormant alerts last month" could not be answered. That lesson stands: do
+  not prune anything somebody will ask a historical question about.
+  But "keep everything" is not a policy either. On 2026-09-27 Railway's
+  4.4GB volume reached 100% and EVERY WRITE FAILED -- the owner saw
+  "Tracking could not be saved.", a sentence about the one thing that was
+  not broken, because `repo.safe` turns each failed write into its caller's
+  default. `autonomous_checkpoints` was 1.95M rows of JSON snapshots and
+  `learning_outcomes` 2.69M, neither with any bound at all.
+  `data/retention.py` is the one place bounds live. Two rules:
+  - **A bound must not break a reader.** `investigations.changed_since`
+    compares the latest TWO snapshots and calls one INSUFFICIENT_DATA, so
+    the age cutoff spares the newest few of EACH investigation; a plain
+    `WHERE ts < cutoff` takes the last snapshot of every quiet
+    investigation, which is the set that needs it. An outcome with
+    `measured_at` NULL is awaiting its horizon, not aged out.
+  - **A store at 0 bytes cannot free itself.** Freeing space is a
+    transaction and a transaction needs journal room: the checkpoint and
+    the DELETE both returned OperationalError on production. `DROP TABLE`
+    unlinks a page tree instead of journalling rows, which is why
+    `retention.emergency_drop_checkpoints` is the lever. It runs ONCE, by a
+    `schema_meta` marker -- the file does not shrink afterwards, so "still
+    full" stays true and an unguarded condition would destroy fresh
+    checkpoints on every restart.
+- **/health reports the disk** -- room left, the db and its `-wal` sized
+  separately, the biggest tables, and what the last reclaim managed. None of
+  it existed while a full volume spent a day presenting as a tracking bug. A
+  volume filled by the journal and one filled by data look identical from
+  outside and are fixed differently. The table counts are measured in a
+  thread and only read from cache: a COUNT over 94 tables of a 4GB store
+  inside the synchronous health route is its own outage.
 
 `data/cache.py` is the durable cache, and it is the largest API saving in the
 codebase: the wallet and GMGN caches were six-hour in-process dicts on a bot

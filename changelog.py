@@ -16,6 +16,36 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.235",
+        "headline": "The store can write again, and cannot fill up like that again",
+        "fixed": [
+            "<b>The disk is unblocked.</b> "
+            "<code>autonomous_checkpoints</code> held 1.95 million rows, "
+            "each carrying two JSON blobs, and was most of a 4.3GB "
+            "database on a 4.4GB volume. It is dropped and recreated "
+            "empty. The file itself does not shrink — the space goes back "
+            "to the database's own free list — but that is what it needed: "
+            "writes work again immediately.",
+            "<b>It can only ever happen once.</b> The volume still reads "
+            "as full afterwards, so a condition like “the disk is full” "
+            "would be true on the next restart too and would destroy "
+            "whatever had been written since. A marker in the schema "
+            "records that it ran.",
+        ],
+        "added": [
+            "<b>Both runaway tables now have a bound</b>, in one place, "
+            "run hourly. Checkpoints are kept for 21 days and measured "
+            "learning outcomes for 180.",
+            "<b>A bound that does not break a reader.</b> Investigations "
+            "compare the latest two snapshots and treat one as “not enough "
+            "data” rather than “nothing changed”, so deleting purely by "
+            "age would take the last snapshot of every investigation that "
+            "had been quiet — exactly the ones that need it. The newest "
+            "few of each are kept whatever their age, and an outcome still "
+            "waiting for its horizon is never touched.",
+        ],
+    },
+    {
         "version": "2026.09.25.234",
         "headline": "/health lists the rest of the volume too",
         "added": [

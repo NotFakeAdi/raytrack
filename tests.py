@@ -8224,6 +8224,133 @@ def _dashboard_sources():
                 yield os.path.join(base, f)
 
 
+def test_retention_keeps_what_its_readers_need():
+    """Railway's volume hit 100% and every write started failing. Two
+    tables had filled it and NEITHER HAD ANY BOUND:
+
+        autonomous_checkpoints   1,951,558 rows, two JSON blobs each
+        learning_outcomes        2,692,808 rows
+
+    A bound is easy. A bound that does not break a reader is the work, and
+    this test is the reader's half of it.
+
+    `autonomous/investigations.py` compares the latest TWO snapshots of an
+    investigation and calls one INSUFFICIENT_DATA rather than "nothing
+    changed" -- deliberately, because they are different sentences. So
+    `DELETE WHERE ts < cutoff` would take the last snapshot of every
+    investigation quiet for three weeks, which is precisely the set whose
+    next check needs it. The age cutoff spares the newest few of each.
+
+    And an outcome with `measured_at` NULL is waiting for its horizon, not
+    aged out: it is the future of the corpus. Pruning on `due_ts` alone
+    would delete the rows the measurement pass is about to fill in.
+    """
+    import os
+    import tempfile
+    import time as _t
+    keep_dir = os.environ.get("DATA_DIR")
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    try:
+        import importlib
+        from data import engine as e
+        importlib.reload(e)
+        from data import migrate, retention
+        importlib.reload(migrate)
+        importlib.reload(retention)
+        migrate.migrate()
+        now = int(_t.time())
+        old = now - 60 * 86400
+
+        rows = [(inv, old + k, "step", "s", "{}", '{"a":1}', 0)
+                for inv in (1, 2, 3) for k in range(5)]
+        e.executemany(
+            "INSERT INTO autonomous_checkpoints(investigation_id,ts,kind,"
+            "summary,changed,snapshot,cost) VALUES(?,?,?,?,?,?,?)", rows)
+        retention.prune_checkpoints(days=21, keep=3)
+        per = {r["i"]: r["n"] for r in e.query(
+            "SELECT investigation_id AS i, COUNT(*) AS n FROM "
+            "autonomous_checkpoints GROUP BY investigation_id") or []}
+        check("every investigation keeps enough to compare",
+              all(v >= 2 for v in per.values()) and len(per) == 3, True)
+        check("and no more than the keep count",
+              all(v <= 3 for v in per.values()), True)
+
+        e.executemany(
+            "INSERT INTO learning_outcomes(example_id,family,metric,horizon,"
+            "maturity,data_state,due_ts,measured_at) VALUES(?,?,?,?,?,?,?,?)",
+            [(i, "f", "m%d" % i, "24h", "mature", "ok", old, old)
+             for i in range(9)]
+            + [(900 + i, "f", "m", "24h", "pending", "ok", old, None)
+               for i in range(4)])
+        retention.prune_learning_outcomes(days=30)
+        check("a measured outcome past the window goes",
+              e.scalar("SELECT COUNT(*) AS n FROM learning_outcomes "
+                       "WHERE measured_at IS NOT NULL", default=0), 0)
+        check("an UNMEASURED one is never touched",
+              e.scalar("SELECT COUNT(*) AS n FROM learning_outcomes "
+                       "WHERE measured_at IS NULL", default=0), 4)
+
+        # The rescue: once, ever. The file does NOT shrink when it runs, so
+        # a "disk is full" condition stays true and every later boot would
+        # destroy the checkpoints written since the last one.
+        e.executemany(
+            "INSERT INTO autonomous_checkpoints(investigation_id,ts,kind) "
+            "VALUES(?,?,?)", [(7, now, "s") for _ in range(20)])
+        first = retention.emergency_drop_checkpoints()
+        check("the rescue drops the table", first.get("recreated"), True)
+        check("and recreates it, because a missing table is its own outage",
+              e.execute("INSERT INTO autonomous_checkpoints"
+                        "(investigation_id,ts,kind) VALUES(?,?,?)",
+                        (8, now, "s"), write=True), True)
+        again = retention.emergency_drop_checkpoints()
+        check("a second boot does NOT drop it again",
+              again.get("skipped"), "already done")
+        check("so the rows written since survive",
+              e.scalar("SELECT COUNT(*) AS n FROM autonomous_checkpoints",
+                       default=0), 1)
+    finally:
+        if keep_dir is None:
+            os.environ.pop("DATA_DIR", None)
+        else:
+            os.environ["DATA_DIR"] = keep_dir
+        import importlib
+        from data import engine as e2
+        importlib.reload(e2)
+
+
+def test_retention_is_actually_called():
+    """The other half, and the one that has gone wrong here before.
+
+    `data/usage.prune` existed, was tested, and was never called -- because
+    `db.prune()` in the worker LOOKED like the call and is a different
+    function on a different table. CLAUDE.md's rule is exactly this shape.
+    So: assert the call sites, and assert the ORDER, which matters.
+    """
+    import io
+    app = io.open("app.py", encoding="utf-8").read()
+    check("retention runs on the worker's clock",
+          "dataretention.run_all()" in app, True)
+    check("and the rescue is wired to boot",
+          "emergency_drop_checkpoints()" in app, True)
+
+    boot = app.split("async def _reclaim_store_space")[1][:3000]
+    # At 0 bytes free the DROP is the only thing that can work; retention
+    # needs the room it frees.
+    check("the rescue runs BEFORE retention",
+          boot.index("emergency_drop_checkpoints()")
+          < boot.index("dataretention.run_all()"), True)
+    check("and only when the store is actually wedged",
+          '"FULL"' in boot.split("emergency_drop_checkpoints")[0], True)
+
+    from data import retention
+    for name in ("prune_checkpoints", "prune_learning_outcomes", "run_all"):
+        check(f"retention.{name} exists", callable(getattr(retention, name)), True)
+    # run_all must cover every policy, or a table quietly loses its bound.
+    got = set(retention.run_all().keys())
+    check("run_all covers all three bounded tables",
+          got >= {"checkpoints", "learning_outcomes", "api_usage"}, True)
+
+
 def test_the_api_usage_retention_policy_is_actually_called():
     """Railway's 5GB volume hit 100%, and the owner saw "Tracking could not
     be saved." -- a sentence about the one thing that was not broken.

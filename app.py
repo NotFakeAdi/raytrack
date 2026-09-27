@@ -836,6 +836,22 @@ async def _reclaim_store_space() -> None:
         # most useful sentence in that state.
         pruned = f"failed: {type(e).__name__}"
         print("[boot] api_usage prune failed", type(e).__name__, e)
+    # THE RESCUE, if the store is wedged. At 0 bytes free nothing above can
+    # work -- freeing space is a transaction and a transaction needs journal
+    # room -- so the only lever left is DROP TABLE, which unlinks a page tree
+    # instead of journalling a row at a time. Guarded to run once ever: the
+    # file does not shrink afterwards, so "still full" would be true on every
+    # subsequent boot and each one would destroy fresh checkpoints.
+    try:
+        from data import engine as dataengine, retention as dataretention
+        if (dataengine.disk() or {}).get("state") == "FULL":
+            print("[boot] store FULL -- emergency drop:",
+                  dataretention.emergency_drop_checkpoints())
+            print("[boot] wal checkpoint (retry)", dataengine.checkpoint())
+            print("[boot] retention", dataretention.run_all())
+    except Exception as e:
+        print("[boot] emergency reclaim failed", type(e).__name__, e)
+
     try:
         from data import engine as dataengine, store as datastore
         ck = dataengine.checkpoint()
@@ -1497,10 +1513,10 @@ async def followup_worker() -> None:
                     # Imported here, not at module scope: `usage` at the top
                     # of this file is a DIFFERENT module, and shadowing it
                     # would be a silent swap of one writer for another.
-                    from data import usage as datausage
-                    n = datausage.prune()
-                    if n:
-                        print(f"[worker] api_usage pruned {n} rows")
+                    from data import retention as dataretention
+                    done = dataretention.run_all()
+                    if any(done.values()):
+                        print("[worker] retention", done)
                 except Exception as e:
                     print("[worker] api_usage prune failed",
                           type(e).__name__, e)

@@ -16,6 +16,28 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.239",
+        "headline": "Take the intelligence out before the disk is cleared",
+        "added": [
+            "<b>An intelligence export you can keep.</b> "
+            "<code>/admin/api/export/intelligence.md</code> reads the "
+            "store and hands back a markdown file: what it held, every "
+            "wallet profile, the learned patterns, the clusters, the alert "
+            "history, and a per-wallet summary of all 129,578 trades.",
+            "<b>It says what it leaves behind.</b> Raw trade legs, the "
+            "millions of model-training rows and the investigation "
+            "snapshots are named as omitted rather than quietly dropped — "
+            "a backup that hides what it skipped is worse than one that "
+            "tells you.",
+        ],
+        "known": [
+            "Read-only, and authorised like every other admin route. It "
+            "reads no key or secret. Reads still work on a full disk, "
+            "which is the only reason this is possible at all — the store "
+            "cannot currently write a single byte.",
+        ],
+    },
+    {
         "version": "2026.09.25.238",
         "headline": "RayTrack 2.0: the wallet-first engine",
         "added": [

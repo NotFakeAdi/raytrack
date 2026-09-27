@@ -1139,6 +1139,27 @@ def _operator_events(providers: dict | None) -> list[dict]:
     return out
 
 
+@router.get("/export/intelligence.md")
+def export_intelligence(authorization: str | None = Header(default=None)):
+    """The accumulated intelligence, as markdown, for keeping.
+
+    READ-ONLY and authorised like every other admin route. It exists for
+    one situation: the volume is full, SQLite cannot write, and data has to
+    be removed from OUTSIDE the database -- so what is worth keeping needs
+    to exist somewhere else first.
+
+    Served as a download rather than JSON because the point is a file
+    somebody can read in a year, not a payload for a screen.
+    """
+    _auth(authorization)
+    from services import intel_export
+    body = intel_export.export_markdown()
+    return Response(
+        content=body, media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition":
+                 'attachment; filename="raytrack-intelligence.md"'})
+
+
 @router.get("/database")
 def database(authorization: str | None = Header(default=None)):
     _auth(authorization)

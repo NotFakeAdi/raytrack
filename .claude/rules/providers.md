@@ -98,3 +98,16 @@ Until the ledger has a wallet, `run_records` carries what the scan read --
 GMGN's 30 days (30D window ONLY), this token's realised and open P&L at the
 scan -- as separate, labelled fields; they are never summed into the
 ledger's totals.
+
+## The Helius deployer budget
+
+`HELIUS_DEPLOYER_CALLS_PER_HOUR` (default 300) caps what Solana deployer
+resolution spends on the Helius key; past it, lookups fall back to the public
+RPC, and `0` turns Helius off for that path entirely.
+
+**The same key carries the wallet webhooks.** Raising this spends the budget
+that keeps alerts arriving, so check Helius's 429 count on `/health` first --
+a deployer lookup that costs a webhook delivery is a bad trade in every case.
+
+A test that touches Solana resolution must set or clear `HELIUS_API_KEY`
+itself; inheriting the developer's real key makes it a live call.

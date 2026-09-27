@@ -16,6 +16,26 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.237",
+        "headline": "RayTrack 2.0: the product objective is now written down",
+        "added": [
+            "<b>What RayTrack is for now lives in one place</b> — "
+            "<code>docs/RAYTRACK_OBJECTIVE.md</code>. RayTrack is a "
+            "wallet-first alpha engine: track useful wallets, watch the "
+            "tokens they buy, measure what happens, dig out the early "
+            "buyers of the winners, and promote the wallets that keep "
+            "finding them. A token is watched because a wallet touched it.",
+            "<b>It also says what this is NOT</b> — chain-wide scanning, a "
+            "second AI brain, a second notification system, KPI walls. "
+            "Three documents here have described the product at different "
+            "times and a reader who found the wrong one built the wrong "
+            "thing; there is one now, and a test fails if a second appears.",
+            "<b>/health reports which product this build thinks it is</b> "
+            "(<code>config.objective_version</code>). A release string says "
+            "what shipped, not what it was trying to be.",
+        ],
+    },
+    {
         "version": "2026.09.25.236",
         "headline": "Say why the store could not free itself",
         "fixed": [

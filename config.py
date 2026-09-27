@@ -44,6 +44,14 @@ if not WALLETS_FILE.exists() and SEED_FILE.exists():
 def _f(k, d): return float(os.getenv(k, d))
 def _i(k, d): return int(os.getenv(k, d))
 
+# Which product objective this build was written against. Bumped only when
+# `docs/RAYTRACK_OBJECTIVE.md` changes what RayTrack is FOR -- not when a
+# feature lands. Reported on /health so a running process can be asked which
+# product it thinks it is, rather than inferred from a release string.
+#   1  chain-wide token monitoring + broad AI
+#   2  wallet-first alpha engine (see docs/RAYTRACK_OBJECTIVE.md)
+RAYTRACK_PRODUCT_OBJECTIVE_VERSION = 2
+
 HELIUS_KEY      = os.getenv("HELIUS_API_KEY", "")
 TELEGRAM_TOKEN  = os.getenv("TELEGRAM_BOT_TOKEN", "")
 WEBHOOK_SECRET  = os.getenv("WEBHOOK_AUTH", "")             # Helius -> us

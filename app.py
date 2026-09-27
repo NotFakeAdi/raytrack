@@ -2970,6 +2970,9 @@ async def health():
         "data_dir":        str(config.DATA_DIR),
         "data_dir_writable": os.access(config.DATA_DIR, os.W_OK),
         "persistent":      config.storage_is_persistent(),
+        # Which product this build believes it is. A release string says what
+        # shipped; this says what it was trying to be.
+        "objective_version": config.RAYTRACK_PRODUCT_OBJECTIVE_VERSION,
     }
     missing = [k for k, v in (("HELIUS_API_KEY", cfg["helius_key"]),
                               ("TELEGRAM_BOT_TOKEN", cfg["telegram_token"]),

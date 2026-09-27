@@ -8224,6 +8224,70 @@ def _dashboard_sources():
                 yield os.path.join(base, f)
 
 
+def test_the_product_objective_has_one_canonical_home():
+    """RayTrack 2.0 is a wallet-first alpha engine, and that statement has
+    to live in exactly one place.
+
+    The failure this guards against is not a missing file -- it is a second
+    one. Three documents in this repository have described what RayTrack is
+    at different times (`CLAUDE.md`'s opening, `IMPLEMENTATION_PLAN.md`,
+    `SOURCE_OF_TRUTH.md`), and a reader who found the wrong one built
+    against the wrong product. `IMPLEMENTATION_PLAN.md` now says HISTORICAL
+    at the top for that reason.
+
+    So: one objective document, one version constant, and a pointer from
+    the root notes rather than a second summary that can drift from it.
+    """
+    import io
+    import os
+    doc = "docs/RAYTRACK_OBJECTIVE.md"
+    check("the objective document exists", os.path.exists(doc), True)
+    # Whitespace-normalised: the document is wrapped for reading, so a
+    # phrase can straddle a line break and a literal match would fail for
+    # reasons that have nothing to do with what it says.
+    import re
+    raw = io.open(doc, encoding="utf-8").read()
+    text = re.sub(r"\s+", " ", raw.replace("*", ""))
+
+    # The things that make it an OBJECTIVE rather than a feature list. Each
+    # of these is a decision that has been got wrong here before.
+    for phrase, why in (
+            ("wallet-first", "the primary tracked domain is wallets"),
+            ("ARCHIVED is not DELETED", "history is kept"),
+            ("One loss is never enough", "retirement needs a sample"),
+            ("never provider-spray", "radar stays cheap"),
+            ("One delivery owner per category", "no duplicate alerts"),
+            ("fewer primary concepts, not fewer capabilities",
+             "simplification does not mean deletion")):
+        check(f"it states: {why}", phrase in text, True)
+
+    # A version a running process can be asked for. "Which product does
+    # this build think it is" is not answerable from a release string.
+    import config
+    v = getattr(config, "RAYTRACK_PRODUCT_OBJECTIVE_VERSION", None)
+    check("there is a machine-readable objective version", isinstance(v, int),
+          True)
+    check("and the document names the same one", f"= {v}" in raw, True)
+
+    app = io.open("app.py", encoding="utf-8").read()
+    check("/health reports it", "objective_version" in app, True)
+
+    notes = io.open("CLAUDE.md", encoding="utf-8").read()
+    check("the root notes point at the document", doc in notes, True)
+
+    # NO SECOND OBJECTIVE. A competing definition is the actual danger, so
+    # any other file claiming to be the objective has to say it is not.
+    rivals = []
+    for other in ("IMPLEMENTATION_PLAN.md", "SOURCE_OF_TRUTH.md"):
+        if not os.path.exists(other):
+            continue
+        head = io.open(other, encoding="utf-8").read()[:600].upper()
+        if "HISTORICAL" in head or "WHERE EACH FACT" in head:
+            continue
+        rivals.append(other)
+    check("no other document competes to define the product", rivals, [])
+
+
 def test_retention_keeps_what_its_readers_need():
     """Railway's volume hit 100% and every write started failing. Two
     tables had filled it and NEITHER HAD ANY BOUND:

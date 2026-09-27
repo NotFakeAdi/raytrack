@@ -1,11 +1,15 @@
 # RayTrack / Phooka — working notes
 
-A Telegram bot (@phookabot) that watches tokens on Solana, Ethereum, Base, BNB
-Chain and Robinhood Chain -- those five and no others -- alerts on three kinds
-of buyer (dormant, fresh, whale), audits tokens and wallets on demand, watches
-new deployments chain-wide, and tracks a set of known wallets continuously.
-Python + FastAPI, deployed on Railway from `main`, admin dashboard under
-`/admin`. Most of what follows is here because getting it wrong cost a release.
+A Telegram bot (@phookabot) on Solana, Ethereum, Base, BNB Chain and Robinhood
+Chain -- those five and no others. Python + FastAPI, on Railway from `main`,
+dashboard at `/admin`. What follows cost a release each time it was wrong.
+
+**WHAT IT IS FOR: `docs/RAYTRACK_OBJECTIVE.md`** -- the one canonical
+objective (`config.RAYTRACK_PRODUCT_OBJECTIVE_VERSION`, on /health). RayTrack
+is a WALLET-FIRST alpha engine: track useful wallets, auto-watch the tokens
+they buy, measure outcomes, excavate winners' early buyers, promote wallets
+that repeat. Chain-wide scanning, a second AI brain and KPI walls are what it
+is NOT. Read it before moving, adding or retiring a product concept.
 
 ## Working in this repo (the permanent default; prompts need not repeat it)
 
@@ -188,12 +192,8 @@ sends. **Destructive buttons ask first** and name what will go.
 
 `.env` is gitignored; never read it. The bot needs `TELEGRAM_BOT_TOKEN`,
 `HELIUS_API_KEY`, `GMGN_API_KEY` and `TELEGRAM_ADMIN_ID`. Base needs nothing.
-
-`HELIUS_DEPLOYER_CALLS_PER_HOUR` (default 300) caps what Solana deployer
-resolution spends on the Helius key; past it, lookups use the public RPC, and
-`0` turns Helius off for that path. The same key carries the wallet webhooks,
-so check Helius's 429 count on `/health` before raising it. **A test that
-touches Solana resolution must set or clear `HELIUS_API_KEY` itself.**
+Provider budgets: `providers.md`. **A test that touches Solana resolution must
+set or clear `HELIUS_API_KEY` itself.**
 
 Runtime state (`access.json`, watches, wallets) lives on Railway's volume, not
 in git. Run anything locally with `PYTHONPATH=.` and `PYTHONIOENCODING=utf-8`

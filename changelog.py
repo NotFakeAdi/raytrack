@@ -16,6 +16,21 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.236",
+        "headline": "Say why the store could not free itself",
+        "fixed": [
+            "<b>The first rescue attempt failed into a log nobody could "
+            "read.</b> At zero bytes free even dropping a table can be "
+            "refused — it still has to record the pages it freed, and the "
+            "log cannot grow. The attempt now reports what it tried and "
+            "what refused it, on /health, which is the whole reason this "
+            "took a day to find the first time.",
+            "<b>And it tries harder.</b> If dropping the table cannot get "
+            "the room, emptying it is attempted instead — a different "
+            "operation internally, and a cheaper one.",
+        ],
+    },
+    {
         "version": "2026.09.25.235",
         "headline": "The store can write again, and cannot fill up like that again",
         "fixed": [

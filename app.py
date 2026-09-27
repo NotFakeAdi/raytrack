@@ -845,10 +845,18 @@ async def _reclaim_store_space() -> None:
     try:
         from data import engine as dataengine, retention as dataretention
         if (dataengine.disk() or {}).get("state") == "FULL":
-            print("[boot] store FULL -- emergency drop:",
-                  dataretention.emergency_drop_checkpoints())
-            print("[boot] wal checkpoint (retry)", dataengine.checkpoint())
-            print("[boot] retention", dataretention.run_all())
+            from data import store as ds
+            rescue = dataretention.emergency_drop_checkpoints()
+            print("[boot] store FULL -- emergency drop:", rescue)
+            ck = dataengine.checkpoint()
+            print("[boot] wal checkpoint (retry)", ck)
+            # Into /health, not only the log. The first attempt failed with
+            # an OperationalError that went nowhere a person could read it.
+            ds.note_reclaim({"rescue": rescue, "checkpoint": ck})
+            try:
+                ds.note_reclaim({"retention": dataretention.run_all()})
+            except Exception as e:
+                ds.note_reclaim({"retention": f"failed: {type(e).__name__}"})
     except Exception as e:
         print("[boot] emergency reclaim failed", type(e).__name__, e)
 

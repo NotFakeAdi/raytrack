@@ -8333,7 +8333,10 @@ def test_retention_is_actually_called():
     check("and the rescue is wired to boot",
           "emergency_drop_checkpoints()" in app, True)
 
-    boot = app.split("async def _reclaim_store_space")[1][:3000]
+    # The whole function, not a fixed slice: it grew past a 3000-character
+    # window once already and the test failed for the wrong reason.
+    boot = app.split("async def _reclaim_store_space")[1].split(
+        chr(10) + "async def ")[0]
     # At 0 bytes free the DROP is the only thing that can work; retention
     # needs the room it frees.
     check("the rescue runs BEFORE retention",

@@ -159,17 +159,41 @@ def emergency_drop_checkpoints(force: bool = False) -> dict:
         return {"skipped": "already done"}
     before = engine.scalar("SELECT COUNT(*) AS n FROM autonomous_checkpoints",
                            default=None)
-    try:
-        engine.execute("DROP TABLE IF EXISTS autonomous_checkpoints", write=True)
-    except Exception as e:
-        return {"error": type(e).__name__, "detail": str(e)[:120]}
+    # ESCALATING, because the first attempt on production failed and the
+    # reason matters. At 0 bytes free even a DROP can be refused: in WAL
+    # mode it still records the freed pages, and the log cannot grow.
+    #
+    #   1. DROP TABLE            unlinks a page tree; least work by far
+    #   2. DELETE FROM (no WHERE) SQLite's truncate optimisation -- it frees
+    #                             the tree without walking rows, which is the
+    #                             next cheapest thing to a DROP
+    #
+    # Every failure is REPORTED rather than swallowed. The first run of this
+    # returned OperationalError into a log nobody could read, and the whole
+    # reason this outage lasted is that the one useful sentence was never
+    # written down anywhere a person could see it.
+    tried = []
+    for label, sql in (("drop", "DROP TABLE IF EXISTS autonomous_checkpoints"),
+                       ("truncate", "DELETE FROM autonomous_checkpoints")):
+        try:
+            engine.execute(sql, write=True)
+            tried.append(label + ":ok")
+            break
+        except Exception as e:
+            tried.append(f"{label}:{type(e).__name__}")
+    else:
+        return {"error": "could not free", "tried": tried,
+                "rows": before,
+                "why": "no journal room for any write; the volume must grow "
+                       "or a file must be removed from outside SQLite"}
     # Recreate immediately. A missing table is a different outage, and the
     # writer does not create it.
     try:
         engine.execute(engine.ddl(schema.TABLES["autonomous_checkpoints"]),
                        write=True)
     except Exception as e:
-        return {"dropped": before, "recreate_failed": type(e).__name__}
+        return {"dropped": before, "recreate_failed": type(e).__name__,
+                "tried": tried}
     for sql in schema.INDEXES:
         if "autonomous_checkpoints" in sql:
             try:
@@ -185,4 +209,4 @@ def emergency_drop_checkpoints(force: bool = False) -> dict:
             (_DONE_KEY, str(int(time.time())), int(time.time())), write=True)
     except Exception:
         pass
-    return {"dropped_rows": before, "recreated": True}
+    return {"dropped_rows": before, "recreated": True, "tried": tried}

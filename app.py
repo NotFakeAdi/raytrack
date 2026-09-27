@@ -138,6 +138,7 @@ async def lifespan(_: FastAPI):
         print('[boot] wallet-first engine NOT installed',
               type(e).__name__, e)
     asyncio.create_task(_reclaim_store_space())
+    _alpha_worker = asyncio.create_task(wallet_alpha_worker())
     asyncio.create_task(_sync_webhook_on_boot())
     asyncio.create_task(_learn_own_name())
     asyncio.create_task(_register_telegram_webhook())
@@ -800,6 +801,45 @@ async def _learn_own_name(quiet: bool = False) -> None:
                       f"{config.BOT_READS_ALL}")
     except Exception as e:
         print("[boot] getMe failed", type(e).__name__, e)
+
+
+async def wallet_alpha_worker() -> None:
+    """Sections 9, 18 and 20: the loop running unattended.
+
+    One pass every ten minutes. Not faster: every unit of work here is
+    either free (a stored read) or a market call, and a watch whose expiry
+    is ten minutes stale is not a worse answer -- it is the same answer,
+    arrived at for less.
+
+    `market_for` is passed in rather than imported by the evaluator, so the
+    cost stays visible at the call site and the evaluator stays testable
+    without a provider.
+    """
+    await asyncio.sleep(45)          # let the boot reclaim finish first
+    from audit.market import market_for as _market_for
+    from services import watch_evaluator
+
+    async def market_for(chain, token):
+        # The FULL chain, never `get_market`: anything user-visible uses
+        # `market_for`, and a milestone is about as user-visible as it gets.
+        # It is ASYNC and takes the shared client -- `(client, mint)`, not
+        # `(token, chain=...)`, which is what the first version of this
+        # worker got wrong on all three counts without any test noticing,
+        # because only the running path would ever have found out.
+        return await _market_for(client, token) or {}
+
+    while True:
+        try:
+            r = await watch_evaluator.evaluate_due(market_for=market_for)
+            if r.get("looked"):
+                print("[wallet-alpha] watches", r)
+            p = watch_evaluator.evaluate_probation()
+            if p.get("looked"):
+                print("[wallet-alpha] probation", p)
+        except Exception as e:                               # noqa: BLE001
+            print("[wallet-alpha] pass failed", type(e).__name__,
+                  str(e)[:160])
+        await asyncio.sleep(600)
 
 
 async def _reclaim_store_space() -> None:

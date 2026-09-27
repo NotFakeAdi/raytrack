@@ -273,7 +273,16 @@ def put_metrics(chain: str, address: str, span: str, **fields) -> bool:
             "average_entry_mc", "early_entry_rate", "average_hold_sec",
             "realized_pnl_usd", "pnl_state", "sample", "coverage",
             "trader_type")
-    vals = [fields.get(c) for c in cols]
+    # COUNTS DEFAULT TO ZERO, RATES STAY NULL, and the difference is the
+    # "unknown is not zero" rule applied correctly rather than uniformly.
+    # A count nobody supplied is genuinely zero observed -- no winners were
+    # seen -- and those columns are NOT NULL because of it. A RATE nobody
+    # supplied is unknown: a win rate of NULL over no sample is honest, and
+    # writing 0.0 would claim the wallet never wins.
+    counts = {"trades", "buys", "sells", "unique_tokens", "winning_tokens",
+              "hits_2x", "hits_5x", "hits_10x", "hits_20x", "sample"}
+    vals = [int(fields.get(c) or 0) if c in counts else fields.get(c)
+            for c in cols]
     spec = engine.encode(fields.get("specialization") or {})
     names = ",".join(cols)
     marks = ",".join("?" for _ in cols)

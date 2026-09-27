@@ -8337,6 +8337,158 @@ def test_a_tracked_wallet_buy_watches_the_token_by_itself():
     repo.on_trade = None
 
 
+def test_the_evaluator_is_bounded_and_does_not_extend_forever():
+    """Sections 9 and 18. The half of the loop that runs unattended.
+
+    TWO THINGS COST MONEY IF GOT WRONG, and both are tested by counting
+    rather than by reading the code.
+
+    A watch with no tracked wallet, no milestone and no activity is
+    archived WITHOUT a market read. The answer could not change what
+    happens to it, and paying a provider to confirm that a quiet token is
+    quiet is exactly the cost the radar funnel exists to refuse one layer
+    up. The test asserts the read COUNT, because a comment saying "cheap"
+    is not evidence.
+
+    And a watch is not extended forever. Section 9 says so outright, and
+    without a cap any token with one chatty wallet becomes permanent. Past
+    the cap only a milestone keeps it open -- a token that has been
+    interesting for a week without moving is a different thing from one
+    that just moved.
+
+    A FAILED MARKET READ IS NOT A FINDING. When the provider throws, the
+    watch keeps its stored numbers and is judged on activity, rather than
+    being archived because something was down.
+    """
+    import time as _t
+    e, U = _universe_sandbox()
+    import importlib
+    from services import watch_evaluator as W
+    importlib.reload(W)
+    now = int(_t.time())
+
+    QUIET = "QuietToken1111111111111111111111111111111"
+    ACT = "ActiveToken111111111111111111111111111111"
+    MOON = "MoonToken11111111111111111111111111111111"
+    q = U.open_watch("solana", QUIET, reason=U.RADAR_DISCOVERY, seconds=-10)
+    a = U.open_watch("solana", ACT, reason=U.TRACKED_WALLET_BUY, seconds=-10,
+                     mc=100_000)
+    U.join_watch(a, "solana", ACT, "W1" * 8, usd=500, mc=100_000, ts=now)
+    m = U.open_watch("solana", MOON, reason=U.TRACKED_WALLET_BUY, seconds=-10,
+                     mc=50_000)
+    U.join_watch(m, "solana", MOON, "W2" * 8, usd=900, mc=50_000, ts=now)
+    # Genuinely quiet: opened two and a half days ago, untouched since.
+    e.execute("UPDATE token_watches SET started_at=?, last_activity_ts=NULL "
+              "WHERE id=?", (now - 60 * 3600, q), write=True)
+
+    calls = []
+
+    def market_for(chain, token):
+        calls.append(token)
+        return {"mcap": 500_000 if token.startswith("Moon") else 101_000,
+                "liquidity": 30_000, "holders": 250}
+
+    import asyncio
+    r = asyncio.run(W.evaluate_due(market_for=market_for, now=now))
+    check("every due watch is looked at", r["looked"], 3)
+    check("the quiet one is archived", U.get_watch("solana", QUIET)["status"],
+          U.ARCHIVED)
+    check("with an outcome that says why",
+          U.get_watch("solana", QUIET)["outcome"], "ARCHIVED_QUIET")
+    check("and it cost NO market read", len(calls), 2)
+    check("the quiet token was never asked about",
+          any(c.startswith("Quiet") for c in calls), False)
+
+    check("an active watch is extended",
+          U.get_watch("solana", ACT)["extended_count"], 1)
+    check("a 10x becomes a WINNER", U.get_watch("solana", MOON)["status"],
+          U.WINNER)
+    check("and records the milestone", U.get_watch("solana", MOON)["milestone"],
+          "10x")
+
+    # Activity alone cannot keep a watch alive indefinitely.
+    for _ in range(W.EXTEND_CAP + 2):
+        e.execute("UPDATE token_watches SET expires_at=? WHERE id=?",
+                  (now - 1, a), write=True)
+        asyncio.run(W.evaluate_due(market_for=market_for, now=now))
+    w = U.get_watch("solana", ACT)
+    check("the extension cap is reached, not exceeded",
+          w["extended_count"], W.EXTEND_CAP)
+    check("and the watch then ends", w["status"], U.ARCHIVED)
+
+    # A provider that throws must not archive a live watch.
+    LIVE = "LiveToken11111111111111111111111111111111"
+    lid = U.open_watch("solana", LIVE, reason=U.TRACKED_WALLET_BUY,
+                       seconds=-10, mc=10_000)
+    U.join_watch(lid, "solana", LIVE, "W3" * 8, usd=100, mc=10_000, ts=now)
+
+    def broken(chain, token):
+        raise RuntimeError("provider down")
+
+    asyncio.run(W.evaluate_due(market_for=broken, now=now))
+    check("a failed market read does not archive a live watch",
+          U.get_watch("solana", LIVE)["status"] != U.ARCHIVED, True)
+
+
+def test_probation_refuses_to_decide_on_a_coin_flip():
+    """Section 20, and the two sentences it turns on:
+
+        One loss is never enough.
+        One 100x win is never automatically enough.
+
+    So a wallet with four trades gets neither promoted nor retired. "We do
+    not know yet" is the correct answer to a question with that little
+    behind it, and holding keeps the wallet being OBSERVED -- which is the
+    only way the sample ever grows. Deciding early is how a system ends up
+    tracking a wallet that got lucky once and dropping one that had not
+    warmed up.
+
+    Promotion needs MULTIPLE INDEPENDENT winners, not one big one: a single
+    100x is a story, two separate winners are evidence.
+    """
+    e, U = _universe_sandbox()
+    import importlib
+    import time as _t
+    from services import watch_evaluator as W
+    importlib.reload(W)
+    now = int(_t.time())
+
+    def probationer(addr, **metrics):
+        U.upsert_wallet("solana", addr, source="discovery")
+        U.set_wallet_status("solana", addr, U.PROBATION, why="found")
+        e.execute("UPDATE wallet_universe SET probation_until=? "
+                  "WHERE address=?", (now - 1, addr), write=True)
+        if metrics:
+            U.put_metrics("solana", addr, "all", **metrics)
+
+    THIN = "Thin" + "1" * 40
+    LUCKY = "Luck" + "2" * 40
+    GOOD = "Good" + "3" * 40
+    BAD = "Bad" + "4" * 41
+    probationer(THIN, sample=4, winning_tokens=2, hits_2x=2)
+    probationer(LUCKY, sample=12, winning_tokens=1, hits_2x=1,
+                best_multiple=100.0)
+    probationer(GOOD, sample=20, winning_tokens=3, hits_2x=4, win_rate=0.35)
+    probationer(BAD, sample=15, winning_tokens=0, hits_2x=0, win_rate=0.0)
+
+    r = W.evaluate_probation(now=now)
+    check("all four are considered", r["looked"], 4)
+    check("a thin sample is HELD, not judged",
+          U.get_wallet("solana", THIN)["status"], U.PROBATION)
+    check("one big winner is not enough on its own",
+          U.get_wallet("solana", LUCKY)["status"], U.PROBATION)
+    check("repeated independent winners are promoted",
+          U.get_wallet("solana", GOOD)["status"], U.PROMOTED)
+    check("and a real sample with no winner at all retires",
+          U.get_wallet("solana", BAD)["status"], U.RETIRED)
+
+    ev = U.lifecycle("solana", GOOD)
+    check("the promotion says why", "independent winners" in (ev[0]["why"] or ""),
+          True)
+    check("and carries its evidence",
+          (e.decode(ev[0]["evidence"]) or {}).get("sample"), 20)
+
+
 def test_the_wallet_universe_keeps_its_promises():
     """RayTrack 2.0, sections 4-6. The wallet universe is the new primary
     tracked domain, and four things about it are load-bearing.

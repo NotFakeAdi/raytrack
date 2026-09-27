@@ -547,6 +547,29 @@ def disk() -> dict:
                  else suffix.lstrip("-")) + "_mb"] = round(n / 1048576, 1)
         except OSError:
             pass
+    # EVERYTHING ELSE ON THE VOLUME. The database files came to 4,294MB of a
+    # 4,469MB volume with nothing free, which leaves ~175MB in files nobody
+    # had listed -- and on a store that cannot commit a transaction for want
+    # of journal room, the only way out is a file that can be deleted without
+    # asking SQLite for anything. Names and sizes; no contents, and the
+    # runtime JSON here holds no keys.
+    try:
+        d = os.path.dirname(SQLITE_PATH) or "."
+        others = []
+        for name in os.listdir(d):
+            if name.startswith(os.path.basename(SQLITE_PATH)):
+                continue                      # the db, -wal and -shm, above
+            try:
+                mb = os.path.getsize(os.path.join(d, name)) / 1048576
+            except OSError:
+                continue
+            others.append((round(mb, 2), name))
+        others.sort(reverse=True)
+        if others:
+            out["other_files"] = {n: mb for mb, n in others[:12]}
+            out["other_total_mb"] = round(sum(mb for mb, _ in others), 1)
+    except Exception:
+        pass
     return out
 
 

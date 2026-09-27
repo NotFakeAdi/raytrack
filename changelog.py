@@ -16,6 +16,17 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.234",
+        "headline": "/health lists the rest of the volume too",
+        "added": [
+            "<b>The files beside the database.</b> They came to about "
+            "175MB of a 4,469MB volume with nothing free — and on a store "
+            "too full to commit a transaction, a file that can be deleted "
+            "without asking SQLite for anything is the only way out. They "
+            "were not listed anywhere. Names and sizes only.",
+        ],
+    },
+    {
         "version": "2026.09.25.233",
         "headline": "/health now says WHICH table filled the disk",
         "added": [

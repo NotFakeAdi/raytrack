@@ -5,11 +5,11 @@ Chain -- those five and no others. Python + FastAPI, on Railway from `main`,
 dashboard at `/admin`. What follows cost a release each time it was wrong.
 
 **WHAT IT IS FOR: `docs/RAYTRACK_OBJECTIVE.md`** -- the one canonical
-objective (`config.RAYTRACK_PRODUCT_OBJECTIVE_VERSION`, on /health). RayTrack
-is a WALLET-FIRST alpha engine: track useful wallets, auto-watch the tokens
-they buy, measure outcomes, excavate winners' early buyers, promote wallets
-that repeat. Chain-wide scanning, a second AI brain and KPI walls are what it
-is NOT. Read it before moving, adding or retiring a product concept.
+objective (`RAYTRACK_PRODUCT_OBJECTIVE_VERSION`, on /health). A WALLET-FIRST
+alpha engine: track useful wallets, auto-watch the tokens they buy, measure
+outcomes, excavate winners' early buyers, promote the wallets that repeat.
+Chain-wide scanning, a second AI brain and KPI walls are what it is NOT. Also
+**`docs/RAYTRACK_2_STATUS.md`** (built / queued / blocked) before 2.0 work.
 
 ## Working in this repo (the permanent default; prompts need not repeat it)
 

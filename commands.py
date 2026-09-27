@@ -2106,6 +2106,24 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                                   if x) or None,
                               "chat_type": chat.get("type")}))
 
+    elif cmd == "walletalpha":
+        # Section 32: exactly ONE dedicated wallet-alpha command. Compact,
+        # and every number in it is a stored row -- a summary that triggered
+        # provider calls would cost money per glance, and a glance is what
+        # this is for.
+        try:
+            from services import wallet_alpha_card
+            s_ = wallet_alpha_card.summary()
+            await reply(client, chat_id, wallet_alpha_card.render(s_), mid,
+                        markup=wallet_alpha_card.keyboard())
+        except Exception as e:                               # noqa: BLE001
+            # Never a stack trace into a room. The store being unreadable is
+            # a real state and it gets a sentence, not a traceback.
+            print("[walletalpha]", type(e).__name__, str(e)[:160])
+            await reply(client, chat_id,
+                        "Wallet Alpha could not be read just now.", mid)
+        return
+
     elif cmd == "scan":
         # A scan is slow and spends a shared Helius quota, so it only ever runs
         # when asked for by name — never off a pasted address.

@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.240",
+        "headline": "/walletalpha",
+        "added": [
+            "<b>One command for the whole wallet-first picture.</b> "
+            "<code>/walletalpha</code> shows how many wallets you track "
+            "and in what state, the live token watches, any token several "
+            "tracked wallets are in (with the total capital behind it), "
+            "milestones hit in the last day, new wallet candidates waiting "
+            "on you, and what was promoted or retired.",
+            "<b>It ends with what needs you, or says nothing does.</b> "
+            "Every number is a stored row — the card triggers no provider "
+            "call, because a summary you glance at should not cost money "
+            "each time you look.",
+        ],
+    },
+    {
         "version": "2026.09.25.239",
         "headline": "Take the intelligence out before the disk is cleared",
         "added": [

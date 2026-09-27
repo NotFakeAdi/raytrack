@@ -112,6 +112,8 @@ def _audit() -> list[str]:
         "they have done since",
         "<b>/walletcheck</b> &lt;address&gt; — net worth, holdings, win rate, "
         "best and worst trades",
+        "<b>/walletalpha</b> — the wallets you track, the tokens they are "
+        "buying, and the new wallets found from winners",
         "<b>/bundle</b> · <b>/cluster</b> &lt;ca&gt; — bundle-like groups and "
         "funding clusters among the top holders; no /scan needed "
         "<i>(experimental)</i>",

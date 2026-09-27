@@ -127,6 +127,16 @@ async def lifespan(_: FastAPI):
     # with no webhook on it, and nothing here noticed: sync only ran when a
     # wallet or a watch changed, so the bot would sit silent until somebody
     # happened to add one, with every other sign of health intact.
+    # The wallet-first engine hangs off the durable write path. Set at
+    # startup rather than imported by `data/`, so the store still works
+    # with `services/` deleted -- the additive guarantee this rests on.
+    try:
+        from services import wallet_alpha
+        wallet_alpha.install()
+        print('[boot] wallet-first engine installed')
+    except Exception as e:
+        print('[boot] wallet-first engine NOT installed',
+              type(e).__name__, e)
     asyncio.create_task(_reclaim_store_space())
     asyncio.create_task(_sync_webhook_on_boot())
     asyncio.create_task(_learn_own_name())

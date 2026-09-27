@@ -8224,19 +8224,117 @@ def _dashboard_sources():
                 yield os.path.join(base, f)
 
 
-def _universe_sandbox():
-    """A migrated store of its own, so these never touch a real one."""
+def _universe_sandbox(with_engine: bool = False):
+    """A migrated store of its own, so these never touch a real one.
+
+    `config` IS RELOADED FIRST, and that is the whole trick. `data/engine`
+    computes `SQLITE_PATH` at import time from `config.DATA_DIR`, and
+    `config.DATA_DIR` is itself read from the environment at import time --
+    so reloading the engine alone recomputes the path from a stale config
+    and quietly reopens the PREVIOUS test's database. Two tests then shared
+    one store, and each passed alone and failed after the other.
+    """
     import importlib
     import os
     import tempfile
     os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
     from data import engine as e
     importlib.reload(e)
-    from data import migrate, universe
-    importlib.reload(migrate)
-    importlib.reload(universe)
+    from data import migrate, repo, universe
+    for m in (migrate, repo, universe):
+        importlib.reload(m)
     migrate.migrate()
+    if with_engine:
+        from services import wallet_alpha
+        importlib.reload(wallet_alpha)
+        wallet_alpha.install()
+        return e, universe, repo, wallet_alpha
     return e, universe
+
+
+def test_a_tracked_wallet_buy_watches_the_token_by_itself():
+    """Sections 6 and 7, and the sentence the whole product turns on:
+
+        "The new wallet-first system must NOT depend on /watch existing
+        first."
+
+    A tracked wallet buying an unknown contract is the NORMAL case. No
+    watch, no watchlist entry, nobody having scanned anything.
+
+    Four things have to be true at once, and three of them are about
+    restraint rather than action:
+
+      * An UNTRACKED wallet creates nothing. Otherwise the watchlist fills
+        with every token any wallet on the chain touches, which is the
+        chain-wide scanning the objective names as what this is not.
+      * A REDELIVERED webhook counts once. Helius redelivers anything it is
+        not answered about quickly enough, so this is the normal case too.
+      * A SELL never opens a watch. "A wallet sold something" is close to
+        the opposite of a reason to start watching a token.
+      * The hook is a HOOK. `data/` imports nothing from `services/`, which
+        is what lets the store work with the package deleted.
+    """
+    import io
+    import time as _t
+    from types import SimpleNamespace as NS
+    _e, U, repo, wallet_alpha = _universe_sandbox(with_engine=True)
+
+    check("the store reaches the engine through a hook, not an import",
+          repo.on_trade is not None, True)
+    src = io.open("data/repo.py", encoding="utf-8").read()
+    check("and data/ imports nothing from services/",
+          "from services" in src or "import services" in src, False)
+
+    now = int(_t.time())
+    TRACKED = "GgaB6wR2wnQ1pLcVe8kXsT4hMzD7yNfB3JqWxA5Ub"
+    STRANGER = "9xQeWvG816bUx9EPjHmaT23yvVM5jpLtJgDD5eZrXVHi"
+    TOK = "DvdmEnztCmXwBnAbedD48XVGZJSxq31zNvNyi1tXdpump"
+    OTHER = "So11111111111111111111111111111111111111112"
+    U.upsert_wallet("solana", TRACKED, name="alpha1")
+
+    def tr(w, tok, side, usd, tx):
+        return NS(chain="solana", tx_hash=tx, wallet=w, token=tok, side=side,
+                  qty=1.0, usd=usd, price_usd=0.1, quote_symbol="SOL",
+                  ts=now, venue="pump", source="helius_webhook")
+
+    repo.ingest_trade(tr(STRANGER, TOK, "buy", 500, "tx_stranger"))
+    check("an untracked wallet watches nothing",
+          U.get_watch("solana", TOK), None)
+
+    repo.ingest_trade(tr(TRACKED, TOK, "buy", 800, "tx1"))
+    w = U.get_watch("solana", TOK)
+    check("a tracked wallet's buy opens a watch with no /watch run",
+          bool(w), True)
+    check("and says why it is watched", w["reason"], U.TRACKED_WALLET_BUY)
+    check("with the wallet on it", w["tracked_wallets"], 1)
+
+    repo.ingest_trade(tr(TRACKED, TOK, "buy", 800, "tx1"))
+    w = U.get_watch("solana", TOK)
+    check("a redelivered webhook does not count twice",
+          w["tracked_wallets"], 1)
+    check("nor double the capital", w["tracked_capital_usd"], 800.0)
+
+    repo.ingest_trade(tr(TRACKED, OTHER, "sell", 300, "tx_sell"))
+    check("a sell never opens a watch", U.get_watch("solana", OTHER), None)
+
+    # A second tracked wallet is a crowd, not a second discovery.
+    SECOND = "FvLguc7xK2mNpQr8sT4vW1yZ3aB5cD6eF7gH8jK9mNpQ"
+    U.upsert_wallet("solana", SECOND)
+    r = wallet_alpha.observe_trade(tr(SECOND, TOK, "buy", 1200, "tx2"))
+    check("the second wallet does not re-open the watch", r["opened"], False)
+    check("it joins the one that exists", r["wallets_on_token"], 2)
+    check("and the card has a total", r["tracked_capital_usd"], 2000.0)
+
+    d = wallet_alpha.describe("solana", TOK)
+    check("describe answers why, who and how many", d["watched"], True)
+    check("with the judges' context counted", set(d["context"]),
+          set(wallet_alpha.CONTEXT_TAGS))
+    # Leave nothing installed. A hook pointing at a reloaded module bound to
+    # this test's temporary store would send a later test's trade into a
+    # database that no longer exists.
+    repo.on_trade = None
 
 
 def test_the_wallet_universe_keeps_its_promises():

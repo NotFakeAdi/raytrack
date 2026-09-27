@@ -351,6 +351,15 @@ def record_transaction(tx) -> None:
          tx.success, tx.fee, tx.source), write=True)
 
 
+#: Called with each NEW trade, once, by `ingest_trade`.
+#:
+#: A hook and not an import: `data/` must import nothing from `services/`,
+#: which is what lets the store work with the whole package deleted. The
+#: wallet-first engine sets it at startup (`services.wallet_alpha.install`),
+#: exactly as `audit.command.stored_record` is set.
+on_trade = None
+
+
 @safe(0)
 def ingest_trade(trade, **extra) -> int:
     """Record a trade and fold it into the position -- but only once.
@@ -359,10 +368,23 @@ def ingest_trade(trade, **extra) -> int:
     wrong is silent: applying a redelivered trade a second time produces a
     position that is merely wrong, with no error anywhere, and the number it
     produces looks entirely reasonable.
+
+    `on_trade` hangs off the same test for the same reason. A tracked wallet
+    whose buy arrives twice must not appear in a token twice, and the
+    cheapest place to get that right is the one place that already knows
+    whether the row was new.
     """
     n = record_trade(trade, **extra)
     if n:
         apply_trade_to_position(trade)
+        if on_trade is not None:
+            try:
+                on_trade(trade, market=extra.get("market"),
+                         tags=extra.get("tags"))
+            except Exception as e:                           # noqa: BLE001
+                # The trade is already durable. Nothing downstream of it may
+                # cost us the row we just wrote.
+                print("[on_trade]", type(e).__name__, str(e)[:120])
     return n
 
 

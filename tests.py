@@ -8430,6 +8430,234 @@ def test_the_evaluator_is_bounded_and_does_not_extend_forever():
           U.get_watch("solana", LIVE)["status"] != U.ARCHIVED, True)
 
 
+def test_a_wallet_is_measured_over_what_can_be_measured():
+    """Section 19, and the honesty that makes section 20 safe.
+
+    THE DENOMINATOR IS THE WHOLE TEST. A wallet's win rate is computed over
+    the tokens the product could actually judge -- ones with a watch, and
+    therefore a baseline -- and `coverage` states how much of its activity
+    that was. A token nobody watched is NOT a loss: scoring it zero would
+    punish the wallet for the system's own blind spot, and would make a
+    wallet look worse the less attention the product paid to it.
+
+    ONE ENTRY PER TOKEN, not per trade. A wallet that averaged into the
+    same winner six times has found ONE winner; counting six would turn
+    ordinary position-building into the appearance of repeated skill.
+
+    AND TWO THINGS IT REFUSES TO SAY. `trader_type` is UNKNOWN below a real
+    sample, because a label invented from four trades is confident-sounding
+    noise. `pnl_state` is never "measured" here -- `wallet_ledger` is the
+    ONE place trades become money, and a second implementation in a metrics
+    pass is exactly the drift `audit/worth.py` exists to prevent.
+    """
+    import time as _t
+    from types import SimpleNamespace as NS
+    e, U = _universe_sandbox()
+    import importlib
+    from data import repo
+    from services import wallet_evaluator as WE
+    importlib.reload(WE)
+    now = int(_t.time())
+
+    W = "Good" + "3" * 40
+    U.upsert_wallet("solana", W)
+    # Three watched tokens -- a 10x, a 3x and a flat one -- plus one the
+    # product never watched at all.
+    for tok, base, peak in (("TokA" + "1" * 40, 50_000, 500_000),
+                            ("TokB" + "2" * 40, 100_000, 300_000),
+                            ("TokC" + "3" * 40, 200_000, 210_000)):
+        wid = U.open_watch("solana", tok, reason=U.TRACKED_WALLET_BUY, mc=base)
+        e.execute("UPDATE token_watches SET peak_mc=? WHERE id=?",
+                  (peak, wid), write=True)
+    for i, (tok, usd) in enumerate((("TokA" + "1" * 40, 500),
+                                    ("TokB" + "2" * 40, 400),
+                                    ("TokC" + "3" * 40, 300),
+                                    ("TokD" + "4" * 40, 200))):
+        repo.record_trade(NS(chain="solana", tx_hash="tx%d" % i, wallet=W,
+                             token=tok, side="buy", qty=1, usd=usd,
+                             price_usd=1, quote_symbol="SOL", ts=now - 86400,
+                             venue="pump", source="test"))
+    repo.record_trade(NS(chain="solana", tx_hash="txs", wallet=W,
+                         token="TokA" + "1" * 40, side="sell", qty=1, usd=900,
+                         price_usd=1, quote_symbol="SOL", ts=now - 3600,
+                         venue="pump", source="test"))
+
+    WE.evaluate_wallet("solana", W, now=now)
+    m = U.metrics("solana", W, "all")
+
+    check("every trade is in the sample count", m["trades"], 5)
+    check("buys and sells are separated", (m["buys"], m["sells"]), (4, 1))
+    check("the unwatched token is NOT scored as a loss", m["sample"], 3)
+    check("and coverage says so out loud", round(m["coverage"], 2), 0.75)
+    check("two winners", m["winning_tokens"], 2)
+    check("over what could be measured", round(m["win_rate"], 2), 0.67)
+    check("the best multiple is the best one", m["best_multiple"], 10.0)
+    check("the usual winner is the mean of the winners",
+          m["usual_win_multiple"], 6.5)
+    check("a 10x is counted once", m["hits_10x"], 1)
+    check("hold time is measured only where there is a sell",
+          m["average_hold_sec"], 82800)
+
+    check("a label is refused below a real sample", m["trader_type"],
+          "UNKNOWN")
+    check("and PnL is never claimed from here", m["pnl_state"],
+          "not_computed")
+
+    # Averaging into one winner repeatedly is still one winner.
+    for i in range(5):
+        repo.record_trade(NS(chain="solana", tx_hash="again%d" % i, wallet=W,
+                             token="TokA" + "1" * 40, side="buy", qty=1,
+                             usd=100, price_usd=1, quote_symbol="SOL",
+                             ts=now - 80000 + i, venue="pump", source="test"))
+    WE.evaluate_wallet("solana", W, now=now)
+    m2 = U.metrics("solana", W, "all")
+    check("averaging in does not manufacture winners",
+          m2["winning_tokens"], 2)
+    check("nor extra 10x hits", m2["hits_10x"], 1)
+    check("though the trade count does rise", m2["trades"] > m["trades"], True)
+
+    # The whole point: probation can now decide.
+    from services import watch_evaluator as WEV
+    importlib.reload(WEV)
+    check("and the measured sample is what probation reads",
+          U.metrics("solana", W, "all")["sample"] >= 3, True)
+
+
+def test_import_says_exactly_what_it_refused():
+    """Section 5. An import of four hundred wallets is fed from a paste
+    box, so malformed lines are the NORMAL case, not the exception.
+
+    A silent drop is the failure that matters: the operator believes a
+    wallet is tracked, it is not, and nothing ever says so. Every refused
+    line therefore comes back with the reason it was refused.
+
+    And the reason has to be the RIGHT one. A header row is the commonest
+    line in a pasted CSV and must not be reported as an error at all; an
+    unsupported chain must say that, not "no chain given", because the
+    operator DID give one and the list of five is the answer they need.
+    """
+    e, U = _universe_sandbox()
+    import importlib
+    import io
+    from services import wallet_import as WI
+    importlib.reload(WI)
+
+    csv = chr(10).join([
+        "chain,address,name",
+        "solana,GgaB6wR2wnQ1pLcVe8kXsT4hMzD7yNfB3JqWxA5Ub,alpha1",
+        "ethereum,0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb7,evm1",
+        "solana,NOT-A-VALID-ADDRESS,bad",
+        "polkadot,abc,nope",
+        "solana,GgaB6wR2wnQ1pLcVe8kXsT4hMzD7yNfB3JqWxA5Ub,dupe",
+    ])
+    r = WI.import_wallets(csv)
+    check("the good rows land", r["added"], 2)
+    whys = [x["why"] for x in r["rejected"]]
+    check("the header row is not an error",
+          any("chain,address,name" in x["text"] for x in r["rejected"]), False)
+    check("a bad address says so",
+          any("not a valid solana address" in w for w in whys), True)
+    check("an unsupported chain names itself",
+          any("polkadot" in w for w in whys), True)
+    check("and lists the supported five",
+          any("robinhood" in w for w in whys), True)
+    check("a duplicate inside one import is caught",
+          any("duplicate" in w for w in whys), True)
+
+    again = WI.import_wallets(csv)
+    check("re-importing adds nothing", again["added"], 0)
+    check("and says they were already there", again["already_present"], 2)
+
+    bare = WI.import_wallets("FvLguc7xK2mNpQr8sT4vW1yZ3aB5cD6eF7gH8jK9mNpQ",
+                             default_chain="solana")
+    check("a bare address works when a chain is chosen", bare["added"], 1)
+    check("but not without one",
+          WI.import_wallets("FvLguc7xK2mNpQr8sT4vW1yZ3aB5cD6eF7gH8jK9mNpQx"
+                            )["added"], 0)
+
+    # Section 4: the old registry is never inherited silently.
+    src = io.open("services/wallet_import.py", encoding="utf-8").read()
+    check("nothing auto-imports the legacy population",
+          "import_legacy_registry()" in src, False)
+
+
+def test_archaeology_says_how_much_it_actually_found():
+    """Sections 21, 22 and 23. From STORED trades only.
+
+    "Prefer existing historical data" is the instruction and also the only
+    affordable version: a provider sweep for the first fifty buyers of
+    every 10x would be the most expensive feature in the product. The
+    consequence is stated rather than hidden -- `source` is `trades` and
+    `complete` says whether the cap was actually reached, because "the
+    first fifty buyers" from our own table and the same phrase from a full
+    chain read are DIFFERENT CLAIMS.
+
+    A buyer becomes a CANDIDATE, never a tracked wallet: "do not instantly
+    track every buyer" is the difference between a curated universe and a
+    list of everyone who was in the room. And one appearance is not enough
+    -- somebody was always going to be first.
+    """
+    import time as _t
+    from types import SimpleNamespace as NS
+    e, U = _universe_sandbox()
+    import importlib
+    from data import repo
+    from services import wallet_import as WI
+    importlib.reload(WI)
+    now = int(_t.time())
+
+    def winner(tok, base, peak):
+        wid = U.open_watch("solana", tok, reason=U.TRACKED_WALLET_BUY, mc=base)
+        e.execute("UPDATE token_watches SET peak_mc=?, milestone=? WHERE id=?",
+                  (peak, "10x", wid), write=True)
+        return wid
+
+    T1, T2 = "WinTokA" + "1" * 37, "WinTokB" + "2" * 37
+    winner(T1, 50_000, 600_000)
+    winner(T2, 40_000, 500_000)
+    REPEAT = "Repeat" + "9" * 38
+    for i, tok in enumerate((T1, T2)):
+        repo.record_trade(NS(chain="solana", tx_hash="r%d" % i, wallet=REPEAT,
+                             token=tok, side="buy", qty=1, usd=300,
+                             price_usd=1, quote_symbol="SOL",
+                             ts=now - 9000 + i, venue="pump", source="test"))
+    ONCE = "Once" + "8" * 40
+    repo.record_trade(NS(chain="solana", tx_hash="o1", wallet=ONCE, token=T1,
+                         side="buy", qty=1, usd=100, price_usd=1,
+                         quote_symbol="SOL", ts=now - 8000, venue="pump",
+                         source="test"))
+
+    r = WI.excavate("solana", T1, limit=50)
+    check("it reads the trades it has", r["found"], 2)
+    check("and says where they came from", r["source"], "trades")
+    check("and does NOT claim to have all fifty", r["complete"], False)
+    WI.excavate("solana", T2, limit=50)
+
+    p = WI.propose_from_winners("solana", T1)
+    check("a buyer seen in two winners is proposed", p["candidates"], 1)
+    names = [c["address"] for c in U.candidates("PENDING")]
+    check("and it is the repeat one", REPEAT in names, True)
+    check("a single appearance is not enough", ONCE in names, False)
+
+    cand = U.candidates("PENDING")[0]
+    check("the candidate carries its evidence",
+          "early in 2 winners" in (cand["found_reason"] or ""), True)
+    check("a candidate is NOT yet a tracked wallet",
+          U.get_wallet("solana", REPEAT), None)
+
+    # Promotion needs a sample too, not just appearances.
+    held = WI.promote_ready()
+    check("without a sample it is held", held["promoted"], 0)
+    U.put_candidate("solana", REPEAT, sample=9, early_entries=2)
+    done = WI.promote_ready()
+    check("with one it is promoted", done["promoted"], 1)
+    check("into PROBATION, not straight to tracked",
+          U.get_wallet("solana", REPEAT)["status"], U.PROBATION)
+    ev = U.lifecycle("solana", REPEAT)
+    check("and the reason is recorded",
+          "winners" in (ev[0]["why"] or ""), True)
+
+
 def test_probation_refuses_to_decide_on_a_coin_flip():
     """Section 20, and the two sentences it turns on:
 

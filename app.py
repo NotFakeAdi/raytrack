@@ -833,6 +833,13 @@ async def wallet_alpha_worker() -> None:
             r = await watch_evaluator.evaluate_due(market_for=market_for)
             if r.get("looked"):
                 print("[wallet-alpha] watches", r)
+            # Measure BEFORE judging. Probation reads these metrics, so a
+            # pass that decided first would decide on yesterday's numbers --
+            # or, on the first run, on none at all.
+            from services import wallet_evaluator
+            m = wallet_evaluator.evaluate_due()
+            if m.get("measured"):
+                print("[wallet-alpha] measured", m)
             p = watch_evaluator.evaluate_probation()
             if p.get("looked"):
                 print("[wallet-alpha] probation", p)

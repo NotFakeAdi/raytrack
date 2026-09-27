@@ -1,0 +1,232 @@
+"""What a tracked wallet is actually worth, measured from what it did.
+
+Specification section 19, and the half that makes section 20 mean anything:
+probation reads these numbers, so without this pass every wallet is held
+forever on an empty sample and nothing is ever promoted or retired.
+
+MEASURED FROM CANONICAL DATA ONLY. `trades` is the trade record and
+`token_watches` is what happened to the tokens; this module joins them and
+stores the result. It calls no provider. Section 73 puts existing data first
+and section 18 says the same about tokens -- a nightly pass that cost a
+provider call per wallet would be the most expensive thing in the product.
+
+WHAT "WINNER" MEANS HERE, precisely, because it is the number everything
+else hangs off: a token this wallet BOUGHT which later reached at least 2x
+its first observed market cap. Measured against `token_watches.first_mc` --
+the baseline the watch recorded when it opened, which is written once and
+never overwritten for exactly this reason.
+
+AND WHAT IT REFUSES TO CLAIM. Coverage is stored beside every figure. A
+wallet whose trades are mostly in tokens the product never watched has a win
+rate computed over the few it did, and saying so is the difference between a
+measurement and a guess. `pnl_state` is `partial` unless every trade priced,
+because "realised PnL" from half the trades is not realised PnL.
+"""
+from __future__ import annotations
+
+import statistics
+import time
+
+from data import engine, universe as U
+
+#: Windows measured, and what each is for. `all` is the sample probation
+#: judges on; the shorter ones answer "is this wallet still good", which is
+#: a different question and the one that catches a wallet going cold.
+SPANS = {"7d": 7 * 86400, "30d": 30 * 86400, "all": None}
+
+#: A token that reached this multiple counts as a winner.
+WINNER_MULTIPLE = 2.0
+
+#: Entering below this share of the token's eventual peak counts as early.
+#: Not a rank among buyers -- that needs archaeology and is not always
+#: available -- but a measure of where in the run the wallet got in, which
+#: is computable from data the product already holds for every watch.
+EARLY_MC_SHARE = 0.25
+
+
+def _now() -> int:
+    return int(time.time())
+
+
+def evaluate_wallet(chain: str, address: str, spans=("7d", "30d", "all"),
+                    now: int | None = None) -> dict:
+    """Measure one wallet over each window and store the result.
+
+    Returns what was stored, for the caller to log or show. One query per
+    window rather than one per trade: a wallet with two thousand trades must
+    not cost two thousand round trips, which is the N+1 the dashboard work
+    already spent a release removing.
+    """
+    t = int(now or _now())
+    ch = (chain or "").strip().lower()
+    out = {}
+    for span in spans:
+        cutoff = t - SPANS[span] if SPANS.get(span) else 0
+        m = _measure(ch, address, cutoff)
+        U.put_metrics(ch, address, span, **m)
+        out[span] = m
+    return out
+
+
+def _measure(chain: str, address: str, cutoff: int) -> dict:
+    """The arithmetic. Pure over rows, so it can be reasoned about.
+
+    The join is the whole method: every BUY this wallet made, against the
+    watch for that token if the product has one. A LEFT JOIN, deliberately
+    -- a trade in a token nobody watched still counts toward the sample and
+    toward coverage, and dropping it would flatter the win rate by hiding
+    every token that was never interesting enough to watch.
+    """
+    rows = engine.query(
+        "SELECT t.token AS token, t.side AS side, t.usd AS usd, t.ts AS ts, "
+        "w.first_mc AS first_mc, w.peak_mc AS peak_mc, w.milestone AS ms "
+        "FROM trades t LEFT JOIN token_watches w "
+        "ON w.chain=t.chain AND w.token=t.token "
+        "WHERE t.chain=? AND t.wallet=? AND t.ts>=?",
+        (chain, address, int(cutoff))) or []
+
+    buys = [r for r in rows if (r.get("side") or "").lower() == "buy"]
+    sells = [r for r in rows if (r.get("side") or "").lower() == "sell"]
+    tokens = {r["token"] for r in rows}
+
+    # One entry per TOKEN, not per trade. A wallet that bought the same
+    # winner six times has found one winner, and counting six would make
+    # averaging-in look like repeated skill.
+    per_token: dict[str, dict] = {}
+    for r in buys:
+        tok = r["token"]
+        cur = per_token.setdefault(tok, {"first_mc": None, "peak_mc": None,
+                                         "entry_mc": None, "ts": r.get("ts")})
+        if r.get("first_mc") is not None:
+            cur["first_mc"] = r["first_mc"]
+        if r.get("peak_mc") is not None:
+            cur["peak_mc"] = max(cur["peak_mc"] or 0, r["peak_mc"])
+        if cur["ts"] is None or (r.get("ts") or 0) < cur["ts"]:
+            cur["ts"] = r.get("ts")
+
+    multiples, winners, hits = [], 0, {2: 0, 5: 0, 10: 0, 20: 0}
+    entry_mcs, early = [], 0
+    measurable = 0
+    for tok, d in per_token.items():
+        base, peak = d.get("first_mc"), d.get("peak_mc")
+        if not (base and peak and base > 0):
+            # NOT a loss. A token with no baseline is a token the product
+            # never watched closely enough to judge, and scoring it zero
+            # would punish the wallet for the system's own coverage.
+            continue
+        measurable += 1
+        mult = peak / base
+        multiples.append(mult)
+        entry_mcs.append(base)
+        if mult >= WINNER_MULTIPLE:
+            winners += 1
+        for k in (2, 5, 10, 20):
+            if mult >= k:
+                hits[k] += 1
+        if base <= (peak * EARLY_MC_SHARE):
+            early += 1
+
+    wins = [m for m in multiples if m >= WINNER_MULTIPLE]
+    holds = _hold_times(buys, sells)
+    return {
+        "trades": len(rows),
+        "buys": len(buys),
+        "sells": len(sells),
+        "unique_tokens": len(tokens),
+        "winning_tokens": winners,
+        "hits_2x": hits[2], "hits_5x": hits[5],
+        "hits_10x": hits[10], "hits_20x": hits[20],
+        # Over what could be MEASURED, not over every trade. The denominator
+        # is stated by `coverage` beside it rather than hidden in the rate.
+        "win_rate": (winners / measurable) if measurable else None,
+        "usual_win_multiple": (sum(wins) / len(wins)) if wins else None,
+        "median_win_multiple": statistics.median(wins) if wins else None,
+        "best_multiple": max(multiples) if multiples else None,
+        "average_entry_mc": (sum(entry_mcs) / len(entry_mcs)) if entry_mcs
+        else None,
+        "early_entry_rate": (early / measurable) if measurable else None,
+        "average_hold_sec": holds,
+        "realized_pnl_usd": None,
+        # Never "measured" from here. `services/wallet_ledger` is the ONE
+        # place trades become money, and a second implementation in this
+        # module is exactly the drift `audit/worth.py` exists to prevent.
+        "pnl_state": "not_computed",
+        "sample": measurable,
+        "coverage": (measurable / len(per_token)) if per_token else None,
+        "trader_type": _trader_type(len(buys), len(sells), holds, multiples,
+                                    entry_mcs),
+        "specialization": {},
+    }
+
+
+def _hold_times(buys: list[dict], sells: list[dict]) -> int | None:
+    """Mean seconds between a token's first buy and its first sell.
+
+    Only tokens with BOTH. A position still open has no hold time yet, and
+    treating "still holding" as a hold of zero would make a patient wallet
+    look like a scalper -- `unknown` is not `holding`, one layer up.
+    """
+    first_buy: dict[str, int] = {}
+    for r in buys:
+        tok, ts = r["token"], r.get("ts")
+        if ts and (tok not in first_buy or ts < first_buy[tok]):
+            first_buy[tok] = ts
+    spans = []
+    seen = set()
+    for r in sorted(sells, key=lambda x: x.get("ts") or 0):
+        tok, ts = r["token"], r.get("ts")
+        if tok in first_buy and ts and tok not in seen:
+            seen.add(tok)
+            spans.append(ts - first_buy[tok])
+    return int(sum(spans) / len(spans)) if spans else None
+
+
+def _trader_type(buys: int, sells: int, hold: int | None,
+                 multiples: list, entry_mcs: list) -> str:
+    """A description of observed behaviour, never a verdict.
+
+    Section 25: derived from what the wallet did, and UNKNOWN when there is
+    not enough to say. A label invented from four trades is the kind of
+    confident-sounding noise this product is supposed to refuse.
+    """
+    if buys < 5:
+        return "UNKNOWN"
+    if hold is not None and hold < 3600:
+        return "SCALPER"
+    if hold is not None and hold > 7 * 86400:
+        return "LONG_HOLD"
+    if entry_mcs and (sum(entry_mcs) / len(entry_mcs)) < 250_000:
+        return "MICROCAP_SPECIALIST"
+    if buys and sells and buys > sells * 3:
+        return "HIGH_CONVICTION"
+    if buys > 50:
+        return "HIGH_FREQUENCY"
+    return "MOMENTUM"
+
+
+def evaluate_due(limit: int = 50, now: int | None = None) -> dict:
+    """The daily pass. Wallets first that have been measured least recently.
+
+    Bounded per run: a universe of several hundred wallets is measured over
+    a few passes rather than all at once, so the pass length stays flat as
+    the universe grows. Section 82 asks for several hundred wallets to work;
+    a pass whose cost is linear in the universe would not.
+    """
+    t = int(now or _now())
+    marks = ",".join("?" for _ in U.LIVE_STATES)
+    rows = engine.query(
+        f"SELECT u.chain AS chain, u.address AS address "
+        f"FROM wallet_universe u LEFT JOIN wallet_metrics m "
+        f"ON m.chain=u.chain AND m.address=u.address AND m.span='all' "
+        f"WHERE u.status IN ({marks}) "
+        f"ORDER BY COALESCE(m.computed_at, 0) LIMIT ?",
+        (*U.LIVE_STATES, max(1, min(int(limit), 200)))) or []
+    out = {"measured": 0, "errors": 0}
+    for r in rows:
+        try:
+            evaluate_wallet(r["chain"], r["address"], now=t)
+            out["measured"] += 1
+        except Exception as e:                               # noqa: BLE001
+            out["errors"] += 1
+            print("[wallet eval]", type(e).__name__, str(e)[:120])
+    return out

@@ -127,6 +127,7 @@ async def lifespan(_: FastAPI):
     # with no webhook on it, and nothing here noticed: sync only ran when a
     # wallet or a watch changed, so the bot would sit silent until somebody
     # happened to add one, with every other sign of health intact.
+    asyncio.create_task(_reclaim_store_space())
     asyncio.create_task(_sync_webhook_on_boot())
     asyncio.create_task(_learn_own_name())
     asyncio.create_task(_register_telegram_webhook())
@@ -791,6 +792,50 @@ async def _learn_own_name(quiet: bool = False) -> None:
         print("[boot] getMe failed", type(e).__name__, e)
 
 
+async def _reclaim_store_space() -> None:
+    """Give the store its disk back, before anything else needs to write.
+
+    The volume filled up and every write started failing. SQLite reports that
+    as an exception per write, `repo.safe` turns each into a default, and the
+    owner sees whatever sentence the caller had ready -- in the first case
+    "Tracking could not be saved.", which is a true statement about the one
+    thing that was not broken.
+
+    Two reclaims, cheapest first:
+
+    * TRUNCATE the write-ahead log. SQLite only recycles it when no reader is
+      inside a transaction, and this process reads continuously, so the log
+      can grow without ever being handed back. This returns real bytes to the
+      filesystem and needs no space of its own to do it.
+
+    * Drop `api_usage` rows past their retention window. That policy has
+      existed since the table did, `usage.prune` implements it, a test covers
+      it -- and NOTHING EVER CALLED IT. `db.prune()` in the follow-up worker
+      is a different function on a different table, which is exactly why the
+      gap survived: the call looked present at a glance.
+
+    Order matters. A DELETE is a transaction and a transaction needs journal
+    room, so on a volume at 100% the prune can only run after the checkpoint
+    has freed some.
+    """
+    await asyncio.sleep(3)
+    try:
+        from data import engine as dataengine
+        print("[boot] wal checkpoint", dataengine.checkpoint())
+    except Exception as e:
+        print("[boot] wal checkpoint failed", type(e).__name__, e)
+    try:
+        from data import usage as datausage
+        print(f"[boot] api_usage pruned {datausage.prune()} rows")
+    except Exception as e:
+        print("[boot] api_usage prune failed", type(e).__name__, e)
+    try:
+        from data import engine as dataengine
+        print("[boot] store disk", dataengine.disk())
+    except Exception:
+        pass
+
+
 async def _sync_webhook_on_boot() -> None:
     await asyncio.sleep(2)  # let the client settle before a 40s call
     try:
@@ -806,6 +851,11 @@ _identity_at = [0.0]
 # When the follow-up worker last completed a pass. A list rather than a bare
 # float so the worker can write it without a global declaration.
 _worker_beat = [0.0]
+
+
+# When `api_usage` was last pruned. A list for the same reason
+# `_worker_beat` is one: the worker writes it without a global.
+_usage_pruned = [0.0]
 
 
 # When tracking shipped (commit 099ebf1, 2026-09-09 08:06 IST).
@@ -1415,6 +1465,24 @@ async def followup_worker() -> None:
                           f"chat={f['chat_id']} attempt={attempts} {state}: "
                           f"{type(e).__name__} {str(e)[:120]}")
             db.prune()
+            # The OTHER prune. `db.prune` above is db.py's, over
+            # follow-ups; this one is the retention policy on
+            # `api_usage`, which nothing called for the table's
+            # entire existence. Hourly, because it opens with a
+            # COUNT over every row.
+            if time.time() - _usage_pruned[0] > 3600:
+                _usage_pruned[0] = time.time()
+                try:
+                    # Imported here, not at module scope: `usage` at the top
+                    # of this file is a DIFFERENT module, and shadowing it
+                    # would be a silent swap of one writer for another.
+                    from data import usage as datausage
+                    n = datausage.prune()
+                    if n:
+                        print(f"[worker] api_usage pruned {n} rows")
+                except Exception as e:
+                    print("[worker] api_usage prune failed",
+                          type(e).__name__, e)
 
             # What happened after each alert. Bounded per pass and entirely
             # best-effort: this shares the worker with follow-ups and watch

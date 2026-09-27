@@ -16,6 +16,35 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.232",
+        "headline": "The store had run out of disk, and nothing said so",
+        "fixed": [
+            "<b>“Tracking could not be saved” meant the disk was full.</b> "
+            "The volume hit 100%, and SQLite cannot write to a full disk — "
+            "so every write failed, and each one surfaced as whatever "
+            "sentence its caller had ready. The tracking card had that one. "
+            "Nothing was wrong with tracking.",
+            "<b>The retention policy was never running.</b> A row is kept "
+            "for every outbound provider call — about two thousand an hour "
+            "— and they are meant to be dropped after fourteen days. The "
+            "code to do it has existed since the table did, with a test "
+            "covering it, and nothing ever called it. There is a "
+            "<code>prune()</code> in the worker, but it is a different "
+            "function on a different table, so the gap looked filled.",
+            "<b>The write-ahead log is folded back in at boot.</b> Its "
+            "space is only reclaimed when no read is in progress, and this "
+            "bot reads continuously, so the log could grow and never hand "
+            "anything back.",
+        ],
+        "added": [
+            "<b>/health now reports the disk</b> — room left, how full, and "
+            "the size of the database and its log separately. A volume "
+            "filled by the log rather than by data looks identical from "
+            "outside and is fixed differently. This is the number that was "
+            "missing while the bot spent a day failing every write.",
+        ],
+    },
+    {
         "version": "2026.09.25.231",
         "headline": "The empty gaps on the Command Centre are gone",
         "fixed": [

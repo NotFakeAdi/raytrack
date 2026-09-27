@@ -8224,6 +8224,80 @@ def _dashboard_sources():
                 yield os.path.join(base, f)
 
 
+def test_the_api_usage_retention_policy_is_actually_called():
+    """Railway's 5GB volume hit 100%, and the owner saw "Tracking could not
+    be saved." -- a sentence about the one thing that was not broken.
+
+    SQLite cannot write to a full disk. Every write raised, `repo.safe`
+    caught each one and returned its default, and each caller printed
+    whatever it had ready for a falsy result. `tracking_service.enable`
+    had that line. The same store was failing every other write too.
+
+    `api_usage` takes a row per outbound provider call -- roughly two
+    thousand an hour on this deployment. It is the ONE table with a
+    retention policy, `data/usage.prune` implements it, and a test has
+    covered that function since it shipped.
+
+    NOTHING EVER CALLED IT.
+
+    The gap survived because the call looked present: `db.prune()` sits in
+    the follow-up worker, and it is `db.py`'s prune, over follow-ups. Two
+    functions, one name, different modules, different tables. CLAUDE.md's
+    rule is exactly this and was written for exactly this -- assert the
+    CALL, not just the helper -- so this test reads the call sites, not the
+    implementation.
+    """
+    import io
+    import re
+    app = io.open("app.py", encoding="utf-8").read()
+
+    # The helper is not the point; somebody must invoke it.
+    called = re.findall(r"datausage\.prune\(\)", app)
+    check("data.usage.prune is called from app.py", len(called) >= 1, True)
+    check("at boot, when the disk is most likely to be full",
+          "_reclaim_store_space" in app, True)
+    check("and on a schedule, so it cannot silently stop",
+          "_usage_pruned" in app, True)
+    # The two prunes are different functions. If a future edit collapses
+    # them, this is the line that notices.
+    import db as legacy_db
+    from data import usage as datausage
+    check("db.prune and data.usage.prune are not the same function",
+          legacy_db.prune is datausage.prune, False)
+
+    # ORDER MATTERS. A DELETE is a transaction and a transaction needs
+    # journal room, so on a volume at 100% the prune only works after the
+    # checkpoint has handed some back.
+    # The CALL expressions, not the prose: this function's docstring names
+    # `db.prune()` while explaining the bug, and a naive index() finds that.
+    boot = app.split("async def _reclaim_store_space")[1][:2600]
+    check("the WAL checkpoint runs BEFORE the prune",
+          boot.index("dataengine.checkpoint()")
+          < boot.index("datausage.prune()"), True)
+
+    from data import engine
+    check("the engine can truncate the write-ahead log",
+          callable(getattr(engine, "checkpoint", None)), True)
+
+    # /health is the only window into the running bot, and it could not see
+    # the disk -- which is why a full volume presented as a tracking bug.
+    d = engine.disk()
+    check("health reports the disk", isinstance(d, dict), True)
+    check("with room left on it", "free_mb" in d or d.get("state") == "unknown",
+          True)
+    check("and a state an operator can act on",
+          d.get("state") in ("ok", "LOW", "FULL", "unknown"), True)
+    # The log is reported SEPARATELY. A volume filled by the journal rather
+    # than by data reads as "the database is huge" and is fixed differently.
+    src = io.open("data/engine.py", encoding="utf-8").read()
+    check("the -wal file is sized on its own", '"-wal"' in src, True)
+    # Sizes and a percentage only.
+    check("no absolute path is published",
+          "SQLITE_PATH" in src.split("def disk(")[1].split("def checkpoint")[0]
+          and "basename" in src.split("def disk(")[1].split("def checkpoint")[0],
+          True)
+
+
 def test_the_command_centre_has_no_holes_in_it():
     """Reported four times, with a screenshot each time: "what are these
     empty spaces ? How many times I gotta tell to fix them".

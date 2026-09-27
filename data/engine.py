@@ -501,4 +501,88 @@ def health() -> dict:
         # a health payload tells a reader nothing they can act on, and this is
         # the one state where the fix is obvious.
         out["schema"] = "not migrated"
+    out["disk"] = disk()
     return out
+
+
+def disk() -> dict:
+    """How much room the store has left, and what is using it.
+
+    THIS IS HERE BECAUSE ITS ABSENCE COST A DAY. Railway's 5GB volume filled
+    up; SQLite cannot write to a full disk, so every write raised, `repo.safe`
+    caught each one and returned its default, and the failure surfaced to the
+    owner as "Tracking could not be saved." -- a sentence about tracking, in
+    a card about tracking, with nothing wrong with tracking. /health is the
+    only window into the running bot and it could not see the disk, so the
+    one number that explained everything was the one number nobody had.
+
+    Sizes and a percentage. No paths beyond a basename, nothing a key could
+    hide in.
+
+    The `-wal` file is listed separately and deliberately. In WAL mode a
+    checkpoint can only recycle the log while no reader is mid-transaction,
+    so a busy worker can hold one open and the log grows without bound -- a
+    volume filled by the journal rather than the data reads as "the database
+    is huge" and is fixed completely differently.
+    """
+    out: dict = {}
+    try:
+        import shutil
+        d = os.path.dirname(SQLITE_PATH) or "."
+        total, used, free = shutil.disk_usage(d)
+        out["free_mb"] = round(free / 1048576, 1)
+        out["total_mb"] = round(total / 1048576, 1)
+        out["used_pct"] = round(100.0 * used / total, 1) if total else None
+        # The threshold is not cosmetic: SQLite needs room for the journal to
+        # commit ANY transaction, a DELETE that frees space included, so a
+        # store this full cannot always tidy itself up.
+        out["state"] = ("FULL" if free < 64 * 1048576 else
+                        "LOW" if free < 512 * 1048576 else "ok")
+    except Exception:
+        out["state"] = "unknown"
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            n = os.path.getsize(SQLITE_PATH + suffix)
+            out[(os.path.basename(SQLITE_PATH) if not suffix
+                 else suffix.lstrip("-")) + "_mb"] = round(n / 1048576, 1)
+        except OSError:
+            pass
+    return out
+
+
+def checkpoint() -> dict:
+    """Fold the write-ahead log back into the database and truncate it.
+
+    SQLite checkpoints on its own, but only opportunistically: the log is
+    recycled when no reader is inside a transaction, and this process runs a
+    worker that reads continuously. A log that never gets truncated is a file
+    that only grows, on a volume shared with the database it belongs to.
+
+    TRUNCATE rather than PASSIVE because PASSIVE is what has already been
+    happening. The point is to return the bytes to the filesystem.
+
+    Best-effort by construction: it runs at boot, where a failure must not
+    stop the process coming up, and it reports what it did so /health can
+    show that it ran at all.
+    """
+    if backend() != "sqlite":
+        return {"skipped": backend()}
+    before = 0
+    try:
+        before = os.path.getsize(SQLITE_PATH + "-wal")
+    except OSError:
+        pass
+    try:
+        c = connect()
+        if c is None:
+            return {"error": "store unavailable"}
+        row = c.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        after = 0
+        try:
+            after = os.path.getsize(SQLITE_PATH + "-wal")
+        except OSError:
+            pass
+        return {"busy": (row or [1])[0], "freed_mb": round(
+            (before - after) / 1048576, 1), "wal_mb": round(after / 1048576, 1)}
+    except Exception as e:
+        return {"error": type(e).__name__}

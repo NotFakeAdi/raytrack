@@ -824,16 +824,37 @@ async def _reclaim_store_space() -> None:
         print("[boot] wal checkpoint", dataengine.checkpoint())
     except Exception as e:
         print("[boot] wal checkpoint failed", type(e).__name__, e)
+    pruned = None
     try:
         from data import usage as datausage
-        print(f"[boot] api_usage pruned {datausage.prune()} rows")
+        pruned = datausage.prune()
+        print(f"[boot] api_usage pruned {pruned} rows")
     except Exception as e:
+        # On a volume with nothing left, even a DELETE can fail: it is a
+        # transaction and a transaction needs journal room. Recorded rather
+        # than swallowed, because "the prune could not run" is the single
+        # most useful sentence in that state.
+        pruned = f"failed: {type(e).__name__}"
         print("[boot] api_usage prune failed", type(e).__name__, e)
     try:
-        from data import engine as dataengine
-        print("[boot] store disk", dataengine.disk())
+        from data import engine as dataengine, store as datastore
+        ck = dataengine.checkpoint()
+        disk = dataengine.disk()
+        print("[boot] store disk", disk)
+        datastore.note_reclaim({"pruned": pruned, "after": ck, "disk": disk})
     except Exception:
         pass
+
+    # WHICH table, not just how full. A COUNT over every table of a
+    # four-gigabyte store is seconds of work, so it runs in a thread and
+    # only ever writes to a cache `/health` reads -- measuring the problem
+    # must not become a second one.
+    try:
+        from data import store as datastore
+        rows = await asyncio.to_thread(datastore.measure_tables)
+        print("[boot] biggest tables", dict(list(rows.items())[:8]))
+    except Exception as e:
+        print("[boot] table measure failed", type(e).__name__, e)
 
 
 async def _sync_webhook_on_boot() -> None:

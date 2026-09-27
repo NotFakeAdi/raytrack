@@ -16,6 +16,25 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.233",
+        "headline": "/health now says WHICH table filled the disk",
+        "added": [
+            "<b>The biggest tables by row count, on /health.</b> Knowing "
+            "the volume is full is half an answer; the next question is "
+            "always which table, and this build has no <code>dbstat</code> "
+            "to ask. Measured in a background thread and only ever read "
+            "back from a cache — a count over every table of a "
+            "four-gigabyte store is seconds of work, and doing that inside "
+            "the health route would be a second outage.",
+            "<b>What the boot reclaim managed</b> is reported too: rows "
+            "pruned, the log folded back in, and room left afterwards. On "
+            "a volume with nothing left even a delete can fail, because it "
+            "is a transaction and a transaction needs journal room — so "
+            "“the prune could not run” is now something you can read "
+            "rather than infer.",
+        ],
+    },
+    {
         "version": "2026.09.25.232",
         "headline": "The store had run out of disk, and nothing said so",
         "fixed": [

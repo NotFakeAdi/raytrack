@@ -11,6 +11,8 @@ the store is actually there, and the answer is allowed to be no.
 from __future__ import annotations
 from audit.redact import redact
 
+import time
+
 from . import cache, engine, migrate, repo, usage        # noqa: F401  (re-exported)
 from .models import (Contract, ContractInteraction, FundingEvent,  # noqa: F401
                      Swap, Token, Trade, Transaction, Transfer, Wallet,
@@ -54,9 +56,58 @@ def health() -> dict:
     if out.get("connected"):
         out["cache"] = cache.stats()
         out["intel"] = _intel_counts()
+        # READ ONLY. Both of these are filled in by a background pass; the
+        # health route is synchronous, and a COUNT over every table of a
+        # four-gigabyte store would block the event loop for as long as it
+        # took. Measuring the disk is what this whole section is for -- doing
+        # it in a way that stalls the bot would be its own outage.
+        if _BIG["rows"]:
+            out["biggest"] = _BIG["rows"]
+        if _RECLAIM:
+            out["reclaim"] = _RECLAIM
         if _setup_result.get("errors"):
             out["setup_errors"] = _setup_result["errors"][:3]
     return out
+
+
+# The largest tables by row count, and what the last reclaim managed.
+#
+# `/health` could not see the disk, so a full volume presented as a tracking
+# bug for a day. Knowing it is full is only half an answer: the next question
+# is always WHICH table, and without `dbstat` -- not compiled into this
+# build -- row counts are the closest thing available.
+_BIG: dict = {"ts": 0.0, "rows": {}}
+_RECLAIM: dict = {}
+
+
+def note_reclaim(what: dict) -> None:
+    """Remember what the boot reclaim did, so /health can show it ran."""
+    _RECLAIM.update(what)
+
+
+def measure_tables(top: int = 14) -> dict:
+    """Row counts for the biggest tables. SLOW -- never call this inline.
+
+    One UNION ALL rather than a round trip per table, the same shape (and
+    the same reasoning) as `query_service.database_stats`. Table names come
+    from `schema.TABLES` and are checked against it before being
+    interpolated, because an identifier reaching SQL by string is worth one
+    cheap assertion whatever its provenance.
+    """
+    from . import schema
+    names = [n for n in schema.TABLES if n.replace("_", "").isalnum()]
+    counts: dict = {}
+    try:
+        union = " UNION ALL ".join(
+            f"SELECT '{n}' AS t, COUNT(*) AS n FROM {n}" for n in names)
+        for row in engine.query(union) or []:
+            counts[row["t"]] = row["n"]
+    except Exception:
+        return _BIG["rows"]
+    ranked = sorted(((v or 0, k) for k, v in counts.items()), reverse=True)
+    _BIG["rows"] = {k: v for v, k in ranked[:top] if v}
+    _BIG["ts"] = time.time()
+    return _BIG["rows"]
 
 
 # Counts only -- never an address, and nothing a key could hide in.

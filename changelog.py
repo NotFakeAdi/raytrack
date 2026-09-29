@@ -16,6 +16,20 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.241",
+        "headline": "The wallet-first pass is supervised like everything else",
+        "added": [
+            "<b>The wallet-first worker is registered with the existing "
+            "supervisor.</b> If it dies it gets restarted, and its health "
+            "reports how many wallets are tracked, how many watches are "
+            "open and when it last completed a pass.",
+            "<b>“On but with nothing to track” is a different state from "
+            "“off”</b>, and it now says which — the loop cannot do "
+            "anything without a wallet universe, and silence about that "
+            "would look identical to a broken worker.",
+        ],
+    },
+    {
         "version": "2026.09.25.240",
         "headline": "/walletalpha",
         "added": [

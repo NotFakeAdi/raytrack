@@ -62,6 +62,11 @@ _learning_worker: asyncio.Task | None = None
 _nansen_worker: asyncio.Task | None = None
 _agent_worker: asyncio.Task | None = None
 _ops_worker: asyncio.Task | None = None
+# The wallet-first pass. A module-level handle because the ops
+# registry watches the LIVE task, and a local would leave it
+# reporting None for ever -- the corpse-watching failure the
+# registry itself exists to catch.
+_alpha_worker: asyncio.Task | None = None
 # The one worker whose handle never reached module scope. It was assigned
 # inside `lifespan` without being declared global, so it was a LOCAL of
 # that generator: nothing outside could see it, and the worker registry
@@ -76,7 +81,7 @@ _backfill_worker: asyncio.Task | None = None
 async def lifespan(_: FastAPI):
     global client, _worker, _deploy_worker, _autonomous_worker
     global _patterns_worker, _learning_worker, _nansen_worker
-    global _agent_worker, _ops_worker, _backfill_worker
+    global _agent_worker, _ops_worker, _backfill_worker, _alpha_worker
     db.init()
     store.load_settings()
     # The durable store, opened and migrated on every boot. Idempotent, and it
@@ -803,6 +808,31 @@ async def _learn_own_name(quiet: bool = False) -> None:
         print("[boot] getMe failed", type(e).__name__, e)
 
 
+def _wallet_alpha_health() -> dict:
+    """What the supervisor needs to know about the wallet-first pass.
+
+    `enabled` is derived from the store, not from a flag: the loop cannot
+    do anything without a wallet universe, and "on but with nothing to
+    track" is a different state from "off" -- which is the distinction
+    every other health block here exists to preserve.
+    """
+    try:
+        from data import universe as U
+        counts = U.counts_by_status() or {}
+        tracked = sum(counts.get(s, 0) for s in U.LIVE_STATES)
+        return {"enabled": True, "tracked": tracked,
+                "by_status": counts,
+                "last_pass_ts": _alpha_beat[0] or None,
+                "watches_open": len(U.watches(status="open", limit=500))}
+    except Exception as e:                                   # noqa: BLE001
+        return {"enabled": False, "error": type(e).__name__}
+
+
+# When the wallet-first pass last completed. A list for the same reason
+# `_worker_beat` is one: the worker writes it without a global.
+_alpha_beat = [0.0]
+
+
 async def wallet_alpha_worker() -> None:
     """Sections 9, 18 and 20: the loop running unattended.
 
@@ -846,6 +876,10 @@ async def wallet_alpha_worker() -> None:
         except Exception as e:                               # noqa: BLE001
             print("[wallet-alpha] pass failed", type(e).__name__,
                   str(e)[:160])
+        # Stamped even after a failed pass: the supervisor's question is
+        # "is this worker alive", and a worker that is failing loudly every
+        # ten minutes is alive. A stall is the silence, not the error.
+        _alpha_beat[0] = time.time()
         await asyncio.sleep(600)
 
 
@@ -2641,6 +2675,8 @@ def _register_workers() -> None:
         # health -- registering the deep one made the snapshot call
         # itself until the stack ran out.
         ("ops_worker", "_ops_worker", ops_worker, _ops_own_health, False),
+        ("wallet_alpha_worker", "_alpha_worker", wallet_alpha_worker,
+         _wallet_alpha_health, False),
     ]
     for name, var, factory, health, critical in specs:
         try:

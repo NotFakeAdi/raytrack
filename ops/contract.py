@@ -463,6 +463,11 @@ WORKER_SUBSYSTEMS = (
     "followup_worker", "deploy_worker", "backfill_worker",
     "autonomous_worker", "patterns_worker", "learning_worker",
     "nansen_worker", "agent_worker", "ops_worker",
+    # RayTrack 2.0 (section 69). The wallet-first pass: token watches,
+    # wallet measurement and probation. Registered with the EXISTING
+    # supervisor rather than given one of its own -- a second supervisor
+    # is the "no duplicate system" rule wearing different clothes.
+    "wallet_alpha_worker",
 )
 
 WATCHED_SUBSYSTEMS = (

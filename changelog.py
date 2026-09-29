@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.245",
+        "headline": "Say what the tidy-up actually did",
+        "fixed": [
+            "<b>The hourly tidy-up now reports itself.</b> It was "
+            "impossible to tell from outside whether it was running, "
+            "failing, or correctly finding nothing old enough to remove — "
+            "and a failure was being swallowed into a silent zero. It "
+            "reports what it removed, and when, and a failure as a "
+            "failure.",
+        ],
+    },
+    {
         "version": "2026.09.25.244",
         "headline": "One request per screen",
         "added": [

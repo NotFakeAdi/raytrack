@@ -16,6 +16,35 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.251",
+        "headline": "Radar Controls: chains, presets, and tokens you choose",
+        "added": [
+            "<b>A Radar Controls page</b> (Radar → Controls). Edit any "
+            "preset in place — name, chain, age, market cap, liquidity, "
+            "holders — switch one off, delete one, or create a new one.",
+            "<b>Chains switch on and off.</b> A chain switched off is not "
+            "swept at all, whatever the presets say, so nothing on it is "
+            "counted as considered rather than counted and rejected.",
+            "<b>Put a contract on the radar by hand.</b> It lands as a "
+            "candidate, not as a watch — escalation is still the only "
+            "way onto the watchlist and it still records a reason.",
+            "<b>Link the watchlist to the radar</b>, under its own "
+            "category. A mirror, not a move: the watch stays the authority "
+            "on its own token.",
+            "<b>The funnel now says HOW each token got there</b> — found "
+            "by a preset, added by hand, or from the watchlist — with a "
+            "tab for each. A token you typed in is not a discovery, and "
+            "counting it as one would flatter the radar.",
+        ],
+        "changed": [
+            "<b>The sidebar’s AUTONOMOUS section is now RADAR.</b> Engine "
+            "and Learning moved under Intelligence, which is what they "
+            "are; nothing was deleted and both still work. They were "
+            "holding two of the sidebar’s scarcest rows for a subsystem "
+            "that cannot send you anything.",
+        ],
+    },
+    {
         "version": "2026.09.25.250",
         "headline": "Tracking cards: every wallet links out, and a holding "
                     "is no longer called a purchase",

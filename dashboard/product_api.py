@@ -19,7 +19,7 @@ that rule for the older routes.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Header
+from fastapi import APIRouter, Body, Header
 
 from data import universe as U
 
@@ -135,13 +135,97 @@ def candidates(state: str = "PENDING", limit: int = 100,
 
 
 @router.get("/radar")
-def radar(state: str = "SEEN", limit: int = 100,
+def radar(state: str = "SEEN", limit: int = 100, source: str | None = None,
           authorization: str | None = Header(default=None)):
-    """Section 16's candidates, and whether the presets can actually fire."""
+    """Section 16's candidates, the presets, and the chain switchboard."""
     _auth(authorization)
     from services import radar as R
     return {"ok": True, "presets": R.presets(enabled_only=False),
-            "rows": R.candidates(state, limit=limit)}
+            "chains": R.chains(),
+            "rows": R.candidates(state, limit=limit, source=source)}
+
+
+# --------------------------------------------------------- radar edits ----
+#
+# THE ONLY WRITES IN THIS ROUTER, and each one is a thin call into
+# `services/radar.py`. No bound is evaluated here, no address is normalised
+# here and no state is decided here: a route handler that did any of that
+# would be a second implementation of the radar, reachable only from the
+# web, and Telegram would drift from it within a release.
+
+@router.post("/radar/preset")
+def radar_preset(body: dict = Body(...),
+                 authorization: str | None = Header(default=None)):
+    """Create a preset, or edit one by id.
+
+    `id` present means EDIT -- including a rename, which `put_preset`
+    cannot do because it keys on the name and would leave the old preset
+    behind, sweeping twice under two names.
+    """
+    _auth(authorization)
+    from services import radar as R
+    fields = {k: v for k, v in (body or {}).items() if k != "id"}
+    if (body or {}).get("id"):
+        return {"ok": bool(R.update_preset(int(body["id"]), **fields))}
+    name = (fields.pop("name", "") or "").strip()
+    if not name:
+        return {"ok": False, "why": "a preset needs a name"}
+    R.put_preset(name, **fields)
+    return {"ok": True, "name": name}
+
+
+@router.post("/radar/preset/{preset_id}/enabled")
+def radar_preset_enabled(preset_id: int, body: dict = Body(default={}),
+                         authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    from services import radar as R
+    return {"ok": bool(R.set_preset_enabled(preset_id,
+                                            bool((body or {}).get("on"))))}
+
+
+@router.delete("/radar/preset/{preset_id}")
+def radar_preset_delete(preset_id: int,
+                        authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    from services import radar as R
+    return {"ok": bool(R.delete_preset(preset_id))}
+
+
+@router.post("/radar/chain")
+def radar_chain(body: dict = Body(...),
+                authorization: str | None = Header(default=None)):
+    """Switch one chain's sweep on or off. Outranks every preset."""
+    _auth(authorization)
+    from services import radar as R
+    return {"ok": bool(R.set_chain((body or {}).get("chain") or "",
+                                   bool((body or {}).get("on")))),
+            "chains": R.chains()}
+
+
+@router.post("/radar/candidate")
+def radar_candidate(body: dict = Body(...),
+                    authorization: str | None = Header(default=None)):
+    """Put one contract address on the radar by hand.
+
+    It lands as a CANDIDATE, not as a watch. `escalate` remains the only
+    door onto the watchlist and it still takes a reason -- typing an
+    address is a strong reason to look and not a reason to skip the funnel.
+    """
+    _auth(authorization)
+    from services import radar as R
+    return R.add_manual((body or {}).get("chain") or "",
+                        (body or {}).get("token") or "",
+                        (body or {}).get("why"))
+
+
+@router.post("/radar/link-watchlist")
+def radar_link_watchlist(body: dict = Body(default={}),
+                         authorization: str | None = Header(default=None)):
+    """Mirror the live watchlist onto the radar as its own category."""
+    _auth(authorization)
+    from services import radar as R
+    return {"ok": True, **R.link_watchlist(int((body or {}).get("limit")
+                                               or 100))}
 
 
 @router.get("/system")

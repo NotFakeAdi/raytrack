@@ -71,6 +71,36 @@ def _mentions(text, cmd):
     return False
 
 
+def _ddl_columns(ddl: str) -> list[str]:
+    """The COLUMN NAMES in a CREATE TABLE, and nothing else.
+
+    Two tests ask "does any table have a column called X", and both used to
+    substring-search the whole DDL. That reads comments and default values
+    as if they were columns, and it has now been wrong twice:
+
+      * `status TEXT_ NOT NULL DEFAULT 'SEED'` tripped the secrets check,
+      * a comment containing the word "somebody" tripped the message-text
+        check, because "somebody" contains "body".
+
+    Both times the DDL was correct and the test was not. Shortening the
+    banned list would have been the wrong fix both times -- a column really
+    called `wallet_seed` or `body` still has to be caught -- so the fix is
+    to test what the sentence actually says. One function, because two
+    copies of this drifted into exactly that within one release.
+    """
+    body = ddl[ddl.index("(") + 1:ddl.rindex(")")]
+    out = []
+    for line in body.splitlines():
+        line = line.strip()
+        if not line or line.startswith("--"):
+            continue
+        first = line.split()[0].lower()
+        if first in ("unique", "primary", "foreign", "check", "constraint"):
+            continue
+        out.append(first)
+    return out
+
+
 def check(name, got, want):
     ok = got == want
     print(f"  {'PASS' if ok else 'FAIL'}  {name}")
@@ -8743,6 +8773,136 @@ def test_radar_is_a_funnel_and_cannot_spray():
           "Microcap" in names, False)
 
 
+def test_the_radar_can_be_edited_and_a_typed_ca_is_not_a_discovery():
+    """Asked for: "need a editing page here, to edit chain, all presets of
+    watching, to turn off turn on any chain, adding specific ca's to radar,
+    also link / watchlist ca's to radar directly but in a diff category".
+
+    Four controls, and the two that matter most are the ones that could
+    quietly lie:
+
+    A TYPED CA IS NOT A DISCOVERY. A token somebody pasted in and a token a
+    preset found are different claims, and counting the second as the
+    first would credit the radar with work it did not do. `source` is a
+    column rather than an inference, so the funnel's numbers stay honest.
+
+    AND THE DEDUP HAD TO SURVIVE IT. `UNIQUE (chain, token, preset_id)`
+    holds `preset_id`, and a hand-added row has no preset -- so the obvious
+    NULL would have turned the dedup off entirely, because two NULLs are
+    DISTINCT on both backends. Adding the same address twice would have
+    inserted twice, for ever. That is the exact trap `data-store.md`
+    records against `notification_routes`, and the sentinels exist to avoid
+    repeating it.
+    """
+    import importlib
+    import os
+    import tempfile
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate, universe as U
+    for m in (migrate, U):
+        importlib.reload(m)
+    migrate.migrate()
+    from services import radar as R
+    importlib.reload(R)
+    R.ensure_defaults()
+
+    # ---- a chain switched off outranks every preset --------------------
+    check("every chain sweeps by default",
+          all(c["enabled"] for c in R.chains()), True)
+    R.set_chain("bnb", False)
+    check("and one can be switched off", sorted(R.enabled_chains()),
+          ["base", "ethereum", "robinhood", "solana"])
+    check("the pass says which, so an empty radar is explicable",
+          R.run_once().get("chains_off"), ["bnb"])
+    # The switch is at the UNIVERSE, not in `passes`: a bound is a reason a
+    # TOKEN failed and belongs in the why-counts; a chain being off is a
+    # reason nothing on it was looked at, and one would bury the other.
+    now = int(__import__("time").time())
+    for i, ch in enumerate(("solana", "bnb")):
+        e.execute(
+            "INSERT INTO deployments(chain,token,symbol,detected_at,"
+            "deployed_at,source,fdv_usd,liq_usd,stage) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (ch, "Tok%d" % i + "z" * 38, "T%d" % i, now - 3600, now - 3600,
+             "pump", 120_000.0, 40_000.0, 1), write=True)
+    seen = {r["chain"] for r in R.from_deployments()}
+    check("a switched-off chain never reaches the filter", "bnb" in seen, False)
+    check("and the others still do", "solana" in seen, True)
+
+    # ---- presets are editable BY ID, including the name ----------------
+    micro = [p for p in R.presets() if p["name"] == "Microcap"][0]
+    R.update_preset(micro["id"], name="Microcap SOL", chain="solana",
+                    min_liquidity=99_000)
+    again = [p for p in R.presets(enabled_only=False) if p["id"] == micro["id"]][0]
+    check("a preset renames in place", again["name"], "Microcap SOL")
+    check("its chain is editable", again["chain"], "solana")
+    check("and its bounds", again["min_liquidity"], 99_000)
+    # A rename through `put_preset` keys on the NAME, so it would have left
+    # the old row behind and swept twice under two names.
+    check("and nothing was left behind",
+          len([p for p in R.presets(enabled_only=False)
+               if p["name"] == "Microcap"]), 0)
+    # AN OMITTED FIELD IS NOT A CLEARED FIELD. The other reading turns a
+    # box somebody never touched into "remove this bound", which WIDENS a
+    # filter -- the one failure here that costs provider calls.
+    R.update_preset(micro["id"], min_liquidity=50_000)
+    kept = [p for p in R.presets(enabled_only=False) if p["id"] == micro["id"]][0]
+    check("an untouched bound survives an edit", kept["max_mc"], again["max_mc"])
+    R.set_preset_enabled(micro["id"], False)
+    check("a preset can be switched off",
+          [p["id"] for p in R.presets()].count(micro["id"]), 0)
+
+    # ---- a token somebody chose --------------------------------------
+    got = R.add_manual("ethereum", "0xABCdef0000000000000000000000000000000001")
+    check("a hand-added token is accepted", got.get("ok"), True)
+    check("EVM addresses are lower-cased on the way in",
+          got.get("token"), "0xabcdef0000000000000000000000000000000001")
+    check("it lands as a candidate, never as a watch",
+          got.get("state"), R.OBSERVING)
+    check("and no watch was opened",
+          U.get_watch("ethereum", got["token"]), None)
+    R.add_manual("ethereum", "0xABCdef0000000000000000000000000000000001")
+    R.add_manual("ethereum", "0xabcdef0000000000000000000000000000000001")
+    rows = R.candidates(state=R.OBSERVING, source=R.MANUAL)
+    check("adding it three times is ONE row, not three", len(rows), 1)
+    check("and it is marked as chosen, not discovered",
+          rows[0]["source"], R.MANUAL)
+
+    # ---- the watchlist, mirrored under its own category ---------------
+    U.open_watch("solana", "So" + "w" * 42, reason=U.MANUAL_WATCH,
+                 symbol="WL", mc=500_000)
+    out = R.link_watchlist()
+    check("the watchlist is mirrored", out.get("linked") >= 1, True)
+    linked = R.candidates(state=R.OBSERVING, source=R.WATCHLIST)
+    check("under its own category", [r["source"] for r in linked],
+          [R.WATCHLIST])
+    check("the radar is never credited with finding it",
+          [r for r in R.candidates(state=R.SEEN, source=R.SWEEP)
+           if r["token"].startswith("So")], [])
+
+    # ---- deleting a preset takes only what it alone found -------------
+    mom = [p for p in R.presets() if p["name"] == "Momentum"][0]
+    e.execute("INSERT INTO radar_candidates(preset_id,chain,token,seen_at,"
+              "state,source,updated_at) VALUES(?,?,?,?,?,?,?)",
+              (mom["id"], "solana", "So" + "d" * 42, now, R.SEEN, R.SWEEP,
+               now), write=True)
+    e.execute("INSERT INTO radar_candidates(preset_id,chain,token,seen_at,"
+              "state,source,updated_at) VALUES(?,?,?,?,?,?,?)",
+              (mom["id"], "solana", "So" + "k" * 42, now, R.ESCALATED,
+               R.SWEEP, now), write=True)
+    R.delete_preset(mom["id"])
+    check("its swept candidates go with it",
+          len(R.candidates(state=R.SEEN, source=R.SWEEP)), 0)
+    check("but anything escalated stays, because it became a watch",
+          len(R.candidates(state=R.ESCALATED)), 1)
+    check("and the hand-added token is untouched",
+          len(R.candidates(state=R.OBSERVING, source=R.MANUAL)), 1)
+
+
 def test_import_says_exactly_what_it_refused():
     """Section 5. An import of four hundred wallets is fed from a paste
     box, so malformed lines are the NORMAL case, not the exception.
@@ -11906,10 +12066,22 @@ def test_watch_and_user_activity_are_recorded_without_keeping_the_message():
     check("with why", rows[1]["error"], "ValueError")
 
     # No column anywhere holds message text.
+    #
+    # COLUMN NAMES, not the whole DDL. The substring form read comments
+    # too, so a comment with the word "somebody" in it failed as a
+    # `body` column -- the DDL was right and the test was not. The
+    # probe below keeps it catching a real one.
     from data import schema
     for name, ddl in schema.TABLES.items():
+        cols = _ddl_columns(ddl)
         for banned in ("message_text", "body", "content"):
-            check(f"{name} keeps no {banned}", banned in ddl.lower(), False)
+            check(f"{name} keeps no {banned}",
+                  [c for c in cols if banned in c], [])
+    _probe = chr(10).join(["CREATE TABLE x (", "  id PK_,",
+                           "  message_body TEXT_", ")"])
+    check("and it would still catch a real message column",
+          [c for c in _ddl_columns(_probe) if "body" in c],
+          ["message_body"])
 
     check("the watch is recorded",
           ds.engine.scalar("SELECT COUNT(*) AS n FROM watch_targets WHERE "
@@ -16406,20 +16578,7 @@ def test_nothing_logs_or_stores_a_secret():
     # test what the sentence above actually says rather than to shorten the
     # banned list. A column called `wallet_seed` is still caught; the word
     # appearing in a comment or a default value is not a column.
-    import re
-
-    def _columns(ddl: str) -> list[str]:
-        body = ddl[ddl.index("(") + 1:ddl.rindex(")")]
-        out = []
-        for line in body.splitlines():
-            line = line.strip()
-            if not line or line.startswith("--"):
-                continue
-            first = line.split()[0].lower()
-            if first in ("unique", "primary", "foreign", "check", "constraint"):
-                continue
-            out.append(first)
-        return out
+    _columns = _ddl_columns          # ONE parser; see its docstring
 
     for name, ddl in schema.TABLES.items():
         cols = _columns(ddl)
@@ -43913,8 +44072,24 @@ def test_the_radar_is_in_the_sidebar_and_exactly_one_row_lights():
           lit["/admin/tokens"], ["Live Tokens"])
     check("a tab entry the sidebar does not show cannot claim its owner",
           lit["/admin/deployments?tab=launchpads"], ["Deployments"])
-    check("Monitor leads with the product, not the browser",
-          dict(lit["_sidebar"])["Monitor"][:2], ["Live Tokens", "DEX Radar"])
+    # DEX Radar moved OUT of Monitor on 2026-09-30, into a group of its
+    # own that replaced "Autonomous" on request -- a shadow subsystem
+    # that cannot send anything was holding two of the sidebar's
+    # scarcest rows while the product's own discovery path had none.
+    # What this pins is unchanged: the radar is REACHABLE FROM THE
+    # SIDEBAR, which is the whole of the report it was written for.
+    groups = dict(lit["_sidebar"])
+    check("Monitor leads with the watchlist",
+          groups["Monitor"][0], "Live Tokens")
+    check("and the radar has a group of its own",
+          groups["Radar"], ["DEX Radar", "Radar Controls"])
+    check("the AI section no longer takes the rows",
+          "Autonomous" in groups, False)
+    check("but nothing in it was lost",
+          sorted(groups["Intelligence"]),
+          ["Alpha", "Deployments", "Discovery", "Engine", "Learning"])
+    check("and the controls page lights its own row",
+          lit["/admin/radar/settings"], ["Radar Controls"])
 
 
 # ---------------------------------------------------------------------------

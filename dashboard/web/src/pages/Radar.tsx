@@ -35,6 +35,7 @@ interface Preset {
 
 interface Candidate {
   id: number;
+  source: string;
   chain: string;
   token: string;
   symbol: string | null;
@@ -50,6 +51,21 @@ interface Candidate {
   escalate_why: string | null;
   dropped_why: string | null;
 }
+
+// HOW a token got here, which is a different question from how it is
+// doing. A token a preset found is a discovery; one somebody typed in
+// is not, and counting the second as the first would flatter the radar
+// with work it did not do -- so the two never share a number.
+const SOURCES = [
+  { key: "", label: "All" },
+  { key: "SWEEP", label: "Found by a preset" },
+  { key: "MANUAL", label: "Added by hand" },
+  { key: "WATCHLIST", label: "From the watchlist" },
+];
+
+const SOURCE_LABEL: Record<string, string> = {
+  SWEEP: "preset", MANUAL: "by hand", WATCHLIST: "watchlist",
+};
 
 const STATES = [
   { key: "SEEN", label: "Seen" },
@@ -90,8 +106,10 @@ function Bounds({ p }: { p: Preset }) {
 
 export default function Radar() {
   const [state, setState] = useUrlState<string>("state", "SEEN");
+  const [source, setSource] = useUrlState<string>("source", "");
   const live = useLive<{ ok: boolean; presets: Preset[]; rows: Candidate[] }>(
-    `/product/radar?state=${state}&limit=200`,
+    `/product/radar?state=${state}&limit=200`
+      + (source ? `&source=${source}` : ""),
     { interval: 90, isEmpty: (d) => !(d as { rows: unknown[] }).rows?.length },
   );
   const presets = live.data?.presets ?? [];
@@ -168,12 +186,18 @@ export default function Radar() {
                   onClick={() => setState(s.key)}>{s.label}</button>
         ))}
       </nav>
+      <nav className="chips" aria-label="How it got here">
+        {SOURCES.map((s) => (
+          <button key={s.key || "all"} className={s.key === source ? "on" : ""}
+                  onClick={() => setSource(s.key)}>{s.label}</button>
+        ))}
+      </nav>
 
       <Panel title="CANDIDATES">
         <Body live={live} empty="Nothing in this state.">
           {(d) => (
             <Table
-              head={["Token", "Preset", "Seen", "Age", "Market cap",
+              head={["Token", "How", "Preset", "Seen", "Age", "Market cap",
                      "Liquidity", "DEX", "State", "Why"]}
               rows={d.rows.map((r) => [
                 <>
@@ -181,8 +205,12 @@ export default function Radar() {
                              symbol={r.symbol} />{" "}
                   <Chain chain={r.chain} />
                 </>,
+                <Badge tone={r.source === "SWEEP" ? undefined : "warn"}>
+                  {SOURCE_LABEL[r.source] ?? "preset"}
+                </Badge>,
                 <span className="muted">
-                  {presets.find((p) => p.id === r.preset_id)?.name ?? "—"}
+                  {presets.find((p) => p.id === r.preset_id)?.name
+                    ?? "—"}
                 </span>,
                 ago(r.seen_at),
                 hours(r.age_sec),

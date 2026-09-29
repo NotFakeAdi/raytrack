@@ -6,6 +6,7 @@ import Overview from "./pages/Overview";
 import Live from "./pages/Live";
 import WalletAlphaWatches from "./pages/WalletAlphaWatches";
 import Radar from "./pages/Radar";
+import RadarSettings from "./pages/RadarSettings";
 import Activity from "./pages/Activity";
 import Users from "./pages/Users";
 import UserDetail from "./pages/UserDetail";
@@ -104,6 +105,7 @@ const router = createBrowserRouter([
       { path: "live", element: <Live /> },
       { path: "live-tokens", element: <WalletAlphaWatches /> },
       { path: "radar", element: <Radar /> },
+      { path: "radar/settings", element: <RadarSettings /> },
       { path: "activity", element: <Activity /> },
       { path: "users", element: <Users /> },
       { path: "users/:id", element: <UserDetail /> },

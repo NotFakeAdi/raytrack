@@ -99,6 +99,170 @@ def put_preset(name: str, **f) -> None:
          now, now), write=True)
 
 
+#: How a candidate got here, and the preset ids that stand in for "no
+#: preset". NOT NULL: `UNIQUE (chain, token, preset_id)` holds that column
+#: and two NULLs are DISTINCT on both backends, so a NULL there would turn
+#: the dedup off and let the same CA be added twice -- the trap
+#: `data-store.md` records against `notification_routes`.
+SWEEP, MANUAL, WATCHLIST = "SWEEP", "MANUAL", "WATCHLIST"
+NO_PRESET = {MANUAL: 0, WATCHLIST: -1}
+
+
+@safe(bool)
+def update_preset(preset_id: int, **f) -> bool:
+    """Edit one preset BY ID, including its name.
+
+    `put_preset` is keyed by name, which is right for "create the defaults
+    once" and wrong for an editor: renaming through it would leave the old
+    preset behind and quietly double the sweep. A rename is an UPDATE.
+
+    Only the keys actually passed are written. An editor that sent every
+    field every time would turn "I left this blank" into "remove this
+    bound", which widens a filter rather than leaving it alone.
+    """
+    cols = ("name", "chain", "min_age_sec", "max_age_sec", "min_mc",
+            "max_mc", "min_liquidity", "max_liquidity", "min_holders",
+            "min_volume", "dex", "token_type")
+    given = [(c, f[c]) for c in cols if c in f]
+    if "enabled" in f:
+        given.append(("enabled", 1 if f["enabled"] else 0))
+    if not given:
+        return False
+    sets = ", ".join(f"{c}=?" for c, _ in given)
+    engine.execute(
+        f"UPDATE radar_presets SET {sets}, updated_at=? WHERE id=?",
+        (*[v for _, v in given], _now(), int(preset_id)), write=True)
+    return True
+
+
+@safe(bool)
+def set_preset_enabled(preset_id: int, on: bool) -> bool:
+    engine.execute(
+        "UPDATE radar_presets SET enabled=?, updated_at=? WHERE id=?",
+        (1 if on else 0, _now(), int(preset_id)), write=True)
+    return True
+
+
+@safe(bool)
+def delete_preset(preset_id: int) -> bool:
+    """Remove a preset and the candidates only it ever found.
+
+    Its SWEPT rows go with it -- they exist because that filter matched and
+    mean nothing without it. Anything ESCALATED stays: it became a real
+    watch, and the watch is the record now. A manual or watchlist row is
+    never touched, because no preset put it there.
+    """
+    pid = int(preset_id)
+    engine.execute(
+        "DELETE FROM radar_candidates WHERE preset_id=? AND source=? "
+        "AND state<>?", (pid, SWEEP, ESCALATED), write=True)
+    engine.execute("DELETE FROM radar_presets WHERE id=?", (pid,), write=True)
+    return True
+
+
+# ------------------------------------------------------- chains on/off ----
+
+@safe(list)
+def chains() -> list[dict]:
+    """Every chain the bot knows, and whether the radar may sweep it.
+
+    Built from `audit/chains.py` rather than from the table, so a chain
+    this product supports cannot be missing from the switchboard just
+    because nobody has ever toggled it. The table holds the exceptions;
+    absent means on.
+    """
+    from audit import chains as C
+    off = {r["chain"] for r in
+           (engine.query("SELECT chain FROM radar_chains WHERE enabled=0")
+            or [])}
+    return [{"chain": c.key, "name": c.name, "enabled": c.key not in off}
+            for c in C.ALL]
+
+
+def enabled_chains() -> set:
+    return {c["chain"] for c in chains() if c["enabled"]}
+
+
+@safe(bool)
+def set_chain(chain: str, on: bool) -> bool:
+    ch = (chain or "").strip().lower()
+    if not ch:
+        return False
+    engine.execute(
+        "INSERT INTO radar_chains(chain,enabled,updated_at) VALUES(?,?,?) "
+        "ON CONFLICT (chain) DO UPDATE SET enabled=excluded.enabled, "
+        "updated_at=excluded.updated_at",
+        (ch, 1 if on else 0, _now()), write=True)
+    return True
+
+
+# ------------------------------------------- tokens somebody chose -------
+
+@safe(dict)
+def add_manual(chain: str, token: str, why: str | None = None) -> dict:
+    """Put one contract address on the radar by hand.
+
+    It skips the filter entirely -- somebody typed it, which is a stronger
+    reason than any preset -- but it does NOT skip the funnel: it lands as
+    a candidate in OBSERVING, not as a watch. `escalate` is still the only
+    door onto the watchlist, and it still takes a reason.
+    """
+    ch = (chain or "").strip().lower()
+    tok = norm_address(ch, token or "")
+    if not ch or not tok:
+        return {"ok": False, "why": "a chain and a contract address"}
+    if U.get_watch(ch, tok):
+        return {"ok": False, "why": "already a live watch", "chain": ch,
+                "token": tok}
+    t = _now()
+    engine.execute(
+        "INSERT INTO radar_candidates(preset_id,chain,token,seen_at,state,"
+        "source,escalate_why,updated_at) VALUES(?,?,?,?,?,?,?,?) "
+        "ON CONFLICT (chain,token,preset_id) DO UPDATE SET "
+        "state=excluded.state, updated_at=excluded.updated_at",
+        (NO_PRESET[MANUAL], ch, tok, t, OBSERVING, MANUAL,
+         (why or "added by hand")[:200], t), write=True)
+    return {"ok": True, "chain": ch, "token": tok, "state": OBSERVING}
+
+
+@safe(dict)
+def link_watchlist(limit: int = 100) -> dict:
+    """Mirror the live watchlist onto the radar, as its own category.
+
+    Asked for as "link / watchlist ca's to radar directly but in a diff
+    category". They are NOT swept candidates and must not be counted as
+    discoveries -- the radar did not find them, the watchlist did. Their
+    own `source` is what keeps the funnel's numbers honest.
+
+    Nothing is opened, closed or re-judged here: this is a mirror, and the
+    watch remains the authority on its own token.
+    """
+    rows = U.watches(status="open", limit=int(limit)) or []
+    t, made = _now(), 0
+    for w in rows:
+        ch = (w.get("chain") or "").strip().lower()
+        tok = norm_address(ch, w.get("token") or "")
+        if not ch or not tok:
+            continue
+        engine.execute(
+            "INSERT INTO radar_candidates(preset_id,chain,token,symbol,"
+            "seen_at,mc,liquidity,holders,state,source,escalate_why,"
+            "updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT (chain,token,preset_id) DO UPDATE SET "
+            "symbol=COALESCE(excluded.symbol, radar_candidates.symbol), "
+            "mc=COALESCE(excluded.mc, radar_candidates.mc), "
+            "liquidity=COALESCE(excluded.liquidity, "
+            "radar_candidates.liquidity), "
+            "updated_at=excluded.updated_at",
+            (NO_PRESET[WATCHLIST], ch, tok, w.get("symbol"), t,
+             w.get("latest_mc") or w.get("first_mc"),
+             w.get("current_liquidity"), w.get("holders"), OBSERVING,
+             WATCHLIST, f"watched: {w.get('reason') or 'unknown'}"[:200], t),
+            write=True)
+        made += 1
+    return {"linked": made, "looked": len(rows)}
+
+
 def ensure_defaults() -> int:
     """Create the example presets, once. Never overwrites an edit."""
     made = 0
@@ -203,10 +367,24 @@ def sweep(preset: dict, rows: list[dict], now: int | None = None) -> dict:
 
 
 @safe(list)
-def candidates(state: str = SEEN, limit: int = 100) -> list[dict]:
-    return engine.query(
-        "SELECT * FROM radar_candidates WHERE state=? "
-        "ORDER BY seen_at DESC LIMIT ?", (state, limit)) or []
+def candidates(state: str = SEEN, limit: int = 100,
+               source: str | None = None) -> list[dict]:
+    """Candidates in one state, optionally of one KIND.
+
+    Source is a filter rather than a separate table because it is the
+    same object either way -- a token the funnel is holding. What differs
+    is the claim being made about it, and the page has to be able to say
+    which: a token a preset found is a discovery, a token somebody typed
+    in is not, and counting the second as the first would flatter the
+    radar with work it did not do.
+    """
+    sql = "SELECT * FROM radar_candidates WHERE state=?"
+    args: list = [state]
+    if source:
+        sql += " AND source=?"
+        args.append(source)
+    return engine.query(sql + " ORDER BY seen_at DESC LIMIT ?",
+                        (*args, limit)) or []
 
 
 @safe(None)
@@ -277,6 +455,13 @@ def from_deployments(since_hours: int = 48, limit: int = PER_PASS,
     """
     rows = DEPLOY.recent(since=int(_now() - since_hours * 3600),
                          chain=chain, excluded=False, limit=limit) or []
+    # A CHAIN SWITCHED OFF IS NOT SWEPT. Filtered here, at the universe,
+    # rather than inside `passes` -- a preset bound is a reason a TOKEN
+    # did not match and belongs in the why-counts; a chain being off is a
+    # reason nothing on it was ever looked at, and reporting that as
+    # "wrong chain" per token would bury the switch in the noise.
+    on = enabled_chains()
+    rows = [r for r in rows if (r.get("chain") or "") in on]
     now = _now()
     out = []
     for r in rows:
@@ -302,8 +487,9 @@ def from_deployments(since_hours: int = 48, limit: int = PER_PASS,
 def run_once(now: int | None = None) -> dict:
     """One radar pass over every enabled preset. Spends nothing."""
     t = int(now or _now())
+    off = [c["chain"] for c in chains() if not c["enabled"]]
     out = {"presets": 0, "seen": 0, "matched": 0, "dropped": 0,
-           "unfireable": []}
+           "unfireable": [], "chains_off": off}
     rows = from_deployments()
     for p in presets():
         r = sweep(p, rows, now=t) or {}

@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 41
+SCHEMA_VERSION = 42
 
 # Tables a deleted subsystem left behind.
 #
@@ -2800,6 +2800,22 @@ CREATE TABLE IF NOT EXISTS radar_presets (
 # The cheap half of the funnel. A row here costs nothing but a row; it becomes
 # a `token_watch` only on evidence, which is what keeps radar from being a
 # provider bill.
+# Which chains the radar may sweep at all.
+#
+# SEPARATE FROM A PRESET'S `chain`. A preset's chain says "this filter is
+# about Solana"; this says "do not look at BNB at all today", and it has to
+# outrank every preset or turning a chain off would mean editing each one
+# and remembering to put them all back. An ABSENT row means enabled: a new
+# chain is on by default, so adding one to `audit/chains.py` needs nothing
+# here, and the table only ever holds the exceptions.
+TABLES["radar_chains"] = """
+CREATE TABLE IF NOT EXISTS radar_chains (
+  chain      TEXT_ PRIMARY KEY,
+  enabled    BOOL_ NOT NULL DEFAULT 1,
+  updated_at INT_ NOT NULL
+)"""
+
+
 TABLES["radar_candidates"] = """
 CREATE TABLE IF NOT EXISTS radar_candidates (
   id           PK_,
@@ -2816,6 +2832,18 @@ CREATE TABLE IF NOT EXISTS radar_candidates (
   dex          TEXT_,
   -- SEEN | OBSERVING | ESCALATED | DROPPED
   state        TEXT_ NOT NULL DEFAULT 'SEEN',
+  -- HOW IT GOT HERE: SWEEP | MANUAL | WATCHLIST. A token somebody
+  -- typed in and a token a preset found are different claims and the
+  -- page separates them, so the difference is a column rather than an
+  -- inference from `preset_id`.
+  --
+  -- NOTE THE SENTINELS, in `services/radar.py`: a MANUAL row carries
+  -- preset_id 0 and a WATCHLIST row -1, never NULL. `UNIQUE (chain,
+  -- token, preset_id)` holds this column, and two NULLs are DISTINCT
+  -- on both backends -- a nullable column in a unique key is a dedup
+  -- that is quietly off, which is the trap `data-store.md` records.
+  -- With NULL there, adding the same CA twice would insert twice.
+  source       TEXT_ NOT NULL DEFAULT 'SWEEP',
   escalated_at INT_,
   escalate_why TEXT_,
   dropped_why  TEXT_,

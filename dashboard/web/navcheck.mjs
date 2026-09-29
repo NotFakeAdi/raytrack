@@ -19,6 +19,7 @@ import { PAGES, isActive, sidebarGroups } from "./src/lib/nav.ts";
 const PLACES = [
   ["/admin", ""],
   ["/admin/radar", ""],
+  ["/admin/radar/settings", ""],
   ["/admin/live-tokens", ""],
   ["/admin/tokens", ""],
   ["/admin/live", ""],

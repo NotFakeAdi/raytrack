@@ -306,6 +306,9 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # dataset a prediction belongs to once a model has been refitted.
     ("learning_predictions", "ADD COLUMN dataset_id INT_"),
     ("learning_predictions", "ADD COLUMN training_cutoff INT_"),
+    # How a candidate reached the radar. Existing rows were all swept,
+    # which is exactly what the default says, so the backfill is free.
+    ("radar_candidates", "ADD COLUMN source TEXT_ NOT NULL DEFAULT 'SWEEP'"),
 ]
 
 

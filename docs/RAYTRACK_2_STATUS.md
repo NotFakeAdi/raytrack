@@ -82,6 +82,56 @@ What the restart then did, verified on `/health`:
 `ALERT_OWNERSHIP.md`. It is the one category that could duplicate a
 legacy card, and that is settled by a parity test on real traffic.
 
+## THE AI IS RUNNING — 2026-09-30, awaiting a decision
+
+Asked: "is this being ran? As long as I can remember, we turned off the ai
+system". It was never turned off. Every one of these switches DEFAULTS TO
+ON and none of them is set on Railway, so a deploy that never mentioned
+them runs the lot. From `/health`:
+
+| Worker | Switch (default) | State | Passes |
+|---|---|---|---|
+| `autonomous_worker` | `AUTONOMOUS_ENGINE` (**on**) | HEALTHY | 1,579 |
+| `patterns_worker` | `AUTONOMOUS_PATTERNS` (**on**) | HEALTHY | 16 |
+| `learning_worker` | `LEARNING` (**on**) | HEALTHY | 278 |
+| `agent_worker` | `AGENT_ENABLED` (off) | HEALTHY | 212 |
+
+`AGENT_ENABLED` is the one that defaults OFF, and it reports enabled — so
+it was switched on deliberately at some point.
+
+**What is off is the OUTPUT, not the work.** `autonomous.alerts_open` is
+False (`AUTONOMOUS_ALERTS` unset), the agent is in SHADOW, 0 of 70
+patterns are ACTIVE, and no alert reads a learning model. So the system
+looks off from Telegram and from every card, which is exactly why it was
+remembered as off. It is reading, investigating and writing all day.
+
+**What that costs.** Of the fourteen largest tables, the AI's six hold
+6,157,133 of 8,437,263 rows — about 73%:
+
+```
+learning_outcomes        2,834,104     deployments      829,697  <- the radar's fuel
+autonomous_checkpoints   2,051,835     api_usage        525,911
+learning_features          796,879     transactions     359,019
+autonomous_events          262,672     token_transfers  196,876
+learning_examples          117,237     trades           136,559
+autonomous_investigations   94,406     funding_edges    127,907
+```
+
+`autonomous_checkpoints` is the table `data/retention.py` was written to
+prune, and the volume it filled is the volume that broke tracking.
+
+**Turning it off would not touch the radar.** Verified, not assumed:
+`services/radar.py`, `data/universe.py` and `services/wallet_alpha.py`
+import nothing from `autonomous/`, `learning/`, `agent/` or `patterns/`;
+the `deployments` feed the radar reads is written by `deploy_worker`
+through `data/deploy_store.py`, which has no AI switch in it. The one
+real coupling is the other way: `learning`'s `build:event` job reads
+autonomous events, so stopping the engine starves part of learning —
+which matters only if learning is meant to stay on.
+
+**Not changed without a decision.** These are Railway environment
+variables and the choice of how much of it to keep is the owner's.
+
 ## QUEUED — in the order I would do them
 
 ### 1. Live proof (§82, §83, §86, §87) — needs wallets imported

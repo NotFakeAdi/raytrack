@@ -16,6 +16,35 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.248",
+        "headline": "DEX Radar and Live Tokens are in the sidebar now",
+        "changed": [
+            "<b>DEX Radar and Live Tokens have their own rows</b> under "
+            "Monitor. They shipped as tabs behind Tokens, which meant you "
+            "had to already know they existed to find them — reported as "
+            "“I cant see the radar”, and that was fair.",
+            "<b>Tokens moved one click, to pay for one of the rows.</b> "
+            "It is the first tab of the same group, beside Live Tokens, "
+            "Radar, Watchboard and Watches. Nothing was removed and every "
+            "link still works; the sidebar just leads with the two screens "
+            "the product is actually about.",
+        ],
+        "fixed": [
+            "<b>The sidebar always highlights exactly one row.</b> Two "
+            "rows lit at once, or none, and neither can tell you where you "
+            "are. Standing on a Launchpads link had been lighting nothing "
+            "at all.",
+        ],
+        "notes": [
+            "<b>The autonomous engine is running</b>, and has been. It "
+            "cannot send you anything — no alert, no card, nothing in "
+            "Telegram — but it is reading, investigating and writing all "
+            "day, and its tables are the two largest in the database. Ask "
+            "for the numbers if you want them; turning it off is one "
+            "setting.",
+        ],
+    },
+    {
         "version": "2026.09.25.247",
         "headline": "The /scan holder card: wrong numbers, and a wall of text",
         "fixed": [

@@ -111,8 +111,14 @@ export const PAGES: PageDef[] = [
     keywords: ["home", "overview", "dashboard", "command", "needs you"] },
 
   // ------------------------------------------------------------ Monitor --
+  // NOT primary since the wallet-first engine landed, and demoted rather
+  // than kept alongside: "Tokens" is the generic browser and "Live Tokens"
+  // is the watchlist, and two near-identical names one above the other is a
+  // sidebar that makes you read twice to pick. It stays the HOME of the
+  // workspace, so the tab strip and every `tokens/:chain/:token` detail
+  // route are untouched -- it moved one click, it did not go anywhere.
   { path: "tokens", title: "Tokens", icon: "coins", group: "Monitor",
-    primary: true, workspace: "tokens",
+    workspace: "tokens",
     keywords: ["token", "contract", "ca", "market cap"] },
   { path: "live", title: "Watchboard", icon: "eye", group: "Monitor",
     workspace: "tokens",
@@ -122,12 +128,20 @@ export const PAGES: PageDef[] = [
   // bought it is the same KIND of thing as one somebody typed in, and
   // splitting them by origin would make the operator look in two places
   // for one answer.
-  { path: "live-tokens", title: "Live Tokens", icon: "coins",
-    group: "Monitor", workspace: "tokens", tabLabel: "Live Tokens",
+  //
+  // BOTH ARE PRIMARY. Reported: "I cant see the radar" -- and that was
+  // true, because these two shipped as tabs behind Tokens while the
+  // Autonomous group kept two permanent rows for a subsystem that cannot
+  // send anything. A feature nobody can find is a feature that did not
+  // ship, whatever the release notes say. They are what the objective
+  // calls the product, so they are what the sidebar says first.
+  { path: "live-tokens", title: "Live Tokens", icon: "eye",
+    group: "Monitor", primary: true, workspace: "tokens",
+    tabLabel: "Live Tokens",
     keywords: ["watch", "watchlist", "token", "tracked wallet", "milestone",
                "winner", "multiple", "wallet alpha", "live"] },
   { path: "radar", title: "DEX Radar", icon: "radar", group: "Monitor",
-    workspace: "tokens", tabLabel: "Radar",
+    primary: true, workspace: "tokens", tabLabel: "Radar",
     keywords: ["radar", "dex", "preset", "candidate", "discovery", "new",
                "launch", "filter", "microcap", "momentum"] },
   { path: "watches", title: "Watches", icon: "eye", group: "Monitor",
@@ -398,18 +412,37 @@ export function isActive(p: PageDef, pathname: string, search: string): boolean 
       (tab === p.tabOf.tab || place.viaTab === p.tabOf.tab);
   }
   if (place.page.path === p.path) {
-    // The owning page stands down while one of its tab entries is lit.
-    const claimed = PAGES.some((o) => o.tabOf?.path === p.path &&
+    // The owning page stands down while one of its tab entries is lit --
+    // but ONLY for a claimant the sidebar actually shows. A `tabOf` entry is
+    // never primary, so `sidebarGroups()` never listed one, so Deployments
+    // stood down on `?tab=launchpads` for a row that is not there and the
+    // sidebar lit nothing at all. A claim from outside the sidebar is not a
+    // claim.
+    const claimed = PAGES.some((o) => o.tabOf?.path === p.path && o.primary &&
       (o.tabOf.tab === tab || o.tabOf.tab === place.viaTab));
     return !claimed;
   }
+  // A page with its own sidebar entry lights THAT entry and no other. Two
+  // primary pages now share the Tokens workspace, and without this the
+  // stand-in below lights Live Tokens while you are standing on DEX Radar.
+  // Two lit rows is a sidebar that cannot say where you are.
+  if (place.page.primary && !place.page.tabOf) return false;
   if (!p.primary) return false;
   const ws = workspaceOf(place.page.path);
   if (!ws) return false;
   // A nested workspace lights its parent's entry too: Patterns is inside the
   // Engine, and the sidebar has no entry of its own for it.
   const parent = ws.parent ? workspaceByKey(ws.parent) : null;
-  return ws.home === p.path || parent?.home === p.path;
+  if (ws.home === p.path || parent?.home === p.path) return true;
+  // THE HOME OF A WORKSPACE NEED NOT BE IN THE SIDEBAR. Since Live Tokens
+  // and DEX Radar took the rows, the Tokens workspace is entered at one of
+  // them and its home ("Tokens", the generic browser) is a tab like any
+  // other -- so standing on Tokens, Watchboard or Watches lit nothing at
+  // all, and a sidebar with no lit row is as useless as one with two. The
+  // first sidebar entry in the workspace stands in for a home that has none.
+  const inSidebar = (w: WorkspaceDef) => Boolean(pageByPath(w.home)?.primary);
+  if (inSidebar(ws) || (parent && inSidebar(parent))) return false;
+  return ws.pages.find((q) => pageByPath(q)?.primary) === p.path;
 }
 
 // ------------------------------------------------------------- details ----

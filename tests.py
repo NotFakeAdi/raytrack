@@ -45693,9 +45693,21 @@ def test_the_sidebar_is_small_and_nothing_became_unreachable():
     for p in primary:
         groups.setdefault(p["group"], []).append(p["title"])
 
-    check("five groups", len(groups), 5)
-    check("and no group has more than four primary entries",
-          sorted((g, len(t)) for g, t in groups.items() if len(t) > 4), [])
+    # THE BUDGET IS QA'S, not a second copy. Both numbers used to be typed
+    # here AND in `ops/qa.py`, and raising one left the other warning about
+    # the same sidebar -- so the value is pinned once, here, and the audit
+    # reads the same constant rather than its own.
+    check("the budget is five groups", QA.SIDEBAR_GROUPS, 5)
+    # FIVE PER GROUP, raised from four, and the raise was PAID FOR: Live
+    # Tokens and DEX Radar took rows in Monitor and the generic Tokens
+    # browser gave one back, so it went 4 -> 5 rather than 4 -> 6. The guard
+    # against the fifty-entry sidebar this phase deleted was never this
+    # number anyway; it is the ratio below, and that is unchanged.
+    check("and five primary entries in one", QA.SIDEBAR_PER_GROUP, 5)
+    check("five groups", len(groups), QA.SIDEBAR_GROUPS)
+    check("and no group is over the per-group budget",
+          sorted((g, len(t)) for g, t in groups.items()
+                 if len(t) > QA.SIDEBAR_PER_GROUP), [])
     check("the sidebar is a fraction of the registry",
           len(primary) <= len(pages) // 3, True)
 
@@ -45727,6 +45739,58 @@ def test_the_sidebar_is_small_and_nothing_became_unreachable():
     got = QA.semantic()
     ui = [f for f in got["findings"] if f["kind"] == c.QA_UI]
     check("and the audit agrees", ui, [])
+
+
+def test_the_radar_is_in_the_sidebar_and_exactly_one_row_lights():
+    """Reported: "I cant see the radar". True, and not a rendering fault --
+    DEX Radar and Live Tokens shipped as TABS behind Tokens, so the two
+    surfaces the objective calls the product had no sidebar row at all,
+    while the Autonomous group kept two permanent rows for a subsystem that
+    cannot send anything.
+
+    Promoting them broke the lit-row rule in both directions at once, and
+    neither break is visible in a file read: two primary pages in one
+    workspace lit TWO rows, and a workspace whose home stopped being
+    primary lit NONE. Reading `nav.ts` as text could assert neither, so
+    this drives the REAL `isActive` through Node, which strips the types
+    with no build step. Node is already required to rebuild the committed
+    `dist/`, so it is not a new dependency.
+    """
+    import json
+    import os
+    import subprocess
+    from ops import routes as R
+    R.reset_for_tests()
+    by = {p["path"]: p for p in R.pages()}
+    check("DEX Radar is a sidebar entry", by["radar"]["primary"], True)
+    check("so is Live Tokens", by["live-tokens"]["primary"], True)
+    # Paid for, not merely added: the generic browser gave a row back rather
+    # than sitting one line above a near-identical name.
+    check("and the generic Tokens browser gave a row back",
+          bool(by["tokens"]["primary"]), False)
+    check("but it kept its workspace, so it moved one click and no further",
+          by["tokens"]["workspace"], "tokens")
+
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "dashboard", "web")
+    run = subprocess.run(["node", "navcheck.mjs"], cwd=root, timeout=120,
+                         capture_output=True, text=True)
+    check("the navigation harness ran (node is required for dist/ too)",
+          (run.returncode, run.stderr.strip()[:160]), (0, ""))
+    lit = json.loads(run.stdout)
+    # THE property. Two lit rows cannot say where you are and neither can
+    # none, so both are the same bug and one assertion covers them.
+    check("exactly one sidebar row lights, everywhere",
+          sorted(k for k, v in lit.items()
+                 if not k.startswith("_") and len(v) != 1), [])
+    check("standing on the radar lights the radar",
+          lit["/admin/radar"], ["DEX Radar"])
+    check("and the page it used to hide behind lights its stand-in",
+          lit["/admin/tokens"], ["Live Tokens"])
+    check("a tab entry the sidebar does not show cannot claim its owner",
+          lit["/admin/deployments?tab=launchpads"], ["Deployments"])
+    check("Monitor leads with the product, not the browser",
+          dict(lit["_sidebar"])["Monitor"][:2], ["Live Tokens", "DEX Radar"])
 
 
 # ---------------------------------------------------------------------------

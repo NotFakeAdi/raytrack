@@ -45,6 +45,14 @@ from . import routes as RT
 ROOT = RT.ROOT
 PAGES_DIR = os.path.join(ROOT, "dashboard", "web", "src", "pages")
 
+# §4's sidebar budget, DEFINED ONCE because it is asserted twice -- here and
+# in `tests.py`. The per-group cap moved 4 -> 5 when Live Tokens and DEX
+# Radar took rows in Monitor, and only one of the two hardcoded 4s was
+# changed: the suite went green while this audit warned about the very same
+# sidebar. Two places deciding one fact, exactly as the notes say.
+SIDEBAR_GROUPS = 5
+SIDEBAR_PER_GROUP = 5
+
 # An injected async callable `(method, path) -> (status, body)` that reaches
 # the admin API in-process. Installed by app.py when it can; absent in a
 # test process, and every check that needs it says UNAVAILABLE rather than
@@ -369,17 +377,18 @@ def semantic() -> dict:
     groups: dict = {}
     for p in primary:
         groups.setdefault(p["group"], []).append(p["title"])
-    if len(groups) > 5:
+    if len(groups) > SIDEBAR_GROUPS:
         out["findings"].append(_finding(
             "(navigation)", c.QA_UI, c.SEV_MEDIUM,
-            f"the sidebar has {len(groups)} groups; the budget is 5",
-            evidence={"groups": sorted(groups)}))
+            f"the sidebar has {len(groups)} groups; the budget is "
+            f"{SIDEBAR_GROUPS}", evidence={"groups": sorted(groups)}))
     for g, titles in groups.items():
-        if len(titles) > 4:
+        if len(titles) > SIDEBAR_PER_GROUP:
             out["findings"].append(_finding(
                 "(navigation)", c.QA_UI, c.SEV_MEDIUM,
                 f"the {g} group has {len(titles)} primary entries; the "
-                f"budget is 4", evidence={"entries": titles}))
+                f"budget is {SIDEBAR_PER_GROUP}",
+                evidence={"entries": titles}))
 
     # Every page reachable: primary, a workspace tab, a `?tab=` entry, or
     # a detail. A page in none of those is in the registry and in nothing

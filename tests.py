@@ -3139,12 +3139,12 @@ def test_a_notable_wallet_shows_what_it_actually_paid():
     card = render.wallet(row, 0, 1)
     check("the average entry is shown", "Avg entry" in card, True)
     check("with the figure", "$2.4M" in card, True)
-    check("and how many buys it averages", "across 34 buys" in card, True)
+    check("and how many buys it averages", "over 34 buys" in card, True)
     check("measured against what it still holds",
           "on what it still holds" in card, True)
     # .181: labels plain, values bold (the card is sectioned like every card).
     check("the first entry is marked as the first",
-          "Entry <i>first</i> <b>" in card, True)
+          "First entry — <b>" in card, True)
 
     # One buy: the average IS the entry, and saying it twice is noise.
     once = render.wallet({**row, "buys": 1, "sells": 0}, 0, 1)
@@ -34319,7 +34319,7 @@ def test_an_early_buy_is_priced_from_itself_and_an_airdrop_is_named():
         def __init__(self, fn, meta):
             self.price_at, self.meta = fn, meta
 
-    async def fake_prices(web, market, stamps, net="solana"):
+    async def fake_prices(web, market, stamps, net="solana", token=None):
         if (market or {}).get("pairAddress") == scan.SOL_USDC_POOL:
             return Ix(lambda ts: 150.0, {})
         return Ix(lambda ts: 0.002 if ts >= 500 else None, {"coveredFrom": 500})
@@ -35916,9 +35916,19 @@ def test_telegram_cards_read_at_a_glance():
     check("the holder card is four labelled sections",
           all(x in card for x in ("📍 <b>ON THIS TOKEN</b>", "📊 <b>LAST 30 DAYS</b>",
                                   "💰 <b>WALLET</b>")), True)
+    # The SEPARATOR is the assertion now, not an accident of the wording.
+    # Reported three times on this card, most recently "layout and
+    # formatting is also the problem apart from the numbers": rows rendered
+    # as `Label <b>value</b>` with one space, so the label and the number
+    # arrived as a single run-on line and the longer ones wrapped into a
+    # paragraph. Every label-value row carries an em dash.
     check("values are bold, labels plain",
-          ("<b>1.81%</b> of float" in card and "Net worth <b>$1.6k</b>" in card
-           and "Idle <b>" in card and "Net <b>−$327</b>" in card), True)
+          ("<b>1.81%</b> of float" in card
+           and "Net worth — <b>$1.6k</b>" in card
+           and "Idle — <b>" in card and "Net — <b>−$327</b>" in card), True)
+    check("no label is left touching its value",
+          "Holds <b>" in card or "Trades <b>" in card
+          or "Avg hold <b>" in card, False)
     check("a missing value is its reason, in italic", "<i>no indexed pool for this token</i>" in card, True)
     check("and no label is bold any more", "<b>Holds</b>" in card or "<b>Entry</b>" in card, False)
     row = {"wallet": "W" * 44, "gapSec": 47 * 86400, "buyUsd": 4200.0, "at": now}

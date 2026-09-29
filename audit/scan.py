@@ -236,6 +236,13 @@ async def run_scan(mint: str, raw_params: dict | None = None, on_progress=None) 
 # the SOL it paid (GeckoTerminal indexes it; its base token is SOL).
 SOL_USDC_POOL = "58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2"
 
+#: How far the candle index and the wallet's own buy may differ before the
+#: index is treated as describing something else. Generous on purpose: real
+#: tokens move violently inside an hour and a 50x candle-vs-fill gap is
+#: believable on a launch. A 100x one is not a price, it is a different
+#: token -- the live case was off by 560,000x.
+DISAGREE = 100.0
+
 
 async def _price_entries(web, holders, token, market):
     """Entry price and the market cap it implies, onto every holder.
@@ -245,7 +252,12 @@ async def _price_entries(web, holders, token, market):
     would quietly switch to FDV, so "entry at $2M" would not be comparable to the
     $2M market cap shown elsewhere in the same report.
     """
-    index = await entry_prices(web, market, [x["entryTs"] for x in holders])
+    # The MINT is passed so the candles price THIS token rather than
+    # whichever side the pool calls its base. Without it a token on the
+    # quote side gets the other one's price, and every figure derived from
+    # the entry is wrong by whatever that token happens to be worth.
+    index = await entry_prices(web, market, [x["entryTs"] for x in holders],
+                               token=(token or {}).get("mint"))
     candle = index.price_at if index else (lambda ts: None)
 
     # Every buy the candles cannot price is priced from its own transaction
@@ -313,8 +325,29 @@ async def _price_entries(web, holders, token, market):
             x["entryHow"] = "buy"
         entry = candle(x["entryTs"])
         entry_basis = "candles" if entry else None
-        if not entry and first and first.get("pxUsd"):
-            entry, entry_basis = first["pxUsd"], "the buy"
+        paid = first.get("pxUsd") if first else None
+        # TWO SOURCES, AND THE TRANSACTION WINS A REAL DISAGREEMENT.
+        #
+        # The candle is an index's opinion of the price that hour; `pxUsd` is
+        # what this wallet actually handed over, worked out from the SOL and
+        # stables in its own buy. They should agree closely. When they differ
+        # by orders of magnitude the index is describing something else --
+        # a pool's other side, a renamed pair, a wrong market -- and the
+        # transaction is the one that cannot be wrong about what was paid.
+        #
+        # Reported live: a card read "Entry first $449.51B MC" for a wallet
+        # holding $19.8k of a token whose whole float was about $798k. Every
+        # number downstream inherited it. The upstream cause is fixed (the
+        # candles now name which side of the pool to price), and this stands
+        # behind that fix, because the next bad index will not announce
+        # itself either.
+        if entry and paid and paid > 0:
+            ratio = entry / paid
+            if ratio > DISAGREE or ratio < 1 / DISAGREE:
+                entry, entry_basis = paid, "the buy"
+                x["entryPriceNote"] = "priced from the buy; the index disagreed"
+        if not entry and paid:
+            entry, entry_basis = paid, "the buy"
         if not entry:
             if x.get("entryHow") in ("airdrop", "transfer"):
                 x["entryPriceMiss"] = ("airdropped, not bought" if x["entryHow"] == "airdrop"

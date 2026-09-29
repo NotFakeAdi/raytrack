@@ -60,7 +60,8 @@ def _pick_step(span: int):
 
 
 async def _candles(client: httpx.AsyncClient, pool: str, step, before: int | None,
-                   attempt: int = 0, net: str = "solana"):
+                   attempt: int = 0, net: str = "solana",
+                   token: str | None = None):
     """One page of candles, oldest first. The API returns newest first, which is
     the wrong order for a binary search.
 
@@ -71,6 +72,19 @@ async def _candles(client: httpx.AsyncClient, pool: str, step, before: int | Non
     """
     tf, aggregate, _ = step
     params = {"aggregate": aggregate, "limit": LIMIT, "currency": "usd"}
+    # WHICH SIDE OF THE POOL. Without this GeckoTerminal prices the pool's
+    # BASE token, and when the token being scanned is the QUOTE the candles
+    # describe the other side entirely -- silently, with a plausible-looking
+    # number attached.
+    #
+    # Reported from a live /scan: "Entry first $449.51B MC" on a wallet
+    # holding $19.8k. The wallet held 2.48% of the float, so the real cap
+    # was about $798k; the candles had returned SOL's price (~$180) and
+    # $180 x the supply is $450B. Every figure computed from that entry --
+    # the cap, the average, "paid for what it holds", "-100% since" -- was
+    # wrong in the same direction, all of it presented as fact.
+    if token:
+        params["token"] = token
     if before:
         params["before_timestamp"] = int(before)
 
@@ -78,7 +92,8 @@ async def _candles(client: httpx.AsyncClient, pool: str, step, before: int | Non
                          headers={"accept": "application/json"}, timeout=TIMEOUT)
     if r.status_code in (429, 500, 502, 503) and attempt < 2:
         await asyncio.sleep(2 * (attempt + 1))
-        return await _candles(client, pool, step, before, attempt + 1, net)
+        return await _candles(client, pool, step, before, attempt + 1,
+                              net, token)
     if r.status_code != 200:
         return []
 
@@ -134,8 +149,15 @@ def _from_layer(rows, width: int, t: int) -> float | None:
 
 
 async def entry_prices(client: httpx.AsyncClient, market: dict | None,
-                       timestamps: list[int], net: str = "solana") -> PriceIndex | None:
-    """`net` is GeckoTerminal's name for the chain -- solana, eth, base."""
+                       timestamps: list[int], net: str = "solana",
+                       token: str | None = None) -> PriceIndex | None:
+    """`net` is GeckoTerminal's name for the chain -- solana, eth, base.
+
+    `token` is the MINT being priced. Pass it: without it the candles
+    describe whichever token the pool happens to call its base, and a token
+    sitting on the quote side gets the other one's price with no error
+    anywhere. See `_candles`.
+    """
     try:
         pools = []
         for key in ("pairAddress", "earliestPairAddress"):
@@ -161,7 +183,8 @@ async def entry_prices(client: httpx.AsyncClient, market: dict | None,
         # its history starts after the earliest entry we spend one more call on
         # the pool that existed at launch.
         for pool in pools:
-            rows = await _candles(client, pool, step, None, net=net)
+            rows = await _candles(client, pool, step, None, net=net,
+                                  token=token)
             calls += 1
             if rows:
                 layers.append((rows, step[2]))
@@ -180,7 +203,9 @@ async def entry_prices(client: httpx.AsyncClient, market: dict | None,
         start = max(oldest, reachable)
         if step[2] > FINE_ENOUGH and any(t >= reachable for t in stamps):
             fine = STEPS[0]
-            rows = await _candles(client, base, fine, start + fine[2] * LIMIT, net=net)
+            rows = await _candles(client, base, fine,
+                                  start + fine[2] * LIMIT, net=net,
+                                  token=token)
             calls += 1
             if rows:
                 layers.insert(0, (rows, fine[2]))

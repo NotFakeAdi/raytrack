@@ -1447,9 +1447,22 @@ def sec(icon: str, title: str, scope: str | None = None) -> str:
 
 
 def kv(label: str, value: str, tail: str = "") -> str:
-    """One fact per row: the label plain, the VALUE bold, context after in
-    italic. `value` and `tail` are already-escaped HTML."""
-    return f"{esc(label)} <b>{value}</b>" + (f" <i>{tail}</i>" if tail else "")
+    """One fact per row: `label — VALUE`, context after in italic.
+
+    THE SEPARATOR IS THE POINT. Reported with a screenshot, third time on
+    this card: "layout and formatting is also the problem apart from the
+    numbers". Rows rendered as `Label <b>value</b>` -- one space, nothing
+    else -- so "Trades" and "Bought 2 times, never sold" arrived as one
+    run-on line, and on a phone the longer ones wrap into a paragraph with
+    no way to find where the label ends and the number starts.
+
+    An em dash rather than a colon: several of these rows are sentences
+    ("Woke 9 minutes before the buy") and a colon makes those read as
+    broken. A dash separates without claiming the two halves are a pair.
+
+    `value` and `tail` are already-escaped HTML.
+    """
+    return f"{esc(label)} — <b>{value}</b>" + (f" <i>{tail}</i>" if tail else "")
 
 
 def miss(why: str) -> str:
@@ -1486,7 +1499,7 @@ def wallet(h: dict, index: int, total: int) -> str:
         holds = f"<b>{money(h['positionUsd'])}</b>" + (f" <i>({share})</i>" if share else "")
     fl = (f" · <b>{h['pct']:.2f}%</b> of float"
           if isinstance(h.get("pct"), (int, float)) else "")
-    T.append(f"Holds {holds}{fl}")
+    T.append(f"Holds — {holds}{fl}")
     # First entry, and what everything after it averaged out to. A wallet
     # that bought 34 times has one first entry, which says little about what
     # the position cost; the average (every buy at its own price) says that.
@@ -1496,7 +1509,7 @@ def wallet(h: dict, index: int, total: int) -> str:
         since = h.get("pnlPct")
         # The move only when there is one: moved(None) printed a dash in the
         # middle of the sentence.
-        T.append(("Entry <i>first</i> " if first else "Entry ")
+        T.append(("First entry — " if first else "Entry — ")
                  + f"<b>{money(h['entryMcap'])}</b> MC"
                  + (f" · <b>{moved(since)}</b> since" if since is not None else ""))
     elif h.get("entryHow") in ("airdrop", "transfer"):
@@ -1510,7 +1523,8 @@ def wallet(h: dict, index: int, total: int) -> str:
         T.append("Entry " + miss(h.get("entryPriceMiss") or "not priced"))
     if avg and (h.get("buys") or 1) > 1:
         since = (h.get("pnl") or {}).get("floatingPct")
-        T.append(f"Avg entry <b>{money(avg)}</b> MC <i>across {h['buys']} buys</i>"
+        T.append(f"Avg entry — <b>{money(avg)}</b> MC"
+                 f" <i>over {h['buys']} buys</i>"
                  + (f" · <b>{moved(since)}</b> on what it still holds"
                     if since is not None else ""))
     if h.get("buys") is not None:
@@ -1518,10 +1532,10 @@ def wallet(h: dict, index: int, total: int) -> str:
         sold = ("never sold" if h.get("sells") == 0
                 else "sold once" if h.get("sells") == 1
                 else f"sold {h.get('sells')} times")
-        T.append(f"Trades <b>{bought}, {sold}</b>")
+        T.append(f"Trades — <b>{bought}, {sold}</b>")
     if any(l in TIMING for l in (h.get("labels") or [])):
         if h.get("dormantGapSec"):
-            idle = f"Idle <b>{_idle_for(h['dormantGapSec'])}</b> before buying"
+            idle = f"Idle — <b>{_idle_for(h['dormantGapSec'])}</b> before buying"
             if h.get("lastActiveBeforeTs"):
                 idle += f" <i>· last active {_stamp(h['lastActiveBeforeTs'])}</i>"
             T.append(idle)
@@ -1529,15 +1543,15 @@ def wallet(h: dict, index: int, total: int) -> str:
                 # The gap is measured to before the wallet woke; say what it
                 # did once awake, or "idle 15 days" sits beside activity twenty
                 # minutes before the buy and reads as a contradiction.
-                T.append(f"Woke <b>{_idle_for(h['wokeSec'])}</b> before the buy")
+                T.append(f"Woke — <b>{_idle_for(h['wokeSec'])}</b> before the buy")
         elif h.get("firstEverAction"):
             T.append("Idle " + miss("this token was the first thing the wallet ever did"))
     # Floating profit on this token, at the price this scan ran at.
     p = h.get("pnl")
     if p:
         move = "" if p.get("floatingPct") is None else f" ({moved(p['floatingPct'])})"
-        line = (f"Floating <b>{signed(p['floatingUsd'])}{move}</b>"
-                f" <i>· paid {money(p['openCostUsd'])} for what it holds</i>")
+        line = (f"Floating — <b>{signed(p['floatingUsd'])}{move}</b>"
+                f" <i>· paid {money(p['openCostUsd'])}</i>")
         if p.get("hasSold"):
             line += f" <i>· banked {money(p['realisedUsd'])}</i>"
         T.append(line)
@@ -1557,15 +1571,15 @@ def wallet(h: dict, index: int, total: int) -> str:
                 parts.append(f"realised {signed(g['realisedUsd'])}")
             if g.get("unrealisedUsd") is not None:
                 parts.append(f"unrealised {signed(g['unrealisedUsd'])}")
-            Q.append(f"Net <b>{signed(g['netUsd'])}{pct}</b>"
+            Q.append(f"Net — <b>{signed(g['netUsd'])}{pct}</b>"
                      + (f" <i>· {' · '.join(parts)}</i>" if parts else ""))
         elif g.get("realisedUsd") is not None or g.get("unrealisedUsd") is not None:
-            Q.append(f"Realised <b>{signed(g.get('realisedUsd') or 0)}</b>"
+            Q.append(f"Realised — <b>{signed(g.get('realisedUsd') or 0)}</b>"
                      f" <i>· unrealised {signed(g.get('unrealisedUsd') or 0)}</i>")
         if g.get("statsKnown") and g.get("avgHoldSec"):
-            Q.append(f"Avg hold <b>{_hold(g['avgHoldSec'])}</b>")
+            Q.append(f"Avg hold — <b>{_hold(g['avgHoldSec'])}</b>")
         if _shown_tags(g):
-            Q.append(f"Tagged <i>{esc(', '.join(_shown_tags(g)))}</i>")
+            Q.append(f"Tagged — <i>{esc(', '.join(_shown_tags(g)))}</i>")
         if g.get("twitter"):
             Q.append(f'<a href="https://x.com/{esc(g["twitter"])}">@{esc(g["twitter"])}</a>'
                      f' · {g.get("followers") or 0:,} followers')
@@ -1591,21 +1605,21 @@ def wallet(h: dict, index: int, total: int) -> str:
     _w = _worth.reading(h)
     if _w["kind"] == "exact":
         _n = h.get("positionCount") or 0
-        W.append(f"Net worth <b>{money(h.get('usdTotal') or 0)}</b>"
+        W.append(f"Net worth — <b>{money(h.get('usdTotal') or 0)}</b>"
                  f" <i>· {_n} priced position{'' if _n == 1 else 's'}</i>")
         if (h.get("stableUsd") or 0) > 0 and (h.get("usdTotal") or 0) > 0:
             pct = round(h["stableUsd"] / h["usdTotal"] * 100)
-            W.append(f"In stables <b>{money(h['stableUsd'])}</b>"
+            W.append(f"In stables — <b>{money(h['stableUsd'])}</b>"
                      + (f" <i>· {pct}% of it</i>" if pct else ""))
     else:
         # Three readings, as on an alert card: sold out is not unreadable.
-        W.append("Net worth " + _worth_tail(_w))
+        W.append("Net worth — " + _worth_tail(_w))
     held, hidden = _holdings(h.get("positions"), h.get("usdTotal"),
                              h.get("positionCount"))
     if held:
         top = " · ".join(f"<b>{esc(p['symbol'].strip() or '?')} {money(p['usd'])}</b>"
                          for p in held)
-        W.append(f"Holds {top}" + (f" <i>· and {hidden} smaller</i>" if hidden > 0 else ""))
+        W.append(f"Holds — {top}" + (f" <i>· and {hidden} smaller</i>" if hidden > 0 else ""))
     L.append(section("💰", "WALLET", W))
 
     # ---- VERDICT --------------------------------------------------------------

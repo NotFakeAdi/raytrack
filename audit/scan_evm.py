@@ -224,8 +224,14 @@ async def run_scan_evm(ca: str, chain=None, raw_params: dict | None = None,
         index = None
         if stamps:
             try:
-                index = await prices.entry_prices(web, market, stamps,
-                                                  net=chain.gecko)
+                index = await prices.entry_prices(
+                    web, market, stamps, net=chain.gecko,
+                    # Same reason as the Solana path: name the token, or the
+                    # pool's base is priced instead of this one. `ca` is the
+                    # contract this scan is about -- `token` here is the read
+                    # object, not an address, and `contract` is a name this
+                    # function was never handed.
+                    token=ca)
             except Exception as e:
                 print(f"[{chain.key} entries]", type(e).__name__, str(e)[:80])
         basis = None

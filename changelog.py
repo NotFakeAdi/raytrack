@@ -16,6 +16,30 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.247",
+        "headline": "The /scan holder card: wrong numbers, and a wall of text",
+        "fixed": [
+            "<b>Entry prices could describe the wrong token entirely.</b> "
+            "The price index was never told which side of a pool to read, "
+            "so it priced whichever token the pool calls its base — and a "
+            "token sitting on the other side got its partner's price. That "
+            "is where “Entry first $449.51B MC” came from on a wallet "
+            "holding $19,800: the candles had returned SOL's price. Every "
+            "figure built on it — the average entry, “paid for what it "
+            "holds”, the floating loss, “-100% since” — was wrong the same "
+            "way, and all of it looked like fact.",
+            "<b>And now two sources have to agree.</b> The index is one "
+            "opinion; what the wallet actually handed over in its own buy "
+            "is another, and it cannot be wrong about what was paid. When "
+            "they differ by more than a hundredfold the buy wins and the "
+            "card says so.",
+            "<b>Every row separates its label from its value.</b> “Trades "
+            "Bought 2 times, never sold” was one run-on line; it reads "
+            "“Trades — Bought 2 times, never sold” now, and the longest "
+            "lines are shorter so they stop wrapping into paragraphs.",
+        ],
+    },
+    {
         "version": "2026.09.25.246",
         "headline": "You can finally see the wallet-first engine",
         "added": [

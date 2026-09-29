@@ -257,6 +257,15 @@ def mounted_paths() -> set:
         except Exception:                                    # noqa: BLE001
             pass
         try:
+            # RayTrack 2.0's product read layer. A router the audit does
+            # not know about makes every page that uses it look like it is
+            # calling an endpoint that does not exist -- which is a finding
+            # about the AUDIT, reported as a finding about the page.
+            from dashboard.product_api import router as prod
+            out.append(prod)
+        except Exception:                                    # noqa: BLE001
+            pass
+        try:
             from dashboard.autonomous_api import router as b
             out.append(b)
         except Exception:                                    # noqa: BLE001

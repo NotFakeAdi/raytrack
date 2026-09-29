@@ -16,6 +16,30 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.246",
+        "headline": "You can finally see the wallet-first engine",
+        "added": [
+            "<b>Live Tokens</b> (Tokens → Live Tokens): every token being "
+            "watched and <b>why</b> — tracked wallet, manual, or radar. "
+            "How many of your wallets are in it, the capital behind them, "
+            "the market cap it was first seen at against now, the "
+            "multiple, the peak, and how long the watch has left. Tabs for "
+            "wallet-triggered, manual, radar, winners and archived.",
+            "<b>DEX Radar</b> (Tokens → Radar): your saved filters, what "
+            "each one is bounded by, when it last ran and how many tokens "
+            "it considered — then the candidates it found, which filter "
+            "found each one, and why anything was promoted or dropped.",
+            "<b>A filter that cannot match anything says so on its row</b>, "
+            "with a banner explaining that it is waiting on a data source "
+            "rather than finding nothing.",
+        ],
+        "known": [
+            "A multiple shows a dash, never 1.0x, when the token has no "
+            "starting market cap recorded — it has not been measured, "
+            "which is not the same as not having moved.",
+        ],
+    },
+    {
         "version": "2026.09.25.245",
         "headline": "Say what the tidy-up actually did",
         "fixed": [

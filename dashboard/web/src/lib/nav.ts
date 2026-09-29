@@ -74,7 +74,7 @@ export interface WorkspaceDef {
 // eleven tabs on one strip.
 export const WORKSPACES: WorkspaceDef[] = [
   { key: "tokens", home: "tokens", title: "Tokens",
-    pages: ["tokens", "live", "watches"] },
+    pages: ["tokens", "live-tokens", "radar", "live", "watches"] },
   { key: "wallets", home: "wallets", title: "Wallets",
     pages: ["wallets", "top-wallets", "dormant", "watchers", "rankings",
             "compare", "intelligence", "candidates"] },
@@ -117,6 +117,19 @@ export const PAGES: PageDef[] = [
   { path: "live", title: "Watchboard", icon: "eye", group: "Monitor",
     workspace: "tokens",
     keywords: ["watch", "watches", "market", "watchlist"] },
+  // RayTrack 2.0. Under Monitor with the other token surfaces rather than
+  // in a workspace of their own: a token watched because a tracked wallet
+  // bought it is the same KIND of thing as one somebody typed in, and
+  // splitting them by origin would make the operator look in two places
+  // for one answer.
+  { path: "live-tokens", title: "Live Tokens", icon: "coins",
+    group: "Monitor", workspace: "tokens", tabLabel: "Live Tokens",
+    keywords: ["watch", "watchlist", "token", "tracked wallet", "milestone",
+               "winner", "multiple", "wallet alpha", "live"] },
+  { path: "radar", title: "DEX Radar", icon: "radar", group: "Monitor",
+    workspace: "tokens", tabLabel: "Radar",
+    keywords: ["radar", "dex", "preset", "candidate", "discovery", "new",
+               "launch", "filter", "microcap", "momentum"] },
   { path: "watches", title: "Watches", icon: "eye", group: "Monitor",
     workspace: "tokens",
     keywords: ["watch", "tracking", "subscriptions"] },

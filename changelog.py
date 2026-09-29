@@ -16,6 +16,31 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.249",
+        "headline": "The investigation agent is gone",
+        "removed": [
+            "<b>The investigation agent, deleted entire</b> — the package, "
+            "its dashboard pages, its API, its two alert categories and "
+            "its four database tables. It ran in SHADOW and only SHADOW: "
+            "it could not send you anything, could not suppress anything, "
+            "and nothing was allowed to read what it concluded. It had "
+            "completed 42 investigations and been idle for five days.",
+            "<b>Its tables are dropped, not just abandoned.</b> Taking a "
+            "table out of the schema stops it being created and does "
+            "nothing at all to the one already on the disk — and an "
+            "abandoned table with no code left to bound it is exactly what "
+            "filled the volume last week.",
+        ],
+        "changed": [
+            "<b>Investigations still have a sidebar row</b>, now showing "
+            "the engine's own. Same question, and those are still written.",
+        ],
+        "notes": [
+            "<b>Remove <code>AGENT_ENABLED</code> from Railway.</b> Nothing "
+            "reads it any more. The DEX radar is what replaces it.",
+        ],
+    },
+    {
         "version": "2026.09.25.248",
         "headline": "DEX Radar and Live Tokens are in the sidebar now",
         "changed": [

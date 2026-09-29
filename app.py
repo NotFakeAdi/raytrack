@@ -60,7 +60,6 @@ _autonomous_worker: asyncio.Task | None = None
 _patterns_worker: asyncio.Task | None = None
 _learning_worker: asyncio.Task | None = None
 _nansen_worker: asyncio.Task | None = None
-_agent_worker: asyncio.Task | None = None
 _ops_worker: asyncio.Task | None = None
 # The wallet-first pass. A module-level handle because the ops
 # registry watches the LIVE task, and a local would leave it
@@ -81,7 +80,7 @@ _backfill_worker: asyncio.Task | None = None
 async def lifespan(_: FastAPI):
     global client, _worker, _deploy_worker, _autonomous_worker
     global _patterns_worker, _learning_worker, _nansen_worker
-    global _agent_worker, _ops_worker, _backfill_worker, _alpha_worker
+    global _ops_worker, _backfill_worker, _alpha_worker
     db.init()
     store.load_settings()
     # The durable store, opened and migrated on every boot. Idempotent, and it
@@ -185,10 +184,6 @@ async def lifespan(_: FastAPI):
     # loop inside it returns immediately while the switch is off, so
     # "is it running" and "is it enabled" stay two separate questions.
     _nansen_worker = asyncio.create_task(nansen_worker())
-    # The newest layer and the most optional. DISABLED by default: the
-    # task exists and its loop returns immediately, so "is it running"
-    # and "is it switched on" stay two separate questions.
-    _agent_worker = asyncio.create_task(agent_worker())
     # The operations layer. Started last because it WATCHES the others:
     # registering a worker before its task exists would record a handle
     # that is always None and report every worker as unregistered.
@@ -209,8 +204,6 @@ async def lifespan(_: FastAPI):
         _learning_worker.cancel()
     if _nansen_worker:
         _nansen_worker.cancel()
-    if _agent_worker:
-        _agent_worker.cancel()
     if _autonomous_worker:
         _autonomous_worker.cancel()
     if _backfill_worker:
@@ -2422,15 +2415,6 @@ try:
         print("[admin] nansen routes unavailable:",
               type(_e).__name__, str(_e)[:120])
 
-    # Its own try again. Each optional layer must cost the dashboard
-    # nothing when it is absent, including the layers beside it.
-    try:
-        from dashboard.agent_api import router as _agent_router
-        app.include_router(_agent_router)
-    except Exception as _e:                                  # noqa: BLE001
-        print("[admin] agent routes unavailable:",
-              type(_e).__name__, str(_e)[:120])
-
     # Its own try again, and it matters more here than anywhere above: the
     # operations routes are what an operator opens WHEN SOMETHING IS
     # WRONG. A failure to import them must cost the rest of the dashboard
@@ -2553,33 +2537,6 @@ def _patterns_health() -> dict:
         return {"error": type(e).__name__}
 
 
-async def agent_worker() -> None:
-    """The investigation agent's loop. Additive, and off by default.
-
-    Wrapped like every other worker here. It reads rows this bot already
-    wrote, weighs them with the assessor the engine already uses, and
-    writes an investigation record. It has no alert seam, cannot activate
-    a model or a pattern, and cannot execute anything.
-    """
-    try:
-        from agent import worker as _agent
-        await _agent.worker()
-    except asyncio.CancelledError:
-        raise
-    except Exception as e:                                   # noqa: BLE001
-        print("[agent worker]", type(e).__name__, redact(e)[:160])
-
-
-def _agent_health() -> dict:
-    """Never let the newest layer break the one window into the bot."""
-    try:
-        from agent import worker as _agent
-        return _agent.health()
-    except Exception as e:                                   # noqa: BLE001
-        return {"error": type(e).__name__, "enabled": False,
-                "mode": "DISABLED"}
-
-
 # ------------------------------------------------------------ operations --
 #
 # The supervision, routing and QA layer. Additive like every other package
@@ -2670,7 +2627,7 @@ def _register_workers() -> None:
         Each of these already publishes `enabled` in its own health
         block, computed by its own contract -- and those contracts do not
         agree on a spelling: `AUTONOMOUS_ENGINE` defaults to ON and is
-        disabled by "0", while `AGENT_ENABLED` defaults to OFF and is
+        disabled by "0", while `NANSEN_ENABLED` defaults to OFF and is
         enabled by "1". A switch table here would have got both backwards
         and reported the engine as off on every deploy that never set it.
         """
@@ -2705,8 +2662,6 @@ def _register_workers() -> None:
          _learning_health, False),
         ("nansen_worker", "_nansen_worker", nansen_worker,
          _nansen_health, False),
-        ("agent_worker", "_agent_worker", agent_worker, _agent_health,
-         False),
         # `own_health`, NOT `_ops_health`. The deep block includes the
         # worker registry, and the registry asks every worker for its
         # health -- registering the deep one made the snapshot call
@@ -2752,7 +2707,7 @@ def _spawn(coro) -> None:
     """Run a producer's async half from a synchronous hook.
 
     The hooks fire from inside `data.record.watch_alert`, the deployment
-    worker and the agent's pass, none of which may be slowed down or taken
+    worker and the assessor, none of which may be slowed down or taken
     down by the notification layer. With no running loop -- a test, a
     script -- the coroutine is closed rather than left pending, which
     keeps "nothing was routed" and "a coroutine was never awaited" from
@@ -2777,7 +2732,7 @@ def _install_producers() -> None:
     routing layer decides who hears it.
 
     Each is installed in its own try. A layer that cannot be imported --
-    `agent/` deleted, `learning/` unavailable -- must cost the others
+    `nansen/` deleted, `learning/` unavailable -- must cost the others
     nothing, which is the same rule the routers upstairs are mounted by.
     """
     from ops import producers as _prod
@@ -2798,17 +2753,13 @@ def _install_producers() -> None:
         _dw.ON_SENT = lambda alert, trigger, dep_id=None: _spawn(
             _prod.on_deployment(alert, trigger, dep_id))
 
-    def _agent():
-        from agent import worker as _aw
-        _aw.ON_COMPLETE = lambda inv: _spawn(_prod.on_investigation(inv))
-
     def _assess():
         from learning import dataset as _ds
         _ds.ON_ASSESSED = lambda run, got: _spawn(
             _prod.on_assessment(run, got))
 
     for what, fn in (("wallet", _wallet), ("deployment", _deploy),
-                     ("agent", _agent), ("assessment", _assess)):
+                     ("assessment", _assess)):
         _try(what, fn)
 
 
@@ -2823,7 +2774,7 @@ async def ops_worker() -> None:
 
     OFF by default and by deploy. With `OPS_ENABLED` unset the loop polls
     slowly and reads nothing, so "is it running" and "is it switched on"
-    stay two separate questions -- the same shape as the agent and Nansen.
+    stay two separate questions -- the same shape as Nansen.
     """
     try:
         from ops import worker as _ops
@@ -3158,10 +3109,6 @@ async def health():
         # autonomous block is: "off" and "on but finding nothing" look
         # identical from outside and are completely different problems.
         "nansen":      _nansen_health(),
-        # Reported even when disabled, for the reason every other block
-        # here is: "off" and "on and finding nothing" are different
-        # problems that look identical from outside.
-        "agent":       _agent_health(),
         # The operations layer: supervision, routing, repairs and QA.
         # Reported even when switched off, for the reason every other
         # block here is: "off" and "on and finding nothing" are different

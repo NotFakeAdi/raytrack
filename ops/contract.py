@@ -14,7 +14,7 @@ Two boundaries run through the whole package and are worth stating once.
 
 **DECISION is not DELIVERY.** "This is interesting" is produced by the
 intelligence layers that already exist (`audit/watch.py`, `services/
-deploy_intel.py`, `autonomous/decisions.py`, `agent/plan.py`). "Who hears
+deploy_intel.py`, `autonomous/decisions.py`). "Who hears
 about it" is produced here. Merging them is how a threshold change silently
 became a routing change: the deployment layer had `will_send` deciding
 delivery inside the scorer, and the only way to stop a noisy room was to
@@ -220,8 +220,10 @@ WALLET_RETIRED = "WALLET_RETIRED"
 MID_TERM_SIGNAL = "MID_TERM_SIGNAL"
 LONG_TERM_SIGNAL = "LONG_TERM_SIGNAL"
 
-INVESTIGATION_RESULT = "INVESTIGATION_RESULT"
-ALERT_CANDIDATE = "ALERT_CANDIDATE"
+# INVESTIGATION_RESULT and ALERT_CANDIDATE lived here. The investigation
+# agent was the only thing that could emit either, and a category nothing
+# can emit is the "checkbox that cannot fire" the notes forbid -- so they
+# went with it rather than being left routeable and permanently silent.
 OUTCOME_UPDATE = "OUTCOME_UPDATE"
 
 INCIDENT = "INCIDENT"
@@ -283,7 +285,6 @@ FAMILY_OF = {
     NEW_WALLET_CANDIDATE: INTELLIGENCE,
     WALLET_PROMOTED: INTELLIGENCE, WALLET_RETIRED: INTELLIGENCE,
     MID_TERM_SIGNAL: INTELLIGENCE, LONG_TERM_SIGNAL: INTELLIGENCE,
-    INVESTIGATION_RESULT: AUTONOMOUS, ALERT_CANDIDATE: AUTONOMOUS,
     OUTCOME_UPDATE: AUTONOMOUS,
     INCIDENT: SYSTEM, PROVIDER_FAILURE: SYSTEM, DATABASE_DEGRADED: SYSTEM,
     QUEUE_BACKLOG: SYSTEM, WATCHER_STALLED: SYSTEM, DELIVERY_FAILURE: SYSTEM,
@@ -360,7 +361,7 @@ DEFAULT_PRIORITY = {
     LIQUIDITY_ANOMALY: P2, TRADEABILITY_CHANGE: P2, RISK_CHANGE: P2,
     ALPHA_CANDIDATE: P1, FAVORABLE_EVIDENCE: P1,
     HIGH_INTEREST_SIGNAL: P1, BEHAVIOUR_CHANGE: P2, SMART_MONEY_LIKE: P1,
-    INVESTIGATION_RESULT: P3, ALERT_CANDIDATE: P1, OUTCOME_UPDATE: P3,
+    OUTCOME_UPDATE: P3,
     INCIDENT: P0, PROVIDER_FAILURE: P2, DATABASE_DEGRADED: P0,
     QUEUE_BACKLOG: P2, WATCHER_STALLED: P1, DELIVERY_FAILURE: P1,
     REPAIRED: P3, REPAIR_FAILED: P1, REPAIR_DEGRADED: P2,
@@ -462,7 +463,7 @@ DEFAULT_OFF_FAMILIES = (LEARNING,)
 WORKER_SUBSYSTEMS = (
     "followup_worker", "deploy_worker", "backfill_worker",
     "autonomous_worker", "patterns_worker", "learning_worker",
-    "nansen_worker", "agent_worker", "ops_worker",
+    "nansen_worker", "ops_worker",
     # RayTrack 2.0 (section 69). The wallet-first pass: token watches,
     # wallet measurement and probation. Registered with the EXISTING
     # supervisor rather than given one of its own -- a second supervisor

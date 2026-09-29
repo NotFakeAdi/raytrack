@@ -173,9 +173,9 @@ capabilities.**
 
 The system runs without constant manual scanning. The core trigger is
 **wallet activity + token radar + watched tokens** — never a model, never the
-agent, never Nansen.
+the engine, never Nansen.
 
-Models stay shadow. The agent is the investigation layer. Nansen is optional
+Models stay shadow. The engine is the investigation layer. Nansen is optional
 enrichment and the system must work identically with it switched off.
 
 Cost order, always: existing canonical data -> cache -> cheap filter ->

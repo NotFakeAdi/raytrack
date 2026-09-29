@@ -18,8 +18,8 @@ second delivery path, which is the thing this whole layer replaced.
 **Producers do not decide anything either.** Every function here is a
 TRANSLATION of a decision another layer already made and already
 recorded: a card the alert gate sent, a finding the autonomous engine
-handed to its sink, a deployment the deployment worker delivered, an
-investigation the agent completed, a verdict the scan assessor stored.
+handed to its sink, a deployment the deployment worker delivered, a
+verdict the scan assessor stored.
 None of them re-weighs evidence, and none of them fires on anything the
 existing system decided not to act on -- §17, and the reason
 DEPLOYMENT_RISK stays DECLARED below.
@@ -370,54 +370,6 @@ def deployment(alert: dict, trigger: str | None,
     )
 
 
-# ------------------------------------------------------- investigations ----
-
-def investigation(inv: dict) -> dict | None:
-    """One completed agent investigation.
-
-    ALERT_CANDIDATE is a separate category from INVESTIGATION_RESULT
-    because they are separate claims: the first is the agent saying a
-    person should look, the second is the record that a reading happened.
-    The agent only reaches ALERT_CANDIDATE in CONTROLLED mode, and this
-    reads its decision rather than re-deriving one.
-    """
-    decision = (inv.get("decision") or "").upper()
-    subject = inv.get("subject_id")
-    if not subject:
-        return None
-    # IGNORE and INSUFFICIENT_EVIDENCE are readings, not findings.
-    # Routing them would make the agent's quiet conclusions the loudest
-    # thing it produces.
-    if decision not in ("ALERT_CANDIDATE", "INVESTIGATE", "WATCH"):
-        return None
-    category = (c.ALERT_CANDIDATE if decision == "ALERT_CANDIDATE"
-                else c.INVESTIGATION_RESULT)
-    summary = inv.get("summary") or {}
-    return signal(
-        category,
-        subject=subject,
-        chain=inv.get("chain"),
-        event=f"investigation:{inv.get('id')}",
-        source="agent/worker.py on completion",
-        reference_ts=inv.get("reference_ts"),
-        token=subject if inv.get("subject_type") == "token" else None,
-        wallet=subject if inv.get("subject_type") == "wallet" else None,
-        metrics={"decision": decision,
-                 "coverage": (f"{inv['coverage']:.0%}"
-                              if isinstance(inv.get("coverage"), float)
-                              else None),
-                 "facts": inv.get("facts_total")},
-        assessment=inv.get("why"),
-        why=list(summary.get("lines") or [])[:4],
-        counter=[str(x) for x in (summary.get("conflicts") or [])][:3],
-        unknown=[g.get("gap") for g in (inv.get("gaps") or [])][:3],
-        context={"mode": inv.get("mode"), "trigger": inv.get("trigger")},
-        coverage=(f"{inv.get('facts_total')} fact(s), "
-                  f"{inv.get('facts_unknown')} unreadable"),
-        sample=inv.get("facts_total"),
-    )
-
-
 # --------------------------------------------------- scan assessments ----
 
 def assessment(run: dict, got: dict) -> dict | None:
@@ -487,10 +439,6 @@ async def on_deployment(alert: dict, trigger: str | None,
                         deployment_id: int | None = None):
     return await _fire(deployment(alert, trigger, deployment_id)) \
         if _guard() else None
-
-
-async def on_investigation(inv: dict):
-    return await _fire(investigation(inv)) if _guard() else None
 
 
 async def on_assessment(run: dict, got: dict):
@@ -577,12 +525,6 @@ WIRED: dict = {
     c.HIGH_INTEREST_SIGNAL: ("autonomous",
                              "any engine finding whose reason has no "
                              "category of its own, NEW_POOL chiefly"),
-    c.INVESTIGATION_RESULT: ("investigation",
-                             "an agent investigation completing at "
-                             "WATCH or INVESTIGATE"),
-    c.ALERT_CANDIDATE: ("investigation",
-                        "an agent investigation completing at "
-                        "ALERT_CANDIDATE, which needs CONTROLLED mode"),
     c.OUTCOME_UPDATE: ("autonomous",
                        "runners.performance emits OUTCOME_CHANGE when a "
                        "measured outcome moves"),

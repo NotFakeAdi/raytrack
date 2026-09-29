@@ -121,10 +121,6 @@ def _layer_lines() -> list:
     # over a list. The list was three literals and could never have been
     # data -- but a package that bans dynamic import in its own tests
     # should not have the one exception be its own convenience.
-    def _agent():
-        from agent import worker
-        return worker.health()
-
     def _nansen():
         from nansen import worker
         return worker.health()
@@ -134,8 +130,7 @@ def _layer_lines() -> list:
         return worker.health()
 
     out = ["<b>AUTONOMOUS</b>"]
-    for name, read in (("agent", _agent), ("nansen", _nansen),
-                       ("learning", _learning)):
+    for name, read in (("nansen", _nansen), ("learning", _learning)):
         try:
             h = read() or {}
         except Exception as e:                               # noqa: BLE001

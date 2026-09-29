@@ -23,7 +23,6 @@ all is `UNKNOWN` -- never `UNUSED`. Do not delete on this file alone.
 
 | Router | Endpoints | Primary | Advanced | Telegram | Internal | Unknown |
 |---|---|---|---|---|---|---|
-| `dashboard/agent_api.py` | 6 | 2 | 3 | 0 | 0 | 1 |
 | `dashboard/api.py` | 119 | 79 | 3 | 0 | 5 | 32 |
 | `dashboard/autonomous_api.py` | 14 | 4 | 4 | 0 | 1 | 5 |
 | `dashboard/learning_api.py` | 39 | 7 | 9 | 0 | 2 | 21 |
@@ -35,7 +34,6 @@ all is `UNKNOWN` -- never `UNUSED`. Do not delete on this file alone.
 
 | Method | Endpoint | Defined in |
 |---|---|---|
-| `GET` | `/admin/api/agent/tools` | `agent_api.py` |
 | `GET` | `/admin/api/autonomous/engine` | `autonomous_api.py` |
 | `GET` | `/admin/api/autonomous/entities` | `autonomous_api.py` |
 | `GET` | `/admin/api/autonomous/watchers/{watcher_id}` | `autonomous_api.py` |
@@ -140,9 +138,6 @@ all is `UNKNOWN` -- never `UNUSED`. Do not delete on this file alone.
 
 | Method | Endpoint | Defined in |
 |---|---|---|
-| `POST` | `/admin/api/agent/investigate` | `agent_api.py` |
-| `GET` | `/admin/api/agent/investigation` | `agent_api.py` |
-| `GET` | `/admin/api/agent/investigations` | `agent_api.py` |
 | `GET` | `/admin/api/autonomous/events` | `autonomous_api.py` |
 | `GET` | `/admin/api/autonomous/investigations` | `autonomous_api.py` |
 | `GET` | `/admin/api/autonomous/investigations/{investigation_id}` | `autonomous_api.py` |
@@ -169,8 +164,6 @@ all is `UNKNOWN` -- never `UNUSED`. Do not delete on this file alone.
 | Method | Endpoint | Defined in |
 |---|---|---|
 | `GET` | `/admin/api/activity` | `api.py` |
-| `GET` | `/admin/api/agent/health` | `agent_api.py` |
-| `GET` | `/admin/api/agent/outcomes` | `agent_api.py` |
 | `GET` | `/admin/api/alerts` | `api.py` |
 | `GET` | `/admin/api/alerts/series` | `api.py` |
 | `GET` | `/admin/api/alerts/types` | `api.py` |

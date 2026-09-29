@@ -2623,7 +2623,6 @@ def test_a_parked_candidate_waits_out_the_pass_before_giving_up_its_slot():
          deploy_worker.deploy_mints.poll) = real
 
 
-
 def test_a_slot_a_parked_host_cannot_use_goes_to_a_chain_that_can():
     """Measured on production across .129 and .130: 13 of every 36 claimed
     candidates were handed back because the Solana RPC was parked and nothing
@@ -7910,7 +7909,6 @@ def test_an_alert_is_stored_with_enough_to_grade_it_later():
                            "WHERE alert_id=?", (blind,), default=0), 0)
 
 
-
 def test_the_health_check_does_not_get_slower_when_a_room_is_added():
     """/health ran a query per candidate per listening chat.
 
@@ -9250,6 +9248,77 @@ def test_retention_is_actually_called():
     got = set(retention.run_all().keys())
     check("run_all covers all three bounded tables",
           got >= {"checkpoints", "learning_outcomes", "api_usage"}, True)
+
+
+def test_a_deleted_subsystems_tables_are_dropped_not_merely_uncreated():
+    """Deleting the investigation agent showed the gap: taking a table out
+    of `schema.TABLES` stops it being CREATED and does nothing whatever to
+    the one already on the volume. Four tables would have sat on Railway
+    full of rows with no code left that could ever read or bound them --
+    and an abandoned table is exactly what filled that volume the first
+    time.
+
+    So a deletion names its tables in `schema.DROPPED_TABLES` and migrate
+    drops them. Asserted against a table that actually EXISTS with a row
+    in it, because `DROP TABLE IF EXISTS` on a table that was never there
+    passes this test while doing nothing.
+    """
+    import importlib
+    import os
+    import tempfile
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    import config
+    importlib.reload(config)
+    from data import engine as e
+    importlib.reload(e)
+    from data import migrate, retention, schema
+    for m in (schema, migrate, retention):
+        importlib.reload(m)
+    migrate.migrate()
+
+    check("the agent's tables are named as dropped",
+          set(schema.DROPPED_TABLES) >= {
+              "agent_investigations", "agent_tool_calls",
+              "agent_evidence", "agent_evaluations"}, True)
+    # And nothing recreates them: a name in both lists would drop and
+    # rebuild the same table on every single boot.
+    check("and no dropped table is still in TABLES",
+          sorted(set(schema.DROPPED_TABLES) & set(schema.TABLES)), [])
+
+    e.execute("CREATE TABLE IF NOT EXISTS agent_investigations "
+              "(id INTEGER PRIMARY KEY, x TEXT)", write=True)
+    e.execute("INSERT INTO agent_investigations(x) VALUES('from an old build')",
+              write=True)
+    check("the old table is really there",
+          e.scalar("SELECT COUNT(*) AS n FROM agent_investigations",
+                   default=None), 1)
+
+    # RETENTION drops it, not migrate. A destructive verb on the boot path
+    # is what `test_the_schema_actually_builds_and_migrations_are_repeatable`
+    # forbids, and it is right: a migration runs on every single boot.
+    import inspect
+    check("the migration still says no destructive verb",
+          any(v in inspect.getsource(migrate).upper()
+              for v in ("DROP TABLE", "DROP COLUMN", "TRUNCATE")), False)
+    got = retention.drop_retired_tables()
+    check("retention reports the drops", sorted(got),
+          sorted(schema.DROPPED_TABLES))
+    gone = False
+    try:
+        e.scalar("SELECT 1 AS n FROM agent_investigations", default=None)
+    except Exception:                                        # noqa: BLE001
+        gone = True
+    check("the table is gone, not merely unlisted", gone, True)
+    # Idempotent: it runs on every reclaim and must cost nothing after.
+    check("a second pass is happy", sorted(retention.drop_retired_tables()),
+          sorted(schema.DROPPED_TABLES))
+    check("and the reclaim pass carries it",
+          "retired_tables" in retention.run_all(), True)
+
+    # The package itself, and every importer of it.
+    check("the agent package is deleted",
+          os.path.isdir(os.path.join(os.path.dirname(
+              os.path.abspath(__file__)), "agent")), False)
 
 
 def test_the_api_usage_retention_policy_is_actually_called():
@@ -16339,7 +16408,6 @@ def test_the_chain_validator_matches_the_capability_table():
     check("and they are the approved five",
           sorted(c.key for c in chains.ALL),
           ["base", "bnb", "ethereum", "robinhood", "solana"])
-
 
 
 # ---------------------------------------------------------------------------
@@ -29474,7 +29542,6 @@ def test_the_glossary_explains_the_terms_the_pages_use():
           "not about the wallet being trustworthy" in src, True)
 
 
-
 # =========================== the 24h wallet report ==========================
 #
 # §19. Each of these is a case the brief names, and the ones that are not
@@ -31359,7 +31426,6 @@ def test_every_segmented_filter_and_chain_tab_is_on_the_pages_the_brief_names():
     check("deployments: an age filter", 'label="Age"' in pages["Deployments"], True)
 
 
-
 @_restores_admin_env
 def test_search_finds_a_symbol_from_its_first_letters_and_ignores_wildcards():
     """Part 7. "zc" found nothing though ZCAT was alerted on; and "%%" typed
@@ -32051,10 +32117,6 @@ def test_the_claude_project_map_names_real_files():
         elif ref not in names:
             missing.append(ref)
     check("every file the map names exists", missing, [])
-
-
-
-
 
 
 def _with_env(**env):
@@ -36495,7 +36557,6 @@ def test_a_401_anywhere_drops_the_token_and_tells_the_app():
           ("?token=" in src or "&token=" in src), False)
 
 
-
 # ============================================================================
 # Phase 4: the learning layer. Point-in-time examples, outcomes, shadow models.
 #
@@ -37539,21 +37600,12 @@ def test_the_learning_layer_is_additive_and_the_alert_path_cannot_reach_it():
                 body = fh.read()
             if re.search(r"(FROM|JOIN|UPDATE)\s+learning_predictions", body):
                 readers.append(path)
-    # Phase 6 gave the investigation agent a READER, deliberately: §9 says
-    # it may read a shadow prediction as attributed evidence. What it may
-    # not do is act on one, and that is asserted below rather than by the
-    # absence of a SELECT.
-    allowed = {os.path.join(".", "agent", "tools.py")}
-    check("and no module outside the layer reads the prediction log",
-          [p for p in readers if p not in allowed], [])
-
-    with open("agent/tools.py", encoding="utf-8") as fh:
-        body = fh.read()
-    check("the agent only reads it", bool(re.search(
-        r"(UPDATE|INSERT INTO|DELETE FROM)\s+learning_predictions", body)),
-        False)
-    check("and marks what it reads as SHADOW",
-          '"status": "SHADOW"' in body or 'status="SHADOW"' in body, True)
+    # The investigation agent was the ONE reader outside the layer, allowed
+    # deliberately so it could cite a shadow prediction as attributed
+    # evidence. It has been deleted, so the exception goes with it and the
+    # rule is now absolute: nothing outside `learning/` reads this log.
+    check("and nothing outside the layer reads the prediction log",
+          readers, [])
 
 
 # ============================================================================
@@ -39294,7 +39346,6 @@ def test_the_gate_writers_stamp_observation_time_on_a_new_row_only():
                      (now - 86400,), default=0), 0)
 
 
-
 # ============================================================== phase 5 =====
 #
 # Nansen: optional, off by default, and never the source of truth. Every
@@ -40366,1955 +40417,10 @@ def test_nansen_health_answers_when_the_layer_is_missing_entirely():
     check("but no value", "nk_" in repr(got), False)
 
 
-
-# ============================================================== phase 6 =====
-#
-# The investigation agent. Every test here is a way it could quietly start
-# claiming more than it read.
-
-def _agent_store(name: str):
-    from agent import memory, worker as aw, reason
-    now = _eval_store(name)
-    aw.reset_for_tests()
-    reason.reset_for_tests()
-    return now
-
-
-def _agent_on(mode: str = "SHADOW", **extra):
-    return _with_env(AGENT_ENABLED="1", AGENT_MODE=mode, **extra)
-
-
-def test_the_agent_is_disabled_by_default_and_a_pass_does_nothing():
-    """§38: infrastructure ships off, is verified, then switched on.
-
-    Two switches rather than one, matching the Nansen layer. Somebody
-    setting AGENT_MODE to read the code must not thereby start it.
-    """
-    import asyncio
-    from agent import contract as ac, worker as aw
-
-    _agent_store("ag_off")
-    with _with_env(AGENT_ENABLED=None, AGENT_MODE="CONTROLLED"):
-        check("the switch is off", ac.enabled(), False)
-        check("and the mode is DISABLED whatever AGENT_MODE says",
-              ac.mode(), ac.DISABLED)
-        check("a candidate cannot be produced",
-              ac.may_alert_candidate(), False)
-
-        loop = asyncio.new_event_loop()
-        try:
-            got = loop.run_until_complete(aw.pass_once())
-        finally:
-            loop.close()
-        check("a pass reads nothing", got.get("state"), "OFF")
-        check("and names the switch", "AGENT_ENABLED" in got["why"], True)
-        check("nothing was investigated", got.get("investigations"), 0)
-
-
-def test_an_unknown_or_unauthorised_tool_is_refused_not_called():
-    """The registry IS the authorisation boundary (§31).
-
-    A planner bug must be a refusal, not an arbitrary function call, and
-    the refusal must be a fact on the record rather than a silent gap.
-    """
-    from agent import budget as ab, tools as T
-
-    _agent_store("ag_registry")
-    run = ab.Run()
-    got = run.call("definitely_not_a_tool", chain="solana", token="x")
-    check("an unknown tool returns a fact, not an exception",
-          isinstance(got, list) and len(got) == 1, True)
-    check("and the fact is UNAVAILABLE", got[0]["data_state"], "UNAVAILABLE")
-    check("the refusal is counted by name",
-          run.refusals.get("UNKNOWN_TOOL"), 1)
-    check("no call was spent", run.calls, 0)
-    check("and it is on the log",
-          [e["state"] for e in run.log], ["REFUSED"])
-    check("every registered tool declares what it costs",
-          all(set(("provider", "nansen", "point_in_time")) <= set(t)
-              for t in T.REGISTRY.values()), True)
-
-
-def test_the_tool_budget_is_enforced_and_names_the_ceiling_that_stopped_it():
-    """"No data" and "we stopped looking" must never look the same."""
-    from agent import budget as ab
-
-    _agent_store("ag_budget")
-    run = ab.Run({"max_steps": 9, "max_tool_calls": 2, "max_duration_s": 30,
-                  "max_repeated_tool": 9, "max_provider_calls": 0,
-                  "max_nansen_calls": 0, "max_context_items": 50,
-                  "max_funding_hops": 1})
-    for i in range(5):
-        run.call("get_token", chain="solana", token="So%s" % str(i) * 30)
-    check("the ceiling was obeyed", run.calls, 2)
-    check("and it says which one stopped it", run.stopped, "max_tool_calls")
-    rep = run.report()
-    check("the report admits it did not finish", rep["within_budget"], False)
-    check("with the refusals counted",
-          rep["refused"].get("MAX_TOOL_CALLS"), 3)
-
-    # A repeat ceiling is separate: the same tool over and over is a
-    # different failure from many different tools.
-    run2 = ab.Run({**run.limits, "max_tool_calls": 50, "max_repeated_tool": 2})
-    for i in range(5):
-        run2.call("get_token", chain="solana", token="So%s" % str(i) * 30)
-    check("the repeat ceiling stops one tool looping", run2.calls, 2)
-    check("named separately", run2.refusals.get("MAX_REPEATED_TOOL"), 3)
-
-
-def test_the_agent_spends_no_provider_or_nansen_call_by_default():
-    """A default investigation reads stored records and costs nothing."""
-    import socket
-    from agent import contract as ac, plan
-
-    _agent_store("ag_free")
-    b = ac.budget()
-    check("the provider ceiling defaults to zero", b["max_provider_calls"], 0)
-    check("and the Nansen ceiling too", b["max_nansen_calls"], 0)
-
-    real = socket.socket
-    socket.socket = _no_socket
-    try:
-        with _agent_on():
-            inv = plan.investigate("token", "So" + "n" * 30, "solana",
-                                   trigger="TEST")
-    finally:
-        socket.socket = real
-    check("a whole investigation ran with the network removed",
-          inv["status"], ac.COMPLETED)
-    check("no provider call was made", inv["budget"]["provider_calls"], 0)
-    check("nor a Nansen one", inv["budget"]["nansen_calls"], 0)
-
-
-def test_every_fact_the_agent_holds_carries_its_provenance():
-    """A sentence cannot be checked. A fact with a source can."""
-    from agent import plan
-
-    _agent_store("ag_prov")
-    with _agent_on():
-        inv = plan.investigate("token", "So" + "p" * 30, "solana",
-                               trigger="TEST")
-    facts = inv["facts"]
-    check("facts were gathered", len(facts) > 0, True)
-    for f in facts:
-        check(f"{f['fact']} names a source", bool(f.get("source")), True)
-        check(f"{f['fact']} carries a data state",
-              f.get("data_state") in ("AVAILABLE", "PARTIAL", "UNKNOWN",
-                                      "UNAVAILABLE", "STALE"), True)
-    check("nothing is a free-text blob",
-          all(isinstance(f.get("fact"), str) for f in facts), True)
-
-
-def test_an_identical_tool_call_is_coalesced_within_one_investigation():
-    """The same question asked twice is one answer, not two reads."""
-    from agent import budget as ab
-
-    _agent_store("ag_coalesce")
-    run = ab.Run()
-    a = run.call("get_token", chain="solana", token="So" + "c" * 30)
-    b = run.call("get_token", chain="solana", token="So" + "c" * 30)
-    check("one call was spent", run.calls, 1)
-    check("the second was coalesced", run.cache_hits, 1)
-    check("and returned the same answer", a is b, True)
-    check("a DIFFERENT argument is a different question",
-          (run.call("get_token", chain="solana", token="So" + "d" * 30)
-           is not None and run.calls), 2)
-
-
-def test_a_tool_that_raises_does_not_corrupt_the_investigation():
-    """One bad tool is one UNAVAILABLE fact and one line in the log."""
-    from agent import budget as ab, plan, tools as T
-
-    _agent_store("ag_badtool")
-    real = T.REGISTRY["get_market"]["fn"]
-
-    def explode(**kw):
-        raise RuntimeError("the store fell over")
-
-    T.REGISTRY["get_market"]["fn"] = explode
-    try:
-        with _agent_on():
-            inv = plan.investigate("token", "So" + "b" * 30, "solana",
-                                   trigger="TEST")
-    finally:
-        T.REGISTRY["get_market"]["fn"] = real
-
-    check("the investigation still finished", inv["status"], "COMPLETED")
-    check("and still reached a decision", bool(inv["decision"]), True)
-    check("the failure is counted", inv["budget"]["errors"] >= 1, True)
-    check("and is on the tool log",
-          any(e["state"] == "ERROR" for e in inv["tool_log"]), True)
-
-
-def test_a_fact_the_bot_learned_after_t0_cannot_enter_a_past_investigation():
-    """THE check the whole point-in-time story rests on.
-
-    A fact retrieved after the reference time was not available then.
-    Letting one in would make a historical investigation a description of
-    the answer, and it would be invisible -- the numbers would simply look
-    unusually good.
-    """
-    from agent import contract as ac, selfcheck
-
-    _agent_store("ag_future")
-    t0 = 1_700_000_000
-    inv = {
-        "reference_ts": t0, "is_historical": True,
-        "facts": [
-            {"fact": "nansen_smart_money_holders", "value": 4,
-             "source": "NANSEN", "record": "nansen_facts",
-             "data_state": "AVAILABLE", "knowledge_ts": t0 + 86400},
-        ],
-        "adverse": [], "unknown": [], "conflicts": [], "summary_lines": [],
-        "budget": {"within_budget": True},
-    }
-    got = selfcheck.run(inv)
-    check("the check fails", got["checks"]["future_information"]["passed"],
-          False)
-    check("and it is fatal", "future_information" in got["fatal"], True)
-    check("the offender is named",
-          got["checks"]["future_information"]["offenders"],
-          ["nansen_smart_money_holders"])
-
-    decision, why = selfcheck.degrade(ac.WATCH, got)
-    check("a positive reading is withdrawn", decision, ac.BLOCKED)
-    check("with the reason kept",
-          "did not have at the reference time" in why, True)
-
-
-def test_a_current_reading_cannot_stand_in_for_a_historical_one():
-    """The quiet version of the same leak.
-
-    `wallets` and the market block are mutated in place: they say what is
-    true now however they are asked for. Using one for a past moment is
-    look-ahead with no timestamp to catch it, so the tools mark themselves
-    and the check reads the mark.
-    """
-    from agent import contract as ac, selfcheck, tools as T
-
-    _agent_store("ag_current")
-    check("the market tool declares it cannot do point-in-time",
-          T.REGISTRY["get_market"]["point_in_time"], False)
-    check("and so does the wallet row tool",
-          T.REGISTRY["get_wallet"]["point_in_time"], False)
-
-    inv = {
-        "reference_ts": 1_700_000_000, "is_historical": True,
-        "facts": [{"fact": "market_cap_usd", "value": 900_000.0,
-                   "source": "RAYTRACK", "record": "market",
-                   "data_state": "AVAILABLE", "current_only": True}],
-        "adverse": [], "unknown": [], "conflicts": [], "summary_lines": [],
-        "budget": {"within_budget": True},
-    }
-    got = selfcheck.run(inv)
-    check("the check fails for a historical investigation",
-          got["checks"]["current_for_historical"]["passed"], False)
-    check("and it is fatal", "current_for_historical" in got["fatal"], True)
-    check("the reading is withdrawn rather than downgraded",
-          selfcheck.degrade(ac.INVESTIGATE, got)[0], ac.BLOCKED)
-
-    # The SAME fact in a CURRENT investigation is fine: it describes now,
-    # and now is what was asked about.
-    inv["is_historical"] = False
-    check("a current reading in a current investigation passes",
-          selfcheck.run(inv)["checks"]["current_for_historical"]["passed"],
-          True)
-
-    # AND the check must not fire on a mutable source that answered
-    # NOTHING. It carries no value into the reading, so flagging it would
-    # block every historical investigation that merely asked -- which is a
-    # check that fires on everything and therefore says nothing. Found by
-    # opening a seeded historical investigation in a browser.
-    inv["is_historical"] = True
-    inv["facts"] = [{"fact": "market_cap_usd", "value": None,
-                     "source": "RAYTRACK", "record": "market",
-                     "data_state": "UNKNOWN", "current_only": True}]
-    inv["unknown"] = list(inv["facts"])
-    got = selfcheck.run(inv)
-    check("an UNKNOWN current reading does not block a historical run",
-          got["checks"]["current_for_historical"]["passed"], True)
-    check("and nothing fatal is raised by it", got["fatal"], [])
-
-
-def test_an_unreadable_axis_never_becomes_evidence_against_the_subject():
-    """A wallet nobody could read is not a suspicious wallet."""
-    from agent import contract as ac, plan, selfcheck
-
-    _agent_store("ag_unknown")
-    with _agent_on():
-        inv = plan.investigate("token", "So" + "u" * 30, "solana",
-                               trigger="TEST")
-    unknown_names = {f["fact"] for f in inv["unknown"]}
-    adverse_names = {f["fact"] for f in inv["adverse"]}
-    check("nothing unreadable is in the adverse column",
-          sorted(unknown_names & adverse_names), [])
-    check("the unknowns are kept as their own column",
-          len(inv["unknown"]) > 0, True)
-    check("and the check agrees",
-          inv["self_check"]["checks"]["unknown_as_negative"]["passed"], True)
-
-    # And the check actually catches it when it happens.
-    bad = {"reference_ts": 0, "facts": [
-        {"fact": "deployer", "value": None, "source": "RAYTRACK",
-         "record": "deployments", "data_state": "UNAVAILABLE"}],
-        "adverse": [{"fact": "deployer"}], "unknown": [], "conflicts": [],
-        "summary_lines": [], "budget": {"within_budget": True}}
-    got = selfcheck.run(bad)
-    check("an unreadable axis in the adverse column is caught",
-          got["checks"]["unknown_as_negative"]["passed"], False)
-    check("and degrading it does not leave a conclusion standing",
-          selfcheck.degrade(ac.ALERT_CANDIDATE, got)[0],
-          ac.INSUFFICIENT_EVIDENCE)
-
-
-def test_a_shadow_model_output_is_attributed_and_never_stated_as_a_chance():
-    """§9. A fitted function's output is not a probability of anything.
-
-    Calling 0.72 a "72% chance this token is good" requires a calibration
-    on a holdout that nobody has demonstrated, and the sentence is far
-    easier to write than the calibration.
-    """
-    from agent import selfcheck, tools as T
-    from learning import contract as lc
-
-    now = _agent_store("ag_model")
-    from data import engine as dbe
-    dbe.execute(
-        "INSERT INTO learning_examples(example_key,dataset_version,chain,"
-        "origin,entity_type,entity_id,token,as_of_world,reference_ts,"
-        "eligibility,data_state,created_at,updated_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        ("agk", 1, "solana", "scan", "TOKEN", "So" + "m" * 30,
-         "So" + "m" * 30, "KNOWLEDGE", now - 86400, "ELIGIBLE", "AVAILABLE",
-         now, now), write=True)
-    ex = dbe.scalar("SELECT id AS n FROM learning_examples WHERE "
-                    "example_key=?", ("agk",), default=0)
-    dbe.execute(
-        "INSERT INTO learning_predictions(model_id,example_id,model_key,"
-        "target,horizon,reference_ts,prediction,probability,band,"
-        "feature_version,dataset_version,predicted_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-        (1, ex, "m1", "up_24h", "24h", now - 86400, 1, 0.72, "high",
-         lc.FEATURE_SCHEMA_VERSION, lc.DATASET_VERSION, now), write=True)
-
-    facts = T.get_model_predictions("solana", "So" + "m" * 30,
-                                    reference_ts=now)
-    check("the prediction was found", len(facts), 1)
-    f = facts[0]
-    check("it is attributed to the MODEL", f["source"], "MODEL")
-    check("it names the model", f["model"], "m1")
-    check("and says it is shadow", f["status"], "SHADOW")
-    check("and refuses to call itself a probability of anything",
-          "Not a probability of anything" in f["why"], True)
-
-    said = {"reference_ts": now, "facts": facts, "adverse": [],
-            "unknown": [], "conflicts": [],
-            "summary_lines": ["There is a 72% chance this token goes up."],
-            "budget": {"within_budget": True}}
-    got = selfcheck.run(said)
-    check("a summary that states it as a chance is caught",
-          got["checks"]["overstated_model"]["passed"], False)
-    check("and that is fatal", "overstated_model" in got["fatal"], True)
-
-
-def test_a_nansen_label_does_not_become_a_universal_positive():
-    """A label is evidence with a source, and an absent one is not a
-    negative finding."""
-    from agent import tools as T
-
-    now = _agent_store("ag_nansen_label")
-    facts = T.get_nansen_enrichment("solana", "So" + "l" * 30,
-                                    reference_ts=now)
-    check("something came back", len(facts) >= 1, True)
-    f = facts[0]
-    check("an absent Nansen answer is UNKNOWN, not a verdict",
-          f["data_state"] in ("UNKNOWN", "UNAVAILABLE"), True)
-    check("and it is attributed", f["source"], "NANSEN")
-    check("no value was invented", f["value"], None)
-
-
-def test_a_high_fanout_funder_is_not_turned_into_a_relationship():
-    """§15. A funder of hundreds is infrastructure.
-
-    Two wallets sharing an exchange hot wallet share nothing: exchanges
-    fund millions of addresses, and counting that as a link would make
-    every wallet related to every other.
-    """
-    from agent import tools as T
-
-    now = _agent_store("ag_fanout")
-    from data import engine as dbe, repo
-    hub = "So" + "H" * 30
-    target = "So" + "T" * 30
-    # One ordinary funder, and one that has funded 600 addresses.
-    repo.record_funding("solana", {"src": "So" + "P" * 30, "dst": target,
-                                   "sig": "agf1", "ts": now - 7200,
-                                   "usd": 200.0, "kind": "transfer"})
-    repo.record_funding("solana", {"src": hub, "dst": target, "sig": "agf2",
-                                   "ts": now - 7100, "usd": 50.0,
-                                   "kind": "transfer"})
-    rows = [("solana", hub, "So%s" % str(i).rjust(30, "z"), "agh%s" % i,
-             now - 9000, 0.0) for i in range(600)]
-    dbe.executemany(
-        "INSERT INTO funding_edges(chain,src,dst,tx_hash,ts,usd,confidence) "
-        "VALUES(?,?,?,?,?,?,'high')", rows, write=True)
-
-    facts = T.get_funding_graph("solana", target, reference_ts=now)
-    private = next(f for f in facts
-                   if f["fact"] == "funding_private_sources")
-    check("the high fan-out source was dropped",
-          private["dropped_high_fanout"], 1)
-    check("leaving the one that means something", private["value"], 1)
-    check("and the reason is recorded",
-          "infrastructure" in private["why"], True)
-
-
-def test_a_cash_out_to_an_exchange_is_not_funding_from_one():
-    """The bug `repo.service_flags` was fixed for, held at this layer too.
-
-    `funding_edges.is_exchange` is about the SOURCE. The agent's tool reads
-    only rows where the subject was the DESTINATION, so a wallet sending
-    money TO an exchange cannot appear as one funded BY it.
-    """
-    from agent import tools as T
-
-    now = _agent_store("ag_cashout")
-    from data import repo
-    w = "So" + "C" * 30
-    ex = "So" + "X" * 30
-    # The wallet sends TO the exchange. Nothing funded it.
-    repo.record_funding("solana", {"src": w, "dst": ex, "sig": "agc1",
-                                   "ts": now - 3600, "usd": 5000.0,
-                                   "kind": "transfer"})
-    facts = T.get_funding_graph("solana", w, reference_ts=now)
-    check("no funding source was found for the sender",
-          facts[0]["data_state"], "UNKNOWN")
-    check("and it says so rather than reporting the exchange",
-          "no funding edge" in facts[0]["why"], True)
-
-    # The other direction IS funding, and is reported as such.
-    repo.record_funding("solana", {"src": ex, "dst": w, "sig": "agc2",
-                                   "ts": now - 1800, "usd": 100.0,
-                                   "kind": "transfer"})
-    facts = T.get_funding_graph("solana", w, reference_ts=now)
-    total = next(f for f in facts if f["fact"] == "funding_sources")
-    check("now there is one", total["value"], 1)
-    check("and the edges read are the ones where it RECEIVED",
-          "DESTINATION" in total["why"], True)
-
-
-def test_a_funding_hop_bound_cannot_be_argued_upward():
-    """One hop by default. Two hops through a service reaches most of a
-    chain, which is why the ceiling is a ceiling and not a suggestion."""
-    from agent import contract as ac, tools as T
-
-    now = _agent_store("ag_hops")
-    check("the default is one hop", ac.budget()["max_funding_hops"], 1)
-    facts = T.get_funding_graph("solana", "So" + "h" * 30,
-                                reference_ts=now, hops=9)
-    hop_fact = [f for f in facts if f.get("hops") is not None]
-    if hop_fact:
-        check("a caller asking for nine gets one", hop_fact[0]["hops"], 1)
-    else:
-        check("nothing was found, and no hop was taken",
-              facts[0]["data_state"], "UNKNOWN")
-
-
-def test_a_relationship_drawn_after_t0_is_excluded_from_a_past_reading():
-    """`first_observed` is when THIS BOT drew the link."""
-    from agent import tools as T
-
-    now = _agent_store("ag_rel_time")
-    from intel import relations as rel
-    from data import engine as dbe
-    a, b = "So" + "A" * 30, "So" + "B" * 30
-    rel.record("solana", a, b, "funded", 70.0, confidence="likely",
-               evidence={"why": "t"})
-    drawn = dbe.scalar("SELECT first_observed AS n FROM wallet_relationships "
-                       "LIMIT 1", default=0)
-
-    past = T.get_wallet_relationships("solana", a, reference_ts=drawn - 60)
-    check("a link drawn later is not in an earlier reading",
-          past[0]["data_state"], "UNKNOWN")
-    check("and the reason names the stamp",
-          "at or before the reference time" in past[0]["why"], True)
-
-    later = T.get_wallet_relationships("solana", a, reference_ts=drawn + 60)
-    check("and it IS in a later one", later[0]["value"], 1)
-
-
-def test_a_cluster_joined_after_t0_is_excluded_too():
-    """Same rule, different table: `cluster_members.observed_at`."""
-    from agent import tools as T
-
-    now = _agent_store("ag_cluster_time")
-    from intel import relations as rel
-    from data import engine as dbe
-    a, b = "So" + "D" * 30, "So" + "E" * 30
-    rel.save_cluster("solana", {"kind": "funded_by_one", "score": 70.0,
-                                "size": 2, "members": [a, b],
-                                "evidence": {"why": "t"}})
-    seen = dbe.scalar("SELECT observed_at AS n FROM cluster_members LIMIT 1",
-                      default=0)
-    check("a membership seen later is not in an earlier reading",
-          T.get_cluster("solana", a,
-                        reference_ts=seen - 60)[0]["data_state"], "UNKNOWN")
-    check("and it is in a later one",
-          T.get_cluster("solana", a, reference_ts=seen + 60)[0]["value"], 1)
-
-
-def test_a_contradiction_is_carried_and_never_silently_resolved():
-    """§17. Two sources differing IS the finding."""
-    from agent import contract as ac, plan
-
-    _agent_store("ag_conflict")
-    facts = [
-        {"fact": "scan_notable_wallets", "value": 0, "source": "RAYTRACK",
-         "record": "discovery_runs", "data_state": "AVAILABLE"},
-        {"fact": "nansen_labelled_holders", "value": 3, "source": "NANSEN",
-         "record": "nansen_labels", "data_state": "AVAILABLE"},
-    ]
-    got = plan._conflicts(facts)
-    check("the disagreement is recorded", len(got), 1)
-    check("both sides are kept",
-          (got[0]["a"]["source"], got[0]["b"]["source"]),
-          ("RAYTRACK", "NANSEN"))
-    check("and neither is chosen", got[0]["resolution"],
-          ac.CONFLICT_NOT_COMPARABLE)
-    check("with the reason stated",
-          "Both can be true at once" in got[0]["why"], True)
-
-    # Two readings of the SAME fact that differ have no such excuse.
-    same = [
-        {"fact": "holder_count", "value": 40, "source": "RAYTRACK",
-         "record": "market", "data_state": "AVAILABLE"},
-        {"fact": "holder_count", "value": 900, "source": "NANSEN",
-         "record": "tgm/holders", "data_state": "AVAILABLE"},
-    ]
-    got = plan._conflicts(same)
-    check("a genuine disagreement is UNRESOLVED",
-          got[0]["resolution"], ac.CONFLICT_UNRESOLVED)
-    check("and says nothing decided between them",
-          "nothing here decides" in got[0]["why"], True)
-
-
-def test_an_alert_candidate_never_becomes_a_production_alert():
-    """§26. The candidate is a row. It waits for the existing gate.
-
-    And in SHADOW it is not even produced: the reading is recorded as
-    INVESTIGATE with the withholding stated, so nobody reads a missing
-    candidate as an absence of evidence.
-    """
-    import os
-    import re
-    from agent import contract as ac
-
-    _agent_store("ag_candidate")
-    with _with_env(AGENT_ENABLED="1", AGENT_MODE="SHADOW"):
-        check("shadow may not produce a candidate",
-              ac.may_alert_candidate(), False)
-    with _with_env(AGENT_ENABLED="1", AGENT_MODE="CONTROLLED"):
-        check("controlled may", ac.may_alert_candidate(), True)
-
-    # Nothing in the package can send anything.
-    for path in ("agent/plan.py", "agent/worker.py", "agent/tools.py",
-                 "agent/memory.py", "agent/budget.py", "agent/selfcheck.py",
-                 "dashboard/agent_api.py"):
-        with open(path, encoding="utf-8") as fh:
-            body = fh.read()
-        for banned in ("send_message", "broadcast", "ALERT_SINK",
-                       "_hand_off", "telegram", "execute_trade"):
-            check(f"{path} does not reach {banned}",
-                  banned in body.lower() if banned.islower()
-                  else banned in body, False)
-
-
-def test_the_agent_cannot_reach_the_production_alert_path():
-    """The same wall every additive layer here stands behind."""
-    import os
-    import re
-
-    _agent_store("ag_isolation")
-    roots = ["audit", "flows.py", "commands.py",
-             "services/wallet_discovery.py", "services/watch_service.py"]
-    offenders = []
-    for root in roots:
-        paths = ([os.path.join(root, f) for f in os.listdir(root)
-                  if f.endswith(".py")] if os.path.isdir(root)
-                 else [root] if os.path.exists(root) else [])
-        for path in paths:
-            with open(path, encoding="utf-8", errors="ignore") as fh:
-                body = fh.read()
-            for n, line in enumerate(body.split("\n"), 1):
-                if re.match(r"^(from|import)\s+agent\b", line.strip()):
-                    offenders.append(f"{path}:{n}")
-            for table in ("agent_investigations", "agent_tool_calls",
-                          "agent_evidence"):
-                if table in body:
-                    offenders.append(f"{path}: reads {table}")
-    check("no alert-path module imports the agent or reads its tables",
-          offenders, [])
-
-
-def test_an_investigation_is_idempotent_and_survives_a_restart():
-    """§33. The lease is what makes a restart safe.
-
-    A worker that died mid-pass leaves a row nobody would otherwise pick
-    up. It goes back to the queue, and after its attempts it EXPIRES --
-    which is a state somebody can look at, unlike an infinite retry.
-    """
-    from data import engine as dbe
-    from agent import contract as ac, memory, worker as aw
-
-    now = _agent_store("ag_restart")
-    with _agent_on():
-        first = aw.enqueue("token", "So" + "r" * 30, "solana",
-                           reference_ts=now, now=now)
-        again = aw.enqueue("token", "So" + "r" * 30, "solana",
-                           reference_ts=now, now=now)
-    check("the second enqueue finds the first", again["id"], first["id"])
-    check("and says so", again["existing"], True)
-    check("one row, not two",
-          dbe.scalar("SELECT COUNT(*) AS n FROM agent_investigations",
-                     default=0), 1)
-
-    # Simulate a worker that took it and died.
-    dbe.execute("UPDATE agent_investigations SET status=?, lease_until=?, "
-                "attempts=? WHERE id=?",
-                (ac.RUNNING, now - 10, 1, first["id"]), write=True)
-    memory.expire(now)
-    check("an expired lease goes back to the queue",
-          dbe.scalar("SELECT status AS n FROM agent_investigations WHERE "
-                     "id=?", (first["id"],), default=""), ac.PENDING)
-
-    dbe.execute("UPDATE agent_investigations SET status=?, lease_until=?, "
-                "attempts=? WHERE id=?",
-                (ac.RUNNING, now - 10, memory.MAX_ATTEMPTS, first["id"]),
-                write=True)
-    memory.expire(now)
-    check("past its attempts it EXPIRES rather than retrying for ever",
-          dbe.scalar("SELECT status AS n FROM agent_investigations WHERE "
-                     "id=?", (first["id"],), default=""), ac.EXPIRED)
-
-
-def test_a_prior_investigation_is_reused_only_where_it_still_means_something():
-    """§19: do not blindly reuse stale facts."""
-    from agent import contract as ac, memory
-
-    now = _agent_store("ag_reuse")
-    base = {"status": ac.COMPLETED, "agent_version": ac.AGENT_VERSION,
-            "completed_at": now, "is_historical": 0}
-    check("a fresh current reading is reusable",
-          memory.reusable(base, now=now)["reuse"], True)
-    old = {**base, "completed_at": now - memory.REUSE_CURRENT_S - 60}
-    check("a stale current reading is not",
-          memory.reusable(old, now=now)["reuse"], False)
-    check("and says how old it is", "past the" in
-          memory.reusable(old, now=now)["why"], True)
-    hist = {**old, "is_historical": 1}
-    check("a historical reading does not go stale",
-          memory.reusable(hist, now=now)["reuse"], True)
-    other = {**base, "agent_version": ac.AGENT_VERSION + 1}
-    check("a different agent version is a different set of rules",
-          memory.reusable(other, now=now)["reuse"], False)
-    check("nothing reuses an unfinished one",
-          memory.reusable({**base, "status": ac.RUNNING},
-                          now=now)["reuse"], False)
-
-
-def test_the_agent_concludes_with_no_llm_and_says_which_it_used():
-    """§30. No LLM is configured, and the deterministic path is the real
-    one rather than a fallback nobody has run."""
-    from agent import plan, reason
-
-    _agent_store("ag_llm")
-    check("no reasoner is registered", reason.available(), False)
-    check("and the mode says so", reason.mode(), "DETERMINISTIC")
-    with _agent_on():
-        inv = plan.investigate("token", "So" + "z" * 30, "solana",
-                               trigger="TEST")
-    got = reason.summarise(inv)
-    check("it still produces a summary", bool(got["lines"]), True)
-    check("named as deterministic", got["mode"], "DETERMINISTIC")
-    check("and does not apologise for being one",
-          "it is what runs" in got["why"], True)
-    check("the summary is grounded in the facts gathered",
-          got["grounded_in"], len(inv["facts"]))
-
-
-def test_a_reasoner_cannot_add_a_fact_no_tool_returned():
-    """§28. A reasoner summarises; it never introduces evidence."""
-    from agent import plan, reason
-
-    _agent_store("ag_reasoner")
-    seen = {}
-
-    def fake(payload):
-        seen.update(payload)
-        return {"lines": ["I also found a hidden wallet."]}
-
-    reason.register(fake, name="fake")
-    try:
-        with _agent_on(AGENT_LLM="1"):
-            inv = plan.investigate("token", "So" + "y" * 30, "solana",
-                                   trigger="TEST")
-            got = reason.summarise(inv)
-        check("the reasoner was given facts, not a connection",
-              sorted(seen), ["conflicts", "decision", "facts",
-                             "must_not_claim", "reference_ts", "subject"])
-        check("it cannot see a database handle",
-              any("engine" in str(k) for k in seen), False)
-        check("its words are kept", got["lines"],
-              ["I also found a hidden wallet."])
-        check("but the deterministic summary is kept BESIDE them",
-              bool(got["deterministic_lines"]), True)
-        # The crucial part: nothing it said became a FACT.
-        names = {f["fact"] for f in inv["facts"]}
-        check("no fact was added by the reasoner",
-              "hidden wallet" in " ".join(names), False)
-    finally:
-        reason.reset_for_tests()
-
-
-def test_the_agent_never_claims_to_predict_or_to_know_who_anybody_is():
-    """The four sentences this layer must never be read as contradicting."""
-    from agent import contract as ac, plan
-
-    _agent_store("ag_claims")
-    with _agent_on():
-        inv = plan.investigate("token", "So" + "w" * 30, "solana",
-                               trigger="TEST")
-    text = " ".join(inv["summary_lines"]).lower()
-    for banned in ("will go", "guaranteed", "scam", "fraud", "criminal",
-                   "owned by", "this person"):
-        check(f"the summary never says {banned!r}", banned in text, False)
-    check("every disclaimer travels with the record",
-          len(inv["disclaimers"]), len(ac.DISCLAIMERS))
-    check("including that it is not predictive",
-          any("not a forecast" in d for d in inv["disclaimers"]), True)
-    check("and that coordination is not criminality",
-          any("not a claim about people" in d for d in inv["disclaimers"]),
-          True)
-
-
-def test_a_null_or_off_chain_subject_is_blocked_rather_than_investigated():
-    """A nameless subject is not an uninteresting one."""
-    from agent import contract as ac, plan
-
-    _agent_store("ag_null")
-    with _agent_on():
-        for chain, subject in (("solana", ""), ("polygon", "0x" + "a" * 40),
-                               ("", "So" + "q" * 30)):
-            inv = plan.investigate("token", subject, chain, trigger="TEST")
-            check(f"{chain or 'no chain'}/{subject[:6] or 'no subject'} is "
-                  f"blocked", inv["decision"], ac.BLOCKED)
-            check("  and no tool was called",
-                  inv["budget"]["tool_calls"], 0)
-
-
-def test_a_mixed_case_evm_subject_is_one_investigation_not_two():
-    """Chain is part of identity, and EVM addresses are lower-cased.
-
-    Solana's are NOT: base58 is case-sensitive and folding it corrupts
-    every mint.
-    """
-    from agent import memory
-
-    _agent_store("ag_case")
-    mixed = "0xAbCdEf" + "1" * 34
-    a = memory.run_key("ethereum", "token", mixed.lower(), 100)
-    b = memory.run_key("ethereum", "token", mixed.lower(), 100)
-    check("the same EVM address is one key", a, b)
-    sol = "So" + "K" * 30
-    check("a Solana address keeps its case",
-          memory.run_key("solana", "token", sol, 100)
-          != memory.run_key("solana", "token", sol.lower(), 100), True)
-    check("and a different chain is a different key",
-          memory.run_key("base", "token", mixed.lower(), 100) != a, True)
-    check("as is a different reference time",
-          memory.run_key("ethereum", "token", mixed.lower(), 200) != a, True)
-
-
-def test_the_agent_makes_no_unbounded_query():
-    """Every read in the package has a LIMIT or a grouped aggregate."""
-    import io
-    import re
-
-    _agent_store("ag_bounds")
-    offenders = []
-    for path in ("agent/tools.py", "agent/memory.py", "agent/worker.py"):
-        body = io.open(path, encoding="utf-8").read()
-        # Every SELECT that is not an aggregate must bound its rows.
-        for stmt in re.findall(r'"(SELECT [^"]*)"(?:\s*\n\s*"([^"]*)")*',
-                               body):
-            pass
-        text = body
-        for m in re.finditer(r'engine\.query\(', text):
-            window = text[m.start():m.start() + 700]
-            has_limit = "LIMIT" in window
-            grouped = "GROUP BY" in window
-            if not has_limit and not grouped:
-                offenders.append(f"{path}:{text[:m.start()].count(chr(10)) + 1}")
-    check("every multi-row read is bounded or grouped", offenders, [])
-
-
-def test_the_agent_health_block_answers_when_the_package_is_broken():
-    """/health is the one window into the bot. The newest layer must not
-    be able to close it."""
-    import app as _app
-    from agent import worker as aw
-
-    _agent_store("ag_health")
-    got = _app._agent_health()
-    check("health answers", isinstance(got, dict), True)
-    check("and reports disabled by default", got.get("enabled"), False)
-    check("with the mode named", got.get("mode"), "DISABLED")
-
-    real = aw.health
-    try:
-        aw.health = lambda: (_ for _ in ()).throw(RuntimeError("boom"))
-        got = _app._agent_health()
-        check("a raising layer does not break health",
-              got.get("error"), "RuntimeError")
-        check("and it still reports disabled", got.get("enabled"), False)
-    finally:
-        aw.health = real
-
-
-def test_every_agent_route_answers_with_the_layer_switched_off():
-    """The same 500 the Nansen router had, pinned before it happens twice."""
-    from fastapi.testclient import TestClient
-    import app as _app
-
-    _agent_store("ag_routes")
-    old = os.environ.get("ADMIN_API_TOKEN")
-    os.environ["ADMIN_API_TOKEN"] = "agent-local-only"
-    head = {"Authorization": "Bearer agent-local-only"}
-    try:
-        with TestClient(_app.app) as client:
-            for path in ("/admin/api/agent/health",
-                         "/admin/api/agent/investigations",
-                         "/admin/api/agent/tools"):
-                r = client.get(path, headers=head)
-                check(f"GET {path} answers", r.status_code, 200)
-                check("  and says the agent is off", r.json()["enabled"],
-                      False)
-            r = client.get("/admin/api/agent/investigation?id=999999",
-                           headers=head)
-            check("a missing investigation is a 404, not a 500",
-                  r.status_code, 404)
-            r = client.post("/admin/api/agent/investigate?subject_type=token"
-                            "&subject_id=So" + "v" * 30 + "&chain=solana",
-                            headers=head)
-            check("the enqueue route answers", r.status_code, 200)
-            check("and says it will sit in the queue",
-                  "queue" in (r.json().get("queued_only") or ""), True)
-            r = client.post("/admin/api/agent/investigate?subject_type=cheese"
-                            "&subject_id=x&chain=solana", headers=head)
-            check("a subject type nobody defined is refused",
-                  r.status_code, 400)
-            check("no token, no answer",
-                  client.get("/admin/api/agent/health").status_code, 401)
-    finally:
-        if old is None:
-            os.environ.pop("ADMIN_API_TOKEN", None)
-        else:
-            os.environ["ADMIN_API_TOKEN"] = old
-
-
-
 # ============================================================= phase 6.1 ====
 #
 # Historical integrity, and the outcome loop. Every test here is a way a
 # historical investigation could quietly become a description of today.
-
-def _hist_store(name: str):
-    from agent import memory, worker as aw, reason
-    now = _eval_store(name)
-    aw.reset_for_tests()
-    reason.reset_for_tests()
-    return now
-
-
-def test_a_historical_decision_is_computed_from_the_facts_it_gathered():
-    """THE Phase 6 gap, and the worst one shipped.
-
-    `_assess` called `autonomous.engine._evidence`, which reads the database
-    with no reference time at all. So an investigation could gather
-    point-in-time facts for T0 with great care and then hand the assessor
-    today's market, today's deployer count and today's buyers. The evidence
-    page was historical; the decision was current, and nothing in the output
-    would have shown it.
-
-    The assessor now sees ONLY the facts on the record, so the decision is a
-    pure function of them: the same facts always give the same verdict.
-    """
-    from agent import plan
-
-    now = _hist_store("h_pure")
-    t0 = now - 45 * 86400
-    inv = {
-        "subject_type": "token", "subject_id": "So" + "p" * 30,
-        "chain": "solana", "reference_ts": t0, "is_historical": True,
-        "facts": [
-            {"fact": "deployer", "value": "So" + "d" * 30,
-             "source": "RAYTRACK", "record": "deployments",
-             "data_state": "AVAILABLE", "observed_at": t0 - 100},
-            {"fact": "deployer_prior_launches", "value": 4,
-             "source": "RAYTRACK", "record": "deployments",
-             "data_state": "AVAILABLE", "observed_at": t0 - 100},
-            {"fact": "market_cap_usd", "value": 900_000.0,
-             "source": "RAYTRACK", "record": "market",
-             "data_state": "AVAILABLE", "current_only": True},
-        ],
-    }
-    ev = plan._evidence_from_facts(inv)
-    check("the assessor is handed a pure dict", isinstance(ev, dict), True)
-    check("the deployer count it gathered is in it",
-          ev["deployer"]["prior_deploys"], 4)
-    check("the CURRENT market reading is not",
-          "market" in ev, False)
-    check("and the drop is recorded rather than silent",
-          ev["dropped_from_reasoning"]["current_only"], ["market_cap_usd"])
-
-    # The same facts in a CURRENT investigation keep the market: now is what
-    # was asked about.
-    inv["is_historical"] = False
-    ev2 = plan._evidence_from_facts(inv)
-    check("a current investigation keeps its market reading",
-          ev2["market"]["mcap_usd"], 900_000.0)
-
-    # And the assessor reads no table at all.
-    import io as _io
-    body = _io.open("agent/plan.py", encoding="utf-8").read()
-    seg = body.split("def _assess(", 1)[1].split("\ndef ", 1)[0]
-    check("_assess opens no database handle",
-          "engine." in seg or "_evidence(" in seg.replace(
-              "_evidence_from_facts(", ""), False)
-
-
-def test_state_recorded_after_t0_cannot_change_a_historical_decision():
-    """The regression the brief asked for, end to end.
-
-    Run a historical investigation, then insert everything a later world
-    would contain -- deployments, relationships, a cluster, an operator
-    case -- and run it again. The decision must not move.
-    """
-    from data import engine as dbe
-    from agent import plan
-
-    now = _hist_store("h_future")
-    tok = "So" + "f" * 30
-    dep = "So" + "g" * 30
-    t0 = now - 40 * 86400
-
-    # What the world contained BEFORE the moment.
-    dbe.execute("INSERT INTO deployments(chain,token,deployer,deployed_at,"
-                "detected_at,source) VALUES(?,?,?,?,?,?)",
-                ("solana", tok, dep, t0 - 86400, t0 - 86400, "test"),
-                write=True)
-    first = plan.investigate("token", tok, "solana", reference_ts=t0,
-                             trigger="TEST", now=now)
-
-    # Now everything that happened AFTERWARDS.
-    for i in range(6):
-        dbe.execute("INSERT INTO deployments(chain,token,deployer,"
-                    "deployed_at,detected_at,source) VALUES(?,?,?,?,?,?)",
-                    ("solana", "So%s" % str(i).rjust(30, "h"), dep,
-                     now - 3600, now - 3600, "test"), write=True)
-    from intel import relations as rel
-    rel.record("solana", dep, "So" + "i" * 30, "funded", 90.0,
-               confidence="strong", evidence={"why": "later"})
-    rel.save_cluster("solana", {"kind": "funded_by_one", "score": 90.0,
-                                "size": 3, "members": [dep, tok],
-                                "evidence": {"why": "later"}})
-    from learning import cases as lcases
-    lcases.import_cases(f"solana,{tok},FAILED_CASE,decided later",
-                        author="aditya", annotated_at=now)
-
-    second = plan.investigate("token", tok, "solana", reference_ts=t0,
-                              trigger="TEST", now=now)
-
-    check("the decision did not move", second["decision"], first["decision"])
-    check("nor the coverage", second["coverage"], first["coverage"])
-    check("nor what the assessor read",
-          second["engine_verdict"].get("kinds_read"),
-          first["engine_verdict"].get("kinds_read"))
-    check("the deployer count is still the one known at T0",
-          [f["value"] for f in second["facts"]
-           if f["fact"] == "deployer_prior_launches"],
-          [f["value"] for f in first["facts"]
-           if f["fact"] == "deployer_prior_launches"])
-    check("and the case annotated afterwards is not in it",
-          [f for f in second["facts"]
-           if f["fact"] == "historical_case"
-           and f["data_state"] == "AVAILABLE"], [])
-
-
-def test_deployer_history_counts_only_what_the_bot_had_detected_by_t0():
-    """It called `facts.deployer_history`, which has no time bound at all.
-
-    `deployments` carries both `deployed_at` (chain time) and `detected_at`
-    (knowledge time). The knowledge bound is the honest one: a token shipped
-    before T0 that this bot did not detect until afterwards was not
-    something it knew.
-    """
-    from data import engine as dbe
-    from agent import tools as T
-
-    now = _hist_store("h_dep")
-    dep = "So" + "j" * 30
-    t0 = now - 10 * 86400
-
-    # Detected before T0, detected after T0, and one with no stamp at all.
-    dbe.execute("INSERT INTO deployments(chain,token,deployer,deployed_at,"
-                "detected_at,source) VALUES(?,?,?,?,?,?)",
-                ("solana", "So" + "k" * 30, dep, t0 - 200000, t0 - 200000,
-                 "test"), write=True)
-    dbe.execute("INSERT INTO deployments(chain,token,deployer,deployed_at,"
-                "detected_at,source) VALUES(?,?,?,?,?,?)",
-                ("solana", "So" + "m" * 30, dep, now - 100, now - 100,
-                 "test"), write=True)
-    # A third row with no `detected_at` cannot be created: the column is
-    # NOT NULL. That is why the tool's unstamped count is a guard against a
-    # schema change rather than a live condition, and the guard reports zero.
-
-    past = T.get_deployer_history("solana", dep, reference_ts=t0)[0]
-    check("only the one detected before T0 is counted", past["value"], 1)
-    check("no row lacked a knowledge stamp",
-          past["excluded_unstamped"], 0)
-    check("so the count is AVAILABLE rather than a floor",
-          past["data_state"], "AVAILABLE")
-    check("and it says what it counted",
-          "had DETECTED by the reference time" in past["why"], True)
-    # Today's total is deliberately NOT on the fact. It is information
-    # from after the moment, and a historical record carries none.
-    check("nothing measured after the moment is on it",
-          "total_now" in past, False)
-
-    live = T.get_deployer_history("solana", dep)[0]
-    check("a CURRENT query counts both", live["value"], 2)
-    check("which is a different answer from the historical one",
-          live["value"] != past["value"], True)
-
-
-def test_an_operator_case_annotated_after_t0_is_invisible_to_it():
-    """The plainest leakage there is, and it would read as foresight."""
-    from agent import tools as T
-    from learning import cases as lcases
-
-    now = _hist_store("h_case")
-    tok = "So" + "q" * 30
-    t0 = now - 20 * 86400
-
-    lcases.import_cases(f"solana,{tok},FAILED_CASE,knew it at the time",
-                        author="aditya", annotated_at=t0 - 86400)
-    before = T.get_historical_cases("solana", tok, reference_ts=t0)
-    check("a case annotated BEFORE the moment is visible",
-          before[0]["data_state"], "AVAILABLE")
-    check("and it is marked as an operator claim",
-          before[0]["source"], "OPERATOR")
-    check("carrying the moment it was claimed",
-          before[0]["knowledge_ts"], t0 - 86400)
-
-    tok2 = "So" + "r" * 30
-    lcases.import_cases(f"solana,{tok2},FAILED_CASE,decided afterwards",
-                        author="aditya", annotated_at=now)
-    after = T.get_historical_cases("solana", tok2, reference_ts=t0)
-    check("a case annotated AFTER it is not", after[0]["data_state"],
-          "UNKNOWN")
-    check("and says why", "predates the reference time" in after[0]["why"],
-          True)
-    check("while a current query does see it",
-          T.get_historical_cases("solana", tok2)[0]["data_state"],
-          "AVAILABLE")
-
-
-def test_a_future_outcome_cannot_enter_the_reasoning_for_a_past_moment():
-    """An outcome is measured AFTER. It is post-hoc evaluation data.
-
-    It is not deleted and not hidden -- the evaluation layer reads it, and
-    it shows on the record. It is dropped before the assessor, which is the
-    only place it could change a decision.
-    """
-    from agent import plan, tools as T
-
-    now = _hist_store("h_outcome")
-    check("the outcome tool declares itself post-hoc",
-          T.REGISTRY["get_outcomes"]["outcome_only"], True)
-    check("and not point-in-time",
-          T.REGISTRY["get_outcomes"]["point_in_time"], False)
-
-    inv = {
-        "subject_type": "token", "subject_id": "So" + "s" * 30,
-        "chain": "solana", "reference_ts": now - 86400,
-        "is_historical": True,
-        "facts": [
-            {"fact": "deployer_prior_launches", "value": 2,
-             "source": "RAYTRACK", "record": "deployments",
-             "data_state": "AVAILABLE"},
-            {"fact": "outcomes_measured", "value": 8, "source": "RAYTRACK",
-             "record": "learning_outcomes", "data_state": "AVAILABLE",
-             "outcome_only": True},
-        ],
-    }
-    ev = plan._evidence_from_facts(inv)
-    check("the outcome is dropped before the assessor",
-          ev["dropped_from_reasoning"]["outcome_only"], ["outcomes_measured"])
-    check("but the evidence it was gathered alongside is kept",
-          ev["deployer"]["prior_deploys"], 2)
-
-    # And in a CURRENT investigation too: an outcome is future information
-    # whatever the reference time is.
-    inv["is_historical"] = False
-    check("dropped from a current investigation as well",
-          plan._evidence_from_facts(inv)["dropped_from_reasoning"][
-              "outcome_only"], ["outcomes_measured"])
-
-
-def test_a_mutable_token_row_cannot_masquerade_as_point_in_time():
-    """`tokens` is upserted: symbol and supply say what is true NOW."""
-    from data import engine as dbe
-    from agent import tools as T
-
-    now = _hist_store("h_token")
-    tok = "So" + "t" * 30
-    check("the tool no longer claims to be point-in-time",
-          T.REGISTRY["get_token"]["point_in_time"], False)
-
-    dbe.execute("INSERT INTO tokens(chain,address,symbol,first_seen,"
-                "last_seen) VALUES(?,?,?,?,?)",
-                ("solana", tok, "TOK", now - 100, now), write=True)
-    # Asked about a moment BEFORE the bot ever recorded the token.
-    past = T.get_token("solana", tok, reference_ts=now - 86400)
-    check("nothing on the row was known then", past[0]["data_state"],
-          "UNKNOWN")
-    check("and it says so", "first recorded the token after" in
-          past[0]["why"], True)
-
-    got = {f["fact"]: f for f in T.get_token("solana", tok,
-                                             reference_ts=now)}
-    check("the mutable symbol is marked current_only",
-          got["token_symbol"].get("current_only"), True)
-    check("and so is the supply",
-          got["token_supply"].get("current_only"), True)
-    check("first_seen is NOT, because it is written once",
-          got["token_first_seen"].get("current_only"), None)
-    check("and it carries a knowledge stamp",
-          got["token_first_seen"]["knowledge_ts"], now - 100)
-
-
-def test_buyers_come_from_a_scan_stamped_when_it_found_them():
-    """The engine's buyer block reads current state; this one cannot.
-
-    `discovery_wallets` rows are written while a scan runs and carry their
-    own `observed_at`, so bounding on it asks a question the table can
-    answer honestly.
-    """
-    from agent import tools as T
-
-    now = _hist_store("h_buyers")
-    tok = fx_token = "So" + "u" * 30
-    rid = _eval_scan(tok, now, at=now - 30 * 86400)
-    check("a scan was recorded", bool(rid), True)
-
-    got = T.get_token_buyers("solana", tok, reference_ts=now - 29 * 86400)
-    check("the buyers it found are reported", got[0]["value"] > 0, True)
-    check("each row carries a wallet and a category",
-          all("wallet" in r and "category" in r for r in got[0]["rows"]),
-          True)
-    check("stamped when the scan finished",
-          got[0]["knowledge_ts"], now - 30 * 86400)
-
-    earlier = T.get_token_buyers("solana", tok,
-                                 reference_ts=now - 31 * 86400)
-    check("a scan that had not run yet reports nobody",
-          earlier[0]["data_state"], "UNKNOWN")
-    check("and says why rather than returning an empty list",
-          "no finished scan" in earlier[0]["why"], True)
-
-
-def test_an_investigation_outcome_is_written_only_once_it_has_matured():
-    """§6. The loop the Phase 6 report said was a column and nothing else."""
-    from data import engine as dbe
-    from agent import memory, outcomes, plan
-
-    now = _hist_store("h_loop")
-    from learning import contract as lc
-    import tests_learning_fixtures as fx
-    fx.build(now, wallets=8, tokens=5, per_wallet=6)
-    tok = fx.addr("LT", 1)
-
-    old = plan.investigate("token", tok, "solana",
-                           reference_ts=now - 30 * 86400, trigger="TEST",
-                           now=now)
-    old_id = memory.store(old, now=now)
-    got = outcomes.evaluate_one(old_id, now=now)
-    check("measurements were written", got["written"] > 0, True)
-    check("and the window has closed", got["state"], lc.MATURE)
-
-    rows = outcomes.for_investigation(old_id)
-    check("there is a row per metric and horizon", len(rows) > 8, True)
-    check("every one carries its denominator",
-          all(r["denominator"] for r in rows), True)
-    check("and its source or an honest blank",
-          all("source" in r for r in rows), True)
-    check("the aggregate word is on the investigation",
-          dbe.scalar("SELECT outcome_status AS n FROM agent_investigations "
-                     "WHERE id=?", (old_id,), default=""), lc.MATURE)
-    detail = dbe.decode(dbe.scalar(
-        "SELECT outcome AS n FROM agent_investigations WHERE id=?",
-        (old_id,), default=None)) or {}
-    check("and it does not conceal which horizons matured",
-          bool(detail.get("by_horizon")), True)
-
-    # A FRESH investigation cannot have matured.
-    fresh = plan.investigate("token", tok, "solana", trigger="TEST", now=now)
-    fresh_id = memory.store(fresh, now=now)
-    got = outcomes.evaluate_one(fresh_id, now=now)
-    check("an investigation made a moment ago is NOT_MATURE",
-          got["state"], lc.M_NOT_MATURE)
-    check("which is not a failure and not a bad outcome",
-          got["state"] == lc.M_UNAVAILABLE, False)
-
-
-def test_a_matured_evaluation_is_immutable_and_the_pass_is_idempotent():
-    """A window that has closed cannot be re-measured into a new answer."""
-    from data import engine as dbe
-    from agent import memory, outcomes, plan
-    from learning import contract as lc
-    import tests_learning_fixtures as fx
-
-    now = _hist_store("h_immutable")
-    fx.build(now, wallets=8, tokens=5, per_wallet=6)
-    inv = plan.investigate("token", fx.addr("LT", 2), "solana",
-                           reference_ts=now - 30 * 86400, trigger="TEST",
-                           now=now)
-    i = memory.store(inv, now=now)
-    outcomes.evaluate_one(i, now=now)
-
-    mature = dbe.query(
-        "SELECT metric, horizon, value, maturity FROM agent_evaluations "
-        "WHERE investigation_id=? AND maturity=? ORDER BY metric, horizon",
-        (i, lc.MATURE)) or []
-    check("something matured", len(mature) > 0, True)
-    before = {(r["metric"], r["horizon"]): r["value"] for r in mature}
-
-    # Move the underlying readings and measure again.
-    dbe.execute("UPDATE token_performance_snapshots SET price_usd=?, "
-                "mcap_usd=? WHERE chain=?",
-                (999.0, 99_000_000.0, "solana"), write=True)
-    outcomes.evaluate_one(i, now=now)
-    after = {(r["metric"], r["horizon"]): r["value"] for r in (dbe.query(
-        "SELECT metric, horizon, value FROM agent_evaluations "
-        "WHERE investigation_id=? AND maturity=?", (i, lc.MATURE)) or [])}
-    check("no matured measurement moved", after, before)
-
-    n1 = dbe.scalar("SELECT COUNT(*) AS n FROM agent_evaluations WHERE "
-                    "investigation_id=?", (i,), default=0)
-    outcomes.evaluate_pass(now=now)
-    n2 = dbe.scalar("SELECT COUNT(*) AS n FROM agent_evaluations WHERE "
-                    "investigation_id=?", (i,), default=0)
-    check("a repeated pass writes no extra rows", n2, n1)
-
-
-def test_an_outcome_never_changes_the_decision_it_followed():
-    """The decision is a record of what was said beforehand."""
-    from data import engine as dbe
-    from agent import memory, outcomes, plan
-    import tests_learning_fixtures as fx
-
-    now = _hist_store("h_decision_immutable")
-    fx.build(now, wallets=8, tokens=5, per_wallet=6)
-    inv = plan.investigate("token", fx.addr("LT", 3), "solana",
-                           reference_ts=now - 30 * 86400, trigger="TEST",
-                           now=now)
-    i = memory.store(inv, now=now)
-    before = dbe.one("SELECT decision, why, coverage, facts_total, "
-                     "self_check_ok, summary FROM agent_investigations "
-                     "WHERE id=?", (i,))
-    ev_before = memory.evidence(i)
-
-    outcomes.evaluate_one(i, now=now)
-
-    after = dbe.one("SELECT decision, why, coverage, facts_total, "
-                    "self_check_ok, summary FROM agent_investigations "
-                    "WHERE id=?", (i,))
-    check("the decision is untouched", after["decision"], before["decision"])
-    check("and the reason", after["why"], before["why"])
-    check("and the coverage", after["coverage"], before["coverage"])
-    check("and the self-check verdict",
-          after["self_check_ok"], before["self_check_ok"])
-    check("and the summary, byte for byte",
-          after["summary"], before["summary"])
-    check("and the evidence it rested on",
-          {k: len(v) for k, v in memory.evidence(i).items()},
-          {k: len(v) for k, v in ev_before.items()})
-
-
-def test_the_outcome_report_gives_distributions_and_never_one_number():
-    """§10. "INVESTIGATE was right 64% of the time" means nothing."""
-    from data import engine as dbe
-    from agent import contract as ac, outcomes
-    from learning import contract as lc
-
-    now = _hist_store("h_report")
-    for i in range(25):
-        dbe.execute(
-            "INSERT INTO agent_evaluations(investigation_id,chain,"
-            "subject_type,subject_id,decision,metric,horizon,value,sample,"
-            "denominator,source,maturity,data_state,reference_ts,"
-            "evaluated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (i, "solana", "token", "So%s" % str(i).rjust(30, "v"),
-             ac.WATCH, "forward_return_pct", "24h", -4.0 + i, 3,
-             "the reading at T0", "snapshots", lc.MATURE, lc.AVAILABLE,
-             now - 86400, now), write=True)
-
-    got = outcomes.report(metric="forward_return_pct", horizon="24h")
-    g = got["by_decision"][ac.WATCH]
-    check("the group has a sample", g["sample"], 25)
-    check("and a median rather than a verdict", g["median"] is not None, True)
-    check("with its denominator spelled out",
-          "measured of" in g["denominator"], True)
-    check("there is no accuracy anywhere",
-          any("accuracy" in str(v).lower() for v in got.values()
-              if isinstance(v, (int, float))), False)
-    check("and the document says so", "not a measure of whether it was right"
-          in got["observational"], True)
-    check("one group alone is not compared",
-          got["comparison_possible"], False)
-    check("with the floor named", got["min_group"], outcomes.MIN_GROUP)
-
-    # NOT_MATURE stays in the denominator.
-    dbe.execute(
-        "INSERT INTO agent_evaluations(investigation_id,chain,subject_type,"
-        "subject_id,decision,metric,horizon,sample,denominator,source,"
-        "maturity,data_state,reference_ts,evaluated_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (999, "solana", "token", "So" + "w" * 30, ac.WATCH,
-         "forward_return_pct", "24h", 0, "the reading at T0", "snapshots",
-         lc.M_NOT_MATURE, lc.UNKNOWN, now - 600, now), write=True)
-    got = outcomes.report(metric="forward_return_pct", horizon="24h")
-    g = got["by_decision"][ac.WATCH]
-    check("an immature row counts in the observations", g["observations"], 26)
-    check("but not in the measured sample", g["sample"], 25)
-    check("and the denominator says both", "not yet mature" in
-          g["denominator"], True)
-
-
-def test_the_outcome_pass_is_bounded_and_makes_no_provider_call():
-    """It reads stored market rows. Nothing here can buy anything."""
-    import socket
-    from agent import memory, outcomes, plan
-    import tests_learning_fixtures as fx
-
-    now = _hist_store("h_bounded")
-    fx.build(now, wallets=8, tokens=6, per_wallet=6)
-    for i in range(1, 5):
-        memory.store(plan.investigate("token", fx.addr("LT", i), "solana",
-                                      reference_ts=now - 30 * 86400,
-                                      trigger="TEST", now=now), now=now)
-
-    real = socket.socket
-    socket.socket = _no_socket
-    try:
-        got = outcomes.evaluate_pass(limit=2, now=now)
-    finally:
-        socket.socket = real
-    check("the pass ran with the network removed", got["read"], 2)
-    check("and measured something", got["written"] > 0, True)
-    check("nothing failed", got["failed"], 0)
-
-    check("the ceiling is configurable and small",
-          outcomes.PER_PASS <= 50, True)
-
-    import io as _io
-    body = _io.open("agent/outcomes.py", encoding="utf-8").read()
-    for banned in ("providers", "httpx", "requests", "market_for"):
-        check(f"the module does not reach {banned}", banned in body, False)
-
-
-def test_a_subject_with_nothing_measurable_is_not_evaluable_not_failed():
-    """NOT_EVALUABLE is its own state."""
-    from data import engine as dbe
-    from agent import contract as ac, outcomes
-
-    now = _hist_store("h_notevaluable")
-    dbe.execute(
-        "INSERT INTO agent_investigations(run_key,chain,subject_type,"
-        "subject_id,reference_ts,trigger,mode,agent_version,status,"
-        "decision,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-        ("k_noref", "solana", "token", "So" + "x" * 30, 0, "TEST",
-         ac.SHADOW, ac.AGENT_VERSION, ac.COMPLETED, ac.IGNORE, now, now),
-        write=True)
-    i = dbe.scalar("SELECT id AS n FROM agent_investigations WHERE "
-                   "run_key=?", ("k_noref",), default=0)
-    got = outcomes.evaluate_one(i, now=now)
-    check("no reference time means no window to measure",
-          got["state"], outcomes.NOT_EVALUABLE)
-    check("which is not a failure", got["state"] == "FAILED", False)
-    check("and it is recorded on the row",
-          dbe.scalar("SELECT outcome_status AS n FROM agent_investigations "
-                     "WHERE id=?", (i,), default=""), outcomes.NOT_EVALUABLE)
-
-
-def test_an_unfinished_investigation_has_no_outcome_to_measure():
-    """A decision that was never reached cannot be followed by anything."""
-    from data import engine as dbe
-    from agent import contract as ac, outcomes
-
-    now = _hist_store("h_unfinished")
-    dbe.execute(
-        "INSERT INTO agent_investigations(run_key,chain,subject_type,"
-        "subject_id,reference_ts,trigger,mode,agent_version,status,"
-        "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        ("k_pending", "solana", "token", "So" + "y" * 30, now - 86400,
-         "TEST", ac.SHADOW, ac.AGENT_VERSION, ac.PENDING, now, now),
-        write=True)
-    i = dbe.scalar("SELECT id AS n FROM agent_investigations WHERE "
-                   "run_key=?", ("k_pending",), default=0)
-    got = outcomes.evaluate_one(i, now=now)
-    check("nothing is measured for it", got["written"], 0)
-    check("and it is not marked evaluated",
-          dbe.scalar("SELECT outcome_status AS n FROM agent_investigations "
-                     "WHERE id=?", (i,), default=None), None)
-    check("the pass does not pick it up",
-          outcomes.evaluate_pass(now=now)["read"], 0)
-
-
-def test_the_outcome_layer_activates_nothing_and_touches_no_alert():
-    """The wall every additive layer here stands behind."""
-    import io as _io
-    import re
-
-    _hist_store("h_isolation")
-    body = _io.open("agent/outcomes.py", encoding="utf-8").read()
-    for banned in ("send_message", "broadcast", "ALERT_SINK", "activate",
-                   "promote(", "ACTIVE"):
-        check(f"outcomes.py does not reach {banned}", banned in body, False)
-    writes = {t for _, t in re.findall(
-        r'"(INSERT INTO|UPDATE|DELETE FROM)\s+(\w+)', body)}
-    check("it writes only to agent tables",
-          sorted(t for t in writes if not t.startswith("agent_")), [])
-    # And the ONLY columns it touches on the investigation row.
-    seg = body.split("UPDATE agent_investigations SET", 1)[1][:120]
-    check("it sets only the two outcome columns",
-          "outcome_status=?" in seg and "outcome=?" in seg, True)
-    check("and never the decision", "decision=" in seg, False)
-
-
-def test_outcome_health_is_cheap_and_names_the_states():
-    """§16."""
-    from agent import outcomes, worker as aw
-
-    _hist_store("h_health")
-    got = outcomes.health()
-    for key in ("pending", "mature", "evaluations", "evaluator"):
-        check(f"health reports {key}", key in got, True)
-    check("and carries the disclaimer",
-          "no figure here is an accuracy" in got["not_accuracy"], True)
-    check("the worker block includes it",
-          "outcomes" in aw.health(), True)
-
-    import io as _io
-    body = _io.open("agent/outcomes.py", encoding="utf-8").read()
-    seg = body.split("def health(", 1)[1]
-    check("health uses grouped reads, not a bare table count",
-          seg.count("GROUP BY") >= 2, True)
-
-
-
-def test_the_market_and_deployer_tools_read_the_keys_the_producer_returns():
-    """Three tools had never returned a value, and nothing raised.
-
-    `engine._market_block` returns `mcap_usd`; the tool read `mcap`.
-    `_deployer_block` returns `address`; the tool read `deployer`. Both
-    came back UNKNOWN on every investigation from the day they shipped,
-    and `@safe` had nothing to catch because nothing went wrong -- a
-    `dict.get` for a key that is not there is a None, not an error.
-
-    The symptom was a page of dashes on a store full of readings, which is
-    indistinguishable from an empty store. Found by an independent reader
-    comparing the producer with the consumer, which is the only thing that
-    would have found it.
-    """
-    from agent import tools as T
-    from autonomous import engine as eng
-    import tests_learning_fixtures as fx
-
-    now = _hist_store("a_keys")
-    fx.build(now, wallets=10, tokens=6, per_wallet=8)
-    tok = fx.addr("LT", 1)
-
-    block = eng._market_block("solana", tok) or {}
-    check("the producer speaks in _usd", "mcap_usd" in block, True)
-    check("and there is no bare mcap key to read", "mcap" in block, False)
-    check("its stamp is as_of", "as_of" in block, True)
-
-    got = {f["fact"]: f for f in T.get_market("solana", tok,
-                                              reference_ts=now)}
-    check("the market cap now has a value",
-          got["market_cap_usd"]["data_state"], "AVAILABLE")
-    check("and it is the one the producer returned",
-          got["market_cap_usd"]["value"], block["mcap_usd"])
-    check("liquidity too", got["liquidity_usd"]["value"],
-          block["liquidity_usd"])
-    check("every market fact is still marked as a CURRENT reading",
-          all(f.get("current_only") for f in got.values()), True)
-
-    dep = T.get_deployer("solana", tok, reference_ts=now)[0]
-    check("the deployer resolves", dep["data_state"], "AVAILABLE")
-    check("and carries the moment the bot detected it",
-          dep["knowledge_ts"] is not None, True)
-
-
-def test_funding_is_bounded_on_when_the_bot_saw_it_not_on_chain_time():
-    """An edge from March ingested in June was not knowledge held in April.
-
-    The tool bounded on `ts`, which is CHAIN time, while SELECTing
-    `first_observed` and never using it. A backfill therefore walked
-    straight into every historical reading.
-    """
-    from data import engine as dbe
-    from agent import tools as T
-
-    now = _hist_store("a_funding")
-    w = "So" + "F" * 30
-    t0 = now - 20 * 86400
-
-    # Chain time long before T0; this bot only observed it yesterday.
-    dbe.execute(
-        "INSERT INTO funding_edges(chain,src,dst,tx_hash,ts,usd,confidence,"
-        "is_exchange,first_observed,last_observed) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?)",
-        ("solana", "So" + "G" * 30, w, "afund1", t0 - 500000, 400.0, "high",
-         0, now - 86400, now - 86400), write=True)
-
-    past = T.get_funding_graph("solana", w, reference_ts=t0)
-    check("a backfilled edge is not in a reading that predates the ingest",
-          past[0]["data_state"], "UNKNOWN")
-    check("and the reason says what the bound is",
-          "observed by the reference time" in past[0]["why"], True)
-
-    later = T.get_funding_graph("solana", w, reference_ts=now)
-    check("it IS in a reading after the bot saw it", later[0]["value"], 1)
-    check("stamped with when the bot saw it, not when the chain did",
-          later[0]["knowledge_ts"], now - 86400)
-    check("which is not the chain time", later[0]["knowledge_ts"] !=
-          t0 - 500000, True)
-
-    # A pre-.212 row with no stamp is excluded and counted.
-    dbe.execute(
-        "INSERT INTO funding_edges(chain,src,dst,tx_hash,ts,usd,confidence,"
-        "is_exchange) VALUES(?,?,?,?,?,?,?,?)",
-        ("solana", "So" + "H" * 30, w, "afund2", t0 - 400000, 100.0, "high",
-         0), write=True)
-    got = T.get_funding_graph("solana", w, reference_ts=now)
-    check("an unstamped edge is excluded", got[0]["value"], 1)
-    check("and counted rather than dropped in silence",
-          got[0]["excluded_unstamped"], 1)
-    check("with the state saying the count is a floor",
-          got[0]["data_state"], "PARTIAL")
-
-
-def test_a_prediction_made_today_cannot_appear_in_a_past_reading():
-    """The purest lookahead there is: the model had seen the outcome.
-
-    The tool bounded on `p.reference_ts` -- the moment the prediction is
-    ABOUT -- and not on `p.predicted_at`, when it was made. A model fitted
-    this morning and run over last March's examples therefore walked into
-    last March's investigations.
-    """
-    from data import engine as dbe
-    from agent import tools as T
-    from learning import contract as lc
-
-    now = _hist_store("a_pred")
-    tok = "So" + "P" * 30
-    t0 = now - 30 * 86400
-    dbe.execute(
-        "INSERT INTO learning_examples(example_key,dataset_version,chain,"
-        "origin,entity_type,entity_id,token,as_of_world,reference_ts,"
-        "eligibility,data_state,created_at,updated_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        ("apred", 1, "solana", "scan", "TOKEN", tok, tok, "KNOWLEDGE",
-         t0 - 100, "ELIGIBLE", "AVAILABLE", now, now), write=True)
-    ex = dbe.scalar("SELECT id AS n FROM learning_examples WHERE "
-                    "example_key=?", ("apred",), default=0)
-    # ABOUT a moment before T0, but MADE today.
-    dbe.execute(
-        "INSERT INTO learning_predictions(model_id,example_id,model_key,"
-        "target,horizon,reference_ts,prediction,probability,band,"
-        "feature_version,dataset_version,predicted_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-        (1, ex, "m1", "up_24h", "24h", t0 - 100, 1, 0.9, "high",
-         lc.FEATURE_SCHEMA_VERSION, lc.DATASET_VERSION, now), write=True)
-
-    past = T.get_model_predictions("solana", tok, reference_ts=t0)
-    check("a prediction made after the moment is invisible to it",
-          past[0]["data_state"], "UNKNOWN")
-
-    now_view = T.get_model_predictions("solana", tok, reference_ts=now)
-    check("and visible once the moment is after it was made",
-          now_view[0]["value"], 0.9)
-    check("stamped with when the model produced it",
-          now_view[0]["knowledge_ts"], now)
-    check("still attributed to the model", now_view[0]["source"], "MODEL")
-    check("and still not a probability of anything",
-          "Not a probability of anything" in now_view[0]["why"], True)
-
-
-def test_a_named_run_id_does_not_let_a_scan_past_the_reference_time():
-    """A run id is a convenience, not permission."""
-    from agent import tools as T
-
-    now = _hist_store("a_runid")
-    tok = "So" + "R" * 30
-    rid = _eval_scan(tok, now, at=now - 5 * 86400)
-
-    past = T.get_scan("solana", tok, reference_ts=now - 10 * 86400,
-                      run_id=rid)
-    check("a scan that had not finished yet is not reported",
-          past[0]["data_state"], "UNKNOWN")
-    later = T.get_scan("solana", tok, reference_ts=now, run_id=rid)
-    check("and is once it has", later[0]["value"], rid)
-
-
-def test_the_two_self_checks_that_could_never_fail_now_can():
-    """A check that cannot fail is worse than no check: it reads as
-    assurance, and somebody stops looking.
-
-    `cex_destination_as_source` read a key nothing has ever written.
-    `current_for_historical` fired on the PRESENCE of a current reading
-    rather than on its USE, which -- once the planner started dropping
-    them -- meant it blocked every historical investigation that merely
-    asked.
-    """
-    from agent import contract as ac, selfcheck
-
-    _hist_store("a_deadchecks")
-    t0 = 1_700_000_000
-
-    # The funding tool stamps direction. A fact without it fails.
-    base = {"reference_ts": t0, "is_historical": False, "adverse": [],
-            "unknown": [], "conflicts": [], "summary_lines": [],
-            "budget": {"within_budget": True}}
-    good = {**base, "facts": [
-        {"fact": "funding_sources", "value": 3, "source": "RAYTRACK",
-         "record": "funding_edges", "data_state": "AVAILABLE",
-         "direction": "inbound"}]}
-    check("an inbound-stamped funding fact passes",
-          selfcheck.run(good)["checks"]["cex_destination_as_source"]["passed"],
-          True)
-    bad = {**base, "facts": [
-        {"fact": "funding_sources", "value": 3, "source": "RAYTRACK",
-         "record": "funding_edges", "data_state": "AVAILABLE"}]}
-    got = selfcheck.run(bad)
-    check("one that does not say which direction fails",
-          got["checks"]["cex_destination_as_source"]["passed"], False)
-    check("and that is fatal", "cex_destination_as_source" in got["fatal"],
-          True)
-
-    # The current-reading check now asks what REACHED the assessor.
-    hist = {**base, "is_historical": True, "facts": [
-        {"fact": "market_cap_usd", "value": 9.0, "source": "RAYTRACK",
-         "record": "market", "data_state": "AVAILABLE",
-         "current_only": True}]}
-    dropped = {**hist, "reasoning_used": []}
-    check("a current reading the planner DROPPED does not block",
-          selfcheck.run(dropped)["checks"][
-              "current_for_historical"]["passed"], True)
-    used = {**hist, "reasoning_used": ["market_cap_usd"]}
-    got = selfcheck.run(used)
-    check("one that actually reached the assessor does",
-          got["checks"]["current_for_historical"]["passed"], False)
-    check("and withdraws the reading",
-          selfcheck.degrade(ac.WATCH, got)[0], ac.BLOCKED)
-    check("a planner that recorded nothing falls back to presence",
-          selfcheck.run(hist)["checks"][
-              "current_for_historical"]["passed"], False)
-
-
-def test_the_deployer_history_gap_fetches_history_and_not_the_deployer_again():
-    """The two gap branches were verbatim copies.
-
-    So "we know who shipped it and not what they shipped before" fetched
-    the deployer a second time, the budget coalesced it to nothing, and
-    the history was never read at all. The gap reported itself as handled.
-    """
-    from agent import plan
-
-    _hist_store("a_gap")
-    got = plan._tools_for({"gap": "deployer_history_missing", "why": ""},
-                          "token", "So" + "T" * 30, "solana", 1000, None,
-                          deployer="So" + "D" * 30)
-    check("the history gap calls the history tool",
-          [n for n, _kw in got], ["get_deployer_history"])
-    check("with the deployer address, not the token",
-          got[0][1]["deployer"], "So" + "D" * 30)
-    check("and excludes the token being investigated",
-          got[0][1]["exclude_token"], "So" + "T" * 30)
-    other = plan._tools_for({"gap": "deployer_unresolved", "why": ""},
-                            "token", "So" + "T" * 30, "solana", 1000, None)
-    check("the other gap still resolves the deployer",
-          [n for n, _kw in other], ["get_deployer"])
-
-
-def test_the_investigate_route_refuses_a_subject_it_cannot_plan_for():
-    """An accepted request answered incorrectly is worse than a refused one.
-
-    The route accepted `deployer` and `pool`; the planner has branches for
-    token and wallet only, so both fell through to the token path and
-    investigated the wrong thing under the right name.
-    """
-    from fastapi.testclient import TestClient
-    import app as _app
-
-    _hist_store("a_subject")
-    old = os.environ.get("ADMIN_API_TOKEN")
-    os.environ["ADMIN_API_TOKEN"] = "subj-local-only"
-    head = {"Authorization": "Bearer subj-local-only"}
-    try:
-        with TestClient(_app.app) as client:
-            for kind, want in (("token", 200), ("wallet", 200),
-                               ("deployer", 400), ("pool", 400),
-                               ("cheese", 400)):
-                r = client.post(
-                    f"/admin/api/agent/investigate?subject_type={kind}"
-                    f"&subject_id=So{'z' * 30}&chain=solana", headers=head)
-                check(f"{kind} -> {want}", r.status_code, want)
-            r = client.post(
-                "/admin/api/agent/investigate?subject_type=deployer"
-                "&subject_id=x&chain=solana", headers=head)
-            check("and the refusal says why rather than just refusing",
-                  "investigate the wrong subject" in r.text, True)
-    finally:
-        if old is None:
-            os.environ.pop("ADMIN_API_TOKEN", None)
-        else:
-            os.environ["ADMIN_API_TOKEN"] = old
-
-
-
-def test_the_fanout_cut_is_measured_as_of_the_moment_being_investigated():
-    """Over-excluding here is not conservative -- it is a fatal check.
-
-    `facts.fan_out` counts every edge in the table and is memoised, so a
-    historical reading used TODAY's number: an address that had funded four
-    wallets by March and nine hundred by September was dropped from March
-    as infrastructure. And because `infrastructure_as_coordination` is
-    FATAL, dropping a genuine funder can withdraw the whole reading.
-
-    Found by an independent reader tracing the constant through to the
-    self-check, which is two files further than the tool.
-    """
-    from data import engine as dbe
-    from agent import tools as T
-
-    now = _hist_store("a_fanout")
-    w = "So" + "W" * 30
-    hub = "So" + "Q" * 30
-    t0 = now - 20 * 86400
-
-    # The hub funded this wallet, and four others, before T0.
-    for i, dst in enumerate([w] + ["So%s" % str(i).rjust(30, "y")
-                                   for i in range(4)]):
-        dbe.execute(
-            "INSERT INTO funding_edges(chain,src,dst,tx_hash,ts,usd,"
-            "confidence,is_exchange,first_observed,last_observed) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?)",
-            ("solana", hub, dst, "afan%s" % i, t0 - 86400, 100.0, "high",
-             0, t0 - 86400, t0 - 86400), write=True)
-
-    got = T.get_funding_graph("solana", w, reference_ts=t0)
-    private = next(f for f in got if f["fact"] == "funding_private_sources")
-    check("by T0 the hub was an ordinary funder", private["value"], 1)
-    # An UNSTAMPED edge is counted here and nowhere else in this layer.
-    # Everywhere else, including unknown history would let it masquerade
-    # as known; this count runs the other way, deciding whether to DISCARD
-    # a funder, so over-counting declines a relationship and under-counting
-    # invents one.
-    check("nothing was dropped", private["dropped_high_fanout"], 0)
-    check("and the fact says the cut was bounded",
-          private["fanout_bounded"], True)
-
-    # Now it funds nine hundred more, all AFTER T0.
-    rows = [("solana", hub, "So%s" % str(i).rjust(30, "x"), "aflate%s" % i,
-             now - 100, 1.0, now - 100) for i in range(900)]
-    dbe.executemany(
-        "INSERT INTO funding_edges(chain,src,dst,tx_hash,ts,usd,"
-        "first_observed,confidence) VALUES(?,?,?,?,?,?,?,'high')",
-        rows, write=True)
-
-    again = T.get_funding_graph("solana", w, reference_ts=t0)
-    private = next(f for f in again
-                   if f["fact"] == "funding_private_sources")
-    check("the March reading is unchanged by September's fan-out",
-          private["value"], 1)
-    check("and still drops nothing", private["dropped_high_fanout"], 0)
-
-    today = T.get_funding_graph("solana", w, reference_ts=now)
-    private = next(f for f in today
-                   if f["fact"] == "funding_private_sources")
-    check("while a reading TODAY does drop it as infrastructure",
-          private["dropped_high_fanout"], 1)
-    check("leaving nothing meaningful", private["value"], 0)
-
-
-def test_a_reference_time_in_the_future_is_refused():
-    """Nothing can be known about a moment that has not happened.
-
-    Left alone it produced an investigation with `is_historical` false,
-    every tool bounded on a time in the future, and a confident-looking
-    record of nothing.
-    """
-    from data import engine as dbe
-    from agent import worker as aw
-
-    now = _hist_store("a_future_ts")
-    with _agent_on():
-        got = aw.enqueue("token", "So" + "V" * 30, "solana",
-                         reference_ts=now + 86400, now=now)
-    check("it is refused", got.get("refused"), "FUTURE_REFERENCE")
-    check("with the gap named", "in the future" in got["why"], True)
-    check("and nothing was queued",
-          dbe.scalar("SELECT COUNT(*) AS n FROM agent_investigations",
-                     default=0), 0)
-
-    with _agent_on():
-        ok = aw.enqueue("token", "So" + "V" * 30, "solana",
-                        reference_ts=now - 60, now=now)
-    check("a past moment is fine", bool(ok.get("id")), True)
-
-
-def test_a_failed_investigation_can_be_asked_for_again():
-    """Returning the corpse as the answer meant it could never be retried.
-
-    A transient failure -- a store that was momentarily unreadable -- left
-    a FAILED row, and every later press of the button found it and
-    reported it as the investigation.
-    """
-    from data import engine as dbe
-    from agent import contract as ac, worker as aw
-
-    now = _hist_store("a_retry")
-    with _agent_on():
-        first = aw.enqueue("token", "So" + "U" * 30, "solana",
-                           reference_ts=now - 60, now=now)
-        dbe.execute("UPDATE agent_investigations SET status=?, attempts=?, "
-                    "why=? WHERE id=?",
-                    (ac.FAILED, 3, "the store fell over", first["id"]),
-                    write=True)
-        again = aw.enqueue("token", "So" + "U" * 30, "solana",
-                           reference_ts=now - 60, now=now)
-
-    check("the same row is reused", again["id"], first["id"])
-    check("and queued again rather than reported as an answer",
-          again.get("requeued"), True)
-    check("with the status reset", dbe.scalar(
-        "SELECT status AS n FROM agent_investigations WHERE id=?",
-        (first["id"],), default=""), ac.PENDING)
-    check("and the attempts", dbe.scalar(
-        "SELECT attempts AS n FROM agent_investigations WHERE id=?",
-        (first["id"],), default=-1), 0)
-
-    # A COMPLETED row is still returned, not re-run.
-    with _agent_on():
-        dbe.execute("UPDATE agent_investigations SET status=? WHERE id=?",
-                    (ac.COMPLETED, first["id"]), write=True)
-        done = aw.enqueue("token", "So" + "U" * 30, "solana",
-                          reference_ts=now - 60, now=now)
-    check("a finished reading is returned as it is",
-          done.get("requeued"), None)
-
-
-def test_the_stored_row_keeps_the_flags_the_investigation_ran_with():
-    """`is_historical` and `mode` were set at ENQUEUE and never updated.
-
-    So a row queued moments after its reference time, then run a day
-    later, was stored as a current reading while having been investigated
-    as a historical one -- and every report that groups by `is_historical`
-    counted it in the wrong half.
-    """
-    from data import engine as dbe
-    from agent import memory, plan
-
-    now = _hist_store("a_flags")
-    t0 = now - 40 * 86400
-    # Enqueued as though it were current.
-    dbe.execute(
-        "INSERT INTO agent_investigations(run_key,chain,subject_type,"
-        "subject_id,reference_ts,is_historical,trigger,mode,agent_version,"
-        "status,attempts,created_at,updated_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (memory.run_key("solana", "token", "So" + "S" * 30, t0),
-         "solana", "token", "So" + "S" * 30, t0, 0, "TEST", "DISABLED",
-         c_version(), "PENDING", 0, now, now), write=True)
-
-    inv = plan.investigate("token", "So" + "S" * 30, "solana",
-                           reference_ts=t0, trigger="TEST", now=now)
-    check("the run itself knows it is historical", inv["is_historical"],
-          True)
-    memory.store(inv, now=now)
-    check("and the stored row agrees", dbe.scalar(
-        "SELECT is_historical AS n FROM agent_investigations WHERE "
-        "subject_id=?", ("So" + "S" * 30,), default=0), 1)
-
-
-def c_version():
-    from agent import contract as ac
-    return ac.AGENT_VERSION
-
-
-def test_agent_health_does_not_scan_the_whole_table_per_poll():
-    """`MAX(completed_at)` with no filter grows with the table."""
-    import io as _io
-    from agent import memory
-
-    _hist_store("a_health_cost")
-    body = _io.open("agent/memory.py", encoding="utf-8").read()
-    seg = body.split("def health(", 1)[1].split("\n@", 1)[0]
-    check("the newest-completed read is filtered",
-          "MAX(completed_at)" in seg and "WHERE status=?" in seg, True)
-    check("and health still answers", "last_completed_at" in memory.health(),
-          True)
-
-
-def test_a_model_prediction_can_never_reach_a_decision():
-    """It is attributed evidence on the record. It is not an input.
-
-    A shadow model's output is produced after a fit that has seen
-    outcomes, so it is marked post-hoc and dropped before the assessor --
-    belt as well as the braces of never having been mapped into the
-    evidence shape.
-    """
-    from agent import plan, tools as T
-
-    now = _hist_store("a_model_drop")
-    check("the tool is marked post-hoc",
-          T.REGISTRY["get_model_predictions"]["outcome_only"], True)
-
-    inv = {
-        "subject_type": "token", "subject_id": "So" + "N" * 30,
-        "chain": "solana", "reference_ts": now, "is_historical": False,
-        "facts": [
-            {"fact": "model_prediction", "value": 0.95, "source": "MODEL",
-             "record": "learning_predictions", "data_state": "AVAILABLE",
-             "outcome_only": True},
-            {"fact": "liquidity_usd", "value": 50_000.0,
-             "source": "RAYTRACK", "record": "market",
-             "data_state": "AVAILABLE"},
-        ],
-    }
-    ev = plan._evidence_from_facts(inv)
-    check("the prediction is dropped before the assessor",
-          ev["dropped_from_reasoning"]["outcome_only"], ["model_prediction"])
-    check("no evidence block carries it",
-          "0.95" in str(ev), False)
-    check("while the market reading it sat beside is kept",
-          ev["market"]["liquidity_usd"], 50_000.0)
-
-
 
 # --------------------------------------------------------------------------
 # Phase 7 -- the controlled self-learning lifecycle.
@@ -43230,36 +41336,6 @@ def test_the_lifecycle_writes_no_code_installs_nothing_and_alters_no_schema():
           len(M.feature_names()) % 2, 0)
 
 
-def test_an_agent_decision_is_never_a_training_target():
-    """§24. "The agent said avoid" is not ground truth about anything.
-
-    An agent investigation may contribute observations and its outcomes may
-    be measured, but the five targets are five MEASURED outcomes and a
-    verdict is not one of them. There is no target whose metric is an
-    agent decision, and nothing in the lifecycle reads the agent at all.
-    """
-    import io as _io
-
-    from learning import contract as lc, models as M
-
-    _lab_store("p7_agenttruth")
-    for name, spec in M.TARGETS.items():
-        check(f"{name} measures a metric this layer defines",
-              spec["metric"] in lc.METRICS, True)
-        check(f"{name}'s family is an outcome family",
-              lc.METRICS[spec["metric"]]["family"] in lc.OUTCOME_FAMILIES,
-              True)
-    check("no target is named after a decision",
-          any("decision" in t or "agent" in t for t in M.TARGETS), False)
-
-    for path in ("learning/datasets.py", "learning/candidates.py",
-                 "learning/lifecycle.py"):
-        body = _io.open(path, encoding="utf-8").read()
-        for banned in ("agent_investigations", "agent_evaluations",
-                       "from agent", "import agent"):
-            check(f"{path} does not read {banned}", banned in body, False)
-
-
 def test_nansen_availability_is_recorded_and_two_datasets_are_not_pooled():
     """§25. Current-only evidence cannot enter an example about March.
 
@@ -43418,7 +41494,7 @@ def test_every_model_lab_route_answers_with_an_empty_store():
 
     `_doc(note, **fields)` collides during ARGUMENT BINDING when a splatted
     dict carries its own `note` key -- which `worker.health()` and every
-    lifecycle step do. The Nansen and agent routers both paid for this;
+    lifecycle step do. The Nansen router paid for this;
     this one is marked positional-only before the first splat.
     """
     import io as _io
@@ -43497,7 +41573,6 @@ def test_the_dataset_build_and_the_replay_are_both_bounded():
           ds["candidate_n"] >= ds["member_n"], True)
     check("and what it excluded", ds["excluded_n"],
           ds["candidate_n"] - ds["member_n"])
-
 
 
 # --------------------------------------------------------------------------
@@ -44057,64 +42132,6 @@ def test_health_and_the_lab_report_in_sample_apart_from_out_of_sample():
     check("the vocabulary agrees with the page", lc.NO_OOS in page, True)
 
 
-
-def test_the_investigate_form_offers_only_what_the_route_accepts():
-    """Two places deciding one fact, so this is where they are compared.
-
-    `dashboard/agent_api.investigate` refuses any subject_type but `token`
-    and `wallet` -- it used to accept `deployer` and `pool`, which fell
-    through to the token path and investigated the wrong subject. The page
-    that queues one carries its OWN list of choices, and a picker offering
-    what the server turns down is a button that fails after the operator
-    has typed an address.
-
-    The page shipped read-only, which is why this test did not exist: the
-    only way to give the agent a subject was a POST from a terminal, and
-    the operator it was built for ended up handing over an admin token to
-    get around that.
-    """
-    import io as _io
-    import re
-
-    page = _io.open("dashboard/web/src/pages/AgentInvestigations.tsx",
-                    encoding="utf-8").read()
-    api = _io.open("dashboard/agent_api.py", encoding="utf-8").read()
-
-    offered = set(re.findall(r'\["(token|wallet|deployer|pool|cluster)", "',
-                             page))
-    check("the picker offers token and wallet", sorted(offered),
-          ["token", "wallet"])
-    seg = api.split("def investigate(", 1)[1].split("return _doc", 1)[0]
-    check("and the route accepts exactly those",
-          'subject_type not in ("token", "wallet")' in seg, True)
-
-    # It posts to the route that exists, and reloads the list it already
-    # reads rather than keeping a second copy of it.
-    check("the form posts to the agent route",
-          "/investigate?" in page and "api.post" in page, True)
-    check("and refreshes the one read this page makes",
-          "onDone={live.reload}" in page, True)
-
-    # A refusal is shown. `ApiError.message` carries FastAPI's `detail`,
-    # and "failed" tells an operator nothing they can act on.
-    check("a refusal surfaces the server's sentence",
-          "ApiError" in page and "Refused" in page, True)
-    check("and a future reference time is named rather than swallowed",
-          "refused" in page and "FUTURE" in page.upper(), True)
-
-    # Queueing while the agent is off succeeds and then sits there. A tick
-    # that means "recorded" while the operator reads it as "done" is the
-    # failure this page is otherwise careful about.
-    check("it says when nothing will actually run",
-          "The agent is off" in page, True)
-    check("the address is trimmed before it is sent",
-          "subject.trim()" in page, True)
-    # `enqueue` is idempotent by (subject, MOMENT), so a second click a few
-    # seconds later is a different moment and makes a SECOND investigation.
-    check("the field is cleared so a double click cannot duplicate",
-          'setSubject("")' in page, True)
-
-
 # ---------------------------------------------------------------------------
 # The consolidation phase: operations, notification routing and dashboard QA.
 #
@@ -44538,14 +42555,14 @@ def test_a_dead_worker_is_restarted_and_an_unproven_restart_is_not_a_repair():
         state["restarts"] += 1
         # Deliberately does NOT replace the task: this is the failure
         # mode, not the happy path.
-    REG.register("agent_worker", task=lambda: state["task"],
+    REG.register("backfill_worker", task=lambda: state["task"],
                  restart=restart, health=lambda: {"enabled": True,
                                                   "passes": 3, "errors": 0},
                  critical=True)
-    check("a crashed task reads BLOCKED", REG.observe("agent_worker")["state"],
+    check("a crashed task reads BLOCKED", REG.observe("backfill_worker")["state"],
           c.BLOCKED)
     check("and names the exception",
-          "RuntimeError" in REG.observe("agent_worker")["why"], True)
+          "RuntimeError" in REG.observe("backfill_worker")["why"], True)
 
     m = asyncio.run(SUP.pass_once())
     check("the supervisor tried", state["restarts"], 1)
@@ -44679,8 +42696,8 @@ def test_a_repair_is_bounded_by_attempts_and_by_a_cooldown():
 
     # The registry's own restart counter is bounded the same way.
     from ops import registry as REG
-    REG.register("agent_worker", task=lambda: None, restart=lambda: None)
-    outs = [REG.restart("agent_worker") for _ in range(5)]
+    REG.register("backfill_worker", task=lambda: None, restart=lambda: None)
+    outs = [REG.restart("backfill_worker") for _ in range(5)]
     check("a worker is not restarted for ever",
           sum(1 for o in outs if o["ok"]) <= c.repair_max_attempts(), True)
     check("and the refusal says why",
@@ -44787,19 +42804,19 @@ def test_an_incident_is_one_row_however_often_it_happens():
     from ops import contract as c, incidents as I
     _ops_store("ops-fingerprint.db")
     now = int(time.time())
-    first = I.raise_incident("agent_worker", "QUEUE_BACKLOG",
+    first = I.raise_incident("backfill_worker", "QUEUE_BACKLOG",
                              "queue depth 41", now=now)
-    again = I.raise_incident("agent_worker", "QUEUE_BACKLOG",
+    again = I.raise_incident("backfill_worker", "QUEUE_BACKLOG",
                              "queue depth 42", now=now + 60)
     check("the same problem is the same row", first["id"], again["id"])
     check("counted", again["occurrences"], 2)
     check("the first occurrence is notifiable", first["should_notify"], True)
     I.mark_reported(int(first["id"]), now)
-    third = I.raise_incident("agent_worker", "QUEUE_BACKLOG",
+    third = I.raise_incident("backfill_worker", "QUEUE_BACKLOG",
                              "queue depth 43", now=now + 120)
     check("and the repeat inside the cooldown is not",
           third["should_notify"], False)
-    later = I.raise_incident("agent_worker", "QUEUE_BACKLOG", "still bad",
+    later = I.raise_incident("backfill_worker", "QUEUE_BACKLOG", "still bad",
                              now=now + c.incident_cooldown_s() + 10)
     check("but silence is not permanent", later["should_notify"], True)
 
@@ -44836,16 +42853,16 @@ def test_running_and_enabled_are_two_columns_not_one():
           REG.observe("learning_worker")["state"] == c.HEALTHY, False)
 
     import time
-    REG.register("agent_worker", task=lambda: Alive(),
+    REG.register("backfill_worker", task=lambda: Alive(),
                  health=lambda: {"enabled": True,
                                  "last_pass_ts": int(time.time())})
     check("a worker that just passed is healthy",
-          REG.observe("agent_worker")["state"], c.HEALTHY)
-    REG.register("agent_worker", task=lambda: Alive(),
+          REG.observe("backfill_worker")["state"], c.HEALTHY)
+    REG.register("backfill_worker", task=lambda: Alive(),
                  health=lambda: {"enabled": True,
                                  "last_pass_ts": int(time.time()) - 99999})
     check("one that stopped advancing is DEGRADED, not healthy",
-          REG.observe("agent_worker")["state"], c.DEGRADED)
+          REG.observe("backfill_worker")["state"], c.DEGRADED)
     check("a worker nobody registered is NOT_CONFIGURED",
           REG.observe("ops_worker")["state"], c.NOT_CONFIGURED)
     check("and every watched name is declared in the contract",
@@ -45069,7 +43086,7 @@ def test_a_repeated_qa_finding_is_one_finding_and_a_fixed_one_is_resolved():
 @_restores_ops_env
 @_restores_admin_env
 def test_a_qa_runner_that_dies_returns_its_job_to_the_queue():
-    """The same lease shape the agent's queue has, for the same reason:
+    """The same lease shape every queue here has, for the same reason:
     a worker that died mid-pass must not hold a row for ever."""
     import asyncio
     import time
@@ -46173,48 +44190,6 @@ def test_favorable_evidence_uses_the_existing_gate_and_never_says_safe():
 
 @_restores_ops_env
 @_restores_admin_env
-def test_an_investigation_routes_its_decision_and_does_not_make_one():
-    """§10. EVENT -> INVESTIGATION -> DECISION -> POLICY -> DESTINATION.
-    The producer reads the decision the agent reached; a quiet conclusion
-    is not routed at all, because IGNORE is a reading, not a finding."""
-    import io as _io
-    from ops import contract as c, producers as P
-    _ops_store("prod-inv.db")
-
-    inv = {"id": 11, "chain": "solana", "subject_type": "wallet",
-           "subject_id": "W" + "g" * 40, "reference_ts": 1,
-           "coverage": 0.72, "facts_total": 18, "facts_unknown": 3,
-           "why": "repeat early buyer", "mode": "CONTROLLED",
-           "trigger": "QUEUE", "gaps": [{"gap": "no funding rows"}],
-           "summary": {"lines": ["early on 4 of 5"], "conflicts": []}}
-    for decision, want in (("ALERT_CANDIDATE", c.ALERT_CANDIDATE),
-                           ("INVESTIGATE", c.INVESTIGATION_RESULT),
-                           ("WATCH", c.INVESTIGATION_RESULT)):
-        got = P.investigation({**inv, "decision": decision})
-        check(f"{decision} -> {want}", got["category"], want)
-    for decision in ("IGNORE", "INSUFFICIENT_EVIDENCE", "BLOCKED", ""):
-        check(f"{decision or 'no decision'} routes nothing",
-              P.investigation({**inv, "decision": decision}), None)
-
-    got = P.investigation({**inv, "decision": "ALERT_CANDIDATE"})
-    check("the gaps travel as UNKNOWN", got["unknown"], ["no funding rows"])
-    check("the coverage is a sentence, not a bare number",
-          "unreadable" in (got["coverage"] or ""), True)
-    check("and the sample rides along", got["sample"], 18)
-
-    # The agent's decision is untouched: the hook fires AFTER the row is
-    # written and the producer only reads it.
-    worker = _io.open("agent/worker.py", encoding="utf-8").read()
-    check("the hook runs after the investigation is stored",
-          worker.index("memory.store(inv") < worker.index("ON_COMPLETE("),
-          True)
-    check("and nothing in the producer writes a decision",
-          "decision=" in _io.open("ops/producers.py", encoding="utf-8").read(),
-          False)
-
-
-@_restores_ops_env
-@_restores_admin_env
 def test_nansen_being_off_creates_no_smart_money_signal():
     """§9. A label is not a verdict. The event type is in the engine's
     PROMOTES table and NO runner emits it, so there is no producer even
@@ -46466,7 +44441,6 @@ def test_every_producer_is_wired_at_the_one_place_its_subsystem_records():
     hooks = {
         "data/record.py": "ON_ALERT",
         "services/deploy_worker.py": "ON_SENT",
-        "agent/worker.py": "ON_COMPLETE",
         "learning/dataset.py": "ON_ASSESSED",
     }
     for path, name in hooks.items():
@@ -46492,7 +44466,7 @@ def test_every_producer_is_wired_at_the_one_place_its_subsystem_records():
     block = app.split("def _install_producers", 1)[1].split("\nasync def", 1)[0]
     check("each is installed through the guard",
           all(f'("{w}", _' in block for w in
-              ("wallet", "deployment", "agent", "assessment")), True)
+              ("wallet", "deployment", "assessment")), True)
     check("and the guard catches", "except Exception" in block, True)
 
     # The producer count the health block reports is the registry's.
@@ -46551,8 +44525,17 @@ def test_no_live_category_disappeared_and_the_screen_matches_the_backend():
     for cat in (c.WHALE_BUY, c.FRESHIE_BUY, c.DORMANT_REENTRY,
                 c.LARGE_SELL, c.CONVICTION, c.CLUSTER_FORMING,
                 c.STRONG_COORDINATION, c.NEW_DEPLOYMENT,
-                c.HIGH_VALUE_DEPLOYER, c.INVESTIGATION_RESULT):
+                c.HIGH_VALUE_DEPLOYER):
         check(f"{cat} is live now", reg[cat]["state"], c.LIVE)
+    # INVESTIGATION_RESULT and ALERT_CANDIDATE were in this list. The
+    # investigation agent was the only thing that could emit either, and
+    # it was deleted -- so they went too rather than being left routeable
+    # and permanently silent, which is the state this whole pass existed
+    # to remove. A LIVE category losing its producer is a regression; a
+    # category leaving WITH its producer is not.
+    for gone in ("INVESTIGATION_RESULT", "ALERT_CANDIDATE"):
+        check(f"{gone} left with its producer", gone in c.CATEGORIES,
+              False)
 
     # The screen reads the same registry.
     vocab = R.vocabulary()
@@ -46580,10 +44563,11 @@ def test_a_live_read_never_asks_about_a_subject_it_does_not_have():
     before a migration nobody has approved yet.
 
     `/users/undefined?days=90` every three minutes, `/learning/scan?run_id=`
-    every minute, `/agent/investigation?id=` every three. Each could only
-    ever 404, each was made on the operator's behalf, and none of them
+    every minute, and the agent workspace's own read every three. Each
+    could only ever 404, each was made on the operator's behalf, and none
     failed loudly enough for anybody to look. `ScanDetail.tsx` had the
-    pattern right the whole time: `skip: !token`.
+    pattern right the whole time: `skip: !token`. (The third page has
+    since been deleted with the agent; the rule it paid for stays.)
     """
     import io as _io
     import re
@@ -46591,7 +44575,6 @@ def test_a_live_read_never_asks_about_a_subject_it_does_not_have():
     want = {
         "UserDetail.tsx": "!id",
         "LearningScanDetail.tsx": "!runId",
-        "AgentWorkspace.tsx": "!id",
         # The one that was always correct, kept here so the rule reads as
         # a rule rather than as three special cases.
         "ScanDetail.tsx": "!token",

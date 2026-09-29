@@ -18,7 +18,7 @@ sent, does not import anything it names, and does not store a screenshot
 BLOB: the reference is a short string, and §23's bound on storage is
 kept by storing nothing binary at all.
 
-**The lease is the restart safety**, the same shape the agent's queue
+**The lease is the restart safety**, the same shape the engine's queue
 has: a runner that dies mid-job leaves a lease that expires, and
 `playbooks.requeue_abandoned_qa` returns the row to the queue rather than
 leaving it held for ever.

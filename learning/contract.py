@@ -466,7 +466,7 @@ MODEL_TRANSITIONS = {
 # The second wall, and the one that actually matters.
 #
 # ACTIVE_SHADOW and ACTIVE_PRODUCTION are not two degrees of the same thing.
-# The first says a model may be READ -- by an agent investigation, by a page
+# The first says a model may be READ -- by a page
 # showing evidence -- and the second says it may CHANGE WHAT THE BOT SENDS.
 # Collapsing them would mean the operator's one approval carried both
 # decisions, and the second one is the one that costs somebody a phone
@@ -479,7 +479,7 @@ ACTIVE_PRODUCTION = "ACTIVE_PRODUCTION"
 STAGES = (ACTIVE_SHADOW, ACTIVE_PRODUCTION)
 
 STAGE_MEANING = {
-    ACTIVE_SHADOW: "the system may read this model: an agent investigation "
+    ACTIVE_SHADOW: "the system may read this model: a page "
                    "may cite it as attributed evidence, a page may show what "
                    "it said. No alert threshold moves, no card changes, no "
                    "message is sent because of it",
@@ -908,7 +908,8 @@ def no_alert_path() -> dict:
       word outright
     - nothing on the alert path reads a model. `audit/` imports nothing from
       this package, and the only reader of a prediction anywhere in the
-      repository is the agent's evidence tool, which attributes it and never
+      repository was the agent's evidence tool (deleted), and nothing
+      reads one now
       feeds it to a decision
     """
     return {
@@ -919,11 +920,14 @@ def no_alert_path() -> dict:
         "machine_writable_statuses": tuple(
             st for st in MODEL_STATUSES
             if st not in (PROMOTION_PENDING, ACTIVE)),
-        "readers_of_a_prediction": ("agent/tools.py",),
+        # The investigation agent was the only reader outside this
+        # package and has been deleted. Nothing reads a prediction now,
+        # which is a STRONGER statement of the same rule, not a gap.
+        "readers_of_a_prediction": (),
         "alert_path_imports_this_package": False,
         "why": (
             "an ACTIVE model in this phase is ACTIVE_SHADOW: it may be read "
-            "by an agent investigation and shown on a page, and no alert "
+            "and shown on a page, and no alert "
             "threshold, card or message changes because of it. "
             "ACTIVE_PRODUCTION would be the decision that costs somebody a "
             "notification, and it is refused here rather than switched off"),

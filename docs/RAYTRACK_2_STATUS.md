@@ -94,13 +94,16 @@ them runs the lot. From `/health`:
 | `autonomous_worker` | `AUTONOMOUS_ENGINE` (**on**) | HEALTHY | 1,579 |
 | `patterns_worker` | `AUTONOMOUS_PATTERNS` (**on**) | HEALTHY | 16 |
 | `learning_worker` | `LEARNING` (**on**) | HEALTHY | 278 |
-| `agent_worker` | `AGENT_ENABLED` (off) | HEALTHY | 212 |
+| `agent_worker` | `AGENT_ENABLED` (off) | ~~HEALTHY~~ | **DELETED** |
 
-`AGENT_ENABLED` is the one that defaults OFF, and it reports enabled — so
-it was switched on deliberately at some point.
+`AGENT_ENABLED` was the one that defaults OFF, and it reported enabled —
+so it had been switched on deliberately at some point. **It was deleted
+entire on 2026-09-30**: the package, its dashboard API, its two pages, its
+two alert categories and its four tables. Remove `AGENT_ENABLED` from
+Railway; nothing reads it now.
 
 **What is off is the OUTPUT, not the work.** `autonomous.alerts_open` is
-False (`AUTONOMOUS_ALERTS` unset), the agent is in SHADOW, 0 of 70
+False (`AUTONOMOUS_ALERTS` unset), 0 of 70
 patterns are ACTIVE, and no alert reads a learning model. So the system
 looks off from Telegram and from every card, which is exactly why it was
 remembered as off. It is reading, investigating and writing all day.
@@ -122,7 +125,7 @@ prune, and the volume it filled is the volume that broke tracking.
 
 **Turning it off would not touch the radar.** Verified, not assumed:
 `services/radar.py`, `data/universe.py` and `services/wallet_alpha.py`
-import nothing from `autonomous/`, `learning/`, `agent/` or `patterns/`;
+import nothing from `autonomous/`, `learning/` or `patterns/`;
 the `deployments` feed the radar reads is written by `deploy_worker`
 through `data/deploy_store.py`, which has no AI switch in it. The one
 real coupling is the other way: `learning`'s `build:event` job reads

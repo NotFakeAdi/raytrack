@@ -63,8 +63,6 @@ import CaseLab from "./pages/CaseLab";
 import AssessmentOutcomes from "./pages/AssessmentOutcomes";
 import AxisCoverage from "./pages/AxisCoverage";
 import Nansen from "./pages/Nansen";
-import AgentInvestigations from "./pages/AgentInvestigations";
-import AgentWorkspace from "./pages/AgentWorkspace";
 import Ops from "./pages/Ops";
 import OpsIncidents from "./pages/OpsIncidents";
 import OpsQA from "./pages/OpsQA";
@@ -183,10 +181,6 @@ const router = createBrowserRouter([
       // provider, and grouping it under learning would suggest it feeds
       // only the model layer when it feeds scans and wallets too.
       { path: "nansen", element: <Nansen /> },
-      // Under Autonomous: the agent reads what the engine recorded and
-      // concludes about it, which is the same subsystem seen one layer up.
-      { path: "agent/investigations", element: <AgentInvestigations /> },
-      { path: "agent/investigation", element: <AgentWorkspace /> },
       // Operations. Its own branch, like every optional layer: nothing
       // above depends on it, and these pages reach only /admin/api/ops.
       { path: "ops", element: <Ops /> },

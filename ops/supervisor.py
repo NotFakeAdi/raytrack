@@ -4,7 +4,7 @@
 reads counters that other layers already keep, compares them with
 thresholds written down here, and either raises an incident or resolves
 one. There is no model in this file and there is no judgement call in it,
-which is the §42 boundary -- the agent reasons about evidence, the
+which is the §42 boundary -- the engine reasons about evidence, the
 supervisor does not reason at all.
 
 **Observation costs nothing.** §38: the operations layer must not create
@@ -109,12 +109,6 @@ def _observe_workers() -> list:
 @safe([])
 def _observe_leases() -> list:
     out = []
-    n = PB._agent_stale()
-    if n:
-        out.append(_find("STALE_LEASE", "agent_worker", c.SEV_MEDIUM,
-                         f"{n} agent investigation(s) held by a dead lease",
-                         playbook="expire_agent_leases",
-                         detail={"stale": n}))
     n = PB._engine_stale()
     if n:
         out.append(_find("STALE_LEASE", "autonomous_worker", c.SEV_MEDIUM,

@@ -66,7 +66,7 @@ product, eventually, after parity.
 | `autonomous/` | investigation queue + checkpoints | **PARTIAL** | Token Watch, radar | yes | **no** | The engine is reusable as the Radar/evaluation worker. `autonomous_checkpoints` needs the retention now shipped. |
 | `learning/` | PIT examples, outcomes, shadow models | **YES** | §70 | yes | **no** | §70: feed the EXISTING system. Do not build a second pipeline. 39 endpoints, 21 uncalled — move out of primary nav, keep the backend. |
 | `nansen/` | optional paid enrichment | **OPTIONAL** | wallet labels | yes | **no** | §72: must remain optional and off by default. |
-| `agent/` | bounded investigations | **YES** | §40 Investigate | yes | **no** | §71: the agent stays the investigation layer. |
+| `agent/` | bounded investigations | — | — | — | **DELETED 2026-09-30** | Switched off and removed on request: SHADOW was the only mode it ever ran in, nothing could read its verdicts, and the DEX radar replaced what it was for. Its 4 tables are dropped by `schema.DROPPED_TABLES`. |
 | `ops/` | routing, supervision, self-repair, QA | **YES — core** | §58, §68, §69 | yes | **no** | The new workers register here. Do not build a second supervisor. |
 | `ai/` | legacy model layer | **NO** | — | — | **yes, later** | See section 1 above. Already optional. Move to `legacy/`. |
 | `dashboard/web` (Vite SPA) | current admin dashboard | **transitional** | `web-next` | — | **after parity** | §43: keep as the rollback path until the Next dashboard reaches parity. |
@@ -97,7 +97,6 @@ Full detail: `API_USAGE_MATRIX.md`. The headline:
 | `dashboard/ops_api.py` | 18 | 6 |
 | `dashboard/patterns_api.py` | 16 | 4 |
 | `dashboard/nansen_api.py` | 6 | 4 |
-| `dashboard/agent_api.py` | 6 | 1 |
 
 This is precisely the §65 complaint — "200 APIs where the product uses a tiny
 fraction of them without knowing why" — now measured instead of suspected.
@@ -108,7 +107,7 @@ caller at all.
 trusted:
 
 1. `/admin/api` is a prefix of `/admin/api/ops`, so matching in declaration
-   order mis-keyed every ops, learning, nansen, agent, patterns and
+   order mis-keyed every ops, learning, nansen, patterns and
    autonomous route. Longest prefix now wins.
 2. Matching whole files counted `nav.ts` — which lists *page* paths like
    `"ops/incidents"` — as an API caller. Call sites are now extracted from

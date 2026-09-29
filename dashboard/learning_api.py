@@ -38,7 +38,7 @@ def _auth(authorization: str | None) -> None:
 
 
 def _doc(note: str, /, **fields) -> dict:
-    # POSITIONAL-ONLY, and it is load-bearing. `nansen_api` and `agent_api`
+    # POSITIONAL-ONLY, and it is load-bearing. `nansen_api`
     # carry the same marker because a route that splats a dict carrying its
     # own `note` key -- `worker.health()` does, and so does every lifecycle
     # step -- collides during ARGUMENT BINDING, before any body runs, and

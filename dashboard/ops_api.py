@@ -70,7 +70,7 @@ def _operator(header: str | None) -> str:
 def _doc(note: str, /, **fields) -> dict:
     """`note` is POSITIONAL-ONLY: several health blocks carry one of
     their own, and binding theirs here 500s the route during argument
-    binding -- the failure the agent and Nansen routers both hit."""
+    binding -- the failure the Nansen router hit."""
     layer_note = fields.pop("note", None)
     out = {"ok": True, "enabled": c.enabled(),
            "why_off": None if c.enabled() else (

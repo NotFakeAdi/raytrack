@@ -294,11 +294,6 @@ def mounted_paths() -> set:
         except Exception:                                    # noqa: BLE001
             pass
         try:
-            from dashboard.agent_api import router as g
-            out.append(g)
-        except Exception:                                    # noqa: BLE001
-            pass
-        try:
             from dashboard.ops_api import router as h
             out.append(h)
         except Exception:                                    # noqa: BLE001
@@ -413,7 +408,7 @@ def semantic() -> dict:
         out["checked"] += 1
         pre = got.get("prefix")
         for a in got.get("apis") or []:
-            # A page with a module-level prefix (`const API = "/agent"`)
+            # A page with a module-level prefix (`const API = "/ops"`)
             # writes some paths whole and some relative to it. Either
             # resolution counts: guessing which one a literal meant would
             # turn a working page into a P1 finding.

@@ -19,7 +19,7 @@ works exactly as it did.
 
 **DECISION is not DELIVERY.** "This is interesting" is produced by the layers
 that always produced it (`audit/watch.py`, `services/deploy_intel.py`,
-`autonomous/decisions.py`, `agent/plan.py`). "Who hears about it" is produced
+`autonomous/decisions.py`). "Who hears about it" is produced
 here. Merging them is how a threshold change became a routing change: the
 deployment layer had `will_send` deciding delivery inside the scorer, so the
 only way to quieten a noisy room was to blind the scorer.
@@ -82,22 +82,24 @@ outside `ops/` called `delivery.dispatch`** -- every wallet, deployment and
 autonomous category was routeable and silent. LIVE/DECLARED is derived from
 `producers.WIRED` now, and a test compares the two in both directions.
 
-Five hooks, each at the ONE place its subsystem records the thing that
-already happened, installed by `app._install_producers`:
+Four hooks, each at the ONE place its subsystem records the thing that
+already happened, installed by `app._install_producers`. There were five:
+the investigation agent owned INVESTIGATION_RESULT and ALERT_CANDIDATE, and
+when it was deleted both categories went with it rather than being left
+routeable and unproducible.
 
 | Hook | Where | Categories |
 |---|---|---|
 | `data.record.ON_ALERT` | after `watch_alert` writes the row | WHALE_BUY, FRESHIE_BUY, DORMANT_REENTRY, LARGE_SELL, CONVICTION |
 | `services.deploy_worker.ON_SENT` | after `funnel.SENT` | NEW_DEPLOYMENT, HIGH_VALUE_DEPLOYER, DEPLOYER_REPETITION |
-| `agent.worker.ON_COMPLETE` | after `memory.store` | INVESTIGATION_RESULT, ALERT_CANDIDATE |
 | `learning.dataset.ON_ASSESSED` | after `scan.store` | FAVORABLE_EVIDENCE |
 | `app._autonomous_alert_sink` | after the ledger and the admin card | the engine's reasons: clusters, funding, liquidity, behaviour, outcomes, deployments, the three wallet kinds |
 
 Rules that hold for all of them:
 
-- **A hook, never an import.** `data/`, `services/`, `agent/` and
-  `learning/` must not depend on `ops/`, which already depends on two of
-  them. A test asserts none of the four imports it.
+- **A hook, never an import.** `data/`, `services/` and `learning/` must
+  not depend on `ops/`, which already depends on two of them. A test
+  asserts none of the three imports it.
 - **At the WRITER, not the caller.** `watch_alert` has three call sites in
   `app.py`; a caller-side hook would be missing from one within a month.
 - **After delivery, never before.** The deployment hook fires past
@@ -167,7 +169,9 @@ lives. Do not put it back on the home page.
 
 ## Sidebar budget
 
-Five groups, at most four primary entries each, no two pages sharing a title.
+Five groups, at most FIVE primary entries each (the budget `ops/qa.py`
+defines and `tests.py` reads -- one number, not two), no two pages sharing
+a title.
 `test_the_sidebar_is_small_and_nothing_became_unreachable` measures it. Every
 non-primary page belongs to a `WORKSPACES` entry and is rendered as a tab by
 `App.tsx`, so **no page component knows it is in a workspace** and joining one

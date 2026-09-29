@@ -83,7 +83,7 @@ check afterwards that reads the new state back:
 | Problem | Action | Proven by |
 |---|---|---|
 | a worker task is not running | restart it | the task is running again |
-| agent/engine leases held by a dead worker | expire them | no stale lease remains |
+| engine leases held by a dead worker | expire them | no stale lease remains |
 | a QA job claimed by a runner that vanished | requeue it | nothing is abandoned |
 | delivery rows claimed and never settled | settle them | nothing is stranded |
 | a scan open since a previous process | close it | none open over an hour |

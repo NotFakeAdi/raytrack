@@ -79,29 +79,6 @@ def _verify_worker(ctx: dict) -> dict:
                     f"the task is still {row.get('task')}: {row.get('why')}")}
 
 
-async def _expire_agent_leases(ctx: dict) -> dict:
-    from agent import memory
-    n = memory.expire(_now())
-    return {"ok": True, "freed": int(n or 0),
-            "why": f"expired {int(n or 0)} agent lease(s)"}
-
-
-def _agent_stale() -> int:
-    from data import engine
-    from agent import contract as ac
-    return int(engine.scalar(
-        "SELECT COUNT(*) FROM agent_investigations WHERE status=? "
-        "AND lease_until IS NOT NULL AND lease_until < ?",
-        (ac.RUNNING, _now()), default=0) or 0)
-
-
-def _verify_agent_leases(ctx: dict) -> dict:
-    n = _agent_stale()
-    return {"ok": n == 0,
-            "why": (f"no stale agent leases remain" if n == 0 else
-                    f"{n} agent lease(s) are still expired and held")}
-
-
 async def _expire_engine_leases(ctx: dict) -> dict:
     from autonomous import investigations as INV
     n = INV.expire(older_than_s=0, limit=200, now=_now())
@@ -350,13 +327,6 @@ PLAYBOOKS: dict = {
         "run": _restart_worker, "verify": _verify_worker,
         "severity": c.SEV_HIGH,
     },
-    "expire_agent_leases": {
-        "kind": REPAIR, "automatic": "stale lease recovery",
-        "issue": "agent investigations are held by a worker that died",
-        "action": "expire the stale leases so the rows requeue",
-        "run": _expire_agent_leases, "verify": _verify_agent_leases,
-        "severity": c.SEV_MEDIUM, "subsystem": "agent_worker",
-    },
     "expire_engine_leases": {
         "kind": REPAIR, "automatic": "stale lease recovery",
         "issue": "engine investigations are held by a worker that died",
@@ -567,8 +537,6 @@ def _state_of(subsystem: str, ctx: dict) -> str:
     """A short readable state for the ledger's before/after columns."""
     if subsystem in REG.WORKERS:
         return _worker_state(subsystem)
-    if subsystem == "agent_worker":
-        return f"stale_leases={_agent_stale()}"
     if subsystem == "autonomous_worker":
         return f"stale_leases={_engine_stale()}"
     if subsystem == "notification_delivery":

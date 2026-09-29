@@ -192,13 +192,13 @@ def observe(name: str) -> dict:
 
 
 # How long a worker may go without a pass before it is STALE. Generous,
-# and per worker: the agent polls every 60s, the QA worker every six
+# and per worker: the follow-up worker polls every 60s, the QA worker every six
 # hours, and one ceiling over both would either miss the first or cry wolf
 # about the second.
 STALE_AFTER = {
     "followup_worker": 900, "deploy_worker": 1800, "backfill_worker": 1800,
     "autonomous_worker": 1800, "patterns_worker": 7200,
-    "learning_worker": 7200, "nansen_worker": 7200, "agent_worker": 900,
+    "learning_worker": 7200, "nansen_worker": 7200,
     "ops_worker": 900,
 }
 

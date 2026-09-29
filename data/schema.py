@@ -28,7 +28,30 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 40
+SCHEMA_VERSION = 41
+
+# Tables a deleted subsystem left behind.
+#
+# Removing a table from TABLES stops it being CREATED; it does not remove the
+# one already on the volume, and four abandoned tables full of rows is exactly
+# the kind of thing that fills a disk quietly. So a deletion names its tables
+# here and `migrate.migrate()` drops them on the next boot.
+#
+# DROP IF EXISTS is idempotent and costs nothing once the table is gone, so
+# there is no marker to keep in step. It can still FAIL -- freeing space in
+# SQLite is a transaction and a transaction needs journal room, which is the
+# lesson `data-store.md` records -- so migrate treats a refusal as an error to
+# report and carries on rather than failing the boot.
+DROPPED_TABLES = (
+    # The investigation agent, deleted entire. It read what the bot had
+    # already recorded and wrote a verdict nothing was allowed to act on:
+    # SHADOW was the only mode it ever ran in, no alert could read it, and
+    # the DEX radar replaced what it was for.
+    "agent_evaluations",        # child rows first; SQLite does not care,
+    "agent_evidence",           # but a reader following the FKs will
+    "agent_tool_calls",
+    "agent_investigations",
+)
 
 
 # --------------------------------------------------------------- reference --
@@ -2091,140 +2114,11 @@ CREATE TABLE IF NOT EXISTS nansen_reconciliations (
 )"""
 
 
-# ---------------------------------------------------------------- agent ----
 #
 # Three tables, and §32 asked for the smallest practical set. A decision is
 # a COLUMN on the investigation rather than a table of its own: there is
 # exactly one decision per investigation and a separate table would only
 # add a join and the possibility of two.
-
-# One investigation. `run_key` is what makes a repeat idempotent -- the same
-# subject at the same reference time under the same agent version is the
-# same investigation, and asking twice returns the first rather than
-# writing a rival.
-TABLES["agent_investigations"] = """
-CREATE TABLE IF NOT EXISTS agent_investigations (
-  id             PK_,
-  run_key        TEXT_ NOT NULL UNIQUE,
-  chain          TEXT_ NOT NULL,
-  subject_type   TEXT_ NOT NULL,
-  subject_id     TEXT_ NOT NULL,
-  reference_ts   INT_ NOT NULL,
-  is_historical  BOOL_ NOT NULL DEFAULT 0,
-  trigger        TEXT_ NOT NULL,
-  mode           TEXT_ NOT NULL,
-  agent_version  INT_ NOT NULL,
-  status         TEXT_ NOT NULL,
-  decision       TEXT_,
-  why            TEXT_,
-  coverage       REAL_,
-  -- The five columns that make a decision auditable without opening the
-  -- evidence: how much was read, how much could not be, whether the
-  -- self-check held, and what it cost.
-  facts_total    INT_,
-  facts_unknown  INT_,
-  conflicts      INT_,
-  self_check_ok  BOOL_,
-  self_check     JSON_,
-  budget         JSON_,
-  triage         JSON_,
-  gaps           JSON_,
-  summary        JSON_,
-  engine_verdict JSON_,
-  -- Set only when the outcome layer later has something to say. An
-  -- investigation with no outcome is not a wrong investigation.
-  outcome_status TEXT_,
-  outcome        JSON_,
-  attempts       INT_ NOT NULL DEFAULT 0,
-  lease_until    INT_,
-  created_at     INT_ NOT NULL,
-  started_at     INT_,
-  completed_at   INT_,
-  updated_at     INT_ NOT NULL
-)"""
-
-# One row per tool call ATTEMPT, including the refused and the coalesced.
-# A log of only the successful calls could not answer "why did this
-# investigation stop", which is the question it exists for.
-TABLES["agent_tool_calls"] = """
-CREATE TABLE IF NOT EXISTS agent_tool_calls (
-  id             PK_,
-  investigation_id INT_ NOT NULL,
-  seq            INT_ NOT NULL,
-  tool           TEXT_ NOT NULL,
-  state          TEXT_ NOT NULL,
-  args           JSON_,
-  facts          INT_,
-  ms             INT_,
-  why            TEXT_,
-  created_at     INT_ NOT NULL
-)"""
-
-# The facts themselves, one row each, with the provenance that makes them
-# checkable. `role` is supporting / adverse / unknown / context, and an
-# UNKNOWN fact is stored as a row rather than as an absence -- an absent
-# row and an unreadable one are different findings and a reader must be
-# able to tell.
-TABLES["agent_evidence"] = """
-CREATE TABLE IF NOT EXISTS agent_evidence (
-  id             PK_,
-  investigation_id INT_ NOT NULL,
-  role           TEXT_ NOT NULL,
-  fact           TEXT_ NOT NULL,
-  value_num      REAL_,
-  value_text     TEXT_,
-  source         TEXT_ NOT NULL,
-  record         TEXT_,
-  data_state     TEXT_ NOT NULL,
-  reference_ts   INT_,
-  observed_at    INT_,
-  knowledge_ts   INT_,
-  sample         INT_,
-  why            TEXT_,
-  detail         JSON_,
-  created_at     INT_ NOT NULL
-)"""
-
-
-# One evaluation of one investigation at one horizon. ADDITIVE, rather than
-# rewriting the investigation row over and over: the decision is immutable
-# and an evaluation is a separate fact about what followed it, so the two
-# cannot be confused and a re-read cannot quietly change what was said.
-#
-# A MATURE row is never recomputed. Once the window has closed the answer
-# cannot improve, and a measurement that moved afterwards would not be a
-# measurement of that window.
-TABLES["agent_evaluations"] = """
-CREATE TABLE IF NOT EXISTS agent_evaluations (
-  -- No surrogate id. The composite key IS the identity (one measurement of
-  -- one investigation at one horizon), and a `PK_` beside it is a second
-  -- primary key, which SQLite refuses outright.
-  investigation_id INT_ NOT NULL,
-  chain          TEXT_ NOT NULL,
-  subject_type   TEXT_ NOT NULL,
-  subject_id     TEXT_ NOT NULL,
-  -- Copied onto the row on purpose. A report must not change meaning
-  -- because the investigation's decision vocabulary changed later, and a
-  -- join would let it.
-  decision       TEXT_ NOT NULL,
-  metric         TEXT_ NOT NULL,
-  horizon        TEXT_ NOT NULL,
-  value          REAL_,
-  reference      REAL_,
-  observed       REAL_,
-  sample         INT_,
-  denominator    TEXT_ NOT NULL,
-  source         TEXT_ NOT NULL,
-  maturity       TEXT_ NOT NULL,
-  data_state     TEXT_ NOT NULL,
-  reference_ts   INT_ NOT NULL,
-  due_ts         INT_,
-  outcome_ts     INT_,
-  evaluated_at   INT_ NOT NULL,
-  evaluator_version INT_ NOT NULL DEFAULT 1,
-  PRIMARY KEY (investigation_id, metric, horizon)
-)"""
-
 
 # ------------------------------------------ the model lifecycle (v37) ------
 #
@@ -2330,7 +2224,7 @@ CREATE TABLE IF NOT EXISTS learning_dataset_members (
 # "who approved this and what did they see" is the whole question this
 # table exists to answer. `gates` is the gate report as it stood at the
 # moment of the action, copied rather than joined, for the same reason
-# `agent_evaluations` copies the decision.
+# a promotion copies the gate report.
 TABLES["learning_promotions"] = """
 CREATE TABLE IF NOT EXISTS learning_promotions (
   id           PK_,
@@ -2979,19 +2873,6 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_ncall_at ON nansen_calls(created_at)",
     "CREATE INDEX IF NOT EXISTS ix_nrecon_subject ON nansen_reconciliations(chain, subject, field)",
     "CREATE INDEX IF NOT EXISTS ix_nrecon_state ON nansen_reconciliations(state, computed_at)",
-    # The agent. Each one serves a query the queue or the dashboard makes.
-    "CREATE INDEX IF NOT EXISTS ix_aginv_subject ON agent_investigations(chain, subject_id, reference_ts)",
-    "CREATE INDEX IF NOT EXISTS ix_aginv_status ON agent_investigations(status, created_at)",
-    "CREATE INDEX IF NOT EXISTS ix_aginv_decision ON agent_investigations(decision, created_at)",
-    "CREATE INDEX IF NOT EXISTS ix_aginv_trigger ON agent_investigations(trigger, created_at)",
-    "CREATE INDEX IF NOT EXISTS ix_aginv_outcome ON agent_investigations(outcome_status, completed_at)",
-    "CREATE INDEX IF NOT EXISTS ix_aginv_lease ON agent_investigations(status, lease_until)",
-    "CREATE INDEX IF NOT EXISTS ix_agcall_inv ON agent_tool_calls(investigation_id, seq)",
-    "CREATE INDEX IF NOT EXISTS ix_agev_inv ON agent_evidence(investigation_id, role)",
-    "CREATE INDEX IF NOT EXISTS ix_agev_fact ON agent_evidence(fact, created_at)",
-    "CREATE INDEX IF NOT EXISTS ix_ageval_inv ON agent_evaluations(investigation_id, maturity)",
-    "CREATE INDEX IF NOT EXISTS ix_ageval_decision ON agent_evaluations(decision, metric, horizon)",
-    "CREATE INDEX IF NOT EXISTS ix_ageval_mature ON agent_evaluations(maturity, reference_ts)",
     "CREATE INDEX IF NOT EXISTS ix_wallets_chain ON wallets(chain)",
     "CREATE INDEX IF NOT EXISTS ix_tokens_chain ON tokens(chain)",
     "CREATE INDEX IF NOT EXISTS ix_tx_chain_ts ON transactions(chain, ts)",

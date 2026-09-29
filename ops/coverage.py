@@ -130,11 +130,6 @@ def by_area(now: int | None = None) -> dict:
     """The things that are not per chain: queues, cohorts, the engine."""
     now = int(now or _now())
     try:
-        from agent import contract as ac
-        agent_on = ac.enabled()
-    except Exception:                                        # noqa: BLE001
-        agent_on = False
-    try:
         import os
         engine_on = (os.getenv("AUTONOMOUS_ENGINE", "") or "").strip() \
             in ("1", "on", "true", "yes")
@@ -149,9 +144,6 @@ def by_area(now: int | None = None) -> dict:
             "events", _latest("autonomous_events", "observed_at",
                               "event_type LIKE ?", ("%POOL%",)),
             enabled=engine_on, now=now),
-        "investigations": _state(
-            "investigations", _latest("agent_investigations", "created_at"),
-            enabled=agent_on, now=now),
         "engine_investigations": _state(
             "investigations", _latest("autonomous_investigations",
                                       "created_at"),

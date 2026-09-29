@@ -103,6 +103,42 @@ def prune_learning_outcomes(days: int = OUTCOME_DAYS) -> int:
     return int(n)
 
 
+def drop_retired_tables() -> list:
+    """Remove the tables a deleted subsystem left behind.
+
+    Taking a table out of `schema.TABLES` stops it being CREATED and does
+    exactly nothing to the one already on the volume. Deleting the
+    investigation agent left four tables full of rows with no code able to
+    read them, bound them or ever mention them again -- and "the table
+    nobody bounded" is the category this whole module exists for. An
+    orphaned one is the worst case of it, because no future reader will
+    even know to look.
+
+    NOT IN `migrate.py`, deliberately. A migration runs on every boot, and
+    a destructive verb on the boot path is one bad edit away from wiping
+    production -- `test_the_schema_actually_builds_and_migrations_are_repeatable`
+    forbids one there and is right to. Deletion already lives here, this
+    runs on the reclaim path rather than the boot path, and it says what it
+    did.
+
+    `DROP TABLE IF EXISTS` is idempotent and free once the table is gone,
+    so there is no marker to keep in step -- unlike the emergency drop
+    below, which destroys live data and must never run twice.
+    """
+    from . import schema
+    out = []
+    for name in getattr(schema, "DROPPED_TABLES", ()):
+        try:
+            engine.execute(f"DROP TABLE IF EXISTS {name}", write=True)
+            out.append(name)
+        except Exception as e:                               # noqa: BLE001
+            # A store with no journal room cannot drop anything. Reported,
+            # never raised: the reclaim pass that would free that room is
+            # the same pass, and failing it here would strand the store.
+            out.append(f"{name}: {type(e).__name__}")
+    return out
+
+
 def run_all() -> dict:
     """Every retention policy, once. What the worker calls.
 
@@ -113,7 +149,8 @@ def run_all() -> dict:
     from . import usage
     return {"checkpoints": prune_checkpoints(),
             "learning_outcomes": prune_learning_outcomes(),
-            "api_usage": usage.prune()}
+            "api_usage": usage.prune(),
+            "retired_tables": drop_retired_tables()}
 
 
 # --------------------------------------------------------------- rescue ---

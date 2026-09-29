@@ -347,7 +347,7 @@ fitting.
 walks every .py whose path does not contain "learning" and fails on a SELECT
 from `learning_predictions`; a `model_lab_api.py` would be a correct-looking
 module that broke the isolation test. `_doc` there is now
-`def _doc(note, /, **fields)` for the same reason the Nansen and agent
+`def _doc(note, /, **fields)` for the same reason the Nansen
 routers are -- every lifecycle step splats a dict carrying its own `note`.
 
 **`pct()` SIGNS its input**; it is for deltas. A feature family that was 100%

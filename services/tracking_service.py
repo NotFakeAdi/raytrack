@@ -568,7 +568,8 @@ def _wallet_events(sub: dict, since: int) -> list[dict]:
     if not (wanted & set(_LABEL_EVENTS.values())):
         return []
     rows = datastore.engine.query(
-        "SELECT id, wallet, kind, labels, buy_usd, ts, payload FROM watch_events "
+        "SELECT id, wallet, kind, labels, buy_usd, ts, payload, tx_hash "
+        "FROM watch_events "
         "WHERE chain=? AND token=? AND ts>? ORDER BY ts LIMIT 40",
         (sub["chain"], sub["token"], since)) or []
     # The cap each buy was made at, from the alert row the alert path wrote
@@ -589,10 +590,11 @@ def _wallet_events(sub: dict, since: int) -> list[dict]:
         why = ((datastore.engine.decode(r.get("payload")) or {})
                .get("reasons") or [None])[0]
         for name in sorted(hits & wanted):
+            # One watch_event is one transaction, so the card can link it.
             out.append({"event": name, "wallet": r["wallet"],
                         "usd": r.get("buy_usd"), "ts": r["ts"],
                         "side": "buy", "mcap": caps.get(r.get("id")),
-                        "why": why})
+                        "why": why, "sig": r.get("tx_hash")})
     return out
 
 
@@ -615,7 +617,7 @@ def _trade_events(sub: dict, since: int) -> list[dict]:
                        or THRESHOLDS["reduce_pct"]["default"])
 
     rows = datastore.engine.query(
-        "SELECT wallet, side, qty, usd, price_usd, ts FROM trades "
+        "SELECT wallet, side, qty, usd, price_usd, ts, tx_hash FROM trades "
         "WHERE chain=? AND token=? AND ts>? ORDER BY ts LIMIT 80",
         (sub["chain"], sub["token"], since))
     if not rows:
@@ -625,13 +627,23 @@ def _trade_events(sub: dict, since: int) -> list[dict]:
     for r in rows:
         w = by_wallet.setdefault(r["wallet"], {"bought": 0.0, "sold": 0.0,
                                                "sold_qty": 0.0, "bought_qty": 0.0,
-                                               "price": None, "ts": r["ts"]})
+                                               "price": None, "ts": r["ts"],
+                                               "buy_sigs": set(),
+                                               "sell_sigs": set()})
+        # PER SIDE, and a set. This loop SUMS up to eighty trades into one
+        # row, and "the transaction" for a row that is six of them does not
+        # exist -- linking one of the six would be a claim the data does
+        # not support. One hash survives only where there was one trade.
         if r["side"] == "buy":
             w["bought"] += float(r.get("usd") or 0)
             w["bought_qty"] += float(r.get("qty") or 0)
+            if r.get("tx_hash"):
+                w["buy_sigs"].add(r["tx_hash"])
         else:
             w["sold"] += float(r.get("usd") or 0)
             w["sold_qty"] += float(r.get("qty") or 0)
+            if r.get("tx_hash"):
+                w["sell_sigs"].add(r["tx_hash"])
         px = r.get("price_usd") or ((float(r["usd"]) / float(r["qty"]))
                                     if r.get("usd") and r.get("qty") else None)
         if px:
@@ -651,6 +663,8 @@ def _trade_events(sub: dict, since: int) -> list[dict]:
         # over a bare address left the reader to guess what $2.5k was.
         after = max(0.0, float(pos.get("qty") or 0))
         before = max(0.0, after - w["bought_qty"] + w["sold_qty"])
+        only = lambda sigs: next(iter(sigs)) if len(sigs) == 1 else None
+        buy_sig, sell_sig = only(w["buy_sigs"]), only(w["sell_sigs"])
         ctx = {"qty_before": before, "qty_after": after,
                "value_before": before * w["price"] if w["price"] else None,
                "value_after": after * w["price"] if w["price"] else None,
@@ -663,10 +677,12 @@ def _trade_events(sub: dict, since: int) -> list[dict]:
             # was not the entry -- the same test conviction scoring uses.
             if "dca" in wanted and (pos.get("buys") or 0) > 1:
                 out.append({"event": "dca", "wallet": wallet, "side": "buy",
-                            "usd": w["bought"], "ts": w["ts"], **ctx})
+                            "usd": w["bought"], "ts": w["ts"],
+                            "sig": buy_sig, **ctx})
             if "wallet_add" in wanted and w["bought"] >= add_usd:
                 out.append({"event": "wallet_add", "wallet": wallet, "side": "buy",
-                            "usd": w["bought"], "ts": w["ts"], **ctx})
+                            "usd": w["bought"], "ts": w["ts"],
+                            "sig": buy_sig, **ctx})
 
         if w["sold"] > 0 or w["sold_qty"] > 0:
             if closed and float(pos.get("qty") or 0) <= 0:
@@ -674,7 +690,8 @@ def _trade_events(sub: dict, since: int) -> list[dict]:
                     if name in wanted:
                         out.append({"event": name, "wallet": wallet, "side": "sell",
                                     "usd": w["sold"] or None, "ts": w["ts"],
-                                    "share": 100.0, **ctx})
+                                    "share": 100.0, "sig": sell_sig,
+                                    **ctx})
             else:
                 # The share sold is a QUANTITY ratio against what is left plus
                 # what went out. Proceeds over cost is a return, not a share --
@@ -684,12 +701,13 @@ def _trade_events(sub: dict, since: int) -> list[dict]:
                 if "sell" in wanted:
                     out.append({"event": "sell", "wallet": wallet, "side": "sell",
                                 "usd": w["sold"] or None, "share": share,
-                                "ts": w["ts"], **ctx})
+                                "ts": w["ts"], "sig": sell_sig, **ctx})
                 if ("wallet_reduce" in wanted and share is not None
                         and share >= reduce_pct):
                     out.append({"event": "wallet_reduce", "wallet": wallet,
                                 "side": "sell", "usd": w["sold"] or None,
-                                "share": share, "ts": w["ts"], **ctx})
+                                "share": share, "ts": w["ts"],
+                                "sig": sell_sig, **ctx})
     return out
 
 
@@ -799,8 +817,20 @@ def _position_cross(sub: dict, market: dict | None) -> list[dict]:
     for r in rows:
         usd = float(r["qty"] or 0) * float(price)
         if usd >= limit and r["wallet"] not in seen:
+            # `position_usd`, NEVER `usd`. On every other event in this
+            # module `usd` is MONEY THAT MOVED -- what the wallet paid or
+            # took out -- and the card renders it as "bought $X". This is
+            # the value of what the wallet HOLDS. A wallet that put in $3k
+            # and rode it to $146k crosses at $146k having bought nothing
+            # in this window at all.
+            #
+            # Reported live with a screenshot: a card reading "12 new buys
+            # · net +$606k" over twelve position crossings, and rows saying
+            # "0x838c…4ab9 bought $146k" about a holding. Two different
+            # facts sharing one key is what let that happen, so they do not
+            # share one any more.
             out.append({"event": "position_cross", "wallet": r["wallet"],
-                        "usd": usd, "limit": limit})
+                        "position_usd": usd, "limit": limit})
     return out
 
 

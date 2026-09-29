@@ -16,6 +16,39 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.250",
+        "headline": "Tracking cards: every wallet links out, and a holding "
+                    "is no longer called a purchase",
+        "fixed": [
+            "<b>“Position crosses” was reporting a holding as a buy.</b> "
+            "A card reading “12 new buys · net +$606k” was twelve wallets "
+            "whose <i>bags</i> crossed a threshold — not twelve purchases, "
+            "and not $606k of anything spent. A wallet that put in $3k and "
+            "rode it to $146k was printed as having bought $146k. It now "
+            "reads “now holds $146k (over $10.0k)”, and a crossing is "
+            "counted separately from money that actually moved.",
+            "<b>A card of nothing but crossings no longer claims a net.</b> "
+            "“net +$0” reads as a day of balanced trading rather than as no "
+            "trade seen at all.",
+        ],
+        "added": [
+            "<b>Every wallet on a tracking card links to the explorer.</b> "
+            "The full address is still there to tap and copy; the link sits "
+            "beside it, labelled with where it goes — etherscan.io, "
+            "basescan.org, bscscan.com, gmgn.ai on Solana.",
+            "<b>And a link to the transaction, where there is one.</b> A "
+            "single buy links its tx. A row that merged six trades does not "
+            "offer one, and a position crossing has no transaction behind "
+            "it at all.",
+        ],
+        "changed": [
+            "<b>Ethereum and Base links now open Etherscan and Basescan</b> "
+            "rather than Blockscout, which this bot reads for data because "
+            "it needs no key — but which goes down often enough that it is "
+            "the wrong place to send somebody.",
+        ],
+    },
+    {
         "version": "2026.09.25.249",
         "headline": "The investigation agent is gone",
         "removed": [

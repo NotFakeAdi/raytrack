@@ -4813,8 +4813,11 @@ def test_a_scan_card_values_one_holding_once():
                           "usdTotal": 190000, "positionCount": 1,
                           "positions": [], "txCount": 5, "txExact": True,
                           "nativeSol": 0}, 0, 9)
+    # Etherscan since .250, not Blockscout: the keyless API stayed
+    # Blockscout, the link a PERSON taps did not. What this pins is
+    # unchanged -- the right chain's explorer, never another chain's.
     check("a scan holder card opens the right chain's explorer",
-          "eth.blockscout.com/address/0xabc" in card, True)
+          "etherscan.io/address/0xabc" in card, True)
     check("and never Solscan", "solscan.io" in card, False)
 
 
@@ -5958,16 +5961,17 @@ def test_a_chain_is_a_row_and_every_row_is_complete():
         "gmgn": None, "token": {}, "usdKnown": True, "usdTotal": 1_200_000,
         "nativeSymbol": "ETH"})
     check("an Ethereum card opens Ethereum's explorer",
-          "eth.blockscout.com/tx/0xabc" in eth, True)
+          "etherscan.io/tx/0xabc" in eth, True)
     check("and Ethereum's chart", "dexscreener.com/ethereum/0xbeef" in eth, True)
-    check("and never Base's", "base.blockscout.com" in eth, False)
+    check("and never Base's", "basescan.org" in eth, False)
     check("nor Solana's", "solscan.io" in eth, False)
 
     # The renderer holds no chain strings of its own any more. This is the
     # guard that would have caught the original bug: a per-chain URL written
     # at a call site instead of read from the registry.
     src = inspect.getsource(render)
-    for host in ("solscan.io", "blockscout.com", "gmgn.ai/sol"):
+    for host in ("solscan.io", "blockscout.com", "gmgn.ai/sol",
+                 "etherscan.io", "basescan.org", "bscscan.com"):
         check(f"render.py no longer hardcodes {host} in the alert row",
               f'"https://{host}' in src.split("def watch_alert")[1], False)
 
@@ -5991,11 +5995,11 @@ def test_a_base_alert_does_not_link_to_solana():
 
     card = render.watch_alert(base)
     check("the transaction opens on a Base explorer",
-          "base.blockscout.com/tx/0x9a" in card, True)
+          "basescan.org/tx/0x9a" in card, True)
     check("the chart opens the Base pair",
           "dexscreener.com/base/0xbeef" in card, True)
     check("the wallet opens somewhere that has the wallet",
-          "base.blockscout.com/address/0xfeed" in card, True)
+          "basescan.org/address/0xfeed" in card, True)
     check("and nothing on it points at Solscan", "solscan.io" in card, False)
     check("or at a Solana chart", "/solana/" in card, False)
     check("or at GMGN, which does not cover this chain",
@@ -11049,6 +11053,109 @@ def test_the_tracking_update_carries_the_button_that_stops_it():
           dt.get(CHAT, "solana", TOK)["status"], ts.STOPPED)
     check("and the worker will not pick it up again",
           [s for s in ts.due(limit=50) if s["chat_id"] == CHAT], [])
+
+
+def test_a_position_crossing_is_not_a_purchase_and_every_wallet_links_out():
+    """Reported with a screenshot of a $STOCKER card: "I can't click on the
+    wallets and see on etherscan about the tx, when I click on the wallets I
+    can copy".
+
+    The copy worked. There was nowhere to go -- the address was in <code>
+    and nothing else, on a chain whose explorer link existed in
+    `audit/chains.py` the whole time.
+
+    READING THAT CARD TO ANSWER IT FOUND THE WORSE BUG. Every row on it was
+    a position CROSSING, and `_position_cross` put the value of the wallet's
+    HOLDING into `usd` -- the key every other event in that module uses for
+    money that moved, and the key the card renders as "bought $X". So twelve
+    wallets whose bags crossed a threshold were printed as "12 new buys ·
+    net +$606k", and a wallet holding $146k was reported as having bought
+    $146k. It may have bought nothing at all in that window.
+
+    Two different facts were sharing one key. They do not share one now,
+    which is what makes the card unable to confuse them again.
+    """
+    import os
+    import tempfile
+    from data import store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "cross.db"))
+    from data import engine, tracking as dt
+    from audit import chains, render
+    from services import tracking_service as ts
+
+    CHAT = -1007
+    TOK = "0x75e2fc69ff2ac12af65ba7d321bbf4f878c535d2"
+    W1 = "0x838ce80832d2762ea5d5c7c0a06038dd18274ab9"
+    W2 = "0x4ac4a33101abb2aa21167de2b881429b915818a3"
+    ts.enable(CHAT, "ethereum", TOK, symbol="STOCKER", duration="7d",
+              intervals=["15m"], events=["position_cross"],
+              thresholds={"position_usd": 10_000.0})
+    sub = dt.get(CHAT, "ethereum", TOK)
+
+    # A wallet holding 146,000 tokens at $1. It bought NOTHING in this
+    # window -- there is no trade row for it at all, which is the whole point.
+    engine.execute(
+        "INSERT INTO positions(chain, wallet, token, qty, buys) "
+        "VALUES(?,?,?,?,?)", ("ethereum", W1, TOK, 146_000.0, 1), write=True)
+
+    evs = ts._position_cross(sub, {"priceUsd": 1.0})
+    check("the crossing was found", len(evs), 1)
+    # THE KEY. `usd` means money that moved and this is not that.
+    check("it carries no `usd`", evs[0].get("usd"), None)
+    check("the holding is its own field", evs[0].get("position_usd"), 146_000.0)
+
+    for e in evs:
+        e["label"] = ts.EVENTS.get(e["event"], {}).get("label") or e["event"]
+    card = render.tracking_update(sub, evs, {"marketCap": 3_500_000})
+    check("the card says what it means", "now holds <b>$146k</b>" in card, True)
+    check("and never calls it a purchase", "bought" in card, False)
+    check("the summary counts a crossing as a crossing",
+          "1 position crossing" in card, True)
+    check("and never as a new buy", "new buy" in card, False)
+    # A card of nothing but crossings has no flow to report, and "net +$0"
+    # would read as a day of balanced trading rather than as no trade seen.
+    check("no net is claimed when nothing moved", "net" in card, False)
+
+    # THE REPORTED ASK: somewhere to go, beside the thing you can copy.
+    check("the full address is still copyable", f"<code>{W1}</code>" in card, True)
+    check("and now links out",
+          f'href="https://etherscan.io/address/{W1}"' in card, True)
+    check("labelled with where it actually goes", "etherscan.io</a>" in card, True)
+    # The link is the canonical explorer; the keyless API stays Blockscout.
+    # They are different choices and were sharing an answer.
+    check("the API is not the link",
+          "blockscout" in (chains.get("ethereum").scan or ""), True)
+
+    # A crossing has no transaction, so it must not offer one.
+    check("a crossing offers no tx link", "the tx</a>" in card, False)
+
+    # A trade DOES, but only while it is one trade. `_trade_events` sums up
+    # to eighty rows into one line, and linking one of six would be a claim
+    # the data does not support.
+    now = int(__import__("time").time())
+    for i, (w, h) in enumerate(((W2, "0x" + "ab" * 32),)):
+        engine.execute(
+            "INSERT INTO trades(chain, tx_hash, wallet, token, side, qty, "
+            "usd, price_usd, ts) VALUES(?,?,?,?,?,?,?,?,?)",
+            ("ethereum", h, w, TOK, "buy", 5_000.0, 5_000.0, 1.0, now),
+            write=True)
+    engine.execute(
+        "INSERT INTO positions(chain, wallet, token, qty, buys) "
+        "VALUES(?,?,?,?,?)", ("ethereum", W2, TOK, 5_000.0, 2), write=True)
+    sub2 = dict(sub, events=["dca"], thresholds={})
+    trades = ts._trade_events(sub2, now - 3600)
+    check("the single trade carries its hash",
+          [e.get("sig") for e in trades], ["0x" + "ab" * 32])
+
+    # Two trades by one wallet: no single transaction exists for that row.
+    engine.execute(
+        "INSERT INTO trades(chain, tx_hash, wallet, token, side, qty, "
+        "usd, price_usd, ts) VALUES(?,?,?,?,?,?,?,?,?)",
+        ("ethereum", "0x" + "cd" * 32, W2, TOK, "buy", 1_000.0, 1_000.0,
+         1.0, now), write=True)
+    two = ts._trade_events(sub2, now - 3600)
+    check("two trades in one row offer no tx", [e.get("sig") for e in two],
+          [None])
 
 
 def test_a_tracking_card_names_the_token_the_reading_already_identified():

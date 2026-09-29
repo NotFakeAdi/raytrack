@@ -3510,6 +3510,21 @@ def _link(chain, kind: str, value) -> str:
     return url.format(esc(value or ""))
 
 
+def _explorer_host(chain) -> str:
+    """What to CALL the link, taken from the URL rather than a second table.
+
+    Solana's address link is GMGN rather than an explorer -- deliberately,
+    because on Solana it is the wallet page that carries the trading record
+    the cards quote -- so a hard-coded "explorer" would be wrong there and
+    "Etherscan" wrong everywhere but Ethereum. The host is the one label
+    that is always true, and it comes off the same string the link does, so
+    it cannot drift from where the tap actually goes.
+    """
+    host = chains.get(chain).address_url.split("//", 1)[-1].split("/", 1)[0]
+    host = host.lower()
+    return host[4:] if host.startswith("www.") else host
+
+
 AUTONOMOUS_REASONS = {
     "NEW_POOL": "a new pool",
     "NEW_DEPLOYMENT": "a new deployment",
@@ -4331,6 +4346,7 @@ def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
     # is the honest fallback and it goes on the card either way, because the
     # address is the thing somebody pastes somewhere else.
     ca = str(sub.get("token") or "")
+    _chain = sub.get("chain")
     # The MARKET reading this check already took is the third place to look,
     # and it was not being looked at.
     #
@@ -4363,15 +4379,26 @@ def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
 
     # The summary first: what happened, counted, before any one wallet.
     if entries:
-        n = {"buy": 0, "add": 0, "sell": 0, "exit": 0}
+        n = {"buy": 0, "add": 0, "sell": 0, "exit": 0, "cross": 0}
         flow = 0.0
         for e in entries:
             n[e["kind"]] += 1
+            # A CROSSING IS NOT MONEY MOVING, so it is neither counted as a
+            # buy nor added to the flow. Reported live: "12 new buys · net
+            # +$606k" over twelve position crossings, where +$606k was the
+            # total value of twelve bags rather than anything anybody spent.
+            if e["kind"] == "cross":
+                continue
             flow += (e.get("usd") or 0) * (1 if e["side"] == "buy" else -1)
         said = [f"{v} {k}{'s' if v != 1 else ''}" for k, v in
                 (("new buy", n["buy"]), ("add", n["add"]), ("sell", n["sell"]),
-                 ("exit", n["exit"])) if v]
-        L.append(" · ".join(said) + f" · net <b>{signed(flow)}</b>")
+                 ("exit", n["exit"]), ("position crossing", n["cross"])) if v]
+        # `net` only where something actually moved. A card of nothing but
+        # crossings would otherwise end "net +$0", which reads as a day of
+        # balanced trading rather than as no trade seen at all.
+        moved = n["buy"] + n["add"] + n["sell"] + n["exit"]
+        L.append(" · ".join(said)
+                 + (f" · net <b>{signed(flow)}</b>" if moved else ""))
 
     for r in moves:
         label = esc(r.get("label") or r.get("event"))
@@ -4388,15 +4415,25 @@ def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
     # after, and why it was flagged. It was "• Whale buy $2.5k" over a bare
     # address, which left the reader to work out what $2.5k was.
     for e in entries[:6]:
-        icon = {"buy": "🟢", "add": "➕", "sell": "🟠", "exit": "🔴"}[e["kind"]]
+        icon = {"buy": "🟢", "add": "➕", "sell": "🟠", "exit": "🔴",
+                "cross": "🔵"}[e["kind"]]
         L.append("")
         L.append(f"{icon} <b>{esc(' · '.join(e['labels']))}</b>"
                  + (f" <i>· {_clock_utc(e['ts'])}</i>" if e.get("ts") else ""))
-        verb = "bought" if e["side"] == "buy" else (
-            "exited" if e["kind"] == "exit" else "sold")
+        # HOLDS, not bought. The crossing row has no purchase behind it and
+        # `position_usd` is what the bag is worth, so it gets its own verb
+        # and its own number rather than borrowing the buy row's.
+        if e["kind"] == "cross":
+            verb, amount = "now holds", e.get("position_usd")
+        else:
+            verb = "bought" if e["side"] == "buy" else (
+                "exited" if e["kind"] == "exit" else "sold")
+            amount = e.get("usd")
         act = f"{esc(_short_addr(e.get('wallet')))} {verb}"
-        if e.get("usd"):
-            act += f" <b>{money(e['usd'])}</b>"
+        if amount:
+            act += f" <b>{money(amount)}</b>"
+        if e["kind"] == "cross" and e.get("limit"):
+            act += f" <i>(over {money(e['limit'])})</i>"
         if e["side"] == "sell" and e.get("share") is not None and e["kind"] != "exit":
             act += f" ({e['share']:.0f}% of the position)"
         if e.get("mcap"):
@@ -4410,10 +4447,24 @@ def tracking_update(sub: dict, events: list, market: dict | None = None) -> str:
             L.append(pos)
         if e.get("why"):
             L.append(f"<i>why: {esc(e['why'])}</i>")
-        # The FULL address, in <code>: the short form above is for reading,
-        # this is for pasting into an explorer, a scanner, or this bot.
+        # The FULL address in <code>, and somewhere to GO beside it.
+        #
+        # Reported: "I can't click on the wallets and see on etherscan...
+        # when I click on the wallets I can copy". Exactly right -- the copy
+        # worked and there was nowhere to go. Telegram cannot make one
+        # element both tap-to-copy and tappable-as-a-link, so the address
+        # stays in <code> for the copy and the link sits next to it.
         if e.get("wallet"):
-            L.append(f"<code>{esc(e['wallet'])}</code>")
+            bits = [f"<code>{esc(e['wallet'])}</code>",
+                    f'<a href="{_link(_chain, "address", e["wallet"])}">'
+                    f'{esc(_explorer_host(_chain))}</a>']
+            # The transaction, ONLY where one transaction is what happened.
+            # `_tracking_entries` blanks the hash when a row merged two, and
+            # a crossing never had one to begin with.
+            if e.get("sig"):
+                bits.append(
+                    f'<a href="{_link(_chain, "tx", e["sig"])}">the tx</a>')
+            L.append(" · ".join(bits))
     if len(entries) > 6:
         L.append(f"<i>and {len(entries) - 6} more on the token page</i>")
 
@@ -4474,9 +4525,16 @@ def _tracking_entries(events: list) -> list[dict]:
             m["labels"].append(lab)
         m["events"].add(e.get("event"))
         for k in ("mcap", "mcap_derived", "why", "qty_before", "qty_after",
-                  "value_before", "value_after", "share"):
+                  "value_before", "value_after", "share", "position_usd",
+                  "limit"):
             if m.get(k) is None and e.get(k) is not None:
                 m[k] = e[k]
+        # The transaction, only while there is exactly ONE of them. Two
+        # sources describing the same trade agree; two different hashes
+        # mean this row is more than one transaction and none of them is
+        # "the" one.
+        if e.get("sig"):
+            m["sig"] = e["sig"] if m.get("sig") in (None, e["sig"]) else ""
         if e.get("mcap") is not None and not e.get("mcap_derived"):
             m["mcap"], m["mcap_derived"] = e["mcap"], False   # recorded wins
         m["usd"] = max(m.get("usd") or 0, e.get("usd") or 0) or None
@@ -4486,6 +4544,12 @@ def _tracking_entries(events: list) -> list[dict]:
         if m["side"] == "sell":
             m["kind"] = ("exit" if m["events"] & {"exit", "wallet_exit"}
                          else "sell")
+        elif m["events"] == {"position_cross"}:
+            # A holding going over a line is not a purchase. This pass may
+            # have seen the wallet do nothing whatever; the position simply
+            # became worth more. Its own kind so that nothing downstream
+            # can count it as a buy or add its value to a flow.
+            m["kind"] = "cross"
         else:
             m["kind"] = ("add" if ("dca" in m["events"]
                                    or (m.get("qty_before") or 0) > 0)

@@ -202,8 +202,14 @@ ETHEREUM = Chain(
     gecko="eth", dexscreener="ethereum",
     rpc=_env("ethereum", "RPC_URL", "https://ethereum-rpc.publicnode.com"),
     scan=_env("ethereum", "SCAN_URL", "https://eth.blockscout.com/api/v2"),
-    tx_url="https://eth.blockscout.com/tx/{}",
-    address_url="https://eth.blockscout.com/address/{}",
+    # THE API IS NOT THE LINK. `scan` above is Blockscout because it is
+    # keyless and Etherscan's API is not; these two are what a PERSON taps
+    # in a card, and there Blockscout is wrong twice over -- it is not
+    # where anybody looks, and this file already records that it refuses
+    # at random and sometimes goes down entirely. Tolerable in a fallback
+    # reader, not in a link somebody is handed.
+    tx_url="https://etherscan.io/tx/{}",
+    address_url="https://etherscan.io/address/{}",
     chart_url="https://dexscreener.com/ethereum/{}",
     # Twelve seconds a block, so the same wall-clock sweep covers a sixth of
     # the blocks Base does. The span cap is about what one eth_getLogs will
@@ -228,8 +234,8 @@ BASE = Chain(
     gecko="base", dexscreener="base",
     rpc=_env("base", "RPC_URL", "https://mainnet.base.org"),
     scan=_env("base", "SCAN_URL", "https://base.blockscout.com/api/v2"),
-    tx_url="https://base.blockscout.com/tx/{}",
-    address_url="https://base.blockscout.com/address/{}",
+    tx_url="https://basescan.org/tx/{}",
+    address_url="https://basescan.org/address/{}",
     chart_url="https://dexscreener.com/base/{}",
     block_seconds=2,
     quotes={
